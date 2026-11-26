@@ -24,6 +24,7 @@ interface E2EDaemonClientConfig {
   clientType: "cli";
   appVersion?: string;
   webSocketFactory?: NodeWebSocketFactory;
+  password?: string;
 }
 
 function resolveDaemonWsUrl(port?: number): string {
@@ -34,6 +35,8 @@ export interface ConnectDaemonClientOptions {
   clientIdPrefix: string;
   appVersion?: string;
   port?: number;
+  /** Bearer for the daemon: its local token or a device credential. */
+  password?: string;
 }
 
 /**
@@ -51,6 +54,7 @@ export async function connectDaemonClient<ClientInstance extends { connect(): Pr
     clientType: "cli",
     appVersion: options.appVersion ?? loadAppVersion(),
     webSocketFactory: createNodeWebSocketFactory(),
+    ...(options.password ? { password: options.password } : {}),
   });
   await client.connect();
   return client;

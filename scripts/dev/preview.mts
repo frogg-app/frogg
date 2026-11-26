@@ -6,6 +6,13 @@
 //   npm run preview -- --keep       # keep the previous run's daemon home (your own chats survive)
 //
 //   npm run dev:live                # --live: real providers, persistent home, no demo seeding
+//   npm run preview -- --next       # serve apps/ui-next instead of apps/ui (also with dev:live)
+//
+// Every daemon connection needs a credential. The launcher's own seed client presents the
+// daemon's local token (it is on the host, over loopback). The web app runs in a browser that may
+// be anywhere on the LAN, so the launcher pairs it as a registered device: it asks the daemon for
+// a claim offer with the local token, redeems it for a device credential, and hands that to the
+// web app through EXPO_PUBLIC_DAEMON_CREDENTIAL.
 //
 // Ports: PREVIEW_PORT (web, default 7800) and PREVIEW_PORT + 1 (daemon). With --live, each
 // checkout picks its own free pair (reusing last run's when still free), so several worktrees can
@@ -26,6 +33,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseAnyConnectionOfferFromUrl } from "@frogg/protocol/connection-offer";
 import { connectSeedClient } from "../../apps/ui/e2e/support/helpers/seed-client.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -34,6 +42,7 @@ const previewDir = path.join(root, live ? ".dev/live" : ".dev/preview");
 const home = path.join(previewDir, "home");
 const repo = path.join(previewDir, "demo-repo");
 const keep = live || process.argv.includes("--keep");
+const next = process.argv.includes("--next");
 const portsFile = path.join(previewDir, "ports.json");
 const lastPorts = (() => {
   try {
@@ -175,6 +184,56 @@ if (brandPrefix !== "FROGG") {
 let daemon: ChildProcess | undefined;
 let web: ChildProcess | undefined;
 let webStartedAt = Date.now();
+/** The web app's device credential, minted by pairWebApp() before the web app starts. */
+let webCredential = "";
+
+/** The daemon's local token: the 0600 file only this host's user can read. */
+async function readLocalToken(timeoutMs = 60_000): Promise<string> {
+  const file = path.join(home, "local-token");
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const token = existsSync(file) ? (await readFile(file, "utf8")).trim() : "";
+    if (token) return token;
+    if (Date.now() > deadline) throw new Error(`no local token at ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+/**
+ * Pairs the web app as a registered device: a claim offer fetched with the local token, redeemed
+ * for an owner device credential. Kept in the daemon home, so a persistent home (--live, --keep)
+ * reuses one device instead of registering a new one every launch.
+ */
+async function pairWebApp(localToken: string): Promise<string> {
+  const cache = path.join(home, "preview-web-credential");
+  const cached = existsSync(cache) ? (await readFile(cache, "utf8")).trim() : "";
+  const base = `http://127.0.0.1:${daemonPort}`;
+  if (cached) {
+    const status = await fetch(`${base}/api/setup/status`, {
+      headers: { authorization: `Bearer ${cached}` },
+    }).catch(() => null);
+    if (status?.ok && "posture" in ((await status.json()) as object)) return cached;
+  }
+  const offer = await fetch(`${base}/api/setup/offer`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${localToken}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  if (!offer.ok) throw new Error(`claim offer refused (${offer.status})`);
+  const { url } = (await offer.json()) as { url: string };
+  const parsed = parseAnyConnectionOfferFromUrl(url);
+  const token = parsed && "claim" in parsed ? parsed.claim.token : undefined;
+  if (!token) throw new Error("claim offer carried no token");
+  const claim = await fetch(`${base}/api/setup/claim`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token, deviceName: live ? "Live web app" : "Preview web app" }),
+  });
+  if (!claim.ok) throw new Error(`claim refused (${claim.status})`);
+  const { credential } = (await claim.json()) as { credential: string };
+  await writeFile(cache, credential, { mode: 0o600 });
+  return credential;
+}
 const launcherStartedAt = Date.now();
 
 function startWeb(clearCache = false): void {
@@ -194,9 +253,11 @@ function startWeb(clearCache = false): void {
       BROWSER: "none",
       APP_VARIANT: "development",
       EXPO_PUBLIC_LOCAL_DAEMON: `${lanIp}:${daemonPort}`,
+      EXPO_PUBLIC_DAEMON: `${lanIp}:${daemonPort}`,
+      EXPO_PUBLIC_DAEMON_CREDENTIAL: webCredential,
       EXPO_PUBLIC_FROGG_DEV_BUILD_LABEL: live ? currentBranch() : "preview",
     },
-    path.join(root, "apps/ui"),
+    path.join(root, next ? "apps/ui-next" : "apps/ui"),
   );
 }
 
@@ -393,9 +454,13 @@ async function seedReleaseStreams(): Promise<void> {
   git("fetch -q origin");
 }
 
-async function seed(): Promise<Record<string, unknown>> {
+async function seed(localToken: string): Promise<Record<string, unknown>> {
   await createDemoRepo();
-  const client = await connectSeedClient({ port: daemonPort, projectOwnership: "host" });
+  const client = await connectSeedClient({
+    port: daemonPort,
+    projectOwnership: "host",
+    password: localToken,
+  });
   try {
     const added = await client.addProject(repo);
     if (added.error) throw new Error(added.error);
@@ -725,12 +790,15 @@ async function main(): Promise<void> {
   }
   log("starting daemon…");
   startDaemon();
-  log("starting web app…");
-  startWeb();
-
   await writeFile(pidFile, JSON.stringify(children.map((child) => child.pid)));
   await waitForPort(daemonPort, "daemon", 120_000);
-  const seeded = live || (keep && existsSync(path.join(home, "projects"))) ? {} : await seed();
+  const localToken = await readLocalToken();
+  webCredential = await pairWebApp(localToken);
+  log("starting web app…");
+  startWeb();
+  await writeFile(pidFile, JSON.stringify(children.map((child) => child.pid)));
+  const seeded =
+    live || (keep && existsSync(path.join(home, "projects"))) ? {} : await seed(localToken);
   if (live) watchDaemonSources();
   await waitForPort(webPort, "web app", 180_000);
   log("compiling the web bundle (first load is the slow one)…");

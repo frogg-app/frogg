@@ -187,11 +187,14 @@ export async function connectSeedClient(options?: {
   port?: number;
   /** Use only with a private host whose teardown removes its entire FROGG_HOME. */
   projectOwnership?: "client" | "host";
+  /** Bearer for the daemon: its local token or a device credential. */
+  password?: string;
 }): Promise<SeedDaemonClient> {
   const client = await connectDaemonClient<SeedDaemonClient>({
     clientIdPrefix: "seed",
     appVersion: loadAppVersion(),
     port: options?.port,
+    password: options?.password,
   });
   return options?.projectOwnership === "host" ? client : withProjectOwnership(client);
 }

@@ -131,6 +131,8 @@ export async function fetchServerId(endpoint: string, tls?: boolean): Promise<st
 }
 
 /** The host to connect to: the saved active one, else a first entry from the env/query default. */
+const DEV_CREDENTIAL = process.env.EXPO_PUBLIC_DAEMON_CREDENTIAL?.trim() || null;
+
 export function activeHost(fallbackEndpoint: string): Host {
   const st = useHosts.getState();
   const found = st.hosts.find((h) => h.id === st.activeId) ?? st.hosts[0];
@@ -139,6 +141,9 @@ export function activeHost(fallbackEndpoint: string): Host {
     id: newHostId(),
     name: fallbackEndpoint.split(":")[0] ?? "host",
     endpoint: fallbackEndpoint,
+    // A dev web app (npm run preview -- --next) is paired by its launcher, which passes the
+    // device credential here. Release builds never set it.
+    ...(DEV_CREDENTIAL ? { password: DEV_CREDENTIAL } : {}),
   };
   useHosts.setState({ hosts: [host], activeId: host.id });
   return host;
