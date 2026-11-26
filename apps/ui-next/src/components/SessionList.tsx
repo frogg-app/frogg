@@ -189,15 +189,21 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
       );
       groups.push(...groupByHost(visible, hosts, activeId, withTerminals));
     } else if (prefs.group === "project") {
+      // With more than one host in the list, every project header names its host, the active
+      // one's included; otherwise only the other hosts' projects would say where they run.
+      // Host sections already name the host, so the project header drops it there.
+      const multiHost = visible.some((x) => x.hostId);
+      const activeName = hosts.find((h) => h.id === useHosts.getState().activeId)?.name;
+      const headerHost = (x: Session) => {
+        if (prefs.byHost) return undefined;
+        if (x.hostId) return hostName(x);
+        return multiHost ? activeName : undefined;
+      };
       for (const x of visible) {
-        // Host sections already name the host, so the project header drops it.
         const name = projectName(x);
-        if (x.hostId)
-          push(`${x.hostId}:${name}`, name, x, {
-            project: name,
-            host: prefs.byHost ? undefined : hostName(x),
-          });
-        else push(projectIdOf(x, dir) ?? name, name, x, { project: name });
+        const extra = { project: name, host: headerHost(x) };
+        if (x.hostId) push(`${x.hostId}:${name}`, name, x, extra);
+        else push(projectIdOf(x, dir) ?? name, name, x, extra);
       }
       groups.sort((a, b) => a.label.localeCompare(b.label));
     } else if (prefs.group === "labels") {
