@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Pin,
   Plus,
+  Server,
 } from "lucide-react-native";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
@@ -83,6 +84,29 @@ interface Group {
   list: Session[];
   /** Grouped by host (terminals merged in): whose terminals follow the sessions. */
   hostId?: string | null;
+  /** Grouped by project: the project's name, drawn as an avatar and a readable header. */
+  project?: string;
+  /** Another host's project (not separated by host): its host, named once, quietly. */
+  host?: string;
+}
+
+/** Branch names that say nothing beyond "the default checkout". */
+const PLAIN_BRANCHES = new Set(["main", "master", "trunk", "develop"]);
+
+/** The branch, only when it tells the reader something the title does not. */
+export function telling(branch: string | null, title: string): string | null {
+  if (!branch || PLAIN_BRANCHES.has(branch)) return null;
+  const t = title.toLowerCase();
+  return t === branch.toLowerCase() ? null : branch;
+}
+
+const HUES = ["cyan", "violet", "amber", "mint", "coral"] as const;
+
+/** A stable accent per project name, so a project keeps its colour across hosts and reloads. */
+export function hueOf(name: string): (typeof HUES)[number] {
+  let h = 0;
+  for (let i = 0; i < name.length; i += 1) h = (h * 31 + name.charCodeAt(i)) | 0;
+  return HUES[Math.abs(h) % HUES.length];
 }
 
 const branchOf = (x: Session) =>
@@ -141,10 +165,10 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
     for (const x of inScope) counts[bucketOf(x.agent)] += 1;
     const visible = roots.sort(sorter(prefs.sort, pinned));
     const groups: Group[] = [];
-    const push = (key: string, label: string, x: Session) => {
+    const push = (key: string, label: string, x: Session, extra?: Partial<Group>) => {
       let g = groups.find((y) => y.key === key);
       if (!g) {
-        g = { key, label, list: [] };
+        g = { key, label, list: [], ...extra };
         groups.push(g);
       }
       g.list.push(x);
@@ -166,14 +190,14 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
       groups.push(...groupByHost(visible, hosts, activeId, withTerminals));
     } else if (prefs.group === "project") {
       for (const x of visible) {
-        // Host sections already name the host, so the project label drops it.
+        // Host sections already name the host, so the project header drops it.
+        const name = projectName(x);
         if (x.hostId)
-          push(
-            `${x.hostId}:${projectName(x)}`,
-            prefs.byHost ? projectName(x) : `${projectName(x)} · ${hostName(x)}`,
-            x,
-          );
-        else push(projectIdOf(x, dir) ?? projectName(x), projectName(x), x);
+          push(`${x.hostId}:${name}`, name, x, {
+            project: name,
+            host: prefs.byHost ? undefined : hostName(x),
+          });
+        else push(projectIdOf(x, dir) ?? name, name, x, { project: name });
       }
       groups.sort((a, b) => a.label.localeCompare(b.label));
     } else if (prefs.group === "labels") {
@@ -191,11 +215,6 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
     }
     const activeId = useHosts.getState().activeId;
     const activeName = hosts.find((h) => h.id === activeId)?.name;
-    // The Show > Host chip: every row names its host while it is on, none while it is off.
-    const hostOf = (x: Session) => {
-      if (!prefs.show.host) return undefined;
-      return x.hostId ? hostName(x) : activeName;
-    };
     for (const g of groups) g.list = withKids(g.list);
     // Separate by host: one section per host around the grouping. A single host gets no
     // section header (it would only repeat the one name), so the list looks as it did.
@@ -204,6 +223,13 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
         ? splitByHost(groups, activeId, (id) => hosts.find((h) => h.id === id)?.name ?? "host")
         : null;
     const sections = split && split.length > 1 ? split : null;
+    // The Show > Host line: named once. Host sections, host groups and project headers already
+    // say it, so rows repeat it only in groupings that do not (state, labels).
+    const hostShown = !!sections || !!terminals || (prefs.group === "project" && !chats);
+    const hostOf = (x: Session) => {
+      if (!prefs.show.host || hostShown) return undefined;
+      return x.hostId ? hostName(x) : activeName;
+    };
     return {
       groups,
       sections,
@@ -353,19 +379,23 @@ function GroupView({ g, ctx }: { g: Group; ctx: GroupCtx }) {
   const { terminals } = ctx;
   return (
     <View>
-      <View style={s.groupHead}>
-        <View style={s.groupText}>
-          <T v="label">{g.label}</T>
-          {g.hint && (
-            <T style={s.groupHint} numberOfLines={1}>
-              {g.hint}
-            </T>
-          )}
+      {g.project ? (
+        <ProjectHead name={g.project} host={g.host} count={g.list.length} />
+      ) : (
+        <View style={s.groupHead}>
+          <View style={s.groupText}>
+            <T v="label">{g.label}</T>
+            {g.hint && (
+              <T style={s.groupHint} numberOfLines={1}>
+                {g.hint}
+              </T>
+            )}
+          </View>
+          <T v="mono" style={s.groupN}>
+            {g.list.length + (g.hostId ? (terminals[g.hostId]?.length ?? 0) : 0)}
+          </T>
         </View>
-        <T v="mono" style={s.groupN}>
-          {g.list.length + (g.hostId ? (terminals[g.hostId]?.length ?? 0) : 0)}
-        </T>
-      </View>
+      )}
       {g.list.map((sess) => (
         <Row
           key={`${sess.hostId ?? ""}:${sess.agent.id}`}
@@ -373,12 +403,45 @@ function GroupView({ g, ctx }: { g: Group; ctx: GroupCtx }) {
           chat={ctx.chats}
           host={ctx.hostOf(sess)}
           nested={ctx.nested.has(sessionKey(sess))}
+          inProject={!!g.project}
           onMenu={ctx.openMenu}
         />
       ))}
       {ctx.merged && g.hostId && (
         <HostTerminals hostId={g.hostId} list={terminals[g.hostId] ?? []} needle={ctx.needle} />
       )}
+    </View>
+  );
+}
+
+/** A project group's header: a chamfered letter avatar in the project's hue, then its name. */
+function ProjectHead({ name, host, count }: { name: string; host?: string; count: number }) {
+  const hue = color[hueOf(name)];
+  const tint = useMemo(
+    () => ({ bg: { backgroundColor: alpha(hue, 0.16) }, fg: { color: hue } }),
+    [hue],
+  );
+  return (
+    <View style={s.projHead} accessibilityRole="header">
+      <Cut size={5} style={[s.avatar, tint.bg]}>
+        <T v="display" style={[s.avatarT, tint.fg]}>
+          {(name[0] ?? "?").toUpperCase()}
+        </T>
+      </Cut>
+      <T v="display" style={s.projName} numberOfLines={1}>
+        {name}
+      </T>
+      {host && (
+        <View style={s.projHost}>
+          <Server size={11} color={color.faint} />
+          <T v="mono" style={s.projHostT} numberOfLines={1}>
+            {host}
+          </T>
+        </View>
+      )}
+      <T v="mono" style={s.groupN}>
+        {count}
+      </T>
     </View>
   );
 }
@@ -404,6 +467,7 @@ function HostSectionView({
         {({ hovered }) => (
           <View style={[s.hostHead, hovered && s.hostHeadHover]}>
             <ChevronRight size={13} color={color.faint} style={open ? s.chevOpen : s.chev} />
+            <Server size={12} color={color.muted} />
             <T style={s.hostName} numberOfLines={1}>
               {sec.name}
             </T>
@@ -467,10 +531,13 @@ function Row({
   chat,
   host,
   nested,
+  inProject,
   onMenu,
 }: {
   sess: Session;
   chat: boolean;
+  /** Under a project header, which already names the project. */
+  inProject?: boolean;
   /** Another host's subagent, drawn indented under its parent's row. */
   nested?: boolean;
   /** Host name, shown when the list mixes sessions from several hosts. */
@@ -514,6 +581,9 @@ function Row({
   }, [a.id, elsewhere, perm, sess]);
   const title = prefs.title === "branch" && branch ? branch : a.title || "Untitled session";
   const labels = prefs.show.labels ? (ws?.labels ?? []) : [];
+  const shownBranch = prefs.title === "branch" ? null : telling(branch, title);
+  const diff = ws?.diffStat;
+  const hasDiff = !!diff && (diff.additions > 0 || diff.deletions > 0);
   return (
     <View ref={ref} collapsable={false}>
       <Pressable onPress={open} onLongPress={longPress} delayLongPress={350}>
@@ -556,9 +626,10 @@ function Row({
                   subagent
                 </T>
               )}
-              {host && (
-                <T v="mono" numberOfLines={1} style={s.host}>
-                  {host}
+              {hasDiff && (
+                <T v="mono" style={s.diff}>
+                  <T v="mono" style={s.add}>{`+${diff.additions}`}</T>{" "}
+                  <T v="mono" style={s.del}>{`-${diff.deletions}`}</T>
                 </T>
               )}
               {chat && (
@@ -566,14 +637,14 @@ function Row({
                   {a.model ?? a.provider} · read-only sandbox
                 </T>
               )}
-              {!chat && prefs.show.project && (
+              {!chat && !inProject && prefs.show.project && (
                 <T style={s.proj} numberOfLines={1}>
                   {projectName(sess)}
                 </T>
               )}
-              {!chat && prefs.show.branch && branch && prefs.title !== "branch" && (
+              {!chat && prefs.show.branch && shownBranch && (
                 <T v="mono" numberOfLines={1} style={s.branch}>
-                  {branch}
+                  {shownBranch}
                 </T>
               )}
               {!chat && prefs.show.provider && (
@@ -585,6 +656,14 @@ function Row({
                 <LabelChip key={l} name={l} c={catalog.find((c) => c.name === l)?.color} />
               ))}
             </View>
+            {host && (
+              <View style={s.hostLine}>
+                <Server size={10} color={color.faint} />
+                <T v="mono" numberOfLines={1} style={s.host}>
+                  {host}
+                </T>
+              </View>
+            )}
             {bucket === "failed" && a.lastError && (
               <T v="mono" numberOfLines={2} style={s.error}>
                 {a.lastError}
@@ -793,7 +872,24 @@ const s = StyleSheet.create({
     marginLeft: 18,
   },
   proj: { fontSize: 12, color: color.muted },
-  host: { fontSize: 11, color: color.cyan2, flexShrink: 0 },
+  host: { fontSize: 11, color: color.faint, flexShrink: 1 },
+  hostLine: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 3, marginLeft: 18 },
+  diff: { fontSize: 11 },
+  add: { fontSize: 11, color: color.mint },
+  del: { fontSize: 11, color: color.coral },
+  projHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 6,
+  },
+  avatar: { width: 22, height: 22, alignItems: "center", justifyContent: "center" },
+  avatarT: { fontSize: 12, fontWeight: "600" },
+  projName: { flex: 1, fontSize: 14, color: color.text },
+  projHost: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
+  projHostT: { fontSize: 11, color: color.faint },
   branch: { fontSize: 11, color: color.faint, flexShrink: 1 },
   error: { color: color.coral, marginTop: 6, marginLeft: 14 },
   permRow: { flexDirection: "row", gap: 8, marginTop: 8, marginLeft: 18 },

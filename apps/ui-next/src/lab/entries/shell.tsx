@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { StyleSheet, View } from "react-native";
 import { Home } from "../../components/Home";
 import { InboxDetail, InboxPanel } from "../../components/Inbox";
@@ -5,6 +6,7 @@ import { NewSession } from "../../components/NewSession";
 import { Palette, useGlobalKeys } from "../../components/Palette";
 import { PhoneTabs } from "../../components/PhoneTabs";
 import { Rail } from "../../components/Rail";
+import { DEFAULT_PREFS, setPrefs } from "../../components/sessions/directory";
 import { SessionList, useBuckets } from "../../components/SessionList";
 import { SettingsNav, SettingsPage } from "../../components/settings/Settings";
 import { StatusBar } from "../../components/StatusBar";
@@ -73,6 +75,15 @@ function SessionListDemo() {
       </View>
     </Stack>
   );
+}
+
+// Project grouping: each project a header with its letter avatar, rows without the project name.
+function ByProjectDemo() {
+  useEffect(() => {
+    setPrefs({ group: "project" });
+    return () => setPrefs({ group: DEFAULT_PREFS.group });
+  }, []);
+  return <SessionListDemo />;
 }
 
 const StatusBarDemo = () => <StatusBar />;
@@ -193,6 +204,12 @@ export const shell: Entry[] = [
         label: "Fixture host",
         note: "Long-press or right-click a row for its menu.",
         C: SessionListDemo,
+      },
+      {
+        id: "by-project",
+        label: "By project",
+        note: "Projects as headers with a letter avatar; host and branch only where they add something.",
+        C: ByProjectDemo,
       },
     ],
   },
