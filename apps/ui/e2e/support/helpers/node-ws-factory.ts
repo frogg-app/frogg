@@ -16,12 +16,17 @@ interface WebSocketLike {
   onmessage?: ((event: unknown) => void) | null;
 }
 
-export type NodeWebSocketFactory = (
-  url: string,
-  options?: { headers?: Record<string, string> },
-) => WebSocketLike;
+interface NodeWebSocketOptions {
+  headers?: Record<string, string>;
+  /** The daemon reads the bearer from the `frogg.bearer.<token>` subprotocol, not a header. */
+  protocols?: string[];
+}
+
+export type NodeWebSocketFactory = (url: string, options?: NodeWebSocketOptions) => WebSocketLike;
 
 export function createNodeWebSocketFactory(): NodeWebSocketFactory {
-  return (url: string, options?: { headers?: Record<string, string> }) =>
-    new WebSocket(url, { headers: options?.headers }) as unknown as WebSocketLike;
+  return (url: string, options?: NodeWebSocketOptions) =>
+    new WebSocket(url, options?.protocols ?? [], {
+      headers: options?.headers,
+    }) as unknown as WebSocketLike;
 }
