@@ -112,6 +112,23 @@ pub const GIVE_UP_AFTER: u32 = 5;
 /// Where the page itself was served from, when that may be a daemon (http(s), not the Trunk dev
 /// server or the Tauri webview).
 fn same_origin_candidate() -> Option<String> {
+    served_hint().or_else(page_origin)
+}
+
+/// The daemon's web UI server (packages/server web-ui.ts) runs on its own port and injects
+/// `window.__FROGG_INITIAL_DAEMON_CONNECTION__ = { listen: "host:daemonPort", … }` into the page.
+fn served_hint() -> Option<String> {
+    let window = web_sys::window()?;
+    let hint = js_sys::Reflect::get(&window, &"__FROGG_INITIAL_DAEMON_CONNECTION__".into()).ok()?;
+    if !hint.is_object() {
+        return None;
+    }
+    let listen = js_sys::Reflect::get(&hint, &"listen".into()).ok()?.as_string()?;
+    let listen = listen.trim();
+    (!listen.is_empty()).then(|| listen.to_owned())
+}
+
+fn page_origin() -> Option<String> {
     let location = web_sys::window()?.location();
     let protocol = location.protocol().ok()?;
     if protocol != "http:" && protocol != "https:" {

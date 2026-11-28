@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import { packageDaemonWebUi } from "./build-daemon-web-ui.mjs";
+import { packageDaemonWebUi, packageRustClientWebUi } from "./build-daemon-web-ui.mjs";
 
 test("packages a shared export with intact assets and valid compressed representations", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "frogg-web-package-"));
@@ -64,4 +64,20 @@ test("a shared web export must match the selected brand before replacing daemon 
   );
   await packageDaemonWebUi(source, target, "selected");
   assert.equal(await readFile(join(target, "index.html"), "utf8"), "New UI");
+});
+
+test("packages the Rust client's Trunk dist with the brand stamp and compressed wasm", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "frogg-web-rust-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, "dist");
+  const target = join(root, "target");
+  await mkdir(source, { recursive: true });
+  await writeFile(join(source, "index.html"), "<html>Rust client</html>");
+  const wasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+  await writeFile(join(source, "frogg-ui_bg.wasm"), wasm);
+  await packageRustClientWebUi(source, target, "selected");
+  assert.deepEqual(brotliDecompressSync(await readFile(join(target, "frogg-ui_bg.wasm.br"))), wasm);
+  const stamp = JSON.parse(await readFile(join(target, "brand-build.json"), "utf8"));
+  assert.equal(stamp.configFingerprint, "selected");
+  await assert.rejects(packageRustClientWebUi(join(root, "missing"), target), /Rust client build/);
 });
