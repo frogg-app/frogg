@@ -1,10 +1,10 @@
 name: Frogg Next
 
-# The Frogg Next line (apps/ui-next) on the long-lived frogg-next branch (frogg.json
+# The Frogg Next line (apps/client, the Rust client) on the long-lived frogg-next branch (frogg.json
 # streams.next). Every push and pull request runs CI's jobs (ci.yml); a green push cuts the next
 # Frogg Next prerelease, X.Y.Z-next.N on main's version line, and dispatches the Release workflow,
-# which builds Frogg Next's desktop and Android clients (ui-next-desktop.yml, ui-next-android.yml)
-# with their own Frogg-Next-* packages and frogg-next-latest*.yml feeds, plus the daemon bundles.
+# which builds Frogg Next's desktop and Android clients (rust-client.yml)
+# with their Frogg-Next-* packages and update feeds, plus the daemon bundles.
 # main keeps shipping frogg beta (ci.yml's `beta` job); shared work lands there and reaches this
 # branch with `npm run release:sync-main`. docs/plans/frogg-next-release-flow.md has the design.
 

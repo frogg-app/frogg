@@ -1,21 +1,24 @@
 name: Rust client
 
-# apps/client, the Rust Frogg Next client "Frogg Next RS" (docs/plans/rust-client.md).
+# apps/client, Frogg Next: the Rust client (docs/plans/rust-client.md,
+# docs/plans/rust-switch-ci-contract.md).
 #
 # - check: the UI compiles for wasm32 and the core, render and UI tests pass.
 # - smoke: the built UI, driven in headless Chromium against a mock-provider dev daemon
 #   (apps/client/e2e/smoke.mts). Bundles wait on it, so a UI that panics never ships.
 # - desktop: Tauri bundles for linux-x64 (deb, AppImage), windows-x64 (nsis) and macos-arm64
-#   (dmg, ad-hoc signed). With FROGG_NEXT_RS_UPDATER_KEY set, the updater artifacts (signed
+#   (dmg, ad-hoc signed). With TAURI_SIGNING_PRIVATE_KEY set, the updater artifacts (signed
 #   AppImage, nsis exe and .app.tar.gz, each with a .sig) are produced too.
 # - android: a universal-ABI release APK, signed with Frogg Next's keystore (or the classic app's)
 #   when the secrets are present, else with the debug key.
 # Every bundle is uploaded as a workflow artifact named frogg-next-rs-<platform>.
 # - release: only when the Release workflow calls this with `release-tag` (every `-next.N` tag).
-#   Attaches Frogg-Next-RS-<version>-<platform>-<arch>.<ext>, their .sig files, one
-#   Frogg-Next-RS-<version>-SHA256SUMS and, when signed, frogg-next-rs-latest.json (Tauri's static
-#   updater feed, scripts/release/rust-client-assets.mjs) to that tag's GitHub release. Without
-#   FROGG_NEXT_RS_UPDATER_KEY everything but the feed and signatures still ships.
+#   Attaches Frogg-Next-<version>-<platform>-<arch>.<ext>, their .sig files, one
+#   Frogg-Next-<version>-SHA256SUMS, the electron-updater feeds frogg-next-latest{,-linux,-mac}.yml
+#   (they move Electron Frogg Next installs onto this build) and, when signed, frogg-next-latest.json
+#   (Tauri's static updater feed), all from scripts/release/rust-client-assets.mjs, to that tag's
+#   GitHub release. Without TAURI_SIGNING_PRIVATE_KEY everything but the Tauri feed and
+#   signatures still ships.
 
 on:
   push:
@@ -38,13 +41,13 @@ on:
         type: string
     outputs:
       signed:
-        description: "'true' when frogg-next-rs-latest.json (and the .sig files) were uploaded"
+        description: "'true' when frogg-next-latest.json (and the .sig files) were uploaded"
         value: ${{ jobs.release.outputs.signed }}
     # All optional: without them the bundles ship unsigned for the updater and the APK debug-signed.
     secrets:
-      FROGG_NEXT_RS_UPDATER_KEY:
+      TAURI_SIGNING_PRIVATE_KEY:
         required: false
-      FROGG_NEXT_RS_UPDATER_KEY_PASSWORD:
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
         required: false
       FROGG_NEXT_ANDROID_KEYSTORE_BASE64:
         required: false
@@ -181,15 +184,15 @@ jobs:
         working-directory: apps/client/src-tauri
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.FROGG_NEXT_RS_UPDATER_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_RS_UPDATER_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           args=(--bundles "${{ matrix.bundles }}" --ci)
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "Updater key present: building updater artifacts."
             args+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           else
-            echo "No FROGG_NEXT_RS_UPDATER_KEY: bundles only, no updater signatures."
+            echo "No TAURI_SIGNING_PRIVATE_KEY: bundles only, no updater signatures."
           fi
           cargo tauri build "${args[@]}"
       - uses: actions/upload-artifact@v7
@@ -337,7 +340,7 @@ jobs:
         run: |
           node scripts/release/rust-client-assets.mjs --in bundles --out frogg-next-rs \
             --version "${RELEASE_TAG#v}" --tag "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
-          if [ -f frogg-next-rs/frogg-next-rs-latest.json ]; then
+          if [ -f frogg-next-rs/frogg-next-latest.json ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
@@ -353,8 +356,9 @@ jobs:
           cd frogg-next-rs
           shopt -s nullglob
           existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
-          # Installers and signatures before the feed: an updater that sees the feed must find them.
-          for f in "Frogg-Next-RS-$version"-* frogg-next-rs-latest.json; do
+          # Installers and signatures before the feeds: an updater that sees a feed must find them.
+          for f in "Frogg-Next-$version"-* frogg-next-latest.yml frogg-next-latest-linux.yml \
+            frogg-next-latest-mac.yml frogg-next-latest.json; do
             [ -f "$f" ] || continue
             if [ "$CLOBBER" != "true" ] && grep -qx -- "$f" <<<"$existing"; then
               echo "::warning::$f already on $RELEASE_TAG; skipping"
