@@ -129,6 +129,19 @@ function sorter(sort: Prefs["sort"], pinned: (x: Session) => boolean) {
   };
 }
 
+/** Labels A–Z, then No label last; it says how to label when nothing is labelled yet. */
+function orderLabelGroups(groups: Group[]): void {
+  const none = (g: Group) => g.key === "~none";
+  groups.sort((a, b) => Number(none(a)) - Number(none(b)) || a.label.localeCompare(b.label));
+  const rest = groups.find(none);
+  if (rest) {
+    rest.hint =
+      groups.length === 1
+        ? "Nothing is labelled yet. Add labels from a session's menu"
+        : "Sessions without a label";
+  }
+}
+
 /** The scoped, filtered, grouped rows the list shows, plus per-bucket counts for the meter. */
 function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> | null) {
   const sessions = useDaemon((s) => s.sessions);
@@ -212,7 +225,7 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
         if (!ls.length) push("~none", "No label", x);
         for (const l of ls) push(`l:${l}`, l, x);
       }
-      groups.sort((a, b) => a.label.localeCompare(b.label));
+      orderLabelGroups(groups);
     } else {
       for (const o of ORDER) {
         const list = visible.filter((x) => fam.bucketOf(x) === o.b);
@@ -233,7 +246,8 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
     // say it, so rows repeat it only in groupings that do not (state, labels).
     const hostShown = !!sections || !!terminals || (prefs.group === "project" && !chats);
     const hostOf = (x: Session) => {
-      if (!prefs.show.host || hostShown) return undefined;
+      // One host in the list: naming it on every row says nothing.
+      if (!prefs.show.host || hostShown || !visible.some((y) => y.hostId)) return undefined;
       return x.hostId ? hostName(x) : activeName;
     };
     return {
@@ -416,6 +430,23 @@ function GroupView({ g, ctx }: { g: Group; ctx: GroupCtx }) {
       {ctx.merged && g.hostId && (
         <HostTerminals hostId={g.hostId} list={terminals[g.hostId] ?? []} needle={ctx.needle} />
       )}
+    </View>
+  );
+}
+
+/** A row's project in flat groupings: the header's avatar, small, then the name in its hue. */
+function ProjectTag({ name }: { name: string }) {
+  const hue = color[hueOf(name)];
+  return (
+    <View style={s.tag}>
+      <Cut size={3} style={[s.tagAv, { backgroundColor: alpha(hue, 0.16) }]}>
+        <T v="display" style={[s.tagAvT, { color: hue }]}>
+          {(name[0] ?? "?").toUpperCase()}
+        </T>
+      </Cut>
+      <T style={[s.proj, { color: hue }]} numberOfLines={1}>
+        {name}
+      </T>
     </View>
   );
 }
@@ -632,22 +663,12 @@ function Row({
                   subagent
                 </T>
               )}
-              {hasDiff && (
-                <T v="mono" style={s.diff}>
-                  <T v="mono" style={s.add}>{`+${diff.additions}`}</T>{" "}
-                  <T v="mono" style={s.del}>{`-${diff.deletions}`}</T>
-                </T>
-              )}
               {chat && (
                 <T style={s.proj} numberOfLines={1}>
                   {a.model ?? a.provider} · read-only sandbox
                 </T>
               )}
-              {!chat && !inProject && prefs.show.project && (
-                <T style={s.proj} numberOfLines={1}>
-                  {projectName(sess)}
-                </T>
-              )}
+              {!chat && !inProject && prefs.show.project && <ProjectTag name={projectName(sess)} />}
               {!chat && prefs.show.branch && shownBranch && (
                 <T v="mono" numberOfLines={1} style={s.branch}>
                   {shownBranch}
@@ -656,6 +677,12 @@ function Row({
               {!chat && prefs.show.provider && (
                 <T v="mono" numberOfLines={1} style={s.branch}>
                   {a.provider}
+                </T>
+              )}
+              {hasDiff && (
+                <T v="mono" style={s.diff}>
+                  <T v="mono" style={s.add}>{`+${diff.additions}`}</T>{" "}
+                  <T v="mono" style={s.del}>{`-${diff.deletions}`}</T>
                 </T>
               )}
               {labels.map((l) => (
@@ -878,6 +905,9 @@ const s = StyleSheet.create({
     marginLeft: 18,
   },
   proj: { fontSize: 12, color: color.muted },
+  tag: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 },
+  tagAv: { width: 14, height: 14, alignItems: "center", justifyContent: "center" },
+  tagAvT: { fontSize: 9, fontWeight: "600" },
   host: { fontSize: 11, color: color.faint, flexShrink: 1 },
   hostLine: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 3, marginLeft: 18 },
   diff: { fontSize: 11 },
