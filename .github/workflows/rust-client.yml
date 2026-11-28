@@ -267,6 +267,22 @@ jobs:
             echo "keyAlias=$alias"
             echo "keyPassword=$key_pw"
           } > "$props"
+      # Without these Gradle falls back to versionName 1.0 / versionCode 1, so no build ever
+      # installs over another. The code must rise per release, pre-release counter included:
+      # maj*10^7 + min*10^5 + patch*10^3 + N (a plain release takes N=999, above its betas).
+      - name: Stamp Android version
+        working-directory: apps/client/src-tauri
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
+          if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[a-z]+\.([0-9]+))?$ ]]; then
+            echo "::error::Unexpected client version '$version'"; exit 1
+          fi
+          n=${BASH_REMATCH[5]:-999}
+          code=$(( BASH_REMATCH[1]*10000000 + BASH_REMATCH[2]*100000 + BASH_REMATCH[3]*1000 + n ))
+          echo "Android versionName $version, versionCode $code"
+          jq --arg v "$version" --argjson c "$code" \
+            '.version = $v | .bundle.android = ((.bundle.android // {}) + {versionCode: $c})' \
+            tauri.conf.json > tauri.conf.json.tmp && mv tauri.conf.json.tmp tauri.conf.json
       - name: Build APK
         working-directory: apps/client/src-tauri
         run: |
