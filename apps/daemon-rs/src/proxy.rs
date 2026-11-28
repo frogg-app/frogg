@@ -61,8 +61,14 @@ impl Upstream {
                 format!("frogg.bearer.{token}").parse()?,
             );
         }
+        // The Node daemon is a trusted loopback peer and sends whole snapshots (a big
+        // timeline or diff runs past tungstenite's 16 MiB frame default), so its frames
+        // are not size-capped here.
+        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        config.max_message_size = None;
+        config.max_frame_size = None;
         // disable_nagle: request/response frames must not wait on delayed ACKs.
-        let (stream, _) = tokio_tungstenite::connect_async_with_config(request, None, true)
+        let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
             .await
             .with_context(|| format!("dialing upstream daemon at {url}"))?;
         Ok(Self { stream })
@@ -75,7 +81,10 @@ impl Upstream {
         };
         match self.stream.send(message).await {
             Ok(()) => SendOutcome::Delivered,
-            Err(_) => SendOutcome::Disconnected,
+            Err(err) => {
+                tracing::warn!(%err, "send to the Node daemon failed");
+                SendOutcome::Disconnected
+            }
         }
     }
 
@@ -91,7 +100,11 @@ impl Upstream {
                         frame.map(|f| (u16::from(f.code), f.reason.into_owned())),
                     )
                 }
-                Some(Err(_)) | None => return Received::Closed(None),
+                Some(Err(err)) => {
+                    tracing::warn!(%err, "read from the Node daemon failed");
+                    return Received::Closed(None);
+                }
+                None => return Received::Closed(None),
                 Some(Ok(_)) => continue,
             }
         }
