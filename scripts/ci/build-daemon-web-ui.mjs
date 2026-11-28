@@ -10,13 +10,13 @@ import { constants as zlibConstants, createBrotliCompress, createGzip } from "no
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
-// The daemon's web UI is Frogg Next's Rust client (apps/client/ui, a Trunk build). `--app ui`
-// packages the classic Expo export (apps/ui) instead.
+// `--app client` packages Frogg Next's Rust client (apps/client/ui, a Trunk build): what a
+// -next.N daemon bundle serves. The default, `--app ui`, packages the classic Expo export (apps/ui).
 const APPS = {
   client: path.join(REPO_ROOT, "apps", "client", "ui", "dist"),
   ui: path.join(REPO_ROOT, "apps", "ui", "dist"),
 };
-const SOURCE_DIST = APPS.client;
+const SOURCE_DIST = APPS.ui;
 const TARGET_DIST = path.join(REPO_ROOT, "packages", "server", "dist", "server", "web-ui");
 const COMPRESS_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".svg", ".map", ".wasm"]);
 
@@ -189,7 +189,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       "skip-export": { type: "boolean", default: false },
-      app: { type: "string", default: "client" },
+      app: { type: "string", default: "ui" },
     },
   });
   if (!Object.hasOwn(APPS, values.app)) throw new Error("--app must be client or ui");
