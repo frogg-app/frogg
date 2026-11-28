@@ -17,7 +17,7 @@ import { useHosts } from "../daemon/hosts";
 import { parseQuestions } from "./chat/QuestionCard";
 import { answerPermission, connect, useDaemon, useOtherHostSessions } from "../daemon/store";
 import { bucketOf, type Bucket, type Session } from "../daemon/types";
-import { alpha, anim, color, ease, font, motion, web } from "../theme/tokens";
+import { alpha, anim, color, ease, font, motion, scheme, web } from "../theme/tokens";
 import { useUi } from "../ui-store";
 import { ago } from "../util";
 import { Button } from "./Button";
@@ -100,13 +100,28 @@ export function telling(branch: string | null, title: string): string | null {
   return t === branch.toLowerCase() ? null : branch;
 }
 
-const HUES = ["cyan", "violet", "amber", "mint", "coral"] as const;
+/** HSL to #rrggbb, so the tint helpers (which take hex) can wash it. */
+function hsl(h: number, s: number, l: number): string {
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12;
+    const c = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(c * 255)
+      .toString(16)
+      .padStart(2, "0");
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
 
-/** A stable accent per project name, so a project keeps its colour across hosts and reloads. */
-export function hueOf(name: string): (typeof HUES)[number] {
+/**
+ * A stable accent per project name, so a project keeps its colour across hosts and reloads.
+ * Hashed onto 24 hues (not the five status colours), so neighbours rarely match.
+ */
+export function hueOf(name: string): string {
   let h = 0;
   for (let i = 0; i < name.length; i += 1) h = (h * 31 + name.charCodeAt(i)) | 0;
-  return HUES[Math.abs(h) % HUES.length];
+  const light = scheme === "light";
+  return hsl((Math.abs(h) % 24) * 15, light ? 0.55 : 0.6, light ? 0.4 : 0.68);
 }
 
 const branchOf = (x: Session) =>
@@ -127,6 +142,21 @@ function sorter(sort: Prefs["sort"], pinned: (x: Session) => boolean) {
     const key = sort === "created" ? "createdAt" : "updatedAt";
     return Date.parse(b.agent[key]) - Date.parse(a.agent[key]);
   };
+}
+
+/** A workspace's diff is its own, not each session's: the keys of its first row per group. */
+function firstOfWorkspace(groups: Group[]): Set<string> {
+  const rows = new Set<string>();
+  for (const g of groups) {
+    const seen = new Set<string>();
+    for (const x of g.list) {
+      const ws = x.agent.workspaceId;
+      if (ws && seen.has(ws)) continue;
+      if (ws) seen.add(ws);
+      rows.add(sessionKey(x));
+    }
+  }
+  return rows;
 }
 
 /** Labels A–Z, then No label last; it says how to label when nothing is labelled yet. */
@@ -235,6 +265,7 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
     const activeId = useHosts.getState().activeId;
     const activeName = hosts.find((h) => h.id === activeId)?.name;
     for (const g of groups) g.list = withKids(g.list);
+    const diffRows = firstOfWorkspace(groups);
     // Separate by host: one section per host around the grouping. A single host gets no
     // section header (it would only repeat the one name), so the list looks as it did.
     const split =
@@ -258,6 +289,7 @@ function useListModel(needle: string, terminals: Record<string, TerminalInfo[]> 
       scopeName: scopeName(dir),
       hostOf,
       nested,
+      diffRows,
     };
   }, [sessions, others, hosts, dir, needle, terminals]);
 }
@@ -292,6 +324,7 @@ export function SessionList() {
     scopeName: name,
     hostOf,
     nested,
+    diffRows,
   } = useListModel(needle, merged ? terminals : null);
   const terminalCount = merged ? Object.values(terminals).reduce((n, l) => n + l.length, 0) : 0;
   // Sub-work is read from the active host, so only its own sessions are asked about.
@@ -309,8 +342,8 @@ export function SessionList() {
   const chats = scope === "chats";
   const history = scope === "archived";
   const ctx = useMemo<GroupCtx>(
-    () => ({ chats, hostOf, nested, openMenu, merged, terminals, needle }),
-    [chats, hostOf, nested, openMenu, merged, terminals, needle],
+    () => ({ chats, hostOf, nested, diffRows, openMenu, merged, terminals, needle }),
+    [chats, hostOf, nested, diffRows, openMenu, merged, terminals, needle],
   );
   let body: ReactNode;
   if (history) body = <HistoryList />;
@@ -388,6 +421,7 @@ export function SessionList() {
 interface GroupCtx {
   chats: boolean;
   hostOf: (x: Session) => string | undefined;
+  diffRows: Set<string>;
   nested: ReadonlySet<string>;
   openMenu: (id: string, r: Rect) => void;
   merged: boolean;
@@ -424,6 +458,7 @@ function GroupView({ g, ctx }: { g: Group; ctx: GroupCtx }) {
           host={ctx.hostOf(sess)}
           nested={ctx.nested.has(sessionKey(sess))}
           inProject={!!g.project}
+          showDiff={ctx.diffRows.has(sessionKey(sess))}
           onMenu={ctx.openMenu}
         />
       ))}
@@ -436,7 +471,7 @@ function GroupView({ g, ctx }: { g: Group; ctx: GroupCtx }) {
 
 /** A row's project in flat groupings: the header's avatar, small, then the name in its hue. */
 function ProjectTag({ name }: { name: string }) {
-  const hue = color[hueOf(name)];
+  const hue = hueOf(name);
   return (
     <View style={s.tag}>
       <Cut size={3} style={[s.tagAv, { backgroundColor: alpha(hue, 0.16) }]}>
@@ -453,7 +488,7 @@ function ProjectTag({ name }: { name: string }) {
 
 /** A project group's header: a chamfered letter avatar in the project's hue, then its name. */
 function ProjectHead({ name, host, count }: { name: string; host?: string; count: number }) {
-  const hue = color[hueOf(name)];
+  const hue = hueOf(name);
   const tint = useMemo(
     () => ({ bg: { backgroundColor: alpha(hue, 0.16) }, fg: { color: hue } }),
     [hue],
@@ -568,6 +603,7 @@ function Row({
   chat,
   host,
   nested,
+  showDiff,
   inProject,
   onMenu,
 }: {
@@ -575,6 +611,8 @@ function Row({
   chat: boolean;
   /** Under a project header, which already names the project. */
   inProject?: boolean;
+  /** Draw the workspace diff stat (only its first row in a group does). */
+  showDiff?: boolean;
   /** Another host's subagent, drawn indented under its parent's row. */
   nested?: boolean;
   /** Host name, shown when the list mixes sessions from several hosts. */
@@ -620,7 +658,7 @@ function Row({
   const labels = prefs.show.labels ? (ws?.labels ?? []) : [];
   const shownBranch = prefs.title === "branch" ? null : telling(branch, title);
   const diff = ws?.diffStat;
-  const hasDiff = !!diff && (diff.additions > 0 || diff.deletions > 0);
+  const hasDiff = showDiff && !!diff && (diff.additions > 0 || diff.deletions > 0);
   return (
     <View ref={ref} collapsable={false}>
       <Pressable onPress={open} onLongPress={longPress} delayLongPress={350}>
