@@ -2,8 +2,8 @@
 //! is unit-tested on the host; the Android glue lives in `android_updates.rs`.
 //!
 //! Every `-next.N` release of the Rust client (`.github/workflows/rust-client.yml`,
-//! `scripts/release/rust-client-assets.mjs`) carries `Frogg-Next-RS-<version>-android-universal.apk`
-//! and `Frogg-Next-RS-<version>-SHA256SUMS` (`<hex>  <name>` lines). GitHub also reports a
+//! `scripts/release/rust-client-assets.mjs`) carries `Frogg-Next-<version>-android-universal.apk`
+//! and `Frogg-Next-<version>-SHA256SUMS` (`<hex>  <name>` lines). GitHub also reports a
 //! `sha256:<hex>` digest per asset; either is accepted, and the APK is refused without one.
 //! The channel follows the installed build, as on desktop: a prerelease install only takes
 //! prereleases, a stable install only stable releases.
@@ -11,7 +11,7 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-pub const PREFIX: &str = "Frogg-Next-RS";
+pub const PREFIX: &str = "Frogg-Next";
 const APK_SUFFIX: &str = "-android-universal.apk";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -197,11 +197,11 @@ mod tests {
         assert_eq!(up.version, v("1.6.14-next.10"));
         assert_eq!(
             up.name,
-            "Frogg-Next-RS-1.6.14-next.10-android-universal.apk"
+            "Frogg-Next-1.6.14-next.10-android-universal.apk"
         );
         assert_eq!(
             up.sums_url.as_deref(),
-            Some("https://example.test/Frogg-Next-RS-1.6.14-next.10-SHA256SUMS")
+            Some("https://example.test/Frogg-Next-1.6.14-next.10-SHA256SUMS")
         );
         assert_eq!(
             select(&releases, &v("1.6.14")).unwrap().version,
@@ -244,13 +244,13 @@ mod tests {
         let a = "a".repeat(64);
         let b = "b".repeat(64);
         let sums = format!(
-            "{a}  Frogg-Next-RS-1-linux-x64.deb\n{b} *Frogg-Next-RS-1-android-universal.apk\n"
+            "{a}  Frogg-Next-1-linux-x64.deb\n{b} *Frogg-Next-1-android-universal.apk\n"
         );
         assert_eq!(
-            sum_for(&sums, "Frogg-Next-RS-1-android-universal.apk"),
+            sum_for(&sums, "Frogg-Next-1-android-universal.apk"),
             Some(b)
         );
-        assert_eq!(sum_for(&sums, "Frogg-Next-RS-1-linux-x64.deb"), Some(a));
+        assert_eq!(sum_for(&sums, "Frogg-Next-1-linux-x64.deb"), Some(a));
         assert_eq!(sum_for(&sums, "missing.apk"), None);
     }
 

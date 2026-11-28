@@ -2,7 +2,7 @@
 //!
 //! Same UI contract as desktop (`updates.rs`): the `update_*` commands and an [`UpdateState`] on
 //! [`STATE_EVENT`], with `mode` "apk". A check finds the newest `-next.N` (or stable) release of
-//! this install's channel carrying `Frogg-Next-RS-<v>-android-universal.apk` ([`crate::apk`]); the
+//! this install's channel carrying `Frogg-Next-<v>-android-universal.apk` ([`crate::apk`]); the
 //! download streams into the cache with progress, is checked against the release's size and
 //! sha256 (GitHub's asset digest, else the release's SHA256SUMS) and only then is renamed into
 //! place. Installing hands it to the system installer through the app's FileProvider
@@ -57,11 +57,11 @@ pub struct Updates {
     busy: Mutex<bool>,
 }
 
-/// The Kotlin side (`app.frogg.next.rs.UpdaterPlugin`) as a plugin, plus the update state.
+/// The Kotlin side (`app.frogg.next.UpdaterPlugin`) as a plugin, plus the update state.
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("frogg-apk-updater")
         .setup(|app, api| {
-            let handle = api.register_android_plugin("app.frogg.next.rs", "UpdaterPlugin")?;
+            let handle = api.register_android_plugin("app.frogg.next", "UpdaterPlugin")?;
             app.manage(Native(handle));
             app.manage(Updates::default());
             Ok(())
@@ -121,7 +121,7 @@ fn http() -> Result<reqwest::Client, String> {
     .with_root_certificates(roots)
     .with_no_client_auth();
     reqwest::Client::builder()
-        .user_agent("frogg-next-rs-updater")
+        .user_agent("frogg-next-updater")
         .use_preconfigured_tls(tls)
         .build()
         .map_err(|e| e.to_string())
@@ -326,7 +326,7 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         native
             .run_mobile_plugin::<()>("openInstallSettings", ())
             .map_err(|e| e.to_string())?;
-        return Err("Allow Frogg Next RS to install apps, then press Install again.".into());
+        return Err("Allow Frogg Next to install apps, then press Install again.".into());
     }
     native
         .run_mobile_plugin::<()>(

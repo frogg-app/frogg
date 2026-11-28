@@ -14,7 +14,7 @@
 //! - `pick_files { multiple }` → `[{ name, mime, size, base64 }]`
 //! - `save_text { name, text }` → false when the save dialog was cancelled
 //! - `clipboard_write { text }`, `clipboard_read` → string
-//! - `take_pending_link` → the `frogg-next-rs://` link that launched or reached the app, if any;
+//! - `take_pending_link` → the `frogg-next://` link that launched or reached the app, if any;
 //!   later links arrive as the `frogg://open-url` event (payload: the url string)
 //! - `update_check` → `UpdateState`, `update_state` → the last one, `update_download`,
 //!   `update_install` (desktop only); changes arrive as the `frogg://update-state` event
@@ -43,7 +43,7 @@ mod windows;
 use windows::Shell;
 
 /// The pairing-link scheme this app registers (beside Frogg Next's `frogg-next`).
-pub const SCHEME: &str = "frogg-next-rs";
+pub const SCHEME: &str = "frogg-next";
 /// Event carrying a deep link to the UI.
 pub const OPEN_URL_EVENT: &str = "frogg://open-url";
 /// Largest attachment `pick_files` reads into memory.
@@ -469,5 +469,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Frogg Next RS");
+        .expect("error while running Frogg Next");
 }

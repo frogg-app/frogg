@@ -1,4 +1,4 @@
-package app.frogg.next.rs
+package app.frogg.next
 
 import android.app.Activity
 import android.content.Intent

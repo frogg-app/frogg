@@ -93,7 +93,7 @@ impl WindowTheme {
 #[derive(Default)]
 pub struct Shell {
     pub theme: Mutex<Option<WindowTheme>>,
-    /// A `frogg-next-rs://` link that arrived before the UI asked for it.
+    /// A `frogg-next://` link that arrived before the UI asked for it.
     pub pending_link: Mutex<Option<String>>,
 }
 
@@ -181,7 +181,7 @@ pub fn create_window<R: Runtime>(
     query.extend_from_slice(route);
     let url = WebviewUrl::App(format!("index.html?{}", encode_query(&query)).into());
     let builder = WebviewWindowBuilder::new(app, label, url)
-        .title("Frogg Next RS")
+        .title("Frogg Next")
         .background_color(window_theme(app).bg_color());
     let handle = app.clone();
     let builder = builder.on_navigation(move |url| {
@@ -285,8 +285,8 @@ mod tests {
     #[test]
     fn query_is_encoded() {
         assert_eq!(
-            encode_query(&[("pair", "frogg-next-rs://pair?x=1")]),
-            "pair=frogg-next-rs%3A%2F%2Fpair%3Fx%3D1"
+            encode_query(&[("pair", "frogg-next://pair?x=1")]),
+            "pair=frogg-next%3A%2F%2Fpair%3Fx%3D1"
         );
     }
 }

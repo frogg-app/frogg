@@ -1,12 +1,18 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Frogg Next RS",
-  "mainBinaryName": "frogg-next-rs",
-  "identifier": "app.frogg.next.rs",
+  "productName": "Frogg Next",
+  "mainBinaryName": "frogg-next",
+  "identifier": "app.frogg.next",
   "build": {
-    "beforeDevCommand": { "script": "trunk serve", "cwd": "../ui" },
+    "beforeDevCommand": {
+      "script": "trunk serve",
+      "cwd": "../ui"
+    },
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": { "script": "trunk build --release", "cwd": "../ui" },
+    "beforeBuildCommand": {
+      "script": "trunk build --release",
+      "cwd": "../ui"
+    },
     "frontendDist": "../ui/dist"
   },
   "app": {
@@ -14,7 +20,9 @@
     "windows": [],
     "security": {
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws: wss: http: https:; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'",
-      "dangerousDisableAssetCspModification": ["style-src"]
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
     }
   },
   "bundle": {
@@ -22,7 +30,7 @@
     "targets": "all",
     "publisher": "Frogg",
     "category": "DeveloperTool",
-    "shortDescription": "Frogg Next RS",
+    "shortDescription": "Frogg Next",
     "createUpdaterArtifacts": false,
     "icon": [
       "icons/32x32.png",
@@ -32,21 +40,43 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
-    "android": { "minSdkVersion": 29 },
-    "windows": { "nsis": { "installMode": "currentUser" } },
-    "macOS": { "signingIdentity": "-" }
+    "android": {
+      "minSdkVersion": 29
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    },
+    "macOS": {
+      "signingIdentity": "-"
+    }
   },
   "plugins": {
     "deep-link": {
-      "desktop": { "schemes": ["frogg-next-rs"] },
-      "mobile": [{ "scheme": ["frogg-next-rs"], "appLink": false }]
+      "desktop": {
+        "schemes": [
+          "frogg-next"
+        ]
+      },
+      "mobile": [
+        {
+          "scheme": [
+            "frogg-next"
+          ],
+          "appLink": false
+        }
+      ]
     },
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkzNzhDMjMyQUZBMjdDMzgKUldRNGZLS3ZNc0o0a3p3MWFBTSswYlpOU0lZOGNCNW83cW1QSnlnZzdSYWcxVEZaVm4ySUlkR2kK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdBNjI1OUM3MTcxQTZDMTQKUldRVWJCb1h4MWxpZXNFZWRaclFtRDJZZmRtWEZEWVJQODkwa0ZmOVJtdURxKys5L0tpQ2FUVkIK",
       "endpoints": [
-        "https://github.com/frogg-app/frogg/releases/latest/download/frogg-next-rs-latest.json"
+        "https://github.com/frogg-app/frogg/releases/latest/download/frogg-next-latest.json"
       ],
-      "windows": { "installMode": "passive" }
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

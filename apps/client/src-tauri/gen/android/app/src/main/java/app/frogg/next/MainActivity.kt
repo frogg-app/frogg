@@ -1,4 +1,4 @@
-package app.frogg.next.rs
+package app.frogg.next
 
 import android.content.Intent
 import android.net.Uri
@@ -11,7 +11,7 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : TauriActivity() {
   /**
    * Text shared from another app (ACTION_SEND text/plain) arrives as a
-   * `frogg-next-rs://share?text=…` deep link, so the deep-link plugin hands it to the UI, which
+   * `frogg-next://share?text=…` deep link, so the deep-link plugin hands it to the UI, which
    * opens a new session with it as the prompt.
    */
   private fun asShareLink(intent: Intent?): Intent? {
@@ -21,7 +21,7 @@ class MainActivity : TauriActivity() {
       intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
     ).filter { it.isNotBlank() }.distinct().joinToString("\n\n")
     if (text.isBlank()) return intent
-    return Intent(Intent.ACTION_VIEW, Uri.parse("frogg-next-rs://share?text=" + Uri.encode(text)))
+    return Intent(Intent.ACTION_VIEW, Uri.parse("frogg-next://share?text=" + Uri.encode(text)))
   }
 
   override fun onNewIntent(intent: Intent) {
