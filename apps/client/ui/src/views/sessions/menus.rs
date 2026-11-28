@@ -229,7 +229,8 @@ pub fn project_id_of(s: &Session, d: &Directory) -> Option<String> {
     let key = s.project.as_ref().map(|p| p.project_key.clone())?;
     d.projects.with(|ps| {
         ps.iter()
-            .find(|p| p.project_key.as_deref() == Some(key.as_str()))
+            // Daemons send the project id in `projectKey`, older ones the project's own key.
+            .find(|p| p.project_id == key || p.project_key.as_deref() == Some(key.as_str()))
             .map(|p| p.project_id.clone())
     })
 }
@@ -476,6 +477,13 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     options=titles.clone()
                     value=Signal::derive(move || l.prefs.with(|p| p.title.clone()))
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.title = v))
+                />
+            </div>
+            <div class="pop-line">
+                <span>"Separate by host"</span>
+                <Toggle
+                    value=Signal::derive(move || l.prefs.with(|p| p.by_host))
+                    on_change=Callback::new(move |v| l.prefs.update(|p| p.by_host = v))
                 />
             </div>
             <span class="t-label pop-head">"Show"</span>

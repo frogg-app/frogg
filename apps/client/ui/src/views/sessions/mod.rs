@@ -43,6 +43,138 @@ struct Group {
     label: String,
     hint: Option<&'static str>,
     list: Vec<Item>,
+    /// Grouped by project: the project's name, drawn as an avatar and a readable header.
+    project: Option<String>,
+    /// The project's host, named once in its header when the list spans several hosts.
+    host: Option<String>,
+}
+
+/// "Separate by host": one collapsible section per host around the chosen grouping.
+#[derive(Debug, Clone, PartialEq)]
+struct Section {
+    /// Host id (the active host's sessions are keyed by its id too).
+    key: String,
+    name: String,
+    count: usize,
+    groups: Vec<Group>,
+}
+
+/// Branch names that say nothing beyond "the default checkout".
+const PLAIN_BRANCHES: [&str; 4] = ["main", "master", "trunk", "develop"];
+
+/// The branch, only when it tells the reader something the title does not.
+pub fn telling(branch: Option<&str>, title: &str) -> Option<String> {
+    let b = branch?;
+    if b.is_empty() || PLAIN_BRANCHES.contains(&b) || title.to_lowercase() == b.to_lowercase() {
+        return None;
+    }
+    Some(b.to_owned())
+}
+
+/// HSL (h in degrees, s and l in 0..1) to `#rrggbb`, rounded as ui-next does.
+fn hsl(h: f64, s: f64, l: f64) -> String {
+    let a = s * l.min(1.0 - l);
+    let f = |n: f64| {
+        let k = (n + h / 30.0) % 12.0;
+        let c = l - a * (k - 3.0).min(9.0 - k).min(1.0).max(-1.0);
+        // JS Math.round: halves round up.
+        (c * 255.0 + 0.5).floor() as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", f(0.0), f(8.0), f(4.0))
+}
+
+/// A stable accent per project name (ui-next `hueOf`), hashed onto 24 hues so neighbours rarely
+/// match. Hashes UTF-16 code units with JS int32 wrap-around so colours match ui-next exactly.
+pub fn hue_of(name: &str, light: bool) -> String {
+    let mut h: i32 = 0;
+    for u in name.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u as i32);
+    }
+    let idx = (h as i64).abs() % 24;
+    hsl(
+        (idx * 15) as f64,
+        if light { 0.55 } else { 0.6 },
+        if light { 0.4 } else { 0.68 },
+    )
+}
+
+fn hue(name: &str) -> String {
+    hue_of(name, crate::state::get().theme.scheme() == "light")
+}
+
+/// A workspace's diff is its own, not each session's: the keys of its first row per group.
+fn first_of_workspace(groups: &[Group]) -> HashSet<String> {
+    let mut rows = HashSet::new();
+    for g in groups {
+        let mut seen = HashSet::new();
+        for x in &g.list {
+            if let Some(ws) = x.s.workspace_id() {
+                if !seen.insert(ws) {
+                    continue;
+                }
+            }
+            rows.insert(x.key());
+        }
+    }
+    rows
+}
+
+/// Labels A-Z, then No label last; it says how to label when nothing is labelled yet.
+fn order_label_groups(groups: &mut [Group]) {
+    groups.sort_by(|a, b| {
+        (a.key == "~none")
+            .cmp(&(b.key == "~none"))
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
+    let only = groups.len() == 1;
+    if let Some(g) = groups.iter_mut().find(|g| g.key == "~none") {
+        g.hint = Some(if only {
+            "Nothing is labelled yet. Add labels from a session's menu"
+        } else {
+            "Sessions without a label"
+        });
+    }
+}
+
+/// Splits groups into one section per host, the active host first, then the rest by name.
+fn split_by_host(groups: &[Group], active: &str, name_of: &dyn Fn(&str) -> String) -> Vec<Section> {
+    let mut out: Vec<Section> = Vec::new();
+    for g in groups {
+        let mut parts: Vec<(String, Vec<Item>)> = Vec::new();
+        for x in &g.list {
+            let id = x.host.clone().unwrap_or_else(|| active.to_owned());
+            match parts.iter_mut().find(|(k, _)| *k == id) {
+                Some((_, l)) => l.push(x.clone()),
+                None => parts.push((id, vec![x.clone()])),
+            }
+        }
+        for (id, list) in parts {
+            let i = match out.iter().position(|s| s.key == id) {
+                Some(i) => i,
+                None => {
+                    out.push(Section {
+                        key: id.clone(),
+                        name: name_of(&id),
+                        count: 0,
+                        groups: Vec::new(),
+                    });
+                    out.len() - 1
+                }
+            };
+            out[i].count += list.len();
+            out[i].groups.push(Group {
+                key: format!("{id}|{}", g.key),
+                list,
+                ..g.clone()
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        (b.key == active)
+            .cmp(&(a.key == active))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
 }
 
 const ORDER: [(Bucket, &str, &str); 5] = [
@@ -66,8 +198,12 @@ struct Model {
     groups: Vec<Group>,
     counts: HashMap<Bucket, usize>,
     total: usize,
-    /// Rows name their host: sessions from more than one host share the list.
-    mixed: bool,
+    /// Separate by host, when the list spans more than one host.
+    sections: Option<Vec<Section>>,
+    /// Rows carry a host line (Show > Host, several hosts, not already named by a header).
+    row_host: bool,
+    /// Keys of the rows that draw their workspace's diff stat.
+    diff_rows: HashSet<String>,
 }
 
 fn scope_name(scope: &str, d: &Directory) -> String {
@@ -138,7 +274,6 @@ fn model(needle: &str) -> Model {
             nested: false,
         })
         .collect();
-    let mut others = 0;
     if scope == "all" {
         let ids: Vec<String> = app.agents.by_host.with(|m| m.keys().cloned().collect());
         for h in ids {
@@ -146,7 +281,6 @@ fn model(needle: &str) -> Model {
                 continue;
             }
             for s in app.agents.list(Some(&h)) {
-                others += 1;
                 pool.push(Item {
                     host: Some(h.clone()),
                     s,
@@ -251,38 +385,55 @@ fn model(needle: &str) -> Model {
             .unwrap_or_else(|| "host".into())
     };
     let mut groups: Vec<Group> = Vec::new();
-    let mut push = |key: String, label: String, hint: Option<&'static str>, x: Item| {
+    let multi_host = visible.iter().any(|(_, x)| x.host.is_some());
+    let active_name = app.hosts.active().map(|h| h.name);
+    let mut push = |key: String,
+                    label: String,
+                    hint: Option<&'static str>,
+                    x: Item,
+                    extra: Option<(String, Option<String>)>| {
         if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
             g.list.push(x);
         } else {
+            let (project, host) = extra.map(|(p, h)| (Some(p), h)).unwrap_or((None, None));
             groups.push(Group {
                 key,
                 label,
                 hint,
                 list: vec![x],
+                project,
+                host,
             });
         }
     };
     if chats {
         for (_, x) in &visible {
             let g = age_group(&x.s.agent.updated_at);
-            push(g.into(), g.into(), None, x.clone());
+            push(g.into(), g.into(), None, x.clone(), None);
         }
     } else if prefs.group == "project" {
+        // With more than one host in the list, every project header names its host, the active
+        // one's included. Host sections already name the host, so the header drops it there.
         for (_, x) in &visible {
             let name = x.s.project_name();
+            let header_host = if prefs.by_host {
+                None
+            } else {
+                match &x.host {
+                    Some(h) => Some(host_name(h)),
+                    None if multi_host => active_name.clone(),
+                    None => None,
+                }
+            };
+            let extra = Some((name.clone(), header_host));
             match &x.host {
-                Some(h) => push(
-                    format!("{h}:{name}"),
-                    format!("{name} · {}", host_name(h)),
-                    None,
-                    x.clone(),
-                ),
+                Some(h) => push(format!("{h}:{name}"), name, None, x.clone(), extra),
                 None => push(
                     menus::project_id_of(&x.s, &d).unwrap_or_else(|| name.clone()),
                     name,
                     None,
                     x.clone(),
+                    extra,
                 ),
             }
         }
@@ -291,18 +442,18 @@ fn model(needle: &str) -> Model {
         for (_, x) in &visible {
             let ls = labels_of(&x.s);
             if ls.is_empty() {
-                push("~none".into(), "No label".into(), None, x.clone());
+                push("~none".into(), "No label".into(), None, x.clone(), None);
             }
             for l in ls {
-                push(format!("l:{l}"), l.clone(), None, x.clone());
+                push(format!("l:{l}"), l.clone(), None, x.clone(), None);
             }
         }
-        groups.sort_by_key(|a| a.label.to_lowercase());
+        order_label_groups(&mut groups);
     } else {
         for (b, label, hint) in ORDER {
             for (r, x) in &visible {
                 if worst.get(r).copied().unwrap_or(4) == b.rank() {
-                    push(b.id().into(), label.into(), Some(hint), x.clone());
+                    push(b.id().into(), label.into(), Some(hint), x.clone(), None);
                 }
             }
         }
@@ -318,11 +469,21 @@ fn model(needle: &str) -> Model {
             }
         }
     }
+    let diff_rows = first_of_workspace(&groups);
+    let active_id = active.clone().unwrap_or_default();
+    let sections = (prefs.by_host && !chats)
+        .then(|| split_by_host(&groups, &active_id, &host_name))
+        .filter(|s| s.len() > 1);
+    // The host is named once: sections and project headers already say it, so rows repeat it
+    // only in groupings that do not (attention, labels), and only when several hosts list.
+    let host_shown = sections.is_some() || (prefs.group == "project" && !chats);
     Model {
         groups,
         counts,
         total,
-        mixed: others > 0 && scope == "all",
+        sections,
+        row_host: prefs.show.host && !host_shown && multi_host,
+        diff_rows,
     }
 }
 
@@ -450,43 +611,21 @@ pub fn SessionList() -> impl IntoView {
                         <span class="t-mono kbd">"/"</span>
                     </div>
                     <div class="panel-scroll">
-                        <For
-                            each=move || m.get().groups
-                            key=|g| (g.key.clone(), g.list.iter().map(|x| x.key()).collect::<Vec<_>>().join(","))
-                            children=move |g| {
-                                let n = g.list.len();
-                                view! {
-                                    <div class="sgroup">
-                                        <div class="sgroup-head">
-                                            <span class="sgroup-text">
-                                                <span class="t-label">{g.label.clone()}</span>
-                                                {g.hint.map(|h| view! { <span class="sgroup-hint">{h}</span> })}
-                                            </span>
-                                            <span class="t-mono group-count">{n}</span>
-                                        </div>
-                                        <For
-                                            each=move || g.list.clone()
-                                            key=|x| x.key()
-                                            children=move |x| {
-                                                let key = x.key();
-                                                let item = Memo::new(move |_| {
-                                                    m.with(|m| {
-                                                        m.groups
-                                                            .iter()
-                                                            .flat_map(|g| g.list.iter())
-                                                            .find(|y| y.key() == key)
-                                                            .cloned()
-                                                    })
-                                                });
-                                                let host = x.host.clone().filter(|_| true);
-                                                let mixed = Signal::derive(move || m.with(|m| m.mixed));
-                                                view! { <Row item=item fallback=x chat=chats() mixed=mixed host=host on_menu=on_menu /> }
-                                            }
-                                        />
-                                    </div>
-                                }
+                        {move || match m.with(|m| m.sections.clone()) {
+                            Some(secs) => secs
+                                .into_iter()
+                                .map(|sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> })
+                                .collect_view()
+                                .into_any(),
+                            None => view! {
+                                <For
+                                    each=move || m.get().groups
+                                    key=group_key
+                                    children=move |g| view! { <GroupView g=g m=m chat=chats() on_menu=on_menu /> }
+                                />
                             }
-                        />
+                            .into_any(),
+                        }}
                         <Show when=move || m.with(|m| m.groups.is_empty())>
                             <span class="slist-none">"Nothing matches."</span>
                         </Show>
@@ -501,6 +640,164 @@ pub fn SessionList() -> impl IntoView {
             <DisplayMenu at=display_at />
             <SessionMenu at=menu_at agent=menu_agent />
             <sheets::SessionSheets />
+        </div>
+    }
+}
+
+fn group_key(g: &Group) -> (String, String) {
+    (
+        g.key.clone(),
+        g.list.iter().map(|x| x.key()).collect::<Vec<_>>().join(","),
+    )
+}
+
+#[component]
+fn GroupView(
+    g: Group,
+    m: Memo<Model>,
+    chat: bool,
+    on_menu: Callback<(String, At)>,
+) -> impl IntoView {
+    let n = g.list.len();
+    let head = match g.project.clone() {
+        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n /> }.into_any(),
+        None => view! {
+            <div class="sgroup-head">
+                <span class="sgroup-text">
+                    <span class="t-label">{g.label.clone()}</span>
+                    {g.hint.map(|h| view! { <span class="sgroup-hint">{h}</span> })}
+                </span>
+                <span class="t-mono group-count">{n}</span>
+            </div>
+        }
+        .into_any(),
+    };
+    let in_project = g.project.is_some();
+    view! {
+        <div class="sgroup">
+            {head}
+            <For
+                each=move || g.list.clone()
+                key=|x| x.key()
+                children=move |x| {
+                    let key = x.key();
+                    let k2 = key.clone();
+                    let item = Memo::new(move |_| {
+                        m.with(|m| {
+                            m.groups
+                                .iter()
+                                .flat_map(|g| g.list.iter())
+                                .find(|y| y.key() == key)
+                                .cloned()
+                        })
+                    });
+                    let host = x.host.clone();
+                    let row_host = Signal::derive(move || m.with(|m| m.row_host));
+                    let show_diff = Signal::derive(move || m.with(|m| m.diff_rows.contains(&k2)));
+                    view! {
+                        <Row item=item fallback=x chat=chat row_host=row_host host=host
+                            in_project=in_project show_diff=show_diff on_menu=on_menu />
+                    }
+                }
+            />
+        </div>
+    }
+}
+
+/// The project's first letter on a chamfered tile in its hue (header 22px, row tag 14px).
+#[component]
+fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
+    let h = hue(&name);
+    let letter = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    let style = format!(
+        "--c:{}px;--cut-bg:color-mix(in srgb, {h} 16%, transparent);color:{h}",
+        if small { 3 } else { 5 }
+    );
+    view! {
+        <span class="proj-av cut t-display" class:sm=small style=style aria-hidden="true">{letter}</span>
+    }
+}
+
+/// A project group's header: a chamfered letter avatar in the project's hue, then its name.
+#[component]
+fn ProjectHead(name: String, host: Option<String>, count: usize) -> impl IntoView {
+    view! {
+        <div class="proj-head" role="heading" attr:aria-level="3">
+            <ProjectAvatar name=name.clone() small=false />
+            <span class="t-display proj-name">{name}</span>
+            {host.map(|h| view! {
+                <span class="proj-host">
+                    <Icon ico=Ico::Server size=11.0 class="faint" />
+                    <span class="t-mono proj-host-t">{h}</span>
+                </span>
+            })}
+            <span class="t-mono group-count">{count}</span>
+        </div>
+    }
+}
+
+/// A row's project in flat groupings: the header's avatar, small, then the name in its hue.
+#[component]
+fn ProjectTag(name: String) -> impl IntoView {
+    let h = hue(&name);
+    view! {
+        <span class="proj-tag">
+            <ProjectAvatar name=name.clone() small=true />
+            <span class="srow2-proj" style=format!("color:{h}")>{name}</span>
+        </span>
+    }
+}
+
+#[component]
+fn HostSectionView(
+    sec: Section,
+    m: Memo<Model>,
+    chat: bool,
+    on_menu: Callback<(String, At)>,
+) -> impl IntoView {
+    let l = list::get();
+    let key = StoredValue::new(sec.key.clone());
+    let open = move || {
+        l.prefs
+            .with(|p| !p.collapsed_hosts.contains(&key.get_value()))
+    };
+    let toggle = move |_| {
+        let k = key.get_value();
+        l.prefs.update(|p| {
+            if let Some(i) = p.collapsed_hosts.iter().position(|x| *x == k) {
+                p.collapsed_hosts.remove(i);
+            } else {
+                p.collapsed_hosts.push(k);
+            }
+        })
+    };
+    let groups = StoredValue::new(sec.groups);
+    view! {
+        <div class="host-sec">
+            <button
+                class="host-head"
+                aria-expanded=move || open().to_string()
+                aria-label=format!("{}, {} sessions", sec.name, sec.count)
+                on:click=toggle
+            >
+                <span class="host-chev" class:open=open><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
+                <Icon ico=Ico::Server size=12.0 class="muted" />
+                <span class="host-name">{sec.name.clone()}</span>
+                <span class="t-mono group-count">{sec.count}</span>
+            </button>
+            <Show when=open>
+                <div class="host-body m-enter">
+                    {groups
+                        .get_value()
+                        .into_iter()
+                        .map(|g| view! { <GroupView g=g m=m chat=chat on_menu=on_menu /> })
+                        .collect_view()}
+                </div>
+            </Show>
         </div>
     }
 }
@@ -549,7 +846,7 @@ fn open_on_its_host(host: Option<String>, id: String) {
         app.conn.activate(&h);
     }
     app.ui.set_tool(crate::state::Tool::Sessions);
-    app.ui.select(Some(id));
+    app.ui.open_chat(id);
 }
 
 #[component]
@@ -557,8 +854,13 @@ fn Row(
     item: Memo<Option<Item>>,
     fallback: Item,
     chat: bool,
-    mixed: Signal<bool>,
+    /// Rows carry a host line (several hosts list and no header names them).
+    row_host: Signal<bool>,
     host: Option<String>,
+    /// Under a project header, which already names the project.
+    in_project: bool,
+    /// Draw the workspace diff stat (only its first row in a group does).
+    show_diff: Signal<bool>,
     on_menu: Callback<(String, At)>,
 ) -> impl IntoView {
     let app = crate::state::get();
@@ -587,13 +889,13 @@ fn Row(
     let press_timer = StoredValue::new(None::<TimeoutHandle>);
     let long_fired = StoredValue::new(false);
     let host_label = move || {
-        let h = host.get_value();
-        match h {
-            Some(h) => app.hosts.find(&h).map(|x| x.name),
-            None if mixed.get() => app.hosts.active().map(|x| x.name),
-            None => None,
+        if !row_host.get() {
+            return None;
         }
-        .filter(|_| l.prefs.with(|p| p.show.host) || mixed.get())
+        match host.get_value() {
+            Some(h) => app.hosts.find(&h).map(|x| x.name),
+            None => app.hosts.active().map(|x| x.name),
+        }
     };
     view! {
         <div
@@ -676,22 +978,28 @@ fn Row(
                     if x.nested {
                         out.push(view! { <span class="t-mono srow2-branch">"subagent"</span> }.into_any());
                     }
-                    if let Some(h) = host_label() {
-                        out.push(view! { <span class="t-mono srow2-host">{h}</span> }.into_any());
-                    }
                     if chat {
                         let m = a.model.clone().unwrap_or_else(|| a.provider.clone());
                         out.push(view! { <span class="srow2-proj">{format!("{m} · read-only sandbox")}</span> }.into_any());
                     } else {
-                        if p.show.project {
-                            out.push(view! { <span class="srow2-proj">{x.s.project_name()}</span> }.into_any());
+                        if p.show.project && !in_project {
+                            out.push(view! { <ProjectTag name=x.s.project_name() /> }.into_any());
                         }
-                        if let Some(b) = x.s.branch().filter(|_| p.show.branch && p.title != "branch") {
+                        let title = a.title_or_untitled();
+                        if let Some(b) = telling(x.s.branch().as_deref(), &title).filter(|_| p.show.branch && p.title != "branch") {
                             out.push(view! { <span class="t-mono srow2-branch">{b}</span> }.into_any());
                         }
                         if p.show.provider {
                             out.push(view! { <span class="t-mono srow2-branch">{a.provider.clone()}</span> }.into_any());
                         }
+                    }
+                    if let Some(ds) = ws().and_then(|w| w.diff_stat).filter(|d| show_diff.get() && (d.additions > 0 || d.deletions > 0)) {
+                        out.push(view! {
+                            <span class="t-mono srow2-diff">
+                                <span class="add">{format!("+{}", ds.additions)}</span>" "
+                                <span class="del">{format!("−{}", ds.deletions)}</span>
+                            </span>
+                        }.into_any());
                     }
                     if p.show.labels {
                         for name in ws().map(|w| w.labels).unwrap_or_default() {
@@ -702,6 +1010,12 @@ fn Row(
                     out
                 }}
             </div>
+            {move || host_label().map(|h| view! {
+                <div class="srow2-hostline">
+                    <Icon ico=Ico::Server size=10.0 class="faint" />
+                    <span class="t-mono srow2-host">{h}</span>
+                </div>
+            })}
             {move || {
                 let x = it();
                 (bucket_of(&x.s.agent) == Bucket::Failed)
@@ -758,5 +1072,65 @@ fn Row(
                 })
             }}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hue_matches_ui_next() {
+        // Values from ui-next's `hueOf` (dark, then light scheme).
+        let cases = [
+            ("frogg", "#7cdec6", "#2e9e82"),
+            ("website", "#c67cde", "#822e9e"),
+            (
+                "a-very-long-project-name-that-overflows",
+                "#dec67c",
+                "#9e822e",
+            ),
+            ("Ünïcødé 🐸", "#dede7c", "#9e9e2e"),
+            ("", "#de7c7c", "#9e2e2e"),
+        ];
+        for (name, dark, light) in cases {
+            assert_eq!(hue_of(name, false), dark, "{name} dark");
+            assert_eq!(hue_of(name, true), light, "{name} light");
+        }
+    }
+
+    #[test]
+    fn telling_drops_plain_and_title_branches() {
+        assert_eq!(telling(Some("main"), "Fix it"), None);
+        assert_eq!(telling(Some("develop"), "Fix it"), None);
+        assert_eq!(telling(Some("Fix-It"), "fix-it"), None);
+        assert_eq!(telling(None, "x"), None);
+        assert_eq!(telling(Some("feat/a"), "x").as_deref(), Some("feat/a"));
+    }
+
+    fn g(key: &str, label: &str) -> Group {
+        Group {
+            key: key.into(),
+            label: label.into(),
+            hint: None,
+            list: Vec::new(),
+            project: None,
+            host: None,
+        }
+    }
+
+    #[test]
+    fn no_label_sorts_last_with_a_hint() {
+        let mut gs = vec![g("~none", "No label"), g("l:b", "b"), g("l:a", "a")];
+        order_label_groups(&mut gs);
+        let keys: Vec<_> = gs.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["l:a", "l:b", "~none"]);
+        assert_eq!(gs[2].hint, Some("Sessions without a label"));
+        let mut only = vec![g("~none", "No label")];
+        order_label_groups(&mut only);
+        assert_eq!(
+            only[0].hint,
+            Some("Nothing is labelled yet. Add labels from a session's menu")
+        );
     }
 }

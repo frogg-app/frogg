@@ -12,8 +12,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::components::{Floating, Ico, Icon, StatusGlyph};
-use crate::state::hosts::Host;
 use crate::native::{self, Chrome};
+use crate::state::hosts::Host;
 use crate::state::kbd::kbd;
 use crate::state::{Bucket, Tool};
 

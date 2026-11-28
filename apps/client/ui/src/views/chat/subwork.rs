@@ -800,6 +800,15 @@ impl SubWork {
             now,
             epoch: RwSignal::new(0),
         };
+        let reopened = app.ui.reopened;
+        let detail = this.detail;
+        Effect::new(move |prev: Option<u64>| {
+            let n = reopened.get();
+            if prev.is_some_and(|p| p != n) {
+                detail.set(None);
+            }
+            n
+        });
         // One clock for every ticking label; it only moves while something runs.
         if let Ok(h) = set_interval_with_handle(
             move || {

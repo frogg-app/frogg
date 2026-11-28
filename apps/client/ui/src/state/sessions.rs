@@ -29,7 +29,7 @@ impl Default for Show {
         Self {
             project: true,
             branch: true,
-            host: false,
+            host: true,
             labels: true,
             provider: false,
         }
@@ -49,6 +49,12 @@ pub struct ListPrefs {
     pub label: Option<String>,
     #[serde(rename = "showHidden")]
     pub show_hidden: bool,
+    /// One collapsible section per host, outermost, with `group` nested inside.
+    #[serde(rename = "byHost")]
+    pub by_host: bool,
+    /// Host ids whose section is collapsed.
+    #[serde(rename = "collapsedHosts")]
+    pub collapsed_hosts: Vec<String>,
 }
 
 impl Default for ListPrefs {
@@ -60,6 +66,8 @@ impl Default for ListPrefs {
             show: Show::default(),
             label: None,
             show_hidden: false,
+            by_host: false,
+            collapsed_hosts: Vec::new(),
         }
     }
 }
