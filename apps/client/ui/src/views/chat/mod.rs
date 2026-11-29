@@ -2,6 +2,7 @@
 //! (windowed, bottom-anchored, with load-earlier), pending permissions, the live activity line
 //! and the composer.
 
+mod attention;
 mod chips;
 mod ci_cards;
 mod composer;
@@ -185,16 +186,35 @@ pub fn Chat(
         });
     }
     on_cleanup(drop_listeners);
-    // Opening a session clears its "needs review" mark.
+    // Seen = open in a visible, focused window (ui-next `daemon/attention.ts`): clears "Ready to
+    // review" on open, on returning to the window and on a finish in front of the user; typing
+    // clears it too (below). Permission requests are answered, never marked read. One request per
+    // raised flag (agent + attentionTimestamp) while it is in flight.
+    let window_active = RwSignal::new(attention::window_active());
+    {
+        let update = move || window_active.set(attention::window_active());
+        let a = window_event_listener(leptos::ev::focus, move |_| update());
+        let b = window_event_listener(leptos::ev::blur, move |_| update());
+        let c = window_event_listener(leptos::ev::visibilitychange, move |_| update());
+        on_cleanup(move || {
+            a.remove();
+            b.remove();
+            c.remove();
+        });
+    }
+    let mark_seen = move || {
+        let Some(s) = session.get_untracked() else {
+            return;
+        };
+        if !online.get_untracked() {
+            return;
+        }
+        attention::clear(&s.agent);
+    };
     Effect::new(move |_| {
-        let Some(s) = session.get() else { return };
-        if s.agent.requires_attention == Some(true) && online.get() {
-            if let Some(c) = app.conn.client() {
-                let ids = vec![s.agent.id.clone()];
-                spawn_local(async move {
-                    let _ = c.clear_agent_attention(&ids).await;
-                });
-            }
+        session.track();
+        if online.get() && window_active.get() {
+            mark_seen();
         }
     });
 
@@ -368,6 +388,11 @@ pub fn Chat(
     };
     let phone = app.viewport.form_factor.get_untracked() == crate::theme::layout::FormFactor::Phone;
     let typing = RwSignal::new(false);
+    Effect::new(move |_| {
+        if typing.get() {
+            mark_seen();
+        }
+    });
     let host_for_detail = host.clone();
     view! {
         <div class="chat" class:phone=phone>
