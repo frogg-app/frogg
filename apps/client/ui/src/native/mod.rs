@@ -32,7 +32,7 @@
 //! native::clipboard_write("text").await;
 //! let text = native::clipboard_read().await;
 //!
-//! // Pairing links (`frogg-next-rs://pair…`): the launch link is in `launch().pair`; links that
+//! // Pairing links (`frogg-next://pair…`): the launch link is in `launch().pair`; links that
 //! // arrive while running come through the subscription (also replays one still pending).
 //! native::on_open_url(|url| { /* parse with frogg_client_core pairing */ });
 //!
@@ -198,7 +198,7 @@ pub fn chrome() -> Chrome {
 pub struct Launch {
     /// This machine's daemon (`127.0.0.1:9969`), a hint only: nothing connects without pairing.
     pub daemon: Option<String>,
-    /// A `frogg-next-rs://pair…` link the app was launched with.
+    /// A `frogg-next://pair…` link the app was launched with.
     pub pair: Option<String>,
     /// Set in a popped-out session window: the session to show.
     pub popout: Option<String>,
@@ -540,14 +540,14 @@ pub fn listen(event: &'static str, callback: impl Fn(serde_json::Value) + 'stati
     );
 }
 
-/// Calls `callback` with each `frogg-next-rs://` link the OS hands the running app, starting
+/// Calls `callback` with each `frogg-next://` link the OS hands the running app, starting
 /// with one still pending from before the UI loaded. The launch link is in [`launch`]`().pair`.
-/// The text of a `frogg-next-rs://share?text=…` link: the Android shell turns a share
+/// The text of a `frogg-next://share?text=…` link: the Android shell turns a share
 /// (ACTION_SEND) from another app into one. None for any other link.
 pub fn share_text(url: &str) -> Option<String> {
     let rest = url
-        .strip_prefix("frogg-next-rs://share")
-        .or_else(|| url.strip_prefix("frogg-next-rs:share"))?;
+        .strip_prefix("frogg-next://share")
+        .or_else(|| url.strip_prefix("frogg-next:share"))?;
     let query = rest.strip_prefix('/').unwrap_or(rest).strip_prefix('?')?;
     query
         .split('&')
@@ -709,17 +709,17 @@ mod share_tests {
     #[test]
     fn reads_share_links() {
         assert_eq!(
-            share_text("frogg-next-rs://share?text=fix%20the%20bug%E2%9C%93+now").as_deref(),
+            share_text("frogg-next://share?text=fix%20the%20bug%E2%9C%93+now").as_deref(),
             Some("fix the bug\u{2713} now")
         );
         assert_eq!(
-            share_text("frogg-next-rs://share/?a=1&text=hi").as_deref(),
+            share_text("frogg-next://share/?a=1&text=hi").as_deref(),
             Some("hi")
         );
-        assert_eq!(share_text("frogg-next-rs://share?text=").as_deref(), None);
-        assert_eq!(share_text("frogg-next-rs://pair?x=1"), None);
+        assert_eq!(share_text("frogg-next://share?text=").as_deref(), None);
+        assert_eq!(share_text("frogg-next://pair?x=1"), None);
         assert_eq!(
-            share_text("frogg-next-rs://share?text=100%").as_deref(),
+            share_text("frogg-next://share?text=100%").as_deref(),
             Some("100%")
         );
     }

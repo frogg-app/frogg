@@ -99,14 +99,13 @@ merged (`scripts/release/streams-core.mjs`).
 | `meta`             | Fails unless the tag matches `package.json` and is on its stream's branch (`streams.mjs assert-tag`: `-beta.N` on `main`, `-next.N` on `frogg-next`, stable on `stable`). Requires a green `ci.yml` or `frogg-next.yml` run on the released code. Marks prereleases and picks the release's client from its line: `classic` on stable, `classic-beta` (frogg beta) on `-beta.N`, `frogg-next` on `-next.N` (`none` when the brand's `next.enabled` is off). Detects optional secrets, picks the platform matrix, extracts release notes from `CHANGELOG.md`, creates a **draft** release titled after its client, uploads the install and uninstall scripts |
 | `ui`               | Exports the web UI once (`npm run build:ui`); on `-beta.N` a second time as frogg beta for its desktop. The daemon always packs the stable export |
 | `desktop`          | Stable and `-beta.N` (as frogg beta, `FROGG_BRAND_CHANNEL=beta`). Matrix: Windows x64, Linux x64 (`ubuntu-22.04`), macOS arm64 and x64. Runs `npm run build:desktop -- --target <target>` and uploads installers. Runs the Electron smoke test on the packaged Linux build |
-| `daemon-build`     | Builds the server stack and bundles the shared web UI into the daemon                            |
+| `daemon-build`     | Builds the server stack and bundles the web UI into the daemon: the shared classic export on stable and `-beta.N`, the Rust client's Trunk build (`build:daemon-web-ui -- --app client`) on `-next.N` |
 | `daemon-bundle`    | Full builds: `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win-x64`, `win-arm64`. Core builds: `linux-x64` only. Packs each bundle with a `.sha256` sidecar |
 | `android`          | Stable and `-beta.N` (as frogg beta). Builds the arm64-v8a APK with `scripts/release/build-android-apk.mjs --serial`       |
-| `next-desktop`     | `-next.N` only. Calls `ui-next-desktop.yml`: Frogg Next for Windows x64, macOS arm64 and x64, and Linux (AppImage, deb), with its update feeds and one checksum list (core builds: Windows x64 and macOS arm64 only). Runs a packaged launch smoke test on Linux. See [Frogg Next](#frogg-next) |
-| `next-android`     | `-next.N` only. Calls `ui-next-android.yml`: the Frogg Next arm64 APK                          |
+| `next-rs`          | `-next.N` only. Calls `rust-client.yml`: Frogg Next (the Rust client) for Linux x64 (AppImage, deb), Windows x64 (NSIS) and macOS arm64 (dmg), the universal APK, its update feeds and one checksum list. See [Frogg Next](#frogg-next) |
 | `updater-manifest` | Skipped on a manual `platforms: default` run. Generates `release.json` with the release's `client`. On stable and `-beta.N` it also generates the classic Electron feeds (`electron-latest*.yml` or `electron-beta*.yml`) and `SHA256SUMS-desktop` from the uploaded binaries; on `-next.N` it names Frogg Next's feeds and checksum list. Then runs `verify-release-assets.mjs` |
 | `docker`           | Only with Docker Hub credentials. Builds `deploy/docker/base/Dockerfile` for `linux/amd64` and pushes it |
-| `publish`          | Clears the draft flag only if `meta`, `daemon-bundle` and `updater-manifest` succeeded, `docker` succeeded or was skipped, the run was not a manual `platforms: default` run, and the client's jobs succeeded: `desktop` and `android` on stable and `-beta.N`, `next-desktop` and `next-android` on `-next.N` |
+| `publish`          | Clears the draft flag only if `meta`, `daemon-bundle` and `updater-manifest` succeeded, `docker` succeeded or was skipped, the run was not a manual `platforms: default` run, and the client's jobs succeeded: `desktop` and `android` on stable and `-beta.N`, `next-rs` on `-next.N` |
 
 The version's release line decides what a release carries
 (see [Release streams](/docs/contributing/release-streams/#what-a-release-carries)). A stable
@@ -120,7 +119,7 @@ Manual dispatch inputs:
 
 - `tag` (required): an existing tag to build.
 - `only`: `all` or `android`. `android` runs only `meta` and the client's APK job (`android` on
-  stable and `-beta.N`, `next-android` on `-next.N`).
+  stable and `-beta.N`; on `-next.N`, `next-rs`, which builds every Frogg Next platform).
 - `platforms`: `default` builds the core set (below) as a draft. `all` builds the full matrix and
   publishes.
 
@@ -129,7 +128,7 @@ Which platforms a run builds:
 | Run                                      | Builds                                                                                                         |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Stable tag, or manual `platforms: all`   | Full matrix: every desktop target, all six daemon bundles, the arm64 APK                                       |
-| `-next.N` tag                            | Core: Frogg Next for Windows x64 and macOS arm64, the `linux-x64` daemon, the arm64 APK                        |
+| `-next.N` tag                            | Core: Frogg Next for Linux x64, Windows x64 and macOS arm64, the `linux-x64` daemon, the universal APK         |
 | `-beta.N` tag                            | Core daemon (`linux-x64`) and the arm64 APK; the frogg beta desktop keeps every target, as its feeds need them |
 | Manual `platforms: default`              | Windows x64 desktop, the `linux-x64` daemon, the APK; stays a draft                                            |
 
@@ -173,11 +172,12 @@ Next:
 
 | Asset                                          | Source                                     |
 | ---------------------------------------------- | ------------------------------------------ |
-| `Frogg-Next-<v>-win-x64.{exe,zip}`, `-mac-{arm64,x64}.{dmg,zip}`, `-linux-x86_64.{AppImage,deb}` | Frogg Next desktop (`next-desktop`) |
-| `<file>.blockmap` for the `.exe`, `.dmg` and Mac `.zip` files | differential updates (the AppImage embeds its own; the deb has none) |
-| `frogg-next-latest.yml`, `frogg-next-latest-mac.yml`, `frogg-next-latest-linux.yml` | Frogg Next update feeds, uploaded after the files they name |
+| `Frogg-Next-<v>-windows-x64.exe`, `-linux-x64.AppImage`, `-linux-x86_64.deb`, `-mac-arm64.dmg`, `-macos-arm64.app.tar.gz` | Frogg Next desktop (`next-rs`, Tauri bundles) |
+| `<bundle>.sig`                                 | Tauri updater signatures (with the updater key) |
+| `frogg-next-latest.json`                       | Tauri updater feed (with the updater key)  |
+| `frogg-next-latest.yml`, `frogg-next-latest-mac.yml`, `frogg-next-latest-linux.yml` | electron-updater feeds that move Electron Frogg Next installs onto the Rust build |
 | `Frogg-Next-<v>-SHA256SUMS`                    | checksums of the Frogg Next assets         |
-| `Frogg-Next-<v>-android-arm64-v8a.apk` (`-unsigned` without a keystore) | Frogg Next APK (`next-android`) |
+| `Frogg-Next-<v>-android-universal.apk`         | Frogg Next APK (`next-rs`)                 |
 
 Other desktop files (`.dmg`, `.deb`, Linux `.tar.gz`) follow the electron-builder pattern
 `Frogg-<version>-<os>-<arch>.<ext>`. Check real names with
@@ -191,7 +191,8 @@ All secrets are optional. Without them the release still builds, with the limits
 | --------------------------- | --------------------------------------------------------------------------------------- | ------------ |
 | Windows code signing (Azure Trusted Signing) | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `TRUSTED_SIGNING_ENDPOINT`, `TRUSTED_SIGNING_ACCOUNT`, `TRUSTED_SIGNING_PROFILE` | Windows binaries (classic and Frogg Next) are unsigned |
 | Android release keystore    | `FROGG_ANDROID_KEYSTORE_BASE64`, `FROGG_ANDROID_KEYSTORE_PASSWORD`, `FROGG_ANDROID_KEY_ALIAS` (default `frogg`), `FROGG_ANDROID_KEY_PASSWORD` | APK is debug-signed and named `-unsigned` |
-| Frogg Next Android keystore override | `FROGG_NEXT_ANDROID_KEYSTORE_BASE64`, `FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD`, `FROGG_NEXT_ANDROID_KEY_ALIAS`, `FROGG_NEXT_ANDROID_KEY_PASSWORD` | Frogg Next APK is signed with the classic `FROGG_ANDROID_*` key, or debug-signed and `-unsigned` without either |
+| Frogg Next Android keystore | `FROGG_NEXT_ANDROID_KEYSTORE_BASE64`, `FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD`, `FROGG_NEXT_ANDROID_KEY_ALIAS`, `FROGG_NEXT_ANDROID_KEY_PASSWORD` | Frogg Next APK is signed with the classic `FROGG_ANDROID_*` key, or the committed public debug key without either |
+| Frogg Next updater key      | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`                        | No `.sig` files and no `frogg-next-latest.json`: installed Frogg Next apps cannot update themselves |
 | Docker Hub                  | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`                                                  | `docker` job is skipped |
 | External brand repository   | `BRANDING_READ_TOKEN`                                                                    | Only needed for a private brand repository |
 
@@ -212,7 +213,7 @@ and a release-signed one is offered the plain APK. When both exist on a release,
 follows its own path; when only the mismatched one exists, the app says so rather than starting
 an install Android would reject. Keep publishing the flavour that matches what is installed.
 
-The Frogg Next RS APK (`Frogg-Next-RS-<version>-android-universal.apk`, built by
+The Frogg Next APK (`Frogg-Next-<version>-android-universal.apk`, built by
 `rust-client.yml`) has no `-unsigned` flavour. Without signing secrets it is signed with the same
 public debug key, committed as `apps/client/src-tauri/gen/android/app/public-debug.keystore`, and
 the workflow fails if the APK carries any other certificate. Up to `1.6.14-next.22` it was signed
@@ -221,55 +222,42 @@ uninstall and reinstall.
 
 ### Frogg Next
 
-Frogg Next (`apps/ui-next`) is the client `-next.N` prereleases ship, from the `frogg-next`
-branch. It installs under the brand's
-[`next`](/docs/fork-and-rebrand/brand-manifest/#next) identity (for frogg: `Frogg Next`,
-`app.frogg.next`, `frogg-next://`, `Frogg-Next-<version>-` assets), which the apps read from
-`.generated/branding/brand.json`, so it installs beside the classic app:
+Frogg Next is the client `-next.N` prereleases ship, from the `frogg-next` branch. It is the
+Rust client (`apps/client`: a Leptos UI compiled to WebAssembly in a Tauri v2 shell), which
+replaced the Electron and Expo builds of `apps/ui-next`. It installs as `Frogg Next`
+(`app.frogg.next`, `frogg-next://`, `Frogg-Next-<version>-` assets), beside the classic app:
 
 - `.github/workflows/frogg-next.yml` runs `ci.yml`'s jobs on every `frogg-next` push and pull
   request; a green push cuts the next `-next.N` and dispatches `release.yml`.
-- `.github/workflows/ui-next-desktop.yml` and `ui-next-android.yml` keep building workflow
-  artifacts on pushes to `frogg-next`. `release.yml` calls them (`workflow_call`) with the tag
-  and the `clobber` flag on `-next.N` tags, and `publish` requires them. Each uploads to the release,
-  skipping names already there like every other upload.
-- Frogg Next updates itself from its own electron-updater feeds,
-  `<next.feedPrefix>-latest.yml`, `-latest-mac.yml` and `-latest-linux.yml`
-  (`frogg-next-latest*.yml`). They never share a name with the classic `electron-latest*.yml`,
-  so neither app can pick up the other's update.
+- `.github/workflows/rust-client.yml` builds workflow artifacts on pushes to `frogg-next`.
+  `release.yml` calls it (`next-rs`) with the tag and the `clobber` flag on `-next.N` tags, and
+  `publish` requires it. `scripts/release/rust-client-assets.mjs` names the assets and writes the
+  feeds.
+- Frogg Next updates itself with Tauri's updater from `frogg-next-latest.json`, signed with the
+  updater key: it picks the newest release of its channel that carries the feed. Windows and
+  AppImage installs update in place; macOS installs too; a deb install offers the release page.
+  The APK updates itself from the newest prerelease carrying `Frogg-Next-<v>-android-universal.apk`.
+- Each release also carries `frogg-next-latest.yml`, `-latest-mac.yml` and `-latest-linux.yml`,
+  the electron-updater feeds the retired Electron build reads. They point at the Tauri NSIS
+  installer and AppImage, so an Electron install updates itself onto the Rust build; the NSIS
+  installer first removes the old per-user Electron install. An Electron Mac or deb install is
+  offered the Tauri dmg or deb, which replace the old app. The Expo APK updates to the Rust APK
+  (same package and key, higher `versionCode`). Saved hosts do not carry over: pair again.
 - `release.json` on a `-next.N` records `client: "frogg-next"` and names those feeds and the
-  checksum list. Its classic `electron-updater` path is a manual one whose message points a
-  frogg beta from 1.6.14-beta.1 or before (which takes the newest prerelease of any kind) at the
-  newest `-beta.N`. `verify-release-assets.mjs` checks the feeds and
-  checksum list are uploaded, every payload they name is on the release, every checksum matches
-  GitHub's digest, and no classic payload or `electron-*` feed is attached. On a stable release
-  it checks no Frogg Next file is attached. `build-release-metadata.test.mjs` holds this.
-- Windows builds are signed with the same Azure Trusted Signing secrets as the classic app.
-  macOS builds are ad-hoc signed (no Apple Developer ID) and not notarized; the x64 build is
-  cross-built on the arm64 runner. The APK is signed with the classic `FROGG_ANDROID_*` key (so a
-  later promotion to the stable application id can update the classic app in place), unless the
-  `FROGG_NEXT_ANDROID_*` override is set; without either it is debug-signed and `-unsigned`.
-  Builds from `frogg-next` pushes are always debug-signed.
+  checksum list (`froggNext`), and the Tauri feed (`froggNextRs`). Its classic `electron-updater`
+  path is a manual one whose message points a frogg beta from 1.6.14-beta.1 or before at the
+  newest `-beta.N`. `verify-release-assets.mjs` checks the feeds and checksum list are uploaded,
+  every payload they name is on the release, every checksum matches GitHub's digest, and no
+  classic payload or `electron-*` feed is attached. On a stable release it checks no Frogg Next
+  file is attached.
+- macOS builds are ad-hoc signed and not notarized. The APK is signed with the
+  `FROGG_NEXT_ANDROID_*` key, which the Expo builds used, so installs update in place.
+- The daemon's web UI on a `-next.N` is the Rust client's Trunk build.
 - The brand's `next.enabled` turns Frogg Next on or off. It defaults to on for upstream frogg
   and off for any other brand; with it off, `-next.N` releases carry only the daemon (see
   [Build and release](/docs/fork-and-rebrand/build-and-release/#frogg-next)).
 
-An installed Frogg Next finds the newest prerelease that carries its platform's feed (so it
-skips frogg beta's `-beta.N`) and points
-electron-updater at that release. The Windows installer and the AppImage update in the
-background and prompt for a restart; on macOS and with the deb the app offers the download
-instead. The Android app updates itself the same way, from the newest prerelease that carries a Frogg
-Next APK.
-
-Promotion later builds Frogg Next under the brand's stable identity as plain frogg and ships it
-on stable releases in place of the classic app.
-
-Check asset names without building:
-
-```bash
-node apps/ui-next/scripts/build-desktop.mjs --dry-run [--target darwin-arm64|darwin-x64|win32-x64|linux-x64]
-node apps/ui-next/scripts/build-apk.mjs release-assets --dry-run
-```
+`docs/plans/rust-switch-ci-contract.md` lists exactly what CI builds and attaches.
 
 ### Docker tags
 

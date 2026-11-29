@@ -410,7 +410,8 @@ pub fn parse_direct_pairing_link(input: &str, scheme: &str) -> Option<DirectPair
 
 // ---- pair targets (ui-next pairing.ts) ------------------------------------------------------
 
-/// Schemes this app pairs from: its own, the stable app's, Frogg Next's and `frogg-beta`.
+/// Schemes this app pairs from: Frogg Next's own, the stable app's, `frogg-beta` and the
+/// retired `frogg-next-rs` (links from the side-by-side Rust build).
 pub const PAIR_SCHEMES: [&str; 4] = ["frogg-next-rs", "frogg", "frogg-next", "frogg-beta"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

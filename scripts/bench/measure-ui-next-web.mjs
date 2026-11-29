@@ -2,7 +2,7 @@
 // Client baselines for docs/plans/rust-rebuild.md: cold load of the Frogg Next web export in
 // headless Chromium, on the component lab's `chat` entry (fixtures, no daemon).
 //
-//   (cd apps/ui-next && npx expo export -p web --output-dir ../../.dev/ui-next-web)
+//   (cd apps/client/ui && trunk build --release --dist ../../../.dev/ui-next-web)
 //   node scripts/bench/measure-ui-next-web.mjs [.dev/ui-next-web] [--runs 5] [--entry chat]
 //
 // Each run is a fresh browser context (cold cache). Prints JSON: bundle size, time to

@@ -15,11 +15,11 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 36
-    namespace = "app.frogg.next.rs"
+    namespace = "app.frogg.next"
     defaultConfig {
         // Direct LAN/tailnet daemons use ws://, as in ui-next (usesCleartextTraffic: true).
         manifestPlaceholders["usesCleartextTraffic"] = "true"
-        applicationId = "app.frogg.next.rs"
+        applicationId = "app.frogg.next"
         minSdk = 29
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

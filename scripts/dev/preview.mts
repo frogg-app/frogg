@@ -6,7 +6,7 @@
 //   npm run preview -- --keep       # keep the previous run's daemon home (your own chats survive)
 //
 //   npm run dev:live                # --live: real providers, persistent home, no demo seeding
-//   npm run preview -- --next       # serve apps/ui-next instead of apps/ui (also with dev:live)
+//   (Frogg Next is the Rust client: `trunk serve` in apps/client/ui against this daemon.)
 //
 // Every daemon connection needs a credential. The launcher's own seed client presents the
 // daemon's local token (it is on the host, over loopback). The web app runs in a browser that may
@@ -42,7 +42,8 @@ const previewDir = path.join(root, live ? ".dev/live" : ".dev/preview");
 const home = path.join(previewDir, "home");
 const repo = path.join(previewDir, "demo-repo");
 const keep = live || process.argv.includes("--keep");
-const next = process.argv.includes("--next");
+if (process.argv.includes("--next"))
+  throw new Error("--next is gone: Frogg Next is the Rust client (trunk serve in apps/client/ui).");
 const portsFile = path.join(previewDir, "ports.json");
 const lastPorts = (() => {
   try {
@@ -257,7 +258,7 @@ function startWeb(clearCache = false): void {
       EXPO_PUBLIC_DAEMON_CREDENTIAL: webCredential,
       EXPO_PUBLIC_FROGG_DEV_BUILD_LABEL: live ? currentBranch() : "preview",
     },
-    path.join(root, next ? "apps/ui-next" : "apps/ui"),
+    path.join(root, "apps/ui"),
   );
 }
 

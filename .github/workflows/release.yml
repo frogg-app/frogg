@@ -11,7 +11,7 @@ name: Release
 #   `vX.Y.Z-beta.N` (main)      the classic app as frogg beta: the brand's beta client identity
 #                               (FROGG_BRAND_CHANNEL=beta on the client jobs only), installed beside
 #                               the stable app, with electron-beta feeds.
-#   `vX.Y.Z-next.N` (frogg-next) Frogg Next (apps/ui-next, the next-desktop and next-android jobs)
+#   `vX.Y.Z-next.N` (frogg-next) Frogg Next (apps/client, the Rust client: the next-rs job)
 #                               under the brand's `next` identity, with its own update feeds. A brand
 #                               with `next.enabled` false ships daemon-only `-next` prereleases.
 #
@@ -524,12 +524,27 @@ jobs:
       - uses: ./.github/actions/setup-node-deps
 
       - uses: actions/download-artifact@v8
+        if: needs.meta.outputs.client != 'frogg-next'
         with:
           name: ui-dist
           path: apps/ui/dist
 
       - name: Build daemon with the shared web UI
+        if: needs.meta.outputs.client != 'frogg-next'
         run: npm run build:server && npm run build:daemon-web-ui -- --skip-export
+
+      # A -next.N daemon serves Frogg Next's Rust client (apps/client/ui, Trunk) as its web UI.
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.meta.outputs.client == 'frogg-next'
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        if: needs.meta.outputs.client == 'frogg-next'
+        with:
+          tool: trunk
+      - name: Build daemon with the Rust client as its web UI
+        if: needs.meta.outputs.client == 'frogg-next'
+        run: npm run build:server && npm run build:daemon-web-ui -- --app client
 
       # Compiled JS and web assets are platform-independent. Target-specific
       # native packages are still installed by each bundle job.
@@ -837,65 +852,13 @@ jobs:
           path: release-assets
           retention-days: 7
 
-  # Frogg Next (apps/ui-next): the client `-next.N` tags (the frogg-next branch) ship, under the
-  # brand's `next` identity, with its own electron-updater feeds (`<next.feedPrefix>-latest*.yml`)
-  # and checksum list. A `platforms: default` run builds Windows only. Its artifacts are not named
-  # release-assets-*, and the classic jobs and feeds do not run on a `-next.N`, so neither client
-  # sees the other's files.
-  next-desktop:
-    name: frogg next desktop
-    needs: meta
-    if: inputs.only != 'android' && needs.meta.outputs.client == 'frogg-next'
-    permissions:
-      contents: write
-    uses: ./.github/workflows/ui-next-desktop.yml
-    with:
-      release-tag: ${{ needs.meta.outputs.tag }}
-      clobber: ${{ needs.meta.outputs.clobber }}
-      mac: true
-      mac-x64: ${{ needs.meta.outputs.build_all == 'true' }}
-      linux: ${{ needs.meta.outputs.build_all == 'true' }}
-      windows: true
-    # Windows signing uses the classic app's Azure Trusted Signing setup.
-    secrets:
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      TRUSTED_SIGNING_ENDPOINT: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
-      TRUSTED_SIGNING_ACCOUNT: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
-      TRUSTED_SIGNING_PROFILE: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
-      BRANDING_READ_TOKEN: ${{ secrets.BRANDING_READ_TOKEN }}
-
-  next-android:
-    name: frogg next android
+  # Frogg Next (apps/client, the Rust client) on every `-next.N`: desktop bundles, the Android APK,
+  # the checksum list, the electron-updater feeds that move Electron installs onto it and, with
+  # the updater key, the Tauri feed frogg-next-latest.json (docs/plans/rust-switch-ci-contract.md).
+  next-rs:
+    name: frogg next
     needs: meta
     if: needs.meta.outputs.client == 'frogg-next'
-    permissions:
-      contents: write
-    uses: ./.github/workflows/ui-next-android.yml
-    with:
-      release-tag: ${{ needs.meta.outputs.tag }}
-      clobber: ${{ needs.meta.outputs.clobber }}
-    # Signed with the classic app's key, so promotion to the stable application id can upgrade the
-    # classic app in place; FROGG_NEXT_ANDROID_* overrides it when set.
-    secrets:
-      FROGG_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_ANDROID_KEYSTORE_BASE64 }}
-      FROGG_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_ANDROID_KEYSTORE_PASSWORD }}
-      FROGG_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_ANDROID_KEY_ALIAS }}
-      FROGG_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_ANDROID_KEY_PASSWORD }}
-      FROGG_NEXT_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_BASE64 }}
-      FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD }}
-      FROGG_NEXT_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
-      FROGG_NEXT_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
-      BRANDING_READ_TOKEN: ${{ secrets.BRANDING_READ_TOKEN }}
-
-  # Frogg Next RS (apps/client, the Rust client) rides along on every `-next.N`: its bundles,
-  # checksum list and, with the updater key, the frogg-next-rs-latest.json feed. It does not gate
-  # publication; updater-manifest records what it uploaded, and publication checks exactly that.
-  next-rs:
-    name: frogg next rs
-    needs: meta
-    if: inputs.only != 'android' && needs.meta.outputs.client == 'frogg-next'
     permissions:
       contents: write
     uses: ./.github/workflows/rust-client.yml
@@ -903,8 +866,8 @@ jobs:
       release-tag: ${{ needs.meta.outputs.tag }}
       clobber: ${{ needs.meta.outputs.clobber }}
     secrets:
-      FROGG_NEXT_RS_UPDATER_KEY: ${{ secrets.FROGG_NEXT_RS_UPDATER_KEY }}
-      FROGG_NEXT_RS_UPDATER_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_RS_UPDATER_KEY_PASSWORD }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       FROGG_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_ANDROID_KEYSTORE_BASE64 }}
       FROGG_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_ANDROID_KEYSTORE_PASSWORD }}
       FROGG_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_ANDROID_KEY_ALIAS }}
@@ -916,17 +879,17 @@ jobs:
 
   # release.json for every release. A classic or frogg beta release also gets its Electron update
   # feeds (electron-latest or electron-beta), built from the desktop payloads; a Frogg Next release
-  # names the feeds next-desktop uploaded, and publication checks they and their payloads are on
+  # names the feeds next-rs uploaded, and publication checks they and their payloads are on
   # the release.
   updater-manifest:
     name: Release metadata and update compatibility
-    needs: [meta, desktop, next-desktop, next-rs]
+    needs: [meta, desktop, next-rs]
     if: >-
       always() && needs.meta.result == 'success' &&
       inputs.only != 'android' && needs.meta.outputs.publishable == 'true' &&
       (((needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta') &&
       needs.desktop.result == 'success') ||
-      (needs.meta.outputs.client == 'frogg-next' && needs.next-desktop.result == 'success') ||
+      (needs.meta.outputs.client == 'frogg-next' && needs.next-rs.result == 'success') ||
       needs.meta.outputs.client == 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1056,8 +1019,7 @@ jobs:
     name: publish completed release
     # Every job of the release's client is required: the classic desktop and Android builds on a
     # stable or -beta.N tag, Frogg Next's on a -next.N. The daemon bundles and metadata always are.
-    needs:
-      [meta, desktop, daemon-bundle, android, updater-manifest, docker, next-desktop, next-android]
+    needs: [meta, desktop, daemon-bundle, android, updater-manifest, docker, next-rs]
     if: >-
       always() && needs.meta.result == 'success' &&
       needs.meta.outputs.publishable == 'true' &&
@@ -1066,7 +1028,7 @@ jobs:
       (((needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta') &&
       needs.desktop.result == 'success' && needs.android.result == 'success') ||
       (needs.meta.outputs.client == 'frogg-next' &&
-      needs.next-desktop.result == 'success' && needs.next-android.result == 'success') ||
+      needs.next-rs.result == 'success') ||
       needs.meta.outputs.client == 'none')
     runs-on: ubuntu-latest
     steps:

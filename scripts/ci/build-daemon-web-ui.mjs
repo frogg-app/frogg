@@ -1,7 +1,7 @@
 import { portableCommand } from "../dev/npm-command.mjs";
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { cp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -10,10 +10,15 @@ import { constants as zlibConstants, createBrotliCompress, createGzip } from "no
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
-const APP_DIR = path.join(REPO_ROOT, "apps", "ui");
-const SOURCE_DIST = path.join(APP_DIR, "dist");
+// `--app client` packages Frogg Next's Rust client (apps/client/ui, a Trunk build): what a
+// -next.N daemon bundle serves. The default, `--app ui`, packages the classic Expo export (apps/ui).
+const APPS = {
+  client: path.join(REPO_ROOT, "apps", "client", "ui", "dist"),
+  ui: path.join(REPO_ROOT, "apps", "ui", "dist"),
+};
+const SOURCE_DIST = APPS.ui;
 const TARGET_DIST = path.join(REPO_ROOT, "packages", "server", "dist", "server", "web-ui");
-const COMPRESS_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".svg", ".map"]);
+const COMPRESS_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".svg", ".map", ".wasm"]);
 
 function fmtMiB(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
@@ -47,6 +52,12 @@ async function exportBrowserWebApp() {
       cwd: REPO_ROOT,
     },
   );
+}
+
+/** The Rust client's release build (Trunk); the Rust toolchain, wasm32 target and trunk are needed. */
+async function buildRustClient() {
+  console.log("Building the Rust client (trunk build --release)...");
+  await run("trunk", ["build", "--release"], { cwd: path.dirname(APPS.client) });
 }
 
 async function cleanTarget(targetDist) {
@@ -149,13 +160,50 @@ export async function packageDaemonWebUi(
   return measureBundle(targetDist);
 }
 
+/**
+ * Package the Rust client's Trunk dist. It carries no brand assets, so it gets the selected
+ * brand's stamp here (build-daemon-bundle checks the packaged UI matches the brand).
+ */
+export async function packageRustClientWebUi(
+  sourceDist = APPS.client,
+  targetDist = TARGET_DIST,
+  configFingerprint,
+) {
+  const sourceStat = await stat(sourceDist).catch(() => null);
+  if (!sourceStat?.isDirectory()) {
+    throw new Error(`Rust client build not found at ${sourceDist} (run trunk build --release)`);
+  }
+  await stat(path.join(sourceDist, "index.html"));
+  await cleanTarget(targetDist);
+  await copyAssets(sourceDist, targetDist);
+  if (configFingerprint)
+    await writeFile(
+      path.join(targetDist, "brand-build.json"),
+      `${JSON.stringify({ app: "client", configFingerprint }, null, 2)}\n`,
+    );
+  await precompressAssets(targetDist);
+  return measureBundle(targetDist);
+}
+
 async function main() {
-  const { values } = parseArgs({ options: { "skip-export": { type: "boolean", default: false } } });
-  if (!values["skip-export"]) await exportBrowserWebApp();
+  const { values } = parseArgs({
+    options: {
+      "skip-export": { type: "boolean", default: false },
+      app: { type: "string", default: "ui" },
+    },
+  });
+  if (!Object.hasOwn(APPS, values.app)) throw new Error("--app must be client or ui");
   const provenance = JSON.parse(
     await readFile(path.join(REPO_ROOT, ".generated/branding/provenance.json"), "utf8"),
   );
-  const sizes = await packageDaemonWebUi(SOURCE_DIST, TARGET_DIST, provenance.configFingerprint);
+  let sizes;
+  if (values.app === "client") {
+    if (!values["skip-export"]) await buildRustClient();
+    sizes = await packageRustClientWebUi(APPS.client, TARGET_DIST, provenance.configFingerprint);
+  } else {
+    if (!values["skip-export"]) await exportBrowserWebApp();
+    sizes = await packageDaemonWebUi(APPS.ui, TARGET_DIST, provenance.configFingerprint);
+  }
   console.log("Daemon web UI bundle:");
   console.log(`  raw:    ${fmtMiB(sizes.raw)}`);
   console.log(`  gzip:   ${fmtMiB(sizes.gzip)}`);

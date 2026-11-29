@@ -283,7 +283,7 @@ test("-next prereleases carry Frogg Next and never a classic Electron feed", asy
   }
 });
 
-test("a -next release checks Frogg Next RS assets only when its job uploaded them", async () => {
+test("a -next release checks the Tauri feed only when the Rust job uploaded it", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "frogg-next-rs-assets-"));
   const out = path.join(dir, "metadata");
   const version = "1.6.14-next.5";
@@ -298,23 +298,23 @@ test("a -next release checks Frogg Next RS assets only when its job uploaded the
     });
     assert.equal(Object.hasOwn(classicRs, "froggNextRs"), false);
     const unsigned = await buildReleaseMetadata({ version, out, nextRs: "unsigned" });
-    assert.deepEqual(unsigned.froggNextRs, { checksums: `Frogg-Next-RS-${version}-SHA256SUMS` });
+    assert.deepEqual(unsigned.froggNextRs, { checksums: `Frogg-Next-${version}-SHA256SUMS` });
     const descriptor = await buildReleaseMetadata({ version, out, nextRs: "signed" });
     assert.deepEqual(descriptor.froggNextRs, {
-      checksums: `Frogg-Next-RS-${version}-SHA256SUMS`,
-      feed: "frogg-next-rs-latest.json",
+      checksums: `Frogg-Next-${version}-SHA256SUMS`,
+      feed: "frogg-next-latest.json",
     });
 
     const next = `Frogg-Next-${version}-win-x64.exe`;
-    const rs = `Frogg-Next-RS-${version}-linux-x64.AppImage`;
+    const rs = `Frogg-Next-${version}-linux-x64.AppImage`;
     const digest = createHash("sha256").update("x").digest("hex");
     const nextFeeds = {
       "frogg-next-latest.yml": `files:\n  - url: ${next}\n`,
       "frogg-next-latest-mac.yml": `files:\n  - url: ${next}\n`,
       "frogg-next-latest-linux.yml": `files:\n  - url: ${next}\n`,
-      [descriptor.froggNext.checksums]: `${digest}  ${next}\n`,
-      [descriptor.froggNextRs.checksums]: `${digest}  ${rs}\n`,
-      "frogg-next-rs-latest.json": JSON.stringify({
+      // One checksum list: the Rust client is Frogg Next.
+      [descriptor.froggNext.checksums]: `${digest}  ${next}\n${digest}  ${rs}\n`,
+      "frogg-next-latest.json": JSON.stringify({
         version,
         platforms: {
           "linux-x86_64": {
@@ -335,9 +335,12 @@ test("a -next release checks Frogg Next RS assets only when its job uploaded the
     const verify = (overrides) =>
       verifyReleaseAssets({ descriptor, manifests: {}, release, nextFeeds, ...overrides });
     verify({});
-    // A run whose Rust job did not succeed names no RS assets, so none are required.
-    const without = { ...release, assets: assets.filter(({ name }) => !name.includes("-RS-")) };
-    verify({ descriptor: none, release: without });
+    // A run whose Rust job did not sign names no Tauri feed, so none is required.
+    const without = {
+      ...release,
+      assets: assets.filter(({ name }) => name !== "frogg-next-latest.json"),
+    };
+    verify({ descriptor: unsigned, release: without });
     assert.throws(() => verify({ release: without }), /Frogg Next RS asset is not uploaded/);
     const noBundle = { ...release, assets: assets.filter(({ name }) => name !== rs) };
     assert.throws(() => verify({ release: noBundle }), /names a missing/);
@@ -346,7 +349,7 @@ test("a -next release checks Frogg Next RS assets only when its job uploaded the
         verify({
           nextFeeds: {
             ...nextFeeds,
-            "frogg-next-rs-latest.json": JSON.stringify({ version: "1.0.0", platforms: {} }),
+            "frogg-next-latest.json": JSON.stringify({ version: "1.0.0", platforms: {} }),
           },
         }),
       /is for 1\.0\.0/,
@@ -387,8 +390,8 @@ test("a stable release carries the classic app and no Frogg Next assets", async 
     for (const name of [
       "Frogg-Next-1.6.14-win-x64.exe",
       "frogg-next-latest.yml",
-      "Frogg-Next-RS-1.6.14-linux-x64.deb",
-      "frogg-next-rs-latest.json",
+      "Frogg-Next-1.6.14-linux-x86_64.deb",
+      "frogg-next-latest.json",
     ]) {
       assert.throws(
         () =>

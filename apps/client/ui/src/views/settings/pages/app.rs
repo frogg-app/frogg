@@ -264,7 +264,7 @@ fn BugReport() -> impl IntoView {
             move |v| {
                 let info = config::host_version().unwrap_or_else(|| "unknown".to_owned());
                 let mut text = format!(
-                    "## Bug report\n\n{}\n\n## Environment\n\n- App: Frogg Next RS {} ({})\n- Daemon: {}\n{}- User agent: {}\n",
+                    "## Bug report\n\n{}\n\n## Environment\n\n- App: Frogg Next {} ({})\n- Daemon: {}\n{}- User agent: {}\n",
                     desc.trim(),
                     env!("CARGO_PKG_VERSION"),
                     platform_name(),
@@ -427,7 +427,7 @@ pub fn About() -> impl IntoView {
     });
     view! {
         <Section title="About">
-            <Row label="Frogg Next RS" hint=format!("{} · {}", env!("CARGO_PKG_VERSION"), platform_name())>
+            <Row label="Frogg Next" hint=format!("{} · {}", env!("CARGO_PKG_VERSION"), platform_name())>
                 <Value text="Rust client" />
             </Row>
             <Row label="Connected host" hint=host />
@@ -526,7 +526,7 @@ pub fn AppUpdates() -> impl IntoView {
     let online = Memo::new(move |_| app.conn.active_link().conn == Conn::Online);
     let status = move || state.get().map(|s| s.status).unwrap_or_default();
     view! {
-        <Section title="Frogg Next RS">
+        <Section title="Frogg Next">
             <Row label="Version" hint=platform_name()>
                 <Value text=env!("CARGO_PKG_VERSION") />
             </Row>
