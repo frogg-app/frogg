@@ -142,11 +142,15 @@ pub fn store() -> FloatingCi {
     if let Some(s) = STORE.with(Cell::get) {
         return s;
     }
-    let s = Owner::new_root(None).with(|| FloatingCi {
+    // The store lives for the whole app: keep its root owner alive, or dropping it disposes the
+    // signals and the next read panics.
+    let owner = Owner::new_root(None);
+    let s = owner.with(|| FloatingCi {
         runs: RwSignal::new(HashMap::new()),
         dismissed: RwSignal::new(HashSet::new()),
         offset: RwSignal::new(HashMap::new()),
     });
+    std::mem::forget(owner);
     STORE.with(|c| c.set(Some(s)));
     s
 }
