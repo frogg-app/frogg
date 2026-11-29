@@ -181,7 +181,9 @@ async function downloadNextFeeds({ gh, values, release, descriptor, directory })
   if (names.some((name) => typeof name !== "string" || path.basename(name) !== name))
     throw new Error("Invalid Frogg Next asset filename");
   const texts = {};
-  for (const name of [...new Set(names)].filter((entry) => release.assets.some((a) => a.name === entry))) {
+  for (const name of [...new Set(names)].filter((entry) =>
+    release.assets.some((a) => a.name === entry),
+  )) {
     gh([
       "release",
       "download",
