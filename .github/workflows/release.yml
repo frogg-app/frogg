@@ -41,6 +41,11 @@ on:
         default: default
         type: choice
         options: [default, all]
+      ci-run:
+        description: "frogg-next.yml run that built this -next.N tag's bundles (set by its cut)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -93,6 +98,9 @@ jobs:
       daemon_matrix: ${{ steps.platforms.outputs.daemon }}
       build_all: ${{ steps.platforms.outputs.build_all }}
       publishable: ${{ steps.platforms.outputs.publishable }}
+      # 'true' when the frogg-next.yml run that cut a -next.N tag built its Rust client and daemon
+      # bundles at exactly this code and version; next-rs and daemon-reuse then attach those.
+      reuse: ${{ steps.reuse.outputs.reuse }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -139,6 +147,20 @@ jobs:
       - name: Require the tag on its stream's branch
         if: inputs.only != 'android'
         run: node scripts/release/streams.mjs assert-tag "$RELEASE_TAG"
+
+      # A manual run takes this workflow's definition from the branch it is started on, so a
+      # copy edited on a feature branch could otherwise build and publish a real release. Only
+      # the tag's own stream branch (or the tag push itself) may run it.
+      - name: Require the run to start from the tag's stream branch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          branch="$(node --input-type=module -e "import { branchForVersion, readStreamsConfig } from './scripts/release/streams-config.mjs'; process.stdout.write(branchForVersion(readStreamsConfig(process.cwd()), process.argv[1]))" "$VERSION")"
+          if [ "$GITHUB_REF" != "refs/heads/$branch" ]; then
+            echo "::error::$RELEASE_TAG releases from $branch; this run started on $GITHUB_REF. Start it on $branch."
+            exit 1
+          fi
 
       # Releases only build: tests and linters must already have passed in CI on the commit the
       # release was cut from (main's commit for a promotion, the backport for a stable patch).
@@ -276,6 +298,29 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "tier=$tier publishable=$publishable client=$CLIENT"
 
+      # frogg-next.yml builds every push's Rust client and daemon bundles at the version its cut
+      # will take, then dispatches this with `ci-run`. Reuse them only if that run built exactly
+      # this tag's code and version (scripts/ci/resolve-ci-artifacts.mjs); otherwise build here.
+      - name: Reuse the CI run's bundles
+        id: reuse
+        if: inputs.only != 'android' && steps.client.outputs.client == 'frogg-next' && inputs.ci-run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci-run }}
+          DAEMON_MATRIX: ${{ steps.platforms.outputs.daemon }}
+        run: |
+          required="frogg-next-rs-linux-x64,frogg-next-rs-windows-x64,frogg-next-rs-macos-arm64,frogg-next-rs-android"
+          for target in $(jq -r '.include[].target' <<<"$DAEMON_MATRIX"); do
+            required="$required,daemon-bundle-$target"
+          done
+          node scripts/ci/resolve-ci-artifacts.mjs --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
+            --run "$CI_RUN" --require "$required"
+          if grep -q '^reuse=true' "$GITHUB_OUTPUT"; then
+            echo "::notice::Attaching the bundles CI run $CI_RUN built."
+          else
+            echo "::warning::Not reusing CI run $CI_RUN's bundles; building them here."
+          fi
+
       - name: Release notes from CHANGELOG.md
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -350,10 +395,13 @@ jobs:
           path: notes.md
           retention-days: 7
 
+  # The classic desktop's web export. The daemon bundles make their own (daemon-bundles.yml).
   ui:
     name: web ui export (${{ matrix.brand_channel }})
     needs: meta
-    if: inputs.only != 'android'
+    if: >-
+      inputs.only != 'android' &&
+      (needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -502,196 +550,57 @@ jobs:
           path: release-assets
           retention-days: 7
 
-  daemon-build:
-    name: shared daemon build
-    needs: [meta, ui]
-    if: inputs.only != 'android'
+  # The daemon bundles (daemon-bundles.yml: web UI export, shared build, one bundle per target).
+  # Android and desktop never gate them. A -next.N cut by frogg-next.yml already built them at
+  # this code and version; daemon-reuse attaches those instead.
+  daemon:
+    name: daemon
+    needs: meta
+    if: inputs.only != 'android' && needs.meta.outputs.reuse != 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/daemon-bundles.yml
+    with:
+      ref: ${{ needs.meta.outputs.tag }}
+      # Built in the meta job so a manual run can trim the matrix; see the comment there.
+      targets: ${{ needs.meta.outputs.daemon_matrix }}
+      # Same identity as FROGG_BRAND_DAEMON above (a called workflow does not see this env).
+      brand-daemon: ${{ needs.meta.outputs.line == 'next' && 'next' || 'stable' }}
+      # Frogg Next bundles for Linux and macOS also carry the Rust front.
+      rust-front: ${{ needs.meta.outputs.line == 'next' }}
+      release-tag: ${{ needs.meta.outputs.tag }}
+      clobber: ${{ needs.meta.outputs.clobber }}
+    secrets:
+      BRANDING_READ_TOKEN: ${{ secrets.BRANDING_READ_TOKEN }}
+
+  daemon-reuse:
+    name: daemon bundle ${{ matrix.target }} (from CI)
+    needs: meta
+    if: inputs.only != 'android' && needs.meta.outputs.reuse == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-
-      - uses: ./.github/actions/select-brand
-        with:
-          directory: ${{ vars.FROGG_BRAND_DIR }}
-          repository: ${{ vars.FROGG_BRAND_REPOSITORY }}
-          revision: ${{ vars.FROGG_BRAND_REVISION }}
-          subdirectory: ${{ vars.FROGG_BRAND_SUBDIR }}
-          token: ${{ secrets.BRANDING_READ_TOKEN }}
-
-      - uses: ./.github/actions/setup-node-deps
-
-      - uses: actions/download-artifact@v8
-        if: needs.meta.outputs.client != 'frogg-next'
-        with:
-          name: ui-dist
-          path: apps/ui/dist
-
-      - name: Build daemon with the shared web UI
-        if: needs.meta.outputs.client != 'frogg-next'
-        run: npm run build:server && npm run build:daemon-web-ui -- --skip-export
-
-      # A -next.N daemon serves Frogg Next's Rust client (apps/client/ui, Trunk) as its web UI.
-      - uses: dtolnay/rust-toolchain@stable
-        if: needs.meta.outputs.client == 'frogg-next'
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: taiki-e/install-action@v2
-        if: needs.meta.outputs.client == 'frogg-next'
-        with:
-          tool: trunk
-      - name: Build daemon with the Rust client as its web UI
-        if: needs.meta.outputs.client == 'frogg-next'
-        run: npm run build:server && npm run build:daemon-web-ui -- --app client
-
-      # Compiled JS and web assets are platform-independent. Target-specific
-      # native packages are still installed by each bundle job.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: daemon-dist
-          path: |
-            apps/cli/dist
-            packages/branding/dist
-            packages/protocol/dist
-            packages/client/dist
-            packages/relay/dist
-            packages/highlight/dist
-            packages/server/dist
-          include-hidden-files: true
-          retention-days: 7
-          if-no-files-found: error
-
-  daemon-bundle:
-    name: daemon bundle ${{ matrix.target }}
-    # Package as soon as the shared build is ready; Android and desktop do not
-    # gate daemon availability or failures.
-    needs: [meta, daemon-build]
-    if: inputs.only != 'android'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
-      # Built in the meta job so a manual run can trim the matrix; see the comment there.
-      # Every target cross-builds from Linux (the script only downloads binaries); macOS
-      # runners are kept for the darwin targets so the tarballs are packed with BSD tar
-      # like the install script expects.
       matrix: ${{ fromJSON(needs.meta.outputs.daemon_matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
-
-      - uses: ./.github/actions/select-brand
-        with:
-          directory: ${{ vars.FROGG_BRAND_DIR }}
-          repository: ${{ vars.FROGG_BRAND_REPOSITORY }}
-          revision: ${{ vars.FROGG_BRAND_REVISION }}
-          subdirectory: ${{ vars.FROGG_BRAND_SUBDIR }}
-          token: ${{ secrets.BRANDING_READ_TOKEN }}
-
-      # The bundle script lands with the install-script work; until it is on the
-      # tagged commit this job is a no-op rather than a failure.
-      - name: Check for bundle script
-        id: script
-        run: |
-          if [ -f scripts/release/build-daemon-bundle.mjs ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::scripts/release/build-daemon-bundle.mjs is not on $RELEASE_TAG; skipping daemon bundle."
-          fi
-
-      - uses: actions/setup-node@v7
-        if: steps.script.outputs.present == 'true'
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        if: steps.script.outputs.present == 'true'
-        run: node scripts/ci/npm-retry.mjs ci
-
+          persist-credentials: false
+          sparse-checkout: scripts/ci
       - uses: actions/download-artifact@v8
-        if: steps.script.outputs.present == 'true'
         with:
-          name: daemon-dist
-          path: .
-
-      # Frogg Next (-next.N) bundles for Linux and macOS also carry the opt-in Rust front
-      # (apps/daemon-rs, bin/frogg-daemond), which the CLI starts only with FROGG_RS_FRONT=1.
-      # docs/plans/rust-rebuild.md has the phases. Windows waits on Node IPC over a named pipe.
-      - name: Resolve the Rust front target
-        id: rust
-        if: steps.script.outputs.present == 'true' && needs.meta.outputs.line == 'next' && !startsWith(matrix.target, 'win-')
-        run: |
-          case "${{ matrix.target }}" in
-            linux-x64) triple=x86_64-unknown-linux-gnu ;;
-            linux-arm64) triple=aarch64-unknown-linux-gnu ;;
-            darwin-x64) triple=x86_64-apple-darwin ;;
-            darwin-arm64) triple=aarch64-apple-darwin ;;
-            *) echo "::error::No Rust target for ${{ matrix.target }}"; exit 1 ;;
-          esac
-          echo "triple=$triple" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.rust.outputs.triple != ''
-        with:
-          targets: ${{ steps.rust.outputs.triple }}
-
-      # Linux builds link against glibc 2.28, the floor of the Node runtime in the bundle, and
-      # cross-compile arm64 from the same runner.
-      - uses: mlugg/setup-zig@v2
-        if: startsWith(steps.rust.outputs.triple, 'x86_64-unknown-linux') || startsWith(steps.rust.outputs.triple, 'aarch64-unknown-linux')
-
-      - uses: taiki-e/install-action@v2
-        if: startsWith(steps.rust.outputs.triple, 'x86_64-unknown-linux') || startsWith(steps.rust.outputs.triple, 'aarch64-unknown-linux')
-        with:
-          tool: cargo-zigbuild
-
-      - name: Build the Rust front
-        id: rust_build
-        if: steps.rust.outputs.triple != ''
-        working-directory: apps/daemon-rs
-        env:
-          TRIPLE: ${{ steps.rust.outputs.triple }}
-        run: |
-          case "$TRIPLE" in
-            *-linux-gnu) cargo zigbuild --release --locked --target "$TRIPLE.2.28" ;;
-            *) cargo build --release --locked --target "$TRIPLE" ;;
-          esac
-          echo "binary=apps/daemon-rs/target/$TRIPLE/release/frogg-daemond" >> "$GITHUB_OUTPUT"
-
-      - name: Build daemon bundle
-        if: steps.script.outputs.present == 'true'
-        env:
-          RUST_FRONT: ${{ steps.rust_build.outputs.binary }}
-        run: |
-          args=(--target ${{ matrix.target }} --out-dir dist/bundles)
-          if [ -n "$RUST_FRONT" ]; then args+=(--rust-front "$RUST_FRONT"); fi
-          npm run build:daemon-bundle -- "${args[@]}"
-
+          name: daemon-bundle-${{ matrix.target }}
+          path: dist/bundles
+          run-id: ${{ inputs.ci-run }}
+          github-token: ${{ github.token }}
       - name: Upload to GitHub release
-        if: steps.script.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          CLOBBER: ${{ needs.meta.outputs.clobber }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          flags=()
-          if [ "$CLOBBER" = "true" ]; then flags+=(--clobber); fi
-          # Linux/macOS targets produce .tar.gz, Windows targets .zip; each
-          # comes with its .sha256 sidecar and nothing else matches the glob.
           find dist/bundles -maxdepth 1 -type f -print
-          existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
-          while IFS= read -r -d '' f; do
-            n=$(basename "$f")
-            if [ "$CLOBBER" != "true" ] && grep -qx -- "$n" <<<"$existing"; then
-              echo "::warning::$n already on $RELEASE_TAG; skipping"
-              continue
-            fi
-            bash "$GITHUB_WORKSPACE/scripts/ci/release-upload.sh" "$RELEASE_TAG" "$f" "$CLOBBER"
-          done < <(find dist/bundles -maxdepth 1 -type f -print0)
+          bash scripts/ci/release-upload-dir.sh "$RELEASE_TAG" dist/bundles "${{ needs.meta.outputs.clobber }}"
 
   android:
     name: android apk ${{ matrix.abi }}
@@ -861,10 +770,13 @@ jobs:
     if: needs.meta.outputs.client == 'frogg-next'
     permissions:
       contents: write
+      # Reads the CI run's artifacts when reusing them.
+      actions: read
     uses: ./.github/workflows/rust-client.yml
     with:
       release-tag: ${{ needs.meta.outputs.tag }}
       clobber: ${{ needs.meta.outputs.clobber }}
+      ci-run: ${{ needs.meta.outputs.reuse == 'true' && inputs.ci-run || '' }}
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -1019,11 +931,12 @@ jobs:
     name: publish completed release
     # Every job of the release's client is required: the classic desktop and Android builds on a
     # stable or -beta.N tag, Frogg Next's on a -next.N. The daemon bundles and metadata always are.
-    needs: [meta, desktop, daemon-bundle, android, updater-manifest, docker, next-rs]
+    needs: [meta, desktop, daemon, daemon-reuse, android, updater-manifest, docker, next-rs]
     if: >-
       always() && needs.meta.result == 'success' &&
       needs.meta.outputs.publishable == 'true' &&
-      needs.daemon-bundle.result == 'success' && needs.updater-manifest.result == 'success' &&
+      (needs.daemon.result == 'success' || needs.daemon-reuse.result == 'success') &&
+      needs.updater-manifest.result == 'success' &&
       (needs.docker.result == 'success' || needs.docker.result == 'skipped') &&
       (((needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta') &&
       needs.desktop.result == 'success' && needs.android.result == 'success') ||

@@ -1,18 +1,33 @@
 name: Frogg Next
 
-# The Frogg Next line (apps/client, the Rust client) on the long-lived frogg-next branch (frogg.json
-# streams.next). Every push and pull request runs CI's jobs (ci.yml); a green push cuts the next
-# Frogg Next prerelease, X.Y.Z-next.N on main's version line, and dispatches the Release workflow,
-# which builds Frogg Next's desktop and Android clients (rust-client.yml)
-# with their Frogg-Next-* packages and update feeds, plus the daemon bundles.
-# main keeps shipping frogg beta (ci.yml's `beta` job); shared work lands there and reaches this
-# branch with `npm run release:sync-main`. docs/plans/frogg-next-release-flow.md has the design.
+# The one entry workflow for the Frogg Next line on the long-lived frogg-next branch (frogg.json
+# streams.next). docs/plans/frogg-next-release-flow.md has the release design.
+#
+# Pull requests run only what their paths touch. Every push runs everything a release needs:
+#
+#   plan         what to run; on a push, the version the cut will give it (`streams.mjs next
+#                --print`) and a stamp-<version> marker artifact
+#   ci           Node checks and unit tests (ci.yml)
+#   rust-client  Rust client checks, WASM bundle, browser smoke, Tauri desktop bundles and APK
+#                (rust-client.yml), stamped with that version
+#   rust-daemon  generated protocol types and daemon-rs tests (rust-daemon.yml)
+#   daemon       daemon bundles for every target (daemon-bundles.yml), stamped likewise
+#   next         when all of those pass: cut X.Y.Z-next.N on main's version line, push it with its
+#                tag, and dispatch the Release workflow with `ci-run` set to this run. The release
+#                checks this run built exactly the cut code at that version
+#                (scripts/ci/resolve-ci-artifacts.mjs) and attaches its bundles rather than
+#                building them again; on any mismatch it builds them itself.
+#
+# The daemon bench (rust-daemon.yml) runs as its own workflow, so it never holds up or fails a
+# cut.
 
 on:
   push:
     branches: [frogg-next]
   pull_request:
     branches: [frogg-next]
+  # On any branch: runs the push pipeline (stamped builds included) but never cuts or releases;
+  # only a push to frogg-next does.
   workflow_dispatch:
 
 concurrency:
@@ -24,19 +39,152 @@ permissions:
   actions: read
 
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      node: ${{ steps.paths.outputs.node }}
+      client: ${{ steps.paths.outputs.client }}
+      daemon: ${{ steps.paths.outputs.daemon }}
+      protocol: ${{ steps.paths.outputs.protocol }}
+      version: ${{ steps.version.outputs.version }}
+      targets: ${{ steps.version.outputs.targets }}
+    steps:
+      # Credentials stay: `streams.mjs next --print` fetches main.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # A pull request runs what its diff touches; pushes and manual runs run everything, since
+      # every frogg-next push is a release candidate and its artifacts must all exist.
+      - name: Paths
+        id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            for group in node client daemon protocol; do echo "$group=true" >> "$GITHUB_OUTPUT"; done
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE...HEAD")"
+          printf 'Changed:\n%s\n' "$changed"
+          any() { grep -qE "$1" <<<"$changed" && echo true || echo false; }
+          # Shared plumbing changes everything.
+          all='^(\.github/workflows/frogg-next\.yml|\.github/actions/|package-lock\.json$|scripts/ci/stamp-version\.mjs)'
+          # Node checks (format, lint, typecheck, unit tests) skip only an all-Rust diff.
+          if grep -qvE '\.rs$|(^|/)Cargo\.(toml|lock)$' <<<"$changed"; then node=true; else node=false; fi
+          client=$(any "$all|^apps/client/|^crates/|^packages/(protocol|client|server|highlight|relay)/|^\.github/workflows/rust-client\.yml")
+          daemon=$(any "$all|^apps/(daemon-rs|cli|ui)/|^crates/|^packages/|^scripts/release/(build-daemon|daemon-bundle)|^scripts/ci/build-daemon-web-ui|^\.github/workflows/daemon-bundles\.yml")
+          protocol=$(any "$all|^apps/daemon-rs/|^crates/|^packages/protocol/|^packages/branding/native/|^scripts/ci/check-generated-rust\.sh|^\.github/workflows/rust-daemon\.yml")
+          [ "$(any "$all")" = true ] && node=true
+          printf 'node=%s\nclient=%s\ndaemon=%s\nprotocol=%s\n' "$node" "$client" "$daemon" "$protocol" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        if: github.event_name != 'pull_request'
+        with:
+          node-version: "22"
+
+      # The version `streams.mjs next` will cut if this push passes. A push that only adds a
+      # release cut to tested code builds at its own version and cuts nothing. Pull requests
+      # build at the tree's version: their artifacts are never released.
+      - name: Release version
+        id: version
+        if: github.event_name != 'pull_request'
+        run: |
+          full='{"include":[
+            {"runner":"ubuntu-latest","target":"linux-x64"},
+            {"runner":"ubuntu-latest","target":"linux-arm64"},
+            {"runner":"macos-latest","target":"darwin-arm64"},
+            {"runner":"macos-latest","target":"darwin-x64"},
+            {"runner":"ubuntu-latest","target":"win-x64"},
+            {"runner":"ubuntu-latest","target":"win-arm64"}]}'
+          echo "targets=$(tr -d '\n ' <<<"$full")" >> "$GITHUB_OUTPUT"
+          if [ "$(node scripts/release/streams.mjs needs-tests HEAD)" != true ]; then
+            echo "::notice::$GITHUB_SHA is a release cut; building at its own version."
+            exit 0
+          fi
+          version="$(node scripts/release/streams.mjs next --print)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "::notice::Building $version (what the cut will be if this run passes)."
+          mkdir -p "$RUNNER_TEMP/stamp"
+          printf '%s\n%s\n' "$version" "$GITHUB_SHA" > "$RUNNER_TEMP/stamp/version.txt"
+
+      # resolve-ci-artifacts.mjs matches this name against the release tag's version.
+      - uses: actions/upload-artifact@v7
+        if: steps.version.outputs.version != ''
+        with:
+          name: stamp-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/stamp/version.txt
+          retention-days: 14
+
   ci:
     name: ci
+    needs: plan
     uses: ./.github/workflows/ci.yml
+    with:
+      run-tests: ${{ needs.plan.outputs.node }}
     # ci.yml's `beta` job only runs for main pushes, but a called workflow may not ask for more
     # than its caller grants.
     permissions:
       contents: write
       actions: write
 
+  rust-client:
+    name: rust client
+    needs: plan
+    if: needs.plan.outputs.client == 'true'
+    # rust-client.yml's release job (skipped here: no release-tag) asks for these; its build jobs
+    # stay read-only.
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/rust-client.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      FROGG_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_ANDROID_KEYSTORE_BASE64 }}
+      FROGG_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_ANDROID_KEYSTORE_PASSWORD }}
+      FROGG_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_ANDROID_KEY_ALIAS }}
+      FROGG_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_ANDROID_KEY_PASSWORD }}
+      FROGG_NEXT_ANDROID_KEYSTORE_BASE64: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_BASE64 }}
+      FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEYSTORE_PASSWORD }}
+      FROGG_NEXT_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
+      FROGG_NEXT_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
+
+  rust-daemon:
+    name: rust daemon
+    needs: plan
+    if: needs.plan.outputs.protocol == 'true'
+    uses: ./.github/workflows/rust-daemon.yml
+
+  daemon:
+    name: daemon
+    needs: plan
+    if: needs.plan.outputs.daemon == 'true'
+    uses: ./.github/workflows/daemon-bundles.yml
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      # Pull requests check one bundle; pushes build every target the release ships.
+      targets: >-
+        ${{ needs.plan.outputs.targets ||
+        '{"include":[{"runner":"ubuntu-latest","target":"linux-x64"}]}' }}
+      brand-daemon: next
+      rust-front: true
+    secrets:
+      BRANDING_READ_TOKEN: ${{ secrets.BRANDING_READ_TOKEN }}
+
   next:
     name: cut frogg next
-    needs: ci
-    if: github.event_name == 'push' && github.ref == 'refs/heads/frogg-next'
+    needs: [plan, ci, rust-client, rust-daemon, daemon]
+    # Every gate must have run and passed: a push runs them all (see plan).
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/frogg-next' &&
+      needs.ci.result == 'success' && needs.rust-client.result == 'success' &&
+      needs.rust-daemon.result == 'success' && needs.daemon.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -75,13 +223,21 @@ jobs:
       # dispatched explicitly below.
       - name: Cut and push the Frogg Next prerelease
         if: steps.current.outputs.cut == 'true'
+        env:
+          BUILT: ${{ needs.plan.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           node scripts/release/streams.mjs next --skip-check
+          cut="$(node -p "require('./package.json').version")"
+          if [ "$cut" != "$BUILT" ]; then
+            echo "::warning::Cut $cut, but this run built $BUILT (main moved?); the release builds its own artifacts."
+          fi
 
       - name: Start the release build
         if: steps.current.outputs.cut == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run release.yml --ref frogg-next -f platforms=all -f tag="v$(node -p "require('./package.json').version")"
+        run: |
+          gh workflow run release.yml --ref frogg-next -f platforms=all \
+            -f tag="v$(node -p "require('./package.json').version")" -f ci-run="$GITHUB_RUN_ID"

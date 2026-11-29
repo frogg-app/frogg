@@ -3,53 +3,66 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DAEMON_WORKSPACES } from "../release/build-daemon-bundle.mjs";
 
-const workflow = readFileSync(
-  new URL("../../.github/workflows/release.yml", import.meta.url),
-  "utf8",
-);
-const jobs = new Map(
-  workflow.split(/(?=^  [\w-]+:\n)/m).flatMap((section) => {
-    const name = /^  ([\w-]+):\n/.exec(section)?.[1];
-    return name ? [[name, section]] : [];
-  }),
-);
+function readWorkflow(name) {
+  return readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
+}
 
-function ancestors(name, visited = new Set()) {
-  assert.ok(jobs.has(name), `Missing release job: ${name}`);
-  const needs = /^    needs: (.+)$/m.exec(jobs.get(name))?.[1];
+function jobsOf(workflow) {
+  return new Map(
+    workflow.split(/(?=^  [\w-]+:\n)/m).flatMap((section) => {
+      const name = /^  ([\w-]+):\n/.exec(section)?.[1];
+      return name ? [[name, section]] : [];
+    }),
+  );
+}
+
+const jobs = jobsOf(readWorkflow("release.yml"));
+const daemonJobs = jobsOf(readWorkflow("daemon-bundles.yml").split(/^jobs:\n/m)[1]);
+const frogg = readWorkflow("frogg-next.yml");
+const froggJobs = jobsOf(frogg.split(/^jobs:\n/m)[1]);
+
+function ancestors(name, visited = new Set(), graph = jobs) {
+  assert.ok(graph.has(name), `Missing job: ${name}`);
+  const section = graph.get(name);
+  const needs = /^    needs:\s*\n?\s*(\[[^\]]+\]|.+)$/m.exec(section)?.[1];
   if (!needs) return visited;
   for (const parent of needs
     .replaceAll("[", "")
     .replaceAll("]", "")
     .split(",")
-    .map((value) => value.trim())) {
+    .map((value) => value.trim())
+    .filter(Boolean)) {
     if (visited.has(parent)) continue;
     visited.add(parent);
-    ancestors(parent, visited);
+    ancestors(parent, visited, graph);
   }
   return visited;
 }
 
 test("daemon availability is independent of Android and desktop build outcomes", () => {
-  const parents = ancestors("daemon-bundle");
-  assert.equal(parents.has("android"), false);
-  assert.equal(parents.has("desktop"), false);
-  assert.equal(parents.has("daemon-build"), true);
-  assert.equal(parents.has("ui"), true);
-  assert.equal(ancestors("desktop").has("daemon-build"), false);
+  for (const name of ["daemon", "daemon-reuse"]) {
+    const parents = ancestors(name);
+    assert.equal(parents.has("android"), false, name);
+    assert.equal(parents.has("desktop"), false, name);
+    assert.equal(parents.has("ui"), false, name);
+  }
+  assert.match(jobs.get("daemon"), /uses: \.\/\.github\/workflows\/daemon-bundles\.yml/);
+  assert.equal(ancestors("daemon-bundle", new Set(), daemonJobs).has("daemon-build"), true);
+  assert.equal(ancestors("daemon-build", new Set(), daemonJobs).has("web-ui"), true);
 });
 
 test("all daemon workspace output is shared and bundle jobs never rebuild the web UI", () => {
-  const build = jobs.get("daemon-build");
-  const bundle = jobs.get("daemon-bundle");
+  const build = daemonJobs.get("daemon-build");
+  const bundle = daemonJobs.get("daemon-bundle");
   assert.match(build, /uses: \.\/\.github\/actions\/select-brand/);
-  assert.match(build, /name: ui-dist/);
+  assert.match(build, /name: daemon-web-ui/);
   assert.match(build, /build:daemon-web-ui -- --skip-export/);
   assert.match(build, /name: daemon-dist/);
   for (const workspace of DAEMON_WORKSPACES)
     assert.ok(build.includes(`${workspace}/dist`), workspace);
   assert.match(bundle, /name: daemon-dist\n\s+path: \./);
   assert.doesNotMatch(bundle, /npm run build:server|npm run build:daemon-web-ui|npm run build:ui/);
+  assert.match(bundle, /name: daemon-bundle-\$\{\{ matrix\.target \}\}/);
 });
 
 // The Expo web export is minutes per runner; the release pays it once in `ui`.
@@ -59,8 +72,6 @@ test("desktop runners reuse the shared web export instead of rebuilding it", () 
     desktop,
     /name: \$\{\{ needs\.meta\.outputs\.brand_channel == 'beta' && 'ui-dist-beta' \|\| 'ui-dist' \}\}\n\s+path: apps\/ui\/dist/,
   );
-  // The daemon bundles always serve the stable-identity export.
-  assert.match(jobs.get("daemon-build"), /name: ui-dist\n/);
   assert.match(desktop, /build:desktop -- --target \$\{\{ matrix.target \}\} --skip-export/);
   assert.equal(ancestors("desktop").has("ui"), true);
 });
@@ -68,43 +79,75 @@ test("desktop runners reuse the shared web export instead of rebuilding it", () 
 // Stable tags ship the classic app, -beta.N frogg beta, -next.N Frogg Next; the daemon ships on all.
 test("each release builds and requires only its own client", () => {
   // The brand channel only reaches the classic client jobs; the daemon keeps the stable identity.
-  for (const name of ["daemon-build", "daemon-bundle", "docker", "meta", "updater-manifest"])
+  for (const name of ["daemon", "daemon-reuse", "docker", "meta", "updater-manifest"])
     assert.doesNotMatch(jobs.get(name), /FROGG_BRAND_CHANNEL:/, name);
-  for (const name of ["desktop", "android"]) {
+  for (const [name, section] of daemonJobs)
+    assert.doesNotMatch(section, /FROGG_BRAND_CHANNEL:/, name);
+  for (const name of ["desktop", "android", "ui"]) {
     assert.match(
       jobs.get(name),
       /client == 'classic' \|\| needs\.meta\.outputs\.client == 'classic-beta'/,
       name,
     );
+  }
+  for (const name of ["desktop", "android"])
     assert.match(
       jobs.get(name),
       /FROGG_BRAND_CHANNEL: \$\{\{ needs\.meta\.outputs\.brand_channel \}\}/,
       name,
     );
-  }
   assert.match(jobs.get("ui"), /FROGG_BRAND_CHANNEL: \$\{\{ matrix\.brand_channel \}\}/);
+  assert.match(jobs.get("next-rs"), /if: .*needs\.meta\.outputs\.client == 'frogg-next'/);
+  // The Rust client also runs on Android-only runs: it carries Frogg Next's APK.
+  assert.doesNotMatch(jobs.get("next-rs"), /inputs\.only/);
   for (const name of ["next-desktop", "next-android"])
-    assert.match(jobs.get(name), /if: .*needs\.meta\.outputs\.client == 'frogg-next'/, name);
-  for (const name of ["daemon-build", "daemon-bundle"])
+    assert.equal(jobs.get(name), undefined, name);
+  for (const name of ["daemon", "daemon-reuse"])
     assert.doesNotMatch(jobs.get(name), /outputs\.client/, name);
   const publish = jobs.get("publish");
   assert.match(
     publish,
     /client == 'classic-beta'\) &&\s+needs\.desktop\.result == 'success' && needs\.android\.result == 'success'/,
   );
+  assert.match(publish, /client == 'frogg-next' &&\s+needs\.next-rs\.result == 'success'/);
   assert.match(
     publish,
-    /client == 'frogg-next' &&\s+needs\.next-desktop\.result == 'success' && needs\.next-android\.result == 'success'/,
+    /\(needs\.daemon\.result == 'success' \|\| needs\.daemon-reuse\.result == 'success'\)/,
   );
-  assert.match(publish, /needs\.daemon-bundle\.result == 'success'/);
   assert.match(jobs.get("updater-manifest"), /--client "\$CLIENT"/);
   assert.match(jobs.get("meta"), /for workflow in ci\.yml frogg-next\.yml/);
 });
 
-const selectedWorkflow = readFileSync(
-  new URL("../../.github/workflows/build-selected.yml", import.meta.url),
-  "utf8",
-);
+// A -next.N release attaches what its CI run built, and only after resolve-ci-artifacts vetted it.
+test("a Frogg Next release reuses its CI run's bundles only when vetted", () => {
+  const meta = jobs.get("meta");
+  assert.match(meta, /resolve-ci-artifacts\.mjs/);
+  assert.match(meta, /reuse: \$\{\{ steps\.reuse\.outputs\.reuse \}\}/);
+  assert.match(jobs.get("daemon"), /needs\.meta\.outputs\.reuse != 'true'/);
+  assert.match(jobs.get("daemon-reuse"), /needs\.meta\.outputs\.reuse == 'true'/);
+  assert.match(jobs.get("daemon-reuse"), /run-id: \$\{\{ inputs\.ci-run \}\}/);
+  assert.match(
+    jobs.get("next-rs"),
+    /ci-run: \$\{\{ needs\.meta\.outputs\.reuse == 'true' && inputs\.ci-run \|\| '' \}\}/,
+  );
+  // A manual run must start from the tag's stream branch, so a feature branch cannot publish.
+  assert.match(meta, /Require the run to start from the tag's stream branch/);
+});
+
+test("frogg-next CI gates the cut on every build and hands its run to the release", () => {
+  const cut = froggJobs.get("next");
+  for (const gate of ["ci", "rust-client", "rust-daemon", "daemon"])
+    assert.match(cut, new RegExp(`needs\\.${gate}\\.result == 'success'`), gate);
+  assert.match(cut, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/frogg-next'/);
+  assert.match(cut, /-f ci-run="\$GITHUB_RUN_ID"/);
+  assert.match(froggJobs.get("plan"), /name: stamp-\$\{\{ steps\.version\.outputs\.version \}\}/);
+  for (const name of ["rust-client", "daemon"])
+    assert.match(froggJobs.get(name), /version: \$\{\{ needs\.plan\.outputs\.version \}\}/, name);
+  // Non-blocking builds stay out of the entry workflow.
+  assert.doesNotMatch(frogg, /uses: \.\/\.github\/workflows\/(?:ui-next-|electron-)/);
+});
+
+const selectedWorkflow = readWorkflow("build-selected.yml");
 
 test("selected builds cannot publish releases, tags, containers, or load signing secrets", () => {
   assert.match(selectedWorkflow, /permissions:\n  contents: read\n/);

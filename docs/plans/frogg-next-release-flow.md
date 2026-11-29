@@ -41,15 +41,13 @@ desktop and Android follow stable only), 2164f316 (side-by-side beta daemon reti
   fresh install finds the normal daemon. That mirrors how `brand.next` works for Frogg Next.
 - **Frogg Next has its own line.** `frogg-next` is long-lived. Its pushes run CI in
   `frogg-next.yml`, and a green push cuts `X.Y.Z-next.N` and dispatches the release build. Frogg
-  Next keeps its own build workflows (`ui-next-desktop.yml`, `ui-next-android.yml`), package
+  Next is the Rust client (`apps/client`, built by `rust-client.yml`), with its own package
   names (`Frogg-Next-*`), feeds (`frogg-next-latest*.yml`) and checksums.
 - **One publisher.** `release.yml` stays the only workflow that creates and publishes a GitHub
   release. It routes on the tag's line: stable → classic, `beta` → frogg beta, `next` → Frogg
   Next. The daemon bundles, Docker image, metadata and publish verification stay in one place
   instead of a second copy in a Frogg Next workflow drifting from the first. Frogg Next's "own
   build in gh" is its own CI and cut workflow plus its own build workflows; flagged below.
-- `ui-next-desktop.yml` and `ui-next-android.yml` build artifacts on `frogg-next` pushes instead
-  of `main` pushes.
 
 ### Versions
 
@@ -153,3 +151,24 @@ Installed builds cannot be changed, so the old ones need a bridge:
   two branches on one channel.
 - **The frogg beta icon ribbon** comes back with the identity. Drop it if two plain icons are
   preferred.
+
+## CI builds once (rs/ci)
+
+- `frogg-next.yml` is the one entry workflow for the branch. Pull requests run the jobs their
+  paths touch. Every push runs everything a release needs: `ci.yml`, `rust-client.yml`,
+  `rust-daemon.yml` (protocol gate) and `daemon-bundles.yml` (every daemon target).
+- On a push, `plan` computes the version the cut will take (`streams.mjs next --print`). The Rust
+  client and daemon bundles are built with that version stamped into the tree
+  (`scripts/ci/stamp-version.mjs`), and a `stamp-<version>` marker artifact is uploaded.
+- When every gate passes, `cut frogg next` cuts and tags as before, then dispatches `release.yml`
+  with `ci-run=<run id>`. `meta` runs `scripts/ci/resolve-ci-artifacts.mjs`. If the run is a
+  frogg-next push run whose commit is the tag's tested source, the tag changes only
+  version-owned files, the marker matches the tag and every bundle exists, `next-rs` and
+  `daemon-reuse` attach that run's artifacts. Otherwise the release builds them itself.
+- A manual Release run must start on the tag's stream branch. A copy of `release.yml` on a
+  feature branch cannot publish.
+- The daemon bench runs as a separate workflow and never gates a cut. There are no Electron or
+  Expo Frogg Next clients: `next-rs` (the Rust client's desktop bundles, APK and feeds) gates
+  publication of a `-next.N`, and runs on Android-only runs too.
+- Every `-next.N` daemon bundle carries `bin/frogg-daemond` (Windows via `cargo xwin`) and serves
+  the Rust client as its web UI (`build:daemon-web-ui -- --app client`).

@@ -1,0 +1,308 @@
+name: Daemon bundles
+
+# The daemon bundles the install scripts download: one web UI export and one shared daemon build,
+# then a bundle per target with the Node runtime, its native packages and, for Frogg Next
+# (`rust-front`), the Rust front apps/daemon-rs (bin/frogg-daemond).
+#
+# Called by frogg-next.yml on every frogg-next push, stamped with the version the cut will give it,
+# so the Release workflow attaches these artifacts (daemon-bundle-<target>) instead of building
+# them again (scripts/ci/resolve-ci-artifacts.mjs). Called by release.yml with `release-tag` when
+# there is no CI run to reuse; then it also uploads the bundles to that tag's release.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit or tag to build"
+        required: true
+        type: string
+      version:
+        description: "Version to stamp before building (stamp-version.mjs); empty keeps the tree's"
+        required: false
+        default: ""
+        type: string
+      targets:
+        description: 'Matrix JSON: {"include":[{"runner":"ubuntu-latest","target":"linux-x64"}]}'
+        required: true
+        type: string
+      brand-daemon:
+        description: "The brand's daemon identity: stable, or next for Frogg Next"
+        required: false
+        default: stable
+        type: string
+      rust-front:
+        description: "Carry the Rust front (bin/frogg-daemond) in every bundle"
+        required: false
+        default: false
+        type: boolean
+      release-tag:
+        description: "Upload the bundles to this tag's release"
+        required: false
+        default: ""
+        type: string
+      clobber:
+        description: "'true' when the calling run created the release and may overwrite its assets"
+        required: false
+        default: "false"
+        type: string
+    secrets:
+      BRANDING_READ_TOKEN:
+        required: false
+
+# No permissions block: the caller's grant applies (contents: read from CI, write from the
+# Release workflow, which uploads with it). A called workflow may not ask for more than that.
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+  CI: "true"
+  LEFTHOOK: "0"
+  CARGO_TERM_COLOR: always
+  # Every daemon build, bundle and web export resolves the same daemon identity: the daemon build
+  # refuses a web export whose branding differs from its own.
+  FROGG_BRAND_DAEMON: ${{ inputs.brand-daemon }}
+
+jobs:
+  # The classic Expo web export; a -next.N daemon builds the Rust client in daemon-build instead.
+  web-ui:
+    name: daemon web ui export
+    if: inputs.brand-daemon != 'next'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/select-brand
+        with:
+          directory: ${{ vars.FROGG_BRAND_DIR }}
+          repository: ${{ vars.FROGG_BRAND_REPOSITORY }}
+          revision: ${{ vars.FROGG_BRAND_REVISION }}
+          subdirectory: ${{ vars.FROGG_BRAND_SUBDIR }}
+          token: ${{ secrets.BRANDING_READ_TOKEN }}
+
+      - uses: ./.github/actions/setup-node-deps
+
+      - name: Stamp the release version
+        if: inputs.version != ''
+        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
+
+      - name: Export web UI
+        run: npm run build:ui
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daemon-web-ui
+          path: apps/ui/dist
+          # Expo exports brand assets under assets/.generated/; upload-artifact drops
+          # dot-directories by default, which would strip the logo from the daemon's web UI.
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  daemon-build:
+    name: shared daemon build
+    needs: web-ui
+    if: ${{ !cancelled() && (needs.web-ui.result == 'success' || needs.web-ui.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/select-brand
+        with:
+          directory: ${{ vars.FROGG_BRAND_DIR }}
+          repository: ${{ vars.FROGG_BRAND_REPOSITORY }}
+          revision: ${{ vars.FROGG_BRAND_REVISION }}
+          subdirectory: ${{ vars.FROGG_BRAND_SUBDIR }}
+          token: ${{ secrets.BRANDING_READ_TOKEN }}
+
+      - uses: ./.github/actions/setup-node-deps
+
+      - name: Stamp the release version
+        if: inputs.version != ''
+        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
+
+      - uses: actions/download-artifact@v8
+        if: inputs.brand-daemon != 'next'
+        with:
+          name: daemon-web-ui
+          path: apps/ui/dist
+
+      - name: Build daemon with the shared web UI
+        if: inputs.brand-daemon != 'next'
+        run: npm run build:server && npm run build:daemon-web-ui -- --skip-export
+
+      # A -next.N daemon serves Frogg Next's Rust client (apps/client/ui, Trunk) as its web UI.
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.brand-daemon == 'next'
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        if: inputs.brand-daemon == 'next'
+        with:
+          tool: trunk
+      - name: Build daemon with the Rust client as its web UI
+        if: inputs.brand-daemon == 'next'
+        run: npm run build:server && npm run build:daemon-web-ui -- --app client
+
+      # Compiled JS and web assets are platform-independent. Target-specific
+      # native packages are still installed by each bundle job.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daemon-dist
+          path: |
+            apps/cli/dist
+            packages/branding/dist
+            packages/protocol/dist
+            packages/client/dist
+            packages/relay/dist
+            packages/highlight/dist
+            packages/server/dist
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  daemon-bundle:
+    name: daemon bundle ${{ matrix.target }}
+    needs: daemon-build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Every target cross-builds from Linux (the script only downloads binaries); macOS
+      # runners are kept for the darwin targets so the tarballs are packed with BSD tar
+      # like the install script expects.
+      matrix: ${{ fromJSON(inputs.targets) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/select-brand
+        with:
+          directory: ${{ vars.FROGG_BRAND_DIR }}
+          repository: ${{ vars.FROGG_BRAND_REPOSITORY }}
+          revision: ${{ vars.FROGG_BRAND_REVISION }}
+          subdirectory: ${{ vars.FROGG_BRAND_SUBDIR }}
+          token: ${{ secrets.BRANDING_READ_TOKEN }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: node scripts/ci/npm-retry.mjs ci
+
+      - name: Stamp the release version
+        if: inputs.version != ''
+        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: daemon-dist
+          path: .
+
+      # Frogg Next bundles carry the Rust front (apps/daemon-rs, bin/frogg-daemond[.exe]) on every
+      # target; docs/plans/rust-switch-ci-contract.md. Windows targets cross-build with cargo-xwin
+      # when the runner is not Windows.
+      - name: Resolve the Rust front target
+        id: rust
+        if: inputs.rust-front
+        run: |
+          case "${{ matrix.target }}" in
+            linux-x64) triple=x86_64-unknown-linux-gnu ;;
+            linux-arm64) triple=aarch64-unknown-linux-gnu ;;
+            darwin-x64) triple=x86_64-apple-darwin ;;
+            darwin-arm64) triple=aarch64-apple-darwin ;;
+            win-x64) triple=x86_64-pc-windows-msvc ;;
+            win-arm64) triple=aarch64-pc-windows-msvc ;;
+            *) echo "::error::No Rust target for ${{ matrix.target }}"; exit 1 ;;
+          esac
+          echo "triple=$triple" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.rust.outputs.triple != ''
+        with:
+          targets: ${{ steps.rust.outputs.triple }}
+
+      # One entry per target, written only by frogg-next pushes: pull requests and release runs
+      # read it. The repository's cache budget is shared with main.
+      - uses: Swatinem/rust-cache@v2
+        if: steps.rust.outputs.triple != ''
+        with:
+          workspaces: apps/daemon-rs
+          key: front-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
+
+      # Linux builds link against glibc 2.28, the floor of the Node runtime in the bundle, and
+      # cross-compile arm64 from the same runner.
+      - uses: mlugg/setup-zig@v2
+        if: endsWith(steps.rust.outputs.triple, '-unknown-linux-gnu')
+
+      - uses: taiki-e/install-action@v2
+        if: endsWith(steps.rust.outputs.triple, '-unknown-linux-gnu')
+        with:
+          tool: cargo-zigbuild
+
+      - uses: taiki-e/install-action@v2
+        if: endsWith(steps.rust.outputs.triple, '-windows-msvc') && runner.os != 'Windows'
+        with:
+          tool: cargo-xwin
+
+      - name: Build the Rust front
+        id: rust_build
+        if: steps.rust.outputs.triple != ''
+        working-directory: apps/daemon-rs
+        env:
+          TRIPLE: ${{ steps.rust.outputs.triple }}
+          RUNNER_IS_WINDOWS: ${{ runner.os == 'Windows' }}
+        run: |
+          exe=
+          case "$TRIPLE" in
+            *-linux-gnu) cargo zigbuild --release --locked --target "$TRIPLE.2.28" ;;
+            *-windows-msvc)
+              exe=.exe
+              if [ "$RUNNER_IS_WINDOWS" = "true" ]; then
+                cargo build --release --locked --target "$TRIPLE"
+              else
+                cargo xwin build --release --locked --target "$TRIPLE"
+              fi
+              ;;
+            *) cargo build --release --locked --target "$TRIPLE" ;;
+          esac
+          echo "binary=apps/daemon-rs/target/$TRIPLE/release/frogg-daemond$exe" >> "$GITHUB_OUTPUT"
+
+      - name: Build daemon bundle
+        env:
+          RUST_FRONT: ${{ steps.rust_build.outputs.binary }}
+        run: |
+          args=(--target ${{ matrix.target }} --out-dir dist/bundles)
+          if [ -n "$RUST_FRONT" ]; then args+=(--rust-front "$RUST_FRONT"); fi
+          npm run build:daemon-bundle -- "${args[@]}"
+          find dist/bundles -maxdepth 1 -type f -print
+
+      # Linux/macOS targets produce .tar.gz, Windows targets .zip; each comes with its .sha256
+      # sidecar and nothing else is in the directory.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daemon-bundle-${{ matrix.target }}
+          path: dist/bundles
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload to GitHub release
+        if: inputs.release-tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/ci/release-upload-dir.sh "${{ inputs.release-tag }}" dist/bundles "${{ inputs.clobber }}"
