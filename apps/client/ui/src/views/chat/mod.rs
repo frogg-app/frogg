@@ -5,7 +5,7 @@
 mod attention;
 mod chips;
 mod ci_cards;
-mod composer;
+pub mod composer;
 mod composer_size;
 mod item;
 mod lightbox;

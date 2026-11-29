@@ -986,6 +986,23 @@ fn Fields(f: Form, phone: bool) -> impl IntoView {
             }
         });
     };
+    // Pasted or dropped pictures and files join the drafts (ui-next 268ce86e).
+    let add_drafts = move |files: Vec<web_sys::File>| {
+        spawn_local(async move {
+            let files = crate::views::chat::composer::read_files(files).await;
+            f.drafts.update(|d| {
+                let base = d.iter().map(|x| x.id).max().unwrap_or(0);
+                for (next, file) in (base + 1..).zip(files) {
+                    if !d
+                        .iter()
+                        .any(|x| x.file.name == file.name && x.file.size == file.size)
+                    {
+                        d.push(Draft { id: next, file });
+                    }
+                }
+            });
+        });
+    };
     let attach = move || {
         spawn_local(async move {
             match native::pick_files(true).await {
@@ -1141,6 +1158,21 @@ fn Fields(f: Form, phone: bool) -> impl IntoView {
                     placeholder="What should the agent do?"
                     prop:value=move || f.prompt.get()
                     on:input=move |ev| f.prompt.set(event_target_value(&ev))
+                    on:paste=move |ev| {
+                        let files = crate::views::chat::composer::paste_pictures(&ev);
+                        if !files.is_empty() {
+                            ev.prevent_default();
+                            add_drafts(files);
+                        }
+                    }
+                    on:dragover=move |ev: leptos::ev::DragEvent| ev.prevent_default()
+                    on:drop=move |ev: leptos::ev::DragEvent| {
+                        let files = crate::views::chat::composer::transfer_files(ev.as_ref(), "dataTransfer");
+                        if !files.is_empty() {
+                            ev.prevent_default();
+                            add_drafts(files);
+                        }
+                    }
                 ></textarea>
                 <div class="ns-prompt-foot">
                     <button class="ns-attach" aria-label="Attach files" on:click=move |_| attach()>
