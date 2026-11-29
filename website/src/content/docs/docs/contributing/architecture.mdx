@@ -83,12 +83,15 @@ Protocol rules for adding or changing messages are in
 
 `apps/daemon-rs` is the base of the Rust daemon rebuild ([plan](https://github.com/frogg-app/frogg/blob/frogg-next/docs/plans/rust-rebuild.md)),
 which moves the daemon to Rust one feature-flagged phase at a time. Today it is the
-connection front: with `FROGG_RS_FRONT=1` the CLI starts `frogg-daemond --supervise` instead
-of the Node supervisor. It binds the public listener, answers transport pings itself,
-supervises the Node worker (`daemon-worker.js`) on a private loopback port over Node IPC, and
-forwards every other request and session message to it. The Node daemon stays the default and
-the source of truth for the protocol. Only Frogg Next (`X.Y.Z-next.N`) daemon bundles for
-Linux and macOS carry the binary (`bin/frogg-daemond`); stable and beta releases do not. Its
+connection front, and the default daemon on the Frogg Next line: `daemon start` runs
+`frogg-daemond --supervise` instead of the Node supervisor on Linux, macOS and Windows
+(`FROGG_RS_FRONT=0` opts out; on stable it is opt-in with `FROGG_RS_FRONT=1`). It binds the
+public listener, answers transport pings itself, supervises the Node worker (`daemon-worker.js`)
+on a private loopback port, over Node IPC on Unix and a named pipe on Windows
+(`FROGG_SUPERVISOR_CHANNEL`), and forwards every other request and session message to it. The
+Node worker stays the source of truth for the protocol. Only Frogg Next (`X.Y.Z-next.N`)
+daemon bundles carry the binary (`bin/frogg-daemond`, `.exe` on Windows) next to the bundled
+Node runtime; stable and beta releases do not. Its
 protocol types in `src/generated/` are generated from `packages/protocol` and CI fails when
 they are stale.
 

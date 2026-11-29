@@ -117,7 +117,10 @@ export interface DaemonLaunchRuntime {
 }
 
 const FORWARDED_SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
-const SIGNAL_EXIT_STATUS: Record<string, number> = { SIGINT: 130, SIGTERM: 143 };
+const SIGNAL_EXIT_STATUS: Record<string, number> = {
+  SIGINT: 130,
+  SIGTERM: 143,
+};
 
 /**
  * Runs the supervisor in the foreground and stays alive until it exits.
@@ -139,7 +142,10 @@ export function spawnForegroundForwardingSignals(
     try {
       child = spawn(command, args, options);
     } catch (error) {
-      resolve({ status: null, error: error instanceof Error ? error : new Error(String(error)) });
+      resolve({
+        status: null,
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
       return;
     }
     const handlers = new Map<NodeJS.Signals, () => void>();
@@ -267,7 +273,10 @@ function buildChildEnv(options: DaemonStartOptions): NodeJS.ProcessEnv {
   return childEnv;
 }
 
-/** The Node supervisor, or the opt-in Rust front when `<PREFIX>_RS_FRONT=1`. */
+/**
+ * The Rust daemon (default on the Frogg Next line, opt-in on stable with `<PREFIX>_RS_FRONT=1`),
+ * or the Node supervisor.
+ */
 function resolveLaunchCommand(
   runnerEntry: string,
   options: DaemonStartOptions,
@@ -281,6 +290,8 @@ function resolveLaunchCommand(
       runnerEntry,
       workerArgs,
       nodePath: process.execPath,
+      nodeArgs: process.execArgv.filter((arg) => arg.startsWith("--disable-warning")),
+      defaultEnabled: brand.daemonLine === "next",
     }) ?? {
       command: process.execPath,
       args: [...process.execArgv, runnerEntry, ...workerArgs],

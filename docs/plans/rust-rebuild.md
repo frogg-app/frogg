@@ -205,9 +205,12 @@ stays the default.
 
 ### Open before phase 3
 
-- **Windows.** The front supervises over Node IPC on fd 3; Windows needs the named-pipe
-  channel. Until then the flag falls back to Node there and Windows bundles do not carry the
-  binary.
+- **Windows.** Done: the worker also accepts a socket channel (`FROGG_SUPERVISOR_CHANNEL`,
+  `packages/server/src/server/supervisor-channel.ts`); the front opens a named pipe on Windows
+  and passes its name. Verified under Wine with the Windows Node runtime and a stub worker;
+  the same socket path runs the real worker on Linux with `FROGG_RS_SUPERVISOR_CHANNEL=socket`.
+  The front is now the default daemon on the Frogg Next line on all platforms
+  (`FROGG_RS_FRONT=0` opts out). CI requirements: [rust-switch-ci-contract.md](rust-switch-ci-contract.md).
 - **Hosted CI unverified.** `rust-daemon.yml` and the release changes have not run on GitHub
   yet (nothing pushed); the zigbuild glibc 2.28 and darwin-x64 cross builds are untested.
 - **Native terminals** (`FROGG_RS_NATIVE_TERMINALS`) are still opt-in inside the front and were
