@@ -901,10 +901,36 @@ pub fn Composer(
                                     _ => None,
                                 };
                                 let up = progress.is_some();
+                                // Image chips show a thumbnail that opens a preview (ui-next ddc8b770).
+                                let uri = match &a.kind {
+                                    AttKind::Image { mime, data } => Some(format!("data:{mime};base64,{data}")),
+                                    _ => None,
+                                };
+                                let head = match uri {
+                                    Some(uri) => {
+                                        let name = a.name.clone();
+                                        let src = uri.clone();
+                                        view! {
+                                            <button
+                                                class="att-preview"
+                                                aria-label=format!("Preview {name}")
+                                                on:click=move |_| super::lightbox::open(src.clone(), name.clone())
+                                            >
+                                                <img class="att-thumb" src=uri alt="" />
+                                                <span class="att-name t-mono">{a.name.clone()}</span>
+                                            </button>
+                                        }
+                                        .into_any()
+                                    }
+                                    None => view! {
+                                        <Icon ico=ico size=12.0 />
+                                        <span class="att-name t-mono">{a.name.clone()}</span>
+                                    }
+                                    .into_any(),
+                                };
                                 view! {
                                     <span class="att-chip m-enter" class:uploading=up>
-                                        <Icon ico=ico size=12.0 />
-                                        <span class="att-name t-mono">{a.name}</span>
+                                        {head}
                                         {progress.map(|p| view! {
                                             <span class="att-up t-label">
                                                 {move || format!("{}% of {}", (p.get() * 100.0).floor() as u32, format_bytes(size))}

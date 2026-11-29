@@ -1539,3 +1539,26 @@
   background: var(--wash);
   color: var(--text);
 }
+
+/* Image attachment thumbnail that opens a preview (ui-next Attach.tsx). */
+.att-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.att-thumb {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border: var(--bw) solid var(--line);
+  opacity: 0.9;
+  transition:
+    opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out),
+    border-color calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
+}
+.att-preview:hover .att-thumb {
+  opacity: 1;
+  border-color: var(--muted);
+}

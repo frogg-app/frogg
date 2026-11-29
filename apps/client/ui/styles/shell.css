@@ -531,7 +531,9 @@ button.sb-seg:hover {
   left: 10px;
   right: 10px;
   width: auto;
-  bottom: calc(env(safe-area-inset-bottom) + 72px);
+  /* Below the session header, so toasts cover neither the composer nor navigation. */
+  top: calc(env(safe-area-inset-top) + 120px);
+  bottom: auto;
 }
 .toasts:empty {
   display: none;
