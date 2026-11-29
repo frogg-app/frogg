@@ -3,7 +3,7 @@
 // (apps/client/ui/src/components/icon_data.rs). Nothing here ships. Regenerates the icons the file
 // already has, plus any lucide names given (lucide-react-native comes from apps/ui's dependencies):
 //   node apps/client/scripts/gen-icons.mjs [Name …]
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
