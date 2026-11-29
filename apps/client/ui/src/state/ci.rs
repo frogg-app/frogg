@@ -67,6 +67,9 @@ pub struct Run {
     pub actor: Option<String>,
     #[serde(default)]
     pub sha: Option<String>,
+    /// The run's head commit (the wire name; `sha` is kept for older daemons).
+    #[serde(default)]
+    pub head_sha: Option<String>,
     #[serde(default)]
     pub attempt: Option<f64>,
 }

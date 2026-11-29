@@ -1422,3 +1422,143 @@
 .lightbox-x:hover {
   color: var(--text);
 }
+
+/* ---- Floating CI job cards (ui-next ci/FloatingCiCards.tsx) ---- */
+.chat-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ci-float {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 212px;
+  z-index: 30;
+  pointer-events: none;
+}
+.ci-card {
+  position: absolute;
+  right: 0;
+  width: 212px;
+  height: 40px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--raise) 94%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow) 50%, transparent);
+  transition:
+    box-shadow calc(180ms * var(--motion)) var(--ease-std, ease-out),
+    opacity calc(180ms * var(--motion)) ease-out;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  pointer-events: auto;
+  animation: ci-card-in calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
+}
+@keyframes ci-card-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+.ci-card.lifted {
+  opacity: 0.95;
+  box-shadow: 0 16px 40px color-mix(in srgb, var(--shadow) 60%, transparent);
+  cursor: grabbing;
+}
+.ci-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.ci-ring rect {
+  transition: stroke-dasharray calc(400ms * var(--motion)) var(--ease-std, ease-out);
+}
+.ci-card-in {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 0 6px;
+}
+.ci-grip {
+  width: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  opacity: 0.7;
+}
+.ci-dot {
+  width: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--faint);
+}
+.ci-card-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  cursor: pointer;
+}
+.ci-card-title {
+  font-size: 11px;
+  line-height: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ci-card-sub {
+  font-size: 9px;
+  line-height: 12px;
+  margin-top: 1px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ci-card-pct {
+  font-size: 9px;
+}
+.ci-card-x {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  transition: background-color calc(120ms * var(--motion)) ease-out;
+}
+.ci-card-x:hover {
+  background: var(--wash);
+  color: var(--text);
+}
+
+/* Image attachment thumbnail that opens a preview (ui-next Attach.tsx). */
+.att-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.att-thumb {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border: var(--bw) solid var(--line);
+  opacity: 0.9;
+  transition:
+    opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out),
+    border-color calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
+}
+.att-preview:hover .att-thumb {
+  opacity: 1;
+  border-color: var(--muted);
+}

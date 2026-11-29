@@ -199,3 +199,148 @@ fn observe_overlays(app: AppState) {
         std::mem::forget(observer);
     }
 }
+
+/// Touches must start this close to the left edge, so horizontal scrollers inside keep working.
+const EDGE: f64 = 28.0;
+/// Past this share of the width, or a fast flick (px/ms), lets go into back.
+const COMMIT: f64 = 0.33;
+const FLICK: f64 = 0.5;
+
+/// Whether a release at `dx` after `ms` pops (ui-next `SwipeBack`).
+pub fn swipe_commits(dx: f64, ms: f64, width: f64) -> bool {
+    dx > width * COMMIT || (ms > 0.0 && dx / ms > FLICK)
+}
+
+/// Phone: a pushed view follows a swipe from the left edge and pops on release, like iOS back.
+/// Release runs the same step as Android back.
+#[component]
+pub fn SwipeBack(children: Children) -> impl IntoView {
+    let app = crate::state::get();
+    // (start x, start y, start time) of an edge touch; `x` the live offset; `on` once it is a
+    // horizontal swipe; `settling` while it animates out or back.
+    let start = StoredValue::new(None::<(f64, f64, f64)>);
+    let on = StoredValue::new(false);
+    let x = RwSignal::new(0.0f64);
+    let settling = RwSignal::new(false);
+    let width = || {
+        web_sys::window()
+            .and_then(|w| w.inner_width().ok())
+            .and_then(|v| v.as_f64())
+            .unwrap_or(400.0)
+    };
+    let now = || js_sys::Date::now();
+    let reduce = move || {
+        web_sys::window()
+            .and_then(|w| {
+                w.match_media("(prefers-reduced-motion: reduce)")
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|m| m.matches())
+    };
+    let touch_start = move |ev: web_sys::TouchEvent| {
+        let Some(t) = ev.touches().get(0) else { return };
+        let px = t.client_x() as f64;
+        on.set_value(false);
+        start.set_value(
+            (px <= EDGE && !settling.get_untracked()).then(|| (px, t.client_y() as f64, now())),
+        );
+    };
+    let touch_move = move |ev: web_sys::TouchEvent| {
+        let Some((sx, sy, _)) = start.get_value() else {
+            return;
+        };
+        let Some(t) = ev.touches().get(0) else { return };
+        let (dx, dy) = (t.client_x() as f64 - sx, t.client_y() as f64 - sy);
+        if !on.get_value() {
+            if dx > 8.0 && dx.abs() > dy.abs() * 2.0 {
+                on.set_value(true);
+            } else if dy.abs() > 10.0 {
+                start.set_value(None);
+                return;
+            } else {
+                return;
+            }
+        }
+        ev.prevent_default();
+        x.set(dx.max(0.0));
+    };
+    let touch_end = move |_| {
+        let Some((sx, _, t0)) = start.get_value() else {
+            return;
+        };
+        start.set_value(None);
+        if !on.get_value() {
+            return;
+        }
+        on.set_value(false);
+        let dx = x.get_untracked();
+        let _ = sx;
+        let w = width();
+        let ms = if reduce() { 0 } else { 180 };
+        settling.set(true);
+        if swipe_commits(dx, now() - t0, w) {
+            x.set(w);
+            set_timeout(
+                move || {
+                    go_back(app);
+                    let _ = x.try_set(0.0);
+                    let _ = settling.try_set(false);
+                },
+                std::time::Duration::from_millis(ms),
+            );
+        } else {
+            x.set(0.0);
+            set_timeout(
+                move || {
+                    let _ = settling.try_set(false);
+                },
+                std::time::Duration::from_millis(ms),
+            );
+        }
+    };
+    let slide = move || {
+        let v = x.get();
+        let anim = if settling.get() {
+            ""
+        } else {
+            "transition:none;"
+        };
+        format!("{anim}transform:translateX({v}px)")
+    };
+    let shade = move || {
+        let w = width().max(1.0);
+        format!(
+            "opacity:{}",
+            if x.get() > 0.0 {
+                0.4 * (1.0 - x.get() / w)
+            } else {
+                0.0
+            }
+        )
+    };
+    view! {
+        <div
+            class="fill swipe-back"
+            on:touchstart=touch_start
+            on:touchmove=touch_move
+            on:touchend=touch_end
+            on:touchcancel=touch_end
+        >
+            <div class="swipe-shade" style=shade></div>
+            <div class="swipe-slide" style=slide>{children()}</div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod swipe_tests {
+    use super::*;
+
+    #[test]
+    fn commits_past_a_third_or_on_a_flick() {
+        assert!(swipe_commits(140.0, 1000.0, 400.0));
+        assert!(!swipe_commits(100.0, 1000.0, 400.0));
+        assert!(swipe_commits(100.0, 100.0, 400.0));
+    }
+}

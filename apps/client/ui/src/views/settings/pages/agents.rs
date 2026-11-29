@@ -60,10 +60,12 @@ pub fn Providers() -> impl IntoView {
             if cfg.providers.with(Option::is_none) {
                 return view! { <span class="t-label">"loading…"</span> }.into_any();
             }
+            let installed: Vec<String> = list.iter().map(|e| s(e, "provider")).collect();
             view! {
                 <Section title="Installed providers">
                     {list.into_iter().map(|e| view! { <ProviderRow entry=e open=open can_edit=owner /> }).collect_view()}
                 </Section>
+                {owner.then(|| view! { <AddProviders installed=installed /> })}
             }
             .into_any()
         }}
@@ -74,6 +76,103 @@ pub fn Providers() -> impl IntoView {
                 "Only the host's owner can turn providers on or off."
             }}
         </Note>
+    }
+}
+
+/// A provider the host doesn't build in but runs over ACP once it's in `providers.<id>` of its
+/// config.json (ui-next `daemon/provider-catalog.ts`, mirroring the classic app's catalog).
+pub struct CatalogProvider {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub command: &'static [&'static str],
+}
+
+pub const PROVIDER_CATALOG: &[CatalogProvider] = &[CatalogProvider {
+    id: "gemini",
+    title: "Gemini CLI",
+    description: "Google's official CLI for Gemini",
+    command: &["npx", "-y", "@google/gemini-cli@0.52.0", "--acp"],
+}];
+
+/// Catalog providers the host doesn't list yet.
+pub fn addable_providers(installed: &[String]) -> Vec<&'static CatalogProvider> {
+    PROVIDER_CATALOG
+        .iter()
+        .filter(|p| !installed.iter().any(|i| i == p.id))
+        .collect()
+}
+
+/// The config patch that installs a catalog provider, switched on.
+pub fn catalog_provider_patch(p: &CatalogProvider) -> Value {
+    json!({ "providers": { p.id: {
+        "extends": "acp",
+        "label": p.title,
+        "description": p.description,
+        "command": p.command,
+        "env": {},
+        "enabled": true,
+    } } })
+}
+
+/// "Add a provider": catalog providers (Gemini) offered to the owner.
+#[component]
+fn AddProviders(installed: Vec<String>) -> impl IntoView {
+    let addable = addable_providers(&installed);
+    (!addable.is_empty()).then(|| {
+        view! {
+            <Section title="Add a provider">
+                {addable.into_iter().map(|p| view! { <AddRow entry=p /> }).collect_view()}
+            </Section>
+        }
+    })
+}
+
+#[component]
+fn AddRow(entry: &'static CatalogProvider) -> impl IntoView {
+    let cfg = config::get();
+    let busy = RwSignal::new(false);
+    // Writes the provider into the host's config.json, switched on, then probes it.
+    let add = Callback::new(move |_: bool| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        cfg.patch(catalog_provider_patch(entry));
+        spawn_local(async move {
+            if let Ok(c) = config::need() {
+                let _ = call(
+                    &c,
+                    "refresh_providers_snapshot_request",
+                    json!({ "providers": [entry.id] }),
+                    "refresh_providers_snapshot_response",
+                    Some(120_000),
+                )
+                .await;
+            }
+            cfg.load();
+            busy.set(false);
+        });
+    });
+    view! {
+        <div class="prov">
+            <div class="prov-head">
+                <span class="prov-row">
+                    <span class="prov-text">
+                        <span class="set-row-label">{entry.title}</span>
+                        <span class="set-row-hint">{entry.description}</span>
+                    </span>
+                </span>
+                <span class="prov-switch">
+                    <Toggle
+                        value=busy
+                        on_change=add
+                        disabled=busy
+                        label=format!("Add {}", entry.title)
+                    />
+                </span>
+            </div>
+        </div>
     }
 }
 
@@ -522,6 +621,17 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                 .map(|c| s(c, "provider"))
                 .filter(|p| !groups.iter().any(|g| &g.0 == p))
                 .collect();
+            // Providers whose extra accounts are switched on. An older daemon that does not say is
+            // taken as on, so its accounts stay addable.
+            let enabled: std::collections::HashSet<String> = d
+                .pointer("/list/capabilities")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.get("enabled") != Some(&Value::Bool(false)))
+                .map(|c| s(c, "provider"))
+                .collect();
+            let rest_on: Vec<(String, bool)> = rest.iter().map(|p| (p.clone(), enabled.contains(p))).collect();
             let usage = d.get("usage").cloned().unwrap_or(Value::Null);
             let hid = hid.get_value();
             let all: Vec<String> = groups.iter().map(|g| g.0.clone()).collect();
@@ -532,6 +642,7 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                     .enumerate()
                     .map(|(i, (prov, accts))| {
                         let tint = SWATCH[i % SWATCH.len()];
+                        let on_prov = enabled.contains(&prov);
                         let hid2 = hid.clone();
                         let hid = hid.clone();
                         let usage = usage.clone();
@@ -544,14 +655,14 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                                         view! { <AccountRow host_id=hid.clone() account=a usage=u tint=tint reload=reload /> }
                                     })
                                     .collect_view()}
-                                <AddAccount host_id=hid2 provider=prov reload=reload />
+                                <AddAccount host_id=hid2 enabled=on_prov provider=prov reload=reload />
                             </Section>
                         }
                     })
                     .collect_view()}
                 {(!rest.is_empty()).then(|| view! {
                     <Section title="Other providers">
-                        {rest.into_iter().map(|p| view! { <AddAccount host_id=hid.clone() provider=p reload=reload /> }).collect_view()}
+                        {rest_on.into_iter().map(|(p, on)| view! { <AddAccount host_id=hid.clone() enabled=on provider=p reload=reload /> }).collect_view()}
                     </Section>
                 })}
                 <Transfer host_id=hid_t providers=all reload=reload />
@@ -704,7 +815,14 @@ fn AccountRow(
 }
 
 #[component]
-fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl IntoView {
+fn AddAccount(
+    host_id: String,
+    provider: String,
+    /// Extra accounts are off for some providers until an owner turns them on; the daemon refuses
+    /// the switch for anyone else and the error line says so (ui-next 78dde400).
+    enabled: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
     let adding = RwSignal::new(false);
     let name = RwSignal::new(String::new());
     let act = Action::new();
@@ -734,6 +852,41 @@ fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl I
             },
         );
     });
+    let turn_on = Callback::new(move |_| {
+        let (h, p) = ctx.get_value();
+        act.run(
+            "enable",
+            async move {
+                let c = client_of(&h)?;
+                ns(
+                    &c,
+                    "provider.account.set_enabled.request",
+                    json!({ "provider": p, "enabled": true }),
+                )
+                .await
+            },
+            move |_| {
+                reload.run(());
+                adding.set(true);
+            },
+        );
+    });
+    if !enabled {
+        let label = label.clone();
+        return view! {
+            <div class="acct-add">
+                <div class="set-acts">
+                    <Button
+                        label=Signal::derive(move || if act.busy() { "Turning on…".to_owned() } else { format!("Turn on {label} accounts") })
+                        on_press=turn_on
+                        disabled=Signal::derive(move || act.busy())
+                    />
+                </div>
+                <ErrorLine text=act.error />
+            </div>
+        }
+        .into_any();
+    }
     view! {
         <div class="acct-add">
             {move || if adding.get() {
@@ -756,6 +909,7 @@ fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl I
             <ErrorLine text=act.error />
         </div>
     }
+    .into_any()
 }
 
 // ----- permission modes -----------------------------------------------------------------------
@@ -991,5 +1145,26 @@ fn LimitHit(usage: config::Rpc) -> impl IntoView {
                 <PrefToggle key="suggestSwitch" />
             </Row>
         </Section>
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn gemini_is_offered_until_installed() {
+        assert_eq!(addable_providers(&[]).len(), 1);
+        assert!(addable_providers(&["gemini".into()]).is_empty());
+    }
+
+    #[test]
+    fn patch_matches_classic_config_entry() {
+        let p = catalog_provider_patch(&PROVIDER_CATALOG[0]);
+        let g = &p["providers"]["gemini"];
+        assert_eq!(g["extends"], "acp");
+        assert_eq!(g["enabled"], true);
+        assert_eq!(g["command"][2], "@google/gemini-cli@0.52.0");
+        assert!(g["env"].as_object().unwrap().is_empty());
     }
 }

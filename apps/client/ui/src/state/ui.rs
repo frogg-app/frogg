@@ -77,6 +77,9 @@ pub struct Ui {
     pub tool: RwSignal<Tool>,
     /// The open session (agent id) on the active host.
     pub selected: RwSignal<Option<String>>,
+    /// Bumped when a session row is pressed, so the chat pane drops any sub-work details even when
+    /// the session was already selected.
+    pub reopened: RwSignal<u64>,
     /// Tablet/phone: the side panel is a drawer over the main pane.
     pub list_open: RwSignal<bool>,
     pub diff_path: RwSignal<Option<String>>,
@@ -101,6 +104,7 @@ impl Ui {
         Self {
             tool: RwSignal::new(Tool::Sessions),
             selected: RwSignal::new(None),
+            reopened: RwSignal::new(0),
             list_open: RwSignal::new(false),
             diff_path: RwSignal::new(None),
             terminal_id: RwSignal::new(None),
@@ -120,6 +124,12 @@ impl Ui {
     pub fn set_tool(&self, tool: Tool) {
         self.tool.set(tool);
         self.list_open.set(true);
+    }
+
+    /// Opens a session's own conversation from its row: selects it and clears sub-work details.
+    pub fn open_chat(&self, id: String) {
+        self.select(Some(id));
+        self.reopened.update(|n| *n += 1);
     }
 
     pub fn select(&self, id: Option<String>) {

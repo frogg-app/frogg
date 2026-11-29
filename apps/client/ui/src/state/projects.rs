@@ -63,6 +63,17 @@ pub struct Workspace {
     pub pinned_at: Option<String>,
     #[serde(default)]
     pub chat: Option<bool>,
+    #[serde(rename = "diffStat", default)]
+    pub diff_stat: Option<DiffStat>,
+}
+
+/// A workspace checkout's uncommitted change size.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct DiffStat {
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

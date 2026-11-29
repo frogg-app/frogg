@@ -47,6 +47,7 @@
 #![allow(dead_code)] // The API is for other streams; not all of it is called yet.
 
 pub mod alerts;
+pub mod sniff;
 
 use leptos::task::spawn_local;
 use serde::de::DeserializeOwned;
@@ -403,6 +404,12 @@ fn decode_base64(data: &str) -> Vec<u8> {
 
 /// Opens the file picker. An empty list means cancelled.
 pub async fn pick_files(multiple: bool) -> Result<Vec<PickedFile>, String> {
+    let mut files = pick_files_raw(multiple).await?;
+    files.iter_mut().for_each(sniff::fix_type);
+    Ok(files)
+}
+
+async fn pick_files_raw(multiple: bool) -> Result<Vec<PickedFile>, String> {
     if is_tauri() {
         let files: Vec<WirePickedFile> =
             invoke("pick_files", serde_json::json!({ "multiple": multiple })).await?;

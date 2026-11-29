@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod checkout;
 pub mod ci;
+pub mod ci_float;
 pub mod config;
 pub mod connection;
 pub mod files;

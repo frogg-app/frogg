@@ -235,8 +235,23 @@ fn attach(files: Vec<PickedFile>, atts: RwSignal<Vec<Att>>) {
     }
 }
 
+/// The pictures a paste attaches (ui-next `pasteRules`): none when the text should paste instead.
+pub fn paste_pictures(ev: &leptos::ev::ClipboardEvent) -> Vec<web_sys::File> {
+    let files = transfer_files(ev.as_ref(), "clipboardData");
+    if files.is_empty() {
+        return files;
+    }
+    let text = ev
+        .clipboard_data()
+        .and_then(|d| d.get_data("text/plain").ok())
+        .unwrap_or_default();
+    let meta: Vec<(String, String)> = files.iter().map(|f| (f.name(), f.type_())).collect();
+    let keep = crate::native::sniff::pictures_to_attach(&meta, &text);
+    keep.into_iter().map(|i| files[i].clone()).collect()
+}
+
 /// Reads the `File`s of a paste or drop (`DataTransfer.files`) into picks.
-fn transfer_files(ev: &web_sys::Event, field: &str) -> Vec<web_sys::File> {
+pub fn transfer_files(ev: &web_sys::Event, field: &str) -> Vec<web_sys::File> {
     let Ok(dt) = js_sys::Reflect::get(ev, &field.into()) else {
         return Vec::new();
     };
@@ -249,7 +264,7 @@ fn transfer_files(ev: &web_sys::Event, field: &str) -> Vec<web_sys::File> {
     (0..list.length()).filter_map(|i| list.get(i)).collect()
 }
 
-async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
+pub async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
     let mut out = Vec::new();
     for file in files {
         let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
@@ -261,6 +276,13 @@ async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
             size: file.size() as u64,
             bytes: js_sys::Uint8Array::new(&buf).to_vec(),
         });
+    }
+    for f in &mut out {
+        crate::native::sniff::fix_type(f);
+        // A picture pasted with no file behind it gets a readable name.
+        if f.mime.starts_with("image/") && crate::native::sniff::is_unnamed(&f.name) {
+            f.name = crate::native::sniff::pasted_name(&f.mime);
+        }
     }
     out
 }
@@ -754,8 +776,11 @@ pub fn Composer(
         }
     };
     let on_paste = move |ev: leptos::ev::ClipboardEvent| {
-        let files = transfer_files(ev.as_ref(), "clipboardData");
-        if agentless || files.is_empty() || !online.get_untracked() {
+        if agentless || !online.get_untracked() {
+            return;
+        }
+        let files = paste_pictures(&ev);
+        if files.is_empty() {
             return;
         }
         ev.prevent_default();
@@ -876,10 +901,36 @@ pub fn Composer(
                                     _ => None,
                                 };
                                 let up = progress.is_some();
+                                // Image chips show a thumbnail that opens a preview (ui-next ddc8b770).
+                                let uri = match &a.kind {
+                                    AttKind::Image { mime, data } => Some(format!("data:{mime};base64,{data}")),
+                                    _ => None,
+                                };
+                                let head = match uri {
+                                    Some(uri) => {
+                                        let name = a.name.clone();
+                                        let src = uri.clone();
+                                        view! {
+                                            <button
+                                                class="att-preview"
+                                                aria-label=format!("Preview {name}")
+                                                on:click=move |_| super::lightbox::open(src.clone(), name.clone())
+                                            >
+                                                <img class="att-thumb" src=uri alt="" />
+                                                <span class="att-name t-mono">{a.name.clone()}</span>
+                                            </button>
+                                        }
+                                        .into_any()
+                                    }
+                                    None => view! {
+                                        <Icon ico=ico size=12.0 />
+                                        <span class="att-name t-mono">{a.name.clone()}</span>
+                                    }
+                                    .into_any(),
+                                };
                                 view! {
                                     <span class="att-chip m-enter" class:uploading=up>
-                                        <Icon ico=ico size=12.0 />
-                                        <span class="att-name t-mono">{a.name}</span>
+                                        {head}
                                         {progress.map(|p| view! {
                                             <span class="att-up t-label">
                                                 {move || format!("{}% of {}", (p.get() * 100.0).floor() as u32, format_bytes(size))}

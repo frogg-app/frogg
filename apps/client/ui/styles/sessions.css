@@ -365,8 +365,11 @@
 }
 .srow2-host {
   font-size: calc(11px * var(--text-scale));
-  color: var(--cyan2);
-  flex: none;
+  color: var(--faint);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .srow2-branch {
   font-size: calc(11px * var(--text-scale));
@@ -1268,4 +1271,108 @@
 }
 .ns-field.phone .ns-branch-row .ns-select {
   flex: 1;
+}
+
+/* ---- Project-first grouping (ui-next SessionList ProjectHead / ProjectTag / host sections) ---- */
+.proj-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 16px 16px 6px;
+}
+.proj-av {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 600;
+  line-height: 1;
+}
+.proj-av.sm {
+  width: 14px;
+  height: 14px;
+  font-size: calc(9px * var(--text-scale));
+}
+.proj-name {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(14px * var(--text-scale));
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proj-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.proj-host-t {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proj-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.srow2-diff {
+  font-size: calc(11px * var(--text-scale));
+  flex: none;
+}
+.srow2-diff .add {
+  color: var(--mint);
+}
+.srow2-diff .del {
+  color: var(--coral);
+}
+.srow2-hostline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 3px 0 0 18px;
+  min-width: 0;
+}
+.host-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 14px 16px 8px;
+  border-bottom: var(--bw) solid var(--line);
+  text-align: left;
+  transition: background-color calc(150ms * var(--motion)) var(--ease-std, ease-out);
+}
+.host-head:hover {
+  background: color-mix(in srgb, var(--cyan) 4%, transparent);
+}
+.host-head:focus-visible {
+  outline: var(--bw) solid color-mix(in srgb, var(--cyan2) 45%, transparent);
+  outline-offset: -1px;
+}
+.host-chev {
+  display: inline-flex;
+  transition: transform calc(200ms * var(--motion)) var(--ease-std, ease-out);
+}
+.host-chev.open {
+  transform: rotate(90deg);
+}
+.host-name {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(13px * var(--text-scale));
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

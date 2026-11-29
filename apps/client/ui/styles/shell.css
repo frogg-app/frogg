@@ -531,7 +531,9 @@ button.sb-seg:hover {
   left: 10px;
   right: 10px;
   width: auto;
-  bottom: calc(env(safe-area-inset-bottom) + 72px);
+  /* Below the session header, so toasts cover neither the composer nor navigation. */
+  top: calc(env(safe-area-inset-top) + 120px);
+  bottom: auto;
 }
 .toasts:empty {
   display: none;
@@ -1446,4 +1448,25 @@ body.has-title-bar .lightbox,
 body.has-title-bar .ns-phone,
 body.has-title-bar .crash {
   top: var(--title-h, 32px);
+}
+
+/* ---- Phone edge swipe back (ui-next shell/SwipeBack.tsx) ---- */
+.swipe-back {
+  position: relative;
+  overflow: hidden;
+}
+.swipe-shade {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  pointer-events: none;
+  transition: opacity calc(180ms * var(--motion)) cubic-bezier(0.33, 1, 0.68, 1);
+}
+.swipe-slide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  transition: transform calc(180ms * var(--motion)) cubic-bezier(0.33, 1, 0.68, 1);
 }
