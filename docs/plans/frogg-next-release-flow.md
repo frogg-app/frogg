@@ -153,3 +153,22 @@ Installed builds cannot be changed, so the old ones need a bridge:
   two branches on one channel.
 - **The frogg beta icon ribbon** comes back with the identity. Drop it if two plain icons are
   preferred.
+
+## CI builds once (rs/ci)
+
+- `frogg-next.yml` is the one entry workflow for the branch. Pull requests run the jobs their
+  paths touch. Every push runs everything a release needs: `ci.yml`, `rust-client.yml`,
+  `rust-daemon.yml` (protocol gate) and `daemon-bundles.yml` (every daemon target).
+- On a push, `plan` computes the version the cut will take (`streams.mjs next --print`). The Rust
+  client and daemon bundles are built with that version stamped into the tree
+  (`scripts/ci/stamp-version.mjs`), and a `stamp-<version>` marker artifact is uploaded.
+- When every gate passes, `cut frogg next` cuts and tags as before, then dispatches `release.yml`
+  with `ci-run=<run id>`. `meta` runs `scripts/ci/resolve-ci-artifacts.mjs`. If the run is a
+  frogg-next push run whose commit is the tag's tested source, the tag changes only
+  version-owned files, the marker matches the tag and every bundle exists, `next-rs` and
+  `daemon-reuse` attach that run's artifacts. Otherwise the release builds them itself.
+- A manual Release run must start on the tag's stream branch. A copy of `release.yml` on a
+  feature branch cannot publish.
+- `ui-next-desktop.yml`, `ui-next-android.yml` and the daemon bench run as separate workflows and
+  never gate a cut. The release still builds the Electron and Expo clients for their feeds until
+  the Rust client replaces them.

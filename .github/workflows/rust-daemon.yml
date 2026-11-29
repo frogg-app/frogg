@@ -1,19 +1,31 @@
 name: Rust daemon
 
-# apps/daemon-rs, the opt-in Rust front for the daemon (docs/plans/rust-rebuild.md).
+# apps/daemon-rs, the Rust daemon (docs/plans/rust-rebuild.md).
 #
 # - protocol: the generated Rust protocol types (crates/frogg-protocol/src) must match
-#   packages/protocol, and the crate's tests must pass. Runs on every pull request that touches
-#   the protocol or the crate, and on every push here. ci.yml's checks job also fails on stale
-#   generated types after its build, which covers protocol changes on main.
+#   packages/protocol, and the crate's tests must pass. frogg-next.yml calls this on every
+#   frogg-next push and pull request and gates the release cut on it; other branches' pull
+#   requests that touch the protocol or the crate run it directly. ci.yml's checks job also fails
+#   on stale generated types after its build.
 # - bench: measure-rust-baselines.mjs for the Node daemon, the Rust front supervising the Node
 #   worker (what FROGG_RS_FRONT=1 starts) and the front alone, on one pinned runner image, with
-#   the phase targets in the job summary. Reports, does not gate: hosted runners are shared.
+#   the phase targets in the job summary. Reports, does not gate: hosted runners are shared. Runs
+#   on its own for pushes that touch the daemon, and on demand; never inside frogg-next.yml, so it
+#   cannot hold up or fail a release.
 
 on:
   push:
     branches: [frogg-next, rust-rebuild]
+    paths:
+      - apps/daemon-rs/**
+      - crates/**
+      - packages/protocol/**
+      - packages/server/**
+      - scripts/bench/**
+      - .github/workflows/rust-daemon.yml
   pull_request:
+    # frogg-next pull requests run the protocol job from frogg-next.yml.
+    branches-ignore: [frogg-next]
     paths:
       - apps/daemon-rs/**
       - crates/**
@@ -30,10 +42,19 @@ on:
       pings:
         description: Timed pings per daemon
         default: "2000"
+  workflow_call:
+    inputs:
+      gate:
+        description: "Run the gating protocol job only (frogg-next.yml)"
+        required: false
+        default: true
+        type: boolean
 
+# Evaluated in the caller's context when called, so the call gets its own group: a direct bench
+# run on the same ref must not cancel the release gate, or the reverse.
 concurrency:
-  group: rust-daemon-${{ github.ref }}
-  cancel-in-progress: true
+  group: rust-daemon-${{ inputs.gate && 'gate' || 'direct' }}-${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.gate }}
 
 permissions:
   contents: read
@@ -47,10 +68,15 @@ env:
 jobs:
   protocol:
     name: generated protocol and crate tests
+    # Called (gate), or a pull request into another branch. A frogg-next push gets it from
+    # frogg-next.yml, so the direct push run only benches.
+    if: inputs.gate || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-node-deps
 
@@ -59,6 +85,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/daemon-rs
+          save-if: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
 
       - name: Generated protocol types match packages/protocol
         run: bash scripts/ci/check-generated-rust.sh
@@ -69,8 +96,7 @@ jobs:
 
   bench:
     name: bench (Node vs Rust front)
-    needs: protocol
-    if: github.event_name != 'pull_request'
+    if: ${{ !inputs.gate && github.event_name != 'pull_request' }}
     # Pinned image so runs compare with each other; still a shared VM, so read trends, not
     # single sub-millisecond differences.
     runs-on: ubuntu-24.04
