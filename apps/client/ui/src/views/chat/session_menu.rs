@@ -291,6 +291,15 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                 .hint("Pop this session out"),
             );
         }
+        let ci = crate::state::ci_float::store();
+        if ci.hidden_active(&a.cwd) {
+            let cwd = a.cwd.clone();
+            list.push(
+                MenuItem::new("Show floating CI jobs", move || ci.show(&cwd))
+                    .icon(Ico::Activity)
+                    .hint("Bring back the cards you closed"),
+            );
+        }
         let cid = id.clone();
         list.push(
             MenuItem::new("Copy session ID", move || {

@@ -3,6 +3,7 @@
 //! and the composer.
 
 mod chips;
+mod ci_cards;
 mod composer;
 mod composer_size;
 mod item;
@@ -386,6 +387,7 @@ pub fn Chat(
             }}
             <div class="chat-main" class:hidden=move || work.detail.with(Option::is_some)>
                 <subwork::SubWorkStrip work=work />
+                <div class="chat-scroll-wrap">
                 <div class="chat-scroll" node_ref=scroller on:scroll=on_scroll>
                     <div class="chat-body" on:click=lightbox::on_image_click>
                         <Show when=can_show_earlier.clone()>
@@ -435,6 +437,8 @@ pub fn Chat(
                             <session_state::SessionState session=session online=online rows=all_rows work=work />
                         </Show>
                     </div>
+                </div>
+                <ci_cards::FloatingCiCards cwd=Signal::derive(move || session.with(|s| s.as_ref().map(|s| s.agent.cwd.clone()))) />
                 </div>
                 <div class="chat-composer">
                     <Viewers agent_id=agent_id.clone() online=online typing=typing />
