@@ -12,9 +12,9 @@
 //   bin/frogg    launcher: exec node/bin/node daemon/apps/cli/dist/index.js "$@"
 //   bin/frogg  same launcher under the upstream name
 //              (bin/frogg.cmd and bin/frogg.cmd on Windows; the zip holds no symlinks)
-//   bin/frogg-daemond  only with --rust-front (Frogg Next bundles, Linux and macOS): the
-//              opt-in Rust front (apps/daemon-rs). The CLI starts it instead of the Node
-//              supervisor when <PREFIX>_RS_FRONT=1; otherwise it is never run.
+//   bin/frogg-daemond  only with --rust-front (Frogg Next bundles; .exe on Windows): the
+//              Rust daemon (apps/daemon-rs). On the Frogg Next line the CLI starts it instead
+//              of the Node supervisor (<PREFIX>_RS_FRONT=0 opts out).
 //   manifest.json
 //
 // The launcher runs the CLI, and the CLI starts the daemon through
@@ -150,9 +150,15 @@ export function parseTarget(value) {
 function parseCli() {
   const { values } = parseArgs({
     options: {
-      target: { type: "string", default: `${process.platform}-${process.arch}` },
+      target: {
+        type: "string",
+        default: `${process.platform}-${process.arch}`,
+      },
       "node-version": { type: "string", default: DEFAULT_NODE_VERSION },
-      "out-dir": { type: "string", default: path.join(REPO_ROOT, "dist", "bundles") },
+      "out-dir": {
+        type: "string",
+        default: path.join(REPO_ROOT, "dist", "bundles"),
+      },
       "keep-staging": { type: "boolean", default: false },
       // The version recorded in manifest.json, which is what install.sh uses for
       // its `versions/<v>` directory. Defaults to package.json. A downstream
@@ -259,7 +265,10 @@ async function installProductionDependencies(daemonDir, platform, arch) {
       "--workspace=@frogg/server",
       "--workspace=@frogg/cli",
     ],
-    { cwd: daemonDir, env: { ...process.env, ONNXRUNTIME_NODE_INSTALL: "skip" } },
+    {
+      cwd: daemonDir,
+      env: { ...process.env, ONNXRUNTIME_NODE_INSTALL: "skip" },
+    },
   );
   await rm(path.join(daemonDir, "package-lock.json"), { force: true });
 }
@@ -287,15 +296,18 @@ async function applyDependencyPatches(daemonDir) {
 
 export const RUST_FRONT_BINARY = "frogg-daemond";
 
-/** Packages the opt-in Rust front. Unix only: its worker supervision speaks Node IPC over fd 3. */
+/**
+ * Packages the Rust daemon as bin/frogg-daemond (bin/frogg-daemond.exe on Windows, where it
+ * supervises the worker over a named pipe). It runs the bundle's node/ runtime and worker.
+ */
 async function stageRustFront(stagingDir, binary, isWindows) {
   if (!binary) return null;
-  if (isWindows) throw new Error("--rust-front is not supported for Windows bundles yet");
   if (!existsSync(binary)) throw new Error(`--rust-front binary not found: ${binary}`);
-  const target = path.join(stagingDir, "bin", RUST_FRONT_BINARY);
+  const name = isWindows ? `${RUST_FRONT_BINARY}.exe` : RUST_FRONT_BINARY;
+  const target = path.join(stagingDir, "bin", name);
   await copyFile(binary, target);
-  await chmod(target, 0o755);
-  return { binary: `bin/${RUST_FRONT_BINARY}`, flag: `${brand.envPrefix}_RS_FRONT` };
+  if (!isWindows) await chmod(target, 0o755);
+  return { binary: `bin/${name}`, flag: `${brand.envPrefix}_RS_FRONT` };
 }
 
 async function writeLaunchers(stagingDir, isWindows) {
@@ -317,7 +329,10 @@ async function writeLaunchers(stagingDir, isWindows) {
 // must not carry symlinks, so the Windows bundle drops them.
 async function removeBinLinkDirs(daemonDir) {
   for (const nodeModulesDir of await findNodeModulesDirs(daemonDir)) {
-    await rm(path.join(nodeModulesDir, ".bin"), { recursive: true, force: true });
+    await rm(path.join(nodeModulesDir, ".bin"), {
+      recursive: true,
+      force: true,
+    });
   }
 }
 
