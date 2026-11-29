@@ -189,9 +189,16 @@ pub fn parse_login(raw: &str) -> LoginState {
         text.lines()
             .find(|l| {
                 let l = l.to_lowercase();
-                ["login failed", "oauth error", "invalid code", "error:"]
-                    .iter()
-                    .any(|k| l.contains(k))
+                [
+                    "login failed",
+                    "oauth error",
+                    "invalid code",
+                    "couldn't log in",
+                    "couldn\u{2019}t log in",
+                    "error:",
+                ]
+                .iter()
+                .any(|k| l.contains(k))
             })
             .map(|l| l.trim().to_owned())
     };
@@ -205,6 +212,43 @@ pub fn parse_login(raw: &str) -> LoginState {
         done,
         error,
     }
+}
+
+/// How long the app waits for the provider to answer a submitted code before giving up.
+pub const CODE_CHECK_TIMEOUT_MS: u64 = 90_000;
+
+/// The last non-empty line the CLI printed, to explain an exit the parser did not recognise.
+pub fn last_line(raw: &str) -> Option<String> {
+    strip_ansi(raw)
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .last()
+        .map(str::to_owned)
+}
+
+/// How a sign-in ends once the login command exited (or vanished while the app was away): the
+/// CLI's success line wins; else a credential that appeared during this sign-in proves it; else a
+/// failure with the CLI's last words as the reason.
+pub fn settle_on_exit(
+    raw: &str,
+    was_signed_in: bool,
+    authenticated_now: bool,
+) -> Result<(), String> {
+    let parsed = parse_login(raw);
+    if parsed.done {
+        return Ok(());
+    }
+    if let Some(e) = parsed.error {
+        return Err(e);
+    }
+    if authenticated_now && !was_signed_in {
+        return Ok(());
+    }
+    Err(match last_line(raw) {
+        Some(why) => format!("The sign-in ended without confirming: {why}"),
+        None => "The sign-in ended without confirming. Try again.".into(),
+    })
 }
 
 /// A provider error that means "sign in again"; returns (provider, account) the text names.
@@ -263,6 +307,24 @@ pub fn auth_problem(text: &str) -> Option<(Option<String>, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settles_on_exit() {
+        assert_eq!(settle_on_exit("Login successful.\n", true, false), Ok(()));
+        assert_eq!(
+            settle_on_exit("Couldn't log in: bad code\n", false, false),
+            Err("Couldn't log in: bad code".into())
+        );
+        assert_eq!(settle_on_exit("bye\n", false, true), Ok(()));
+        assert_eq!(
+            settle_on_exit("waiting\n\n", true, true),
+            Err("The sign-in ended without confirming: waiting".into())
+        );
+        assert_eq!(
+            settle_on_exit("", true, false),
+            Err("The sign-in ended without confirming. Try again.".into())
+        );
+    }
 
     #[test]
     fn strips_escapes() {
