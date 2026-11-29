@@ -1449,3 +1449,24 @@ body.has-title-bar .ns-phone,
 body.has-title-bar .crash {
   top: var(--title-h, 32px);
 }
+
+/* ---- Phone edge swipe back (ui-next shell/SwipeBack.tsx) ---- */
+.swipe-back {
+  position: relative;
+  overflow: hidden;
+}
+.swipe-shade {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  pointer-events: none;
+  transition: opacity calc(180ms * var(--motion)) cubic-bezier(0.33, 1, 0.68, 1);
+}
+.swipe-slide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  transition: transform calc(180ms * var(--motion)) cubic-bezier(0.33, 1, 0.68, 1);
+}

@@ -175,7 +175,7 @@ pub fn Shell() -> impl IntoView {
                 <div class="root phone">
                     <div class="fill" class:phone-hidden=move || pushed.get()>{side}</div>
                     <Show when=move || pushed.get()>
-                        <div class="fill">{detail}</div>
+                        <super::back::SwipeBack>{detail}</super::back::SwipeBack>
                     </Show>
                     // Tabs step aside while the keyboard is up (ui-next useKeyboardVisible).
                     <Show when=move || !pushed.get() && !super::keyboard::keyboard_up()>
