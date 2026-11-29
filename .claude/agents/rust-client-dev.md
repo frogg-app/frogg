@@ -11,6 +11,8 @@ You build one slice of the Rust Frogg client, a port of `apps/ui-next` (React Na
 the reference for behaviour and look) to Rust. Other agents build other slices at the same
 time in their own worktrees; the coordinator merges. Read `docs/plans/rust-client.md` (the
 architecture) and `docs/plans/rust-client-work.md` (workstreams, ownership, contracts) first.
+The ui-next source was removed from `frogg-next` at the client switch; read it with
+`git show "$(git log -1 --format=%H --diff-filter=D -- apps/ui-next/package.json)^:apps/ui-next/<path>"`.
 
 ## Hard rules
 

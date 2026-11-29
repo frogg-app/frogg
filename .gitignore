@@ -42,5 +42,4 @@ packages/branding/src/generated/
 .wrangler/
 
 # Staged standalone interface prototype.
-/apps/ui-next/dist-desktop/
 .app-design/
