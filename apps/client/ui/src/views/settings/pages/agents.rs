@@ -621,6 +621,17 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                 .map(|c| s(c, "provider"))
                 .filter(|p| !groups.iter().any(|g| &g.0 == p))
                 .collect();
+            // Providers whose extra accounts are switched on. An older daemon that does not say is
+            // taken as on, so its accounts stay addable.
+            let enabled: std::collections::HashSet<String> = d
+                .pointer("/list/capabilities")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.get("enabled") != Some(&Value::Bool(false)))
+                .map(|c| s(c, "provider"))
+                .collect();
+            let rest_on: Vec<(String, bool)> = rest.iter().map(|p| (p.clone(), enabled.contains(p))).collect();
             let usage = d.get("usage").cloned().unwrap_or(Value::Null);
             let hid = hid.get_value();
             let all: Vec<String> = groups.iter().map(|g| g.0.clone()).collect();
@@ -631,6 +642,7 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                     .enumerate()
                     .map(|(i, (prov, accts))| {
                         let tint = SWATCH[i % SWATCH.len()];
+                        let on_prov = enabled.contains(&prov);
                         let hid2 = hid.clone();
                         let hid = hid.clone();
                         let usage = usage.clone();
@@ -643,14 +655,14 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                                         view! { <AccountRow host_id=hid.clone() account=a usage=u tint=tint reload=reload /> }
                                     })
                                     .collect_view()}
-                                <AddAccount host_id=hid2 provider=prov reload=reload />
+                                <AddAccount host_id=hid2 enabled=on_prov provider=prov reload=reload />
                             </Section>
                         }
                     })
                     .collect_view()}
                 {(!rest.is_empty()).then(|| view! {
                     <Section title="Other providers">
-                        {rest.into_iter().map(|p| view! { <AddAccount host_id=hid.clone() provider=p reload=reload /> }).collect_view()}
+                        {rest_on.into_iter().map(|(p, on)| view! { <AddAccount host_id=hid.clone() enabled=on provider=p reload=reload /> }).collect_view()}
                     </Section>
                 })}
                 <Transfer host_id=hid_t providers=all reload=reload />
@@ -803,7 +815,14 @@ fn AccountRow(
 }
 
 #[component]
-fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl IntoView {
+fn AddAccount(
+    host_id: String,
+    provider: String,
+    /// Extra accounts are off for some providers until an owner turns them on; the daemon refuses
+    /// the switch for anyone else and the error line says so (ui-next 78dde400).
+    enabled: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
     let adding = RwSignal::new(false);
     let name = RwSignal::new(String::new());
     let act = Action::new();
@@ -833,6 +852,41 @@ fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl I
             },
         );
     });
+    let turn_on = Callback::new(move |_| {
+        let (h, p) = ctx.get_value();
+        act.run(
+            "enable",
+            async move {
+                let c = client_of(&h)?;
+                ns(
+                    &c,
+                    "provider.account.set_enabled.request",
+                    json!({ "provider": p, "enabled": true }),
+                )
+                .await
+            },
+            move |_| {
+                reload.run(());
+                adding.set(true);
+            },
+        );
+    });
+    if !enabled {
+        let label = label.clone();
+        return view! {
+            <div class="acct-add">
+                <div class="set-acts">
+                    <Button
+                        label=Signal::derive(move || if act.busy() { "Turning on…".to_owned() } else { format!("Turn on {label} accounts") })
+                        on_press=turn_on
+                        disabled=Signal::derive(move || act.busy())
+                    />
+                </div>
+                <ErrorLine text=act.error />
+            </div>
+        }
+        .into_any();
+    }
     view! {
         <div class="acct-add">
             {move || if adding.get() {
@@ -855,6 +909,7 @@ fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl I
             <ErrorLine text=act.error />
         </div>
     }
+    .into_any()
 }
 
 // ----- permission modes -----------------------------------------------------------------------
