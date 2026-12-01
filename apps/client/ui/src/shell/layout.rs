@@ -32,65 +32,121 @@ fn side_panel(tool: Tool) -> AnyView {
     }
 }
 
-/// What the main pane shows: a tool's own detail view when it has one open, else the session.
-fn main_detail(app: AppState, phone: bool, docked: bool) -> AnyView {
+/// What the main pane shows. Compared by value, so only a real change remounts the view.
+#[derive(Clone, PartialEq)]
+enum Detail {
+    Diff(String),
+    Terminal(String),
+    SessionTerminal(String),
+    CiRun(String),
+    File(String),
+    Settings(String),
+    Inbox(String),
+    Host,
+    Tasks,
+    /// The session's chat. The host is part of it: `Chat` reads its host once, when it mounts.
+    Chat {
+        host: Option<String>,
+        id: String,
+    },
+    ToolEmpty(Tool),
+    Home,
+    Nothing,
+}
+
+/// Picks the main pane's view: a tool's own detail view when it has one open, else the session.
+fn pick_detail(app: AppState, phone: bool) -> Detail {
     let ui = app.ui;
     let tool = ui.tool.get();
-    let back = |f: Box<dyn Fn() + Send + Sync>| phone.then(|| Callback::new(move |_| f()));
     if let (Tool::Scm, Some(path)) = (tool, ui.diff_path.get()) {
-        let on_back = back(Box::new(move || ui.open_diff(None)));
-        return view! { <p::scm::DiffView path=path on_back=on_back /> }.into_any();
+        return Detail::Diff(path);
     }
     if let (Tool::Terminals, Some(id)) = (tool, ui.terminal_id.get()) {
-        let on_back = back(Box::new(move || ui.open_terminal(None)));
-        return view! { <p::terminals::TerminalDetail id=id docked=docked on_back=on_back /> }
-            .into_any();
+        return Detail::Terminal(id);
     }
     if let Some(id) = ui.sessions_terminal() {
-        let on_back = back(Box::new(move || ui.open_session_terminal(None)));
-        return view! { <p::terminals::TerminalDetail id=id docked=docked on_back=on_back /> }
-            .into_any();
+        return Detail::SessionTerminal(id);
     }
     if let (Tool::Prs, Some(id)) = (tool, ui.open_run.get()) {
-        let on_back = back(Box::new(move || ui.open_run.set(None)));
-        return view! { <p::prs::CiRunDetail id=id on_back=on_back /> }.into_any();
+        return Detail::CiRun(id);
     }
     if let (Tool::Files, Some(path)) = (tool, ui.file_path.get()) {
-        let on_back = back(Box::new(move || ui.open_file(None)));
-        return view! { <p::files::FileViewer path=path on_back=on_back /> }.into_any();
+        return Detail::File(path);
     }
     let page = ui.settings_page.get();
     if tool == Tool::Settings && (page.is_some() || !phone) {
-        let on_back = back(Box::new(move || ui.open_settings(None)));
-        let id = page.unwrap_or_else(|| "appearance".into());
-        return view! { <views::settings::SettingsPage id=id on_back=on_back /> }.into_any();
+        return Detail::Settings(page.unwrap_or_else(|| "appearance".into()));
     }
     if let (Tool::Inbox, Some(id)) = (tool, ui.inbox_id.get()) {
-        let on_back = back(Box::new(move || ui.open_inbox(None)));
-        return view! { <p::inbox::InboxDetail id=id on_back=on_back /> }.into_any();
+        return Detail::Inbox(id);
     }
     if tool == Tool::Hosts && !phone {
-        return view! { <p::hosts::HostDetail /> }.into_any();
+        return Detail::Host;
     }
     if tool == Tool::Tasks && !phone {
-        return view! { <p::tasks::TodoBoard /> }.into_any();
+        return Detail::Tasks;
     }
     // Nothing of the tool's own is open: the session's chat (chat tools only), else empty.
     if tool != Tool::Sessions && phone {
-        return ().into_any();
+        return Detail::Nothing;
     }
     if !tool.is_chat_tool() {
-        return view! { <ToolEmpty tool=tool /> }.into_any();
+        return Detail::ToolEmpty(tool);
     }
     // Only the open session's id: an agent_update must not remount the chat.
-    let open = Memo::new(move |_| app.selected_session().map(|s| s.agent.id));
-    match open.get() {
-        Some(id) => {
+    match app.selected_session() {
+        Some(s) => Detail::Chat {
+            host: app.active_host(),
+            id: s.agent.id,
+        },
+        None if phone => Detail::Nothing,
+        None => Detail::Home,
+    }
+}
+
+fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyView {
+    let ui = app.ui;
+    let back = |f: Box<dyn Fn() + Send + Sync>| phone.then(|| Callback::new(move |_| f()));
+    match detail {
+        Detail::Diff(path) => {
+            let on_back = back(Box::new(move || ui.open_diff(None)));
+            view! { <p::scm::DiffView path=path on_back=on_back /> }.into_any()
+        }
+        Detail::Terminal(id) => {
+            let on_back = back(Box::new(move || ui.open_terminal(None)));
+            view! { <p::terminals::TerminalDetail id=id docked=docked on_back=on_back /> }
+                .into_any()
+        }
+        Detail::SessionTerminal(id) => {
+            let on_back = back(Box::new(move || ui.open_session_terminal(None)));
+            view! { <p::terminals::TerminalDetail id=id docked=docked on_back=on_back /> }
+                .into_any()
+        }
+        Detail::CiRun(id) => {
+            let on_back = back(Box::new(move || ui.open_run.set(None)));
+            view! { <p::prs::CiRunDetail id=id on_back=on_back /> }.into_any()
+        }
+        Detail::File(path) => {
+            let on_back = back(Box::new(move || ui.open_file(None)));
+            view! { <p::files::FileViewer path=path on_back=on_back /> }.into_any()
+        }
+        Detail::Settings(id) => {
+            let on_back = back(Box::new(move || ui.open_settings(None)));
+            view! { <views::settings::SettingsPage id=id on_back=on_back /> }.into_any()
+        }
+        Detail::Inbox(id) => {
+            let on_back = back(Box::new(move || ui.open_inbox(None)));
+            view! { <p::inbox::InboxDetail id=id on_back=on_back /> }.into_any()
+        }
+        Detail::Host => view! { <p::hosts::HostDetail /> }.into_any(),
+        Detail::Tasks => view! { <p::tasks::TodoBoard /> }.into_any(),
+        Detail::Chat { id, .. } => {
             let on_back = back(Box::new(move || ui.select(None)));
             view! { <views::chat::Chat agent_id=id on_back=on_back /> }.into_any()
         }
-        None if phone => ().into_any(),
-        None => view! { <Home /> }.into_any(),
+        Detail::ToolEmpty(tool) => view! { <ToolEmpty tool=tool /> }.into_any(),
+        Detail::Home => view! { <Home /> }.into_any(),
+        Detail::Nothing => ().into_any(),
     }
 }
 
@@ -141,13 +197,26 @@ pub fn Shell() -> impl IntoView {
     let app = crate::state::get();
     let ui = app.ui;
     let ff = app.viewport.form_factor;
+    // The panes mount from memos, never straight from signals: setting a signal to the value it
+    // already has still notifies (opening a chat sets the tool to Sessions again), and a host
+    // switch sets several at once. Remounting for those disposed a just-built chat whose effects
+    // were still queued; they then read disposed signals and panicked.
     let docked = app.viewport.docked;
+    let tool = Memo::new(move |_| ui.tool.get());
+    let full = Memo::new(move |_| tool.get().is_full());
     // Keyed on the tool so switching replays a short enter.
     let side = move || {
-        let tool = ui.tool.get();
-        view! { <div class="fill m-enter">{side_panel(tool)}</div> }
+        view! { <div class="fill m-enter">{side_panel(tool.get())}</div> }
     };
-    let detail = move || main_detail(app, ff.get() == FormFactor::Phone, docked.get());
+    let shown = Memo::new(move |_| pick_detail(app, ff.get() == FormFactor::Phone));
+    let detail = move || {
+        main_detail(
+            app,
+            shown.get(),
+            ff.get() == FormFactor::Phone,
+            docked.get(),
+        )
+    };
     let side_hidden = move || {
         let t = ui.tool.get();
         ((t == Tool::Terminals && ui.terminal_id.get().is_some())
@@ -191,9 +260,8 @@ pub fn Shell() -> impl IntoView {
                     <div class="row fill">
                         <Rail />
                         {move || {
-                            let tool = ui.tool.get();
-                            if tool.is_full() {
-                                view! { <div class="fill full">{side()}</div> }.into_any()
+                            if full.get() {
+                                view! { <div class="fill full">{side}</div> }.into_any()
                             } else if docked.get() {
                                 view! {
                                     <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>

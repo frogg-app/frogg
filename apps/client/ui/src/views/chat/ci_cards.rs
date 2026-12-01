@@ -37,8 +37,10 @@ pub fn FloatingCiCards(#[prop(into)] cwd: Signal<Option<String>>) -> impl IntoVi
     // (Re)watch while the session's cwd is known and the host is online.
     let stop = StoredValue::new_local(None::<Box<dyn FnOnce()>>);
     Effect::new(move |_| {
+        // A host switch queues this effect and closes the chat; it can still run once after
+        // the chat's signals are gone.
+        let Some(c) = cwd.try_get() else { return };
         let online = app.conn.active_link().conn == crate::state::Conn::Online;
-        let c = cwd.get();
         if let Some(s) = stop.try_update_value(Option::take).flatten() {
             s();
         }
@@ -53,7 +55,7 @@ pub fn FloatingCiCards(#[prop(into)] cwd: Signal<Option<String>>) -> impl IntoVi
         }
     });
     let shown = Memo::new(move |_| {
-        let Some(c) = cwd.get() else {
+        let Some(c) = cwd.try_get().flatten() else {
             return Vec::new();
         };
         let runs = f.runs.with(|m| m.get(&c).cloned().unwrap_or_default());

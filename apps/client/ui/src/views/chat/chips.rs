@@ -344,10 +344,16 @@ impl Account {
 #[component]
 pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
     let accounts = RwSignal::new(None::<Vec<Account>>);
-    let provider =
-        Memo::new(move |_| session.with(|s| s.as_ref().map(|s| s.agent.provider.clone())));
+    // `try_`: the effect below can run once more after the chat has closed.
+    let provider = Memo::new(move |_| {
+        session
+            .try_with(|s| s.as_ref().map(|s| s.agent.provider.clone()))
+            .flatten()
+    });
     Effect::new(move |_| {
-        let Some(p) = provider.get() else { return };
+        let Some(p) = provider.try_get().flatten() else {
+            return;
+        };
         let Some(c) = crate::state::get().conn.client() else {
             return;
         };
