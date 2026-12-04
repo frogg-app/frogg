@@ -19,12 +19,14 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
   lines. A thread reply carries `inThread: <root post id>`. Attachments are downloaded as local paths, so
   open screenshots with Read. `--start` reacts 🤔 on every served item at once.
 - `thread <id>` reads the replies in a post's thread before you answer.
-- `reply <id> --title "<title>" -` takes the reply on stdin and posts it in the post's thread, creating
-  the thread if needed. `--title` names a new thread.
+- `reply <id> --title "<title>" [--done <id>] -` takes the reply on stdin and posts it in the post's
+  thread, creating the thread if needed. `--title` names a new thread. `--done <id>` reacts ✅ on the post
+  (or the thread reply being answered) right after the reply is up.
 - `react <id> <kind> [--in <root id>]` sets the bot's single status react on a post, swapping out the old
   one. Kinds: `eyes` 👀 queued, `thinking` 🤔 working out what to do, `reading` 📖 reading code, logs or
   the thread, `working` 🛠️ editing, building, testing or running agents, `writing` ✍️ drafting the reply,
-  `done` ✅, `error` ❌, `clear`. Pass `--in <root id>` for a thread reply.
+  `done` ✅, `error` ❌, `clear`. Pass `--in <root id>` for a thread reply. `writing` also shows
+  "FroggBot is typing..." in the thread until the reply posts or the react changes.
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
   (`~/.frogg/discord-triage/state.json`).
 - `close <id>` archives a post's thread (when someone asks to close it) and stops tracking it.
@@ -67,9 +69,10 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 4. Think the answer through before you open a thread. Give it a `--title` that names the topic in a few
    words, not a copy of the post. Reply in the thread with terse bullets with the outcome (fixed in `<sha>` on `<branch>`, to-do #N, the
    root cause, or the question you need answered). Do not @mention anyone. No timelines.
-5. Mark the item: `done` once replied and actioned, `needs-user` when blocked on a decision, or
-   `in-progress` when a to-do or agent holds it. Then react `done` once you have replied, or `error`
-   if something failed. For a thread reply, react on the reply itself, with `--in <root id>`.
+5. Mark the item before replying: `done` once actioned, `needs-user` when blocked on a decision, or
+   `in-progress` when a to-do or agent holds it. Then post with `reply --done <id>` so ✅ lands with the
+   reply, never ahead of it (`<id>` is the post, or the thread reply you are answering). Items with no
+   reply react `done` directly. React `error` if something failed.
 6. `ack` the last post you handled.
 7. `pull` once more. Dispatch does not start a second agent while you run (it only reacts 👀 on new
    posts), so anything that landed mid-run is yours: if `pull` shows more, go back to step 1.

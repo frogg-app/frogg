@@ -6,9 +6,11 @@
 //                                          threads, as JSON lines (attachments downloaded; thread replies carry
 //                                          inThread); --start reacts 🤔 on every served item at once
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
-//   discord.mjs reply <msgId> [--title T] <text|->  reply in <msgId>'s thread (created as T if missing); "-" reads stdin
+//   discord.mjs reply <msgId> [--title T] [--done <id>] <text|->  reply in <msgId>'s thread (created as T if missing);
+//                                          "-" reads stdin; --done reacts ✅ on <id> (the post or a reply in its thread) once posted
 //   discord.mjs react <msgId> <eyes|thinking|reading|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
-//                                          react on <msgId>; --in for a reply in <rootId>'s thread
+//                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
+//                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
 //   discord.mjs close <msgId>              archive <msgId>'s thread
 //   discord.mjs ack <msgId>                advance the cursor to <msgId> and commit the thread replies pull served
@@ -16,7 +18,8 @@
 //   discord.mjs dispatch [--dry-run]       spawn a triage agent if new posts exist and none is running
 //
 // Env: DISCORD_BOT_TOKEN (else the frogg.discord plugin settings), FROGG_DISCORD_STATE_DIR.
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
+import { spawn as spawnChild } from "node:child_process";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +28,7 @@ const API = "https://discord.com/api/v10";
 const PLUGIN_SETTINGS = join(homedir(), ".frogg-beta/plugins/data/frogg.discord/settings.json");
 const STATE_DIR = process.env.FROGG_DISCORD_STATE_DIR ?? join(homedir(), ".frogg/discord-triage");
 const STATE_FILE = join(STATE_DIR, "state.json");
+const TYPING_FILE = join(STATE_DIR, "typing.json");
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 function settings() {
@@ -192,9 +196,11 @@ function chunks(s, n = 1900) {
 }
 
 async function reply(args) {
-  let title;
+  let title, doneId;
   const t = args.indexOf("--title");
   if (t >= 0) [title] = args.splice(t, 2).slice(1);
+  const d = args.indexOf("--done");
+  if (d >= 0) [doneId] = args.splice(d, 2).slice(1);
   const msgId = args[0];
   let body = args.slice(1).join(" ");
   if (body === "-") body = readFileSync(0, "utf8");
@@ -215,6 +221,7 @@ async function reply(args) {
       ).id;
     }
   }
+  typingStop();
   for (const c of chunks(body))
     await api(`/channels/${tid}/messages`, {
       method: "POST",
@@ -226,7 +233,40 @@ async function reply(args) {
     repliedAt: new Date().toISOString(),
   };
   saveState(state);
+  // ✅ lands only once the reply is up, never ahead of it.
+  if (doneId) await react(doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId]);
   console.log(tid);
+}
+
+// "FroggBot is typing..." lasts ~10s per call, so a detached child re-sends it until reply or the next
+// react stops it, capped at 3 minutes. One at a time: the agent drafts one reply at a time.
+function typingStart(channelId) {
+  typingStop();
+  const child = spawnChild(
+    process.execPath,
+    [fileURLToPath(import.meta.url), "typing", channelId],
+    {
+      detached: true,
+      stdio: "ignore",
+    },
+  );
+  child.unref();
+  writeFileSync(TYPING_FILE, JSON.stringify({ pid: child.pid, channelId }));
+}
+
+function typingStop() {
+  if (!existsSync(TYPING_FILE)) return;
+  try {
+    process.kill(JSON.parse(readFileSync(TYPING_FILE, "utf8")).pid);
+  } catch {}
+  rmSync(TYPING_FILE, { force: true });
+}
+
+async function typing(channelId) {
+  for (let i = 0; i < 22; i++) {
+    await api(`/channels/${channelId}/typing`, { method: "POST" }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 8000));
+  }
 }
 
 // One status react per message, stepped through as the agent works:
@@ -261,6 +301,12 @@ async function react(args) {
     const e = r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name;
     await api(`${base}/${encodeURIComponent(e)}/@me`, { method: "DELETE" });
   }
+  // Typing shows in the thread the reply will land in; a post with no thread yet shows it in the channel.
+  if (kind === "writing")
+    typingStart(
+      rootId ? channelId : (loadState().ledger[msgId]?.threadId ?? m.thread?.id ?? channelId),
+    );
+  else typingStop();
   const state = loadState();
   if (!rootId) {
     state.ledger[msgId] = { ...state.ledger[msgId], react: kind };
@@ -419,6 +465,7 @@ const cmds = {
   pull: () => pull(rest),
   thread: () => thread(rest[0]),
   reply: () => reply(rest),
+  typing: () => typing(rest[0]),
   react: () => react(rest),
   mark: () => mark(rest[0], rest[1], rest.slice(2).join(" ") || undefined),
   ack: () => ack(rest[0]),
@@ -430,7 +477,7 @@ if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 17)
+      .slice(1, 20)
       .join("\n"),
   );
   process.exit(2);
