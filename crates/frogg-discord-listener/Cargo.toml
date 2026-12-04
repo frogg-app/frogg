@@ -1,0 +1,29 @@
+[package]
+name = "frogg-discord-listener"
+version = "0.1.0"
+publish = false
+description = "Discord Gateway listener for the frogg.discord plugin: runs a command when watched channels, joined threads or bot mentions get new messages"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.77.2"
+
+[[bin]]
+name = "frogg-discord-listener"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "macros", "net", "io-std", "io-util", "time", "sync", "process", "signal"] }
+# Same WebSocket stack as apps/daemon-rs. rustls + bundled webpki roots: no OpenSSL or system
+# cert store, so one build works on Windows, macOS and Linux.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+# ring as the TLS crypto provider: builds with a plain C toolchain everywhere (aws-lc-rs needs
+# cmake/nasm on Windows).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
