@@ -94,7 +94,7 @@ pub fn on_interaction(d: &Value, allowed: &HashSet<String>) -> Option<Click> {
     })
 }
 
-/// Swaps a card's status line (`-# Needs you · <t:..:R>`) for `-# ⏳ Received · <t:..:R>`, so the card
+/// Swaps a card's status line (`-# Needs you · <t:..:R>`) for `-# 👀 Seen · <t:..:R>`, so the card
 /// shows the click landed before the agent picks it up. Only the first status line is touched.
 pub fn received(v: &mut Value) -> bool {
     match v {
@@ -113,7 +113,7 @@ pub fn received(v: &mut Value) -> bool {
                     return false;
                 };
                 let next = format!(
-                    "{}\n-# ⏳ Received · {}{}",
+                    "{}\n-# 👀 Seen · {}{}",
                     &text[..at],
                     &line[t..],
                     &text[line_end..]
@@ -231,7 +231,7 @@ mod tests {
         assert!(row[1].get("emoji").is_none());
         assert_eq!(
             c.reply["data"]["components"][0]["components"][0]["content"],
-            "### Ship it?\n-# ⏳ Received · <t:5:R>"
+            "### Ship it?\n-# 👀 Seen · <t:5:R>"
         );
         let link = &c.reply["data"]["components"][0]["components"][2]["components"][0];
         assert!(link.get("disabled").is_none());
