@@ -45,8 +45,13 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const API = "https://discord.com/api/v10";
-const PLUGIN_SETTINGS = join(homedir(), ".frogg-beta/plugins/data/frogg.discord/settings.json");
-const STATE_DIR = process.env.FROGG_DISCORD_STATE_DIR ?? join(homedir(), ".frogg/discord-triage");
+const PLUGIN_SETTINGS = join(
+  homedir(),
+  ".frogg-beta/plugins/data/frogg.discord/settings.json",
+);
+const STATE_DIR =
+  process.env.FROGG_DISCORD_STATE_DIR ??
+  join(homedir(), ".frogg/discord-triage");
 const STATE_FILE = join(STATE_DIR, "state.json");
 // Each Discord thread is owned by one agent, which keeps its context across messages. The daemon sets
 // FROGG_AGENT_ID, so pull, ack and typing scope themselves to the calling agent. Run by hand (no id), they
@@ -57,9 +62,14 @@ const LOCK = join(STATE_DIR, "state.lock");
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 function settings() {
-  const s = existsSync(PLUGIN_SETTINGS) ? JSON.parse(readFileSync(PLUGIN_SETTINGS, "utf8")) : {};
+  const s = existsSync(PLUGIN_SETTINGS)
+    ? JSON.parse(readFileSync(PLUGIN_SETTINGS, "utf8"))
+    : {};
   const token = process.env.DISCORD_BOT_TOKEN ?? s.botToken;
-  if (!token) throw new Error("no bot token: set DISCORD_BOT_TOKEN or configure frogg.discord");
+  if (!token)
+    throw new Error(
+      "no bot token: set DISCORD_BOT_TOKEN or configure frogg.discord",
+    );
   const ids = (v) =>
     String(v ?? "")
       .split(",")
@@ -126,13 +136,15 @@ async function api(path, { method = "GET", body } = {}) {
       await new Promise((r) => setTimeout(r, retry_after * 1000 + 100));
       continue;
     }
-    if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
+    if (!res.ok)
+      throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
     return res.status === 204 ? null : res.json();
   }
 }
 
 const text = (m) =>
-  m.content || (m.message_snapshots ?? []).map((s) => s.message?.content ?? "").join("\n");
+  m.content ||
+  (m.message_snapshots ?? []).map((s) => s.message?.content ?? "").join("\n");
 
 async function download(m) {
   const atts = [
@@ -148,7 +160,9 @@ async function download(m) {
       // A failed fetch (expired CDN link) must not be cached as the file: write to a temp name, then rename.
       const res = await fetch(a.url).catch(() => null);
       if (!res?.ok) {
-        console.error(`attachment ${a.filename}: HTTP ${res?.status ?? "error"}; skipped`);
+        console.error(
+          `attachment ${a.filename}: HTTP ${res?.status ?? "error"}; skipped`,
+        );
         continue;
       }
       writeFileSync(`${file}.part`, Buffer.from(await res.arrayBuffer()));
@@ -164,7 +178,9 @@ async function fetchAfter(channelId, after, limit = 500) {
   let cursor = after;
   while (all.length < limit) {
     const q = cursor ? `after=${cursor}` : "limit=50";
-    const page = await api(`/channels/${channelId}/messages?${q}${cursor ? "&limit=100" : ""}`);
+    const page = await api(
+      `/channels/${channelId}/messages?${q}${cursor ? "&limit=100" : ""}`,
+    );
     if (!page.length) break;
     page.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
     all.push(...page);
@@ -176,7 +192,8 @@ async function fetchAfter(channelId, after, limit = 500) {
 }
 
 // A reply to another person (not the bot) is conversation context, not a new item.
-const replyToUser = (m) => !!m.referenced_message && !m.referenced_message.author?.bot;
+const replyToUser = (m) =>
+  !!m.referenced_message && !m.referenced_message.author?.bot;
 
 async function summarise(m, state) {
   return {
@@ -196,7 +213,9 @@ async function summarise(m, state) {
 
 // Root posts with a thread the bot replied in. Each keeps a threadCursor: the last reply already seen.
 const tracked = (state) =>
-  Object.entries(state.ledger).filter(([, v]) => v.threadId && v.repliedAt && !v.closed);
+  Object.entries(state.ledger).filter(
+    ([, v]) => v.threadId && v.repliedAt && !v.closed,
+  );
 
 // New human replies in tracked threads, as [rootId, message] pairs, oldest first.
 async function threadReplies(state, allowed = [], owner = null) {
@@ -205,13 +224,22 @@ async function threadReplies(state, allowed = [], owner = null) {
     tracked(state)
       .filter(([, v]) => !owner || v.agentId === owner)
       .map(async ([rootId, v]) => {
-        const msgs = await fetchAfter(v.threadId, v.threadCursor ?? v.threadId).catch(() => []);
+        const msgs = await fetchAfter(
+          v.threadId,
+          v.threadCursor ?? v.threadId,
+        ).catch(() => []);
         return msgs
-          .filter((m) => !m.author.bot && (!allowed.length || allowed.includes(m.author.id)))
+          .filter(
+            (m) =>
+              !m.author.bot &&
+              (!allowed.length || allowed.includes(m.author.id)),
+          )
           .map((m) => [rootId, m]);
       }),
   );
-  return per.flat().sort(([, a], [, b]) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  return per
+    .flat()
+    .sort(([, a], [, b]) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 }
 
 async function pull(args) {
@@ -224,12 +252,18 @@ async function pull(args) {
         await Promise.all(
           Object.entries(state.ledger)
             .filter(([, v]) => v.agentId === ME && v.open)
-            .map(([id]) => api(`/channels/${channelId}/messages/${id}`).catch(() => null)),
+            .map(([id]) =>
+              api(`/channels/${channelId}/messages/${id}`).catch(() => null),
+            ),
         )
       )
         .filter(Boolean)
         .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
-    : await fetchAfter(channelId, args.includes("--all") ? null : state.cursor, limit);
+    : await fetchAfter(
+        channelId,
+        args.includes("--all") ? null : state.cursor,
+        limit,
+      );
   const start = [];
   for (const m of msgs) {
     if (m.author.bot) continue;
@@ -240,7 +274,9 @@ async function pull(args) {
       start.push({ key: m.author.id, args: [m.id] });
   }
   for (const [rootId, m] of await threadReplies(state, [], ME)) {
-    console.log(JSON.stringify({ ...(await summarise(m, state)), inThread: rootId }));
+    console.log(
+      JSON.stringify({ ...(await summarise(m, state)), inThread: rootId }),
+    );
     if (!state.ledger[m.id]?.status)
       start.push({ key: `thread:${rootId}`, args: [m.id, "--in", rootId] });
   }
@@ -262,8 +298,8 @@ async function pull(args) {
     const last = latest(start);
     await Promise.all(
       start.map(({ key, args: [id, ...rest] }) =>
-        react([id, last.get(key) === id ? "thinking" : "clear", ...rest]).catch((e) =>
-          console.error(`react ${id}: ${e.message}`),
+        react([id, last.get(key) === id ? "thinking" : "clear", ...rest]).catch(
+          (e) => console.error(`react ${id}: ${e.message}`),
         ),
       ),
     );
@@ -271,7 +307,8 @@ async function pull(args) {
 }
 
 // Latest message id per burst key, for items in id order.
-const latest = (items) => new Map(items.map(({ key, args: [id] }) => [key, id]));
+const latest = (items) =>
+  new Map(items.map(({ key, args: [id] }) => [key, id]));
 
 // Clicks on open --ask replies: [{ askId, rootId, author, emoji, label }] from allowed people, one per
 // ask (the earliest-listed option picked). Asks stay open for a week.
@@ -280,14 +317,18 @@ async function answers(state, allowed = [], owner = null) {
   for (const [askId, a] of Object.entries(state.asks ?? {})) {
     if (a.answered || Date.now() - Date.parse(a.at) > 7 * 86400e3) continue;
     if (owner && state.ledger[a.rootId]?.agentId !== owner) continue;
-    const m = await api(`/channels/${a.threadId}/messages/${askId}`).catch(() => null);
+    const m = await api(`/channels/${a.threadId}/messages/${askId}`).catch(
+      () => null,
+    );
     for (const opt of a.options) {
       const r = m?.reactions?.find((r) => r.emoji.name === opt.emoji);
       if (!r || r.count <= (r.me ? 1 : 0)) continue;
       const users = await api(
         `/channels/${a.threadId}/messages/${askId}/reactions/${encodeURIComponent(opt.emoji)}`,
       );
-      const u = users.find((u) => !u.bot && (!allowed.length || allowed.includes(u.id)));
+      const u = users.find(
+        (u) => !u.bot && (!allowed.length || allowed.includes(u.id)),
+      );
       if (u) {
         out.push({
           askId,
@@ -307,7 +348,8 @@ async function thread(msgId) {
   const state = loadState();
   const tid = state.ledger[msgId]?.threadId ?? msgId; // a thread started on a message shares its id
   const msgs = await api(`/channels/${tid}/messages?limit=100`).catch(() => []);
-  for (const m of msgs.reverse()) console.log(JSON.stringify(await summarise(m, state)));
+  for (const m of msgs.reverse())
+    console.log(JSON.stringify(await summarise(m, state)));
 }
 
 function chunks(s, n = 1900) {
@@ -341,9 +383,12 @@ function card(kind, body, fields, ask) {
   const c = CARDS[kind];
   if (!c) throw new Error(`--card takes ${Object.keys(CARDS).join("|")}`);
   const [head, ...rest] = body.trim().split("\n");
-  const label = { done: "Done", progress: "In progress", needs: "Needs you", error: "Failed" }[
-    kind
-  ];
+  const label = {
+    done: "Done",
+    progress: "In progress",
+    needs: "Needs you",
+    error: "Failed",
+  }[kind];
   const sep = (divider = true) => ({ type: 14, divider, spacing: 1 });
   const parts = [
     {
@@ -362,7 +407,10 @@ function card(kind, body, fields, ask) {
     .filter(Boolean))
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
   if (ask)
-    parts.push(sep(), { type: 10, content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n") });
+    parts.push(sep(), {
+      type: 10,
+      content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n"),
+    });
   const kv = fields.map((f) => {
     const i = f.indexOf("=");
     if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
@@ -378,7 +426,10 @@ function card(kind, body, fields, ask) {
         /^[0-9a-f]{7,40}$/.test(v)
           ? { label: `${k} ${v.slice(0, 8)}`, url: `${REPO_URL}/commit/${v}` }
           : /^#?\d+$/.test(v) && /pr|pull/i.test(k)
-            ? { label: `PR #${v.replace("#", "")}`, url: `${REPO_URL}/pull/${v.replace("#", "")}` }
+            ? {
+                label: `PR #${v.replace("#", "")}`,
+                url: `${REPO_URL}/pull/${v.replace("#", "")}`,
+              }
             : /^https?:\/\//.test(v)
               ? { label: k, url: v }
               : null,
@@ -386,7 +437,10 @@ function card(kind, body, fields, ask) {
       .filter(Boolean)
       .slice(0, 5);
     if (links.length)
-      parts.push({ type: 1, components: links.map((l) => ({ type: 2, style: 5, ...l })) });
+      parts.push({
+        type: 1,
+        components: links.map((l) => ({ type: 2, style: 5, ...l })),
+      });
   }
   return { type: 17, accent_color: c.color, components: parts };
 }
@@ -394,7 +448,8 @@ function card(kind, body, fields, ask) {
 async function reply(args) {
   let title, doneId, options, statusId, cardKind;
   const fields = [];
-  for (let f; (f = args.indexOf("--field")) >= 0; ) fields.push(args.splice(f, 2)[1]);
+  for (let f; (f = args.indexOf("--field")) >= 0;)
+    fields.push(args.splice(f, 2)[1]);
   const ck = args.indexOf("--card");
   if (ck >= 0) [cardKind] = args.splice(ck, 2).slice(1);
   const st = args.indexOf("--status");
@@ -428,7 +483,10 @@ async function reply(args) {
     const m = await api(`/channels/${channelId}/messages/${msgId}`);
     if (m.thread?.id) tid = m.thread.id;
     else {
-      const name = (title || text(m).split("\n")[0] || "frogg triage").slice(0, 90);
+      const name = (title || text(m).split("\n")[0] || "frogg triage").slice(
+        0,
+        90,
+      );
       tid = (
         await api(`/channels/${channelId}/messages/${msgId}/threads`, {
           method: "POST",
@@ -462,11 +520,15 @@ async function reply(args) {
   if (statusId) {
     const s0 = loadState();
     const cur = s0.kinds?.[statusId];
-    const from = s0.statusOn?.[statusId] ?? (cur && { channelId: cur.channelId, msgId: statusId });
+    const from =
+      s0.statusOn?.[statusId] ??
+      (cur && { channelId: cur.channelId, msgId: statusId });
     await setReact(
       tid,
       last.id,
-      cur?.kind && !["done", "error", "clear"].includes(cur.kind) ? cur.kind : "working",
+      cur?.kind && !["done", "error", "clear"].includes(cur.kind)
+        ? cur.kind
+        : "working",
     );
     if (from) await setReact(from.channelId, from.msgId, "clear");
     mutate((s1) => {
@@ -507,8 +569,11 @@ async function reply(args) {
   // ✅ lands only once the reply is up, never ahead of it. The item is marked too (done, or needs-user
   // when the reply asks), unless the agent already marked it.
   if (doneId) {
-    if (!loadState().ledger[doneId]?.status) mark(doneId, ask ? "needs-user" : "done");
-    await react(doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId]);
+    if (!loadState().ledger[doneId]?.status)
+      mark(doneId, ask ? "needs-user" : "done");
+    await react(
+      doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId],
+    );
     // The final reply closes the whole thread's burst: any other message in it still showing a working
     // status (an earlier item, or one whose interim reply holds its react) is cleared, so only ✅ is left.
     const open = Object.entries(loadState().kinds ?? {}).filter(
@@ -518,9 +583,9 @@ async function reply(args) {
         !["done", "error", "clear"].includes(k.kind),
     );
     for (const [id] of open)
-      await react(id === msgId ? [id, "clear"] : [id, "clear", "--in", msgId]).catch((e) =>
-        console.error(`clear ${id}: ${e.message}`),
-      );
+      await react(
+        id === msgId ? [id, "clear"] : [id, "clear", "--in", msgId],
+      ).catch((e) => console.error(`clear ${id}: ${e.message}`));
   }
   console.log(tid);
 }
@@ -551,7 +616,9 @@ function typingStop() {
 
 async function typing(channelId) {
   for (let i = 0; i < 22; i++) {
-    await api(`/channels/${channelId}/typing`, { method: "POST" }).catch(() => {});
+    await api(`/channels/${channelId}/typing`, { method: "POST" }).catch(
+      () => {},
+    );
     await new Promise((r) => setTimeout(r, 8000));
   }
 }
@@ -575,7 +642,9 @@ async function react(args) {
   if (i >= 0) [rootId] = args.splice(i, 2).slice(1);
   const [msgId, kind] = args;
   if (kind !== "clear" && !REACTS[kind])
-    throw new Error(`react must be one of ${[...Object.keys(REACTS), "clear"].join(", ")}`);
+    throw new Error(
+      `react must be one of ${[...Object.keys(REACTS), "clear"].join(", ")}`,
+    );
   // A thread reply lives in the thread's channel, not #frogg-app.
   const channelId = rootId
     ? (loadState().ledger[rootId]?.threadId ?? rootId)
@@ -585,7 +654,8 @@ async function react(args) {
   const holder = loadState().statusOn?.[msgId];
   const final = kind === "done" || kind === "error" || kind === "clear";
   let m;
-  if (holder && !final) m = await setReact(holder.channelId, holder.msgId, kind);
+  if (holder && !final)
+    m = await setReact(holder.channelId, holder.msgId, kind);
   else {
     m = await setReact(channelId, msgId, kind);
     if (holder) {
@@ -598,7 +668,9 @@ async function react(args) {
   // Typing shows in the thread the reply will land in; a post with no thread yet shows it in the channel.
   if (kind === "writing")
     typingStart(
-      rootId ? channelId : (loadState().ledger[msgId]?.threadId ?? m.thread?.id ?? channelId),
+      rootId
+        ? channelId
+        : (loadState().ledger[msgId]?.threadId ?? m.thread?.id ?? channelId),
     );
   else typingStop();
   mutate((state) => {
@@ -615,7 +687,8 @@ async function setReact(channelId, msgId, kind) {
   // alongside the add, and the swap costs two writes. Adding first means the status never shows empty.
   const [m] = await Promise.all([
     api(`/channels/${channelId}/messages/${msgId}`),
-    REACTS[kind] && api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" }),
+    REACTS[kind] &&
+      api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" }),
   ]);
   for (const r of m.reactions ?? []) {
     if (!r.me || r.emoji.name === REACTS[kind]) continue;
@@ -627,7 +700,8 @@ async function setReact(channelId, msgId, kind) {
 
 function mark(msgId, status, note) {
   const ok = ["done", "skip", "in-progress", "needs-user"];
-  if (!ok.includes(status)) throw new Error(`status must be one of ${ok.join(", ")}`);
+  if (!ok.includes(status))
+    throw new Error(`status must be one of ${ok.join(", ")}`);
   mutate((state) => {
     state.ledger[msgId] = {
       ...state.ledger[msgId],
@@ -645,7 +719,8 @@ function ack(msgId) {
   mutate((state) => {
     if (!ME && msgId && (!state.cursor || BigInt(msgId) > BigInt(state.cursor)))
       state.cursor = msgId;
-    for (const v of Object.values(state.ledger)) if (!ME || v.agentId === ME) delete v.open;
+    for (const v of Object.values(state.ledger))
+      if (!ME || v.agentId === ME) delete v.open;
   });
 }
 
@@ -687,7 +762,8 @@ async function sweepClosed(state) {
   ).filter(Boolean);
   if (!closed.length) return;
   mutate((s) => {
-    for (const [rootId] of closed) s.ledger[rootId] = { ...s.ledger[rootId], closed: true };
+    for (const [rootId] of closed)
+      s.ledger[rootId] = { ...s.ledger[rootId], closed: true };
   });
   await Promise.all(closed.map(([, agentId]) => archiveOwner(agentId)));
 }
@@ -714,7 +790,8 @@ async function dispatch(args) {
   daemon().catch(() => {}); // ~1s import, overlapped with the Discord reads
   if (!dry) await migrateSent();
   // The listener's trigger is coalesced while a run is active, so keep going until a pass finds nothing.
-  for (let pass = 0; pass < 5; pass++) if (!(await dispatchPass(dry, pass === 0)) || dry) break;
+  for (let pass = 0; pass < 5; pass++)
+    if (!(await dispatchPass(dry, pass === 0)) || dry) break;
   if (!dry) await reapIdle();
 }
 
@@ -724,7 +801,10 @@ async function migrateSent() {
   const state = loadState();
   if (!state.sent && !state.pulled && !state.steered) return;
   const old = new Set(state.sent ?? state.steered ?? []);
-  const [replies, picked] = await Promise.all([threadReplies(state), answers(state)]);
+  const [replies, picked] = await Promise.all([
+    threadReplies(state),
+    answers(state),
+  ]);
   mutate((s) => {
     // Oldest first, and only up to the first reply that was never sent, so none is skipped.
     const blocked = new Set();
@@ -736,7 +816,8 @@ async function migrateSent() {
       s.ledger[rootId] = { ...s.ledger[rootId], threadCursor: m.id };
     }
     for (const a of picked)
-      if (old.has(`answer:${a.askId}`) && s.asks?.[a.askId]) s.asks[a.askId].answered = true;
+      if (old.has(`answer:${a.askId}`) && s.asks?.[a.askId])
+        s.asks[a.askId].answered = true;
     delete s.sent;
     delete s.steered;
     delete s.pulled;
@@ -751,7 +832,9 @@ async function dispatchPass(dry, sweep) {
     fetchAfter(channelId, state.cursor),
     threadReplies(state, allowed),
     answers(state, allowed),
-    dry || !sweep ? null : sweepClosed(state).catch((e) => console.error(`sweep: ${e.message}`)),
+    dry || !sweep
+      ? null
+      : sweepClosed(state).catch((e) => console.error(`sweep: ${e.message}`)),
   ]);
   // A post already handed to an agent (the cursor stopped before an earlier failure) is not sent twice.
   const human = channel.filter(
@@ -765,10 +848,20 @@ async function dispatchPass(dry, sweep) {
   const job = (key, init) =>
     jobs.get(key) ??
     jobs
-      .set(key, { posts: [], context: [], replies: [], answers: [], heads: [], ...init })
+      .set(key, {
+        posts: [],
+        context: [],
+        replies: [],
+        answers: [],
+        heads: [],
+        ...init,
+      })
       .get(key);
   const threadJob = (rootId) =>
-    job(`thread:${rootId}`, { owner: state.ledger[rootId]?.agentId, roots: [rootId] });
+    job(`thread:${rootId}`, {
+      owner: state.ledger[rootId]?.agentId,
+      roots: [rootId],
+    });
   for (const [rootId, m] of replies) {
     const j = threadJob(rootId);
     j.replies.push([rootId, m]);
@@ -802,7 +895,8 @@ async function dispatchPass(dry, sweep) {
     else held.push(m.id);
   }
   for (const [k, j] of jobs)
-    if (!j.posts.length && !j.replies.length && !j.answers.length) jobs.delete(k);
+    if (!j.posts.length && !j.replies.length && !j.answers.length)
+      jobs.delete(k);
   if (dry) {
     for (const [k, j] of jobs)
       console.log(`${k}: ${j.owner ?? "new agent"}\n${await render(j, state)}`);
@@ -816,13 +910,14 @@ async function dispatchPass(dry, sweep) {
   }
   const owners = new Map();
   await Promise.all(
-    [...new Set(entries.map(([, j]) => j.owner).filter(Boolean))].map(async (id) =>
-      owners.set(id, await agentStatus(id)),
+    [...new Set(entries.map(([, j]) => j.owner).filter(Boolean))].map(
+      async (id) => owners.set(id, await agentStatus(id)),
     ),
   );
   const sends = new Map();
   for (const [, j] of entries)
-    if (owners.get(j.owner)) sends.set(j.owner, [...(sends.get(j.owner) ?? []), j]);
+    if (owners.get(j.owner))
+      sends.set(j.owner, [...(sends.get(j.owner) ?? []), j]);
   const sent = new Map(
     [...sends].map(([id, js]) => [
       id,
@@ -832,7 +927,10 @@ async function dispatchPass(dry, sweep) {
         js.flatMap((j) => j.images),
       ).then(
         () => true,
-        (e) => (console.error(`steer ${id}: ${e.message}; spawning new agents`), false),
+        (e) => (
+          console.error(`steer ${id}: ${e.message}; spawning new agents`),
+          false
+        ),
       ),
     ]),
   );
@@ -844,20 +942,26 @@ async function dispatchPass(dry, sweep) {
         const busy = live === "running" || live === "initializing";
         await Promise.all(
           j.heads.map((h) =>
-            busy ? seen(h.channel, h.id) : setReact(h.channel, h.id, "thinking"),
+            busy
+              ? seen(h.channel, h.id)
+              : setReact(h.channel, h.id, "thinking"),
           ),
         ).catch((e) => console.error(`${key}: react: ${e.message}`));
         return `${busy ? "steered" : "woke"} ${j.owner} (${key})`;
       }
       const topic =
         j.title ??
-        (await api(`/channels/${state.ledger[j.roots[0]]?.threadId ?? j.roots[0]}`).then(
+        (await api(
+          `/channels/${state.ledger[j.roots[0]]?.threadId ?? j.roots[0]}`,
+        ).then(
           (t) => t.name,
           () => null,
         ));
       const agent = await spawn(firstPrompt(j, j.body), topic, j.images);
       commit(j, agent.id);
-      await Promise.all(j.heads.map((h) => setReact(h.channel, h.id, "thinking"))).catch((e) =>
+      await Promise.all(
+        j.heads.map((h) => setReact(h.channel, h.id, "thinking")),
+      ).catch((e) =>
         console.error(`${key}: thinking react failed: ${e.message}`),
       );
       return `spawned ${agent.id} (${key})`;
@@ -871,13 +975,19 @@ async function dispatchPass(dry, sweep) {
     const j = jobs.get(keys[i]);
     return [...j.posts, ...j.context].map((m) => m.id);
   });
-  const stop = [...failed, ...held].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1))[0];
-  const upTo = channel.filter((m) => !stop || BigInt(m.id) < BigInt(stop)).at(-1)?.id;
+  const stop = [...failed, ...held].sort((a, b) =>
+    BigInt(a) < BigInt(b) ? -1 : 1,
+  )[0];
+  const upTo = channel
+    .filter((m) => !stop || BigInt(m.id) < BigInt(stop))
+    .at(-1)?.id;
   if (upTo)
     mutate((s) => {
       if (!s.cursor || BigInt(upTo) > BigInt(s.cursor)) s.cursor = upTo;
     });
-  const done = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  const done = results
+    .filter((r) => r.status === "fulfilled")
+    .map((r) => r.value);
   console.log(done.length ? done.join("\n") : "nothing new");
   return done.length > 0;
 }
@@ -893,7 +1003,9 @@ async function line(m, state, { rootId, context } = {}) {
     : context
       ? `[context ${m.id}, replying to ${m.referenced_message?.author?.username ?? "someone"}]`
       : `[post ${m.id}]`;
-  const files = (await download(m)).map((f) => `\n  ${isImage(f) ? "image" : "file"}: ${f}`);
+  const files = (await download(m)).map(
+    (f) => `\n  ${isImage(f) ? "image" : "file"}: ${f}`,
+  );
   return `${head} ${m.author.username} ${hhmm(m.timestamp)} UTC:\n  ${indent(text(m) || "(no text)")}${files.join("")}`;
 }
 
@@ -901,7 +1013,8 @@ async function render(j, state) {
   const out = [];
   for (const m of j.posts) out.push(await line(m, state));
   for (const m of j.context) out.push(await line(m, state, { context: true }));
-  for (const [rootId, m] of j.replies) out.push(await line(m, state, { rootId }));
+  for (const [rootId, m] of j.replies)
+    out.push(await line(m, state, { rootId }));
   for (const a of j.answers)
     out.push(
       `[answer to ask ${a.askId} in thread ${a.rootId}] ${a.author} picked ${a.emoji} "${a.label}"`,
@@ -962,23 +1075,37 @@ const firstPrompt = (j, body) =>
 function commit(j, agentId) {
   mutate((s) => {
     for (const m of j.posts)
-      s.ledger[m.id] = { ...s.ledger[m.id], agentId, open: true, authorId: m.author.id };
+      s.ledger[m.id] = {
+        ...s.ledger[m.id],
+        agentId,
+        open: true,
+        authorId: m.author.id,
+      };
     for (const m of j.context)
-      s.ledger[m.id] = { ...s.ledger[m.id], agentId, status: s.ledger[m.id]?.status ?? "skip" };
+      s.ledger[m.id] = {
+        ...s.ledger[m.id],
+        agentId,
+        status: s.ledger[m.id]?.status ?? "skip",
+      };
     for (const r of j.roots) s.ledger[r] = { ...s.ledger[r], agentId };
     for (const [rootId, m] of j.replies) {
       const cur = s.ledger[rootId]?.threadCursor;
       if (!cur || BigInt(m.id) > BigInt(cur))
         s.ledger[rootId] = { ...s.ledger[rootId], threadCursor: m.id };
     }
-    for (const a of j.answers) if (s.asks?.[a.askId]) s.asks[a.askId].answered = true;
+    for (const a of j.answers)
+      if (s.asks?.[a.askId]) s.asks[a.askId].answered = true;
     // What `triage` acts on by default: this job's thread and its latest message (the one with the react).
     const root = j.roots[0] ?? j.posts.at(-1)?.id;
     const last = j.heads.at(-1)?.id ?? null;
     const items = { ...s.items };
-    for (const m of [...j.posts, ...j.replies.map(([, x]) => x)]) items[m.id] = { root, agentId };
+    for (const m of [...j.posts, ...j.replies.map(([, x]) => x)])
+      items[m.id] = { root, agentId };
     s.items = Object.fromEntries(Object.entries(items).slice(-300));
-    s.current = { ...s.current, [agentId]: { root, item: last, inThread: !!j.roots[0] } };
+    s.current = {
+      ...s.current,
+      [agentId]: { root, item: last, inThread: !!j.roots[0] },
+    };
   });
 }
 
@@ -999,14 +1126,19 @@ function daemon() {
 }
 
 function paz() {
-  const cfg = JSON.parse(readFileSync(join(homedir(), ".frogg/config.json"), "utf8"));
-  const acct = cfg.providerAccounts?.claude?.accounts?.find((a) => a.name?.toLowerCase() === "paz");
+  const cfg = JSON.parse(
+    readFileSync(join(homedir(), ".frogg/config.json"), "utf8"),
+  );
+  const acct = cfg.providerAccounts?.claude?.accounts?.find(
+    (a) => a.name?.toLowerCase() === "paz",
+  );
   return acct?.id;
 }
 
 // Triage agents are named after their task, so they're found by this label rather than their title.
 const TRIAGE_ROLE = "discord-triage";
-const isTriage = (a) => a.labels?.role === TRIAGE_ROLE || a.title?.startsWith("Discord triage");
+const isTriage = (a) =>
+  a.labels?.role === TRIAGE_ROLE || a.title?.startsWith("Discord triage");
 
 // Triage sessions read "DISCORD: <topic>" so they stand out among other agents in Frogg.
 const agentName = (topic) => `DISCORD: ${topic}`.slice(0, 60);
@@ -1053,7 +1185,9 @@ async function spawn(prompt, topic, images = []) {
     mutate((s) => {
       s.workspaceId = agent.workspaceId;
     });
-    await c.setWorkspaceTitle(agent.workspaceId, "Discord triage").catch(() => {});
+    await c
+      .setWorkspaceTitle(agent.workspaceId, "Discord triage")
+      .catch(() => {});
   }
   return agent;
 }
@@ -1067,7 +1201,9 @@ async function steer(agentId, text, images = []) {
     });
   } catch (e) {
     if (!images.length) throw e;
-    console.error(`steer ${agentId} with images: ${e.message}; sending text only`);
+    console.error(
+      `steer ${agentId} with images: ${e.message}; sending text only`,
+    );
     await c.sendAgentMessage(agentId, text, { activeTurnBehavior: "steer" });
   }
 }
@@ -1080,7 +1216,8 @@ async function reapIdle() {
     const r = await c.fetchAgents({});
     for (const e of r.entries ?? r.agents ?? r) {
       const a = e.agent ?? e;
-      if (isTriage(a) && !a.archivedAt && a.status === "idle") await c.archiveAgent(a.id);
+      if (isTriage(a) && !a.archivedAt && a.status === "idle")
+        await c.archiveAgent(a.id);
     }
     await reapWorkspaces(c);
   } catch (e) {
@@ -1102,14 +1239,24 @@ async function reapWorkspaces(c) {
       // Workspaces with a working agent, or any agent that isn't a triage agent (a worker it spawned),
       // are left alone.
       .filter(
-        (a) => !a.archivedAt && ((a.status !== "idle" && a.status !== "closed") || !isTriage(a)),
+        (a) =>
+          !a.archivedAt &&
+          ((a.status !== "idle" && a.status !== "closed") || !isTriage(a)),
       )
       .map((a) => a.workspaceId),
   );
   const { entries } = await c.fetchWorkspaces({});
   for (const w of entries ?? []) {
-    if (w.workspaceDirectory !== cwd || w.id === keep || w.archivedAt || busy.has(w.id)) continue;
-    await c.archiveWorkspace(w.id).catch((e) => console.error(`reap ${w.id}: ${e.message}`));
+    if (
+      w.workspaceDirectory !== cwd ||
+      w.id === keep ||
+      w.archivedAt ||
+      busy.has(w.id)
+    )
+      continue;
+    await c
+      .archiveWorkspace(w.id)
+      .catch((e) => console.error(`reap ${w.id}: ${e.message}`));
   }
 }
 
@@ -1131,13 +1278,18 @@ const OPEN_BASE = "https://frogg.app/open";
 function serverId() {
   const env = process.env.FROGG_SERVER_ID?.trim();
   if (env) return env;
-  const file = join(process.env.FROGG_HOME ?? join(homedir(), ".frogg"), "server-id");
+  const file = join(
+    process.env.FROGG_HOME ?? join(homedir(), ".frogg"),
+    "server-id",
+  );
   const id = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
-  if (!id) throw new Error(`no server id: set FROGG_SERVER_ID or create ${file}`);
+  if (!id)
+    throw new Error(`no server id: set FROGG_SERVER_ID or create ${file}`);
   return id;
 }
 function sessionLink(agentId = ME, server = serverId()) {
-  if (!agentId?.trim()) throw new Error("link: pass an agent id (FROGG_AGENT_ID is not set)");
+  if (!agentId?.trim())
+    throw new Error("link: pass an agent id (FROGG_AGENT_ID is not set)");
   return `${OPEN_BASE}/h/${encodeURIComponent(server.trim())}/agent/${encodeURIComponent(agentId.trim())}`;
 }
 
@@ -1160,7 +1312,8 @@ async function triage([verb, ...args]) {
       }
     : state.current?.[ME ?? "cli"];
   if (!cur) throw new Error("no current item: pass --item <message id>");
-  const inArgs = cur.inThread && cur.item !== cur.root ? ["--in", cur.root] : [];
+  const inArgs =
+    cur.inThread && cur.item !== cur.root ? ["--in", cur.root] : [];
   const body = () => {
     const t = args.join(" ");
     return t && t !== "-" ? t : readFileSync(0, "utf8");
@@ -1171,7 +1324,8 @@ async function triage([verb, ...args]) {
       const i = args.indexOf(f);
       if (i >= 0) out.push(...args.splice(i, 2));
     }
-    for (let i; (i = args.indexOf("--field")) >= 0; ) out.push(...args.splice(i, 2));
+    for (let i; (i = args.indexOf("--field")) >= 0;)
+      out.push(...args.splice(i, 2));
     return [cur.root, ...out, ...extra, body()];
   };
   switch (verb) {
@@ -1185,7 +1339,9 @@ async function triage([verb, ...args]) {
     case "ask": {
       // ask "A|B|C" text: numbered options the user clicks; marked needs-user
       const opts = args.shift();
-      return reply(withFlags(["--ask", opts, ...(cur.item ? ["--done", cur.item] : [])]));
+      return reply(
+        withFlags(["--ask", opts, ...(cur.item ? ["--done", cur.item] : [])]),
+      );
     }
     case "skip": // nothing to reply: mark skip and ✅
       if (!cur.item) return;
