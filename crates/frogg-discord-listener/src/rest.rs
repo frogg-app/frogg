@@ -1,5 +1,5 @@
 // Minimal Discord REST over rustls: one HTTP/1.1 request per call, Connection: close. Only used for
-// the 👀 react on receipt, so no HTTP client dependency. The token is only written to the socket.
+// the 👀 react on receipt (and moving it to a burst's latest message), so no HTTP client dependency. The token is only written to the socket.
 
 use crate::log;
 use std::sync::{Arc, OnceLock};
@@ -33,9 +33,9 @@ fn tls() -> TlsConnector {
     TlsConnector::from(cfg.clone())
 }
 
-pub fn eyes_request(token: &str, channel_id: &str, message_id: &str) -> String {
+pub fn eyes_request(method: &str, token: &str, channel_id: &str, message_id: &str) -> String {
     format!(
-        "PUT /api/v10/channels/{channel_id}/messages/{message_id}/reactions/{EYES}/@me HTTP/1.1\r\n\
+        "{method} /api/v10/channels/{channel_id}/messages/{message_id}/reactions/{EYES}/@me HTTP/1.1\r\n\
          Host: {HOST}\r\nAuthorization: Bot {token}\r\n\
          User-Agent: DiscordBot (https://frogg.app, 0.1) frogg-discord-listener\r\n\
          Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -62,14 +62,44 @@ async fn put(req: String) -> Result<u16, String> {
     status(&head[..n]).ok_or_else(|| "no HTTP status".into())
 }
 
-/// Adds the bot's 👀 react. Idempotent on Discord's side; discord.mjs clears it when it sets 🤔/✅.
-pub async fn react_eyes(token: String, channel_id: String, message_id: String) {
-    let req = eyes_request(&token, &channel_id, &message_id);
-    match tokio::time::timeout(Duration::from_secs(15), put(req)).await {
+/// Adds the bot's 👀 react, then takes it off `prev` (the burst's previous message), so a run of
+/// messages shows one 👀 on the latest. Add first so the burst never shows none; the two writes can't
+/// overlap anyway (Discord allows one reaction write per 250ms per channel). Removing a 👀 that
+/// discord.mjs already swapped for 🤔/✅ is a no-op.
+pub async fn react_eyes(
+    token: String,
+    channel_id: String,
+    message_id: String,
+    prev: Option<(String, String)>,
+) {
+    eyes("PUT", &token, &channel_id, &message_id).await;
+    if let Some((c, m)) = prev {
+        eyes("DELETE", &token, &c, &m).await;
+    }
+}
+
+async fn eyes(method: &str, token: &str, channel_id: &str, message_id: &str) {
+    let req = eyes_request(method, token, channel_id, message_id);
+    // Back-to-back messages race their writes into Discord's per-channel reaction limit; retry a 429.
+    for _ in 0..3 {
+        match tokio::time::timeout(Duration::from_secs(15), put(req.clone())).await {
+            Ok(Ok(429)) => tokio::time::sleep(Duration::from_millis(400)).await,
+            r => return report(method, message_id, r),
+        }
+    }
+    log!("eyes {method} on {message_id}: rate limited");
+}
+
+fn report(
+    method: &str,
+    message_id: &str,
+    r: Result<Result<u16, String>, tokio::time::error::Elapsed>,
+) {
+    match r {
         Ok(Ok(204 | 200)) => {}
-        Ok(Ok(code)) => log!("eyes react on {message_id}: HTTP {code}"),
-        Ok(Err(e)) => log!("eyes react on {message_id} failed: {e}"),
-        Err(_) => log!("eyes react on {message_id} timed out"),
+        Ok(Ok(code)) => log!("eyes {method} on {message_id}: HTTP {code}"),
+        Ok(Err(e)) => log!("eyes {method} on {message_id} failed: {e}"),
+        Err(_) => log!("eyes {method} on {message_id} timed out"),
     }
 }
 
@@ -79,7 +109,8 @@ mod tests {
 
     #[test]
     fn request_shape() {
-        let r = eyes_request("T", "1", "2");
+        let r = eyes_request("PUT", "T", "1", "2");
+        assert!(eyes_request("DELETE", "T", "1", "2").starts_with("DELETE /api/v10/channels/1/"));
         assert!(r.starts_with(
             "PUT /api/v10/channels/1/messages/2/reactions/%F0%9F%91%80/@me HTTP/1.1\r\n"
         ));
@@ -101,6 +132,7 @@ mod tests {
     async fn live_eyes() {
         let v = |k| std::env::var(k).expect(k);
         let req = eyes_request(
+            "PUT",
             &v("DISCORD_BOT_TOKEN"),
             &v("LIVE_CHANNEL"),
             &v("LIVE_MESSAGE"),

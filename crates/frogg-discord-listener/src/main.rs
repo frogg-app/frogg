@@ -11,6 +11,7 @@ mod gateway;
 mod rest;
 
 use debounce::{Batch, Debouncer};
+use std::collections::HashMap;
 use std::process::ExitCode;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -62,6 +63,8 @@ async fn main() -> ExitCode {
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<()>();
     let mut deb = Debouncer::new(cfg.debounce, cfg.max_wait);
     let mut running = false;
+    // Burst -> (channel, message) holding its 👀, so the next message in the burst can take it over.
+    let mut eyes_on: HashMap<String, (String, String)> = HashMap::new();
 
     let stdin_eof = async {
         if !cfg.exit_on_stdin_eof {
@@ -80,9 +83,11 @@ async fn main() -> ExitCode {
             Some(hit) = hit_rx.recv() => {
                 log!("{} in {} ({})", hit.trigger.as_str(), hit.channel_id, hit.message_id);
                 if hit.triaged {
-                    // 👀 on receipt, ahead of the debounce, so the author sees it was seen.
+                    // 👀 on receipt, ahead of the debounce, so the author sees it was seen. It moves
+                    // to the latest message of a burst, where triage will put its status.
                     let (c, m) = (hit.channel_id.clone(), hit.message_id.clone());
-                    tokio::spawn(rest::react_eyes(cfg.token.clone(), c, m));
+                    let prev = eyes_on.insert(hit.burst.clone(), (c.clone(), m.clone()));
+                    tokio::spawn(rest::react_eyes(cfg.token.clone(), c, m, prev));
                 }
                 deb.push(hit, std::time::Instant::now());
             }

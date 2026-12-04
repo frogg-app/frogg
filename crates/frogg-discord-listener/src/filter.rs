@@ -33,6 +33,9 @@ pub struct Hit {
     /// The triage command will see this message (watched channel or a thread under it / joined),
     /// so the listener can react 👀 on receipt. False for mentions elsewhere.
     pub triaged: bool,
+    /// Messages in a row that triage treats as one item share a burst: one author's posts in a
+    /// channel, or any replies in one thread. The 👀 sits on the burst's latest message only.
+    pub burst: String,
 }
 
 /// Message types that are people talking: DEFAULT and REPLY. Skips joins, pins, thread-created notices.
@@ -222,6 +225,11 @@ impl Filter {
                 channel_id: channel.to_owned(),
                 message_id: s(m, "id").unwrap_or_default().to_owned(),
                 triaged: in_channel || in_thread,
+                burst: if in_channel {
+                    format!("{channel}:{}", author_id.unwrap_or_default())
+                } else {
+                    channel.to_owned()
+                },
             })
         };
         let me = self.bot_id.as_deref();
@@ -342,6 +350,13 @@ mod tests {
         assert_eq!(trig(&mut f, &m), None);
         m["referenced_message"] = json!({"author": {"id": BOT, "bot": true}});
         assert_eq!(trig(&mut f, &m), Some(Trigger::Post));
+    }
+
+    #[test]
+    fn burst_is_per_author_in_channel() {
+        let mut f = filter();
+        let a = f.on_dispatch("MESSAGE_CREATE", &msg(CHAN, ALICE)).unwrap();
+        assert_eq!(a.burst, format!("{CHAN}:{ALICE}"));
     }
 
     #[test]
