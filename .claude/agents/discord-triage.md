@@ -32,7 +32,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - `triage say -`: a one- or two-line interim note (the plan, a finding, a step that landed) on anything
   taking more than a few steps. The status react moves onto it.
 - `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] -`:
-  the final answer. ✅, marked done, the thread's other statuses cleared. It posts as a `done` card by
+  the final answer. Marked done and every status react in the thread cleared (the card is the outcome, no ✅). It posts as a `done` card by
   default (`--card error` for a failure, `--plain` only for a one-line ack). Write just the text: the
   first line is the headline, `---` splits sections, ids go in `--field`s. The script does the styling.
   `--title` names a new thread (a few words naming the topic). Unknown flags are an error.

@@ -521,13 +521,14 @@ async function reply(args) {
       agentId: after.ledger[msgId]?.agentId ?? ME ?? undefined,
     };
   });
-  // ✅ lands only once the reply is up, never ahead of it. The item is marked too (done, or needs-user
+  // The status react comes off only once the reply is up, never ahead of it. The item is marked too (done, or needs-user
   // when the reply asks), unless the agent already marked it.
   if (doneId) {
     if (!loadState().ledger[doneId]?.status) mark(doneId, ask ? "needs-user" : "done");
-    await react(doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId]);
+    // The reply card is the outcome, so the item's status react is cleared rather than turned into ✅.
+    await react(doneId === msgId ? [msgId, "clear"] : [doneId, "clear", "--in", msgId]);
     // The final reply closes the whole thread's burst: any other message in it still showing a working
-    // status (an earlier item, or one whose interim reply holds its react) is cleared, so only ✅ is left.
+    // status (an earlier item, or one whose interim reply holds its react) is cleared too.
     const open = Object.entries(loadState().kinds ?? {}).filter(
       ([id, k]) =>
         id !== doneId &&
