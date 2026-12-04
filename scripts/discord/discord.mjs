@@ -463,7 +463,7 @@ function card(kind, body, fields, ask, sessions = []) {
     .filter(Boolean))
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
   if (ask) parts.push(...askRows(ask));
-  // Standard card buttons: Frogg sessions first (plain link buttons, no emoji), then commits
+  // Standard card buttons: Frogg sessions first (plain link buttons, no emoji), then URL links
   // and PRs; one row, five at most.
   const buttons = [...sessions];
   const kv = fields.map((f) => {
@@ -471,33 +471,22 @@ function card(kind, body, fields, ask, sessions = []) {
     if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
     return [f.slice(0, i), f.slice(i + 1)];
   });
-  // Commits, PRs and URLs become link buttons with an emoji and a short label; only plain values
-  // stay in the footer, so nothing is shown twice.
-  const link = ([k, v]) => {
-    if (/^[0-9a-f]{7,40}$/.test(v))
-      return {
-        label: `${k} · ${v.slice(0, 7)}`,
-        url: `${REPO_URL}/commit/${v}`,
-        emoji: { name: "📝" },
-      };
+  // Commits and PRs are literal links in the footer; other URLs (pairing, releases) are plain
+  // link buttons. No emoji on buttons.
+  const href = ([k, v]) => {
+    if (/^[0-9a-f]{7,40}$/.test(v)) return `[\`${v.slice(0, 8)}\`](<${REPO_URL}/commit/${v}>)`;
     const pr = v.replace("#", "");
-    if (/^\d+$/.test(pr) && /pr|pull/i.test(k))
-      return {
-        label: `PR #${pr}`,
-        url: `${REPO_URL}/pull/${pr}`,
-        emoji: { name: "🔀" },
-      };
-    if (/^https?:\/\//.test(v))
-      return { label: k, url: v, emoji: { name: "🔗" } };
+    if (/^\d+$/.test(pr) && /pr|pull/i.test(k)) return `[#${pr}](<${REPO_URL}/pull/${pr}>)`;
     return null;
   };
-  const plain = kv.filter((f) => !link(f));
-  if (plain.length)
+  const isUrl = ([, v]) => /^https?:\/\//.test(v);
+  const footer = kv.filter((f) => !isUrl(f));
+  if (footer.length)
     parts.push(sep(false), {
       type: 10,
-      content: `-# ${plain.map(([k, v]) => `**${k}** \`${v}\``).join("  ·  ")}`,
+      content: `-# ${footer.map((f) => `**${f[0]}** ${href(f) ?? `\`${f[1]}\``}`).join("  ·  ")}`,
     });
-  buttons.push(...kv.map(link).filter(Boolean));
+  buttons.push(...kv.filter(isUrl).map(([k, v]) => ({ label: k, url: v })));
   if (buttons.length)
     parts.push({
       type: 1,
