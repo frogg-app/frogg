@@ -58,6 +58,27 @@ GitHub releases, downloads the APK for your device and hands it to the Android i
   refused. The steps match
   [deploying from the desktop](/docs/desktop-mobile-cli/desktop/#deploy-a-daemon-over-ssh).
 
+### Move hosts and settings from another device
+
+Frogg Next can carry every saved host and your settings to the phone in one step, instead of
+pairing each host again. On the device that has them, open **Settings → Backup & move to
+phone** and choose **Create backup**. It shows a one-time code and offers the backup three
+ways: a QR code (scan it with the phone's camera to open it in Frogg Next), a link, or a file.
+On the phone, open the QR code or link, or use **Choose file…** or **Paste** on the same
+settings page, enter the code and choose **Unlock**.
+
+- The backup holds the saved hosts (their addresses, alternate routes, server ids, daemon keys
+  and the credentials this device signs in with) and the settings you changed from their
+  defaults, plus the theme. It is encrypted with the code; the code is shown only once.
+- The device's own identity (its client id and key pair) is never exported. The phone keeps
+  its own and signs in to each host with the exporting device's credential, so revoking that
+  device on a host also signs the phone out there.
+- Import previews every host before applying anything. A host the phone already has (the same
+  server id, or the same address) keeps its name and the route in use and gains the routes it
+  lacked; importing the same backup twice changes nothing. Settings import can be turned off
+  in the preview.
+- Anyone with the backup and its code can reach your hosts, so send them separately.
+
 A phone off your home network needs a route to the daemon: a VPN such as Tailscale, or a
 relay you operate. Frogg does not provide a public relay. See
 [connect and pair](/docs/getting-started/connect-and-pair/).
