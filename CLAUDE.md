@@ -25,3 +25,10 @@ Everything else lives in [AGENTS.md](AGENTS.md).
 
 Be terse. Use a few short bullets: the outcome first, then any action the user must take. No
 tables, recaps or detail the user didn't ask for. This is for replies to the user; subagents reporting to an orchestrator can be as detailed as the task needs.
+
+## Publishing: minimal by default
+
+When asked to publish or release Frogg Next, publish **minimal** unless told otherwise: Windows,
+macOS and Android clients plus the Linux daemon. Run
+`gh workflow run frogg-next.yml --repo frogg-app/frogg --ref frogg-next -f scope=minimal` (see
+`contributing/release-process.mdx`). Use `scope=full` only on an explicit request.
