@@ -323,6 +323,11 @@ function pickedButton(components = []) {
     const hit = c.type === 2 && /^ask:(\d+):(.+)$/.exec(c.custom_id ?? "");
     if (hit)
       return { choice: Number(hit[1]) + 1, author: hit[2], label: c.label };
+    const multi = c.type === 3 && /^askm:([\d,]+):(.+)$/.exec(c.custom_id ?? "");
+    if (multi) {
+      const picks = multi[1].split(",").map(Number);
+      return { choice: picks.map((i) => i + 1).join(","), author: multi[2], picks };
+    }
     const inner = pickedButton(c.components);
     if (inner) return inner;
   }
@@ -347,7 +352,9 @@ async function answers(state, allowed = [], owner = null) {
           askId,
           rootId: a.rootId,
           ...p,
-          label: a.options[p.choice - 1]?.label ?? p.label,
+          label: p.picks
+            ? p.picks.map((i) => a.options[i]?.label ?? `#${i + 1}`).join(", ")
+            : (a.options[p.choice - 1]?.label ?? p.label),
         });
       continue;
     }
@@ -403,6 +410,23 @@ function askStyle(a) {
   return a.danger ? 4 : 2;
 }
 function askRows(ask) {
+  // --multi: one dropdown that takes any number of picks; the listener closes it as askm:<i,j>:<user>.
+  if (ask.multi)
+    return [
+      {
+        type: 1,
+        components: [
+          {
+            type: 3,
+            custom_id: "askm",
+            placeholder: "Pick any",
+            min_values: 1,
+            max_values: ask.length,
+            options: ask.map((a) => ({ label: a.label.slice(0, 100), value: String(a.i) })),
+          },
+        ],
+      },
+    ];
   const rows = [];
   for (let i = 0; i < ask.length; i += 5)
     rows.push({
@@ -513,6 +537,8 @@ async function reply(args) {
   if (ck >= 0) [cardKind] = args.splice(ck, 2).slice(1);
   const st = args.indexOf("--status");
   if (st >= 0) [statusId] = args.splice(st, 2).slice(1);
+  const mi = args.indexOf("--multi");
+  if (mi >= 0) args.splice(mi, 1);
   const o = args.indexOf("--ask");
   if (o >= 0) [options] = args.splice(o, 2).slice(1);
   const t = args.indexOf("--title");
@@ -537,6 +563,7 @@ async function reply(args) {
       label: opt.replace(/^!\s*/, ""),
       danger: opt.startsWith("!"),
     }));
+    ask.multi = mi >= 0;
   }
   const { channelId } = settings();
   const state = loadState();
@@ -1497,10 +1524,12 @@ async function triage([verb, ...args]) {
     case "ask": {
       // ask "A|B|C" text: numbered options the user clicks; marked needs-user
       const a = args.indexOf("--ask"); // accept `ask --ask "A|B"` as well as `ask "A|B"`
+      const m = args.indexOf("--multi"); // ask --multi "A|B|C": a dropdown taking several picks
+      if (m >= 0) args.splice(m, 1);
       const opts = a >= 0 ? args.splice(a, 2)[1] : args.shift();
       return reply(
         withFlags(
-          ["--ask", opts, ...(cur.item ? ["--done", cur.item] : [])],
+          [...(m >= 0 ? ["--multi"] : []), "--ask", opts, ...(cur.item ? ["--done", cur.item] : [])],
           "needs",
         ),
       );
