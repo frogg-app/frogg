@@ -490,10 +490,21 @@ async function seen(channelId, msgId) {
 async function dispatch(args) {
   const { channelId, allowed } = settings();
   const state = loadState();
-  const [channel, replies, picked] = await Promise.all([
+  // Everything dispatch might need starts at once: the Discord reads, the daemon client (~1s to import)
+  // with the running-agent check, and the bot's id for spotting @mentions.
+  const live =
+    state.agent && Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3
+      ? agentAlive(state.agent.id)
+      : (daemon().catch(() => {}), Promise.resolve(false));
+  const [channel, replies, picked, alive, me] = await Promise.all([
     fetchAfter(channelId, state.cursor),
     threadReplies(state, allowed),
     answers(state, allowed),
+    live,
+    api("/users/@me").then(
+      (u) => u.id,
+      () => null,
+    ),
   ]);
   const fresh = channel.filter(
     (m) => !m.author.bot && !replyToUser(m) && (!allowed.length || allowed.includes(m.author.id)),
@@ -502,7 +513,7 @@ async function dispatch(args) {
     await reapIdle();
     return console.log("nothing new");
   }
-  // 👀 on the latest message of each burst only; the listener moves it there on receipt.
+  // Status on the latest message of each burst only; the listener puts 👀 there on receipt.
   const items = [
     ...fresh.map((m) => ({ key: m.author.id, args: [m.id], channel: channelId })),
     ...replies.map(([rootId, m]) => ({
@@ -512,22 +523,16 @@ async function dispatch(args) {
     })),
   ];
   const last = latest(items);
-  if (!args.includes("--dry-run"))
-    await Promise.all(
-      items
-        .filter(({ key, args: [id] }) => last.get(key) === id)
-        .map(({ channel, args: [id] }) => seen(channel, id)),
-    ).catch((e) => console.error(`eyes react failed: ${e.message}`));
-  if (
-    state.agent &&
-    Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3 &&
-    (await agentAlive(state.agent.id))
-  ) {
+  const heads = items.filter(({ key, args: [id] }) => last.get(key) === id);
+  if (alive) {
+    if (!args.includes("--dry-run"))
+      await Promise.all(heads.map(({ channel, args: [id] }) => seen(channel, id))).catch((e) =>
+        console.error(`eyes react failed: ${e.message}`),
+      );
     // The running agent re-pulls after its ack, so it picks these up. An @mention or an answer click
     // can't wait for that: steer it into the agent's current turn. Detected from the messages, not the
     // listener's FROGG_DISCORD_TRIGGER, which is lost when the listener starts dispatch via systemctl.
     // Each one steers once.
-    const me = (await api("/users/@me")).id;
     const urgent = [
       ...[...fresh, ...replies.map(([, m]) => m)]
         .filter((m) => (m.mentions ?? []).some((u) => u.id === me))
@@ -555,19 +560,30 @@ async function dispatch(args) {
     "Your first command, before reading anything else: `node scripts/discord/discord.mjs pull --start`.",
   ].join("\n");
   if (args.includes("--dry-run")) return console.log(prompt);
-  const agent = await spawn(prompt);
+  // 🤔 now rather than from the agent's first command: its boot takes several seconds.
+  const [agent] = await Promise.all([
+    spawn(prompt),
+    Promise.all(heads.map(({ channel, args: [id] }) => setReact(channel, id, "thinking"))).catch(
+      (e) => console.error(`thinking react failed: ${e.message}`),
+    ),
+  ]);
   state.agent = { id: agent.id, startedAt: new Date().toISOString() };
   saveState(state);
   console.log(`spawned ${agent.id}`);
   await reapIdle();
 }
 
-async function daemon() {
-  const cli =
-    process.env.FROGG_CLI_DIST ??
-    join(homedir(), ".local/share/frogg/current/daemon/apps/cli/dist");
-  const { connectToDaemon } = await import(join(cli, "utils/client.js"));
-  return connectToDaemon({ host: process.env.FROGG_LISTEN ?? "127.0.0.1:9999", timeout: 30000 });
+// One shared client per process: importing the CLI client alone costs ~1s. process.exit closes it.
+let client;
+function daemon() {
+  client ??= (async () => {
+    const cli =
+      process.env.FROGG_CLI_DIST ??
+      join(homedir(), ".local/share/frogg/current/daemon/apps/cli/dist");
+    const { connectToDaemon } = await import(join(cli, "utils/client.js"));
+    return connectToDaemon({ host: process.env.FROGG_LISTEN ?? "127.0.0.1:9999", timeout: 30000 });
+  })();
+  return client;
 }
 
 function paz() {
@@ -578,43 +594,31 @@ function paz() {
 
 async function spawn(prompt) {
   const c = await daemon();
-  try {
-    return await c.createAgent({
-      provider: "claude",
-      model: "opus",
-      cwd: process.env.FROGG_DISCORD_REPO ?? REPO,
-      title: "Discord triage",
-      initialPrompt: prompt,
-      modeId: "bypassPermissions",
-      providerAccountId: paz(),
-    });
-  } finally {
-    await c.close?.();
-  }
+  return c.createAgent({
+    provider: "claude",
+    model: "opus",
+    cwd: process.env.FROGG_DISCORD_REPO ?? REPO,
+    title: "Discord triage",
+    initialPrompt: prompt,
+    modeId: "bypassPermissions",
+    providerAccountId: paz(),
+  });
 }
 
 async function steer(agentId, text) {
   const c = await daemon();
-  try {
-    await c.sendAgentMessage(agentId, text, { activeTurnBehavior: "steer" });
-  } finally {
-    await c.close?.();
-  }
+  await c.sendAgentMessage(agentId, text, { activeTurnBehavior: "steer" });
 }
 
 // Finished triage agents hold a ~250MB provider process each. Archive them; the ledger carries the state.
 async function reapIdle() {
   try {
     const c = await daemon();
-    try {
-      const r = await c.fetchAgents({});
-      for (const e of r.entries ?? r.agents ?? r) {
-        const a = e.agent ?? e;
-        if (a.title === "Discord triage" && !a.archivedAt && a.status === "idle")
-          await c.archiveAgent(a.id);
-      }
-    } finally {
-      await c.close?.();
+    const r = await c.fetchAgents({});
+    for (const e of r.entries ?? r.agents ?? r) {
+      const a = e.agent ?? e;
+      if (a.title === "Discord triage" && !a.archivedAt && a.status === "idle")
+        await c.archiveAgent(a.id);
     }
   } catch (e) {
     console.error(`reap: ${e.message}`);
@@ -624,12 +628,8 @@ async function reapIdle() {
 async function agentAlive(id) {
   try {
     const c = await daemon();
-    try {
-      const a = (await c.fetchAgent({ agentId: id }))?.agent;
-      return !!a && !a.archivedAt && ["running", "initializing"].includes(a.status);
-    } finally {
-      await c.close?.();
-    }
+    const a = (await c.fetchAgent({ agentId: id }))?.agent;
+    return !!a && !a.archivedAt && ["running", "initializing"].includes(a.status);
   } catch {
     return false;
   }
