@@ -701,12 +701,13 @@ async function sweepClosed(state) {
         ),
     )
   ).filter(Boolean);
-  if (!closed.length && !reopened.length) return;
+  if (!closed.length && !reopened.length) return 0;
   mutate((s) => {
     for (const [rootId] of closed) s.ledger[rootId] = { ...s.ledger[rootId], closed: true };
     for (const rootId of reopened) s.ledger[rootId] = { ...s.ledger[rootId], closed: false };
   });
   await Promise.all(closed.map(([, agentId]) => archiveOwner(agentId)));
+  return reopened.length;
 }
 
 // 👀 on new items the bot hasn't reacted to yet, so authors see within seconds that a run has them.
@@ -764,11 +765,11 @@ async function migrateSent() {
 async function dispatchPass(dry, sweep) {
   const { channelId, allowed } = settings();
   const state = loadState();
-  const [channel, replies, picked] = await Promise.all([
+  const [channel, replies, picked, reopened] = await Promise.all([
     fetchAfter(channelId, state.cursor),
     threadReplies(state, allowed),
     answers(state, allowed),
-    dry || !sweep ? null : sweepClosed(state).catch((e) => console.error(`sweep: ${e.message}`)),
+    dry || !sweep ? 0 : sweepClosed(state).catch((e) => (console.error(`sweep: ${e.message}`), 0)),
   ]);
   // A post already handed to an agent (the cursor stopped before an earlier failure) is not sent twice.
   const human = channel.filter(
@@ -896,7 +897,8 @@ async function dispatchPass(dry, sweep) {
     });
   const done = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
   console.log(done.length ? done.join("\n") : "nothing new");
-  return done.length > 0;
+  // A thread reopened this pass was still read as closed above: go again so its replies are routed.
+  return done.length > 0 || reopened > 0;
 }
 
 const hhmm = (ts) => (ts ? new Date(ts).toISOString().slice(11, 16) : "");
