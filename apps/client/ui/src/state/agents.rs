@@ -166,13 +166,21 @@ impl Agents {
     }
 
     /// Sessions of `host_id`, most recently updated first, archived dropped.
+    ///
+    /// The store can hold an archived session (opening a Search hit puts it there so its chat
+    /// can show); it stays out of the session list and the counts until the daemon unarchives it.
     pub fn list(&self, host_id: Option<&str>) -> Vec<Session> {
         let Some(host_id) = host_id else {
             return Vec::new();
         };
         let mut out: Vec<Session> = self.by_host.with(|m| {
             m.get(host_id)
-                .map(|s| s.values().cloned().collect())
+                .map(|s| {
+                    s.values()
+                        .filter(|s| s.agent.archived_at.is_none())
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default()
         });
         out.sort_by(|a, b| b.agent.updated_at.cmp(&a.agent.updated_at));
@@ -196,7 +204,12 @@ impl Agents {
             return b;
         };
         self.by_host.with(|m| {
-            for s in m.get(host_id).into_iter().flat_map(|s| s.values()) {
+            for s in m
+                .get(host_id)
+                .into_iter()
+                .flat_map(|s| s.values())
+                .filter(|s| s.agent.archived_at.is_none())
+            {
                 match bucket_of(&s.agent) {
                     Bucket::Needs => b.needs += 1,
                     Bucket::Failed => b.failed += 1,
@@ -280,5 +293,32 @@ mod tests {
             bucket_of(&Agent::from_value(&agent("error")).unwrap()),
             Bucket::Failed
         );
+    }
+
+    #[test]
+    fn archived_sessions_stay_out_of_the_list_and_counts() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let agents = Agents::init();
+            let live = Session::from_entry(&agent("running"), None).unwrap();
+            let mut v = agent("idle");
+            v["id"] = json!("a2");
+            v["archivedAt"] = json!("2026-12-01T00:00:00.000Z");
+            let archived = Session::from_entry(&v, None).unwrap();
+            agents.replace_host(
+                "h",
+                HashMap::from([("a1".into(), live), ("a2".into(), archived)]),
+            );
+            let ids: Vec<String> = agents
+                .list(Some("h"))
+                .into_iter()
+                .map(|s| s.agent.id)
+                .collect();
+            assert_eq!(ids, vec!["a1".to_string()]);
+            assert_eq!(agents.buckets(Some("h")).idle, 0);
+            assert_eq!(agents.buckets(Some("h")).working, 1);
+            // Still reachable for the chat that opened it.
+            assert!(agents.get_untracked("h", "a2").is_some());
+        });
     }
 }

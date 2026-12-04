@@ -474,26 +474,49 @@ impl HistoryEntry {
     }
 }
 
+/// Archived sessions for the History list, newest first, and the cursor for more.
+///
+/// The daemon has no archived-only filter: `includeArchived` adds archived agents to the live
+/// ones, so a page can hold few or none. Keep paging (bounded) until a page's worth of archived
+/// rows is in hand, so History doesn't read "No archived sessions yet" while they exist.
 pub async fn fetch_history(
     search: &str,
     cursor: Option<String>,
 ) -> Result<(Vec<HistoryEntry>, Option<String>), String> {
-    let mut page = json!({ "limit": 50 });
-    if let Some(c) = cursor {
-        page["cursor"] = c.into();
+    const WANT: usize = 50;
+    const MAX_PAGES: usize = 10;
+    let client = need()?;
+    let mut entries = Vec::new();
+    let mut cursor = cursor;
+    for _ in 0..MAX_PAGES {
+        let mut page = json!({ "limit": 200 });
+        if let Some(c) = cursor.take() {
+            page["cursor"] = c.into();
+        }
+        let mut req = json!({
+            "requestId": "",
+            "filter": { "includeArchived": true },
+            "sort": [{ "key": "updated_at", "direction": "desc" }],
+            "page": page,
+        });
+        if !search.is_empty() {
+            req["search"] = search.into();
+        }
+        let req: inbound::FetchAgentHistoryRequest = build(req)?;
+        let res = client.fetch_agent_history(&req).await.map_err(err)?;
+        let v: Value = conv(&res)?;
+        let (mut found, next) = archived_page(&v);
+        entries.append(&mut found);
+        cursor = next;
+        if cursor.is_none() || entries.len() >= WANT {
+            break;
+        }
     }
-    let mut req = json!({
-        "requestId": "",
-        "filter": { "includeArchived": true },
-        "sort": [{ "key": "updated_at", "direction": "desc" }],
-        "page": page,
-    });
-    if !search.is_empty() {
-        req["search"] = search.into();
-    }
-    let req: inbound::FetchAgentHistoryRequest = build(req)?;
-    let res = need()?.fetch_agent_history(&req).await.map_err(err)?;
-    let v: Value = conv(&res)?;
+    Ok((entries, cursor))
+}
+
+/// One `fetch_agent_history` page: its archived entries and the next cursor, if any.
+fn archived_page(v: &Value) -> (Vec<HistoryEntry>, Option<String>) {
     let entries = v["entries"]
         .as_array()
         .map(|a| {
@@ -511,7 +534,7 @@ pub async fn fetch_history(
     } else {
         None
     };
-    Ok((entries, next))
+    (entries, next)
 }
 
 /// Refreshing an archived agent unarchives it on the daemon.
@@ -525,10 +548,22 @@ pub async fn restore_session(e: &HistoryEntry) -> Result<(), String> {
         super::Session::from_entry(&agent, e.project.as_ref()),
     ) {
         app.agents.by_host.update(|m| {
-            m.entry(host).or_default().insert(s.agent.id.clone(), s);
+            place_restored(m.entry(host).or_default(), s);
         });
     }
     Ok(())
+}
+
+/// Adds a restored session unless the daemon's live push for it already landed. The daemon sends
+/// that push before it answers the refresh, and the History entry is older (its stored status,
+/// timestamps and no pending permissions), so it only fills in when nothing live is there.
+fn place_restored(sessions: &mut HashMap<String, super::Session>, s: super::Session) {
+    match sessions.get(&s.agent.id) {
+        Some(live) if live.agent.archived_at.is_none() => {}
+        _ => {
+            sessions.insert(s.agent.id.clone(), s);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -798,5 +833,64 @@ pub mod local {
             assert!(m[3].local && m[3].project.project_id == "local:/x");
             assert_eq!(base_name("/home/u/repo/"), "repo");
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn archived_page_keeps_archived_rows_and_the_cursor() {
+        let v = json!({
+            "entries": [
+                { "agent": { "id": "live", "archivedAt": null }, "project": null },
+                { "agent": { "id": "old", "archivedAt": "2026-12-01T00:00:00.000Z" }, "project": { "projectName": "p" } },
+            ],
+            "pageInfo": { "hasMore": true, "nextCursor": "c2" },
+        });
+        let (entries, next) = archived_page(&v);
+        assert_eq!(
+            entries.iter().map(HistoryEntry::id).collect::<Vec<_>>(),
+            vec!["old"]
+        );
+        assert!(entries[0].project.is_some());
+        assert_eq!(next.as_deref(), Some("c2"));
+
+        // A page of only live sessions still hands back the cursor, so History keeps paging.
+        let v = json!({
+            "entries": [{ "agent": { "id": "live", "archivedAt": null } }],
+            "pageInfo": { "hasMore": true, "nextCursor": "c3" },
+        });
+        let (entries, next) = archived_page(&v);
+        assert!(entries.is_empty());
+        assert_eq!(next.as_deref(), Some("c3"));
+
+        let v = json!({ "entries": [], "pageInfo": { "hasMore": false, "nextCursor": "x" } });
+        assert_eq!(archived_page(&v).1, None);
+    }
+
+    fn session(status: &str, archived: Option<&str>) -> crate::state::Session {
+        let a = json!({ "id": "a1", "provider": "claude", "cwd": "/x", "status": status,
+                        "updatedAt": status, "archivedAt": archived });
+        crate::state::Session::from_entry(&a, None).unwrap()
+    }
+
+    #[test]
+    fn restore_keeps_the_live_push_over_the_history_entry() {
+        // The daemon's live push (running) landed before the refresh answered.
+        let mut m = HashMap::from([("a1".to_string(), session("running", None))]);
+        place_restored(&mut m, session("closed", None));
+        assert_eq!(m["a1"].agent.status, "running");
+
+        // Nothing live yet: the History entry fills in.
+        let mut m = HashMap::new();
+        place_restored(&mut m, session("closed", None));
+        assert_eq!(m["a1"].agent.status, "closed");
+
+        // An archived copy (opened from Search) is replaced.
+        let mut m = HashMap::from([("a1".to_string(), session("idle", Some("2026-12-01")))]);
+        place_restored(&mut m, session("closed", None));
+        assert!(m["a1"].agent.archived_at.is_none());
     }
 }
