@@ -1182,13 +1182,20 @@ async function triage([verb, ...args]) {
     const t = args.join(" ");
     return t && t !== "-" ? t : readFileSync(0, "utf8");
   };
-  const withFlags = (extra) => {
+  // The script owns the format: done is a done card and ask a needs card unless --card/--plain says
+  // otherwise; say stays plain. Unknown flags fail rather than leak into the posted text.
+  const withFlags = (extra, defaultCard) => {
     const out = [];
+    const plain = args.indexOf("--plain");
+    if (plain >= 0) args.splice(plain, 1);
     for (const f of ["--card", "--title"]) {
       const i = args.indexOf(f);
       if (i >= 0) out.push(...args.splice(i, 2));
     }
     for (let i; (i = args.indexOf("--field")) >= 0; ) out.push(...args.splice(i, 2));
+    if (plain < 0 && defaultCard && !out.includes("--card")) out.push("--card", defaultCard);
+    const stray = args.find((a) => /^--\w/.test(a));
+    if (stray) throw new Error(`triage ${verb}: unknown flag ${stray}`);
     return [cur.root, ...out, ...extra, body()];
   };
   switch (verb) {
@@ -1198,11 +1205,12 @@ async function triage([verb, ...args]) {
     case "say": // interim update: the status react follows it
       return reply(withFlags(cur.item ? ["--status", cur.item] : []));
     case "done": // final answer: ✅, marked done, thread's other statuses cleared
-      return reply(withFlags(cur.item ? ["--done", cur.item] : []));
+      return reply(withFlags(cur.item ? ["--done", cur.item] : [], "done"));
     case "ask": {
       // ask "A|B|C" text: numbered options the user clicks; marked needs-user
-      const opts = args.shift();
-      return reply(withFlags(["--ask", opts, ...(cur.item ? ["--done", cur.item] : [])]));
+      const a = args.indexOf("--ask"); // accept `ask --ask "A|B"` as well as `ask "A|B"`
+      const opts = a >= 0 ? args.splice(a, 2)[1] : args.shift();
+      return reply(withFlags(["--ask", opts, ...(cur.item ? ["--done", cur.item] : [])], "needs"));
     }
     case "skip": // nothing to reply: mark skip and ✅
       if (!cur.item) return;
