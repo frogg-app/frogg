@@ -7,6 +7,7 @@
 //! backoff and keeps the connection alive with a heartbeat. Timers go through a
 //! [`timer::Scheduler`] (`setTimeout` in the browser, a manual clock in native tests).
 
+pub mod backup;
 pub mod binary;
 mod client;
 pub mod crypto;
