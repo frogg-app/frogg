@@ -22,6 +22,8 @@ pub struct Show {
     pub host: bool,
     pub labels: bool,
     pub provider: bool,
+    /// The row's `+N −N` uncommitted-diff line.
+    pub diff: bool,
 }
 
 impl Default for Show {
@@ -32,6 +34,7 @@ impl Default for Show {
             host: true,
             labels: true,
             provider: false,
+            diff: true,
         }
     }
 }
@@ -315,6 +318,22 @@ pub fn provider_label(id: &str) -> String {
                 .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
                 .unwrap_or_default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_stats_shown_unless_turned_off() {
+        // Prefs saved before the toggle existed keep showing the diff line.
+        let old: ListPrefs = serde_json::from_str(r#"{"show":{"provider":true}}"#).unwrap();
+        assert!(old.show.diff && old.show.provider);
+        let mut p = ListPrefs::default();
+        p.show.diff = false;
+        let back: ListPrefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(!back.show.diff);
     }
 }
 

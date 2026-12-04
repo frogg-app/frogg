@@ -993,7 +993,7 @@ fn Row(
                             out.push(view! { <span class="t-mono srow2-branch">{a.provider.clone()}</span> }.into_any());
                         }
                     }
-                    if let Some(ds) = ws().and_then(|w| w.diff_stat).filter(|d| show_diff.get() && (d.additions > 0 || d.deletions > 0)) {
+                    if let Some(ds) = ws().and_then(|w| w.diff_stat).filter(|d| show_diff.get() && p.show.diff && (d.additions > 0 || d.deletions > 0)) {
                         out.push(view! {
                             <span class="t-mono srow2-diff">
                                 <span class="add">{format!("+{}", ds.additions)}</span>" "
