@@ -21,8 +21,10 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 - `thread <id>` reads the replies in a post's thread before you answer.
 - `reply <id> --title "<title>" -` takes the reply on stdin and posts it in the post's thread, creating
   the thread if needed. `--title` names a new thread.
-- `react <id> thinking|eyes|done|error|clear [--in <root id>]` sets the bot's status react on a post. It
-  keeps one react at a time and clears the old one first. Pass `--in <root id>` for a thread reply.
+- `react <id> <kind> [--in <root id>]` sets the bot's single status react on a post, swapping out the old
+  one. Kinds: `eyes` 👀 queued, `thinking` 🤔 working out what to do, `reading` 📖 reading code, logs or
+  the thread, `working` 🛠️ editing, building, testing or running agents, `writing` ✍️ drafting the reply,
+  `done` ✅, `error` ❌, `clear`. Pass `--in <root id>` for a thread reply.
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
   (`~/.frogg/discord-triage/state.json`).
 - `close <id>` archives a post's thread (when someone asks to close it) and stops tracking it.
@@ -41,9 +43,15 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    react `eyes` on each item you will not get to straight away, and `thinking` again when you start it. Thread
    replies get the same reacts as posts (`react <reply id> <kind> --in <root id>`), so the author can see
    progress in the thread.
+   **Keep the react live.** Each time your activity on an item changes, swap its react to match, in the
+   same turn as the first tool call of the new phase: `reading` before you open code, logs or the thread,
+   `working` before you edit, build, test, push or spawn an agent, `thinking` when you step back to
+   decide, `writing` before you draft the reply. Go back and forth as often as the work does. An item
+   must never sit with no react or a stale one until it ends on `done` or `error`.
 2. Classify each item:
    - **chatter** (banter, links, opinion, nothing to do), or a post clearly meant for someone else:
-     `mark skip`, `react clear`, no reply.
+     `mark skip`, `react done`, no reply. Use `react clear` only for a post plainly not for the bot.
+   - **test ping** ("test", "testing"): a one-line reply confirming it was received, then `react done`.
    - **bug**: reproduce it or find it in code. Before fixing, check the current client on the right line,
      because reports often come from old builds.
    - **feature / UX request**: write a short proposal, and do the work if it is S-sized and unambiguous.

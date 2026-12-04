@@ -7,7 +7,7 @@
 //                                          inThread); --start reacts 🤔 on every served item at once
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
 //   discord.mjs reply <msgId> [--title T] <text|->  reply in <msgId>'s thread (created as T if missing); "-" reads stdin
-//   discord.mjs react <msgId> <thinking|eyes|done|error|clear> [--in <rootId>]  set the bot's single status
+//   discord.mjs react <msgId> <eyes|thinking|reading|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
 //   discord.mjs close <msgId>              archive <msgId>'s thread
@@ -229,7 +229,17 @@ async function reply(args) {
   console.log(tid);
 }
 
-const REACTS = { thinking: "🤔", eyes: "👀", done: "✅", error: "❌" };
+// One status react per message, stepped through as the agent works:
+// 👀 seen → 🤔 thinking → 📖 reading → 🛠️ working → ✍️ writing → ✅ done / ❌ error.
+const REACTS = {
+  eyes: "👀",
+  thinking: "🤔",
+  reading: "📖",
+  working: "🛠️",
+  writing: "✍️",
+  done: "✅",
+  error: "❌",
+};
 
 async function react(args) {
   let rootId;
@@ -244,12 +254,13 @@ async function react(args) {
     : settings().channelId;
   const base = `/channels/${channelId}/messages/${msgId}/reactions`;
   const m = await api(`/channels/${channelId}/messages/${msgId}`);
+  // Add the new react before removing the old one, so the message never shows no status mid-swap.
+  if (REACTS[kind]) await api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" });
   for (const r of m.reactions ?? []) {
     if (!r.me || r.emoji.name === REACTS[kind]) continue;
     const e = r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name;
     await api(`${base}/${encodeURIComponent(e)}/@me`, { method: "DELETE" });
   }
-  if (REACTS[kind]) await api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" });
   const state = loadState();
   if (!rootId) {
     state.ledger[msgId] = { ...state.ledger[msgId], react: kind };
