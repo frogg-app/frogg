@@ -21,8 +21,8 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 - `thread <id>` reads the replies in a post's thread before you answer.
 - `reply <id> --title "<title>" -` takes the reply on stdin and posts it in the post's thread, creating
   the thread if needed. `--title` names a new thread.
-- `react <id> thinking|eyes|done|error|clear` sets the bot's status react on a post. It keeps one react
-  at a time and clears the old one first.
+- `react <id> thinking|eyes|done|error|clear [--in <root id>]` sets the bot's status react on a post. It
+  keeps one react at a time and clears the old one first. Pass `--in <root id>` for a thread reply.
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
   (`~/.frogg/discord-triage/state.json`).
 - `close <id>` archives a post's thread (when someone asks to close it) and stops tracking it.
@@ -37,7 +37,9 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    when it adds information. `mark skip` it once that item is handled. A thread reply (`inThread`) is a
    follow-up on that root post: action it like any item and answer in the same thread with `reply <root id>`.
    Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. React `eyes` on each item you
-   will not get to straight away. React `thinking` on an item when you start working on it.
+   will not get to straight away. React `thinking` on an item when you start working on it. Thread
+   replies get the same reacts as posts (`react <reply id> <kind> --in <root id>`), so the author can see
+   progress in the thread.
 2. Classify each item:
    - **chatter** (banter, links, opinion, nothing to do), or a post clearly meant for someone else:
      `mark skip`, `react clear`, no reply.
@@ -58,7 +60,7 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    root cause, or the question you need answered). Do not @mention anyone. No timelines.
 5. Mark the item: `done` once replied and actioned, `needs-user` when blocked on a decision, or
    `in-progress` when a to-do or agent holds it. Then react `done` once you have replied, or `error`
-   if something failed.
+   if something failed. For a thread reply, react on the reply itself, with `--in <root id>`.
 6. `ack` the last post you handled.
 
 ## Boundaries

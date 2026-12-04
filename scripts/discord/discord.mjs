@@ -6,7 +6,8 @@
 //                                          as JSON lines (attachments downloaded; thread replies carry inThread)
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
 //   discord.mjs reply <msgId> [--title T] <text|->  reply in <msgId>'s thread (created as T if missing); "-" reads stdin
-//   discord.mjs react <msgId> <thinking|eyes|done|error|clear>  set the bot's single status react on <msgId>
+//   discord.mjs react <msgId> <thinking|eyes|done|error|clear> [--in <rootId>]  set the bot's single status
+//                                          react on <msgId>; --in for a reply in <rootId>'s thread
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
 //   discord.mjs close <msgId>              archive <msgId>'s thread
 //   discord.mjs ack <msgId>                advance the cursor to <msgId> and commit the thread replies pull served
@@ -218,10 +219,17 @@ async function reply(args) {
 
 const REACTS = { thinking: "🤔", eyes: "👀", done: "✅", error: "❌" };
 
-async function react(msgId, kind) {
+async function react(args) {
+  let rootId;
+  const i = args.indexOf("--in");
+  if (i >= 0) [rootId] = args.splice(i, 2).slice(1);
+  const [msgId, kind] = args;
   if (kind !== "clear" && !REACTS[kind])
     throw new Error(`react must be one of ${[...Object.keys(REACTS), "clear"].join(", ")}`);
-  const { channelId } = settings();
+  // A thread reply lives in the thread's channel, not #frogg-app.
+  const channelId = rootId
+    ? (loadState().ledger[rootId]?.threadId ?? rootId)
+    : settings().channelId;
   const base = `/channels/${channelId}/messages/${msgId}/reactions`;
   const m = await api(`/channels/${channelId}/messages/${msgId}`);
   for (const r of m.reactions ?? []) {
@@ -231,8 +239,10 @@ async function react(msgId, kind) {
   }
   if (REACTS[kind]) await api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" });
   const state = loadState();
-  state.ledger[msgId] = { ...state.ledger[msgId], react: kind };
-  saveState(state);
+  if (!rootId) {
+    state.ledger[msgId] = { ...state.ledger[msgId], react: kind };
+    saveState(state);
+  }
 }
 
 function mark(msgId, status, note) {
@@ -364,7 +374,7 @@ const cmds = {
   pull: () => pull(rest),
   thread: () => thread(rest[0]),
   reply: () => reply(rest),
-  react: () => react(rest[0], rest[1]),
+  react: () => react(rest),
   mark: () => mark(rest[0], rest[1], rest.slice(2).join(" ") || undefined),
   ack: () => ack(rest[0]),
   close: () => close(rest[0]),
@@ -375,7 +385,7 @@ if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 16)
+      .slice(1, 17)
       .join("\n"),
   );
   process.exit(2);
