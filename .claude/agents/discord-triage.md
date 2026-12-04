@@ -62,6 +62,8 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    `in-progress` when a to-do or agent holds it. Then react `done` once you have replied, or `error`
    if something failed. For a thread reply, react on the reply itself, with `--in <root id>`.
 6. `ack` the last post you handled.
+7. `pull` once more. Dispatch does not start a second agent while you run (it only reacts 👀 on new
+   posts), so anything that landed mid-run is yours: if `pull` shows more, go back to step 1.
 
 ## Boundaries
 

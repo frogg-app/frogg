@@ -271,23 +271,45 @@ async function close(msgId) {
   saveState(state);
 }
 
+// 👀 on new items the bot hasn't reacted to yet, so authors see within seconds that a run has them.
+// Skips anything already reacted, so an agent's 🤔 is never downgraded.
+async function seen(channelId, msgId) {
+  const m = await api(`/channels/${channelId}/messages/${msgId}`);
+  if ((m.reactions ?? []).some((r) => r.me)) return;
+  await api(
+    `/channels/${channelId}/messages/${msgId}/reactions/${encodeURIComponent(REACTS.eyes)}/@me`,
+    {
+      method: "PUT",
+    },
+  );
+}
+
 async function dispatch(args) {
   const { channelId, allowed } = settings();
   const state = loadState();
+  const fresh = (await fetchAfter(channelId, state.cursor)).filter(
+    (m) => !m.author.bot && !replyToUser(m) && (!allowed.length || allowed.includes(m.author.id)),
+  );
+  const replies = await threadReplies(state, allowed);
+  if (!fresh.length && !replies.length) {
+    await reapIdle();
+    return console.log("nothing new");
+  }
+  if (!args.includes("--dry-run"))
+    await Promise.all([
+      ...fresh.map((m) => seen(channelId, m.id)),
+      ...replies.map(([rootId, m]) => seen(state.ledger[rootId]?.threadId ?? rootId, m.id)),
+    ]).catch((e) => console.error(`eyes react failed: ${e.message}`));
   if (
     state.agent &&
     Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3 &&
     (await agentAlive(state.agent.id))
   ) {
+    // The running agent re-pulls after its ack, so it picks these up.
     console.log(`triage agent ${state.agent.id} still running`);
     return;
   }
   await reapIdle();
-  const fresh = (await fetchAfter(channelId, state.cursor)).filter(
-    (m) => !m.author.bot && !replyToUser(m) && (!allowed.length || allowed.includes(m.author.id)),
-  );
-  const replies = await threadReplies(state, allowed);
-  if (!fresh.length && !replies.length) return console.log("nothing new");
   const prompt = [
     "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.",
     `There are ${fresh.length} new #frogg-app post(s) after cursor ${state.cursor ?? "(none)"}` +
