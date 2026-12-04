@@ -19,7 +19,7 @@
 //   discord.mjs ack <msgId>                advance the cursor to <msgId> and commit the thread replies pull served
 //   discord.mjs status                     cursor + ledger
 //   discord.mjs dispatch [--dry-run]       spawn a triage agent if new posts exist and none is running; with
-//                                          FROGG_DISCORD_TRIGGER=mention, steer the running one instead
+//                                          a new @mention or answer click, steer the running one instead
 //
 // Env: DISCORD_BOT_TOKEN (else the frogg.discord plugin settings), FROGG_DISCORD_STATE_DIR.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
@@ -519,15 +519,25 @@ async function dispatch(args) {
     Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3 &&
     (await agentAlive(state.agent.id))
   ) {
-    // The running agent re-pulls after its ack, so it picks these up. An @mention can't wait for that:
-    // steer it into the agent's current turn.
-    // An answer click is just as deliberate, so it steers too.
-    const trigger = process.env.FROGG_DISCORD_TRIGGER;
-    if ((trigger === "mention" || trigger === "reaction") && !args.includes("--dry-run")) {
+    // The running agent re-pulls after its ack, so it picks these up. An @mention or an answer click
+    // can't wait for that: steer it into the agent's current turn. Detected from the messages, not the
+    // listener's FROGG_DISCORD_TRIGGER, which is lost when the listener starts dispatch via systemctl.
+    // Each one steers once.
+    const me = (await api("/users/@me")).id;
+    const urgent = [
+      ...[...fresh, ...replies.map(([, m]) => m)]
+        .filter((m) => (m.mentions ?? []).some((u) => u.id === me))
+        .map((m) => m.id),
+      ...picked.map((a) => `answer:${a.askId}`),
+    ].filter((id) => !(state.steered ?? []).includes(id));
+    if (urgent.length && !args.includes("--dry-run")) {
       await steer(
         state.agent.id,
-        `New ${trigger === "mention" ? "@mention" : "answer click"} in #frogg-app just arrived. Run \`node scripts/discord/discord.mjs pull --start\` now and handle it next; finish anything mid-edit first.`,
+        "New @mention or answer click in #frogg-app just arrived. Run `node scripts/discord/discord.mjs pull --start` now and handle it next; finish anything mid-edit first.",
       ).catch((e) => console.error(`steer: ${e.message}`));
+      const st = loadState();
+      st.steered = [...(st.steered ?? []), ...urgent].slice(-200);
+      saveState(st);
       return console.log(`steered triage agent ${state.agent.id}`);
     }
     console.log(`triage agent ${state.agent.id} still running`);
