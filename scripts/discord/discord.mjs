@@ -798,9 +798,12 @@ function paz() {
 const TRIAGE_ROLE = "discord-triage";
 const isTriage = (a) => a.labels?.role === TRIAGE_ROLE || a.title?.startsWith("Discord triage");
 
+// Triage sessions read "DISCORD: <topic>" so they stand out among other agents in Frogg.
+const agentName = (topic) => `DISCORD: ${topic}`.slice(0, 60);
+
 async function rename(agentId, name) {
   try {
-    await (await daemon()).updateAgent(agentId, { name: name.slice(0, 60) });
+    await (await daemon()).updateAgent(agentId, { name: agentName(name) });
   } catch (e) {
     console.error(`rename: ${e.message}`);
   }
@@ -818,7 +821,7 @@ async function spawn(prompt, topic) {
     model: "opus", // Opus 5.5
     thinkingOptionId: "low",
     cwd: process.env.FROGG_DISCORD_REPO ?? REPO,
-    title: short || "Discord triage",
+    title: short ? agentName(short) : "Discord triage",
     labels: { role: TRIAGE_ROLE },
     initialPrompt: prompt,
     modeId: "bypassPermissions",
