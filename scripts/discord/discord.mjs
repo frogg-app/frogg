@@ -11,7 +11,7 @@
 //                                          reply in its thread) once posted; --ask lists numbered options and reacts
 //                                          1️⃣ 2️⃣ 3️⃣ on the reply, and pull serves the click as a type:"answer" line;
 //                                          --status <id> makes it an interim reply that takes over <id>'s status react
-//   discord.mjs react <msgId> <eyes|thinking|reading|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
+//   discord.mjs react <msgId> <eyes|thinking|reading|investigating|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
@@ -365,6 +365,8 @@ async function reply(args) {
           body: { name, auto_archive_duration: 10080 },
         })
       ).id;
+      // The agent's session takes the thread's name, so it reads as the task in Frogg and Claude.
+      if (ME) await rename(ME, name);
     }
   }
   typingStop();
@@ -471,11 +473,12 @@ async function typing(channelId) {
 }
 
 // One status react per message, stepped through as the agent works:
-// 👀 seen → 🤔 thinking → 📖 reading → 🛠️ working → ✍️ writing → ✅ done / ❌ error.
+// 👀 seen → 🤔 thinking → 📖 reading → 🕵️ investigating → 🛠️ working → ✍️ writing → ✅ done / ❌ error.
 const REACTS = {
   eyes: "👀",
   thinking: "🤔",
   reading: "📖",
+  investigating: "🕵️",
   working: "🛠️",
   writing: "✍️",
   done: "✅",
@@ -573,6 +576,40 @@ async function close(msgId) {
   mutate((s) => {
     s.ledger[msgId] = { ...s.ledger[msgId], closed: true };
   });
+  await archiveOwner(state.ledger[msgId]?.agentId);
+}
+
+// A closed thread's agent is archived too. A working agent (or the caller itself) is left to finish;
+// reapIdle archives it once it's idle.
+async function archiveOwner(agentId) {
+  if (!agentId || agentId === ME) return;
+  try {
+    const c = await daemon();
+    const a = (await c.fetchAgent({ agentId }))?.agent;
+    if (a && !a.archivedAt && !["running", "initializing"].includes(a.status))
+      await c.archiveAgent(agentId);
+  } catch (e) {
+    console.error(`archive ${agentId}: ${e.message}`);
+  }
+}
+
+// Threads someone closed (archived) in Discord: stop tracking them and archive their agents.
+async function sweepClosed(state) {
+  const closed = (
+    await Promise.all(
+      tracked(state).map(([rootId, v]) =>
+        api(`/channels/${v.threadId}`).then(
+          (t) => (t.thread_metadata?.archived ? [rootId, v.agentId] : null),
+          () => null,
+        ),
+      ),
+    )
+  ).filter(Boolean);
+  if (!closed.length) return;
+  mutate((s) => {
+    for (const [rootId] of closed) s.ledger[rootId] = { ...s.ledger[rootId], closed: true };
+  });
+  await Promise.all(closed.map(([, agentId]) => archiveOwner(agentId)));
 }
 
 // 👀 on new items the bot hasn't reacted to yet, so authors see within seconds that a run has them.
@@ -600,6 +637,7 @@ async function dispatch(args) {
     fetchAfter(channelId, state.cursor),
     threadReplies(state, allowed),
     answers(state, allowed),
+    dry ? null : sweepClosed(state).catch((e) => console.error(`sweep: ${e.message}`)),
   ]);
   const sent = new Set(state.sent ?? state.steered ?? []);
   const human = channel.filter(
@@ -685,7 +723,13 @@ async function dispatch(args) {
           console.error(`${key}: ${j.owner}: ${e.message}; spawning a new agent`);
         }
       }
-      const agent = await spawn(firstPrompt(j), j.title);
+      const topic =
+        j.title ??
+        (await api(`/channels/${state.ledger[j.roots[0]]?.threadId ?? j.roots[0]}`).then(
+          (t) => t.name,
+          () => null,
+        ));
+      const agent = await spawn(firstPrompt(j), topic);
       claim(j, agent.id);
       await Promise.all(j.heads.map((h) => setReact(h.channel, h.id, "thinking"))).catch((e) =>
         console.error(`${key}: thinking react failed: ${e.message}`),
@@ -750,6 +794,18 @@ function paz() {
   return acct?.id;
 }
 
+// Triage agents are named after their task, so they're found by this label rather than their title.
+const TRIAGE_ROLE = "discord-triage";
+const isTriage = (a) => a.labels?.role === TRIAGE_ROLE || a.title?.startsWith("Discord triage");
+
+async function rename(agentId, name) {
+  try {
+    await (await daemon()).updateAgent(agentId, { name: name.slice(0, 60) });
+  } catch (e) {
+    console.error(`rename: ${e.message}`);
+  }
+}
+
 async function spawn(prompt, topic) {
   const c = await daemon();
   const short = String(topic ?? "")
@@ -759,9 +815,11 @@ async function spawn(prompt, topic) {
     .slice(0, 40);
   const opts = {
     provider: "claude",
-    model: "opus",
+    model: "opus", // Opus 5.5
+    thinkingOptionId: "low",
     cwd: process.env.FROGG_DISCORD_REPO ?? REPO,
-    title: short ? `Discord triage: ${short}` : "Discord triage",
+    title: short || "Discord triage",
+    labels: { role: TRIAGE_ROLE },
     initialPrompt: prompt,
     modeId: "bypassPermissions",
     providerAccountId: paz(),
@@ -799,8 +857,7 @@ async function reapIdle() {
     const r = await c.fetchAgents({});
     for (const e of r.entries ?? r.agents ?? r) {
       const a = e.agent ?? e;
-      if (a.title?.startsWith("Discord triage") && !a.archivedAt && a.status === "idle")
-        await c.archiveAgent(a.id);
+      if (isTriage(a) && !a.archivedAt && a.status === "idle") await c.archiveAgent(a.id);
     }
     await reapWorkspaces(c);
   } catch (e) {

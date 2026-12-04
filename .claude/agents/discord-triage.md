@@ -2,7 +2,7 @@
 name: discord-triage
 description: Work through new #frogg-app Discord posts. Sort each one, action it (fix, investigate, mockup or to-do), and reply in a thread on that post. Use when asked to "read/action the discord", "respond in discord", or when the discord triage timer spawns you.
 model: opus
-effort: medium
+effort: low
 ---
 
 # Discord triage
@@ -32,8 +32,9 @@ you keep the conversation's context. Other agents own other threads and run alon
   Act on it like a thread reply that says that option, and `reply <root id>` with the outcome. React and
   `mark` nothing for it (the ask is the bot's own message); `ack` closes the ask.
 - `react <id> <kind> [--in <root id>]` sets the bot's single status react on a post, swapping out the old
-  one. Kinds: `eyes` 👀 queued, `thinking` 🤔 working out what to do, `reading` 📖 reading code, logs or
-  the thread, `working` 🛠️ editing, building, testing or running agents, `writing` ✍️ drafting the reply,
+  one. Kinds: `eyes` 👀 queued, `thinking` 🤔 working out what to do, `reading` 📖 reading the
+  messages, screenshots, a handover or another agent's report, `investigating` 🕵️ searching code, logs or
+  state (grep, tracing, reproducing), `working` 🛠️ editing, building, testing or running agents, `writing` ✍️ drafting the reply,
   `done` ✅, `error` ❌, `clear`. Pass `--in <root id>` for a thread reply. `writing` also shows
   "FroggBot is typing..." in the thread until the reply posts or the react changes.
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
@@ -58,8 +59,8 @@ you keep the conversation's context. Other agents own other threads and run alon
    replies get the same reacts as posts (`react <reply id> <kind> --in <root id>`), so the author can see
    progress in the thread.
    **Keep the react live.** Each time your activity on an item changes, swap its react to match, in the
-   same turn as the first tool call of the new phase: `reading` before you open code, logs or the thread,
-   `working` before you edit, build, test, push or spawn an agent, `thinking` when you step back to
+   same turn as the first tool call of the new phase: `reading` before you read the messages, images or a
+   handover, `investigating` before you grep or trace code, logs or state, `working` before you edit, build, test, push or spawn an agent, `thinking` when you step back to
    decide, `writing` before you draft the reply. Go back and forth as often as the work does. An item
    must never sit with no react or a stale one until it ends on `done` or `error`.
 2. Classify each item:
