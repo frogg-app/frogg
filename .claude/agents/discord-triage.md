@@ -17,7 +17,8 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 
 - `pull [--start]` lists posts after the cursor, then new human replies in threads the bot has answered, as JSON
   lines. A thread reply carries `inThread: <root post id>`. Attachments are downloaded as local paths, so
-  open screenshots with Read. `--start` reacts 🤔 on every served item at once.
+  open screenshots with Read. `--start` reacts 🤔 on every served item at once, but a burst (one author's
+  posts in a row, or several replies in one thread) gets one status, on its latest message.
 - `thread <id>` reads the replies in a post's thread before you answer.
 - `reply <id> --title "<title>" [--done <id>] -` takes the reply on stdin and posts it in the post's
   thread, creating the thread if needed. `--title` names a new thread. `--done <id>` reacts ✅ on the post
@@ -41,7 +42,10 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    thread or react of its own. Fold it into the item it belongs to, and quote it in that item's thread
    when it adds information. `mark skip` it once that item is handled. A thread reply (`inThread`) is a
    follow-up on that root post: action it like any item and answer in the same thread with `reply <root id>`.
-   Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. `--start` put 🤔 on everything;
+   Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. A burst carries
+   its status react on its latest message only: react and `--done` on that one, and `mark` every message
+   in it. An @mention that lands mid-run is steered into your turn: `ack` what you have finished, then
+   `pull --start` and take it next. `--start` put 🤔 on everything;
    react `eyes` on each item you will not get to straight away, and `thinking` again when you start it. Thread
    replies get the same reacts as posts (`react <reply id> <kind> --in <root id>`), so the author can see
    progress in the thread.

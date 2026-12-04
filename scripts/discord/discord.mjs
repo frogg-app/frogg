@@ -15,7 +15,8 @@
 //   discord.mjs close <msgId>              archive <msgId>'s thread
 //   discord.mjs ack <msgId>                advance the cursor to <msgId> and commit the thread replies pull served
 //   discord.mjs status                     cursor + ledger
-//   discord.mjs dispatch [--dry-run]       spawn a triage agent if new posts exist and none is running
+//   discord.mjs dispatch [--dry-run]       spawn a triage agent if new posts exist and none is running; with
+//                                          FROGG_DISCORD_TRIGGER=mention, steer the running one instead
 //
 // Env: DISCORD_BOT_TOKEN (else the frogg.discord plugin settings), FROGG_DISCORD_STATE_DIR.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
@@ -157,24 +158,35 @@ async function pull(args) {
     if (m.author.bot) continue;
     const item = await summarise(m, state);
     console.log(JSON.stringify(item));
-    if (!item.contextOnly) start.push([m.id]);
+    // A re-pull mid-run serves items already handled but not yet acked; leave their reacts alone.
+    if (!item.contextOnly && !state.ledger[m.id]?.status)
+      start.push({ key: m.author.id, args: [m.id] });
   }
   const seen = {};
   for (const [rootId, m] of await threadReplies(state)) {
     console.log(JSON.stringify({ ...(await summarise(m, state)), inThread: rootId }));
     seen[rootId] = m.id;
-    start.push([m.id, "--in", rootId]);
+    if (!state.ledger[m.id]?.status)
+      start.push({ key: `thread:${rootId}`, args: [m.id, "--in", rootId] });
   }
   // --start: flip 👀 to 🤔 before the agent has read anything, so authors see work begin straight away.
-  if (args.includes("--start"))
+  // A burst (one author's posts in a row, or replies in one thread) shows one status, on its latest message.
+  if (args.includes("--start")) {
+    const last = latest(start);
     await Promise.all(
-      start.map(([id, ...rest]) =>
-        react([id, "thinking", ...rest]).catch((e) => console.error(`react ${id}: ${e.message}`)),
+      start.map(({ key, args: [id, ...rest] }) =>
+        react([id, last.get(key) === id ? "thinking" : "clear", ...rest]).catch((e) =>
+          console.error(`react ${id}: ${e.message}`),
+        ),
       ),
     );
+  }
   // ack commits these, so a reply that lands mid-triage is served next time.
   saveState({ ...loadState(), pulledThreads: seen });
 }
+
+// Latest message id per burst key, for items in id order.
+const latest = (items) => new Map(items.map(({ key, args: [id] }) => [key, id]));
 
 async function thread(msgId) {
   const state = loadState();
@@ -368,17 +380,36 @@ async function dispatch(args) {
     await reapIdle();
     return console.log("nothing new");
   }
+  // 👀 on the latest message of each burst only; the listener moves it there on receipt.
+  const items = [
+    ...fresh.map((m) => ({ key: m.author.id, args: [m.id], channel: channelId })),
+    ...replies.map(([rootId, m]) => ({
+      key: `thread:${rootId}`,
+      args: [m.id],
+      channel: state.ledger[rootId]?.threadId ?? rootId,
+    })),
+  ];
+  const last = latest(items);
   if (!args.includes("--dry-run"))
-    await Promise.all([
-      ...fresh.map((m) => seen(channelId, m.id)),
-      ...replies.map(([rootId, m]) => seen(state.ledger[rootId]?.threadId ?? rootId, m.id)),
-    ]).catch((e) => console.error(`eyes react failed: ${e.message}`));
+    await Promise.all(
+      items
+        .filter(({ key, args: [id] }) => last.get(key) === id)
+        .map(({ channel, args: [id] }) => seen(channel, id)),
+    ).catch((e) => console.error(`eyes react failed: ${e.message}`));
   if (
     state.agent &&
     Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3 &&
     (await agentAlive(state.agent.id))
   ) {
-    // The running agent re-pulls after its ack, so it picks these up.
+    // The running agent re-pulls after its ack, so it picks these up. An @mention can't wait for that:
+    // steer it into the agent's current turn.
+    if (process.env.FROGG_DISCORD_TRIGGER === "mention" && !args.includes("--dry-run")) {
+      await steer(
+        state.agent.id,
+        "New @mention in #frogg-app just arrived. Run `node scripts/discord/discord.mjs pull --start` now and handle it next; finish anything mid-edit first.",
+      ).catch((e) => console.error(`steer: ${e.message}`));
+      return console.log(`steered triage agent ${state.agent.id}`);
+    }
     console.log(`triage agent ${state.agent.id} still running`);
     return;
   }
@@ -422,6 +453,15 @@ async function spawn(prompt) {
       modeId: "bypassPermissions",
       providerAccountId: paz(),
     });
+  } finally {
+    await c.close?.();
+  }
+}
+
+async function steer(agentId, text) {
+  const c = await daemon();
+  try {
+    await c.sendAgentMessage(agentId, text, { activeTurnBehavior: "steer" });
   } finally {
     await c.close?.();
   }
@@ -481,7 +521,7 @@ if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 20)
+      .slice(1, 21)
       .join("\n"),
   );
   process.exit(2);
