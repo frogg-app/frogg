@@ -15,9 +15,9 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 
 `node scripts/discord/discord.mjs <cmd>`. Run it with no arguments to see usage.
 
-- `pull` lists posts after the cursor, then new human replies in threads the bot has answered, as JSON
+- `pull [--start]` lists posts after the cursor, then new human replies in threads the bot has answered, as JSON
   lines. A thread reply carries `inThread: <root post id>`. Attachments are downloaded as local paths, so
-  open screenshots with Read.
+  open screenshots with Read. `--start` reacts 🤔 on every served item at once.
 - `thread <id>` reads the replies in a post's thread before you answer.
 - `reply <id> --title "<title>" -` takes the reply on stdin and posts it in the post's thread, creating
   the thread if needed. `--title` names a new thread.
@@ -31,13 +31,14 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 
 ## Loop
 
-1. `pull`. Group related posts: a screenshot, or a follow-up straight after the post it belongs to, is one item.
+1. `pull --start` as your very first command, before reading anything else, so authors see 🤔 within
+   seconds. Group related posts: a screenshot, or a follow-up straight after the post it belongs to, is one item.
    A post with `contextOnly: true` replies to another person. It is not a new item, so give it no
    thread or react of its own. Fold it into the item it belongs to, and quote it in that item's thread
    when it adds information. `mark skip` it once that item is handled. A thread reply (`inThread`) is a
    follow-up on that root post: action it like any item and answer in the same thread with `reply <root id>`.
-   Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. React `eyes` on each item you
-   will not get to straight away. React `thinking` on an item when you start working on it. Thread
+   Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. `--start` put 🤔 on everything;
+   react `eyes` on each item you will not get to straight away, and `thinking` again when you start it. Thread
    replies get the same reacts as posts (`react <reply id> <kind> --in <root id>`), so the author can see
    progress in the thread.
 2. Classify each item:
