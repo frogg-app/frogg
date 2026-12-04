@@ -140,15 +140,16 @@ const tracked = (state) =>
 
 // New human replies in tracked threads, as [rootId, message] pairs, oldest first.
 async function threadReplies(state, allowed = []) {
-  const out = [];
-  for (const [rootId, v] of tracked(state)) {
-    const after = v.threadCursor ?? v.threadId;
-    const msgs = await fetchAfter(v.threadId, after).catch(() => []);
-    for (const m of msgs)
-      if (!m.author.bot && (!allowed.length || allowed.includes(m.author.id)))
-        out.push([rootId, m]);
-  }
-  return out.sort(([, a], [, b]) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  // Threads are fetched in parallel: dispatch runs this on every message, so serial reads add seconds.
+  const per = await Promise.all(
+    [...tracked(state)].map(async ([rootId, v]) => {
+      const msgs = await fetchAfter(v.threadId, v.threadCursor ?? v.threadId).catch(() => []);
+      return msgs
+        .filter((m) => !m.author.bot && (!allowed.length || allowed.includes(m.author.id)))
+        .map((m) => [rootId, m]);
+    }),
+  );
+  return per.flat().sort(([, a], [, b]) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 }
 
 async function pull(args) {
@@ -489,11 +490,14 @@ async function seen(channelId, msgId) {
 async function dispatch(args) {
   const { channelId, allowed } = settings();
   const state = loadState();
-  const fresh = (await fetchAfter(channelId, state.cursor)).filter(
+  const [channel, replies, picked] = await Promise.all([
+    fetchAfter(channelId, state.cursor),
+    threadReplies(state, allowed),
+    answers(state, allowed),
+  ]);
+  const fresh = channel.filter(
     (m) => !m.author.bot && !replyToUser(m) && (!allowed.length || allowed.includes(m.author.id)),
   );
-  const replies = await threadReplies(state, allowed);
-  const picked = await answers(state, allowed);
   if (!fresh.length && !replies.length && !picked.length) {
     await reapIdle();
     return console.log("nothing new");
