@@ -371,7 +371,7 @@ function card(kind, body, fields, ask, sessions = []) {
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
   if (ask)
     parts.push(sep(), { type: 10, content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n") });
-  // Standard card buttons: Frogg sessions first (link buttons with 🐸), then commits
+  // Standard card buttons: Frogg sessions first (plain link buttons, no emoji), then commits
   // and PRs; one row, five at most.
   const buttons = [...sessions];
   const kv = fields.map((f) => {
@@ -1183,7 +1183,7 @@ function sessionButtons(extra) {
   const out = [];
   const add = (label, id) => {
     try {
-      out.push({ label: label.slice(0, 80), url: sessionLink(id), emoji: { name: "🐸" } });
+      out.push({ label: label.slice(0, 80), url: sessionLink(id) });
     } catch {} // no server id: post the card without session buttons
   };
   if (ME) add("Open in Frogg", ME);
