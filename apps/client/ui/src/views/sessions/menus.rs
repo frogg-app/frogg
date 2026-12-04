@@ -398,12 +398,13 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
         SelectOption::new("created", "Created"),
         SelectOption::new("title", "Title"),
     ];
-    let shows: [(&'static str, &'static str); 5] = [
+    let shows: [(&'static str, &'static str); 6] = [
         ("project", "Project"),
         ("branch", "Branch"),
         ("host", "Host"),
         ("labels", "Labels"),
         ("provider", "Provider"),
+        ("diff", "Diff stats"),
     ];
     let show_get = move |k: &str| {
         l.prefs.with(|p| match k {
@@ -411,6 +412,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
             "branch" => p.show.branch,
             "host" => p.show.host,
             "labels" => p.show.labels,
+            "diff" => p.show.diff,
             _ => p.show.provider,
         })
     };
@@ -421,6 +423,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                 "branch" => &mut p.show.branch,
                 "host" => &mut p.show.host,
                 "labels" => &mut p.show.labels,
+                "diff" => &mut p.show.diff,
                 _ => &mut p.show.provider,
             };
             *f = !*f;
