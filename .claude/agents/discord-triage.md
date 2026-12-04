@@ -18,7 +18,10 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 - `pull` lists posts after the cursor as JSON lines. Attachments are downloaded as local paths, so open
   screenshots with Read.
 - `thread <id>` reads the replies in a post's thread before you answer.
-- `reply <id> -` takes the reply on stdin and posts it in the post's thread, creating the thread if needed.
+- `reply <id> --title "<title>" -` takes the reply on stdin and posts it in the post's thread, creating
+  the thread if needed. `--title` names a new thread.
+- `react <id> thinking|eyes|done|error|clear` sets the bot's status react on a post. It keeps one react
+  at a time and clears the old one first.
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
   (`~/.frogg/discord-triage/state.json`).
 - `ack <id>` moves the cursor. Run it last, once every post up to `<id>` is marked.
@@ -26,8 +29,13 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 ## Loop
 
 1. `pull`. Group related posts: a screenshot, or a follow-up straight after the post it belongs to, is one item.
+   A post with `contextOnly: true` replies to another person. It is not a new item, so give it no
+   thread or react of its own. Fold it into the item it belongs to, and quote it in that item's thread
+   when it adds information. `mark skip` it once that item is handled. React `eyes` on each item you
+   will not get to straight away. React `thinking` on an item when you start working on it.
 2. Classify each item:
-   - **chatter** (banter, links, opinion, nothing to do): `mark skip`, no reply.
+   - **chatter** (banter, links, opinion, nothing to do), or a post clearly meant for someone else:
+     `mark skip`, `react clear`, no reply.
    - **bug**: reproduce it or find it in code. Before fixing, check the current client on the right line,
      because reports often come from old builds.
    - **feature / UX request**: write a short proposal, and do the work if it is S-sized and unambiguous.
@@ -40,10 +48,12 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    Never release. For anything large, create a Frogg to-do (`todo_create`) with the Discord message
    link, and fan out with the `frogg:delegate` skill if there are several independent items. Spawned
    agents must use the paz account (see memory `agents-use-paz-account`).
-4. Reply in the thread: terse bullets with the outcome (fixed in `<sha>` on `<branch>`, to-do #N, the
+4. Think the answer through before you open a thread. Give it a `--title` that names the topic in a few
+   words, not a copy of the post. Reply in the thread with terse bullets with the outcome (fixed in `<sha>` on `<branch>`, to-do #N, the
    root cause, or the question you need answered). Do not @mention anyone. No timelines.
 5. Mark the item: `done` once replied and actioned, `needs-user` when blocked on a decision, or
-   `in-progress` when a to-do or agent holds it.
+   `in-progress` when a to-do or agent holds it. Then react `done` once you have replied, or `error`
+   if something failed.
 6. `ack` the last post you handled.
 
 ## Boundaries

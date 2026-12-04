@@ -4,7 +4,8 @@
 //
 //   discord.mjs pull [--all] [--limit N]   new posts after the cursor as JSON lines (attachments downloaded)
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
-//   discord.mjs reply <msgId> <text|->     reply in <msgId>'s thread (created if missing); "-" reads stdin
+//   discord.mjs reply <msgId> [--title T] <text|->  reply in <msgId>'s thread (created as T if missing); "-" reads stdin
+//   discord.mjs react <msgId> <thinking|eyes|done|error|clear>  set the bot's single status react on <msgId>
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
 //   discord.mjs ack <msgId>                advance the cursor to <msgId>
 //   discord.mjs status                     cursor + ledger
@@ -26,7 +27,11 @@ function settings() {
   const s = existsSync(PLUGIN_SETTINGS) ? JSON.parse(readFileSync(PLUGIN_SETTINGS, "utf8")) : {};
   const token = process.env.DISCORD_BOT_TOKEN ?? s.botToken;
   if (!token) throw new Error("no bot token: set DISCORD_BOT_TOKEN or configure frogg.discord");
-  const ids = (v) => String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const ids = (v) =>
+    String(v ?? "")
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
   return {
     token,
     channelId: process.env.DISCORD_CHANNEL_ID ?? s.channelId,
@@ -64,7 +69,10 @@ const text = (m) =>
   m.content || (m.message_snapshots ?? []).map((s) => s.message?.content ?? "").join("\n");
 
 async function download(m) {
-  const atts = [...(m.attachments ?? []), ...(m.message_snapshots ?? []).flatMap((s) => s.message?.attachments ?? [])];
+  const atts = [
+    ...(m.attachments ?? []),
+    ...(m.message_snapshots ?? []).flatMap((s) => s.message?.attachments ?? []),
+  ];
   const out = [];
   for (const a of atts) {
     const dir = join(STATE_DIR, "attachments", m.id);
@@ -95,6 +103,9 @@ async function fetchAfter(channelId, after, limit = 500) {
   return all;
 }
 
+// A reply to another person (not the bot) is conversation context, not a new item.
+const replyToUser = (m) => !!m.referenced_message && !m.referenced_message.author?.bot;
+
 async function summarise(m, state) {
   return {
     id: m.id,
@@ -103,6 +114,8 @@ async function summarise(m, state) {
     authorId: m.author.id,
     text: text(m),
     replyTo: m.message_reference?.message_id ?? null,
+    replyToAuthor: m.referenced_message?.author?.username ?? null,
+    contextOnly: replyToUser(m),
     threadId: m.thread?.id ?? state.ledger[m.id]?.threadId ?? null,
     attachments: await download(m),
     ledger: state.ledger[m.id]?.status ?? null,
@@ -139,7 +152,12 @@ function chunks(s, n = 1900) {
   return out;
 }
 
-async function reply(msgId, body) {
+async function reply(args) {
+  let title;
+  const t = args.indexOf("--title");
+  if (t >= 0) [title] = args.splice(t, 2).slice(1);
+  const msgId = args[0];
+  let body = args.slice(1).join(" ");
   if (body === "-") body = readFileSync(0, "utf8");
   if (!body?.trim()) throw new Error("empty reply");
   const { channelId } = settings();
@@ -149,17 +167,46 @@ async function reply(msgId, body) {
     const m = await api(`/channels/${channelId}/messages/${msgId}`);
     if (m.thread?.id) tid = m.thread.id;
     else {
-      const name = (text(m).split("\n")[0] || "frogg triage").slice(0, 90);
-      tid = (await api(`/channels/${channelId}/messages/${msgId}/threads`, {
-        method: "POST",
-        body: { name, auto_archive_duration: 10080 },
-      })).id;
+      const name = (title || text(m).split("\n")[0] || "frogg triage").slice(0, 90);
+      tid = (
+        await api(`/channels/${channelId}/messages/${msgId}/threads`, {
+          method: "POST",
+          body: { name, auto_archive_duration: 10080 },
+        })
+      ).id;
     }
   }
-  for (const c of chunks(body)) await api(`/channels/${tid}/messages`, { method: "POST", body: { content: c, allowed_mentions: { parse: [] } } });
-  state.ledger[msgId] = { ...state.ledger[msgId], threadId: tid, repliedAt: new Date().toISOString() };
+  for (const c of chunks(body))
+    await api(`/channels/${tid}/messages`, {
+      method: "POST",
+      body: { content: c, allowed_mentions: { parse: [] } },
+    });
+  state.ledger[msgId] = {
+    ...state.ledger[msgId],
+    threadId: tid,
+    repliedAt: new Date().toISOString(),
+  };
   saveState(state);
   console.log(tid);
+}
+
+const REACTS = { thinking: "🤔", eyes: "👀", done: "✅", error: "❌" };
+
+async function react(msgId, kind) {
+  if (kind !== "clear" && !REACTS[kind])
+    throw new Error(`react must be one of ${[...Object.keys(REACTS), "clear"].join(", ")}`);
+  const { channelId } = settings();
+  const base = `/channels/${channelId}/messages/${msgId}/reactions`;
+  const m = await api(`/channels/${channelId}/messages/${msgId}`);
+  for (const r of m.reactions ?? []) {
+    if (!r.me || r.emoji.name === REACTS[kind]) continue;
+    const e = r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name;
+    await api(`${base}/${encodeURIComponent(e)}/@me`, { method: "DELETE" });
+  }
+  if (REACTS[kind]) await api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" });
+  const state = loadState();
+  state.ledger[msgId] = { ...state.ledger[msgId], react: kind };
+  saveState(state);
 }
 
 function mark(msgId, status, note) {
@@ -179,12 +226,16 @@ function ack(msgId) {
 async function dispatch(args) {
   const { channelId, allowed } = settings();
   const state = loadState();
-  if (state.agent && Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3 && (await agentAlive(state.agent.id))) {
+  if (
+    state.agent &&
+    Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3 &&
+    (await agentAlive(state.agent.id))
+  ) {
     console.log(`triage agent ${state.agent.id} still running`);
     return;
   }
   const fresh = (await fetchAfter(channelId, state.cursor)).filter(
-    (m) => !m.author.bot && (!allowed.length || allowed.includes(m.author.id)),
+    (m) => !m.author.bot && !replyToUser(m) && (!allowed.length || allowed.includes(m.author.id)),
   );
   if (!fresh.length) return console.log("nothing new");
   const prompt = [
@@ -200,7 +251,9 @@ async function dispatch(args) {
 }
 
 async function daemon() {
-  const cli = process.env.FROGG_CLI_DIST ?? join(homedir(), ".local/share/frogg/current/daemon/apps/cli/dist");
+  const cli =
+    process.env.FROGG_CLI_DIST ??
+    join(homedir(), ".local/share/frogg/current/daemon/apps/cli/dist");
   const { connectToDaemon } = await import(join(cli, "utils/client.js"));
   return connectToDaemon({ host: process.env.FROGG_LISTEN ?? "127.0.0.1:9999", timeout: 30000 });
 }
@@ -250,14 +303,20 @@ const [cmd, ...rest] = process.argv.slice(2);
 const cmds = {
   pull: () => pull(rest),
   thread: () => thread(rest[0]),
-  reply: () => reply(rest[0], rest.slice(1).join(" ")),
+  reply: () => reply(rest),
+  react: () => react(rest[0], rest[1]),
   mark: () => mark(rest[0], rest[1], rest.slice(2).join(" ") || undefined),
   ack: () => ack(rest[0]),
   status,
   dispatch: () => dispatch(rest),
 };
 if (!cmds[cmd]) {
-  console.error(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 13).join("\n"));
+  console.error(
+    readFileSync(fileURLToPath(import.meta.url), "utf8")
+      .split("\n")
+      .slice(1, 14)
+      .join("\n"),
+  );
   process.exit(2);
 }
 try {
