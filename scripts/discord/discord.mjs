@@ -421,7 +421,21 @@ async function reply(args) {
     };
   });
   // ✅ lands only once the reply is up, never ahead of it.
-  if (doneId) await react(doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId]);
+  if (doneId) {
+    await react(doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId]);
+    // The final reply closes the whole thread's burst: any other message in it still showing a working
+    // status (an earlier item, or one whose interim reply holds its react) is cleared, so only ✅ is left.
+    const open = Object.entries(loadState().kinds ?? {}).filter(
+      ([id, k]) =>
+        id !== doneId &&
+        (k.channelId === tid || id === msgId) &&
+        !["done", "error", "clear"].includes(k.kind),
+    );
+    for (const [id] of open)
+      await react(id === msgId ? [id, "clear"] : [id, "clear", "--in", msgId]).catch((e) =>
+        console.error(`clear ${id}: ${e.message}`),
+      );
+  }
   console.log(tid);
 }
 
