@@ -36,7 +36,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   default (`--card error` for a failure, `--plain` only for a one-line ack). Write just the text: the
   first line is the headline, `---` splits sections, ids go in `--field`s. The script does the styling.
   `--title` names a new thread (a few words naming the topic). Unknown flags are an error.
-- `triage ask "A|B|C" -`: posts as a `needs` card. A question with 2-9 numbered options the user clicks; marked needs-user. The
+- `triage ask "A|B|C" -`: posts as a `needs` card. A question with 2-9 options shown as buttons (first is the recommended one, blurple; prefix `!` for a destructive one, red; the rest grey); the click disables the row and marks the pick; marked needs-user. The
   click comes back as an `[answer ...]` message.
 - `triage skip [note]`: chatter or nothing to answer: marked skip, react cleared, no reply.
 - `triage hold [note]`: a to-do or agent holds it (in-progress); still close it with `done` or `say`.

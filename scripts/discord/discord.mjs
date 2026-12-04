@@ -10,8 +10,9 @@
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
 //   discord.mjs reply <msgId> [--title T] [--done <id>] [--ask "A|B|C"] <text|->  reply in <msgId>'s thread (created
 //                                          as T if missing); "-" reads stdin; --done reacts ✅ on <id> (the post or a
-//                                          reply in its thread) once posted; --ask lists numbered options and reacts
-//                                          1️⃣ 2️⃣ 3️⃣ on the reply, and pull serves the click as a type:"answer" line;
+//                                          reply in its thread) once posted; --ask "A|B|!C" adds a button per option
+//                                          (first blurple, "!" red, rest grey), the listener closes the row on a
+//                                          click, and pull serves the click as a type:"answer" line;
 //                                          --status <id> makes it an interim reply that takes over <id>'s status react;
 //                                          --card done|progress|needs|error posts it as a coloured embed (first line
 //                                          is the headline), --field Name=value (repeatable) adds inline fields
@@ -251,7 +252,7 @@ async function pull(args) {
         id: a.askId,
         inThread: a.rootId,
         author: a.author,
-        choice: a.emoji,
+        choice: a.choice,
         answer: a.label,
       }),
     );
@@ -273,14 +274,38 @@ async function pull(args) {
 // Latest message id per burst key, for items in id order.
 const latest = (items) => new Map(items.map(({ key, args: [id] }) => [key, id]));
 
-// Clicks on open --ask replies: [{ askId, rootId, author, emoji, label }] from allowed people, one per
-// ask (the earliest-listed option picked). Asks stay open for a week.
+// The button the listener marked picked on an --ask reply: its custom_id becomes ask:<i>:<username>
+// when it acks the click, so the message itself records the answer.
+function pickedButton(components = []) {
+  for (const c of components) {
+    const hit = c.type === 2 && /^ask:(\d+):(.+)$/.exec(c.custom_id ?? "");
+    if (hit) return { choice: Number(hit[1]) + 1, author: hit[2], label: c.label };
+    const inner = pickedButton(c.components);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+// Clicks on open --ask replies: [{ askId, rootId, author, choice, label }] from allowed people, one per
+// ask. Button asks are read off the message (the listener only marks clicks from allowed people);
+// older asks fall back to their number reacts. Asks stay open for a week.
 async function answers(state, allowed = [], owner = null) {
   const out = [];
   for (const [askId, a] of Object.entries(state.asks ?? {})) {
     if (a.answered || Date.now() - Date.parse(a.at) > 7 * 86400e3) continue;
     if (owner && state.ledger[a.rootId]?.agentId !== owner) continue;
     const m = await api(`/channels/${a.threadId}/messages/${askId}`).catch(() => null);
+    if (a.buttons) {
+      const p = pickedButton(m?.components);
+      if (p)
+        out.push({
+          askId,
+          rootId: a.rootId,
+          ...p,
+          label: a.options[p.choice - 1]?.label ?? p.label,
+        });
+      continue;
+    }
     for (const opt of a.options) {
       const r = m?.reactions?.find((r) => r.emoji.name === opt.emoji);
       if (!r || r.count <= (r.me ? 1 : 0)) continue;
@@ -293,7 +318,7 @@ async function answers(state, allowed = [], owner = null) {
           askId,
           rootId: a.rootId,
           author: u.username,
-          emoji: opt.emoji,
+          choice: opt.emoji,
           label: opt.label,
         });
         break;
@@ -322,8 +347,27 @@ function chunks(s, n = 1900) {
   return out;
 }
 
-// Numbered choices a reply can offer as reacts the user clicks to answer.
-const CHOICES = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"];
+// --ask options as button rows: the first is the recommended one (blurple), a "!" prefix marks a
+// destructive one (red), the rest are grey. custom_id ask:<i> is what the listener acks on a click.
+const MAX_ASK = 9;
+function askStyle(a) {
+  if (a.danger) return 4;
+  return a.i === 0 ? 1 : 2;
+}
+function askRows(ask) {
+  const rows = [];
+  for (let i = 0; i < ask.length; i += 5)
+    rows.push({
+      type: 1,
+      components: ask.slice(i, i + 5).map((a) => ({
+        type: 2,
+        style: askStyle(a),
+        label: a.label.slice(0, 80),
+        custom_id: `ask:${a.i}`,
+      })),
+    });
+  return rows;
+}
 
 // --card <kind>: the reply posts as an embed, coloured by outcome. First line is the headline.
 const CARDS = {
@@ -369,8 +413,7 @@ function card(kind, body, fields, ask, sessions = []) {
     .map(dedent)
     .filter(Boolean))
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
-  if (ask)
-    parts.push(sep(), { type: 10, content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n") });
+  if (ask) parts.push(...askRows(ask));
   // Standard card buttons: Frogg sessions first (plain link buttons, no emoji), then commits
   // and PRs; one row, five at most.
   const buttons = [...sessions];
@@ -426,17 +469,20 @@ async function reply(args) {
   let body = args.slice(1).join(" ");
   if (body === "-") body = readFileSync(0, "utf8");
   if (!body?.trim()) throw new Error("empty reply");
-  // --ask "A|B|C": list the options numbered and react each number on the reply, so a click answers.
+  // --ask "A|B|!C": a button per option; the listener acks the click and marks the pick on the message.
   let ask;
   if (options) {
     const opts = options
       .split("|")
       .map((x) => x.trim())
       .filter(Boolean);
-    if (opts.length < 2 || opts.length > CHOICES.length)
-      throw new Error(`--ask takes 2-${CHOICES.length} options separated by |`);
-    ask = opts.map((label, i) => ({ emoji: CHOICES[i], label }));
-    body = `${body.trimEnd()}\n${ask.map((a) => `${a.emoji} ${a.label}`).join("\n")}`;
+    if (opts.length < 2 || opts.length > MAX_ASK)
+      throw new Error(`--ask takes 2-${MAX_ASK} options separated by |`);
+    ask = opts.map((opt, i) => ({
+      i,
+      label: opt.replace(/^!\s*/, ""),
+      danger: opt.startsWith("!"),
+    }));
   }
   const { channelId } = settings();
   const state = loadState();
@@ -459,22 +505,27 @@ async function reply(args) {
   typingStop();
   let last;
   if (cardKind) {
-    // V2 messages take no content, so ask options go inside the card.
-    const main = ask ? body.split(/\n(?=1️⃣ )/)[0] : body;
+    // V2 messages take no content, so ask buttons go inside the card.
     last = await api(`/channels/${tid}/messages`, {
       method: "POST",
       body: {
         flags: 1 << 15, // IS_COMPONENTS_V2
-        components: [card(cardKind, main, fields, ask, sessionButtons(sessions))],
+        components: [card(cardKind, body, fields, ask, sessionButtons(sessions))],
         allowed_mentions: { parse: [] },
       },
     });
-  } else
-    for (const c of chunks(body))
+  } else {
+    const parts = chunks(body);
+    for (const [n, c] of parts.entries())
       last = await api(`/channels/${tid}/messages`, {
         method: "POST",
-        body: { content: c, allowed_mentions: { parse: [] } },
+        body: {
+          content: c,
+          allowed_mentions: { parse: [] },
+          ...(ask && n === parts.length - 1 ? { components: askRows(ask) } : {}),
+        },
       });
+  }
   // --status <item>: an interim reply takes over the item's status react, so it sits on the latest message.
   if (statusId) {
     const s0 = loadState();
@@ -494,19 +545,14 @@ async function reply(args) {
     });
   }
   if (ask) {
-    // One at a time: Discord allows one reaction write per 250ms per channel.
-    for (const a of ask)
-      await api(
-        `/channels/${tid}/messages/${last.id}/reactions/${encodeURIComponent(a.emoji)}/@me`,
-        { method: "PUT" },
-      );
     mutate((st) => {
       st.asks = {
         ...st.asks,
         [last.id]: {
           rootId: msgId,
           threadId: tid,
-          options: ask,
+          options: ask.map(({ label }) => ({ label })),
+          buttons: true,
           at: new Date().toISOString(),
         },
       };
@@ -941,7 +987,7 @@ async function render(j, state) {
   for (const [rootId, m] of j.replies) out.push(await line(m, state, { rootId }));
   for (const a of j.answers)
     out.push(
-      `[answer to ask ${a.askId} in thread ${a.rootId}] ${a.author} picked ${a.emoji} "${a.label}"`,
+      `[answer to ask ${a.askId} in thread ${a.rootId}] ${a.author} picked ${a.choice} "${a.label}"`,
     );
   return out.join("\n");
 }
@@ -1190,7 +1236,8 @@ function sessionButtons(extra) {
   if (ME) add("Open in Frogg", ME);
   for (const s of extra) {
     const i = s.indexOf("=");
-    const [label, id] = i > 0 ? [s.slice(0, i), s.slice(i + 1)] : [`Open session ${s.slice(0, 8)}`, s];
+    const [label, id] =
+      i > 0 ? [s.slice(0, i), s.slice(i + 1)] : [`Open session ${s.slice(0, 8)}`, s];
     if (id !== ME) add(label, id);
   }
   return out;
