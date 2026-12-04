@@ -16,7 +16,8 @@
 //                                          --status <id> makes it an interim reply that takes over <id>'s status react;
 //                                          --card done|progress|needs|error posts it as a coloured embed (a
 //                                          thread's open progress card is edited into the next card; first line
-//                                          is the headline), --field Name=value (repeatable) adds inline fields
+//                                          is the headline), --field Name=value (repeatable) adds inline fields,
+//                                          --image <path> (repeatable, cards only) shows it in the card
 //   discord.mjs react <msgId> <eyes|thinking|reading|investigating|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
@@ -122,17 +123,20 @@ function mutate(fn) {
   }
 }
 
-async function api(path, { method = "GET", body } = {}) {
+async function api(path, { method = "GET", body, files } = {}) {
   const { token } = settings();
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(API + path, {
-      method,
-      headers: {
-        Authorization: `Bot ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    // files: [{ name, path }] go up as multipart, with the JSON body as payload_json.
+    let payload = body ? JSON.stringify(body) : undefined;
+    const headers = { Authorization: `Bot ${token}` };
+    if (files?.length) {
+      payload = new FormData();
+      payload.append("payload_json", JSON.stringify(body ?? {}));
+      files.forEach((f, i) =>
+        payload.append(`files[${i}]`, new Blob([readFileSync(f.path)]), f.name),
+      );
+    } else headers["Content-Type"] = "application/json";
+    const res = await fetch(API + path, { method, headers, body: payload });
     if (res.status === 429 && attempt < 5) {
       const { retry_after = 1 } = await res.json().catch(() => ({}));
       await new Promise((r) => setTimeout(r, retry_after * 1000 + 100));
@@ -501,6 +505,8 @@ async function reply(args) {
   for (let f; (f = args.indexOf("--field")) >= 0;)
     fields.push(args.splice(f, 2)[1]);
   const sessions = [];
+  const images = [];
+  for (let f; (f = args.indexOf("--image")) >= 0; ) images.push(args.splice(f, 2)[1]);
   for (let f; (f = args.indexOf("--session")) >= 0;)
     sessions.push(args.splice(f, 2)[1]);
   const ck = args.indexOf("--card");
@@ -559,20 +565,38 @@ async function reply(args) {
     // V2 messages take no content, so ask buttons go inside the card. A thread's open progress card
     // is edited into the next card rather than followed by a new one, so the outcome replaces it.
     const open = loadState().progressCard?.[tid];
+    // --image <path>: screenshots and mockups go up as attachments and show in a gallery inside the
+    // card, after the text and before the buttons.
+    const files = images.slice(0, 10).map((path, i) => {
+      if (!existsSync(path)) throw new Error(`--image: no file at ${path}`);
+      return { path, name: `${i}-${path.split("/").pop().replace(/[^\w.-]/g, "_")}` };
+    });
+    const box = card(cardKind, body, fields, ask, sessionButtons(sessions));
+    if (files.length) {
+      const at = box.components.findIndex((c) => c.type === 1 && !c.components[0]?.custom_id);
+      const gallery = {
+        type: 12,
+        items: files.map((f) => ({ media: { url: `attachment://${f.name}` } })),
+      };
+      box.components.splice(at < 0 ? box.components.length : at, 0, gallery);
+    }
     const body0 = {
       flags: 1 << 15, // IS_COMPONENTS_V2
-      components: [card(cardKind, body, fields, ask, sessionButtons(sessions))],
+      components: [box],
       allowed_mentions: { parse: [] },
+      ...(files.length ? { attachments: files.map((f, id) => ({ id, filename: f.name })) } : {}),
     };
     last = open
       ? await api(`/channels/${tid}/messages/${open}`, {
           method: "PATCH",
           body: body0,
+          files,
         }).catch(() => null)
       : null;
     last ??= await api(`/channels/${tid}/messages`, {
       method: "POST",
       body: body0,
+      files,
     });
     mutate((s1) => {
       s1.progressCard = { ...s1.progressCard };
@@ -1453,6 +1477,8 @@ async function triage([verb, ...args]) {
     for (let i; (i = args.indexOf("--field")) >= 0;)
       out.push(...args.splice(i, 2));
     for (let i; (i = args.indexOf("--session")) >= 0;)
+      out.push(...args.splice(i, 2));
+    for (let i; (i = args.indexOf("--image")) >= 0;)
       out.push(...args.splice(i, 2));
     if (plain < 0 && defaultCard && !out.includes("--card"))
       out.push("--card", defaultCard);
