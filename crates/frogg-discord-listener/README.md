@@ -29,8 +29,8 @@ each new message takes it over from the previous one.
 `reply --ask` posts one button per option with custom_id `ask:<i>`. Clicks arrive as
 `INTERACTION_CREATE` (no intent needed) and are acked within Discord's 3 seconds:
 
-- From `allowedUserIds`: `UPDATE_MESSAGE` disables every ask button, turns the picked one green with
-  ✅, and rewrites its custom_id to `ask:<i>:<username>`. That edit is the record: `discord.mjs`
+- From `allowedUserIds`: `UPDATE_MESSAGE` disables every ask button, turns the picked one green (no
+  emoji), and rewrites its custom_id to `ask:<i>:<username>`. That edit is the record: `discord.mjs`
   reads the picked button off the message. Then triage wakes as for a `reaction`.
 - From anyone else: a private note, and the ask stays open.
 

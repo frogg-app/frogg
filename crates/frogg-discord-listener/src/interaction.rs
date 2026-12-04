@@ -1,6 +1,6 @@
 // Button clicks on `reply --ask` asks (custom_id `ask:<i>`), which arrive as INTERACTION_CREATE.
 // Discord wants a callback within 3s. An allowed person's click is acked with UPDATE_MESSAGE: every
-// ask button disabled, the picked one green with a tick and its custom_id rewritten to
+// ask button disabled, the picked one green (no emoji) and its custom_id rewritten to
 // `ask:<i>:<username>`, so the message records the answer for discord.mjs to read. Anyone else gets
 // a private "not yours" note and the ask stays open.
 
@@ -93,9 +93,9 @@ pub fn close(v: &mut Value, picked: &str, username: &str) {
             if ask {
                 let chosen = o.get("custom_id").and_then(Value::as_str) == Some(picked);
                 o.insert("disabled".into(), json!(true));
+                o.remove("emoji");
                 if chosen {
                     o.insert("style".into(), json!(SUCCESS));
-                    o.insert("emoji".into(), json!({"name": "✅"}));
                     o.insert("custom_id".into(), json!(format!("{picked}:{username}")));
                 } else {
                     o.insert("style".into(), json!(SECONDARY));
@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(row[1]["disabled"], true);
         assert_eq!(row[1]["style"], 3);
         assert_eq!(row[1]["custom_id"], "ask:1:alice");
-        assert_eq!(row[1]["emoji"]["name"], "✅");
+        assert!(row[1].get("emoji").is_none());
         let link = &c.reply["data"]["components"][0]["components"][2]["components"][0];
         assert!(link.get("disabled").is_none());
         let hit = c.hit.unwrap();
