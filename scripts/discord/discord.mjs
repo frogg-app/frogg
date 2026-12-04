@@ -985,6 +985,8 @@ async function sweepClosed(state) {
 // Skips anything already reacted, so an agent's 🤔 is never downgraded.
 async function seen(channelId, msgId) {
   const m = await api(`/channels/${channelId}/messages/${msgId}`);
+  // Cards show it in their status line; only people's posts get the react.
+  if (isCard(m)) return cardStatus(channelId, m, "eyes");
   if ((m.reactions ?? []).some((r) => r.me)) return;
   await api(
     `/channels/${channelId}/messages/${msgId}/reactions/${encodeURIComponent(REACTS.eyes)}/@me`,
