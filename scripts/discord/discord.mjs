@@ -654,15 +654,18 @@ async function dispatch(args) {
       roots: [rootId],
     });
     j.msgs.push(m.id);
+    j.replies = [...(j.replies ?? []), [rootId, m]];
     j.heads = [{ channel: state.ledger[rootId]?.threadId ?? rootId, id: m.id }];
   }
   for (const a of picked) {
     const id = `answer:${a.askId}`;
     if (sent.has(id)) continue;
-    job(`thread:${a.rootId}`, {
+    const j = job(`thread:${a.rootId}`, {
       owner: state.ledger[a.rootId]?.agentId,
       roots: [a.rootId],
-    }).msgs.push(id);
+    });
+    j.msgs.push(id);
+    j.answers = [...(j.answers ?? []), a];
   }
   // A follow-up from the same author to a post whose agent hasn't opened a thread yet joins that agent.
   const pending = Object.entries(state.ledger).filter(
@@ -702,15 +705,21 @@ async function dispatch(args) {
       console.log(`${k}: ${j.owner ?? "new agent"} <- ${j.msgs.join(", ")}`);
     return;
   }
-  const woken = new Map(); // one wake per agent, even when it owns several threads with news
+  // The messages go straight into the agent's conversation, so it never has to fetch them itself.
+  for (const j of jobs.values()) j.lines = await serveLines(j, state);
+  // One message per agent, even when it owns several threads with news.
+  const byOwner = new Map();
+  for (const j of jobs.values())
+    if (j.owner) byOwner.set(j.owner, [...(byOwner.get(j.owner) ?? []), ...j.lines]);
+  const woken = new Map();
   const results = await Promise.all(
     [...jobs].map(async ([key, j]) => {
       const live = j.owner ? await agentStatus(j.owner) : null;
       if (live) {
-        // Claim first so the messages are there when the agent's pull runs.
+        // Claim first so the agent's ack commits these messages.
         claim(j, j.owner);
         const busy = live === "running" || live === "initializing";
-        if (!woken.has(j.owner)) woken.set(j.owner, steer(j.owner, WAKE));
+        if (!woken.has(j.owner)) woken.set(j.owner, steer(j.owner, wake(byOwner.get(j.owner))));
         try {
           await Promise.all([
             woken.get(j.owner),
@@ -741,16 +750,46 @@ async function dispatch(args) {
   await reapIdle();
 }
 
-const WAKE =
-  "New messages in your #frogg-app thread(s) just arrived. Run `node scripts/discord/discord.mjs pull --start` now and handle them; finish anything mid-edit first.";
+// The JSON lines pull would print for a job: posts, then thread replies, then answer clicks.
+async function serveLines(j, state) {
+  const lines = [];
+  for (const m of j.posts ?? []) lines.push(await summarise(m, state));
+  for (const [rootId, m] of j.replies ?? [])
+    lines.push({ ...(await summarise(m, state)), inThread: rootId });
+  for (const a of j.answers ?? [])
+    lines.push({
+      type: "answer",
+      id: a.askId,
+      inThread: a.rootId,
+      author: a.author,
+      choice: a.emoji,
+      answer: a.label,
+    });
+  return lines.map((l) => JSON.stringify(l));
+}
+
+const MESSAGES = (lines) =>
+  [
+    "Messages (the same JSON lines `pull` prints; attachments are local paths, open them with Read):",
+    "```jsonl",
+    ...lines,
+    "```",
+    "Their status react is already 🤔. Do not run `pull` for these; `ack` commits them once handled.",
+  ].join("\n");
+
+const wake = (lines) =>
+  [
+    "New messages in your #frogg-app thread(s). Finish anything mid-edit, then handle them.",
+    MESSAGES(lines),
+  ].join("\n");
 
 const firstPrompt = (j) =>
   [
     "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.",
     j.posts?.length
       ? `You own ${j.posts.filter((m) => !replyToUser(m)).length} new #frogg-app post(s) and the thread you open for them.`
-      : "You now own an existing #frogg-app thread that an earlier agent answered; read it before replying.",
-    "Your first command, before reading anything else: `node scripts/discord/discord.mjs pull --start`.",
+      : "You now own an existing #frogg-app thread that an earlier agent answered; read it with `thread <id>` before replying.",
+    MESSAGES(j.lines),
   ].join("\n");
 
 // Hands a job's messages to an agent: its posts open in the ledger for that agent's pull, its threads owned
@@ -769,6 +808,19 @@ function claim(j, agentId) {
     delete s.steered;
     for (const m of j.posts ?? [])
       if (!s.cursor || BigInt(m.id) > BigInt(s.cursor)) s.cursor = m.id;
+    // Merged with anything served but not yet acked, so a steer mid-run is committed by the next ack.
+    const p = s.pulled?.[agentId] ?? {};
+    const threads = { ...p.threads };
+    for (const [rootId, m] of j.replies ?? [])
+      if (!threads[rootId] || BigInt(m.id) > BigInt(threads[rootId])) threads[rootId] = m.id;
+    s.pulled = {
+      ...s.pulled,
+      [agentId]: {
+        threads,
+        asks: [...(p.asks ?? []), ...(j.answers ?? []).map((a) => a.askId)],
+        posts: [...(p.posts ?? []), ...(j.posts ?? []).map((m) => m.id)],
+      },
+    };
   });
 }
 
