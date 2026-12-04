@@ -60,9 +60,11 @@ impl Bundle {
             return Err(not_ours());
         }
         match v.get("version").and_then(Value::as_u64) {
-            Some(n) if n > u64::from(VERSION) => return Err(format!(
+            Some(n) if n > u64::from(VERSION) => {
+                return Err(format!(
                 "This backup is version {n}; this app reads up to {VERSION}. Update Frogg first."
-            )),
+            ))
+            }
             Some(n) if n >= 1 => {}
             _ => return Err(not_ours()),
         }
