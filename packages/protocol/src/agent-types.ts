@@ -415,8 +415,29 @@ export interface AgentTaskItem {
   activeForm?: string;
 }
 
+/**
+ * Who sent a user message, stamped by the daemon from the authenticated
+ * connection; clients never set it. `principalId` is the person ("owner" for
+ * whoever holds the daemon's own secrets), `clientKey` the app install (the
+ * hashed client id presence uses; the raw id is a resume key and never leaves).
+ */
+export interface MessageSender {
+  principalId: string;
+  displayName?: string;
+  clientKey: string;
+  clientType?: string;
+  deviceName?: string;
+  platform?: string;
+}
+
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      sender?: MessageSender;
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem

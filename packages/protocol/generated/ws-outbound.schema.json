@@ -7460,6 +7460,34 @@
                                     },
                                     "clientMessageId": {
                                       "type": "string"
+                                    },
+                                    "sender": {
+                                      "type": "object",
+                                      "properties": {
+                                        "principalId": {
+                                          "type": "string"
+                                        },
+                                        "displayName": {
+                                          "type": "string"
+                                        },
+                                        "clientKey": {
+                                          "type": "string"
+                                        },
+                                        "clientType": {
+                                          "type": "string"
+                                        },
+                                        "deviceName": {
+                                          "type": "string"
+                                        },
+                                        "platform": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "principalId",
+                                        "clientKey"
+                                      ],
+                                      "additionalProperties": false
                                     }
                                   },
                                   "required": [
@@ -14972,6 +15000,34 @@
                                     },
                                     "clientMessageId": {
                                       "type": "string"
+                                    },
+                                    "sender": {
+                                      "type": "object",
+                                      "properties": {
+                                        "principalId": {
+                                          "type": "string"
+                                        },
+                                        "displayName": {
+                                          "type": "string"
+                                        },
+                                        "clientKey": {
+                                          "type": "string"
+                                        },
+                                        "clientType": {
+                                          "type": "string"
+                                        },
+                                        "deviceName": {
+                                          "type": "string"
+                                        },
+                                        "platform": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "principalId",
+                                        "clientKey"
+                                      ],
+                                      "additionalProperties": false
                                     }
                                   },
                                   "required": [
@@ -25963,6 +26019,34 @@
                                   },
                                   "clientMessageId": {
                                     "type": "string"
+                                  },
+                                  "sender": {
+                                    "type": "object",
+                                    "properties": {
+                                      "principalId": {
+                                        "type": "string"
+                                      },
+                                      "displayName": {
+                                        "type": "string"
+                                      },
+                                      "clientKey": {
+                                        "type": "string"
+                                      },
+                                      "clientType": {
+                                        "type": "string"
+                                      },
+                                      "deviceName": {
+                                        "type": "string"
+                                      },
+                                      "platform": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "principalId",
+                                      "clientKey"
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 },
                                 "required": [
@@ -28648,6 +28732,34 @@
                                   },
                                   "clientMessageId": {
                                     "type": "string"
+                                  },
+                                  "sender": {
+                                    "type": "object",
+                                    "properties": {
+                                      "principalId": {
+                                        "type": "string"
+                                      },
+                                      "displayName": {
+                                        "type": "string"
+                                      },
+                                      "clientKey": {
+                                        "type": "string"
+                                      },
+                                      "clientType": {
+                                        "type": "string"
+                                      },
+                                      "deviceName": {
+                                        "type": "string"
+                                      },
+                                      "platform": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "principalId",
+                                      "clientKey"
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 },
                                 "required": [
@@ -31103,6 +31215,34 @@
                                 },
                                 "clientMessageId": {
                                   "type": "string"
+                                },
+                                "sender": {
+                                  "type": "object",
+                                  "properties": {
+                                    "principalId": {
+                                      "type": "string"
+                                    },
+                                    "displayName": {
+                                      "type": "string"
+                                    },
+                                    "clientKey": {
+                                      "type": "string"
+                                    },
+                                    "clientType": {
+                                      "type": "string"
+                                    },
+                                    "deviceName": {
+                                      "type": "string"
+                                    },
+                                    "platform": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "principalId",
+                                    "clientKey"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [

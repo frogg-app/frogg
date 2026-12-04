@@ -31,6 +31,8 @@ pub struct Hello {
     #[serde(rename = "deviceName", skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<HelloAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<HelloCapabilities>,
