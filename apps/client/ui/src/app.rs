@@ -60,6 +60,10 @@ fn pair_links(app: state::AppState) {
     let route = move |url: String| {
         if let Some(text) = native::share_text(&url) {
             app.ui.set_new_session(true, Some(text));
+        } else if frogg_client_core::backup::is_backup_url(&url) {
+            app.ui.backup_link.set(Some(url));
+            app.ui.set_tool(state::Tool::Settings);
+            app.ui.open_settings(Some("backup".to_owned()));
         } else if frogg_client_core::pairing::is_pair_url(&url) {
             app.ui.pair_link.set(Some(url));
             app.ui.host_sheet_open.set(true);
@@ -67,7 +71,7 @@ fn pair_links(app: state::AppState) {
     };
     // The launch link rides in the `?pair=` query, whatever kind it is.
     if let Some(url) = native::launch().pair {
-        if native::share_text(&url).is_some() {
+        if native::share_text(&url).is_some() || frogg_client_core::backup::is_backup_url(&url) {
             route(url);
         } else {
             app.ui.pair_link.set(Some(url));

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Move hosts and settings to the phone (Frogg Next).** Settings → Backup & move to phone
+  exports every saved host (routes, server ids, daemon keys, credentials) and your changed
+  settings as one backup encrypted with a one-time code, offered as a QR code, a
+  `frogg-next://backup` link or a file. Import takes any of those, previews the merge (by
+  server id, else address; deduped) and applies it. The device identity is never exported.
 - **Rust daemon front (Frogg Next, experimental, off by default).** Frogg Next daemon bundles
   for Linux and macOS carry `bin/frogg-daemond`, the Rust front from `apps/daemon-rs`. With
   `FROGG_RS_FRONT=1`, `daemon start` runs it in place of the Node supervisor: it listens

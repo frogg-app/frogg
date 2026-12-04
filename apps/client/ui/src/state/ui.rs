@@ -95,6 +95,8 @@ pub struct Ui {
     pub host_sheet_open: RwSignal<bool>,
     /// A pairing link or code to confirm in the host sheet (deep links, launch `?pair=`).
     pub pair_link: RwSignal<Option<String>>,
+    /// A backup link (`frogg-next://backup?d=`) for Settings › App › Backup to import.
+    pub backup_link: RwSignal<Option<String>>,
     /// CI run open in the PRs tool (owned by the panels stream; here so the shell can route it).
     pub open_run: RwSignal<Option<String>>,
 }
@@ -117,6 +119,7 @@ impl Ui {
             palette_open: RwSignal::new(false),
             host_sheet_open: RwSignal::new(false),
             pair_link: RwSignal::new(None),
+            backup_link: RwSignal::new(None),
             open_run: RwSignal::new(None),
         }
     }

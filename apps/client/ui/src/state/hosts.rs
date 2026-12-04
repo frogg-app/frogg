@@ -174,7 +174,7 @@ pub fn parse_host_address(input: &str) -> Option<(String, String)> {
     Some((format!("{host}:{port}"), host))
 }
 
-fn same_route(a: &HostRoute, b: &HostRoute) -> bool {
+pub(crate) fn same_route(a: &HostRoute, b: &HostRoute) -> bool {
     a.endpoint == b.endpoint && a.relay.is_some() == b.relay.is_some()
 }
 

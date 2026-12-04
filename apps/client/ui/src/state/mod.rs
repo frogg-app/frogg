@@ -2,6 +2,7 @@
 //! that `state::get()` (or `use_context::<AppState>()`) hands out the same `Copy` handle.
 
 pub mod agents;
+pub mod backup;
 pub mod checkout;
 pub mod ci;
 pub mod ci_float;

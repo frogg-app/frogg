@@ -200,3 +200,24 @@
   border-color: var(--text);
   box-shadow: 0 0 0 1px var(--bg) inset;
 }
+
+/* App › Backup */
+.backup-made {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+}
+.backup-side {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 240px;
+}
+.backup-code {
+  font-size: calc(22px * var(--text-scale));
+  letter-spacing: 0.08em;
+  color: var(--text);
+  user-select: all;
+}

@@ -192,6 +192,13 @@ pub const PAGES: &[Page] = &[
     ),
     page("plugins", "Plugins", Ico::Wrench, Scope::App, true),
     page(
+        "backup",
+        "Backup & move to phone",
+        Ico::Archive,
+        Scope::App,
+        true,
+    ),
+    page(
         "onboarding",
         "Getting started",
         Ico::Sparkles,
