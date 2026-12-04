@@ -1,13 +1,14 @@
 // frogg-discord-listener: holds a Discord Gateway connection for the frogg.discord plugin and runs a
 // command (default `node scripts/discord/discord.mjs dispatch`) when watched channels get new posts,
-// joined threads get replies, the bot is @mentioned, or someone reacts on a bot message (an answer
-// click). Posts and replies are debounced; mentions and answer clicks run at once. One command runs at a time; hits during a run queue one more run. Messages triage
+// joined threads get replies, the bot is @mentioned, or someone answers a `reply --ask` (a button
+// click, acked here, or a react on a bot message). Posts and replies are debounced; mentions and answer clicks run at once. One command runs at a time; hits during a run queue one more run. Messages triage
 // will see get a 👀 react on receipt, before the debounce.
 
 mod config;
 mod debounce;
 mod filter;
 mod gateway;
+mod interaction;
 mod rest;
 
 use debounce::{Batch, Debouncer};

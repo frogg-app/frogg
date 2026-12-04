@@ -196,6 +196,14 @@ impl Filter {
         }
     }
 
+    /// A button click on one of the bot's asks in this server; see `interaction`.
+    pub fn on_click(&self, d: &Value) -> Option<crate::interaction::Click> {
+        if !self.our_guild(d) {
+            return None;
+        }
+        crate::interaction::on_interaction(d, &self.allowed)
+    }
+
     fn on_reaction(&self, d: &Value) -> Option<Hit> {
         let channel = s(d, "channel_id")?;
         let user = s(d, "user_id")?;

@@ -215,6 +215,16 @@ async fn connect_once(
                             }
                             _ => {}
                         }
+                        if t == "INTERACTION_CREATE" {
+                            if let Some(click) = filter.on_click(d) {
+                                tokio::spawn(crate::rest::interaction_callback(click.id, click.token, click.reply));
+                                if let Some(hit) = click.hit {
+                                    if tx.send(hit).is_err() {
+                                        return Next::Fatal("listener stopped".into());
+                                    }
+                                }
+                            }
+                        }
                         if let Some(hit) = filter.on_dispatch(t, d) {
                             if tx.send(hit).is_err() {
                                 return Next::Fatal("listener stopped".into());

@@ -6,12 +6,12 @@ Linux); rustls with bundled roots, so no OpenSSL or system cert store.
 
 ## Fires on
 
-| Event        | Condition                                                                                       | Timing    |
-| ------------ | ----------------------------------------------------------------------------------------------- | --------- |
-| New post     | Top-level message in `channelId` or `listenChannelIds` (not a reply to another person)          | Debounced |
-| Thread reply | Message in a thread the bot created, joined or posted in, or any thread under a watched channel | Debounced |
-| Answer click | A react on one of the bot's messages in the triage channel or its threads (`reply --ask`)       | Immediate |
-| Mention      | The bot @mentioned anywhere in `guildId`                                                        | Immediate |
+| Event        | Condition                                                                                         | Timing    |
+| ------------ | ------------------------------------------------------------------------------------------------- | --------- |
+| New post     | Top-level message in `channelId` or `listenChannelIds` (not a reply to another person)            | Debounced |
+| Thread reply | Message in a thread the bot created, joined or posted in, or any thread under a watched channel   | Debounced |
+| Answer click | An `ask:<i>` button click on a `reply --ask` ask, or a react on a bot message in triage's threads | Immediate |
+| Mention      | The bot @mentioned anywhere in `guildId`                                                          | Immediate |
 
 Only messages from `allowedUserIds` count (empty means nobody, as in the plugin). Bots, webhooks,
 system messages and other servers are ignored. Debounce: each post or reply pushes the run out by
@@ -23,6 +23,16 @@ thread replies, and mentions in the triage channel or its threads), so the autho
 it was seen. `discord.mjs` replaces it with 🤔 / ✅ as the agent works. Mentions elsewhere get no react.
 A burst (one author's posts in a row, or replies in one thread) carries one 👀, on its latest message:
 each new message takes it over from the previous one.
+
+## Ask buttons
+
+`reply --ask` posts one button per option with custom_id `ask:<i>`. Clicks arrive as
+`INTERACTION_CREATE` (no intent needed) and are acked within Discord's 3 seconds:
+
+- From `allowedUserIds`: `UPDATE_MESSAGE` disables every ask button, turns the picked one green with
+  ✅, and rewrites its custom_id to `ask:<i>:<username>`. That edit is the record: `discord.mjs`
+  reads the picked button off the message. Then triage wakes as for a `reaction`.
+- From anyone else: a private note, and the ask stays open.
 
 ## Command
 

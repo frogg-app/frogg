@@ -1,5 +1,6 @@
 // Minimal Discord REST over rustls: one HTTP/1.1 request per call, Connection: close. Only used for
-// the 👀 react on receipt (and moving it to a burst's latest message), so no HTTP client dependency. The token is only written to the socket.
+// the 👀 react on receipt (and moving it to a burst's latest message) and acking ask button clicks,
+// so no HTTP client dependency. The token is only written to the socket.
 
 use crate::log;
 use std::sync::{Arc, OnceLock};
@@ -42,13 +43,34 @@ pub fn eyes_request(method: &str, token: &str, channel_id: &str, message_id: &st
     )
 }
 
+/// Interaction callbacks authenticate with the interaction token in the path, not the bot token.
+pub fn callback_request(id: &str, token: &str, body: &str) -> String {
+    format!(
+        "POST /api/v10/interactions/{id}/{token}/callback HTTP/1.1\r\n\
+         Host: {HOST}\r\nUser-Agent: DiscordBot (https://frogg.app, 0.1) frogg-discord-listener\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Acks a button click. Discord drops the interaction after 3s, so there is no retry.
+pub async fn interaction_callback(id: String, token: String, reply: serde_json::Value) {
+    let req = callback_request(&id, &token, &reply.to_string());
+    match tokio::time::timeout(Duration::from_secs(3), send(req)).await {
+        Ok(Ok(200 | 204)) => {}
+        Ok(Ok(code)) => log!("interaction {id}: HTTP {code}"),
+        Ok(Err(e)) => log!("interaction {id} failed: {e}"),
+        Err(_) => log!("interaction {id} timed out"),
+    }
+}
+
 /// Parses the status code from an HTTP/1.1 status line. Public for tests.
 pub fn status(head: &[u8]) -> Option<u16> {
     let line = std::str::from_utf8(head.split(|&b| b == b'\n').next()?).ok()?;
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-async fn put(req: String) -> Result<u16, String> {
+async fn send(req: String) -> Result<u16, String> {
     let tcp = TcpStream::connect((HOST, 443))
         .await
         .map_err(|e| e.to_string())?;
@@ -82,7 +104,7 @@ async fn eyes(method: &str, token: &str, channel_id: &str, message_id: &str) {
     let req = eyes_request(method, token, channel_id, message_id);
     // Back-to-back messages race their writes into Discord's per-channel reaction limit; retry a 429.
     for _ in 0..3 {
-        match tokio::time::timeout(Duration::from_secs(15), put(req.clone())).await {
+        match tokio::time::timeout(Duration::from_secs(15), send(req.clone())).await {
             Ok(Ok(429)) => tokio::time::sleep(Duration::from_millis(400)).await,
             r => return report(method, message_id, r),
         }
@@ -137,7 +159,16 @@ mod tests {
             &v("LIVE_CHANNEL"),
             &v("LIVE_MESSAGE"),
         );
-        assert_eq!(put(req).await, Ok(204));
+        assert_eq!(send(req).await, Ok(204));
+    }
+
+    #[test]
+    fn callback_shape() {
+        let r = callback_request("1", "abc", r#"{"type":7}"#);
+        assert!(r.starts_with("POST /api/v10/interactions/1/abc/callback HTTP/1.1\r\n"));
+        assert!(!r.contains("Authorization"));
+        assert!(r.contains("Content-Length: 10\r\n"));
+        assert!(r.ends_with("\r\n\r\n{\"type\":7}"));
     }
 
     #[test]
