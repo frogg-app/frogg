@@ -195,10 +195,7 @@ mod tests {
         ];
         let up = select(&releases, &v("1.6.14-next.9")).unwrap();
         assert_eq!(up.version, v("1.6.14-next.10"));
-        assert_eq!(
-            up.name,
-            "Frogg-Next-1.6.14-next.10-android-universal.apk"
-        );
+        assert_eq!(up.name, "Frogg-Next-1.6.14-next.10-android-universal.apk");
         assert_eq!(
             up.sums_url.as_deref(),
             Some("https://example.test/Frogg-Next-1.6.14-next.10-SHA256SUMS")
@@ -243,9 +240,8 @@ mod tests {
     fn reads_sha256sums() {
         let a = "a".repeat(64);
         let b = "b".repeat(64);
-        let sums = format!(
-            "{a}  Frogg-Next-1-linux-x64.deb\n{b} *Frogg-Next-1-android-universal.apk\n"
-        );
+        let sums =
+            format!("{a}  Frogg-Next-1-linux-x64.deb\n{b} *Frogg-Next-1-android-universal.apk\n");
         assert_eq!(
             sum_for(&sums, "Frogg-Next-1-android-universal.apk"),
             Some(b)

@@ -212,6 +212,19 @@ pub fn row_runs(rows: &[Row]) -> HashMap<u64, RunPos> {
 pub struct SenderCtx {
     pub viewer: Memo<Option<Viewer>>,
     pub runs: Memo<HashMap<u64, RunPos>>,
+    /// Some message in the chat came from someone other than the viewer.
+    pub shared: Memo<bool>,
+}
+
+/// Whether any stamped user message is someone else's.
+pub fn has_others(rows: &[Row], viewer: Option<&Viewer>) -> bool {
+    let Some(v) = viewer else { return false };
+    rows.iter().any(|r| {
+        r.entry.with_untracked(|e| {
+            e.kind() == "user_message"
+                && Sender::of(&e.item).is_some_and(|s| v.side(&s) == Side::Theirs)
+        })
+    })
 }
 
 /// The viewer on the active host when it stamps senders. Keeps the last answer through a

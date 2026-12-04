@@ -30,6 +30,7 @@ pub fn defaults() -> Map<String, Value> {
         "toolCalls": "full",
         "expandReasoning": false,
         "chatOutline": true,
+        "senderInSolo": true,
         "subagents": "tab",
         "serviceUrls": "ask",
         "prLinks": "tool",

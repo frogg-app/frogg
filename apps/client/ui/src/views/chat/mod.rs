@@ -230,9 +230,15 @@ pub fn Chat(
     let hidden = move || rows.with(Vec::len).saturating_sub(window.get());
     let rows = tl.rows.clone();
     let last_key = Memo::new(move |_| rows.with(|r| r.last().map(|x| x.uid)));
+    let viewer = sender::viewer_memo();
+    let all_rows = tl.rows.clone();
     provide_context(sender::SenderCtx {
-        viewer: sender::viewer_memo(),
+        viewer,
         runs: Memo::new(move |_| visible.with(|r| sender::row_runs(r))),
+        shared: Memo::new(move |_| {
+            let v = viewer.get();
+            all_rows.with(|r| sender::has_others(r, v.as_ref()))
+        }),
     });
 
     // Bottom anchoring: follow new content while pinned; keep the view still when rows are

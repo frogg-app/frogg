@@ -138,9 +138,12 @@ fn SentUserMessage(
         })
     });
     let message_id = StoredValue::new(message_id);
+    let prefs = crate::state::get().prefs;
     move || {
+        let show = ctx.shared.get() || prefs.get::<bool>("senderInSolo");
         let side = sender
             .get()
+            .filter(|_| show)
             .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)));
         match side {
             Some((side, s)) => view! {

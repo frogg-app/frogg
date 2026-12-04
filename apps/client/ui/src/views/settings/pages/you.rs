@@ -239,6 +239,7 @@ pub fn ChatComposer() -> impl IntoView {
             <Row label="Tool calls"><PrefSeg key="toolCalls" options=&[("full", "Full detail"), ("summary", "Summary")] /></Row>
             <Row label="Expand reasoning"><PrefToggle key="expandReasoning" /></Row>
             <Row label="Chat outline" hint="Jump list of your messages at the right edge"><PrefToggle key="chatOutline" /></Row>
+            <Row label="Sender in solo chats" hint="Show the device each message came from, even when only you are in the chat"><PrefToggle key="senderInSolo" /></Row>
             <Row label="Open subagents"><PrefSeg key="subagents" options=&[("tab", "In a tab"), ("pane", "Side pane")] /></Row>
         </Section>
         <Section title="Links and files from chat">
