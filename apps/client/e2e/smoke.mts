@@ -301,7 +301,11 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await choose(page, "Agent", 1, "Ten second stream");
     await prompt.fill("Smoke test: say hello.");
     await page.locator(".ns-title").fill(title);
-    await page.getByRole("button", { name: /^Create session/ }).click();
+    // Submit the way the button's ⌘↵ hint says, with focus still in the prompt.
+    if (!(await page.getByRole("button", { name: /^Create session/ }).isEnabled())) {
+      throw new Error("Create session is disabled");
+    }
+    await prompt.press("ControlOrMeta+Enter");
     await prompt.waitFor({ state: "detached", timeout: STEP_TIMEOUT });
   });
 
