@@ -1254,7 +1254,7 @@ async function triage([verb, ...args]) {
     case "skip": // nothing to reply: mark skip and ✅
       if (!cur.item) return;
       mark(cur.item, "skip", args.join(" ") || undefined);
-      return react([cur.item, "done", ...inArgs]);
+      return react([cur.item, "clear", ...inArgs]);
     case "hold": // a to-do or agent holds it: mark in-progress
       if (cur.item) mark(cur.item, "in-progress", args.join(" ") || undefined);
       return;

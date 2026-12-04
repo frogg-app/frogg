@@ -32,13 +32,13 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - `triage say -`: a one- or two-line interim note (the plan, a finding, a step that landed) on anything
   taking more than a few steps. The status react moves onto it.
 - `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] -`:
-  the final answer. Marked done and every status react in the thread cleared (the card is the outcome, no ✅). It posts as a `done` card by
+  the final answer. Marked done and every status react in the thread cleared (the card is the outcome). It posts as a `done` card by
   default (`--card error` for a failure, `--plain` only for a one-line ack). Write just the text: the
   first line is the headline, `---` splits sections, ids go in `--field`s. The script does the styling.
   `--title` names a new thread (a few words naming the topic). Unknown flags are an error.
 - `triage ask "A|B|C" -`: posts as a `needs` card. A question with 2-9 numbered options the user clicks; marked needs-user. The
   click comes back as an `[answer ...]` message.
-- `triage skip [note]`: chatter or nothing to answer: marked skip, ✅, no reply.
+- `triage skip [note]`: chatter or nothing to answer: marked skip, react cleared, no reply.
 - `triage hold [note]`: a to-do or agent holds it (in-progress); still close it with `done` or `say`.
 - `triage read`: the thread so far, when you take over a thread you have not seen.
 
