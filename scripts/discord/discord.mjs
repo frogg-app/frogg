@@ -2,12 +2,14 @@
 // Discord triage CLI for #frogg-app. Read posts, reply in per-message threads, track what's handled.
 // Used by the discord-triage agent (.claude/agents/discord-triage.md) and the triage timer.
 //
-//   discord.mjs pull [--all] [--limit N]   new posts after the cursor as JSON lines (attachments downloaded)
+//   discord.mjs pull [--all] [--limit N]   new posts after the cursor, then new replies in tracked threads,
+//                                          as JSON lines (attachments downloaded; thread replies carry inThread)
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
 //   discord.mjs reply <msgId> [--title T] <text|->  reply in <msgId>'s thread (created as T if missing); "-" reads stdin
 //   discord.mjs react <msgId> <thinking|eyes|done|error|clear>  set the bot's single status react on <msgId>
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
-//   discord.mjs ack <msgId>                advance the cursor to <msgId>
+//   discord.mjs close <msgId>              archive <msgId>'s thread
+//   discord.mjs ack <msgId>                advance the cursor to <msgId> and commit the thread replies pull served
 //   discord.mjs status                     cursor + ledger
 //   discord.mjs dispatch [--dry-run]       spawn a triage agent if new posts exist and none is running
 //
@@ -122,6 +124,23 @@ async function summarise(m, state) {
   };
 }
 
+// Root posts with a thread the bot replied in. Each keeps a threadCursor: the last reply already seen.
+const tracked = (state) =>
+  Object.entries(state.ledger).filter(([, v]) => v.threadId && v.repliedAt && !v.closed);
+
+// New human replies in tracked threads, as [rootId, message] pairs, oldest first.
+async function threadReplies(state, allowed = []) {
+  const out = [];
+  for (const [rootId, v] of tracked(state)) {
+    const after = v.threadCursor ?? v.threadId;
+    const msgs = await fetchAfter(v.threadId, after).catch(() => []);
+    for (const m of msgs)
+      if (!m.author.bot && (!allowed.length || allowed.includes(m.author.id)))
+        out.push([rootId, m]);
+  }
+  return out.sort(([, a], [, b]) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+}
+
 async function pull(args) {
   const { channelId } = settings();
   const state = loadState();
@@ -131,6 +150,13 @@ async function pull(args) {
     if (m.author.bot) continue;
     console.log(JSON.stringify(await summarise(m, state)));
   }
+  const seen = {};
+  for (const [rootId, m] of await threadReplies(state)) {
+    console.log(JSON.stringify({ ...(await summarise(m, state)), inThread: rootId }));
+    seen[rootId] = m.id;
+  }
+  // ack commits these, so a reply that lands mid-triage is served next time.
+  saveState({ ...loadState(), pulledThreads: seen });
 }
 
 async function thread(msgId) {
@@ -219,7 +245,19 @@ function mark(msgId, status, note) {
 
 function ack(msgId) {
   const state = loadState();
-  if (!state.cursor || BigInt(msgId) > BigInt(state.cursor)) state.cursor = msgId;
+  if (msgId && (!state.cursor || BigInt(msgId) > BigInt(state.cursor))) state.cursor = msgId;
+  // Commit the thread replies the last pull served.
+  for (const [rootId, id] of Object.entries(state.pulledThreads ?? {}))
+    state.ledger[rootId] = { ...state.ledger[rootId], threadCursor: id };
+  state.pulledThreads = {};
+  saveState(state);
+}
+
+async function close(msgId) {
+  const state = loadState();
+  const tid = state.ledger[msgId]?.threadId ?? msgId;
+  await api(`/channels/${tid}`, { method: "PATCH", body: { archived: true } });
+  state.ledger[msgId] = { ...state.ledger[msgId], closed: true };
   saveState(state);
 }
 
@@ -234,13 +272,16 @@ async function dispatch(args) {
     console.log(`triage agent ${state.agent.id} still running`);
     return;
   }
+  await reapIdle();
   const fresh = (await fetchAfter(channelId, state.cursor)).filter(
     (m) => !m.author.bot && !replyToUser(m) && (!allowed.length || allowed.includes(m.author.id)),
   );
-  if (!fresh.length) return console.log("nothing new");
+  const replies = await threadReplies(state, allowed);
+  if (!fresh.length && !replies.length) return console.log("nothing new");
   const prompt = [
     "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.",
-    `There are ${fresh.length} new #frogg-app post(s) after cursor ${state.cursor ?? "(none)"}.`,
+    `There are ${fresh.length} new #frogg-app post(s) after cursor ${state.cursor ?? "(none)"}` +
+      ` and ${replies.length} new thread repl${replies.length === 1 ? "y" : "ies"}.`,
     "Start with `node scripts/discord/discord.mjs pull`.",
   ].join("\n");
   if (args.includes("--dry-run")) return console.log(prompt);
@@ -281,6 +322,25 @@ async function spawn(prompt) {
   }
 }
 
+// Finished triage agents hold a ~250MB provider process each. Archive them; the ledger carries the state.
+async function reapIdle() {
+  try {
+    const c = await daemon();
+    try {
+      const r = await c.fetchAgents({});
+      for (const e of r.entries ?? r.agents ?? r) {
+        const a = e.agent ?? e;
+        if (a.title === "Discord triage" && !a.archivedAt && a.status === "idle")
+          await c.archiveAgent(a.id);
+      }
+    } finally {
+      await c.close?.();
+    }
+  } catch (e) {
+    console.error(`reap: ${e.message}`);
+  }
+}
+
 async function agentAlive(id) {
   try {
     const c = await daemon();
@@ -307,6 +367,7 @@ const cmds = {
   react: () => react(rest[0], rest[1]),
   mark: () => mark(rest[0], rest[1], rest.slice(2).join(" ") || undefined),
   ack: () => ack(rest[0]),
+  close: () => close(rest[0]),
   status,
   dispatch: () => dispatch(rest),
 };
@@ -314,7 +375,7 @@ if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 14)
+      .slice(1, 16)
       .join("\n"),
   );
   process.exit(2);

@@ -15,8 +15,9 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 
 `node scripts/discord/discord.mjs <cmd>`. Run it with no arguments to see usage.
 
-- `pull` lists posts after the cursor as JSON lines. Attachments are downloaded as local paths, so open
-  screenshots with Read.
+- `pull` lists posts after the cursor, then new human replies in threads the bot has answered, as JSON
+  lines. A thread reply carries `inThread: <root post id>`. Attachments are downloaded as local paths, so
+  open screenshots with Read.
 - `thread <id>` reads the replies in a post's thread before you answer.
 - `reply <id> --title "<title>" -` takes the reply on stdin and posts it in the post's thread, creating
   the thread if needed. `--title` names a new thread.
@@ -24,14 +25,18 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
   at a time and clears the old one first.
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
   (`~/.frogg/discord-triage/state.json`).
-- `ack <id>` moves the cursor. Run it last, once every post up to `<id>` is marked.
+- `close <id>` archives a post's thread (when someone asks to close it) and stops tracking it.
+- `ack <id>` moves the cursor and commits the thread replies `pull` served. Run it last, once every post
+  up to `<id>` is marked and every thread reply is answered.
 
 ## Loop
 
 1. `pull`. Group related posts: a screenshot, or a follow-up straight after the post it belongs to, is one item.
    A post with `contextOnly: true` replies to another person. It is not a new item, so give it no
    thread or react of its own. Fold it into the item it belongs to, and quote it in that item's thread
-   when it adds information. `mark skip` it once that item is handled. React `eyes` on each item you
+   when it adds information. `mark skip` it once that item is handled. A thread reply (`inThread`) is a
+   follow-up on that root post: action it like any item and answer in the same thread with `reply <root id>`.
+   Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. React `eyes` on each item you
    will not get to straight away. React `thinking` on an item when you start working on it.
 2. Classify each item:
    - **chatter** (banter, links, opinion, nothing to do), or a post clearly meant for someone else:
