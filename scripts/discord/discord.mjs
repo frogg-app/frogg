@@ -853,6 +853,12 @@ async function cardStatus(channelId, m, kind) {
   });
 }
 
+// Answered ask cards take the same status as the posts, so the card itself shows the agent has it.
+const answerHeads = (state, j) =>
+  (j.answers ?? [])
+    .map((a) => ({ channel: state.asks?.[a.askId]?.threadId, id: a.askId }))
+    .filter((h) => h.channel);
+
 async function setReact(channelId, msgId, kind) {
   const base = `/channels/${channelId}/messages/${msgId}/reactions`;
   // Discord allows one reaction write per 250ms per channel (add and remove share it), so the add and the
@@ -1140,7 +1146,7 @@ async function dispatchPass(dry, sweep) {
         commit(j, j.owner);
         const busy = live === "running" || live === "initializing";
         await Promise.all(
-          j.heads.map((h) =>
+          [...j.heads, ...answerHeads(state, j)].map((h) =>
             busy
               ? seen(h.channel, h.id)
               : setReact(h.channel, h.id, "thinking"),
@@ -1159,7 +1165,7 @@ async function dispatchPass(dry, sweep) {
       const agent = await spawn(firstPrompt(j, j.body), topic, j.images);
       commit(j, agent.id);
       await Promise.all(
-        j.heads.map((h) => setReact(h.channel, h.id, "thinking")),
+        [...j.heads, ...answerHeads(state, j)].map((h) => setReact(h.channel, h.id, "thinking")),
       ).catch((e) =>
         console.error(`${key}: thinking react failed: ${e.message}`),
       );
