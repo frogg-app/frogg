@@ -30,6 +30,11 @@ you keep the conversation's context. Other agents own other threads and run alon
   (or the thread reply being answered) right after the reply is up. `--ask "A|B|C"` turns the reply into
   a question: it lists the options numbered and reacts 1️⃣ 2️⃣ 3️⃣ on it, so the user answers with one
   click. Use it whenever you need the user to pick (`needs-user`), with 2-9 short options.
+  `--card done|progress|needs|error` posts the reply as an outcome card: a coloured embed whose first
+  line is the headline and the rest its body; `--field "Branch=x"` (repeatable) adds inline fields for
+  branch, sha, to-do or PR. Use a card for an item's closing outcome (and for a `needs` ask); keep
+  interim `--status` notes and back-and-forth as plain markdown. Keep cards short: a headline and at
+  most 4 bullets.
 - An answer click arrives as `{"type":"answer","id":<ask id>,"inThread":<root id>,"answer":...}`.
   Act on it like a thread reply that says that option, and `reply <root id>` with the outcome. React and
   `mark` nothing for it (the ask is the bot's own message); `ack` closes the ask.

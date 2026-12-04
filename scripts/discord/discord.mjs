@@ -10,7 +10,9 @@
 //                                          as T if missing); "-" reads stdin; --done reacts ✅ on <id> (the post or a
 //                                          reply in its thread) once posted; --ask lists numbered options and reacts
 //                                          1️⃣ 2️⃣ 3️⃣ on the reply, and pull serves the click as a type:"answer" line;
-//                                          --status <id> makes it an interim reply that takes over <id>'s status react
+//                                          --status <id> makes it an interim reply that takes over <id>'s status react;
+//                                          --card done|progress|needs|error posts it as a coloured embed (first line
+//                                          is the headline), --field Name=value (repeatable) adds inline fields
 //   discord.mjs react <msgId> <eyes|thinking|reading|investigating|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
@@ -325,8 +327,36 @@ function chunks(s, n = 1900) {
 // Numbered choices a reply can offer as reacts the user clicks to answer.
 const CHOICES = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"];
 
+// --card <kind>: the reply posts as an embed, coloured by outcome. First line is the headline.
+const CARDS = {
+  done: { color: 0x3ba55c, icon: "✅" },
+  progress: { color: 0xf0b232, icon: "🛠️" },
+  needs: { color: 0x5865f2, icon: "❓" },
+  error: { color: 0xed4245, icon: "❌" },
+};
+
+function card(kind, body, fields) {
+  const c = CARDS[kind];
+  if (!c) throw new Error(`--card takes ${Object.keys(CARDS).join("|")}`);
+  const [head, ...rest] = body.trim().split("\n");
+  return {
+    color: c.color,
+    title: `${c.icon} ${head.replace(/^[-*]\s*/, "")}`.slice(0, 256),
+    description: rest.join("\n").trim().slice(0, 4096) || undefined,
+    fields: fields.map((f) => {
+      const i = f.indexOf("=");
+      if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
+      return { name: f.slice(0, i).slice(0, 256), value: f.slice(i + 1).slice(0, 1024), inline: true };
+    }),
+  };
+}
+
 async function reply(args) {
-  let title, doneId, options, statusId;
+  let title, doneId, options, statusId, cardKind;
+  const fields = [];
+  for (let f; (f = args.indexOf("--field")) >= 0; ) fields.push(args.splice(f, 2)[1]);
+  const ck = args.indexOf("--card");
+  if (ck >= 0) [cardKind] = args.splice(ck, 2).slice(1);
   const st = args.indexOf("--status");
   if (st >= 0) [statusId] = args.splice(st, 2).slice(1);
   const o = args.indexOf("--ask");
@@ -371,11 +401,23 @@ async function reply(args) {
   }
   typingStop();
   let last;
-  for (const c of chunks(body))
+  if (cardKind) {
+    // Ask options stay in content, so they show under the card where the number reacts sit.
+    const [main, ...extra] = ask ? body.split(/\n(?=1️⃣ )/) : [body];
     last = await api(`/channels/${tid}/messages`, {
       method: "POST",
-      body: { content: c, allowed_mentions: { parse: [] } },
+      body: {
+        content: extra.join("\n") || undefined,
+        embeds: [card(cardKind, main, fields)],
+        allowed_mentions: { parse: [] },
+      },
     });
+  } else
+    for (const c of chunks(body))
+      last = await api(`/channels/${tid}/messages`, {
+        method: "POST",
+        body: { content: c, allowed_mentions: { parse: [] } },
+      });
   // --status <item>: an interim reply takes over the item's status react, so it sits on the latest message.
   if (statusId) {
     const s0 = loadState();
