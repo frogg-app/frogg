@@ -32,12 +32,13 @@ test("a frogg-next push run that built the tag's version vouches for it", () => 
     jobs: [{ name: "cut frogg next", status: "completed", conclusion: "success" }],
   };
   assert.equal(rejection(done), null);
+  assert.equal(rejection({ ...good, run: { ...good.run, event: "workflow_dispatch" } }), null);
 });
 
 test("anything else falls back to building", () => {
   const cases = {
     "another workflow": { run: { ...good.run, path: ".github/workflows/ci.yml" } },
-    "a dispatched run": { run: { ...good.run, event: "workflow_dispatch" } },
+    "a pull request run": { run: { ...good.run, event: "pull_request" } },
     "another branch": { run: { ...good.run, head_branch: "rs/ci" } },
     "a fork": { run: { ...good.run, head_repository: { full_name: "someone/frogg" } } },
     "no cut job": { jobs: [] },

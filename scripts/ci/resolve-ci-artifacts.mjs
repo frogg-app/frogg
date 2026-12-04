@@ -7,7 +7,8 @@
 // The release reuses that run's artifacts only when all of these hold; otherwise it builds as it
 // always did, so a mismatch costs time, never correctness:
 //
-//   - the run is a frogg-next.yml push run on the frogg-next branch of this repository;
+//   - the run is a frogg-next.yml push or manual (scope=minimal) run on the frogg-next branch of
+//     this repository;
 //   - its gating jobs passed (its `cut frogg next` job ran and has not failed);
 //   - its commit is the code the tag was cut from (streams.mjs tested-chain);
 //   - the tag differs from that commit only in version-owned files;
@@ -40,7 +41,8 @@ export function isVersionOwnedFile(file) {
 /** Why a CI run cannot vouch for a tag, or null when it can. Pure, for the tests. */
 export function rejection({ repo, run, jobs, chain, changed, artifacts, version, required }) {
   if (run.path !== CI_WORKFLOW) return `run ${run.id} is ${run.path}, not ${CI_WORKFLOW}`;
-  if (run.event !== "push") return `run ${run.id} is a ${run.event} run, not a push`;
+  if (run.event !== "push" && run.event !== "workflow_dispatch")
+    return `run ${run.id} is a ${run.event} run, not a push or dispatch`;
   if (run.head_branch !== CI_BRANCH) return `run ${run.id} ran on ${run.head_branch}`;
   if (run.head_repository?.full_name !== repo) return `run ${run.id} built another repository`;
   const cut = jobs.find((job) => job.name === CUT_JOB);
