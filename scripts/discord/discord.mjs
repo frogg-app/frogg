@@ -1097,7 +1097,11 @@ async function reapWorkspaces(c) {
   const busy = new Set(
     (r.entries ?? r.agents ?? r)
       .map((e) => e.agent ?? e)
-      .filter((a) => !a.archivedAt && a.status !== "idle" && a.status !== "closed")
+      // Workspaces with a working agent, or any agent that isn't a triage agent (a worker it spawned),
+      // are left alone.
+      .filter(
+        (a) => !a.archivedAt && ((a.status !== "idle" && a.status !== "closed") || !isTriage(a)),
+      )
       .map((a) => a.workspaceId),
   );
   const { entries } = await c.fetchWorkspaces({});
