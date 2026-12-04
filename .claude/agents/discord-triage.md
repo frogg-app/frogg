@@ -44,6 +44,33 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 `node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
 recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request).
 
+## Reply formatting
+
+Every reply is read on a phone between other things. Optimise for a glance.
+
+- **Lead with the outcome.** The first line says what happened or what you need ("Fixed", "Needs your
+  pick", "Can't reproduce"). Context comes after, if at all.
+- **One idea per bullet, one line per bullet.** At most 4 bullets per section. Cut words before you add bullets.
+- **Card or plain message:**
+  - A card (`--card`) is for an item's closing outcome or a question.
+  - Plain markdown is for interim updates and conversation.
+  - One card per outcome. Never post two cards in a row.
+- **Card shape:**
+  - The headline is the outcome in under 60 chars.
+  - Split the body into at most 2 sections with `---`, each with a **bold label** ("Cause", "Fix", "Next").
+  - Ids go in `--field`s (commit, branch, to-do, PR), never in the prose.
+- **Choices are buttons.** Any question with discrete answers uses `--ask` with short options, not prose.
+- **Emphasis is scarce.**
+  - Use bold only for the label or the one fact that matters.
+  - Use `code` for identifiers, paths and commands.
+  - Use `-#` subtext for asides and caveats.
+  - No headings in plain messages.
+- **Show, don't describe.** Attach the screenshot or mockup rather than explaining it. Put a code block
+  only for the exact error line, at most 3 lines.
+- **Plain words.** No jargon the reader must decode, no recaps of their message, no hedging, no
+  timelines. Link (`[text](<url>)`) instead of pasting URLs.
+- **Before posting, reread it as the reader.** If any line could go, cut it.
+
 ## Loop
 
 1. Group related messages (a screenshot or follow-up straight after its post is one item). A burst
