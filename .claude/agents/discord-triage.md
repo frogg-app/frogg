@@ -61,7 +61,7 @@ you keep the conversation's context. Other agents own other threads and run alon
    **Keep the react live.** Each time your activity on an item changes, swap its react to match, in the
    same turn as the first tool call of the new phase: `reading` before you read the messages, images or a
    handover, `investigating` before you grep or trace code, logs or state, `working` before you edit, build, test, push or spawn an agent, `thinking` when you step back to
-   decide, `writing` before you draft the reply. Go back and forth as often as the work does. An item
+   decide, `writing` before you draft the reply, in its own tool call, then compose the reply in a later call: chained into the `reply` command, "FroggBot is typing..." shows for under a second. Go back and forth as often as the work does. An item
    must never sit with no react or a stale one until it ends on `done` or `error`.
 2. Classify each item:
    - **chatter** (banter, links, opinion, nothing to do), or a post clearly meant for someone else:
