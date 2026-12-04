@@ -121,6 +121,7 @@ Manual dispatch inputs:
 - `only`: `all` or `android`. `android` runs only `meta` and the client's APK job (`android` on
   stable and `-beta.N`; on `-next.N`, `next-rs`, which builds every Frogg Next platform).
 - `platforms`: `default` builds the core set (below) as a draft. `all` builds the full matrix and
+  publishes. `minimal` (`-next.N` only) builds the core set plus the `linux-arm64` daemon and
   publishes.
 
 Which platforms a run builds:
@@ -130,9 +131,22 @@ Which platforms a run builds:
 | Stable tag, or manual `platforms: all`   | Full matrix: every desktop target, all six daemon bundles, the arm64 APK                                       |
 | `-next.N` tag                            | Core: Frogg Next for Linux x64, Windows x64 and macOS arm64, the `linux-x64` daemon, the universal APK         |
 | `-beta.N` tag                            | Core daemon (`linux-x64`) and the arm64 APK; the frogg beta desktop keeps every target, as its feeds need them |
+| Manual `platforms: minimal`              | Core plus the `linux-arm64` daemon; publishes                                                                  |
 | Manual `platforms: default`              | Windows x64 desktop, the `linux-x64` daemon, the APK; stays a draft                                            |
 
 Other daemon platforms and the Linux and Intel Mac clients ship with stable releases.
+
+A minimal Frogg Next prerelease (every Frogg Next client, Linux daemons only) is cut by
+dispatching `frogg-next.yml` on `frogg-next`, not by tagging:
+
+```bash
+gh workflow run frogg-next.yml --repo frogg-app/frogg --ref frogg-next -f scope=minimal
+```
+
+It runs the push pipeline with the daemon matrix cut to `linux-x64` and `linux-arm64`, cuts the
+next `-next.N` and dispatches the release with `platforms: minimal`. The Linux client stays in:
+`release.json` names `frogg-next-latest-linux.yml`, and without it the release fails
+verification and Linux installs lose their update feed.
 
 A manual run with `platforms: default` or `only: android` skips `updater-manifest` and `publish`,
 so its release stays a draft.

@@ -26,9 +26,18 @@ on:
     branches: [frogg-next]
   pull_request:
     branches: [frogg-next]
-  # On any branch: runs the push pipeline (stamped builds included) but never cuts or releases;
-  # only a push to frogg-next does.
+  # On any branch: runs the push pipeline (stamped builds included). On frogg-next it also cuts
+  # and releases, like a push. `scope: minimal` builds the daemon for linux-x64 and linux-arm64
+  # only (the release still carries every Frogg Next client: Windows, macOS, Linux, Android):
+  #   gh workflow run frogg-next.yml --ref frogg-next -f scope=minimal
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "full: daemon for every target. minimal: linux daemon only."
+        required: false
+        default: full
+        type: choice
+        options: [full, minimal]
 
 concurrency:
   group: frogg-next-${{ github.ref }}
@@ -91,7 +100,12 @@ jobs:
       - name: Release version
         id: version
         if: github.event_name != 'pull_request'
+        env:
+          SCOPE: ${{ inputs.scope || 'full' }}
         run: |
+          minimal='{"include":[
+            {"runner":"ubuntu-latest","target":"linux-x64"},
+            {"runner":"ubuntu-latest","target":"linux-arm64"}]}'
           full='{"include":[
             {"runner":"ubuntu-latest","target":"linux-x64"},
             {"runner":"ubuntu-latest","target":"linux-arm64"},
@@ -99,6 +113,7 @@ jobs:
             {"runner":"macos-latest","target":"darwin-x64"},
             {"runner":"ubuntu-latest","target":"win-x64"},
             {"runner":"ubuntu-latest","target":"win-arm64"}]}'
+          if [ "$SCOPE" = minimal ]; then full="$minimal"; fi
           echo "targets=$(tr -d '\n ' <<<"$full")" >> "$GITHUB_OUTPUT"
           if [ "$(node scripts/release/streams.mjs needs-tests HEAD)" != true ]; then
             echo "::notice::$GITHUB_SHA is a release cut; building at its own version."
@@ -182,7 +197,7 @@ jobs:
     needs: [plan, ci, rust-client, rust-daemon, daemon]
     # Every gate must have run and passed: a push runs them all (see plan).
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/frogg-next' &&
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/frogg-next' &&
       needs.ci.result == 'success' && needs.rust-client.result == 'success' &&
       needs.rust-daemon.result == 'success' && needs.daemon.result == 'success'
     runs-on: ubuntu-latest
@@ -238,6 +253,7 @@ jobs:
         if: steps.current.outputs.cut == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATFORMS: ${{ inputs.scope == 'minimal' && 'minimal' || 'all' }}
         run: |
-          gh workflow run release.yml --ref frogg-next -f platforms=all \
+          gh workflow run release.yml --ref frogg-next -f platforms="$PLATFORMS" \
             -f tag="v$(node -p "require('./package.json').version")" -f ci-run="$GITHUB_RUN_ID"

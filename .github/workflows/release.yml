@@ -40,7 +40,7 @@ on:
         required: false
         default: default
         type: choice
-        options: [default, all]
+        options: [default, all, minimal]
       ci-run:
         description: "frogg-next.yml run that built this -next.N tag's bundles (set by its cut)"
         required: false
@@ -248,8 +248,11 @@ jobs:
       # were built, so a core -next.N still publishes. The classic (frogg beta) desktop keeps
       # its full matrix: its electron-updater feeds need Windows, Linux and both Mac payloads.
       #
-      # `publishable` says whether updater-manifest and publish may run: every tag push and
-      # `platforms: all` do; a manual `default` run stays a draft for testing.
+      # `minimal` is `core` with the linux-arm64 daemon added, and publishes: frogg-next.yml's
+      # `scope: minimal` cut dispatches it.
+      #
+      # `publishable` says whether updater-manifest and publish may run: every tag push,
+      # `platforms: all` and `platforms: minimal` do; a manual `default` run stays a draft.
       - name: Resolve platform matrix
         id: platforms
         env:
@@ -289,6 +292,12 @@ jobs:
               ]}'
             fi
             daemon='{"include":[{"runner":"ubuntu-latest","target":"linux-x64"}]}'
+            if [ "$PLATFORMS" = "minimal" ]; then
+              daemon='{"include":[
+                {"runner":"ubuntu-latest","target":"linux-x64"},
+                {"runner":"ubuntu-latest","target":"linux-arm64"}
+              ]}'
+            fi
           fi
           {
             echo "build_all=$build_all"
