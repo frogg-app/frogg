@@ -674,6 +674,7 @@ async function archiveOwner(agentId) {
 }
 
 // Threads someone closed (archived) in Discord: stop tracking them and archive their agents.
+// Reopened ones are tracked again.
 async function sweepClosed(state) {
   const closed = (
     await Promise.all(
@@ -685,9 +686,25 @@ async function sweepClosed(state) {
       ),
     )
   ).filter(Boolean);
-  if (!closed.length) return;
+  // Closed threads someone reopened (a reply unarchives them): track them again, so the reply reaches
+  // the owner. Only recent ones, to bound the reads.
+  const recent = Date.now() - 30 * 864e5;
+  const reopened = (
+    await Promise.all(
+      Object.entries(state.ledger)
+        .filter(([, v]) => v.closed && v.threadId && Date.parse(v.repliedAt ?? 0) > recent)
+        .map(([rootId, v]) =>
+          api(`/channels/${v.threadId}`).then(
+            (t) => (t.thread_metadata && !t.thread_metadata.archived ? rootId : null),
+            () => null,
+          ),
+        ),
+    )
+  ).filter(Boolean);
+  if (!closed.length && !reopened.length) return;
   mutate((s) => {
     for (const [rootId] of closed) s.ledger[rootId] = { ...s.ledger[rootId], closed: true };
+    for (const rootId of reopened) s.ledger[rootId] = { ...s.ledger[rootId], closed: false };
   });
   await Promise.all(closed.map(([, agentId]) => archiveOwner(agentId)));
 }
