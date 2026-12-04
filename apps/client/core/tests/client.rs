@@ -57,6 +57,7 @@ fn config() -> ClientConfig {
         client_type: inbound::HelloClientType::Browser,
         app_version: Some("1.0.0".into()),
         device_name: None,
+        platform: Some("desktop".into()),
     }
 }
 
@@ -162,6 +163,7 @@ fn hello_then_connected_on_server_info_with_bearer_protocol() {
     assert_eq!(hello["type"], "hello");
     assert_eq!(hello["clientId"], "cid_test");
     assert_eq!(hello["capabilities"]["compactProviderSnapshots"], true);
+    assert_eq!(hello["platform"], "desktop");
     assert!(
         hello.get("auth").is_none(),
         "direct connections authenticate in the handshake"
