@@ -139,13 +139,18 @@ fn SentUserMessage(
     });
     let message_id = StoredValue::new(message_id);
     let prefs = crate::state::get().prefs;
-    move || {
+    // Memoised so the view below rebuilds only when the placement really changes: the viewer,
+    // `shared` and rows settle in several steps as a chat opens, and each rebuild disposes the
+    // previous SenderMessage (and anything it had queued).
+    let placed = Memo::new(move |_| {
         let show = ctx.shared.get() || prefs.get::<bool>("senderInSolo");
-        let side = sender
+        sender
             .get()
             .filter(|_| show)
-            .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)));
-        match side {
+            .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)))
+    });
+    move || {
+        match placed.get() {
             Some((side, s)) => view! {
                 <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
                     <UserMessage text=text message_id=message_id.get_value() />

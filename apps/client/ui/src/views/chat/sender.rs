@@ -307,6 +307,7 @@ pub fn SenderMessage(
         _ => device.clone(),
     };
     let details = RwSignal::new(false);
+    let opened = RwSignal::new(false);
 
     // Long press (phone) opens the details; a move or an early release is a scroll or a tap.
     let timer = StoredValue::new(None::<i32>);
@@ -324,6 +325,7 @@ pub fn SenderMessage(
         cancel();
         let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
             let _ = timer.try_set_value(None);
+            let _ = opened.try_set(true);
             let _ = details.try_set(true);
         });
         let id = web_sys::window().and_then(|w| {
@@ -358,6 +360,9 @@ pub fn SenderMessage(
         person.clone()
     };
     let chip_text = StoredValue::new(chip_text);
+    let from = StoredValue::new(from);
+    let device_for_sheet = StoredValue::new(device_for_sheet);
+    let full_time = StoredValue::new(full_time);
     let title = StoredValue::new(title);
     let short_time = StoredValue::new(short_time);
     view! {
@@ -401,20 +406,24 @@ pub fn SenderMessage(
                 </div>
             </Show>
         </div>
+        // Mounted on first long press only: the Sheet portals to <body> through a deferred
+        // effect, which read this row's disposed signals when the row was rebuilt before it ran.
+        <Show when=move || opened.get()>
         <Sheet open=details on_close=Callback::new(move |_| details.set(false)) title="Message".to_owned() width=360.0>
             <dl class="tl-msg-details">
                 <dt>"From"</dt>
-                <dd>{from.clone()}</dd>
+                <dd>{from.get_value()}</dd>
                 <dt>"Device"</dt>
                 <dd class:other=other_device>
                     <Icon ico=ico size=13.0 />
-                    <span>{device_for_sheet.clone()}</span>
+                    <span>{device_for_sheet.get_value()}</span>
                     {(side == Side::MineHere).then(|| view! { <span class="tl-msg-faint">" · this device"</span> })}
                 </dd>
                 <dt>"Sent"</dt>
-                <dd>{full_time.clone().unwrap_or_else(|| "Unknown".to_owned())}</dd>
+                <dd>{full_time.get_value().unwrap_or_else(|| "Unknown".to_owned())}</dd>
             </dl>
         </Sheet>
+        </Show>
     }
 }
 
