@@ -422,25 +422,24 @@ function card(kind, body, fields, ask, sessions = []) {
     if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
     return [f.slice(0, i), f.slice(i + 1)];
   });
-  if (kv.length) {
+  // Commits, PRs and URLs become link buttons with an emoji and a short label; only plain values
+  // stay in the footer, so nothing is shown twice.
+  const link = ([k, v]) => {
+    if (/^[0-9a-f]{7,40}$/.test(v))
+      return { label: `${k} · ${v.slice(0, 7)}`, url: `${REPO_URL}/commit/${v}`, emoji: { name: "📝" } };
+    const pr = v.replace("#", "");
+    if (/^\d+$/.test(pr) && /pr|pull/i.test(k))
+      return { label: `PR #${pr}`, url: `${REPO_URL}/pull/${pr}`, emoji: { name: "🔀" } };
+    if (/^https?:\/\//.test(v)) return { label: k, url: v, emoji: { name: "🔗" } };
+    return null;
+  };
+  const plain = kv.filter((f) => !link(f));
+  if (plain.length)
     parts.push(sep(false), {
       type: 10,
-      content: `-# ${kv.map(([k, v]) => `**${k}** \`${v}\``).join("  ·  ")}`,
+      content: `-# ${plain.map(([k, v]) => `**${k}** \`${v}\``).join("  ·  ")}`,
     });
-    const links = kv
-      .map(([k, v]) =>
-        /^[0-9a-f]{7,40}$/.test(v)
-          ? { label: `${k} ${v.slice(0, 8)}`, url: `${REPO_URL}/commit/${v}` }
-          : /^#?\d+$/.test(v) && /pr|pull/i.test(k)
-            ? { label: `PR #${v.replace("#", "")}`, url: `${REPO_URL}/pull/${v.replace("#", "")}` }
-            : /^https?:\/\//.test(v)
-              ? { label: k, url: v }
-              : null,
-      )
-      .filter(Boolean)
-      .slice(0, 5);
-    buttons.push(...links);
-  }
+  buttons.push(...kv.map(link).filter(Boolean));
   if (buttons.length)
     parts.push({
       type: 1,
