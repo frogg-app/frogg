@@ -138,7 +138,10 @@ test("frogg-next CI gates the cut on every build and hands its run to the releas
   const cut = froggJobs.get("next");
   for (const gate of ["ci", "rust-client", "rust-daemon", "daemon"])
     assert.match(cut, new RegExp(`needs\\.${gate}\\.result == 'success'`), gate);
-  assert.match(cut, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/frogg-next'/);
+  assert.match(
+    cut,
+    /github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/frogg-next'/,
+  );
   assert.match(cut, /-f ci-run="\$GITHUB_RUN_ID"/);
   assert.match(froggJobs.get("plan"), /name: stamp-\$\{\{ steps\.version\.outputs\.version \}\}/);
   for (const name of ["rust-client", "daemon"])
