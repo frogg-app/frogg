@@ -13,6 +13,7 @@ mod notices;
 mod permission;
 mod relay;
 pub(crate) mod reveal;
+mod sender;
 pub mod session_menu;
 pub mod session_state;
 pub(crate) mod subwork;
@@ -229,6 +230,10 @@ pub fn Chat(
     let hidden = move || rows.with(Vec::len).saturating_sub(window.get());
     let rows = tl.rows.clone();
     let last_key = Memo::new(move |_| rows.with(|r| r.last().map(|x| x.uid)));
+    provide_context(sender::SenderCtx {
+        viewer: sender::viewer_memo(),
+        runs: Memo::new(move |_| visible.with(|r| sender::row_runs(r))),
+    });
 
     // Bottom anchoring: follow new content while pinned; keep the view still when rows are
     // added above.
@@ -437,7 +442,7 @@ pub fn Chat(
                                 let streaming = Signal::derive(move || {
                                     running.get() && last_key.get() == Some(uid)
                                 });
-                                view! { <TimelineItem entry=r.entry provider=provider streaming=streaming /> }
+                                view! { <TimelineItem entry=r.entry provider=provider streaming=streaming uid=uid /> }
                             }
                         />
                         // Keyed on the request id, so a live agent update keeps a half-typed reply.

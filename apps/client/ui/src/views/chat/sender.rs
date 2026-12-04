@@ -1,0 +1,533 @@
+//! Who sent each user message (mockup 03, "me vs others"): my messages sit right, other people's
+//! left with an avatar and name, and a device chip closes each run of messages from one sender on
+//! one device; it turns amber when the message came from my other device. At phone width the chip
+//! shrinks to a glyph and a long press opens the full sender, device and time.
+//!
+//! The daemon stamps `sender` on a user_message row (`features.messageSender`); rows without one
+//! (older daemons, provider history, relayed agents) keep the plain bubble.
+
+use std::collections::HashMap;
+
+use leptos::prelude::*;
+use serde_json::Value;
+
+use crate::components::{Ico, Icon, Sheet};
+use crate::state::timeline::Row;
+
+/// `sender.principalId` of every owner-role connection (the daemon's `OWNER_SENDER_PRINCIPAL`).
+const OWNER: &str = "owner";
+/// Hold this long on a bubble (phone) to open its details.
+const LONG_PRESS_MS: i32 = 500;
+
+/// A user_message row's `sender`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sender {
+    pub principal_id: String,
+    pub display_name: Option<String>,
+    pub client_key: String,
+    pub client_type: Option<String>,
+    pub device_name: Option<String>,
+    pub platform: Option<String>,
+}
+
+impl Sender {
+    pub fn of(item: &Value) -> Option<Self> {
+        let s = item.get("sender")?;
+        let text = |k: &str| {
+            s.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        Some(Self {
+            principal_id: text("principalId")?,
+            display_name: text("displayName"),
+            client_key: text("clientKey")?,
+            client_type: text("clientType"),
+            device_name: text("deviceName"),
+            platform: text("platform"),
+        })
+    }
+
+    /// Consecutive messages with the same key share one header and one device chip.
+    pub fn run_key(&self) -> String {
+        format!("{}\u{0}{}", self.principal_id, self.client_key)
+    }
+
+    /// What the device is called: its name, else what it is.
+    pub fn device_text(&self) -> String {
+        if let Some(name) = &self.device_name {
+            return name.clone();
+        }
+        match self.kind() {
+            DeviceKind::Desktop => "Desktop",
+            DeviceKind::Phone => "Phone",
+            DeviceKind::Web => "Web",
+            DeviceKind::Terminal => "Terminal",
+            DeviceKind::Unknown => "Unknown device",
+        }
+        .to_owned()
+    }
+
+    pub fn kind(&self) -> DeviceKind {
+        match self.platform.as_deref() {
+            Some("desktop") => return DeviceKind::Desktop,
+            Some("android" | "ios") => return DeviceKind::Phone,
+            Some("web") => return DeviceKind::Web,
+            Some("cli") => return DeviceKind::Terminal,
+            _ => {}
+        }
+        match self.client_type.as_deref() {
+            Some("mobile") => DeviceKind::Phone,
+            Some("browser") => DeviceKind::Web,
+            Some("cli" | "mcp") => DeviceKind::Terminal,
+            _ => DeviceKind::Unknown,
+        }
+    }
+
+    /// The person, for someone else's message.
+    pub fn person(&self) -> String {
+        if let Some(name) = &self.display_name {
+            return name.clone();
+        }
+        if self.principal_id == OWNER {
+            return "Owner".to_owned();
+        }
+        self.device_name
+            .clone()
+            .unwrap_or_else(|| "Someone".to_owned())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceKind {
+    Desktop,
+    Phone,
+    Web,
+    Terminal,
+    Unknown,
+}
+
+impl DeviceKind {
+    pub fn ico(self) -> Ico {
+        match self {
+            DeviceKind::Desktop | DeviceKind::Unknown => Ico::Monitor,
+            DeviceKind::Phone => Ico::Smartphone,
+            DeviceKind::Web => Ico::Globe,
+            DeviceKind::Terminal => Ico::Terminal,
+        }
+    }
+}
+
+/// How this connection's own messages are stamped (`server_info.callerPrincipalId` /
+/// `callerClientKey`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Viewer {
+    pub principal_id: Option<String>,
+    pub client_key: Option<String>,
+}
+
+impl Viewer {
+    pub fn from_server_info(info: &Value) -> Self {
+        let text = |k: &str| info.get(k).and_then(Value::as_str).map(str::to_owned);
+        Self {
+            principal_id: text("callerPrincipalId"),
+            client_key: text("callerClientKey"),
+        }
+    }
+
+    pub fn side(&self, s: &Sender) -> Side {
+        if self.principal_id.as_deref() != Some(s.principal_id.as_str()) {
+            return Side::Theirs;
+        }
+        if self.client_key.as_deref() == Some(s.client_key.as_str()) {
+            Side::MineHere
+        } else {
+            Side::MineElsewhere
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Mine, from the device I'm holding.
+    MineHere,
+    /// Mine, from my other device: the chip goes amber.
+    MineElsewhere,
+    Theirs,
+}
+
+impl Side {
+    pub fn mine(self) -> bool {
+        self != Side::Theirs
+    }
+}
+
+/// Where a message sits in its run of same-sender messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunPos {
+    pub first: bool,
+    pub last: bool,
+}
+
+/// Run positions for rows given as (uid, run key); rows without a key break runs.
+pub fn run_positions(keys: &[(u64, Option<String>)]) -> HashMap<u64, RunPos> {
+    let mut out = HashMap::new();
+    for (i, (uid, key)) in keys.iter().enumerate() {
+        let Some(key) = key else { continue };
+        let same = |j: Option<usize>| {
+            j.and_then(|j| keys.get(j)).and_then(|(_, k)| k.as_ref()) == Some(key)
+        };
+        out.insert(
+            *uid,
+            RunPos {
+                first: !same(i.checked_sub(1)),
+                last: !same(Some(i + 1)),
+            },
+        );
+    }
+    out
+}
+
+/// [`run_positions`] over timeline rows. A row's kind and sender never change, so entries are
+/// read untracked: streaming replies do not recompute this.
+pub fn row_runs(rows: &[Row]) -> HashMap<u64, RunPos> {
+    let keys: Vec<(u64, Option<String>)> = rows
+        .iter()
+        .map(|r| {
+            let key = r.entry.with_untracked(|e| {
+                (e.kind() == "user_message")
+                    .then(|| Sender::of(&e.item).map(|s| s.run_key()))
+                    .flatten()
+            });
+            (r.uid, key)
+        })
+        .collect();
+    run_positions(&keys)
+}
+
+/// What the chat hands its rows: who is looking, and where each message sits in its run.
+#[derive(Clone, Copy)]
+pub struct SenderCtx {
+    pub viewer: Memo<Option<Viewer>>,
+    pub runs: Memo<HashMap<u64, RunPos>>,
+}
+
+/// The viewer on the active host when it stamps senders. Keeps the last answer through a
+/// reconnect so the timeline does not flip back to plain bubbles while offline.
+pub fn viewer_memo() -> Memo<Option<Viewer>> {
+    let app = crate::state::get();
+    Memo::new(move |prev: Option<&Option<Viewer>>| {
+        let _ = app.conn.active_link();
+        let now = app.conn.client().and_then(|c| c.server_info()).map(|info| {
+            info.feature("messageSender")
+                .then(|| Viewer::from_server_info(&info.raw))
+        });
+        match now {
+            Some(v) => v,
+            None => prev.cloned().flatten(),
+        }
+    })
+}
+
+/// "Thu 4 Dec, 14:31:20" and "14:31" in the device's time zone.
+fn times(iso: &str) -> Option<(String, String)> {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(iso));
+    if d.get_time().is_nan() {
+        return None;
+    }
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (h, m, s) = (d.get_hours(), d.get_minutes(), d.get_seconds());
+    let short = format!("{h:02}:{m:02}");
+    let full = format!(
+        "{} {} {}, {short}:{s:02}",
+        DAYS[d.get_day() as usize % 7],
+        d.get_date(),
+        MONTHS[d.get_month() as usize % 12],
+    );
+    Some((full, short))
+}
+
+/// One of the theme's accent hues per person, stable across reloads.
+fn person_hue(principal_id: &str) -> &'static str {
+    const HUES: [&str; 3] = ["var(--coral)", "var(--violet)", "var(--mint)"];
+    let h = principal_id
+        .bytes()
+        .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    HUES[h as usize % HUES.len()]
+}
+
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".to_owned())
+}
+
+/// A user message with its sender: side, avatar and name, device chip, time. `bubble` is the
+/// plain bubble it wraps.
+#[component]
+pub fn SenderMessage(
+    sender: Sender,
+    side: Side,
+    #[prop(into)] pos: Signal<RunPos>,
+    timestamp: Option<String>,
+    children: Children,
+) -> impl IntoView {
+    let vp = crate::state::get().viewport;
+    let phone = move || vp.phone();
+    let (full_time, short_time) = timestamp
+        .as_deref()
+        .and_then(times)
+        .map(|(f, s)| (Some(f), Some(s)))
+        .unwrap_or((None, None));
+    let device = sender.device_text();
+    let ico = sender.kind().ico();
+    let person = sender.person();
+    let hue = person_hue(&sender.principal_id);
+    let chip_text = match side {
+        Side::MineHere => "This device".to_owned(),
+        _ => device.clone(),
+    };
+    let details = RwSignal::new(false);
+
+    // Long press (phone) opens the details; a move or an early release is a scroll or a tap.
+    let timer = StoredValue::new(None::<i32>);
+    let cancel = move || {
+        if let Some(id) = timer.try_update_value(Option::take).flatten() {
+            if let Some(w) = web_sys::window() {
+                w.clear_timeout_with_handle(id);
+            }
+        }
+    };
+    let on_down = move |_: web_sys::PointerEvent| {
+        if !vp.phone() {
+            return;
+        }
+        cancel();
+        let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+            let _ = timer.try_set_value(None);
+            let _ = details.try_set(true);
+        });
+        let id = web_sys::window().and_then(|w| {
+            w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                wasm_bindgen::JsCast::unchecked_ref(&cb),
+                LONG_PRESS_MS,
+            )
+            .ok()
+        });
+        timer.set_value(id);
+    };
+    on_cleanup(cancel);
+
+    let title = {
+        let mut parts = vec![if side.mine() {
+            "You".to_owned()
+        } else {
+            person.clone()
+        }];
+        parts.push(device.clone());
+        if let Some(t) = &full_time {
+            parts.push(t.clone());
+        }
+        parts.join(" · ")
+    };
+    let other_device = side == Side::MineElsewhere;
+    let name_for_head = StoredValue::new(person.clone());
+    let device_for_sheet = device.clone();
+    let from = if side.mine() {
+        "You".to_owned()
+    } else {
+        person.clone()
+    };
+    let chip_text = StoredValue::new(chip_text);
+    let title = StoredValue::new(title);
+    let short_time = StoredValue::new(short_time);
+    view! {
+        <div
+            class="tl-msg m-enter"
+            class:mine=side.mine()
+            class:theirs=!side.mine()
+            class:first=move || pos.get().first
+            class:last=move || pos.get().last
+            style=format!("--who:{hue}")
+            on:pointerdown=on_down
+            on:pointerup=move |_| cancel()
+            on:pointercancel=move |_| cancel()
+            on:pointermove=move |_| cancel()
+            on:contextmenu=move |ev: web_sys::MouseEvent| {
+                if vp.phone() {
+                    ev.prevent_default();
+                }
+            }
+        >
+            <Show when=move || !side.mine() && pos.get().first>
+                <div class="tl-msg-name">{name_for_head.get_value()}</div>
+            </Show>
+            <div class="tl-msg-row">
+                {(!side.mine()).then(|| view! {
+                    <span class="tl-avatar" aria-hidden="true" class:hidden=move || !pos.get().last>
+                        {initial(&person)}
+                    </span>
+                })}
+                {children()}
+            </div>
+            <Show when=move || pos.get().last>
+                <div class="tl-msg-meta" title=title.get_value()>
+                    <span class="tl-device" class:other=other_device class:glyph=phone>
+                        <Icon ico=ico size=12.0 />
+                        <Show when=move || !phone()>
+                            <span>{chip_text.get_value()}</span>
+                        </Show>
+                    </span>
+                    {short_time.get_value().map(|t| view! { <span class="tl-msg-time">{t}</span> })}
+                </div>
+            </Show>
+        </div>
+        <Sheet open=details on_close=Callback::new(move |_| details.set(false)) title="Message".to_owned() width=360.0>
+            <dl class="tl-msg-details">
+                <dt>"From"</dt>
+                <dd>{from.clone()}</dd>
+                <dt>"Device"</dt>
+                <dd class:other=other_device>
+                    <Icon ico=ico size=13.0 />
+                    <span>{device_for_sheet.clone()}</span>
+                    {(side == Side::MineHere).then(|| view! { <span class="tl-msg-faint">" · this device"</span> })}
+                </dd>
+                <dt>"Sent"</dt>
+                <dd>{full_time.clone().unwrap_or_else(|| "Unknown".to_owned())}</dd>
+            </dl>
+        </Sheet>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sender(principal: &str, key: &str) -> Value {
+        json!({"type": "user_message", "text": "hi",
+               "sender": {"principalId": principal, "clientKey": key}})
+    }
+
+    #[test]
+    fn parses_sender_and_skips_rows_without_one() {
+        let s = Sender::of(&json!({"sender": {
+            "principalId": "prn_p", "displayName": "Priya", "clientKey": "k1",
+            "clientType": "browser", "deviceName": "Chrome on Windows", "platform": "web"
+        }}))
+        .unwrap();
+        assert_eq!(s.person(), "Priya");
+        assert_eq!(s.device_text(), "Chrome on Windows");
+        assert_eq!(s.kind(), DeviceKind::Web);
+        assert!(Sender::of(&json!({"type": "user_message", "text": "hi"})).is_none());
+        assert!(Sender::of(&json!({"sender": {"principalId": "x"}})).is_none());
+    }
+
+    #[test]
+    fn device_falls_back_to_platform_then_client_type() {
+        let s = Sender::of(&json!({"sender": {"principalId": "owner", "clientKey": "k",
+                                               "platform": "android"}}))
+        .unwrap();
+        assert_eq!(s.device_text(), "Phone");
+        assert_eq!(s.kind().ico(), Ico::Smartphone);
+        assert_eq!(s.person(), "Owner");
+        let s = Sender::of(&json!({"sender": {"principalId": "p", "clientKey": "k",
+                                               "clientType": "cli"}}))
+        .unwrap();
+        assert_eq!(s.kind(), DeviceKind::Terminal);
+        assert_eq!(s.person(), "Someone");
+    }
+
+    #[test]
+    fn side_tells_mine_here_from_my_other_device_and_theirs() {
+        let me = Viewer {
+            principal_id: Some("owner".into()),
+            client_key: Some("desk".into()),
+        };
+        let of = |p, k| Sender::of(&sender(p, k)).unwrap();
+        assert_eq!(me.side(&of("owner", "desk")), Side::MineHere);
+        assert_eq!(me.side(&of("owner", "phone")), Side::MineElsewhere);
+        assert_eq!(me.side(&of("prn_priya", "web")), Side::Theirs);
+        assert_eq!(Viewer::default().side(&of("owner", "desk")), Side::Theirs);
+    }
+
+    #[test]
+    fn viewer_reads_server_info() {
+        let v = Viewer::from_server_info(&json!({
+            "status": "server_info", "callerPrincipalId": "owner", "callerClientKey": "abc"
+        }));
+        assert_eq!(v.principal_id.as_deref(), Some("owner"));
+        assert_eq!(v.client_key.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn consecutive_same_sender_rows_share_a_run() {
+        let k = |s: &str| Some(s.to_owned());
+        let pos = run_positions(&[
+            (1, k("a")),
+            (2, k("a")),
+            (3, k("b")),
+            (4, None),
+            (5, k("b")),
+            (6, k("b")),
+            (7, k("b")),
+        ]);
+        let p = |uid| pos[&uid];
+        assert_eq!(
+            p(1),
+            RunPos {
+                first: true,
+                last: false
+            }
+        );
+        assert_eq!(
+            p(2),
+            RunPos {
+                first: false,
+                last: true
+            }
+        );
+        assert_eq!(
+            p(3),
+            RunPos {
+                first: true,
+                last: true
+            }
+        );
+        assert!(!pos.contains_key(&4));
+        assert_eq!(
+            p(5),
+            RunPos {
+                first: true,
+                last: false
+            }
+        );
+        assert_eq!(
+            p(6),
+            RunPos {
+                first: false,
+                last: false
+            }
+        );
+        assert_eq!(
+            p(7),
+            RunPos {
+                first: false,
+                last: true
+            }
+        );
+    }
+
+    #[test]
+    fn initials_and_hues_are_stable() {
+        assert_eq!(initial("priya"), "P");
+        assert_eq!(initial("  "), "?");
+        assert_eq!(person_hue("prn_x"), person_hue("prn_x"));
+    }
+}

@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::relay::{parse_relay, resolve_sender, split_images, Piece, Relay};
 use super::reveal::RevealReply;
+use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
 use super::tool::ToolCall;
 use crate::components::{Ico, Icon};
 use crate::state::timeline::{sent, Entry};
@@ -24,6 +25,9 @@ pub fn TimelineItem(
     /// The last row while the turn runs: the reply shows a live caret.
     #[prop(into)]
     streaming: Signal<bool>,
+    /// The row's render id; with a [`SenderCtx`] in context, user messages show their sender.
+    #[prop(optional)]
+    uid: Option<u64>,
 ) -> impl IntoView {
     // The row's kind never changes; its content does (streamed text, a tool call settling).
     let kind = entry.with_untracked(|e| e.kind().to_owned());
@@ -32,7 +36,13 @@ pub fn TimelineItem(
     match kind.as_str() {
         "user_message" => {
             let message_id = entry.with_untracked(|e| e.str("messageId").map(str::to_owned));
-            view! { <UserMessage text=text message_id=message_id /> }.into_any()
+            match (use_context::<SenderCtx>(), uid) {
+                (Some(ctx), Some(uid)) => {
+                    view! { <SentUserMessage entry=entry text=text message_id=message_id ctx=ctx uid=uid /> }
+                        .into_any()
+                }
+                _ => view! { <UserMessage text=text message_id=message_id /> }.into_any(),
+            }
         }
         "assistant_message" => view! {
             <div class="tl-reply m-enter">
@@ -103,6 +113,46 @@ pub fn TimelineItem(
             .into_any()
         }
         _ => ().into_any(),
+    }
+}
+
+/// A user turn in a chat that knows senders: placed by who sent it when the daemon stamped a
+/// sender, else the plain bubble (older daemons, provider history).
+#[component]
+fn SentUserMessage(
+    entry: ArcRwSignal<Entry>,
+    text: Signal<String>,
+    message_id: Option<String>,
+    ctx: SenderCtx,
+    uid: u64,
+) -> impl IntoView {
+    let e = entry.clone();
+    let sender = Memo::new(move |_| e.with(|e| Sender::of(&e.item)));
+    let timestamp = Memo::new(move |_| entry.with(|e| e.timestamp.clone()));
+    let pos = Signal::derive(move || {
+        ctx.runs.with(|r| {
+            r.get(&uid).copied().unwrap_or(RunPos {
+                first: true,
+                last: true,
+            })
+        })
+    });
+    let message_id = StoredValue::new(message_id);
+    move || {
+        let side = sender
+            .get()
+            .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)));
+        match side {
+            Some((side, s)) => view! {
+                <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
+                    <UserMessage text=text message_id=message_id.get_value() />
+                </SenderMessage>
+            }
+            .into_any(),
+            None => {
+                view! { <UserMessage text=text message_id=message_id.get_value() /> }.into_any()
+            }
+        }
     }
 }
 

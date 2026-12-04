@@ -123,7 +123,9 @@ fn served_hint() -> Option<String> {
     if !hint.is_object() {
         return None;
     }
-    let listen = js_sys::Reflect::get(&hint, &"listen".into()).ok()?.as_string()?;
+    let listen = js_sys::Reflect::get(&hint, &"listen".into())
+        .ok()?
+        .as_string()?;
     let listen = listen.trim();
     (!listen.is_empty()).then(|| listen.to_owned())
 }
@@ -240,7 +242,8 @@ fn client_config() -> ClientConfig {
         client_id: client_id(),
         client_type: inbound::HelloClientType::Browser,
         app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        device_name: None,
+        device_name: Some(crate::native::device_label()),
+        platform: Some(crate::native::platform().wire().to_owned()),
     }
 }
 
