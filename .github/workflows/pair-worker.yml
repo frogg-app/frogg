@@ -1,0 +1,43 @@
+name: Deploy pair.frogg.app
+
+# The public pairing page (deploy/pair-worker). Runs when the page's code changes on frogg-next,
+# on demand, or on a push to deploy/pair-worker (deploys that commit without a frogg-next push).
+on:
+  push:
+    branches: [frogg-next, deploy/pair-worker]
+    paths:
+      - "packages/server/src/server/pairing-code-page.ts"
+      - "packages/server/src/server/pair-worker/**"
+      - "packages/server/scripts/build-pair-worker.mjs"
+      - "deploy/pair-worker/**"
+      - "brands/frogg/**"
+      - ".github/workflows/pair-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pair-worker-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      ONNXRUNTIME_NODE_INSTALL: skip
+      LEFTHOOK: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node packages/server/scripts/build-pair-worker.mjs
+      - run: npx wrangler deploy --config deploy/pair-worker/wrangler.toml
+      - name: Smoke test
+        run: curl -fsS https://pair.frogg.app/code/invalid | grep -q 'Frogg'
