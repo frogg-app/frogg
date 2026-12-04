@@ -30,6 +30,9 @@ pub struct Hit {
     pub trigger: Trigger,
     pub channel_id: String,
     pub message_id: String,
+    /// The triage command will see this message (watched channel or a thread under it / joined),
+    /// so the listener can react 👀 on receipt. False for mentions elsewhere.
+    pub triaged: bool,
 }
 
 /// Message types that are people talking: DEFAULT and REPLY. Skips joins, pins, thread-created notices.
@@ -207,11 +210,18 @@ impl Filter {
         if !self.our_guild(m) || !self.allowed.contains(author_id?) {
             return None;
         }
+        let watched_parent = self
+            .parents
+            .get(channel)
+            .is_some_and(|p| self.channels.contains(p));
+        let in_thread = self.joined.contains(channel) || watched_parent;
+        let in_channel = self.channels.contains(channel);
         let hit = |trigger| {
             Some(Hit {
                 trigger,
                 channel_id: channel.to_owned(),
                 message_id: s(m, "id").unwrap_or_default().to_owned(),
+                triaged: in_channel || in_thread,
             })
         };
         let me = self.bot_id.as_deref();
@@ -222,7 +232,7 @@ impl Filter {
         if mentioned {
             return hit(Trigger::Mention);
         }
-        if self.channels.contains(channel) {
+        if in_channel {
             // A reply to another person is conversation, not a new item (same rule as discord.mjs).
             let replied_to_human = m
                 .get("referenced_message")
@@ -234,11 +244,7 @@ impl Filter {
                 hit(Trigger::Post)
             };
         }
-        let watched_parent = self
-            .parents
-            .get(channel)
-            .is_some_and(|p| self.channels.contains(p));
-        if self.joined.contains(channel) || watched_parent {
+        if in_thread {
             return hit(Trigger::ThreadReply);
         }
         None
@@ -290,6 +296,11 @@ mod tests {
     fn post_in_watched_channel() {
         let mut f = filter();
         assert_eq!(trig(&mut f, &msg(CHAN, ALICE)), Some(Trigger::Post));
+        assert!(
+            f.on_dispatch("MESSAGE_CREATE", &msg(CHAN, ALICE))
+                .unwrap()
+                .triaged
+        );
         assert_eq!(trig(&mut f, &msg(OTHER, ALICE)), None);
     }
 
@@ -339,8 +350,11 @@ mod tests {
         let mut m = msg(OTHER, ALICE);
         m["mentions"] = json!([{"id": BOT}]);
         assert_eq!(trig(&mut f, &m), Some(Trigger::Mention));
+        // Outside the triage channel: wakes dispatch but triage won't see it, so no 👀.
+        assert!(!f.on_dispatch("MESSAGE_CREATE", &m).unwrap().triaged);
         m["channel_id"] = json!(CHAN);
         assert_eq!(trig(&mut f, &m), Some(Trigger::Mention));
+        assert!(f.on_dispatch("MESSAGE_CREATE", &m).unwrap().triaged);
         m["author"]["id"] = json!(MALLORY);
         assert_eq!(trig(&mut f, &m), None);
     }

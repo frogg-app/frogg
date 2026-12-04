@@ -19,6 +19,9 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["c
 # ring as the TLS crypto provider: builds with a plain C toolchain everywhere (aws-lc-rs needs
 # cmake/nasm on Windows).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Direct use for the 👀 react REST call; both already come in through tokio-tungstenite.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

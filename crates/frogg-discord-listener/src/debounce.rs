@@ -74,6 +74,7 @@ mod tests {
             trigger,
             channel_id: "c".into(),
             message_id: id.to_string(),
+            triaged: true,
         }
     }
 

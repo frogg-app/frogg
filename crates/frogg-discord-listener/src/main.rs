@@ -1,12 +1,14 @@
 // frogg-discord-listener: holds a Discord Gateway connection for the frogg.discord plugin and runs a
 // command (default `node scripts/discord/discord.mjs dispatch`) when watched channels get new posts,
 // joined threads get replies, or the bot is @mentioned. Posts and replies are debounced; a mention
-// runs at once. One command runs at a time; hits during a run queue one more run.
+// runs at once. One command runs at a time; hits during a run queue one more run. Messages triage
+// will see get a 👀 react on receipt, before the debounce.
 
 mod config;
 mod debounce;
 mod filter;
 mod gateway;
+mod rest;
 
 use debounce::{Batch, Debouncer};
 use std::process::ExitCode;
@@ -77,6 +79,11 @@ async fn main() -> ExitCode {
         tokio::select! {
             Some(hit) = hit_rx.recv() => {
                 log!("{} in {} ({})", hit.trigger.as_str(), hit.channel_id, hit.message_id);
+                if hit.triaged {
+                    // 👀 on receipt, ahead of the debounce, so the author sees it was seen.
+                    let (c, m) = (hit.channel_id.clone(), hit.message_id.clone());
+                    tokio::spawn(rest::react_eyes(cfg.token.clone(), c, m));
+                }
                 deb.push(hit, std::time::Instant::now());
             }
             _ = tokio::time::sleep_until(due), if !running && deb.due().is_some() => {

@@ -17,6 +17,10 @@ system messages and other servers are ignored. Debounce: each post or reply push
 `listenerDebounceSeconds` (default 20), capped at 90 seconds after the first. One command runs at
 a time; hits during a run queue one more. A run is killed after 10 minutes.
 
+On receipt, before the debounce, the listener reacts 👀 on any message triage will see (posts,
+thread replies, and mentions in the triage channel or its threads), so the author sees at once that
+it was seen. `discord.mjs` replaces it with 🤔 / ✅ as the agent works. Mentions elsewhere get no react.
+
 ## Command
 
 Default `node scripts/discord/discord.mjs dispatch`, run in `listenerCwd` (or `--cwd`), no shell.
@@ -53,5 +57,6 @@ would add its model crates, a second TLS/zlib setup and a larger update surface 
 
 ## Develop
 
-`cargo test` (filter, debounce, config and close-code tests). `cargo run -- --settings FILE -- echo fired`
+`cargo test` (filter, debounce, config, REST and close-code tests). `cargo test -- --ignored live_eyes`
+with `DISCORD_BOT_TOKEN`, `LIVE_CHANNEL` and `LIVE_MESSAGE` adds a real 👀. `cargo run -- --settings FILE -- echo fired`
 connects for real.
