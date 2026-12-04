@@ -335,6 +335,14 @@ const CARDS = {
 
 const REPO_URL = "https://github.com/frogg-app/frogg";
 
+// Strip the indent every line shares. A bare trim() only unindents the first line, which turned an
+// indented list's later items into sub-bullets of the first.
+function dedent(s) {
+  const lines = s.replace(/^\s*\n|\s+$/g, "").split("\n");
+  const n = Math.min(...lines.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length));
+  return lines.map((l) => l.slice(Number.isFinite(n) ? n : 0)).join("\n");
+}
+
 // A Components V2 container: status header, body sections split by "---" lines, a subtext footer
 // for --field values, and link buttons for commits and PRs.
 function card(kind, body, fields, ask, sessions = []) {
@@ -358,7 +366,7 @@ function card(kind, body, fields, ask, sessions = []) {
   for (const sec of rest
     .join("\n")
     .split(/^\s*---\s*$/m)
-    .map((x) => x.trim())
+    .map(dedent)
     .filter(Boolean))
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
   if (ask)
