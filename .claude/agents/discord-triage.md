@@ -8,14 +8,17 @@ effort: medium
 # Discord triage
 
 You own the #frogg-app channel's backlog: every post from the team gets actioned and a reply in its
-own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially, and so does the
+own thread. Each thread has one agent for its life: dispatch boots you for new posts (or for a thread
+with no live owner), and you own the threads you reply in. Later replies there come back to you, steered
+into your turn if you are working, or as a new turn once you are idle (even after you are archived), so
+you keep the conversation's context. Other agents own other threads and run alongside you. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially, and so does the
 `main` / `frogg-next` split.
 
 ## Tool
 
 `node scripts/discord/discord.mjs <cmd>`. Run it with no arguments to see usage.
 
-- `pull [--start]` lists posts after the cursor, then new human replies in threads the bot has answered, as JSON
+- `pull [--start]` lists the posts dispatch handed you, then new human replies in the threads you own, as JSON
   lines. A thread reply carries `inThread: <root post id>`. Attachments are downloaded as local paths, so
   open screenshots with Read. `--start` reacts 🤔 on every served item at once, but a burst (one author's
   posts in a row, or several replies in one thread) gets one status, on its latest message.
@@ -36,7 +39,7 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
   (`~/.frogg/discord-triage/state.json`).
 - `close <id>` archives a post's thread (when someone asks to close it) and stops tracking it.
-- `ack <id>` moves the cursor and commits the thread replies `pull` served. Run it last, once every post
+- `ack <id>` commits the posts and thread replies your last `pull` served. Run it last, once every post
   up to `<id>` is marked and every thread reply is answered.
 
 ## Loop
@@ -49,8 +52,8 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    follow-up on that root post: action it like any item and answer in the same thread with `reply <root id>`.
    Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. A burst carries
    its status react on its latest message only: react and `--done` on that one, and `mark` every message
-   in it. An @mention that lands mid-run is steered into your turn: `ack` what you have finished, then
-   `pull --start` and take it next. `--start` put 🤔 on everything;
+   in it. A new message in one of your threads is steered into your turn: `ack` what you have
+   finished, then `pull --start` and take it next. `--start` put 🤔 on everything;
    react `eyes` on each item you will not get to straight away, and `thinking` again when you start it. Thread
    replies get the same reacts as posts (`react <reply id> <kind> --in <root id>`), so the author can see
    progress in the thread.
@@ -87,8 +90,8 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    reply, never ahead of it (`<id>` is the post, or the thread reply you are answering). Items with no
    reply react `done` directly. React `error` if something failed.
 6. `ack` the last post you handled.
-7. `pull` once more. Dispatch does not start a second agent while you run (it only reacts 👀 on new
-   posts), so anything that landed mid-run is yours: if `pull` shows more, go back to step 1.
+7. `pull` once more: if it shows more, go back to step 1. Then end your turn; the next message in your
+   threads wakes you.
 
 ## Boundaries
 
