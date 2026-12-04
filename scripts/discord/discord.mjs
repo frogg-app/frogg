@@ -712,6 +712,12 @@ async function reply(args) {
   // The status react comes off only once the reply is up, never ahead of it. The item is marked too (done, or needs-user
   // when the reply asks), unless the agent already marked it.
   if (doneId) {
+    // Every answered ask card in the thread settles on "✅ Answered", whichever item the status sat on.
+    for (const [askId, a] of Object.entries(loadState().asks ?? {}))
+      if (a.threadId === tid && askId !== last.id)
+        await api(`/channels/${tid}/messages/${askId}`)
+          .then((m) => cardStatus(tid, m, "clear"))
+          .catch(() => {});
     if (!loadState().ledger[doneId]?.status)
       mark(doneId, ask ? "needs-user" : "done");
     // The reply card is the outcome, so the item's status react is cleared rather than turned into ✅.
