@@ -2,8 +2,8 @@
 // Discord triage CLI for #frogg-app. Read posts, reply in per-message threads, track what's handled.
 // Used by the discord-triage agent (.claude/agents/discord-triage.md) and the triage timer.
 //
-//   discord.mjs pull [--all] [--limit N] [--start]  new posts after the cursor, then new replies in tracked
-//                                          threads, as JSON lines (attachments downloaded; thread replies carry
+//   discord.mjs pull [--all] [--limit N] [--start]  recovery view: open posts (by hand, posts after the cursor),
+//                                          then undelivered replies in tracked threads, as JSON lines (attachments downloaded; thread replies carry
 //                                          inThread); --start reacts 🤔 on every served item at once
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
 //   discord.mjs reply <msgId> [--title T] [--done <id>] [--ask "A|B|C"] <text|->  reply in <msgId>'s thread (created
@@ -18,11 +18,12 @@
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
 //   discord.mjs close <msgId>              archive <msgId>'s thread
-//   discord.mjs ack <msgId>                advance the cursor to <msgId> and commit the thread replies pull served
+//   discord.mjs ack [msgId]                close the caller's open posts (by hand: also move the cursor to msgId)
 //   discord.mjs status                     cursor + ledger
 //   discord.mjs dispatch [--dry-run]       route new messages: a thread reply or answer click goes to the
 //                                          agent that owns the thread (steered if busy, woken if idle or
-//                                          archived); new posts, and threads with no live owner, get a new agent
+//                                          archived); new posts, and threads with no live owner, get a new agent.
+//                                          The messages go into the agent's prompt; state commits only on delivery
 //
 // Env: DISCORD_BOT_TOKEN (else the frogg.discord plugin settings), FROGG_DISCORD_STATE_DIR.
 import {
@@ -140,8 +141,14 @@ async function download(m) {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, a.filename.replace(/[^\w.-]/g, "_"));
     if (!existsSync(file)) {
-      const res = await fetch(a.url);
-      writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+      // A failed fetch (expired CDN link) must not be cached as the file: write to a temp name, then rename.
+      const res = await fetch(a.url).catch(() => null);
+      if (!res?.ok) {
+        console.error(`attachment ${a.filename}: HTTP ${res?.status ?? "error"}; skipped`);
+        continue;
+      }
+      writeFileSync(`${file}.part`, Buffer.from(await res.arrayBuffer()));
+      renameSync(`${file}.part`, file);
     }
     out.push(file);
   }
@@ -220,24 +227,19 @@ async function pull(args) {
         .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
     : await fetchAfter(channelId, args.includes("--all") ? null : state.cursor, limit);
   const start = [];
-  const posts = [];
   for (const m of msgs) {
     if (m.author.bot) continue;
     const item = await summarise(m, state);
     console.log(JSON.stringify(item));
-    posts.push(m.id);
     // A re-pull mid-run serves items already handled but not yet acked; leave their reacts alone.
     if (!item.contextOnly && !state.ledger[m.id]?.status)
       start.push({ key: m.author.id, args: [m.id] });
   }
-  const seen = {};
   for (const [rootId, m] of await threadReplies(state, [], ME)) {
     console.log(JSON.stringify({ ...(await summarise(m, state)), inThread: rootId }));
-    seen[rootId] = m.id;
     if (!state.ledger[m.id]?.status)
       start.push({ key: `thread:${rootId}`, args: [m.id, "--in", rootId] });
   }
-  const picked = [];
   for (const a of await answers(state, settings().allowed, ME)) {
     console.log(
       JSON.stringify({
@@ -249,7 +251,6 @@ async function pull(args) {
         answer: a.label,
       }),
     );
-    picked.push(a.askId);
   }
   // --start: flip 👀 to 🤔 before the agent has read anything, so authors see work begin straight away.
   // A burst (one author's posts in a row, or replies in one thread) shows one status, on its latest message.
@@ -263,13 +264,6 @@ async function pull(args) {
       ),
     );
   }
-  // ack commits these, so a reply that lands mid-triage is served next time.
-  mutate((s) => {
-    s.pulled = {
-      ...s.pulled,
-      [ME ?? "cli"]: { threads: seen, asks: picked, posts },
-    };
-  });
 }
 
 // Latest message id per burst key, for items in id order.
@@ -464,8 +458,10 @@ async function reply(args) {
       agentId: after.ledger[msgId]?.agentId ?? ME ?? undefined,
     };
   });
-  // ✅ lands only once the reply is up, never ahead of it.
+  // ✅ lands only once the reply is up, never ahead of it. The item is marked too (done, or needs-user
+  // when the reply asks), unless the agent already marked it.
   if (doneId) {
+    if (!loadState().ledger[doneId]?.status) mark(doneId, ask ? "needs-user" : "done");
     await react(doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId]);
     // The final reply closes the whole thread's burst: any other message in it still showing a working
     // status (an earlier item, or one whose interim reply holds its react) is cleared, so only ✅ is left.
@@ -593,21 +589,17 @@ function mark(msgId, status, note) {
       note,
       at: new Date().toISOString(),
     };
+    delete state.ledger[msgId].open;
   });
 }
 
-// Commits what the caller's last pull served. An agent's posts were claimed (and the cursor moved) by
-// dispatch, so only a hand run moves the cursor.
+// Dispatch commits delivery itself, so ack only closes the caller's open posts (and, run by hand, moves
+// the channel cursor). Kept for older agents and manual recovery.
 function ack(msgId) {
   mutate((state) => {
     if (!ME && msgId && (!state.cursor || BigInt(msgId) > BigInt(state.cursor)))
       state.cursor = msgId;
-    const p = state.pulled?.[ME ?? "cli"] ?? {};
-    for (const [rootId, id] of Object.entries(p.threads ?? {}))
-      state.ledger[rootId] = { ...state.ledger[rootId], threadCursor: id };
-    for (const id of p.posts ?? []) if (state.ledger[id]) delete state.ledger[id].open;
-    for (const id of p.asks ?? []) if (state.asks?.[id]) state.asks[id].answered = true;
-    if (state.pulled) delete state.pulled[ME ?? "cli"];
+    for (const v of Object.values(state.ledger)) if (!ME || v.agentId === ME) delete v.open;
   });
 }
 
@@ -669,46 +661,74 @@ async function seen(channelId, msgId) {
 
 // Routes new messages to agents. Each thread belongs to one agent, which keeps its context: a reply goes
 // to that agent (steered into its turn if it is working, a new turn if it is idle or archived). Only a new
-// post, or a thread with no live owner, boots a new agent. Every message is sent once.
+// post, or a thread with no live owner, boots a new agent. The messages themselves go into the agent's
+// conversation, and state is committed only once that delivery succeeded, so a failure is retried next run.
 async function dispatch(args) {
   const dry = args.includes("--dry-run");
+  daemon().catch(() => {}); // ~1s import, overlapped with the Discord reads
+  if (!dry) await migrateSent();
+  // The listener's trigger is coalesced while a run is active, so keep going until a pass finds nothing.
+  for (let pass = 0; pass < 5; pass++) if (!(await dispatchPass(dry, pass === 0)) || dry) break;
+  if (!dry) await reapIdle();
+}
+
+// Older dispatch tracked delivery in a "sent" list and left the commit to the agent's ack. Commit what it
+// already delivered into the cursors, so nothing is sent twice, then drop the old bookkeeping.
+async function migrateSent() {
+  const state = loadState();
+  if (!state.sent && !state.pulled && !state.steered) return;
+  const old = new Set(state.sent ?? state.steered ?? []);
+  const [replies, picked] = await Promise.all([threadReplies(state), answers(state)]);
+  mutate((s) => {
+    // Oldest first, and only up to the first reply that was never sent, so none is skipped.
+    const blocked = new Set();
+    for (const [rootId, m] of replies) {
+      if (blocked.has(rootId) || !old.has(m.id)) {
+        blocked.add(rootId);
+        continue;
+      }
+      s.ledger[rootId] = { ...s.ledger[rootId], threadCursor: m.id };
+    }
+    for (const a of picked)
+      if (old.has(`answer:${a.askId}`) && s.asks?.[a.askId]) s.asks[a.askId].answered = true;
+    delete s.sent;
+    delete s.steered;
+    delete s.pulled;
+  });
+}
+
+// One read-route-deliver pass. Returns whether it found anything to deliver.
+async function dispatchPass(dry, sweep) {
   const { channelId, allowed } = settings();
   const state = loadState();
-  daemon().catch(() => {}); // ~1s import, overlapped with the Discord reads
   const [channel, replies, picked] = await Promise.all([
     fetchAfter(channelId, state.cursor),
     threadReplies(state, allowed),
     answers(state, allowed),
-    dry ? null : sweepClosed(state).catch((e) => console.error(`sweep: ${e.message}`)),
+    dry || !sweep ? null : sweepClosed(state).catch((e) => console.error(`sweep: ${e.message}`)),
   ]);
-  const sent = new Set(state.sent ?? state.steered ?? []);
+  // A post already handed to an agent (the cursor stopped before an earlier failure) is not sent twice.
   const human = channel.filter(
-    (m) => !m.author.bot && (!allowed.length || allowed.includes(m.author.id)),
+    (m) =>
+      !m.author.bot &&
+      (!allowed.length || allowed.includes(m.author.id)) &&
+      !state.ledger[m.id]?.agentId,
   );
   // One job per target: an existing thread owner, or a new agent for one author's posts.
   const jobs = new Map();
   const job = (key, init) =>
-    jobs.get(key) ?? jobs.set(key, { msgs: [], heads: [], ...init }).get(key);
+    jobs.get(key) ??
+    jobs
+      .set(key, { posts: [], context: [], replies: [], answers: [], heads: [], ...init })
+      .get(key);
+  const threadJob = (rootId) =>
+    job(`thread:${rootId}`, { owner: state.ledger[rootId]?.agentId, roots: [rootId] });
   for (const [rootId, m] of replies) {
-    if (sent.has(m.id)) continue;
-    const j = job(`thread:${rootId}`, {
-      owner: state.ledger[rootId]?.agentId,
-      roots: [rootId],
-    });
-    j.msgs.push(m.id);
-    j.replies = [...(j.replies ?? []), [rootId, m]];
+    const j = threadJob(rootId);
+    j.replies.push([rootId, m]);
     j.heads = [{ channel: state.ledger[rootId]?.threadId ?? rootId, id: m.id }];
   }
-  for (const a of picked) {
-    const id = `answer:${a.askId}`;
-    if (sent.has(id)) continue;
-    const j = job(`thread:${a.rootId}`, {
-      owner: state.ledger[a.rootId]?.agentId,
-      roots: [a.rootId],
-    });
-    j.msgs.push(id);
-    j.answers = [...(j.answers ?? []), a];
-  }
+  for (const a of picked) threadJob(a.rootId).answers.push(a);
   // A follow-up from the same author to a post whose agent hasn't opened a thread yet joins that agent.
   const pending = Object.entries(state.ledger).filter(
     ([, v]) => v.open && v.agentId && !v.threadId,
@@ -717,62 +737,71 @@ async function dispatch(args) {
     if (replyToUser(m)) continue;
     const prior = pending.findLast(([, v]) => v.authorId === m.author.id);
     const j = prior
-      ? job(`thread:${prior[0]}`, {
-          owner: prior[1].agentId,
-          roots: [prior[0]],
-        })
+      ? threadJob(prior[0])
       : job(`post:${m.author.id}`, { roots: [], title: text(m) });
-    j.msgs.push(m.id);
-    j.posts = [...(j.posts ?? []), m];
+    j.posts.push(m);
     j.heads = [{ channel: channelId, id: m.id }];
   }
-  // Replies to another person are context for the post they answer, else for this batch's first new agent.
-  const all = [...jobs.values()];
+  // A reply to another person is context for what it answers: a post in this batch, else the thread of
+  // the post it quotes, else this batch's first new agent. With none of those it waits for the next run.
+  const held = [];
   for (const m of human.filter(replyToUser)) {
     const ref = m.referenced_message.id;
-    const j = all.find((x) => x.posts?.some((p) => p.id === ref)) ?? all.find((x) => x.posts);
-    if (j) j.posts = [...(j.posts ?? []), m];
+    const all = [...jobs.values()];
+    const j =
+      all.find((x) => x.posts.some((p) => p.id === ref)) ??
+      (state.ledger[ref]?.agentId ? threadJob(ref) : null) ??
+      all.find((x) => x.posts.length && !x.owner);
+    if (j) j.context.push(m);
+    else held.push(m.id);
   }
-  for (const [k, j] of jobs) if (!j.msgs.length) jobs.delete(k);
-  if (!jobs.size) {
-    if (channel.length && !dry)
-      mutate((s) => {
-        s.cursor = channel.at(-1).id;
-      });
-    await reapIdle();
-    return console.log("nothing new");
-  }
+  for (const [k, j] of jobs)
+    if (!j.posts.length && !j.replies.length && !j.answers.length) jobs.delete(k);
   if (dry) {
     for (const [k, j] of jobs)
-      console.log(`${k}: ${j.owner ?? "new agent"} <- ${j.msgs.join(", ")}`);
-    return;
+      console.log(`${k}: ${j.owner ?? "new agent"}\n${await render(j, state)}`);
+    return jobs.size > 0;
   }
-  // The messages go straight into the agent's conversation, so it never has to fetch them itself.
-  for (const j of jobs.values()) j.lines = await serveLines(j, state);
-  // One message per agent, even when it owns several threads with news.
-  const byOwner = new Map();
-  for (const j of jobs.values())
-    if (j.owner) byOwner.set(j.owner, [...(byOwner.get(j.owner) ?? []), ...j.lines]);
-  const woken = new Map();
-  const results = await Promise.all(
-    [...jobs].map(async ([key, j]) => {
-      const live = j.owner ? await agentStatus(j.owner) : null;
-      if (live) {
-        // Claim first so the agent's ack commits these messages.
-        claim(j, j.owner);
+  // Render every job first, then send one message per live owner, so its threads' news arrive together.
+  const entries = [...jobs];
+  for (const [, j] of entries) {
+    j.body = await render(j, state);
+    j.images = await imagesOf(j, state);
+  }
+  const owners = new Map();
+  await Promise.all(
+    [...new Set(entries.map(([, j]) => j.owner).filter(Boolean))].map(async (id) =>
+      owners.set(id, await agentStatus(id)),
+    ),
+  );
+  const sends = new Map();
+  for (const [, j] of entries)
+    if (owners.get(j.owner)) sends.set(j.owner, [...(sends.get(j.owner) ?? []), j]);
+  const sent = new Map(
+    [...sends].map(([id, js]) => [
+      id,
+      steer(
+        id,
+        wake(js.map((j) => j.body)),
+        js.flatMap((j) => j.images),
+      ).then(
+        () => true,
+        (e) => (console.error(`steer ${id}: ${e.message}; spawning new agents`), false),
+      ),
+    ]),
+  );
+  const results = await Promise.allSettled(
+    entries.map(async ([key, j]) => {
+      const live = owners.get(j.owner);
+      if (live && (await sent.get(j.owner))) {
+        commit(j, j.owner);
         const busy = live === "running" || live === "initializing";
-        if (!woken.has(j.owner)) woken.set(j.owner, steer(j.owner, wake(byOwner.get(j.owner))));
-        try {
-          await Promise.all([
-            woken.get(j.owner),
-            ...j.heads.map((h) =>
-              busy ? seen(h.channel, h.id) : setReact(h.channel, h.id, "thinking"),
-            ),
-          ]);
-          return `${busy ? "steered" : "woke"} ${j.owner} (${key})`;
-        } catch (e) {
-          console.error(`${key}: ${j.owner}: ${e.message}; spawning a new agent`);
-        }
+        await Promise.all(
+          j.heads.map((h) =>
+            busy ? seen(h.channel, h.id) : setReact(h.channel, h.id, "thinking"),
+          ),
+        ).catch((e) => console.error(`${key}: react: ${e.message}`));
+        return `${busy ? "steered" : "woke"} ${j.owner} (${key})`;
       }
       const topic =
         j.title ??
@@ -780,89 +809,123 @@ async function dispatch(args) {
           (t) => t.name,
           () => null,
         ));
-      const agent = await spawn(firstPrompt(j), topic);
-      claim(j, agent.id);
+      const agent = await spawn(firstPrompt(j, j.body), topic, j.images);
+      commit(j, agent.id);
       await Promise.all(j.heads.map((h) => setReact(h.channel, h.id, "thinking"))).catch((e) =>
         console.error(`${key}: thinking react failed: ${e.message}`),
       );
       return `spawned ${agent.id} (${key})`;
     }),
   );
-  console.log(results.join("\n"));
-  await reapIdle();
-}
-
-// The JSON lines pull would print for a job: posts, then thread replies, then answer clicks.
-async function serveLines(j, state) {
-  const lines = [];
-  for (const m of j.posts ?? []) lines.push(await summarise(m, state));
-  for (const [rootId, m] of j.replies ?? [])
-    lines.push({ ...(await summarise(m, state)), inThread: rootId });
-  for (const a of j.answers ?? [])
-    lines.push({
-      type: "answer",
-      id: a.askId,
-      inThread: a.rootId,
-      author: a.author,
-      choice: a.emoji,
-      answer: a.label,
+  // The channel cursor stops before the first post that wasn't delivered (or is held), so it is retried.
+  const keys = entries.map(([k]) => k);
+  const failed = results.flatMap((r, i) => {
+    if (r.status === "fulfilled") return [];
+    console.error(`${keys[i]}: ${r.reason?.message ?? r.reason}`);
+    const j = jobs.get(keys[i]);
+    return [...j.posts, ...j.context].map((m) => m.id);
+  });
+  const stop = [...failed, ...held].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1))[0];
+  const upTo = channel.filter((m) => !stop || BigInt(m.id) < BigInt(stop)).at(-1)?.id;
+  if (upTo)
+    mutate((s) => {
+      if (!s.cursor || BigInt(upTo) > BigInt(s.cursor)) s.cursor = upTo;
     });
-  return lines.map((l) => JSON.stringify(l));
+  const done = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  console.log(done.length ? done.join("\n") : "nothing new");
+  return done.length > 0;
 }
 
-const MESSAGES = (lines) =>
-  [
-    "Messages (the same JSON lines `pull` prints; attachments are local paths, open them with Read):",
-    "```jsonl",
-    ...lines,
-    "```",
-    "Their status react is already 🤔. Do not run `pull` for these; `ack` commits them once handled.",
-  ].join("\n");
+const hhmm = (ts) => (ts ? new Date(ts).toISOString().slice(11, 16) : "");
+const indent = (s) => s.replace(/\n/g, "\n  ");
 
-const wake = (lines) =>
+// One readable block per message: the ids the agent needs for reply/react, who said what, and the
+// local path of each attachment (images are also attached to the prompt itself).
+async function line(m, state, { rootId, context } = {}) {
+  const head = rootId
+    ? `[reply ${m.id} in thread ${rootId}]`
+    : context
+      ? `[context ${m.id}, replying to ${m.referenced_message?.author?.username ?? "someone"}]`
+      : `[post ${m.id}]`;
+  const files = (await download(m)).map((f) => `\n  ${isImage(f) ? "image" : "file"}: ${f}`);
+  return `${head} ${m.author.username} ${hhmm(m.timestamp)} UTC:\n  ${indent(text(m) || "(no text)")}${files.join("")}`;
+}
+
+async function render(j, state) {
+  const out = [];
+  for (const m of j.posts) out.push(await line(m, state));
+  for (const m of j.context) out.push(await line(m, state, { context: true }));
+  for (const [rootId, m] of j.replies) out.push(await line(m, state, { rootId }));
+  for (const a of j.answers)
+    out.push(
+      `[answer to ask ${a.askId} in thread ${a.rootId}] ${a.author} picked ${a.emoji} "${a.label}"`,
+    );
+  return out.join("\n");
+}
+
+const isImage = (f) => /\.(png|jpe?g|gif|webp)$/i.test(f);
+const MIME = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+// Screenshots go in as images, so the agent sees them without a Read. Large files stay path-only.
+async function imagesOf(j, state) {
+  const msgs = [...j.posts, ...j.context, ...j.replies.map(([, m]) => m)];
+  const out = [];
+  for (const m of msgs)
+    for (const f of await download(m)) {
+      if (!isImage(f) || statSync(f).size > 4_000_000) continue;
+      out.push({
+        data: readFileSync(f).toString("base64"),
+        mimeType: MIME[f.split(".").pop().toLowerCase()],
+      });
+    }
+  return out;
+}
+
+const HOWTO =
+  "Ids in brackets are what `reply`, `react` and `mark` take; `reply --done` / `--ask` also mark the item. The status react is already 🤔.";
+
+const wake = (bodies) =>
   [
     "New messages in your #frogg-app thread(s). Finish anything mid-edit, then handle them.",
-    MESSAGES(lines),
+    "",
+    ...bodies,
+    "",
+    HOWTO,
   ].join("\n");
 
-const firstPrompt = (j) =>
+const firstPrompt = (j, body) =>
   [
     "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.",
-    j.posts?.length
-      ? `You own ${j.posts.filter((m) => !replyToUser(m)).length} new #frogg-app post(s) and the thread you open for them.`
+    j.posts.length
+      ? `You own ${j.posts.length} new #frogg-app post(s) and the thread you open for them.`
       : "You now own an existing #frogg-app thread that an earlier agent answered; read it with `thread <id>` before replying.",
-    MESSAGES(j.lines),
+    "",
+    body,
+    "",
+    HOWTO,
   ].join("\n");
 
-// Hands a job's messages to an agent: its posts open in the ledger for that agent's pull, its threads owned
-// by it, every message marked sent, and the cursor past the posts.
-function claim(j, agentId) {
+// Records a delivered job: its posts open in the ledger for that agent, its threads owned by it, thread
+// cursors past the delivered replies, answered asks closed. Runs only after the agent has the messages.
+function commit(j, agentId) {
   mutate((s) => {
-    for (const m of j.posts ?? [])
-      s.ledger[m.id] = {
-        ...s.ledger[m.id],
-        agentId,
-        open: true,
-        authorId: m.author.id,
-      };
+    for (const m of j.posts)
+      s.ledger[m.id] = { ...s.ledger[m.id], agentId, open: true, authorId: m.author.id };
+    for (const m of j.context)
+      s.ledger[m.id] = { ...s.ledger[m.id], agentId, status: s.ledger[m.id]?.status ?? "skip" };
     for (const r of j.roots) s.ledger[r] = { ...s.ledger[r], agentId };
-    s.sent = [...(s.sent ?? s.steered ?? []), ...j.msgs].slice(-500);
-    delete s.steered;
-    for (const m of j.posts ?? [])
-      if (!s.cursor || BigInt(m.id) > BigInt(s.cursor)) s.cursor = m.id;
-    // Merged with anything served but not yet acked, so a steer mid-run is committed by the next ack.
-    const p = s.pulled?.[agentId] ?? {};
-    const threads = { ...p.threads };
-    for (const [rootId, m] of j.replies ?? [])
-      if (!threads[rootId] || BigInt(m.id) > BigInt(threads[rootId])) threads[rootId] = m.id;
-    s.pulled = {
-      ...s.pulled,
-      [agentId]: {
-        threads,
-        asks: [...(p.asks ?? []), ...(j.answers ?? []).map((a) => a.askId)],
-        posts: [...(p.posts ?? []), ...(j.posts ?? []).map((m) => m.id)],
-      },
-    };
+    for (const [rootId, m] of j.replies) {
+      const cur = s.ledger[rootId]?.threadCursor;
+      if (!cur || BigInt(m.id) > BigInt(cur))
+        s.ledger[rootId] = { ...s.ledger[rootId], threadCursor: m.id };
+    }
+    for (const a of j.answers) if (s.asks?.[a.askId]) s.asks[a.askId].answered = true;
   });
 }
 
@@ -903,7 +966,7 @@ async function rename(agentId, name) {
   }
 }
 
-async function spawn(prompt, topic) {
+async function spawn(prompt, topic, images = []) {
   const c = await daemon();
   const short = String(topic ?? "")
     .split("\n")[0]
@@ -918,6 +981,7 @@ async function spawn(prompt, topic) {
     title: short ? agentName(short) : "Discord triage",
     labels: { role: TRIAGE_ROLE },
     initialPrompt: prompt,
+    ...(images.length ? { images } : {}),
     modeId: "bypassPermissions",
     providerAccountId: paz(),
   };
@@ -941,9 +1005,18 @@ async function spawn(prompt, topic) {
   return agent;
 }
 
-async function steer(agentId, text) {
+async function steer(agentId, text, images = []) {
   const c = await daemon();
-  await c.sendAgentMessage(agentId, text, { activeTurnBehavior: "steer" });
+  try {
+    await c.sendAgentMessage(agentId, text, {
+      activeTurnBehavior: "steer",
+      ...(images.length ? { images } : {}),
+    });
+  } catch (e) {
+    if (!images.length) throw e;
+    console.error(`steer ${agentId} with images: ${e.message}; sending text only`);
+    await c.sendAgentMessage(agentId, text, { activeTurnBehavior: "steer" });
+  }
 }
 
 // Finished triage agents hold a ~250MB provider process each. Archive them: a new message to an archived

@@ -1,9 +1,9 @@
 [Unit]
-Description=Check #frogg-app for new posts every 15 minutes
+Description=Backstop for the frogg.discord listener: dispatch #frogg-app hourly
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=15min
+OnUnitActiveSec=60min
 Persistent=true
 
 [Install]

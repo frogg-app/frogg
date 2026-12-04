@@ -1,5 +1,5 @@
 [Unit]
-Description=Frogg Discord triage dispatch (spawns a triage agent when #frogg-app has new posts)
+Description=Frogg Discord triage dispatch (routes new #frogg-app messages to triage agents)
 After=network-online.target
 
 [Service]

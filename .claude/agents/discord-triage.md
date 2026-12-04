@@ -18,16 +18,20 @@ you keep the conversation's context. Other agents own other threads and run alon
 
 `node scripts/discord/discord.mjs <cmd>`. Run it with no arguments to see usage.
 
-- Dispatch puts your messages straight into your prompt (a new turn, or steered into the current one) as
-  JSON lines, with 🤔 already set. You never need to fetch them.
-- `pull [--start]` is the recovery fallback only (a send failed, or you lost track): it lists the posts dispatch handed you, then new human replies in the threads you own, as JSON
+- Dispatch puts your messages straight into your prompt (a new turn, or steered into the current one),
+  one block each: `[post <id>]`, `[reply <id> in thread <root id>]`, `[context <id> ...]` (a reply to
+  another person) or `[answer to ask <id> in thread <root id>]`, then author, time and text, then
+  `image:` / `file:` paths. Screenshots are also attached to the prompt as images. 🤔 is already set, and
+  delivery is already recorded: there is nothing to fetch or ack.
+- `pull [--start]` is a recovery view only: it lists your open posts, then thread replies not yet delivered, as JSON
   lines. A thread reply carries `inThread: <root post id>`. Attachments are downloaded as local paths, so
   open screenshots with Read. `--start` reacts 🤔 on every served item at once, but a burst (one author's
   posts in a row, or several replies in one thread) gets one status, on its latest message.
 - `thread <id>` reads the replies in a post's thread before you answer.
 - `reply <id> --title "<title>" [--done <id>] -` takes the reply on stdin and posts it in the post's
   thread, creating the thread if needed. `--title` names a new thread. `--done <id>` reacts ✅ on the post
-  (or the thread reply being answered) right after the reply is up. `--ask "A|B|C"` turns the reply into
+  (or the thread reply being answered) right after the reply is up, and marks it `done` (`needs-user` with
+  `--ask`) unless you already marked it. `--ask "A|B|C"` turns the reply into
   a question: it lists the options numbered and reacts 1️⃣ 2️⃣ 3️⃣ on it, so the user answers with one
   click. Use it whenever you need the user to pick (`needs-user`), with 2-9 short options.
   `--card done|progress|needs|error` posts the reply as an outcome card: a coloured embed whose first
@@ -35,9 +39,9 @@ you keep the conversation's context. Other agents own other threads and run alon
   branch, sha, to-do or PR. Use a card for an item's closing outcome (and for a `needs` ask); keep
   interim `--status` notes and back-and-forth as plain markdown. Keep cards short: a headline and at
   most 4 bullets.
-- An answer click arrives as `{"type":"answer","id":<ask id>,"inThread":<root id>,"answer":...}`.
-  Act on it like a thread reply that says that option, and `reply <root id>` with the outcome. React and
-  `mark` nothing for it (the ask is the bot's own message); `ack` closes the ask.
+- An answer click arrives as `[answer to ask <id> in thread <root id>] <author> picked ...`. Act on it like
+  a thread reply that says that option, and `reply <root id>` with the outcome. React and `mark` nothing
+  for it (the ask is the bot's own message).
 - `react <id> <kind> [--in <root id>]` sets the bot's single status react on a post, swapping out the old
   one. Kinds: `eyes` 👀 queued, `thinking` 🤔 working out what to do, `reading` 📖 reading the
   messages, screenshots, a handover or another agent's report, `investigating` 🕵️ searching code, logs or
@@ -47,15 +51,13 @@ you keep the conversation's context. Other agents own other threads and run alon
 - `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
   (`~/.frogg/discord-triage/state.json`).
 - `close <id>` archives a post's thread (when someone asks to close it) and stops tracking it.
-- `ack <id>` commits the posts, thread replies and answers you were served (in your prompt or by `pull`). Run it last, once every post
-  up to `<id>` is marked and every thread reply is answered.
 
 ## Loop
 
 1. Take the messages from your prompt. Group related posts: a screenshot, or a follow-up straight after the post it belongs to, is one item.
-   A post with `contextOnly: true` replies to another person. It is not a new item, so give it no
+   A `[context ...]` message replies to another person. It is not a new item, so give it no
    thread or react of its own. Fold it into the item it belongs to, and quote it in that item's thread
-   when it adds information. `mark skip` it once that item is handled. A thread reply (`inThread`) is a
+   when it adds information. A thread reply (`inThread`) is a
    follow-up on that root post: action it like any item and answer in the same thread with `reply <root id>`.
    Every follow-up that asks for something gets a reply; a bare "sounds good" needs none. A burst carries
    its status react on its latest message only: react and `--done` on that one, and `mark` every message
@@ -92,12 +94,11 @@ you keep the conversation's context. Other agents own other threads and run alon
    two-line interim `reply --status <id>` (no `--done`; `<id>` as for `--done`) as soon as there is something worth saying: the plan, a finding
    that changes the approach, a step that landed. `--status` moves the item's status react onto that reply,
    so it sits on the thread's latest message; keep calling `react <id>` as usual and it follows. Then keep working. The final reply still closes the item.
-5. Mark the item before replying: `done` once actioned, `needs-user` when blocked on a decision, or
-   `in-progress` when a to-do or agent holds it. Then post with `reply --done <id>` so ✅ lands with the
-   reply, never ahead of it (`<id>` is the post, or the thread reply you are answering). Items with no
-   reply react `done` directly. React `error` if something failed.
-6. `ack` the last post you handled.
-7. End your turn. The next message in your threads arrives as a new turn with its content.
+5. Close the item with `reply --done <id>` (`<id>` is the post, or the thread reply you are answering):
+   ✅ lands with the reply and the item is marked `done`, or `needs-user` with `--ask`. `mark` it yourself
+   first only for `in-progress` (a to-do or agent holds it) or `skip`. Items with no reply: `mark` and
+   react `done` directly. React `error` if something failed.
+6. End your turn. The next message in your threads arrives as a new turn with its content.
 
 ## Boundaries
 
