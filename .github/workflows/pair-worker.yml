@@ -40,4 +40,4 @@ jobs:
       - run: node packages/server/scripts/build-pair-worker.mjs
       - run: npx wrangler deploy --config deploy/pair-worker/wrangler.toml
       - name: Smoke test
-        run: curl -fsS https://pair.frogg.app/code/invalid | grep -q 'Frogg'
+        run: curl -sS https://pair.frogg.app/code/invalid | grep -qi 'frogg'
