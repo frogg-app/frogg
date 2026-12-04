@@ -3,6 +3,9 @@
 // ask button disabled, the picked one green (no emoji) and its custom_id rewritten to
 // `ask:<i>:<username>`, so the message records the answer for discord.mjs to read. Anyone else gets
 // a private "not yours" note and the ask stays open.
+//
+// Multiple-choice asks are a string select (custom_id `askm`). Submitting it closes the select the same
+// way: disabled, the picked options kept as defaults, custom_id rewritten to `askm:<i,j>:<username>`.
 
 use crate::filter::{Hit, Trigger};
 use serde_json::{json, Value};
@@ -36,8 +39,8 @@ pub fn on_interaction(d: &Value, allowed: &HashSet<String>) -> Option<Click> {
         return None;
     }
     let picked = d.pointer("/data/custom_id").and_then(Value::as_str)?;
-    let index = picked.strip_prefix("ask:")?;
-    if index.contains(':') {
+    let multi = picked == "askm";
+    if !multi && picked.strip_prefix("ask:").is_none_or(|i| i.contains(':')) {
         return None;
     }
     let user = d
@@ -60,7 +63,16 @@ pub fn on_interaction(d: &Value, allowed: &HashSet<String>) -> Option<Click> {
         });
     }
     let mut components = message.get("components").cloned().unwrap_or(json!([]));
-    close(&mut components, picked, username);
+    if multi {
+        let values: Vec<&str> = d
+            .pointer("/data/values")
+            .and_then(Value::as_array)
+            .map(|v| v.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        close_select(&mut components, &values, username);
+    } else {
+        close(&mut components, picked, username);
+    }
     let mut data = json!({ "components": components });
     let flags = message.get("flags").and_then(Value::as_u64).unwrap_or(0);
     if flags & IS_COMPONENTS_V2 != 0 {
@@ -79,6 +91,36 @@ pub fn on_interaction(d: &Value, allowed: &HashSet<String>) -> Option<Click> {
             channel_id: channel,
         }),
     })
+}
+
+/// Disables the `askm` select under `v`, keeps `values` as its defaults and records them with `username`.
+pub fn close_select(v: &mut Value, values: &[&str], username: &str) {
+    match v {
+        Value::Array(items) => items.iter_mut().for_each(|c| close_select(c, values, username)),
+        Value::Object(o) => {
+            if o.get("type").and_then(Value::as_u64) == Some(3)
+                && o.get("custom_id").and_then(Value::as_str) == Some("askm")
+            {
+                o.insert("disabled".into(), json!(true));
+                o.insert(
+                    "custom_id".into(),
+                    json!(format!("askm:{}:{username}", values.join(","))),
+                );
+                if let Some(Value::Array(opts)) = o.get_mut("options") {
+                    for opt in opts {
+                        let on = opt
+                            .get("value")
+                            .and_then(Value::as_str)
+                            .is_some_and(|x| values.contains(&x));
+                        opt["default"] = json!(on);
+                    }
+                }
+            } else if let Some(c) = o.get_mut("components") {
+                close_select(c, values, username);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Disables every ask button under `v` and marks `picked` as chosen by `username`.
@@ -160,6 +202,36 @@ mod tests {
             (hit.channel_id.as_str(), hit.message_id.as_str()),
             ("c1", "m1")
         );
+    }
+
+    #[test]
+    fn multi_select_records_every_pick() {
+        let d = json!({
+            "id": "i1", "token": "tok", "type": 3, "channel_id": "c1",
+            "data": {"custom_id": "askm", "component_type": 3, "values": ["0", "2"]},
+            "member": {"user": {"id": ALICE, "username": "alice"}},
+            "message": {"id": "m1", "flags": 1 << 15, "components": [
+                {"type": 17, "components": [
+                    {"type": 1, "components": [
+                        {"type": 3, "custom_id": "askm", "max_values": 3, "options": [
+                            {"label": "A", "value": "0"},
+                            {"label": "B", "value": "1"},
+                            {"label": "C", "value": "2"},
+                        ]},
+                    ]},
+                ]},
+            ]},
+        });
+        let c = on_interaction(&d, &allowed()).unwrap();
+        let sel = &c.reply["data"]["components"][0]["components"][0]["components"][0];
+        assert_eq!(sel["custom_id"], "askm:0,2:alice");
+        assert_eq!(sel["disabled"], true);
+        assert_eq!(sel["options"][0]["default"], true);
+        assert_eq!(sel["options"][1]["default"], false);
+        assert!(c.hit.is_some());
+        let mut done = d.clone();
+        done["data"]["custom_id"] = json!("askm:0:bob");
+        assert!(on_interaction(&done, &allowed()).is_none());
     }
 
     #[test]
