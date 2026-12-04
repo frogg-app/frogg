@@ -1,0 +1,94 @@
+---
+// https://frogg.app/open/h/<serverId>/agent/<agentId> → frogg://h/<serverId>/agent/<agentId>.
+// public/_redirects rewrites every /open/* path to this page; the script below
+// validates the path (src/lib/open-link.ts) and hands it to the app.
+import { Image } from "astro:assets";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import logo from "../../assets/brand/frogg-logo.png";
+---
+
+<SiteLayout title="Open in Frogg" description="Open this Frogg session in the Frogg app." noindex>
+  <section class="open" data-state="pending">
+    <div class="glow" aria-hidden="true"></div>
+    <Image src={logo} alt="" width={120} height={94} densities={[1, 2]} loading="eager" class="frog" />
+    <h1 data-title>Opening Frogg…</h1>
+    <p class="lead" data-lead>If nothing happens, open the session yourself or install Frogg first.</p>
+    <div class="actions">
+      <a class="btn btn-primary" data-open hidden>Open in Frogg</a>
+      <a class="btn" href="/#download">Get Frogg</a>
+    </div>
+    <p class="help">Links only open on a device where Frogg is installed and paired with this session's server.</p>
+  </section>
+</SiteLayout>
+
+<script>
+  import { parseOpenPath } from "../../lib/open-link";
+
+  const section = document.querySelector<HTMLElement>(".open");
+  const button = document.querySelector<HTMLAnchorElement>("[data-open]");
+  const title = document.querySelector<HTMLElement>("[data-title]");
+  const lead = document.querySelector<HTMLElement>("[data-lead]");
+  const target = parseOpenPath(location.pathname);
+
+  if (target && button) {
+    button.href = target.deepLink;
+    button.hidden = false;
+    location.replace(target.deepLink);
+  } else {
+    if (section) section.dataset.state = "invalid";
+    if (title) title.textContent = "This link isn't a Frogg session.";
+    if (lead) lead.textContent = "Frogg links look like frogg.app/open/h/<server>/agent/<agent>.";
+  }
+</script>
+
+<style>
+  .open {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    text-align: center;
+    padding: clamp(4rem, 12vw, 8rem) var(--site-pad) 2rem;
+    isolation: isolate;
+  }
+  .glow {
+    position: absolute;
+    top: 2rem;
+    left: 50%;
+    width: 34rem;
+    height: 22rem;
+    margin-left: -17rem;
+    z-index: -1;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, var(--frogg-accent-glow), transparent);
+    opacity: 0.5;
+  }
+  .frog {
+    width: 120px;
+    height: auto;
+  }
+  h1 {
+    margin: 1rem 0 0;
+    font-size: clamp(2rem, 6vw, 3.25rem);
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+  .lead {
+    margin: 1rem 0 0;
+    max-width: 32rem;
+    color: var(--frogg-text-muted);
+    font-size: 1.1rem;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-top: 2rem;
+  }
+  .help {
+    margin: 2rem 0 0;
+    max-width: 32rem;
+    font-size: 0.9rem;
+    color: var(--frogg-text-faint);
+  }
+</style>

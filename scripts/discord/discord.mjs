@@ -22,6 +22,8 @@
 //   discord.mjs close <msgId>              archive <msgId>'s thread
 //   discord.mjs ack [msgId]                close the caller's open posts (by hand: also move the cursor to msgId)
 //   discord.mjs status                     cursor + ledger
+//   discord.mjs link [agentId]             https://frogg.app/open/h/<serverId>/agent/<id> for a session (default: the
+//                                          caller's own); Discord only hyperlinks http(s), and the page opens frogg://
 //   discord.mjs dispatch [--dry-run]       route new messages: a thread reply or answer click goes to the
 //                                          agent that owns the thread (steered if busy, woken if idle or
 //                                          archived); new posts, and threads with no live owner, get a new agent.
@@ -1123,6 +1125,22 @@ async function agentStatus(id) {
   }
 }
 
+// Discord only hyperlinks http(s), so sessions are linked through frogg.app/open (website/src/pages/open),
+// which forwards to the app's frogg://h/<serverId>/agent/<agentId> deep link.
+const OPEN_BASE = "https://frogg.app/open";
+function serverId() {
+  const env = process.env.FROGG_SERVER_ID?.trim();
+  if (env) return env;
+  const file = join(process.env.FROGG_HOME ?? join(homedir(), ".frogg"), "server-id");
+  const id = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+  if (!id) throw new Error(`no server id: set FROGG_SERVER_ID or create ${file}`);
+  return id;
+}
+function sessionLink(agentId = ME, server = serverId()) {
+  if (!agentId?.trim()) throw new Error("link: pass an agent id (FROGG_AGENT_ID is not set)");
+  return `${OPEN_BASE}/h/${encodeURIComponent(server.trim())}/agent/${encodeURIComponent(agentId.trim())}`;
+}
+
 function status() {
   console.log(JSON.stringify(loadState(), null, 2));
 }
@@ -1194,13 +1212,14 @@ const cmds = {
   ack: () => ack(rest[0]),
   close: () => close(rest[0]),
   status,
+  link: () => console.log(sessionLink(rest[0] ?? ME)),
   dispatch: () => dispatch(rest),
 };
 if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 24)
+      .slice(1, 26)
       .join("\n"),
   );
   process.exit(2);
