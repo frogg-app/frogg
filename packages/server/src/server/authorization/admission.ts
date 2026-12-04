@@ -10,6 +10,8 @@ import { defaultRoleForTransport, type DeviceRole, type SessionTransport } from 
  */
 export interface PrincipalAdmission {
   principalId: string;
+  /** The principal's label (who the person is), when the daemon knows one. */
+  principalLabel?: string | null;
   permissions: readonly DaemonPermission[];
   device?: { id: string; name: string; role: DeviceRole } | null;
   role?: DeviceRole;
@@ -56,6 +58,7 @@ export function admissionForPrincipal(
   const { device } = principal;
   return {
     principalId: device.principalId,
+    principalLabel: device.principalLabel,
     // A device record without its own grant is a legacy pairing: full authority,
     // narrowed by its role (legacy pairings migrate to owner).
     permissions: device.permissions.length > 0 ? device.permissions : OWNER_PERMISSIONS,

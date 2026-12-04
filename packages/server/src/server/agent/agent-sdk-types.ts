@@ -6,6 +6,7 @@ import type {
   AgentTaskItem,
   ProviderOptions,
   ToolPolicy,
+  MessageSender,
 } from "@frogg/protocol/agent-types";
 import type { AgentAttachment } from "@frogg/protocol/messages";
 import type { FroggToolCatalog } from "./tools/types.js";
@@ -241,6 +242,11 @@ export interface AgentRunOptions {
   maxThinkingTokens?: number;
   clientMessageId?: string;
   /**
+   * Who submitted the prompt, stamped onto its user_message row. Set by the
+   * Session from its authenticated connection; not read by providers.
+   */
+  sender?: MessageSender;
+  /**
    * Daemon-initiated continuation (a turn resumed after a daemon restart). A user prompt
    * that arrives while it runs is queued behind it instead of interrupting it. Not read by
    * providers.
@@ -429,13 +435,22 @@ export interface CompactionTimelineItem {
 export type { CleanCutMarker };
 
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      /** Daemon-stamped from the sending connection; never from a provider. */
+      sender?: MessageSender;
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }
   | { type: "error"; message: string }
   | CompactionTimelineItem;
+
+export type { MessageSender };
 
 /** A provider-reported usage-limit rejection; `resetsAt` is ISO-8601 when the provider said. */
 export interface UsageLimitSignal {

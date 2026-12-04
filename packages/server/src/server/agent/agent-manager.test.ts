@@ -1169,6 +1169,105 @@ test("steering records concurrent early echoes as canonical submitted prompts", 
   }
 });
 
+test("stamps the run's sender on submitted and steered user messages, durably", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-sender-"));
+  const session = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const store = new RecordingTimelineStore();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    durableTimelineStore: store,
+    logger,
+  });
+  const desktop = {
+    principalId: "owner",
+    clientKey: "key-desktop",
+    clientType: "browser",
+    deviceName: "Studio",
+    platform: "desktop",
+  };
+  const phone = {
+    principalId: "owner",
+    clientKey: "key-phone",
+    platform: "android",
+  };
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const stream = manager.streamAgent(agent.id, "start", {
+      clientMessageId: "client-start",
+      sender: desktop,
+    });
+    void (async () => {
+      for await (const _event of stream) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    await manager.steerAgentRun(agent.id, "more", {
+      clientMessageId: "client-more",
+      sender: phone,
+    });
+    await manager.flush();
+
+    const users = manager.getTimeline(agent.id).filter((item) => item.type === "user_message");
+    expect(users).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          clientMessageId: "client-start",
+          sender: desktop,
+        }),
+        expect.objectContaining({
+          clientMessageId: "client-more",
+          sender: phone,
+        }),
+      ]),
+    );
+    expect(store.writes.flat()).toContainEqual(
+      expect.objectContaining({
+        item: expect.objectContaining({
+          clientMessageId: "client-start",
+          sender: desktop,
+        }),
+      }),
+    );
+  } finally {
+    if (agentId) await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a prompt without a sender records no sender", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-no-sender-"));
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    logger,
+  });
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    for await (const _event of manager.streamAgent(agent.id, "hi", {
+      clientMessageId: "client-hi",
+    })) {
+    }
+    const user = manager.getTimeline(agent.id).find((item) => item.type === "user_message");
+    expect(user).toMatchObject({ clientMessageId: "client-hi" });
+    expect(user).not.toHaveProperty("sender");
+  } finally {
+    if (agentId) await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 class McpCapableTestAgentClient extends TestAgentClient {
   override readonly capabilities = {
     ...TEST_CAPABILITIES,

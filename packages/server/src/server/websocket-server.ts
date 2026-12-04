@@ -175,6 +175,8 @@ export { admissionForPrincipal, resolveAdmissionRole };
 
 export interface SessionAdmission {
   principalId: string;
+  /** The principal's label (who the person is), when the daemon knows one. */
+  principalLabel?: string | null;
   permissions: readonly DaemonPermission[];
   hubExecutionAgents?: HubExecutionAgents;
   /** The paired device whose credential admitted this connection, if any. */
@@ -544,6 +546,8 @@ interface SocketSessionOptions {
   device: CallerDevice | null;
   deviceName: string | null;
   clientType: string | null;
+  platform?: string | null;
+  senderPrincipal?: { id: string; label?: string | null } | null;
   clientId: string;
   appVersion: string | null;
   clientCapabilities: Record<string, unknown> | null;
@@ -620,6 +624,18 @@ function serverInfoDevice(
   const device = session.getDevice();
   if (!device) return {};
   return { device: { id: device.id, name: device.name, role: device.role } };
+}
+
+/** How this connection's own messages are stamped (sender.principalId / clientKey). */
+function serverInfoSender(session: Session): {
+  callerPrincipalId?: string;
+  callerClientKey: string;
+} {
+  const principalId = session.getSenderPrincipalId();
+  return {
+    ...(principalId ? { callerPrincipalId: principalId } : {}),
+    callerClientKey: session.clientKey(),
+  };
 }
 
 function toCompanionCapability(companion: CompanionRuntime | undefined): ServerCapabilityState {
@@ -1623,6 +1639,7 @@ export class VoiceAssistantWebSocketServer {
     clientCapabilities: Record<string, unknown> | null;
     deviceName?: string | null;
     clientType?: string | null;
+    platform?: string | null;
     connectionLogger: pino.Logger;
     admission: SessionAdmission;
   }): SessionConnection {
@@ -1637,6 +1654,11 @@ export class VoiceAssistantWebSocketServer {
       device: admission.device ?? null,
       deviceName: params.deviceName ?? null,
       clientType: params.clientType ?? null,
+      platform: params.platform ?? null,
+      senderPrincipal: {
+        id: admission.principalId,
+        label: admission.principalLabel ?? null,
+      },
       role: resolveAdmissionRole(admission),
       localityTrusted: admission.localityTrusted ?? false,
       connectionLogger,
@@ -1712,6 +1734,8 @@ export class VoiceAssistantWebSocketServer {
       device: options.device,
       deviceName: options.deviceName,
       clientType: options.clientType,
+      platform: options.platform,
+      senderPrincipal: options.senderPrincipal,
       deviceAccess: this.deviceAccess,
       presence: this.presence,
       listConnections: () => this.listSessions(),
@@ -1927,6 +1951,7 @@ export class VoiceAssistantWebSocketServer {
       clientCapabilities: message.capabilities ?? null,
       deviceName: message.deviceName ?? null,
       clientType: message.clientType,
+      platform: message.platform ?? null,
       connectionLogger,
       admission: pending.admission,
     });
@@ -1969,6 +1994,7 @@ export class VoiceAssistantWebSocketServer {
     return {
       ...admission,
       principalId: device.principalId,
+      principalLabel: device.principalLabel,
       device: { id: device.id, name: device.name, role: device.role },
     };
   }
@@ -2134,6 +2160,8 @@ export class VoiceAssistantWebSocketServer {
       ...serverInfoDevice(session),
       // COMPAT(deviceRoles): added in v1.6.0, remove optional parsing after 2027-09-22.
       callerRole: session.getRole(),
+      // COMPAT(messageSender): added in v1.6.14, remove optional after 2027-12-04.
+      ...serverInfoSender(session),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
       desktopManaged: this.daemonRuntimeConfig?.desktopManaged === true,
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
@@ -2148,6 +2176,8 @@ export class VoiceAssistantWebSocketServer {
         ...this.deviceRoleFeatures(session),
         // COMPAT(chats): added in v1.5.57, remove gate after 2027-09-26.
         chats: true,
+        // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
+        messageSender: true,
         // COMPAT(securityPosture): added in v1.6.0, remove gate after 2027-09-24.
         ...this.securityPostureFeature(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
