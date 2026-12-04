@@ -337,7 +337,7 @@ const REPO_URL = "https://github.com/frogg-app/frogg";
 
 // A Components V2 container: status header, body sections split by "---" lines, a subtext footer
 // for --field values, and link buttons for commits and PRs.
-function card(kind, body, fields, ask) {
+function card(kind, body, fields, ask, sessions = []) {
   const c = CARDS[kind];
   if (!c) throw new Error(`--card takes ${Object.keys(CARDS).join("|")}`);
   const [head, ...rest] = body.trim().split("\n");
@@ -363,6 +363,9 @@ function card(kind, body, fields, ask) {
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
   if (ask)
     parts.push(sep(), { type: 10, content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n") });
+  // Standard card buttons: Frogg sessions first (link buttons with 🐸), then commits
+  // and PRs; one row, five at most.
+  const buttons = [...sessions];
   const kv = fields.map((f) => {
     const i = f.indexOf("=");
     if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
@@ -385,9 +388,13 @@ function card(kind, body, fields, ask) {
       )
       .filter(Boolean)
       .slice(0, 5);
-    if (links.length)
-      parts.push({ type: 1, components: links.map((l) => ({ type: 2, style: 5, ...l })) });
+    buttons.push(...links);
   }
+  if (buttons.length)
+    parts.push({
+      type: 1,
+      components: buttons.slice(0, 5).map((l) => ({ type: 2, style: 5, ...l })),
+    });
   return { type: 17, accent_color: c.color, components: parts };
 }
 
@@ -395,6 +402,8 @@ async function reply(args) {
   let title, doneId, options, statusId, cardKind;
   const fields = [];
   for (let f; (f = args.indexOf("--field")) >= 0; ) fields.push(args.splice(f, 2)[1]);
+  const sessions = [];
+  for (let f; (f = args.indexOf("--session")) >= 0; ) sessions.push(args.splice(f, 2)[1]);
   const ck = args.indexOf("--card");
   if (ck >= 0) [cardKind] = args.splice(ck, 2).slice(1);
   const st = args.indexOf("--status");
@@ -448,7 +457,7 @@ async function reply(args) {
       method: "POST",
       body: {
         flags: 1 << 15, // IS_COMPONENTS_V2
-        components: [card(cardKind, main, fields, ask)],
+        components: [card(cardKind, main, fields, ask, sessionButtons(sessions))],
         allowed_mentions: { parse: [] },
       },
     });
@@ -1160,6 +1169,24 @@ function sessionLink(agentId = ME, server = serverId()) {
   return `${OPEN_BASE}/h/${encodeURIComponent(server.trim())}/agent/${encodeURIComponent(agentId.trim())}`;
 }
 
+// Deep-link buttons for a card. Every card links the session that wrote it ("Open in Frogg"); each
+// --session [Label=]<agentId> adds another (default label "Open session <id8>").
+function sessionButtons(extra) {
+  const out = [];
+  const add = (label, id) => {
+    try {
+      out.push({ label: label.slice(0, 80), url: sessionLink(id), emoji: { name: "🐸" } });
+    } catch {} // no server id: post the card without session buttons
+  };
+  if (ME) add("Open in Frogg", ME);
+  for (const s of extra) {
+    const i = s.indexOf("=");
+    const [label, id] = i > 0 ? [s.slice(0, i), s.slice(i + 1)] : [`Open session ${s.slice(0, 8)}`, s];
+    if (id !== ME) add(label, id);
+  }
+  return out;
+}
+
 function status() {
   console.log(JSON.stringify(loadState(), null, 2));
 }
@@ -1195,6 +1222,7 @@ async function triage([verb, ...args]) {
       if (i >= 0) out.push(...args.splice(i, 2));
     }
     for (let i; (i = args.indexOf("--field")) >= 0; ) out.push(...args.splice(i, 2));
+    for (let i; (i = args.indexOf("--session")) >= 0; ) out.push(...args.splice(i, 2));
     if (plain < 0 && defaultCard && !out.includes("--card")) out.push("--card", defaultCard);
     const stray = args.find((a) => /^--\w/.test(a));
     if (stray) throw new Error(`triage ${verb}: unknown flag ${stray}`);

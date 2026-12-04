@@ -31,7 +31,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   reply posts straight away.
 - `triage say -`: a one- or two-line interim note (the plan, a finding, a step that landed) on anything
   taking more than a few steps. The status react moves onto it.
-- `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--title "<topic>"] -`:
+- `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] -`:
   the final answer. ✅, marked done, the thread's other statuses cleared. It posts as a `done` card by
   default (`--card error` for a failure, `--plain` only for a one-line ack). Write just the text: the
   first line is the headline, `---` splits sections, ids go in `--field`s. The script does the styling.
@@ -60,6 +60,9 @@ Every reply is read on a phone between other things. Optimise for a glance.
   - The headline is the outcome in under 60 chars.
   - Split the body into at most 2 sections with `---`, each with a **bold label** ("Cause", "Fix", "Next").
   - Ids go in `--field`s (commit, branch, to-do, PR), never in the prose.
+  - Sessions are buttons, never ids or links in prose: every card gets an "Open in Frogg" button for your
+    session automatically; add `--session "Label=<agentId>"` for each other agent the reply mentions (e.g. a
+    worker you spawned).
 - **Choices are buttons.** Any question with discrete answers uses `--ask` with short options, not prose.
 - **Emphasis is scarce.**
   - Use bold only for the label or the one fact that matters.
