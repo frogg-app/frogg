@@ -329,20 +329,48 @@ const CARDS = {
   error: { color: 0xed4245, icon: "❌" },
 };
 
-function card(kind, body, fields) {
+const REPO_URL = "https://github.com/frogg-app/frogg";
+
+// A Components V2 container: status header, body sections split by "---" lines, a subtext footer
+// for --field values, and link buttons for commits and PRs.
+function card(kind, body, fields, ask) {
   const c = CARDS[kind];
   if (!c) throw new Error(`--card takes ${Object.keys(CARDS).join("|")}`);
   const [head, ...rest] = body.trim().split("\n");
-  return {
-    color: c.color,
-    title: `${c.icon} ${head.replace(/^[-*]\s*/, "")}`.slice(0, 256),
-    description: rest.join("\n").trim().slice(0, 4096) || undefined,
-    fields: fields.map((f) => {
-      const i = f.indexOf("=");
-      if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
-      return { name: f.slice(0, i).slice(0, 256), value: f.slice(i + 1).slice(0, 1024), inline: true };
-    }),
-  };
+  const label = { done: "Done", progress: "In progress", needs: "Needs you", error: "Failed" }[kind];
+  const sep = (divider = true) => ({ type: 14, divider, spacing: 1 });
+  const parts = [
+    {
+      type: 10,
+      content: `### ${c.icon} ${head.replace(/^[-*#\s]*/, "")}\n-# ${label} · <t:${Math.floor(Date.now() / 1000)}:R>`.slice(0, 1000),
+    },
+  ];
+  for (const sec of rest.join("\n").split(/^\s*---\s*$/m).map((x) => x.trim()).filter(Boolean))
+    parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
+  if (ask) parts.push(sep(), { type: 10, content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n") });
+  const kv = fields.map((f) => {
+    const i = f.indexOf("=");
+    if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
+    return [f.slice(0, i), f.slice(i + 1)];
+  });
+  if (kv.length) {
+    parts.push(sep(false), { type: 10, content: `-# ${kv.map(([k, v]) => `**${k}** \`${v}\``).join("  ·  ")}` });
+    const links = kv
+      .map(([k, v]) =>
+        /^[0-9a-f]{7,40}$/.test(v)
+          ? { label: `${k} ${v.slice(0, 8)}`, url: `${REPO_URL}/commit/${v}` }
+          : /^#?\d+$/.test(v) && /pr|pull/i.test(k)
+            ? { label: `PR #${v.replace("#", "")}`, url: `${REPO_URL}/pull/${v.replace("#", "")}` }
+            : /^https?:\/\//.test(v)
+              ? { label: k, url: v }
+              : null,
+      )
+      .filter(Boolean)
+      .slice(0, 5);
+    if (links.length)
+      parts.push({ type: 1, components: links.map((l) => ({ type: 2, style: 5, ...l })) });
+  }
+  return { type: 17, accent_color: c.color, components: parts };
 }
 
 async function reply(args) {
@@ -396,13 +424,13 @@ async function reply(args) {
   typingStop();
   let last;
   if (cardKind) {
-    // Ask options stay in content, so they show under the card where the number reacts sit.
-    const [main, ...extra] = ask ? body.split(/\n(?=1️⃣ )/) : [body];
+    // V2 messages take no content, so ask options go inside the card.
+    const main = ask ? body.split(/\n(?=1️⃣ )/)[0] : body;
     last = await api(`/channels/${tid}/messages`, {
       method: "POST",
       body: {
-        content: extra.join("\n") || undefined,
-        embeds: [card(cardKind, main, fields)],
+        flags: 1 << 15, // IS_COMPONENTS_V2
+        components: [card(cardKind, main, fields, ask)],
         allowed_mentions: { parse: [] },
       },
     });
