@@ -4,7 +4,7 @@
 //
 //   discord.mjs pull [--all] [--limit N]   new posts after the cursor as JSON lines (attachments downloaded)
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
-//   discord.mjs reply <msgId> <text|->     reply in <msgId>'s thread (created if missing); "-" reads stdin
+//   discord.mjs reply <msgId> [--file P]... <text|->  reply in <msgId>'s thread (created if missing); "-" reads stdin
 //   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
 //   discord.mjs ack <msgId>                advance the cursor to <msgId>
 //   discord.mjs status                     cursor + ledger
@@ -139,7 +139,14 @@ function chunks(s, n = 1900) {
   return out;
 }
 
-async function reply(msgId, body) {
+async function reply(msgId, args) {
+  const files = [];
+  const words = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--file") files.push(args[++i]);
+    else words.push(args[i]);
+  }
+  let body = words.join(" ");
   if (body === "-") body = readFileSync(0, "utf8");
   if (!body?.trim()) throw new Error("empty reply");
   const { channelId } = settings();
@@ -156,10 +163,28 @@ async function reply(msgId, body) {
       })).id;
     }
   }
-  for (const c of chunks(body)) await api(`/channels/${tid}/messages`, { method: "POST", body: { content: c, allowed_mentions: { parse: [] } } });
+  const parts = chunks(body);
+  for (const [i, c] of parts.entries()) {
+    const payload = { content: c, allowed_mentions: { parse: [] } };
+    if (i === parts.length - 1 && files.length) await upload(`/channels/${tid}/messages`, payload, files);
+    else await api(`/channels/${tid}/messages`, { method: "POST", body: payload });
+  }
   state.ledger[msgId] = { ...state.ledger[msgId], threadId: tid, repliedAt: new Date().toISOString() };
   saveState(state);
   console.log(tid);
+}
+
+// Discord takes up to 10 files per message, sent as multipart with the JSON in payload_json.
+async function upload(path, payload, files) {
+  const { token } = settings();
+  for (let at = 0; at < files.length; at += 10) {
+    const batch = files.slice(at, at + 10);
+    const form = new FormData();
+    form.append("payload_json", JSON.stringify(at ? { allowed_mentions: { parse: [] } } : payload));
+    batch.forEach((f, i) => form.append(`files[${i}]`, new Blob([readFileSync(f)]), f.split("/").pop()));
+    const res = await fetch(API + path, { method: "POST", headers: { Authorization: `Bot ${token}` }, body: form });
+    if (!res.ok) throw new Error(`POST ${path}: ${res.status} ${await res.text()}`);
+  }
 }
 
 function mark(msgId, status, note) {
@@ -250,7 +275,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 const cmds = {
   pull: () => pull(rest),
   thread: () => thread(rest[0]),
-  reply: () => reply(rest[0], rest.slice(1).join(" ")),
+  reply: () => reply(rest[0], rest.slice(1)),
   mark: () => mark(rest[0], rest[1], rest.slice(2).join(" ") || undefined),
   ack: () => ack(rest[0]),
   status,
