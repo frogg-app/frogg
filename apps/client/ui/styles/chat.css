@@ -1412,6 +1412,10 @@
   max-width: 92%;
   -webkit-touch-callout: none;
 }
+/* The wrapper already caps the width; the bare bubble's phone cap would shrink it again. */
+.chat.phone .tl-msg .tl-user {
+  max-width: 100%;
+}
 
 /* ---- Relayed message (another agent talking to this one) ---- */
 .tl-relay {
