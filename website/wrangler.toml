@@ -37,6 +37,11 @@ html_handling = "auto-trailing-slash"
 name = "frogg-website"
 workers_dev = false
 
+# Live: only the deeplink redirect page, so the rest of frogg.app keeps its current origin.
+[[env.production.routes]]
+pattern = "frogg.app/open/*"
+zone_name = "frogg.app"
+
 [env.production.assets]
 directory = "./dist"
 not_found_handling = "404-page"
