@@ -162,6 +162,11 @@ See [pairing and access](/docs/getting-started/connect-and-pair/). For scripted 
 | `--wait-timeout <dur>`               | Give up waiting after `30s`, `5m`, `1h` |
 | `--output-schema <file\|json>`       | Ask for JSON output matching a schema |
 
+Run from inside an agent, `frogg agent run` creates a subagent of that agent. If `--host` or
+`FROGG_HOST` points at a daemon that does not have the calling agent, the run starts a top-level
+agent there instead. It is not linked to the caller and does not notify it when done: run it in
+the foreground, or use `frogg agent wait <id> --host <host>`.
+
 Examples:
 
 ```sh

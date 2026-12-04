@@ -434,7 +434,9 @@ function loadRunImages(
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      throw new Error(`Failed to read image ${imagePath}: ${message}`, { cause: err });
+      throw new Error(`Failed to read image ${imagePath}: ${message}`, {
+        cause: err,
+      });
     }
   });
 }
@@ -543,6 +545,7 @@ async function resolveRunWorkspace(
   client: ConnectedDaemonClient,
   options: AgentRunOptions,
   cwd: string,
+  callerAgentId: string | undefined,
 ): Promise<RunWorkspace> {
   const newWorkspace = resolveNewWorkspaceKind(options);
   const explicit = newWorkspace ? undefined : options.workspace?.trim();
@@ -551,7 +554,7 @@ async function resolveRunWorkspace(
     return resolveExistingRunWorkspace(client, explicit);
   }
 
-  if (!newWorkspace && resolveRunCallerAgentId()) {
+  if (!newWorkspace && callerAgentId) {
     return { cwd };
   }
 
@@ -579,7 +582,10 @@ async function resolveRunWorkspace(
   console.error(
     "Tip: pass --workspace <id> (or set FROGG_WORKSPACE_ID) to run in an existing workspace.",
   );
-  return { id: result.workspace.id, cwd: result.workspace.workspaceDirectory ?? cwd };
+  return {
+    id: result.workspace.id,
+    cwd: result.workspace.workspaceDirectory ?? cwd,
+  };
 }
 
 export async function runRunCommand(
@@ -617,9 +623,9 @@ export async function runRunCommand(
     const env = parseRunEnv(options.env);
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
-    const workspace = await resolveRunWorkspace(client, options, cwd);
+    const callerAgentId = await resolveRunCallerOnDaemon(client, resolveRunCallerAgentId());
+    const workspace = await resolveRunWorkspace(client, options, cwd, callerAgentId);
     const workspaceId = workspace.id;
-    const callerAgentId = resolveRunCallerAgentId();
     const runCwd = workspace.cwd;
 
     if (outputSchema) {
@@ -749,6 +755,32 @@ export async function runRunCommand(
     };
     throw error;
   }
+}
+
+// FROGG_AGENT_ID names an agent on the daemon that started this shell. When --host or
+// FROGG_HOST points the run at another daemon, that agent does not exist there, and sending it
+// as the caller makes the target reject the create ("Caller agent ... not found") after any
+// --new-workspace worktree has already been made. Keep the caller only when the target daemon
+// knows it; otherwise the run is a top-level agent on that daemon.
+export async function resolveRunCallerOnDaemon(
+  client: Pick<ConnectedDaemonClient, "fetchAgent">,
+  callerAgentId: string | undefined,
+): Promise<string | undefined> {
+  if (!callerAgentId) return undefined;
+  let found: boolean;
+  try {
+    const result = await client.fetchAgent({ agentId: callerAgentId });
+    found = result?.agent.id === callerAgentId;
+  } catch (error) {
+    if (!(error instanceof Error) || !/not found/i.test(error.message)) throw error;
+    found = false;
+  }
+  if (found) return callerAgentId;
+  console.error(
+    `Caller agent ${callerAgentId} is not on this daemon; starting a top-level agent. ` +
+      `It will not report back on its own: run it in the foreground or use "${brand.cliName} agent wait".`,
+  );
+  return undefined;
 }
 
 export function resolveRunCallerAgentId(

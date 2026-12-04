@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveExistingRunWorkspace,
   resolveRunCallerAgentId,
+  resolveRunCallerOnDaemon,
   runRunCommand,
   type AgentRunOptions,
 } from "./run";
@@ -13,6 +14,53 @@ describe("managed agent caller context", () => {
 
   it("omits blank caller ids", () => {
     expect(resolveRunCallerAgentId({ FROGG_AGENT_ID: "   " })).toBeUndefined();
+  });
+});
+
+describe("caller agent on the target daemon", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the caller when the target daemon knows it", async () => {
+    const fetchAgent = vi.fn().mockResolvedValue({ agent: { id: "parent-agent" }, project: null });
+
+    await expect(resolveRunCallerOnDaemon({ fetchAgent }, "parent-agent")).resolves.toBe(
+      "parent-agent",
+    );
+    expect(fetchAgent).toHaveBeenCalledWith({ agentId: "parent-agent" });
+  });
+
+  it("drops a caller that lives on another daemon", async () => {
+    const fetchAgent = vi.fn().mockRejectedValue(new Error("Agent not found: parent-agent"));
+
+    await expect(resolveRunCallerOnDaemon({ fetchAgent }, "parent-agent")).resolves.toBeUndefined();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("top-level agent"));
+  });
+
+  it("drops a caller that only matches a different agent", async () => {
+    const fetchAgent = vi.fn().mockResolvedValue({ agent: { id: "other-agent" }, project: null });
+
+    await expect(resolveRunCallerOnDaemon({ fetchAgent }, "parent-agent")).resolves.toBeUndefined();
+  });
+
+  it("surfaces transport failures instead of silently dropping the caller", async () => {
+    const fetchAgent = vi.fn().mockRejectedValue(new Error("socket closed"));
+
+    await expect(resolveRunCallerOnDaemon({ fetchAgent }, "parent-agent")).rejects.toThrow(
+      "socket closed",
+    );
+  });
+
+  it("skips the lookup outside an agent", async () => {
+    const fetchAgent = vi.fn();
+
+    await expect(resolveRunCallerOnDaemon({ fetchAgent }, undefined)).resolves.toBeUndefined();
+    expect(fetchAgent).not.toHaveBeenCalled();
   });
 });
 

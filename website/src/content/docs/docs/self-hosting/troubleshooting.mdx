@@ -82,7 +82,7 @@ run `frogg status` to confirm.
 | Model list empty or stale | Catalog refresh timed out. Raise `agents.catalogRefreshTimeoutMs`, then reload |
 | Agent waits forever | It is waiting for a permission. `frogg permissions ls` |
 | New skills or MCP servers not seen | `frogg agent reload <id>` restarts the provider process |
-| `Caller agent ... not found` from the CLI | The shell runs inside an agent (`FROGG_AGENT_ID` is set) and the target daemon does not know that agent. Unset `FROGG_AGENT_ID` |
+| `Caller agent ... not found` from the CLI | The shell runs inside an agent (`FROGG_AGENT_ID` is set) and the target daemon does not know that agent. `frogg agent run` detects this and starts a top-level agent; for other commands, or an older CLI, unset `FROGG_AGENT_ID` |
 
 ## Voice and Companion
 
