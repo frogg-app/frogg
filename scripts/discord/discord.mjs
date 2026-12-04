@@ -5,6 +5,8 @@
 //   discord.mjs pull [--all] [--limit N] [--start]  recovery view: open posts (by hand, posts after the cursor),
 //                                          then undelivered replies in tracked threads, as JSON lines (attachments downloaded; thread replies carry
 //                                          inThread); --start reacts 🤔 on every served item at once
+//   discord.mjs triage <phase|say|done|ask|skip|hold|read> [--item id]  agent-facing: acts on the caller's
+//                                          current item (scripts/discord/triage wraps this)
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
 //   discord.mjs reply <msgId> [--title T] [--done <id>] [--ask "A|B|C"] <text|->  reply in <msgId>'s thread (created
 //                                          as T if missing); "-" reads stdin; --done reacts ✅ on <id> (the post or a
@@ -337,24 +339,38 @@ function card(kind, body, fields, ask) {
   const c = CARDS[kind];
   if (!c) throw new Error(`--card takes ${Object.keys(CARDS).join("|")}`);
   const [head, ...rest] = body.trim().split("\n");
-  const label = { done: "Done", progress: "In progress", needs: "Needs you", error: "Failed" }[kind];
+  const label = { done: "Done", progress: "In progress", needs: "Needs you", error: "Failed" }[
+    kind
+  ];
   const sep = (divider = true) => ({ type: 14, divider, spacing: 1 });
   const parts = [
     {
       type: 10,
-      content: `### ${c.icon} ${head.replace(/^[-*#\s]*/, "")}\n-# ${label} · <t:${Math.floor(Date.now() / 1000)}:R>`.slice(0, 1000),
+      content:
+        `### ${c.icon} ${head.replace(/^[-*#\s]*/, "")}\n-# ${label} · <t:${Math.floor(Date.now() / 1000)}:R>`.slice(
+          0,
+          1000,
+        ),
     },
   ];
-  for (const sec of rest.join("\n").split(/^\s*---\s*$/m).map((x) => x.trim()).filter(Boolean))
+  for (const sec of rest
+    .join("\n")
+    .split(/^\s*---\s*$/m)
+    .map((x) => x.trim())
+    .filter(Boolean))
     parts.push(sep(), { type: 10, content: sec.slice(0, 3000) });
-  if (ask) parts.push(sep(), { type: 10, content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n") });
+  if (ask)
+    parts.push(sep(), { type: 10, content: ask.map((a) => `${a.emoji}  ${a.label}`).join("\n") });
   const kv = fields.map((f) => {
     const i = f.indexOf("=");
     if (i < 1) throw new Error(`--field takes Name=value, got ${f}`);
     return [f.slice(0, i), f.slice(i + 1)];
   });
   if (kv.length) {
-    parts.push(sep(false), { type: 10, content: `-# ${kv.map(([k, v]) => `**${k}** \`${v}\``).join("  ·  ")}` });
+    parts.push(sep(false), {
+      type: 10,
+      content: `-# ${kv.map(([k, v]) => `**${k}** \`${v}\``).join("  ·  ")}`,
+    });
     const links = kv
       .map(([k, v]) =>
         /^[0-9a-f]{7,40}$/.test(v)
@@ -916,7 +932,7 @@ async function imagesOf(j, state) {
 }
 
 const HOWTO =
-  "Ids in brackets are what `reply`, `react` and `mark` take; `reply --done` / `--ask` also mark the item. The status react is already 🤔.";
+  "Answer with `scripts/discord/triage done -` (reply on stdin). It acts on the latest message above; `--item <id>` picks another. 🤔 is already set.";
 
 const wake = (bodies) =>
   [
@@ -954,6 +970,13 @@ function commit(j, agentId) {
         s.ledger[rootId] = { ...s.ledger[rootId], threadCursor: m.id };
     }
     for (const a of j.answers) if (s.asks?.[a.askId]) s.asks[a.askId].answered = true;
+    // What `triage` acts on by default: this job's thread and its latest message (the one with the react).
+    const root = j.roots[0] ?? j.posts.at(-1)?.id;
+    const last = j.heads.at(-1)?.id ?? null;
+    const items = { ...s.items };
+    for (const m of [...j.posts, ...j.replies.map(([, x]) => x)]) items[m.id] = { root, agentId };
+    s.items = Object.fromEntries(Object.entries(items).slice(-300));
+    s.current = { ...s.current, [agentId]: { root, item: last, inThread: !!j.roots[0] } };
   });
 }
 
@@ -1101,7 +1124,63 @@ function status() {
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
+// The agent-facing command: `triage <verb>` acts on the agent's current item, so the agent passes no ids
+// and the script does the threading, reacts, typing and ledger. --item <id> picks another delivered message.
+async function triage([verb, ...args]) {
+  const it = args.indexOf("--item");
+  const pick = it >= 0 ? args.splice(it, 2)[1] : null;
+  const state = loadState();
+  const cur = pick
+    ? {
+        root: state.items?.[pick]?.root ?? pick,
+        item: pick,
+        inThread: (state.items?.[pick]?.root ?? pick) !== pick,
+      }
+    : state.current?.[ME ?? "cli"];
+  if (!cur) throw new Error("no current item: pass --item <message id>");
+  const inArgs = cur.inThread && cur.item !== cur.root ? ["--in", cur.root] : [];
+  const body = () => {
+    const t = args.join(" ");
+    return t && t !== "-" ? t : readFileSync(0, "utf8");
+  };
+  const withFlags = (extra) => {
+    const out = [];
+    for (const f of ["--card", "--title"]) {
+      const i = args.indexOf(f);
+      if (i >= 0) out.push(...args.splice(i, 2));
+    }
+    for (let i; (i = args.indexOf("--field")) >= 0; ) out.push(...args.splice(i, 2));
+    return [cur.root, ...out, ...extra, body()];
+  };
+  switch (verb) {
+    case "phase": // reading | investigating | working | thinking | writing | eyes | error
+      if (!cur.item) return;
+      return react([cur.item, args[0], ...inArgs]);
+    case "say": // interim update: the status react follows it
+      return reply(withFlags(cur.item ? ["--status", cur.item] : []));
+    case "done": // final answer: ✅, marked done, thread's other statuses cleared
+      return reply(withFlags(cur.item ? ["--done", cur.item] : []));
+    case "ask": {
+      // ask "A|B|C" text: numbered options the user clicks; marked needs-user
+      const opts = args.shift();
+      return reply(withFlags(["--ask", opts, ...(cur.item ? ["--done", cur.item] : [])]));
+    }
+    case "skip": // nothing to reply: mark skip and ✅
+      if (!cur.item) return;
+      mark(cur.item, "skip", args.join(" ") || undefined);
+      return react([cur.item, "done", ...inArgs]);
+    case "hold": // a to-do or agent holds it: mark in-progress
+      if (cur.item) mark(cur.item, "in-progress", args.join(" ") || undefined);
+      return;
+    case "read": // the item's thread so far
+      return thread(cur.root);
+    default:
+      throw new Error("triage phase|say|done|ask|skip|hold|read [--item <id>]");
+  }
+}
+
 const cmds = {
+  triage: () => triage(rest),
   pull: () => pull(rest),
   thread: () => thread(rest[0]),
   reply: () => reply(rest),
