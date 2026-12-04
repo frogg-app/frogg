@@ -22,7 +22,12 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 - `thread <id>` reads the replies in a post's thread before you answer.
 - `reply <id> --title "<title>" [--done <id>] -` takes the reply on stdin and posts it in the post's
   thread, creating the thread if needed. `--title` names a new thread. `--done <id>` reacts ✅ on the post
-  (or the thread reply being answered) right after the reply is up.
+  (or the thread reply being answered) right after the reply is up. `--ask "A|B|C"` turns the reply into
+  a question: it lists the options numbered and reacts 1️⃣ 2️⃣ 3️⃣ on it, so the user answers with one
+  click. Use it whenever you need the user to pick (`needs-user`), with 2-9 short options.
+- An answer click comes back from `pull` as `{"type":"answer","id":<ask id>,"inThread":<root id>,"answer":...}`.
+  Act on it like a thread reply that says that option, and `reply <root id>` with the outcome. React and
+  `mark` nothing for it (the ask is the bot's own message); `ack` closes the ask.
 - `react <id> <kind> [--in <root id>]` sets the bot's single status react on a post, swapping out the old
   one. Kinds: `eyes` 👀 queued, `thinking` 🤔 working out what to do, `reading` 📖 reading code, logs or
   the thread, `working` 🛠️ editing, building, testing or running agents, `writing` ✍️ drafting the reply,

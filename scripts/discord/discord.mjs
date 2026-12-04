@@ -6,8 +6,10 @@
 //                                          threads, as JSON lines (attachments downloaded; thread replies carry
 //                                          inThread); --start reacts 🤔 on every served item at once
 //   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
-//   discord.mjs reply <msgId> [--title T] [--done <id>] <text|->  reply in <msgId>'s thread (created as T if missing);
-//                                          "-" reads stdin; --done reacts ✅ on <id> (the post or a reply in its thread) once posted
+//   discord.mjs reply <msgId> [--title T] [--done <id>] [--ask "A|B|C"] <text|->  reply in <msgId>'s thread (created
+//                                          as T if missing); "-" reads stdin; --done reacts ✅ on <id> (the post or a
+//                                          reply in its thread) once posted; --ask lists numbered options and reacts
+//                                          1️⃣ 2️⃣ 3️⃣ on the reply, and pull serves the click as a type:"answer" line
 //   discord.mjs react <msgId> <eyes|thinking|reading|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
@@ -169,6 +171,20 @@ async function pull(args) {
     if (!state.ledger[m.id]?.status)
       start.push({ key: `thread:${rootId}`, args: [m.id, "--in", rootId] });
   }
+  const picked = [];
+  for (const a of await answers(state, settings().allowed)) {
+    console.log(
+      JSON.stringify({
+        type: "answer",
+        id: a.askId,
+        inThread: a.rootId,
+        author: a.author,
+        choice: a.emoji,
+        answer: a.label,
+      }),
+    );
+    picked.push(a.askId);
+  }
   // --start: flip 👀 to 🤔 before the agent has read anything, so authors see work begin straight away.
   // A burst (one author's posts in a row, or replies in one thread) shows one status, on its latest message.
   if (args.includes("--start")) {
@@ -182,11 +198,40 @@ async function pull(args) {
     );
   }
   // ack commits these, so a reply that lands mid-triage is served next time.
-  saveState({ ...loadState(), pulledThreads: seen });
+  saveState({ ...loadState(), pulledThreads: seen, pulledAsks: picked });
 }
 
 // Latest message id per burst key, for items in id order.
 const latest = (items) => new Map(items.map(({ key, args: [id] }) => [key, id]));
+
+// Clicks on open --ask replies: [{ askId, rootId, author, emoji, label }] from allowed people, one per
+// ask (the earliest-listed option picked). Asks stay open for a week.
+async function answers(state, allowed = []) {
+  const out = [];
+  for (const [askId, a] of Object.entries(state.asks ?? {})) {
+    if (a.answered || Date.now() - Date.parse(a.at) > 7 * 86400e3) continue;
+    const m = await api(`/channels/${a.threadId}/messages/${askId}`).catch(() => null);
+    for (const opt of a.options) {
+      const r = m?.reactions?.find((r) => r.emoji.name === opt.emoji);
+      if (!r || r.count <= (r.me ? 1 : 0)) continue;
+      const users = await api(
+        `/channels/${a.threadId}/messages/${askId}/reactions/${encodeURIComponent(opt.emoji)}`,
+      );
+      const u = users.find((u) => !u.bot && (!allowed.length || allowed.includes(u.id)));
+      if (u) {
+        out.push({
+          askId,
+          rootId: a.rootId,
+          author: u.username,
+          emoji: opt.emoji,
+          label: opt.label,
+        });
+        break;
+      }
+    }
+  }
+  return out;
+}
 
 async function thread(msgId) {
   const state = loadState();
@@ -207,8 +252,13 @@ function chunks(s, n = 1900) {
   return out;
 }
 
+// Numbered choices a reply can offer as reacts the user clicks to answer.
+const CHOICES = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"];
+
 async function reply(args) {
-  let title, doneId;
+  let title, doneId, options;
+  const o = args.indexOf("--ask");
+  if (o >= 0) [options] = args.splice(o, 2).slice(1);
   const t = args.indexOf("--title");
   if (t >= 0) [title] = args.splice(t, 2).slice(1);
   const d = args.indexOf("--done");
@@ -217,6 +267,18 @@ async function reply(args) {
   let body = args.slice(1).join(" ");
   if (body === "-") body = readFileSync(0, "utf8");
   if (!body?.trim()) throw new Error("empty reply");
+  // --ask "A|B|C": list the options numbered and react each number on the reply, so a click answers.
+  let ask;
+  if (options) {
+    const opts = options
+      .split("|")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (opts.length < 2 || opts.length > CHOICES.length)
+      throw new Error(`--ask takes 2-${CHOICES.length} options separated by |`);
+    ask = opts.map((label, i) => ({ emoji: CHOICES[i], label }));
+    body = `${body.trimEnd()}\n${ask.map((a) => `${a.emoji} ${a.label}`).join("\n")}`;
+  }
   const { channelId } = settings();
   const state = loadState();
   let tid = state.ledger[msgId]?.threadId;
@@ -234,17 +296,33 @@ async function reply(args) {
     }
   }
   typingStop();
+  let last;
   for (const c of chunks(body))
-    await api(`/channels/${tid}/messages`, {
+    last = await api(`/channels/${tid}/messages`, {
       method: "POST",
       body: { content: c, allowed_mentions: { parse: [] } },
     });
-  state.ledger[msgId] = {
-    ...state.ledger[msgId],
+  if (ask) {
+    // One at a time: Discord allows one reaction write per 250ms per channel.
+    for (const a of ask)
+      await api(
+        `/channels/${tid}/messages/${last.id}/reactions/${encodeURIComponent(a.emoji)}/@me`,
+        { method: "PUT" },
+      );
+    const st = loadState();
+    st.asks = {
+      ...st.asks,
+      [last.id]: { rootId: msgId, threadId: tid, options: ask, at: new Date().toISOString() },
+    };
+    saveState(st);
+  }
+  const after = loadState();
+  after.ledger[msgId] = {
+    ...after.ledger[msgId],
     threadId: tid,
     repliedAt: new Date().toISOString(),
   };
-  saveState(state);
+  saveState(after);
   // ✅ lands only once the reply is up, never ahead of it.
   if (doneId) await react(doneId === msgId ? [msgId, "done"] : [doneId, "done", "--in", msgId]);
   console.log(tid);
@@ -345,6 +423,8 @@ function ack(msgId) {
   for (const [rootId, id] of Object.entries(state.pulledThreads ?? {}))
     state.ledger[rootId] = { ...state.ledger[rootId], threadCursor: id };
   state.pulledThreads = {};
+  for (const id of state.pulledAsks ?? []) if (state.asks?.[id]) state.asks[id].answered = true;
+  state.pulledAsks = [];
   saveState(state);
 }
 
@@ -376,7 +456,8 @@ async function dispatch(args) {
     (m) => !m.author.bot && !replyToUser(m) && (!allowed.length || allowed.includes(m.author.id)),
   );
   const replies = await threadReplies(state, allowed);
-  if (!fresh.length && !replies.length) {
+  const picked = await answers(state, allowed);
+  if (!fresh.length && !replies.length && !picked.length) {
     await reapIdle();
     return console.log("nothing new");
   }
@@ -403,10 +484,12 @@ async function dispatch(args) {
   ) {
     // The running agent re-pulls after its ack, so it picks these up. An @mention can't wait for that:
     // steer it into the agent's current turn.
-    if (process.env.FROGG_DISCORD_TRIGGER === "mention" && !args.includes("--dry-run")) {
+    // An answer click is just as deliberate, so it steers too.
+    const trigger = process.env.FROGG_DISCORD_TRIGGER;
+    if ((trigger === "mention" || trigger === "reaction") && !args.includes("--dry-run")) {
       await steer(
         state.agent.id,
-        "New @mention in #frogg-app just arrived. Run `node scripts/discord/discord.mjs pull --start` now and handle it next; finish anything mid-edit first.",
+        `New ${trigger === "mention" ? "@mention" : "answer click"} in #frogg-app just arrived. Run \`node scripts/discord/discord.mjs pull --start\` now and handle it next; finish anything mid-edit first.`,
       ).catch((e) => console.error(`steer: ${e.message}`));
       return console.log(`steered triage agent ${state.agent.id}`);
     }
@@ -416,7 +499,8 @@ async function dispatch(args) {
   const prompt = [
     "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.",
     `There are ${fresh.length} new #frogg-app post(s) after cursor ${state.cursor ?? "(none)"}` +
-      ` and ${replies.length} new thread repl${replies.length === 1 ? "y" : "ies"}.`,
+      ` and ${replies.length} new thread repl${replies.length === 1 ? "y" : "ies"}` +
+      (picked.length ? ` and ${picked.length} answer(s) to your questions.` : "."),
     "Your first command, before reading anything else: `node scripts/discord/discord.mjs pull --start`.",
   ].join("\n");
   if (args.includes("--dry-run")) return console.log(prompt);
@@ -521,7 +605,7 @@ if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 21)
+      .slice(1, 23)
       .join("\n"),
   );
   process.exit(2);
