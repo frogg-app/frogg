@@ -50,6 +50,6 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
 
 - Do not post outside threads, and do not post in the channel root.
 - Do not quote secrets, tokens, emails or local paths from other users' machines.
-- Destructive or outward actions beyond Discord replies and branch pushes (releases, merging to
+- Destructive or outward actions beyond Discord replies and branch pushes. When spawned by the timer you run in a shared detached checkout: do all edits in your own worktree off the right base, never in the checkout itself (releases, merging to
   `stable`, deleting data) need the user's say-so.
 - End with a short report for the caller: one line per item, giving its status and where the work landed.
