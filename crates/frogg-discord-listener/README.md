@@ -10,6 +10,7 @@ Linux); rustls with bundled roots, so no OpenSSL or system cert store.
 | ------------ | ----------------------------------------------------------------------------------------------- | --------- |
 | New post     | Top-level message in `channelId` or `listenChannelIds` (not a reply to another person)          | Debounced |
 | Thread reply | Message in a thread the bot created, joined or posted in, or any thread under a watched channel | Debounced |
+| Answer click | A react on one of the bot's messages in the triage channel or its threads (`reply --ask`)       | Immediate |
 | Mention      | The bot @mentioned anywhere in `guildId`                                                        | Immediate |
 
 Only messages from `allowedUserIds` count (empty means nobody, as in the plugin). Bots, webhooks,
@@ -20,13 +21,15 @@ a time; hits during a run queue one more. A run is killed after 10 minutes.
 On receipt, before the debounce, the listener reacts 👀 on any message triage will see (posts,
 thread replies, and mentions in the triage channel or its threads), so the author sees at once that
 it was seen. `discord.mjs` replaces it with 🤔 / ✅ as the agent works. Mentions elsewhere get no react.
+A burst (one author's posts in a row, or replies in one thread) carries one 👀, on its latest message:
+each new message takes it over from the previous one.
 
 ## Command
 
 Default `node scripts/discord/discord.mjs dispatch`, run in `listenerCwd` (or `--cwd`), no shell.
-The command gets `FROGG_DISCORD_TRIGGER` (`post`, `thread` or `mention`), `FROGG_DISCORD_CHANNEL_IDS`
+The command gets `FROGG_DISCORD_TRIGGER` (`post`, `thread`, `reaction` or `mention`), `FROGG_DISCORD_CHANNEL_IDS`
 and `FROGG_DISCORD_MESSAGE_IDS`. `dispatch` re-checks Discord and skips when a triage agent is
-already running, so extra runs are cheap. It only looks at the triage channel and its tracked
+already running (a `mention` or `reaction` steers that agent instead), so extra runs are cheap. It only looks at the triage channel and its tracked
 threads, so a mention elsewhere wakes it but triage won't see that message yet.
 
 ## Running

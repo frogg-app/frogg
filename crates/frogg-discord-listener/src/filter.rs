@@ -11,6 +11,9 @@ pub enum Trigger {
     Post,
     /// A reply in a thread the bot is in, or under a watched channel. Debounced.
     ThreadReply,
+    /// Someone reacted on one of the bot's messages in triage's channel or threads: an answer to a
+    /// `reply --ask` question. Fires immediately.
+    Reaction,
     /// The bot was @mentioned. Fires immediately.
     Mention,
 }
@@ -20,6 +23,7 @@ impl Trigger {
         match self {
             Trigger::Post => "post",
             Trigger::ThreadReply => "thread",
+            Trigger::Reaction => "reaction",
             Trigger::Mention => "mention",
         }
     }
@@ -187,8 +191,44 @@ impl Filter {
                 None
             }
             "MESSAGE_CREATE" => self.on_message(d),
+            "MESSAGE_REACTION_ADD" => self.on_reaction(d),
             _ => None,
         }
+    }
+
+    fn on_reaction(&self, d: &Value) -> Option<Hit> {
+        let channel = s(d, "channel_id")?;
+        let user = s(d, "user_id")?;
+        let on_bot_message =
+            self.bot_id.is_some() && s(d, "message_author_id") == self.bot_id.as_deref();
+        let bot_user = d
+            .get("member")
+            .and_then(|m| m.get("user"))
+            .and_then(|u| u.get("bot"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        if !on_bot_message || self.is_bot(Some(user)) || bot_user {
+            return None;
+        }
+        if !self.our_guild(d) || !self.allowed.contains(user) {
+            return None;
+        }
+        let in_thread = self.joined.contains(channel)
+            || self
+                .parents
+                .get(channel)
+                .is_some_and(|p| self.channels.contains(p));
+        if !(in_thread || self.channels.contains(channel)) {
+            return None;
+        }
+        Some(Hit {
+            trigger: Trigger::Reaction,
+            channel_id: channel.to_owned(),
+            message_id: s(d, "message_id").unwrap_or_default().to_owned(),
+            // The 👀 goes on people's messages, never on the bot's own.
+            triaged: false,
+            burst: channel.to_owned(),
+        })
     }
 
     fn on_message(&mut self, m: &Value) -> Option<Hit> {
@@ -350,6 +390,34 @@ mod tests {
         assert_eq!(trig(&mut f, &m), None);
         m["referenced_message"] = json!({"author": {"id": BOT, "bot": true}});
         assert_eq!(trig(&mut f, &m), Some(Trigger::Post));
+    }
+
+    fn reaction(channel: &str, user: &str, author: &str) -> Value {
+        json!({"channel_id": channel, "guild_id": GUILD, "message_id": "9", "user_id": user,
+               "message_author_id": author, "emoji": {"name": "1️⃣"}})
+    }
+
+    #[test]
+    fn reaction_on_bot_message_by_allowed_user() {
+        let mut f = filter();
+        let hit = f
+            .on_dispatch("MESSAGE_REACTION_ADD", &reaction(CHAN, ALICE, BOT))
+            .unwrap();
+        assert_eq!(hit.trigger, Trigger::Reaction);
+        assert!(!hit.triaged);
+        // Not on the bot's message, by the bot itself, or by a stranger: ignored.
+        assert!(f
+            .on_dispatch("MESSAGE_REACTION_ADD", &reaction(CHAN, ALICE, ALICE))
+            .is_none());
+        assert!(f
+            .on_dispatch("MESSAGE_REACTION_ADD", &reaction(CHAN, BOT, BOT))
+            .is_none());
+        assert!(f
+            .on_dispatch("MESSAGE_REACTION_ADD", &reaction(CHAN, "stranger", BOT))
+            .is_none());
+        assert!(f
+            .on_dispatch("MESSAGE_REACTION_ADD", &reaction("elsewhere", ALICE, BOT))
+            .is_none());
     }
 
     #[test]

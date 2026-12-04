@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Batch {
-    /// The most urgent trigger in the batch (mention > thread > post).
+    /// The most urgent trigger in the batch (mention > reaction > thread > post).
     pub trigger: Trigger,
     pub hits: Vec<Hit>,
 }
@@ -34,7 +34,8 @@ impl Debouncer {
 
     pub fn push(&mut self, hit: Hit, now: Instant) {
         let first = *self.first.get_or_insert(now);
-        let next = if hit.trigger == Trigger::Mention {
+        // Mentions and answer clicks are deliberate; they don't wait.
+        let next = if hit.trigger >= Trigger::Reaction {
             now
         } else {
             (now + self.debounce).min(first + self.max_wait)

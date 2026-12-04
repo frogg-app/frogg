@@ -17,6 +17,7 @@ const QUERY: &str = "/?v=10&encoding=json";
 
 pub const GUILDS: u64 = 1 << 0;
 pub const GUILD_MESSAGES: u64 = 1 << 9;
+pub const GUILD_MESSAGE_REACTIONS: u64 = 1 << 10;
 pub const MESSAGE_CONTENT: u64 = 1 << 15;
 
 struct Session {
@@ -63,7 +64,7 @@ fn jitter() -> f64 {
 }
 
 pub async fn run(token: String, mut filter: Filter, tx: UnboundedSender<Hit>) -> String {
-    let mut intents = GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT;
+    let mut intents = GUILDS | GUILD_MESSAGES | GUILD_MESSAGE_REACTIONS | MESSAGE_CONTENT;
     let mut session: Option<Session> = None;
     let mut backoff = Duration::from_secs(1);
     loop {
