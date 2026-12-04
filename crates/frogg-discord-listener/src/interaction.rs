@@ -73,6 +73,7 @@ pub fn on_interaction(d: &Value, allowed: &HashSet<String>) -> Option<Click> {
     } else {
         close(&mut components, picked, username);
     }
+    received(&mut components);
     let mut data = json!({ "components": components });
     let flags = message.get("flags").and_then(Value::as_u64).unwrap_or(0);
     if flags & IS_COMPONENTS_V2 != 0 {
@@ -91,6 +92,40 @@ pub fn on_interaction(d: &Value, allowed: &HashSet<String>) -> Option<Click> {
             channel_id: channel,
         }),
     })
+}
+
+/// Swaps a card's status line (`-# Needs you · <t:..:R>`) for `-# ⏳ Received · <t:..:R>`, so the card
+/// shows the click landed before the agent picks it up. Only the first status line is touched.
+pub fn received(v: &mut Value) -> bool {
+    match v {
+        Value::Array(items) => items.iter_mut().any(received),
+        Value::Object(o) => {
+            if o.get("type").and_then(Value::as_u64) == Some(10) {
+                let Some(text) = o.get("content").and_then(Value::as_str) else {
+                    return false;
+                };
+                let Some(at) = text.find("\n-# ") else {
+                    return false;
+                };
+                let line_end = text[at + 1..].find('\n').map_or(text.len(), |i| at + 1 + i);
+                let line = &text[at + 1..line_end];
+                let Some(t) = line.find("<t:") else {
+                    return false;
+                };
+                let next = format!(
+                    "{}\n-# ⏳ Received · {}{}",
+                    &text[..at],
+                    &line[t..],
+                    &text[line_end..]
+                );
+                o.insert("content".into(), json!(next));
+                true
+            } else {
+                o.get_mut("components").is_some_and(received)
+            }
+        }
+        _ => false,
+    }
 }
 
 /// Disables the `askm` select under `v`, keeps `values` as its defaults and records them with `username`.
@@ -163,7 +198,7 @@ mod tests {
             "member": {"user": {"id": user, "username": "alice"}},
             "message": {"id": "m1", "flags": flags, "components": [
                 {"type": 17, "components": [
-                    {"type": 10, "content": "Ship it?"},
+                    {"type": 10, "content": "### Ship it?\n-# Needs you · <t:5:R>"},
                     {"type": 1, "components": [
                         {"type": 2, "style": 1, "label": "Yes", "custom_id": "ask:0"},
                         {"type": 2, "style": 4, "label": "No", "custom_id": "ask:1"},
@@ -194,6 +229,10 @@ mod tests {
         assert_eq!(row[1]["style"], 3);
         assert_eq!(row[1]["custom_id"], "ask:1:alice");
         assert!(row[1].get("emoji").is_none());
+        assert_eq!(
+            c.reply["data"]["components"][0]["components"][0]["content"],
+            "### Ship it?\n-# ⏳ Received · <t:5:R>"
+        );
         let link = &c.reply["data"]["components"][0]["components"][2]["components"][0];
         assert!(link.get("disabled").is_none());
         let hit = c.hit.unwrap();
