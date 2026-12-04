@@ -293,9 +293,13 @@ async function react(args) {
     ? (loadState().ledger[rootId]?.threadId ?? rootId)
     : settings().channelId;
   const base = `/channels/${channelId}/messages/${msgId}/reactions`;
-  const m = await api(`/channels/${channelId}/messages/${msgId}`);
-  // Add the new react before removing the old one, so the message never shows no status mid-swap.
-  if (REACTS[kind]) await api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" });
+  // Discord allows one reaction write per 250ms per channel (add and remove share it), so the add and the
+  // removal can't overlap: parallel writes just earn a 429. The read is outside that limit, so it runs
+  // alongside the add, and the swap costs two writes. Adding first means the status never shows empty.
+  const [m] = await Promise.all([
+    api(`/channels/${channelId}/messages/${msgId}`),
+    REACTS[kind] && api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" }),
+  ]);
   for (const r of m.reactions ?? []) {
     if (!r.me || r.emoji.name === REACTS[kind]) continue;
     const e = r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name;
