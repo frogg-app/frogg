@@ -60,6 +60,8 @@ Every reply is read on a phone between other things. Optimise for a glance.
   - The headline is the outcome in under 60 chars.
   - Split the body into at most 2 sections with `---`, each with a **bold label** ("Cause", "Fix", "Next").
   - Ids go in `--field`s (commit, branch, to-do, PR), never in the prose.
+  - Links the user should open (pairing links, releases, docs, previews) go in a `--field "Label=https://..."`,
+    which renders as a button, never as a raw URL in the prose.
   - Sessions are buttons, never ids or links in prose: every card gets an "Open in Frogg" button for your
     session automatically; add `--session "Label=<agentId>"` for each other agent the reply mentions (e.g. a
     worker you spawned).
