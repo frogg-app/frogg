@@ -575,10 +575,13 @@ async fn submit(f: Form) {
             let args = parse_flags(&flags)?;
             config["providerOptions"] = json!({ "extraArgs": args });
         }
+        // As the classic app does: the daemon records the first prompt itself (and stamps who
+        // sent it) only when the create carries a message id.
         let mut req = json!({
             "requestId": "",
             "config": config,
             "initialPrompt": prompt,
+            "clientMessageId": c.new_request_id(),
         });
         if !images.is_empty() {
             req["images"] = images.into();

@@ -67,6 +67,12 @@ const sessionMock = vi.hoisted(() => {
     getPermissions = vi.fn(() => this.args.permissions as string[]);
     allowsInbound = vi.fn(() => true);
     getRole = vi.fn(() => (this.args.role as string | undefined) ?? "owner");
+    getSenderPrincipalId = vi.fn(() => {
+      const principal = this.args.senderPrincipal as { id: string } | null | undefined;
+      if (!principal) return null;
+      return this.getRole() === "owner" ? "owner" : principal.id;
+    });
+    clientKey = vi.fn(() => `key-${String(this.args.clientId)}`);
     setRole = vi.fn((role: string) => {
       this.args.role = role;
     });
@@ -1390,6 +1396,32 @@ describe("per-device roles over a socket", () => {
     expect(sessionMock.instances[0].args.role).toBe("viewer");
     expect(serverInfo?.callerRole).toBe("viewer");
     expect(serverInfo?.features?.deviceRoles).toBe(true);
+    await server.close();
+  });
+
+  test("server_info names the caller's sender principal; owner devices share one", async () => {
+    const server = createServer();
+    const operatorInfo = await attachDevice({
+      server,
+      socket: new MockSocket(),
+      clientId: "cid-priya",
+      device: deviceRecord("operator", "cred-priya"),
+    });
+    expect(operatorInfo?.features?.messageSender).toBe(true);
+    expect(operatorInfo?.callerPrincipalId).toBe("principal-cred-priya");
+    expect(operatorInfo?.callerClientKey).toBe("key-cid-priya");
+    expect(sessionMock.instances[0].args.senderPrincipal).toEqual({
+      id: "principal-cred-priya",
+      label: "Sam",
+    });
+
+    const ownerInfo = await attachDevice({
+      server,
+      socket: new MockSocket(),
+      clientId: "cid-phone",
+      device: deviceRecord("owner", "cred-phone"),
+    });
+    expect(ownerInfo?.callerPrincipalId).toBe("owner");
     await server.close();
   });
 

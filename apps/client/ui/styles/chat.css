@@ -1297,6 +1297,122 @@
   cursor: zoom-in;
 }
 
+/* ---- Who sent it (mockup 03): mine right, theirs left with avatar and name ---- */
+.tl-msg {
+  display: flex;
+  flex-direction: column;
+  max-width: 85%;
+  margin-top: 4px;
+  min-width: 0;
+}
+.tl-msg.first {
+  margin-top: 14px;
+}
+.tl-msg.mine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.tl-msg.theirs {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+.tl-msg-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.tl-msg .tl-user {
+  align-self: auto;
+  max-width: 100%;
+  margin-top: 0;
+  border-left: 0;
+}
+.tl-msg.mine .tl-user {
+  background: var(--cyan-wash2);
+}
+.tl-msg.theirs .tl-user {
+  background: var(--raise);
+}
+.tl-msg-name {
+  margin: 0 0 4px 36px;
+  font-size: calc(12.5px * var(--text-scale));
+  font-weight: 600;
+  color: var(--who);
+}
+.tl-avatar {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 600;
+  color: var(--who);
+  background: color-mix(in srgb, var(--who) 16%, transparent);
+}
+.tl-avatar.hidden {
+  visibility: hidden;
+}
+.tl-msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+.tl-msg.theirs .tl-msg-meta {
+  margin-left: 36px;
+}
+.tl-device {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--r-chip);
+  background: var(--wash2);
+  color: var(--faint);
+  white-space: nowrap;
+}
+.tl-device.glyph {
+  padding: 0;
+  background: none;
+}
+.tl-device.other {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+.tl-msg-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px 24px;
+  margin: 4px 0 8px;
+}
+.tl-msg-details dt {
+  color: var(--faint);
+}
+.tl-msg-details dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.tl-msg-details dd.other {
+  color: var(--amber);
+}
+.tl-msg-faint {
+  color: var(--faint);
+}
+.chat.phone .tl-msg {
+  max-width: 92%;
+  -webkit-touch-callout: none;
+}
+
 /* ---- Relayed message (another agent talking to this one) ---- */
 .tl-relay {
   margin-top: 14px;

@@ -290,6 +290,11 @@ interface SessionForTestOptions {
   clientId?: string;
   permissions?: readonly DaemonPermission[];
   role?: DeviceRole;
+  /** Connection identity the websocket server would pass (device, hello fields, principal). */
+  connection?: Pick<
+    SessionOptions,
+    "device" | "deviceName" | "clientType" | "platform" | "senderPrincipal"
+  >;
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
   github?: Partial<ForgeService & GitHubService>;
@@ -433,6 +438,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
     ...(options.role ? { role: options.role } : {}),
+    ...options.connection,
   };
   return new Session(sessionOptions);
 }
@@ -5554,6 +5560,106 @@ describe("project import dispatch routing", () => {
     expect(messages).toContainEqual({
       type: message.type.replace(".request", ".response"),
       payload: { requestId: message.requestId, error: "Import expired; select the source again" },
+    });
+    await session.cleanup();
+  });
+});
+
+describe("message sender", () => {
+  function senderOf(session: Session): unknown {
+    return asSessionInternalsHelper<{ messageSender: () => unknown }>(session).messageSender();
+  }
+
+  test("an owner-role connection is stamped as the owner, named by its device", async () => {
+    const session = createSessionForTest({
+      clientId: "raw-client-id",
+      connection: {
+        device: { id: "crd_1", name: "Pixel 8", role: "owner" },
+        clientType: "mobile",
+        platform: "android",
+        senderPrincipal: { id: "prn_phone", label: "Pixel 8" },
+      },
+    });
+    const sender = senderOf(session);
+    expect(sender).toEqual({
+      principalId: "owner",
+      clientKey: session.clientKey(),
+      clientType: "mobile",
+      deviceName: "Pixel 8",
+      platform: "android",
+    });
+    // The raw client id is a session-resume key and never leaves the connection.
+    expect(JSON.stringify(sender)).not.toContain("raw-client-id");
+    expect(session.getSenderPrincipalId()).toBe("owner");
+    await session.cleanup();
+  });
+
+  test("another person keeps their own principal and label", async () => {
+    const session = createSessionForTest({
+      role: "operator",
+      connection: {
+        device: { id: "crd_2", name: "Chrome", role: "operator" },
+        clientType: "browser",
+        platform: "web",
+        senderPrincipal: { id: "prn_priya", label: "Priya" },
+      },
+    });
+    expect(senderOf(session)).toMatchObject({
+      principalId: "prn_priya",
+      displayName: "Priya",
+      deviceName: "Chrome",
+      platform: "web",
+    });
+    await session.cleanup();
+  });
+
+  test("a connection with no known principal stamps nothing", async () => {
+    const session = createSessionForTest();
+    expect(senderOf(session)).toBeUndefined();
+    expect(session.getSenderPrincipalId()).toBeNull();
+    await session.cleanup();
+  });
+
+  test("send_agent_message_request runs with the connection's sender, not one from the client", async () => {
+    // Taking the out-of-band path ends dispatch right after the run options are built.
+    const tryRunOutOfBand = vi.fn(() => true);
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        listAgents: vi.fn(() => [{ id: "agent-1" }]),
+        waitForAgentClose: vi.fn(async () => undefined),
+        getAgent: vi.fn(() => ({ id: "agent-1", lifecycle: "idle" })),
+        tryRunOutOfBand,
+      },
+      connection: {
+        clientType: "browser",
+        platform: "desktop",
+        senderPrincipal: { id: "prn_x", label: null },
+      },
+    });
+    await session.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-1",
+      agentId: "agent-1",
+      text: "hi",
+      messageId: "m-1",
+      sender: { principalId: "spoofed", clientKey: "spoofed" },
+    } as never);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "send_agent_message_response",
+        payload: expect.objectContaining({ accepted: true }),
+      }),
+    );
+    const runOptions = (tryRunOutOfBand.mock.calls[0] as unknown[])[2];
+    expect(runOptions).toMatchObject({
+      clientMessageId: "m-1",
+      sender: {
+        principalId: "owner",
+        clientKey: session.clientKey(),
+        platform: "desktop",
+      },
     });
     await session.cleanup();
   });

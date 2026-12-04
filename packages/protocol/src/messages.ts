@@ -958,12 +958,27 @@ const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
+// COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
+// Stamped by the daemon from the sending connection; absent on rows written
+// before it, by providers, or by a daemon without features.messageSender.
+export const MessageSenderSchema = z.object({
+  principalId: z.string(),
+  displayName: z.string().optional(),
+  // The hashed install key (as PresenceParticipant.clientKey), never the raw clientId.
+  clientKey: z.string(),
+  clientType: z.string().optional(),
+  deviceName: z.string().optional(),
+  platform: z.string().optional(),
+});
+export type MessageSenderPayload = z.infer<typeof MessageSenderSchema>;
+
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
   z.object({
     type: z.literal("user_message"),
     text: z.string(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
+    sender: MessageSenderSchema.optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
@@ -4411,6 +4426,12 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(deviceRoles): added in v1.6.0, remove optional parsing after 2027-09-22.
     // The connecting device role, as enforced per RPC; owner without a device credential.
     callerRole: DeviceRoleSchema.optional(),
+    // COMPAT(messageSender): added in v1.6.14, remove optional after 2027-12-04.
+    // The principal this connection's messages are stamped with (sender.principalId),
+    // so a client can tell its own messages from other people's.
+    callerPrincipalId: z.string().optional(),
+    // This connection's sender.clientKey, so a client can tell "this device" apart.
+    callerClientKey: z.string().optional(),
     // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
     desktopManaged: z.boolean().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
@@ -4646,6 +4667,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(sessionPresence): added in v1.6.0, remove gate after 2027-09-22.
         // presence.report / presence.get / presence.update.
         sessionPresence: z.boolean().optional(),
+        // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
+        // user_message rows carry a daemon-stamped sender and server_info.callerPrincipalId.
+        messageSender: z.boolean().optional(),
         // COMPAT(connectedClients): added in v1.5.52, remove gate after 2027-09-26.
         // presence.list_connections and PresenceParticipant.clientKey.
         connectedClients: z.boolean().optional(),
@@ -9157,6 +9181,10 @@ export const WSHelloMessageSchema = z.object({
   // COMPAT(sessionPresence): added in v1.6.0. Shown to other participants when
   // the connection has no paired-device credential (loopback / trusted LAN).
   deviceName: z.string().max(120).optional(),
+  // COMPAT(messageSender): added in v1.6.14. What the client runs on ("desktop",
+  // "android", "ios", "web", ...); clientType has no desktop. A free string so a
+  // daemon never rejects a hello from a newer client.
+  platform: z.string().max(40).optional(),
   // COMPAT(relayCredential): added in v1.6.0, remove gate after 2027-09-22.
   // A tunnelled transport (relay) carries no HTTP headers to the daemon, so the
   // client's device credential or daemon password travels inside the hello.

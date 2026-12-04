@@ -74,6 +74,8 @@ pub struct ClientConfig {
     pub client_type: inbound::HelloClientType,
     pub app_version: Option<String>,
     pub device_name: Option<String>,
+    /// What the app runs on ("desktop", "android", "ios", "web"); the hello's `platform`.
+    pub platform: Option<String>,
 }
 
 /// Tuning beside [`ClientConfig`]; `Default` matches the TS client.
@@ -1392,6 +1394,9 @@ impl DaemonClient {
             "appVersion": config.app_version,
             "deviceName": config.device_name,
         });
+        if let Some(platform) = &config.platform {
+            hello["platform"] = Value::String(platform.clone());
+        }
         // A relay socket reaches the daemon through a tunnel, so the bearer a direct
         // connection puts in the handshake travels in the hello.
         if let Some(token) = relay_token {

@@ -130,6 +130,7 @@ import {
   type AgentPersistenceHandle,
   type AgentPermissionResponse,
   type AgentRunOptions,
+  type MessageSender,
   type AgentSessionConfig,
   type ProviderSnapshotAccount,
 } from "./agent/agent-sdk-types.js";
@@ -541,9 +542,19 @@ export interface SessionOptions {
   /** Name a credential-less client gave itself in its hello. */
   deviceName?: string | null;
   clientType?: string | null;
+  /** Hello `platform` ("desktop", "android", "web", ...). */
+  platform?: string | null;
+  /**
+   * The person this connection's messages are stamped with (`sender.principalId`),
+   * and their label when the daemon knows one.
+   */
+  senderPrincipal?: { id: string; label?: string | null } | null;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
 }
+
+/** `sender.principalId` of every owner-role connection. */
+export const OWNER_SENDER_PRINCIPAL = "owner";
 
 export type SessionLifecycleIntent =
   | {
@@ -772,6 +783,8 @@ export class Session {
   private device: CallerDevice | null = null;
   private clientType: string | null = null;
   private helloDeviceName: string | null = null;
+  private platform: string | null = null;
+  private senderPrincipal: { id: string; label?: string | null } | null = null;
   private readonly connectedAt = new Date().toISOString();
   private readonly providerCatalogSession: ProviderCatalogSession;
   private readonly providerAccountSession: ProviderAccountSession;
@@ -2313,7 +2326,43 @@ export class Session {
    * A one-way hash of the install id. The raw client id doubles as the key a
    * reconnect resumes this session under, so it must never reach another client.
    */
-  private clientKey(): string {
+  /**
+   * The principal stamped on this connection's messages; null when none is known.
+   * Every owner-role connection is the daemon's owner: password and local-token
+   * clients, and phones paired by code, each get a principal of their own, but
+   * they are one person, so their messages share `OWNER_SENDER_PRINCIPAL`.
+   */
+  public getSenderPrincipalId(): string | null {
+    if (!this.senderPrincipal) return null;
+    return this.authorization.getRole() === "owner"
+      ? OWNER_SENDER_PRINCIPAL
+      : this.senderPrincipal.id;
+  }
+
+  /**
+   * Who a prompt sent on this connection came from, stamped on its user_message
+   * row. Built from the authenticated connection only; nothing a client sends in
+   * a message can set it. Undefined when the connection has no known principal.
+   */
+  private messageSender(): MessageSender | undefined {
+    const principalId = this.getSenderPrincipalId();
+    if (!principalId) return undefined;
+    // The owner is named by the device it sends from; a pairing's label is
+    // whoever was invited under it.
+    const displayName =
+      principalId === OWNER_SENDER_PRINCIPAL ? undefined : this.senderPrincipal?.label?.trim();
+    const deviceName = (this.device?.name ?? this.helloDeviceName ?? "").trim();
+    return {
+      principalId,
+      ...(displayName ? { displayName } : {}),
+      clientKey: this.clientKey(),
+      ...(this.clientType ? { clientType: this.clientType } : {}),
+      ...(deviceName ? { deviceName } : {}),
+      ...(this.platform ? { platform: this.platform } : {}),
+    };
+  }
+
+  public clientKey(): string {
     return createHash("sha256").update(`frogg-client:${this.clientId}`).digest("hex").slice(0, 16);
   }
 
@@ -2341,6 +2390,8 @@ export class Session {
     this.device = options.device ?? null;
     this.clientType = options.clientType ?? null;
     this.helloDeviceName = options.deviceName ?? null;
+    this.platform = options.platform?.trim() || null;
+    this.senderPrincipal = options.senderPrincipal ?? null;
     return new DeviceAccessSession({
       host: { emit: (msg) => this.emit(msg) },
       deviceAccess: options.deviceAccess ?? null,
@@ -3618,6 +3669,11 @@ export class Session {
     }
   }
 
+  private withMessageSender(runOptions: AgentRunOptions | undefined): AgentRunOptions | undefined {
+    const sender = this.messageSender();
+    return sender ? { ...runOptions, sender } : runOptions;
+  }
+
   /**
    * Handle text message to agent (with optional image attachments)
    */
@@ -3656,7 +3712,7 @@ export class Session {
         agentId,
         prompt,
         messageId,
-        runOptions,
+        runOptions: this.withMessageSender(runOptions),
         // A typed or spoken message from the human answers any permission the
         // agent is blocked on.
         clearPendingPermissions: true,
@@ -3759,6 +3815,7 @@ export class Session {
           worktreeName,
           initialPrompt,
           clientMessageId,
+          sender: this.messageSender(),
           outputSchema,
           images,
           attachments,
@@ -7528,6 +7585,7 @@ export class Session {
           prompt,
           messageId: msg.messageId,
           activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
+          runOptions: this.withMessageSender(undefined),
           clearPendingPermissions: true,
           logger: this.sessionLogger,
         });

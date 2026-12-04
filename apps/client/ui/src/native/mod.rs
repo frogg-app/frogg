@@ -163,6 +163,63 @@ pub fn platform() -> Platform {
     }
 }
 
+impl Platform {
+    /// The hello's `platform`: what the person is holding, not which OS.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Platform::Windows | Platform::Mac | Platform::Linux => "desktop",
+            Platform::Android => "android",
+            Platform::Ios => "ios",
+            Platform::Web => "web",
+        }
+    }
+}
+
+/// A name for this device when the daemon has none from a pairing ("Chrome on Windows",
+/// "Linux"); goes in the hello's `deviceName`.
+pub fn device_label() -> String {
+    device_label_for(platform(), &user_agent())
+}
+
+/// [`device_label`] over an explicit platform and user agent.
+pub fn device_label_for(platform: Platform, ua: &str) -> String {
+    let os = if ua.contains("Android") {
+        "Android"
+    } else if ua.contains("iPhone") {
+        "iPhone"
+    } else if ua.contains("iPad") {
+        "iPad"
+    } else if ua.contains("Windows") {
+        "Windows"
+    } else if ua.contains("Mac OS") {
+        "Mac"
+    } else if ua.contains("CrOS") {
+        "ChromeOS"
+    } else {
+        "Linux"
+    };
+    match platform {
+        Platform::Web => {
+            // Edge and Opera carry "Chrome" too, and Chrome carries "Safari": most specific first.
+            let browser = if ua.contains("Edg/") {
+                "Edge"
+            } else if ua.contains("OPR/") {
+                "Opera"
+            } else if ua.contains("Firefox/") {
+                "Firefox"
+            } else if ua.contains("Chrome/") {
+                "Chrome"
+            } else if ua.contains("Safari/") {
+                "Safari"
+            } else {
+                "Browser"
+            };
+            format!("{browser} on {os}")
+        }
+        _ => os.to_owned(),
+    }
+}
+
 /// The title bar the UI should draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chrome {
@@ -722,5 +779,37 @@ mod share_tests {
             share_text("frogg-next://share?text=100%").as_deref(),
             Some("100%")
         );
+    }
+}
+
+#[cfg(test)]
+mod device_label_tests {
+    use super::{device_label_for, Platform};
+
+    const WIN_CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                              (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+    const MAC_EDGE: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+                            (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0";
+    const ANDROID: &str = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36";
+
+    #[test]
+    fn web_names_browser_and_os() {
+        assert_eq!(
+            device_label_for(Platform::Web, WIN_CHROME),
+            "Chrome on Windows"
+        );
+        assert_eq!(device_label_for(Platform::Web, MAC_EDGE), "Edge on Mac");
+    }
+
+    #[test]
+    fn apps_name_the_os_and_platform_wire_values() {
+        assert_eq!(device_label_for(Platform::Android, ANDROID), "Android");
+        assert_eq!(
+            device_label_for(Platform::Linux, "X11; Linux x86_64"),
+            "Linux"
+        );
+        assert_eq!(Platform::Linux.wire(), "desktop");
+        assert_eq!(Platform::Android.wire(), "android");
+        assert_eq!(Platform::Web.wire(), "web");
     }
 }

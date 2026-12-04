@@ -47,6 +47,10 @@
           "type": "string",
           "maxLength": 120
         },
+        "platform": {
+          "type": "string",
+          "maxLength": 40
+        },
         "auth": {
           "type": "object",
           "properties": {
