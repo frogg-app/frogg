@@ -9,7 +9,8 @@
 //   discord.mjs reply <msgId> [--title T] [--done <id>] [--ask "A|B|C"] <text|->  reply in <msgId>'s thread (created
 //                                          as T if missing); "-" reads stdin; --done reacts ✅ on <id> (the post or a
 //                                          reply in its thread) once posted; --ask lists numbered options and reacts
-//                                          1️⃣ 2️⃣ 3️⃣ on the reply, and pull serves the click as a type:"answer" line
+//                                          1️⃣ 2️⃣ 3️⃣ on the reply, and pull serves the click as a type:"answer" line;
+//                                          --status <id> makes it an interim reply that takes over <id>'s status react
 //   discord.mjs react <msgId> <eyes|thinking|reading|working|writing|done|error|clear> [--in <rootId>]  set the bot's single status
 //                                          react on <msgId>; --in for a reply in <rootId>'s thread. writing also shows
 //                                          "FroggBot is typing..." in the thread until the reply posts or the react moves on
@@ -256,7 +257,9 @@ function chunks(s, n = 1900) {
 const CHOICES = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"];
 
 async function reply(args) {
-  let title, doneId, options;
+  let title, doneId, options, statusId;
+  const st = args.indexOf("--status");
+  if (st >= 0) [statusId] = args.splice(st, 2).slice(1);
   const o = args.indexOf("--ask");
   if (o >= 0) [options] = args.splice(o, 2).slice(1);
   const t = args.indexOf("--title");
@@ -302,6 +305,21 @@ async function reply(args) {
       method: "POST",
       body: { content: c, allowed_mentions: { parse: [] } },
     });
+  // --status <item>: an interim reply takes over the item's status react, so it sits on the latest message.
+  if (statusId) {
+    const s0 = loadState();
+    const cur = s0.kinds?.[statusId];
+    const from = s0.statusOn?.[statusId] ?? (cur && { channelId: cur.channelId, msgId: statusId });
+    await setReact(
+      tid,
+      last.id,
+      cur?.kind && !["done", "error", "clear"].includes(cur.kind) ? cur.kind : "working",
+    );
+    if (from) await setReact(from.channelId, from.msgId, "clear");
+    const s1 = loadState();
+    s1.statusOn = { ...s1.statusOn, [statusId]: { channelId: tid, msgId: last.id } };
+    saveState(s1);
+  }
   if (ask) {
     // One at a time: Discord allows one reaction write per 250ms per channel.
     for (const a of ask)
@@ -382,6 +400,35 @@ async function react(args) {
   const channelId = rootId
     ? (loadState().ledger[rootId]?.threadId ?? rootId)
     : settings().channelId;
+  // After an interim reply the status lives on that reply (the thread's latest message). It comes back
+  // to the item itself for the final ✅ / ❌, and the interim reply is left clean.
+  const holder = loadState().statusOn?.[msgId];
+  const final = kind === "done" || kind === "error" || kind === "clear";
+  let m;
+  if (holder && !final) m = await setReact(holder.channelId, holder.msgId, kind);
+  else {
+    m = await setReact(channelId, msgId, kind);
+    if (holder) {
+      await setReact(holder.channelId, holder.msgId, "clear");
+      const st = loadState();
+      delete st.statusOn[msgId];
+      saveState(st);
+    }
+  }
+  // Typing shows in the thread the reply will land in; a post with no thread yet shows it in the channel.
+  if (kind === "writing")
+    typingStart(
+      rootId ? channelId : (loadState().ledger[msgId]?.threadId ?? m.thread?.id ?? channelId),
+    );
+  else typingStop();
+  const state = loadState();
+  state.kinds = { ...state.kinds, [msgId]: { kind, channelId } };
+  if (!rootId) state.ledger[msgId] = { ...state.ledger[msgId], react: kind };
+  saveState(state);
+}
+
+// Sets the bot's single status react on one message; returns the message as read.
+async function setReact(channelId, msgId, kind) {
   const base = `/channels/${channelId}/messages/${msgId}/reactions`;
   // Discord allows one reaction write per 250ms per channel (add and remove share it), so the add and the
   // removal can't overlap: parallel writes just earn a 429. The read is outside that limit, so it runs
@@ -395,17 +442,7 @@ async function react(args) {
     const e = r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name;
     await api(`${base}/${encodeURIComponent(e)}/@me`, { method: "DELETE" });
   }
-  // Typing shows in the thread the reply will land in; a post with no thread yet shows it in the channel.
-  if (kind === "writing")
-    typingStart(
-      rootId ? channelId : (loadState().ledger[msgId]?.threadId ?? m.thread?.id ?? channelId),
-    );
-  else typingStop();
-  const state = loadState();
-  if (!rootId) {
-    state.ledger[msgId] = { ...state.ledger[msgId], react: kind };
-    saveState(state);
-  }
+  return m;
 }
 
 function mark(msgId, status, note) {
@@ -605,7 +642,7 @@ if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 23)
+      .slice(1, 24)
       .join("\n"),
   );
   process.exit(2);

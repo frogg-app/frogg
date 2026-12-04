@@ -79,8 +79,9 @@ own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially,
    words, not a copy of the post. Reply in the thread with terse bullets with the outcome (fixed in `<sha>` on `<branch>`, to-do #N, the
    root cause, or the question you need answered). Do not @mention anyone. No timelines.
    On an item that takes more than a few steps (a build, an agent, a multi-part fix), post a one- or
-   two-line interim `reply` (no `--done`) as soon as there is something worth saying: the plan, a finding
-   that changes the approach, a step that landed. Then keep working. The final reply still closes the item.
+   two-line interim `reply --status <id>` (no `--done`; `<id>` as for `--done`) as soon as there is something worth saying: the plan, a finding
+   that changes the approach, a step that landed. `--status` moves the item's status react onto that reply,
+   so it sits on the thread's latest message; keep calling `react <id>` as usual and it follows. Then keep working. The final reply still closes the item.
 5. Mark the item before replying: `done` once actioned, `needs-user` when blocked on a decision, or
    `in-progress` when a to-do or agent holds it. Then post with `reply --done <id>` so ✅ lands with the
    reply, never ahead of it (`<id>` is the post, or the thread reply you are answering). Items with no
