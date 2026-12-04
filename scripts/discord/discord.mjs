@@ -592,6 +592,18 @@ async function reply(args) {
     // V2 messages take no content, so ask buttons go inside the card. A thread's open progress card
     // is edited into the next card rather than followed by a new one, so the outcome replaces it.
     const open = loadState().progressCard?.[tid];
+    // Progress steps are kept per thread: each progress card lists the steps before it, and the
+    // outcome card that replaces it keeps them as a short log, so the updates are not lost.
+    const steps = open ? (loadState().progressLog?.[tid] ?? []) : [];
+    const headline = body.trim().split("\n")[0].replace(/^[-*#\s]*/, "");
+    const log = steps.length
+      ? `\n---\n${steps.map((x) => `-# ✓ ${x}`).join("\n")}`.slice(0, 2000)
+      : "";
+    if (log) {
+      const [h, ...r] = body.trim().split("\n");
+      // The log goes right after the headline on progress cards, at the end on outcome cards.
+      body = cardKind === "progress" ? `${h}${log}\n---\n${r.join("\n")}` : `${body.trim()}${log}`;
+    }
     // --image <path>: screenshots and mockups go up as attachments and show in a gallery inside the
     // card, after the text and before the buttons.
     const files = images.slice(0, 10).map((path, i) => {
@@ -627,8 +639,14 @@ async function reply(args) {
     });
     mutate((s1) => {
       s1.progressCard = { ...s1.progressCard };
-      if (cardKind === "progress") s1.progressCard[tid] = last.id;
-      else delete s1.progressCard[tid];
+      s1.progressLog = { ...s1.progressLog };
+      if (cardKind === "progress") {
+        s1.progressCard[tid] = last.id;
+        s1.progressLog[tid] = [...steps, headline];
+      } else {
+        delete s1.progressCard[tid];
+        delete s1.progressLog[tid];
+      }
     });
   } else {
     // A plain message after a progress card means the outcome would land above it, so post fresh.
@@ -1517,8 +1535,8 @@ async function triage([verb, ...args]) {
     case "phase": // reading | investigating | working | thinking | writing | eyes | error
       if (!cur.item) return;
       return react([cur.item, args[0], ...inArgs]);
-    case "say": // interim update: the status react follows it
-      return reply(withFlags(cur.item ? ["--status", cur.item] : []));
+    case "say": // interim update: a progress card, edited in place; the status react follows it
+      return reply(withFlags(cur.item ? ["--status", cur.item] : [], "progress"));
     case "done": // final answer: ✅, marked done, thread's other statuses cleared
       return reply(withFlags(cur.item ? ["--done", cur.item] : [], "done"));
     case "ask": {

@@ -29,7 +29,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - `triage phase investigating|working|thinking|reading|eyes|error`: swap the status react when the kind of
   work changes (searching code, editing/building/running agents, deciding). Not needed for writing: the
   reply posts straight away.
-- `triage say -`: a one- or two-line interim note (the plan, a finding, a step that landed) on anything
+- `triage say -`: a one- or two-line interim note (the plan, a finding, a step that landed), posted as one progress card that edits in place and logs each step, on anything
   taking more than a few steps. The status react moves onto it.
 - `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] -`:
   the final answer. Marked done and every status react in the thread cleared (the card is the outcome). It posts as a `done` card by
