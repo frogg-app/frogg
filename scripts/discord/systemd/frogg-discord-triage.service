@@ -1,0 +1,8 @@
+[Unit]
+Description=Frogg Discord triage dispatch (spawns a triage agent when #frogg-app has new posts)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/frogg-app/frogg
+ExecStart=/usr/bin/env node %h/projects/frogg-app/frogg/scripts/discord/discord.mjs dispatch

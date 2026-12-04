@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+// Discord triage CLI for #frogg-app. Read posts, reply in per-message threads, track what's handled.
+// Used by the discord-triage agent (.claude/agents/discord-triage.md) and the triage timer.
+//
+//   discord.mjs pull [--all] [--limit N]   new posts after the cursor as JSON lines (attachments downloaded)
+//   discord.mjs thread <msgId>             messages in the thread hanging off <msgId>
+//   discord.mjs reply <msgId> <text|->     reply in <msgId>'s thread (created if missing); "-" reads stdin
+//   discord.mjs mark <msgId> <status> [note]  record status: done | skip | in-progress | needs-user
+//   discord.mjs ack <msgId>                advance the cursor to <msgId>
+//   discord.mjs status                     cursor + ledger
+//   discord.mjs dispatch [--dry-run]       spawn a triage agent if new posts exist and none is running
+//
+// Env: DISCORD_BOT_TOKEN (else the frogg.discord plugin settings), FROGG_DISCORD_STATE_DIR.
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const API = "https://discord.com/api/v10";
+const PLUGIN_SETTINGS = join(homedir(), ".frogg-beta/plugins/data/frogg.discord/settings.json");
+const STATE_DIR = process.env.FROGG_DISCORD_STATE_DIR ?? join(homedir(), ".frogg/discord-triage");
+const STATE_FILE = join(STATE_DIR, "state.json");
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
+
+function settings() {
+  const s = existsSync(PLUGIN_SETTINGS) ? JSON.parse(readFileSync(PLUGIN_SETTINGS, "utf8")) : {};
+  const token = process.env.DISCORD_BOT_TOKEN ?? s.botToken;
+  if (!token) throw new Error("no bot token: set DISCORD_BOT_TOKEN or configure frogg.discord");
+  const ids = (v) => String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  return {
+    token,
+    channelId: process.env.DISCORD_CHANNEL_ID ?? s.channelId,
+    allowed: ids(s.allowedUserIds),
+  };
+}
+
+function loadState() {
+  mkdirSync(STATE_DIR, { recursive: true });
+  return existsSync(STATE_FILE)
+    ? JSON.parse(readFileSync(STATE_FILE, "utf8"))
+    : { cursor: null, ledger: {}, agent: null };
+}
+const saveState = (s) => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2));
+
+async function api(path, { method = "GET", body } = {}) {
+  const { token } = settings();
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(API + path, {
+      method,
+      headers: { Authorization: `Bot ${token}`, "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 429 && attempt < 5) {
+      const { retry_after = 1 } = await res.json().catch(() => ({}));
+      await new Promise((r) => setTimeout(r, retry_after * 1000 + 100));
+      continue;
+    }
+    if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
+    return res.status === 204 ? null : res.json();
+  }
+}
+
+const text = (m) =>
+  m.content || (m.message_snapshots ?? []).map((s) => s.message?.content ?? "").join("\n");
+
+async function download(m) {
+  const atts = [...(m.attachments ?? []), ...(m.message_snapshots ?? []).flatMap((s) => s.message?.attachments ?? [])];
+  const out = [];
+  for (const a of atts) {
+    const dir = join(STATE_DIR, "attachments", m.id);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, a.filename.replace(/[^\w.-]/g, "_"));
+    if (!existsSync(file)) {
+      const res = await fetch(a.url);
+      writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    }
+    out.push(file);
+  }
+  return out;
+}
+
+async function fetchAfter(channelId, after, limit = 500) {
+  const all = [];
+  let cursor = after;
+  while (all.length < limit) {
+    const q = cursor ? `after=${cursor}` : "limit=50";
+    const page = await api(`/channels/${channelId}/messages?${q}${cursor ? "&limit=100" : ""}`);
+    if (!page.length) break;
+    page.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    all.push(...page);
+    if (!cursor) break; // first run: only the latest page
+    cursor = page.at(-1).id;
+    if (page.length < 100) break;
+  }
+  return all;
+}
+
+async function summarise(m, state) {
+  return {
+    id: m.id,
+    ts: m.timestamp,
+    author: m.author.username,
+    authorId: m.author.id,
+    text: text(m),
+    replyTo: m.message_reference?.message_id ?? null,
+    threadId: m.thread?.id ?? state.ledger[m.id]?.threadId ?? null,
+    attachments: await download(m),
+    ledger: state.ledger[m.id]?.status ?? null,
+  };
+}
+
+async function pull(args) {
+  const { channelId } = settings();
+  const state = loadState();
+  const limit = Number(args[args.indexOf("--limit") + 1]) || 500;
+  const msgs = await fetchAfter(channelId, args.includes("--all") ? null : state.cursor, limit);
+  for (const m of msgs) {
+    if (m.author.bot) continue;
+    console.log(JSON.stringify(await summarise(m, state)));
+  }
+}
+
+async function thread(msgId) {
+  const state = loadState();
+  const tid = state.ledger[msgId]?.threadId ?? msgId; // a thread started on a message shares its id
+  const msgs = await api(`/channels/${tid}/messages?limit=100`).catch(() => []);
+  for (const m of msgs.reverse()) console.log(JSON.stringify(await summarise(m, state)));
+}
+
+function chunks(s, n = 1900) {
+  const out = [];
+  while (s.length > n) {
+    let cut = s.lastIndexOf("\n", n);
+    if (cut < n / 2) cut = n;
+    out.push(s.slice(0, cut));
+    s = s.slice(cut).replace(/^\n/, "");
+  }
+  if (s.trim()) out.push(s);
+  return out;
+}
+
+async function reply(msgId, body) {
+  if (body === "-") body = readFileSync(0, "utf8");
+  if (!body?.trim()) throw new Error("empty reply");
+  const { channelId } = settings();
+  const state = loadState();
+  let tid = state.ledger[msgId]?.threadId;
+  if (!tid) {
+    const m = await api(`/channels/${channelId}/messages/${msgId}`);
+    if (m.thread?.id) tid = m.thread.id;
+    else {
+      const name = (text(m).split("\n")[0] || "frogg triage").slice(0, 90);
+      tid = (await api(`/channels/${channelId}/messages/${msgId}/threads`, {
+        method: "POST",
+        body: { name, auto_archive_duration: 10080 },
+      })).id;
+    }
+  }
+  for (const c of chunks(body)) await api(`/channels/${tid}/messages`, { method: "POST", body: { content: c, allowed_mentions: { parse: [] } } });
+  state.ledger[msgId] = { ...state.ledger[msgId], threadId: tid, repliedAt: new Date().toISOString() };
+  saveState(state);
+  console.log(tid);
+}
+
+function mark(msgId, status, note) {
+  const ok = ["done", "skip", "in-progress", "needs-user"];
+  if (!ok.includes(status)) throw new Error(`status must be one of ${ok.join(", ")}`);
+  const state = loadState();
+  state.ledger[msgId] = { ...state.ledger[msgId], status, note, at: new Date().toISOString() };
+  saveState(state);
+}
+
+function ack(msgId) {
+  const state = loadState();
+  if (!state.cursor || BigInt(msgId) > BigInt(state.cursor)) state.cursor = msgId;
+  saveState(state);
+}
+
+async function dispatch(args) {
+  const { channelId, allowed } = settings();
+  const state = loadState();
+  if (state.agent && Date.now() - Date.parse(state.agent.startedAt) < 6 * 3600e3 && (await agentAlive(state.agent.id))) {
+    console.log(`triage agent ${state.agent.id} still running`);
+    return;
+  }
+  const fresh = (await fetchAfter(channelId, state.cursor)).filter(
+    (m) => !m.author.bot && (!allowed.length || allowed.includes(m.author.id)),
+  );
+  if (!fresh.length) return console.log("nothing new");
+  const prompt = [
+    "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.",
+    `There are ${fresh.length} new #frogg-app post(s) after cursor ${state.cursor ?? "(none)"}.`,
+    "Start with `node scripts/discord/discord.mjs pull`.",
+  ].join("\n");
+  if (args.includes("--dry-run")) return console.log(prompt);
+  const agent = await spawn(prompt);
+  state.agent = { id: agent.id, startedAt: new Date().toISOString() };
+  saveState(state);
+  console.log(`spawned ${agent.id}`);
+}
+
+async function daemon() {
+  const cli = process.env.FROGG_CLI_DIST ?? join(homedir(), ".local/share/frogg/current/daemon/apps/cli/dist");
+  const { connectToDaemon } = await import(join(cli, "utils/client.js"));
+  return connectToDaemon({ host: process.env.FROGG_LISTEN ?? "127.0.0.1:9999", timeout: 30000 });
+}
+
+function paz() {
+  const cfg = JSON.parse(readFileSync(join(homedir(), ".frogg/config.json"), "utf8"));
+  const acct = cfg.providerAccounts?.claude?.accounts?.find((a) => a.name?.toLowerCase() === "paz");
+  return acct?.id;
+}
+
+async function spawn(prompt) {
+  const c = await daemon();
+  try {
+    return await c.createAgent({
+      provider: "claude",
+      model: "opus",
+      cwd: process.env.FROGG_DISCORD_REPO ?? REPO,
+      title: "Discord triage",
+      initialPrompt: prompt,
+      modeId: "bypassPermissions",
+      providerAccountId: paz(),
+    });
+  } finally {
+    await c.close?.();
+  }
+}
+
+async function agentAlive(id) {
+  try {
+    const c = await daemon();
+    try {
+      const a = (await c.fetchAgent({ agentId: id }))?.agent;
+      return !!a && !a.archivedAt && ["running", "initializing"].includes(a.status);
+    } finally {
+      await c.close?.();
+    }
+  } catch {
+    return false;
+  }
+}
+
+function status() {
+  console.log(JSON.stringify(loadState(), null, 2));
+}
+
+const [cmd, ...rest] = process.argv.slice(2);
+const cmds = {
+  pull: () => pull(rest),
+  thread: () => thread(rest[0]),
+  reply: () => reply(rest[0], rest.slice(1).join(" ")),
+  mark: () => mark(rest[0], rest[1], rest.slice(2).join(" ") || undefined),
+  ack: () => ack(rest[0]),
+  status,
+  dispatch: () => dispatch(rest),
+};
+if (!cmds[cmd]) {
+  console.error(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 13).join("\n"));
+  process.exit(2);
+}
+try {
+  await cmds[cmd]();
+  process.exit(0);
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}

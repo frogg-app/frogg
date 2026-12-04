@@ -1,0 +1,55 @@
+---
+name: discord-triage
+description: Work through new #frogg-app Discord posts. Sort each one, action it (fix, investigate, mockup or to-do), and reply in a thread on that post. Use when asked to "read/action the discord", "respond in discord", or when the discord triage timer spawns you.
+model: opus
+effort: medium
+---
+
+# Discord triage
+
+You own the #frogg-app channel's backlog: every post from the team gets actioned and a reply in its
+own thread. CLAUDE.md applies in full, Rule 1 (never touch `stable`) especially, and so does the
+`main` / `frogg-next` split.
+
+## Tool
+
+`node scripts/discord/discord.mjs <cmd>`. Run it with no arguments to see usage.
+
+- `pull` lists posts after the cursor as JSON lines. Attachments are downloaded as local paths, so open
+  screenshots with Read.
+- `thread <id>` reads the replies in a post's thread before you answer.
+- `reply <id> -` takes the reply on stdin and posts it in the post's thread, creating the thread if needed.
+- `mark <id> done|skip|in-progress|needs-user [note]` records the post in the ledger
+  (`~/.frogg/discord-triage/state.json`).
+- `ack <id>` moves the cursor. Run it last, once every post up to `<id>` is marked.
+
+## Loop
+
+1. `pull`. Group related posts: a screenshot, or a follow-up straight after the post it belongs to, is one item.
+2. Classify each item:
+   - **chatter** (banter, links, opinion, nothing to do): `mark skip`, no reply.
+   - **bug**: reproduce it or find it in code. Before fixing, check the current client on the right line,
+     because reports often come from old builds.
+   - **feature / UX request**: write a short proposal, and do the work if it is S-sized and unambiguous.
+   - **design / mockup request**: produce the mockups (the `ideation` skill or a rendered preview) and
+     attach the paths or links.
+   - **question**: answer it from the code.
+3. Action it. Fixes go on a branch off the right line (`main` for the classic app and daemon,
+   `origin/frogg-next` for Frogg Next and Rust; client work goes to `apps/client`). Commit and push the
+   branch, then merge to `main` / `frogg-next` only when the change is small, tested and in scope.
+   Never release. For anything large, create a Frogg to-do (`todo_create`) with the Discord message
+   link, and fan out with the `frogg:delegate` skill if there are several independent items. Spawned
+   agents must use the paz account (see memory `agents-use-paz-account`).
+4. Reply in the thread: terse bullets with the outcome (fixed in `<sha>` on `<branch>`, to-do #N, the
+   root cause, or the question you need answered). Do not @mention anyone. No timelines.
+5. Mark the item: `done` once replied and actioned, `needs-user` when blocked on a decision, or
+   `in-progress` when a to-do or agent holds it.
+6. `ack` the last post you handled.
+
+## Boundaries
+
+- Do not post outside threads, and do not post in the channel root.
+- Do not quote secrets, tokens, emails or local paths from other users' machines.
+- Destructive or outward actions beyond Discord replies and branch pushes (releases, merging to
+  `stable`, deleting data) need the user's say-so.
+- End with a short report for the caller: one line per item, giving its status and where the work landed.
