@@ -399,8 +399,8 @@ function chunks(s, n = 1900) {
 // destructive one (red), the rest are grey. custom_id ask:<i> is what the listener acks on a click.
 const MAX_ASK = 9;
 function askStyle(a) {
-  if (a.danger) return 4;
-  return a.i === 0 ? 1 : 2;
+  // Every option looks the same so none reads as pre-picked; only "!" danger options stand out.
+  return a.danger ? 4 : 2;
 }
 function askRows(ask) {
   const rows = [];
