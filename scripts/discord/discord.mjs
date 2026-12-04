@@ -827,22 +827,25 @@ async function react(args) {
 // A bot card's status line ("-# Needs you · <time>") follows the react, so a card shows the agent has
 // picked up its answer and what it is doing, not just the emoji under it.
 const CARD_STATUS = {
-  eyes: "Received",
-  thinking: "Received · thinking",
-  reading: "Received · reading",
-  investigating: "Received · investigating",
-  working: "Received · working",
-  writing: "Received · writing",
-  error: "Failed",
+  eyes: "👀 Seen",
+  thinking: "🤔 Thinking",
+  reading: "📖 Reading",
+  investigating: "🕵️ Investigating",
+  working: "🛠️ Working",
+  writing: "✍️ Writing",
+  done: "✅ Done",
+  error: "❌ Failed",
 };
+const isCard = (m) =>
+  m.author?.bot && m.flags & (1 << 15) && m.components?.[0]?.type === 17;
 const hasPick = (cs = []) =>
   cs.some((c) => /^askm?:[\d,]+:/.test(c.custom_id ?? "") || hasPick(c.components));
 async function cardStatus(channelId, m, kind) {
-  const box = m.components?.[0];
-  if (!m.author?.bot || !(m.flags & (1 << 15)) || box?.type !== 17) return;
+  if (!isCard(m)) return;
+  const box = m.components[0];
   const head = box.components?.[0];
   if (head?.type !== 10) return;
-  const label = CARD_STATUS[kind] ?? (hasPick(box.components) ? "Answered" : null);
+  const label = CARD_STATUS[kind] ?? (hasPick(box.components) ? "✅ Answered" : null);
   if (!label) return;
   const content = head.content.replace(/\n-# [^\n·]+(?: · [^\n<]+)?? · (<t:\d+:R>)/, `\n-# ${label} · $1`);
   if (content === head.content) return;
@@ -864,12 +867,13 @@ async function setReact(channelId, msgId, kind) {
   // Discord allows one reaction write per 250ms per channel (add and remove share it), so the add and the
   // removal can't overlap: parallel writes just earn a 429. The read is outside that limit, so it runs
   // alongside the add, and the swap costs two writes. Adding first means the status never shows empty.
-  const [m] = await Promise.all([
-    api(`/channels/${channelId}/messages/${msgId}`),
-    REACTS[kind] &&
-      api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" }),
-  ]);
-  await cardStatus(channelId, m, kind).catch(() => {});
+  // Bot cards carry their status in the subtitle line instead of a react under them.
+  const m = await api(`/channels/${channelId}/messages/${msgId}`);
+  if (isCard(m)) {
+    await cardStatus(channelId, m, kind).catch(() => {});
+    kind = "clear";
+  } else if (REACTS[kind])
+    await api(`${base}/${encodeURIComponent(REACTS[kind])}/@me`, { method: "PUT" });
   for (const r of m.reactions ?? []) {
     if (!r.me || r.emoji.name === REACTS[kind]) continue;
     const e = r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name;
