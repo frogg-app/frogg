@@ -18,6 +18,8 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 salsa20 = "0.10"
 xsalsa20poly1305 = "0.9"
 getrandom = "0.2"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+miniz_oxide = "0.8"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
