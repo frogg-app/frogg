@@ -1,0 +1,57 @@
+# frogg-discord-listener
+
+Discord Gateway listener owned by the `frogg.discord` plugin. It holds one Gateway connection and
+runs a command when something needs triage, replacing polling. Cross-platform (Windows, macOS,
+Linux); rustls with bundled roots, so no OpenSSL or system cert store.
+
+## Fires on
+
+| Event        | Condition                                                                                       | Timing    |
+| ------------ | ----------------------------------------------------------------------------------------------- | --------- |
+| New post     | Top-level message in `channelId` or `listenChannelIds` (not a reply to another person)          | Debounced |
+| Thread reply | Message in a thread the bot created, joined or posted in, or any thread under a watched channel | Debounced |
+| Mention      | The bot @mentioned anywhere in `guildId`                                                        | Immediate |
+
+Only messages from `allowedUserIds` count (empty means nobody, as in the plugin). Bots, webhooks,
+system messages and other servers are ignored. Debounce: each post or reply pushes the run out by
+`listenerDebounceSeconds` (default 20), capped at 90 seconds after the first. One command runs at
+a time; hits during a run queue one more. A run is killed after 10 minutes.
+
+## Command
+
+Default `node scripts/discord/discord.mjs dispatch`, run in `listenerCwd` (or `--cwd`), no shell.
+The command gets `FROGG_DISCORD_TRIGGER` (`post`, `thread` or `mention`), `FROGG_DISCORD_CHANNEL_IDS`
+and `FROGG_DISCORD_MESSAGE_IDS`. `dispatch` re-checks Discord and skips when a triage agent is
+already running, so extra runs are cheap. It only looks at the triage channel and its tracked
+threads, so a mention elsewhere wakes it but triage won't see that message yet.
+
+## Running
+
+```
+frogg-discord-listener [--settings FILE] [--cwd DIR] [--debounce SECS] [--exit-on-stdin-eof] [-- COMMAND...]
+```
+
+- Token: `DISCORD_BOT_TOKEN`, else `botToken` in the settings file. Never logged.
+- Settings: `--settings`, `FROGG_DISCORD_SETTINGS`, else
+  `$FROGG_HOME|~/.frogg|~/.frogg-beta/plugins/data/frogg.discord/settings.json`.
+- Exit codes: 2 bad config, 3 Discord refused the session (bad token, intents). The plugin does
+  not restart on these until settings change; anything else restarts with backoff.
+- Intents: Guilds, Guild Messages, Message Content. If Message Content isn't enabled for the bot
+  (close 4014) it reconnects without it; mentions and ids still work.
+- Reconnects: resumes on drops, zombie heartbeats and op 7; re-identifies on invalid session,
+  4007 and 4009; backoff up to 60 seconds.
+
+The `frogg.discord` plugin starts it when **Run the triage listener** is on, passing the token in
+the environment and its settings in `listener.json` in the plugin data dir, and stops it with the
+Discord connection. `--exit-on-stdin-eof` makes it exit if the host dies.
+
+## Why tokio-tungstenite, not twilight
+
+The listener needs a handful of opcodes and three event types. tokio-tungstenite and serde_json
+are already in `apps/daemon-rs`, keep the binary small, and cross-compile cleanly. twilight-gateway
+would add its model crates, a second TLS/zlib setup and a larger update surface for no gain here.
+
+## Develop
+
+`cargo test` (filter, debounce, config and close-code tests). `cargo run -- --settings FILE -- echo fired`
+connects for real.

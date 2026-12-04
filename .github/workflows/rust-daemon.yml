@@ -84,7 +84,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/daemon-rs
+          workspaces: |
+            apps/daemon-rs
+            crates/frogg-discord-listener
           save-if: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
 
       - name: Generated protocol types match packages/protocol
@@ -92,6 +94,10 @@ jobs:
 
       - name: Crate tests
         working-directory: apps/daemon-rs
+        run: cargo test --locked
+
+      - name: Discord listener tests
+        working-directory: crates/frogg-discord-listener
         run: cargo test --locked
 
   bench:
