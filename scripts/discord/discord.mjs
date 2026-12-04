@@ -757,7 +757,7 @@ async function spawn(prompt, topic) {
     .replace(/<@!?\d+>/g, "")
     .trim()
     .slice(0, 40);
-  return c.createAgent({
+  const opts = {
     provider: "claude",
     model: "opus",
     cwd: process.env.FROGG_DISCORD_REPO ?? REPO,
@@ -765,7 +765,25 @@ async function spawn(prompt, topic) {
     initialPrompt: prompt,
     modeId: "bypassPermissions",
     providerAccountId: paz(),
-  });
+  };
+  // Every triage agent shares one workspace, so the sidebar shows one "Discord triage" row rather than a
+  // new workspace per agent. If that workspace is gone (archived), make a fresh one and remember it.
+  const ws = loadState().workspaceId;
+  let agent;
+  try {
+    agent = await c.createAgent(ws ? { ...opts, workspaceId: ws } : opts);
+  } catch (e) {
+    if (!ws) throw e;
+    console.error(`workspace ${ws}: ${e.message}; making a new one`);
+    agent = await c.createAgent(opts);
+  }
+  if (agent.workspaceId && agent.workspaceId !== ws) {
+    mutate((s) => {
+      s.workspaceId = agent.workspaceId;
+    });
+    await c.setWorkspaceTitle(agent.workspaceId, "Discord triage").catch(() => {});
+  }
+  return agent;
 }
 
 async function steer(agentId, text) {
@@ -784,8 +802,30 @@ async function reapIdle() {
       if (a.title?.startsWith("Discord triage") && !a.archivedAt && a.status === "idle")
         await c.archiveAgent(a.id);
     }
+    await reapWorkspaces(c);
   } catch (e) {
     console.error(`reap: ${e.message}`);
+  }
+}
+
+// Older dispatch made a workspace per agent on the triage checkout. Archive every one but the shared
+// workspace once nothing in it is running. The checkout itself is not a Frogg-owned worktree, so
+// archiving a workspace record never removes it from disk.
+async function reapWorkspaces(c) {
+  const keep = loadState().workspaceId;
+  if (!keep) return;
+  const cwd = process.env.FROGG_DISCORD_REPO ?? REPO;
+  const r = await c.fetchAgents({});
+  const busy = new Set(
+    (r.entries ?? r.agents ?? r)
+      .map((e) => e.agent ?? e)
+      .filter((a) => !a.archivedAt && a.status !== "idle" && a.status !== "closed")
+      .map((a) => a.workspaceId),
+  );
+  const { entries } = await c.fetchWorkspaces({});
+  for (const w of entries ?? []) {
+    if (w.workspaceDirectory !== cwd || w.id === keep || w.archivedAt || busy.has(w.id)) continue;
+    await c.archiveWorkspace(w.id).catch((e) => console.error(`reap ${w.id}: ${e.message}`));
   }
 }
 
