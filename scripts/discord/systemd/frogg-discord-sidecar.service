@@ -1,0 +1,15 @@
+[Unit]
+Description=Frogg Discord triage sidecar (routes #frogg-app messages to triage agents; web UI on 127.0.0.1:7464)
+After=network-online.target
+
+[Service]
+Type=simple
+# The checkout triage agents work in (their cwd, and where scripts/discord/triage lives).
+WorkingDirectory=%h/.frogg/discord-triage/repo
+Environment=FROGG_DISCORD_REPO=%h/.frogg/discord-triage/repo
+ExecStart=%h/.local/bin/frogg-discord serve
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
