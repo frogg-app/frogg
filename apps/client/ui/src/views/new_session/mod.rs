@@ -17,10 +17,10 @@ use serde_json::{json, Value};
 use crate::components::{use_presence, Button, ButtonKind, Ico, Icon, Seg, Select, SelectOption};
 use crate::native::{self, PickedFile};
 use crate::state::projects::{self, build, conv, err, Project};
-use crate::state::sessions::{paths, provider_label};
+use crate::state::sessions::provider_label;
 use crate::state::{Conn, Tool};
 use crate::theme::OVERLAY_OUT_MS;
-use crate::views::sessions::folder::FolderBrowser;
+use crate::views::sessions::folder::FolderSheet;
 
 // ---- provider snapshot (local decode of GetProvidersSnapshotResponsePayload) ----
 
@@ -1097,42 +1097,19 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
         .into_any()
     };
     let browser = move || {
+        // Folder browser B1: a sheet stacked over this dialog (views/sessions/folder.rs).
         view! {
-            <Show when=move || f.browsing.get()>
-                {move || {
-                    let host = f.host_id.get();
-                    let from = untrack(|| f.project()).map(|p| p.project_root_path);
-                    view! {
-                        <div class="ns-browse">
-                            <div class="ns-browse-list">
-                                {match from {
-                                    Some(from) => view! { <FolderBrowser picked=pick cwd=pick_cwd host_id=host from=from project_paths=project_paths /> }.into_any(),
-                                    None => view! { <FolderBrowser picked=pick cwd=pick_cwd host_id=host project_paths=project_paths /> }.into_any(),
-                                }}
-                            </div>
-                            {move || pick_err.get().map(|e| view! { <span class="t-mono sheet-err">{e}</span> })}
-                            <div class="ns-browse-acts">
-                                <Button label="Cancel" on_press=Callback::new(move |_| f.browsing.set(false)) />
-                                <Button
-                                    label=Signal::derive(move || {
-                                        if adding.get() {
-                                            "Adding…".to_string()
-                                        } else {
-                                            match pick.get().or_else(|| pick_cwd.get()) {
-                                                Some(p) => format!("Use {}", Some(paths::base_name(&p)).filter(|b| !b.is_empty()).unwrap_or(p)),
-                                                None => "Pick a folder".into(),
-                                            }
-                                        }
-                                    })
-                                    kind=ButtonKind::Primary
-                                    disabled=Signal::derive(move || adding.get() || (pick.get().is_none() && pick_cwd.get().is_none()))
-                                    on_press=Callback::new(move |_| use_folder())
-                                />
-                            </div>
-                        </div>
-                    }
-                }}
-            </Show>
+            {move || {
+                let host = f.host_id.get();
+                let from = untrack(|| f.project()).map(|p| p.project_root_path);
+                let cancel = Callback::new(move |_| f.browsing.set(false));
+                let select = Callback::new(move |_| use_folder());
+                let open = Signal::derive(move || f.browsing.get());
+                match from {
+                    Some(from) => view! { <FolderSheet open=open picked=pick cwd=pick_cwd host_id=host from=from project_paths=project_paths busy=adding error=pick_err on_cancel=cancel on_select=select /> }.into_any(),
+                    None => view! { <FolderSheet open=open picked=pick cwd=pick_cwd host_id=host project_paths=project_paths busy=adding error=pick_err on_cancel=cancel on_select=select /> }.into_any(),
+                }
+            }}
         }
         .into_any()
     };

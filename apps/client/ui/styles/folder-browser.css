@@ -1,0 +1,384 @@
+/* ---- Folder browser B1 (views/sessions/folder.rs) ----
+   The new-session mockup's fb-* rules, on theme tokens. Square corners throughout; the sheet
+   and buttons carry the app's cut corners. */
+
+.sheet-body:has(> .fb-sheet) {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.fb-sheet {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: min(560px, 80vh);
+}
+.fb-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 20px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.fb-head-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fb-sub {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+.fb-split {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.fb {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  outline: none;
+}
+/* Inline use (other sheets): no sidebar, a bounded list. */
+.sheet-body > .fb .fb-scroll {
+  min-height: 200px;
+  max-height: 50vh;
+}
+
+.fb-side {
+  width: 200px;
+  flex: none;
+  border-right: var(--bw) solid var(--line);
+  padding: 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg2);
+  overflow-y: auto;
+}
+.fb-side .t-label {
+  padding: 10px 8px 4px;
+}
+.fb-side .t-label:first-child {
+  padding-top: 0;
+}
+.fb-side-it {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+  text-align: left;
+  transition:
+    background var(--dur-fast, 120ms) ease,
+    color var(--dur-fast, 120ms) ease;
+}
+.fb-side-it:hover {
+  background: var(--wash2);
+  color: var(--text);
+}
+.fb-side-it.on {
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--cyan);
+}
+.fb-side-none {
+  padding: 4px 8px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+.fb-st {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fb-sm {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fb-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+.fb-pathbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.fb-pathbar .icon-btn:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.fb-crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.fb-crumb {
+  padding: 3px 5px;
+  color: var(--muted);
+  flex: none;
+}
+.fb-crumb:hover {
+  background: var(--wash2);
+  color: var(--text);
+}
+.fb-crumb.cur {
+  color: var(--text);
+}
+.fb-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mint);
+}
+.fb-host:hover {
+  color: var(--mint);
+}
+
+.fb-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.fb-filter {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  background: var(--bg);
+  border: var(--bw) solid var(--line);
+  transition: border-color var(--dur-fast, 120ms) ease;
+}
+.fb-filter.f,
+.fb-filter:focus-within {
+  border-color: color-mix(in srgb, var(--cyan) 60%, transparent);
+}
+.fb-filter .input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  padding: 7px 0;
+  outline: none;
+}
+.fb-tog {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(12.5px * var(--text-scale));
+  color: var(--muted);
+  padding: 4px 6px;
+  white-space: nowrap;
+}
+.fb-tog:hover:not(:disabled) {
+  color: var(--text);
+}
+.fb-tog:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.fb-tog.on {
+  color: var(--cyan2);
+  background: color-mix(in srgb, var(--cyan2) 12%, transparent);
+  box-shadow: inset 0 -1px 0 var(--cyan);
+}
+.fb-kbd {
+  font-size: calc(10px * var(--text-scale));
+  color: var(--faint);
+  padding: 1px 5px;
+  border: var(--bw) solid var(--line);
+  background: var(--wash);
+  white-space: nowrap;
+}
+
+.fb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  border: var(--bw) solid var(--line);
+  background: var(--bg);
+}
+.fb-loading {
+  padding: 8px 10px;
+}
+.fb-count {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+  padding: 6px 10px;
+  border-bottom: var(--bw) solid var(--line);
+}
+
+.fb-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--muted);
+}
+.fb-row.on {
+  box-shadow: inset 2px 0 0 var(--cyan);
+}
+.fb-name {
+  font-size: calc(13px * var(--text-scale));
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.fb-meta {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+  white-space: nowrap;
+}
+.fb-row .fb-go {
+  opacity: 0;
+  padding: 2px;
+  color: var(--faint);
+  transition: opacity var(--dur-fast, 120ms) ease;
+}
+.fb-row:hover .fb-go,
+.fb-row.on .fb-go,
+.fb-row .fb-star.fav {
+  opacity: 1;
+}
+.fb-row .fb-go:hover {
+  color: var(--text);
+}
+.fb-row .fb-star.fav {
+  color: var(--cyan2);
+}
+.fb-git > .ico {
+  color: var(--mint);
+}
+.fb-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+  white-space: nowrap;
+}
+.fb-file {
+  opacity: 0.45;
+  cursor: default;
+}
+.fb-file:hover {
+  background: none;
+}
+.fb-tag {
+  font-size: calc(9.5px * var(--text-scale));
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  background: var(--wash2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.fb-hl {
+  color: var(--cyan2);
+  box-shadow: inset 0 -1px 0 var(--cyan);
+}
+.fb-newrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: var(--bw) solid color-mix(in srgb, var(--cyan) 45%, transparent);
+}
+.fb-newrow .input {
+  padding: 5px 8px;
+}
+
+.fb-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  padding: 24px;
+}
+.fb-empty-title {
+  font-size: calc(13.5px * var(--text-scale));
+  color: var(--text);
+}
+.fb-empty-sub {
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.fb-empty-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+.fb-err > .ico {
+  color: var(--coral);
+}
+.fb-err-detail {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--coral);
+}
+
+.fb-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: var(--bw) solid var(--line);
+}
+.fb-foot-err {
+  padding: 8px 20px 0;
+}
+.fb-keys {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+.fb-keys .fb-kbd + * {
+  margin-right: 0;
+}
+
+/* Phone: the sidebar and shortcut hints give way to the list. */
+.sheet.phone .fb-side,
+.sheet.phone .fb-keys,
+.sheet.phone .fb-tog .fb-kbd {
+  display: none;
+}
+.sheet.phone .fb-sheet {
+  height: 80vh;
+}

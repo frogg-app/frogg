@@ -430,6 +430,82 @@ pub async fn list_dir(c: &DaemonClient, dir: &str) -> Result<(String, Vec<DirEnt
     Ok((path, out))
 }
 
+/// One row of the folder browser: a subfolder (with the daemon's optional probes) or a file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    /// Entries inside a subfolder; None when the daemon did not probe it.
+    pub child_count: Option<u64>,
+    /// Set when the subfolder is a git repo.
+    pub git: Option<GitProbe>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GitProbe {
+    pub branch: Option<String>,
+    pub changed: Option<u64>,
+}
+
+impl FolderEntry {
+    /// Dot-folders, and Windows system folders, which the hidden toggle reveals.
+    pub fn hidden(&self, windows: bool) -> bool {
+        self.name.starts_with('.')
+            || (windows && super::sessions::paths::is_system_folder(&self.name))
+    }
+}
+
+/// Parses a probed `file_explorer` listing: folders first, then files, each by name.
+pub fn parse_folder(v: &Value, dir: &str) -> (String, Vec<FolderEntry>) {
+    let path = v
+        .get("absolutePath")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(dir)
+        .to_owned();
+    let mut out: Vec<FolderEntry> = v
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let name = e.get("name").and_then(Value::as_str)?.to_owned();
+                    let dir = e.get("kind").and_then(Value::as_str) == Some("directory");
+                    let git = e.get("git").filter(|g| g.is_object()).map(|g| GitProbe {
+                        branch: g.get("branch").and_then(Value::as_str).map(str::to_owned),
+                        changed: g.get("changed").and_then(Value::as_u64),
+                    });
+                    Some(FolderEntry {
+                        path: super::sessions::paths::join(&path, &name),
+                        name,
+                        dir,
+                        size: e.get("size").and_then(Value::as_u64).unwrap_or(0),
+                        child_count: e.get("childCount").and_then(Value::as_u64),
+                        git,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    (path, out)
+}
+
+/// A host folder's folders and files with git/child-count probes, plus its absolute path.
+pub async fn list_folder(
+    c: &DaemonClient,
+    dir: &str,
+) -> Result<(String, Vec<FolderEntry>), String> {
+    let v = c.list_directory_probed(dir, ".").await.map_err(err)?;
+    Ok(parse_folder(&v, dir))
+}
+
 /// The drive roots a Windows host can list.
 pub async fn list_drives(c: &DaemonClient) -> Vec<DirEntry> {
     let mut out = Vec::new();
@@ -798,5 +874,32 @@ pub mod local {
             assert!(m[3].local && m[3].project.project_id == "local:/x");
             assert_eq!(base_name("/home/u/repo/"), "repo");
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_probes_and_orders_folders_first() {
+        let v = json!({ "absolutePath": "/p", "entries": [
+            { "name": "b.txt", "kind": "file", "size": 12 },
+            { "name": "repo", "kind": "directory", "size": 0, "childCount": 4, "git": { "branch": "main", "changed": 3 } },
+            { "name": ".hid", "kind": "directory", "size": 0 },
+        ]});
+        let (p, e) = parse_folder(&v, "x");
+        assert_eq!(p, "/p");
+        assert_eq!(
+            e.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            [".hid", "repo", "b.txt"]
+        );
+        assert!(e[0].hidden(false));
+        assert_eq!(e[1].child_count, Some(4));
+        assert_eq!(e[1].git.as_ref().unwrap().changed, Some(3));
+        assert_eq!(e[1].path, "/p/repo");
+        assert!(!e[2].dir);
+        assert_eq!(e[2].size, 12);
     }
 }
