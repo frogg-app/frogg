@@ -14,6 +14,7 @@ pub enum Tool {
     Tasks,
     Hosts,
     Usage,
+    Storage,
     Plugins,
     Inbox,
     Companion,
@@ -21,7 +22,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 14] = [
         Tool::Sessions,
         Tool::Search,
         Tool::Files,
@@ -31,6 +32,7 @@ impl Tool {
         Tool::Tasks,
         Tool::Hosts,
         Tool::Usage,
+        Tool::Storage,
         Tool::Plugins,
         Tool::Inbox,
         Tool::Companion,
@@ -48,6 +50,7 @@ impl Tool {
             Tool::Tasks => "tasks",
             Tool::Hosts => "hosts",
             Tool::Usage => "usage",
+            Tool::Storage => "storage",
             Tool::Plugins => "plugins",
             Tool::Inbox => "inbox",
             Tool::Companion => "companion",
@@ -62,7 +65,10 @@ impl Tool {
 
     /// No detail view of its own: on wide layouts the panel takes the full width.
     pub fn is_full(self) -> bool {
-        matches!(self, Tool::Usage | Tool::Plugins | Tool::Companion)
+        matches!(
+            self,
+            Tool::Usage | Tool::Storage | Tool::Plugins | Tool::Companion
+        )
     }
 }
 

@@ -1,0 +1,532 @@
+/* ---- Storage (views/panels/storage.rs), design M "Merged storage view" ----
+   Host gauge + category bar in a side column, three overview cards, the live nested map and
+   tables. Theme tokens only; solid hairlines, no dashed separators. */
+
+.sto {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+.sto .sp {
+  flex: 1;
+}
+.sto-small {
+  font-size: calc(11px * var(--text-scale));
+}
+.sto-trunc {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.sto-state {
+  color: var(--faint);
+  margin-right: 6px;
+}
+.sto-state.on {
+  color: var(--cyan);
+  animation: sto-pulse 1.4s ease-in-out infinite;
+}
+@keyframes sto-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.sto-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.sto-side {
+  width: 250px;
+  flex: none;
+  border-right: var(--bw) solid var(--line);
+  background: var(--bg2);
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+.sto-side-head {
+  padding: 0 6px 4px;
+}
+.sto-host {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--r-sm);
+  transition: background 0.15s;
+}
+.sto-host.on {
+  background: var(--cyan-wash);
+}
+.sto-host-text {
+  flex: 1;
+  min-width: 0;
+}
+.sto-host-text .sto-small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sto-host-name {
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sto-ring {
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+.sto-ring-fill {
+  transition: stroke-dasharray 0.5s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.sto-pill {
+  --tone: var(--muted);
+  font-size: calc(11px * var(--text-scale));
+  padding: 1px 7px;
+  border: var(--bw) solid color-mix(in oklch, var(--tone) 38%, transparent);
+  color: var(--tone);
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.sto-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sto-break {
+  margin-top: 12px;
+  padding: 12px 6px;
+  border-top: var(--bw) solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sto-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sto-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--wash2);
+  overflow: hidden;
+  display: flex;
+}
+.sto-bar i {
+  display: block;
+  height: 100%;
+  transition: width 0.3s;
+}
+.sto-legend {
+  display: grid;
+  gap: 5px;
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--muted);
+}
+.sto-legend div {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.sto-legend b {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
+}
+.sto-legend span {
+  margin-left: auto;
+  color: var(--text);
+}
+.sto-foot {
+  margin-top: auto;
+  font-size: calc(11.5px * var(--text-scale));
+  padding: 0 6px;
+}
+
+.sto-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.sto-banner {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  background: var(--coral-wash);
+  --cut-stroke: color-mix(in oklch, var(--coral) 35%, transparent);
+  border: var(--bw) solid color-mix(in oklch, var(--coral) 35%, transparent);
+  padding: 10px 14px;
+}
+.sto-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--coral);
+  flex: none;
+}
+.sto-banner-text {
+  min-width: 0;
+}
+
+.sto-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.sto-card {
+  background: var(--panel);
+  border: var(--bw) solid var(--line);
+  padding: 11px 14px;
+}
+.sto-card.ok {
+  border-color: color-mix(in oklch, var(--mint) 30%, transparent);
+}
+.sto-card.ok .sto-card-label,
+.sto-card.ok .sto-card-value {
+  color: var(--mint);
+}
+.sto-card.dim .sto-card-value {
+  color: var(--muted);
+}
+.sto-card-value {
+  font: var(--fw-display) calc(24px * var(--text-scale)) var(--font-display);
+  margin: 2px 0;
+  font-variant-numeric: tabular-nums;
+}
+.sto-card-unit {
+  font-size: 0.6em;
+  margin-left: 2px;
+  opacity: 0.7;
+}
+
+.sto-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sto-ticker {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--muted);
+}
+.sto-crumbs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  white-space: nowrap;
+}
+.sto-crumbs a {
+  color: var(--cyan);
+  cursor: pointer;
+}
+.sto-crumbs a:hover {
+  text-decoration: underline;
+}
+.sto-crumbs i {
+  font-style: normal;
+  color: var(--faint);
+}
+.sto-path {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sto-prog {
+  height: 3px;
+  background: var(--wash2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.sto-prog i {
+  display: block;
+  height: 100%;
+  background: var(--cyan);
+  transition: width 0.2s;
+}
+
+.sto-map {
+  position: relative;
+  flex: 1;
+  min-height: 300px;
+  background: color-mix(in oklch, var(--bg) 80%, var(--shadow));
+  border: var(--bw) solid var(--line);
+  overflow: hidden;
+  user-select: none;
+}
+.sto-map-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.sto-tb {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 3px;
+  overflow: hidden;
+  cursor: pointer;
+  color: var(--bg);
+  font: 500 calc(11px * var(--text-scale)) var(--font-body);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--shadow) 35%, transparent);
+  transition:
+    left 0.45s cubic-bezier(0.2, 0.7, 0.2, 1),
+    top 0.45s cubic-bezier(0.2, 0.7, 0.2, 1),
+    width 0.45s cubic-bezier(0.2, 0.7, 0.2, 1),
+    height 0.45s cubic-bezier(0.2, 0.7, 0.2, 1),
+    filter 0.15s;
+  animation: sto-grow 0.35s ease-out;
+}
+@keyframes sto-grow {
+  from {
+    opacity: 0;
+  }
+}
+.sto-tb:not(.frame):hover {
+  filter: brightness(1.18);
+}
+.sto-tb.frame {
+  color: var(--text);
+  box-shadow: none;
+  border: var(--bw) solid var(--line);
+}
+.sto-tb.frame:hover {
+  border-color: var(--line2);
+}
+.sto-tb.sel {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.sto-tb.scan {
+  background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
+  background-size: 200% 100%;
+  animation: sto-sheen 1s linear infinite;
+}
+@keyframes sto-sheen {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+.sto-tb-label {
+  position: absolute;
+  left: 5px;
+  top: 3px;
+  right: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 13px;
+}
+.sto-tb.frame .sto-tb-label {
+  font-weight: 600;
+  font-size: calc(10.5px * var(--text-scale));
+}
+.sto-tb-label s {
+  text-decoration: none;
+  font: 500 calc(10.5px * var(--text-scale)) var(--font-mono);
+  opacity: 0.75;
+  margin-left: 5px;
+}
+.sto-tb:not(.frame) .sto-tb-label s {
+  display: block;
+  margin: 1px 0 0;
+}
+
+.sto-selbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  border: var(--bw) solid var(--line);
+  padding: 8px 12px;
+  min-height: 44px;
+}
+.sto-selbar.on {
+  border-color: var(--line2);
+}
+.sto-sel-title {
+  white-space: nowrap;
+}
+.sto-sel-path {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sto-empty {
+  padding: 40px 0;
+  text-align: center;
+}
+.sto-filters {
+  margin-bottom: -2px;
+}
+.sto-table-wrap {
+  overflow-x: auto;
+}
+.sto-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: calc(13px * var(--text-scale));
+}
+.sto-table th,
+.sto-table td {
+  padding: 7px 8px;
+  border-bottom: var(--bw) solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.sto-table th {
+  font: var(--label-weight) var(--label-size) var(--font-label);
+  text-transform: var(--label-transform);
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+.sto-table .n {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--text-scale));
+  white-space: nowrap;
+}
+.sto-table .strong {
+  color: var(--text);
+  font-weight: var(--fw-strong);
+}
+.sto-table td {
+  max-width: 320px;
+}
+.sto-table tbody tr {
+  transition: background 0.15s;
+}
+.sto-table tbody tr:hover {
+  background: var(--wash);
+}
+.sto-table tr.picked td {
+  background: var(--cyan-wash);
+}
+.sto-table tr.kept td {
+  color: var(--muted);
+}
+.sto-table .cb {
+  width: 28px;
+}
+.sto-table input[type="checkbox"],
+.sto-items input[type="checkbox"] {
+  accent-color: var(--cyan);
+}
+.sto-cell-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Cleanup sheet */
+.sto-clean {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sto-clean-msg {
+  padding: 24px 0;
+}
+.sto-items {
+  display: flex;
+  flex-direction: column;
+  max-height: 50vh;
+  overflow-y: auto;
+  border-top: var(--bw) solid var(--line);
+}
+.sto-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 2px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.sto-item-kind {
+  flex: none;
+  width: 130px;
+  color: var(--muted);
+}
+.sto-item-path {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sto-confirm {
+  color: var(--coral);
+}
+.sto-clean-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+.sto-clean-done {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sto-skipped {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sto-skipped li {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+@media (max-width: 760px) {
+  .sto-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .sto-side {
+    width: auto;
+    border-right: 0;
+    border-bottom: var(--bw) solid var(--line);
+    overflow: visible;
+  }
+  .sto-main {
+    overflow: visible;
+  }
+  .sto-cards {
+    grid-template-columns: 1fr;
+  }
+  .sto-table .hide-narrow {
+    display: none;
+  }
+}

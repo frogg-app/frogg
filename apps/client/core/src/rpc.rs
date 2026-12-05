@@ -2033,6 +2033,74 @@ impl DaemonClient {
         .await
     }
 
+    /// `daemon.storage.get_status` (gated on `server_info.features.storageScan`). Returns the
+    /// raw payload; the daemon reports failures in `payload.error`.
+    pub async fn storage_status(&self) -> Result<Value> {
+        self.storage_payload("daemon.storage.get_status", json!({}), None)
+            .await
+    }
+
+    /// `daemon.storage.scan`. `request_id` is the caller's so it can match the
+    /// `daemon.storage.scan_progress` pushes (`payload.scanId`) it subscribes to first.
+    pub async fn storage_scan(
+        &self,
+        request_id: &str,
+        refresh: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        self.storage_payload(
+            "daemon.storage.scan",
+            json!({ "requestId": request_id, "refresh": refresh }),
+            timeout_ms,
+        )
+        .await
+    }
+
+    /// `daemon.storage.preview_cleanup`. `targets` None = every safe candidate.
+    pub async fn storage_preview_cleanup(
+        &self,
+        targets: Option<Value>,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        let mut fields = json!({});
+        if let Some(t) = targets {
+            fields["targets"] = t;
+        }
+        self.storage_payload("daemon.storage.preview_cleanup", fields, timeout_ms)
+            .await
+    }
+
+    /// `daemon.storage.run_cleanup` (`workspace.write`). Targets are re-validated daemon-side.
+    pub async fn storage_run_cleanup(
+        &self,
+        targets: Value,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        self.storage_payload(
+            "daemon.storage.run_cleanup",
+            json!({ "targets": targets }),
+            timeout_ms,
+        )
+        .await
+    }
+
+    async fn storage_payload(
+        &self,
+        base: &str,
+        fields: Value,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                &format!("{base}.request"),
+                fields,
+                &format!("{base}.response"),
+                timeout_ms,
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
     /// Returns the `restart_requested` status payload.
     pub async fn restart_server(&self, reason: Option<&str>) -> Result<Value> {
         let reason = reason.filter(|r| !r.trim().is_empty());

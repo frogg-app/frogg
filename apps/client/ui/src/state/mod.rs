@@ -7,6 +7,8 @@ pub mod ci;
 pub mod ci_float;
 pub mod config;
 pub mod connection;
+pub mod disk;
+pub mod disk_mock;
 pub mod files;
 pub mod hosts;
 pub mod hostview;
