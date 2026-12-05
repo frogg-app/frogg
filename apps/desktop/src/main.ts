@@ -118,6 +118,14 @@ handleDesktopIpc("frogg:agent-navigation:ready", (event) => {
   return agentNavigationInbox.windowReady(event.sender.id);
 });
 
+// The installer only registers the scheme on macOS and Linux; claim it at runtime so
+// `frogg://` links open the app on Windows too (dev runs pass the entry script).
+if (process.defaultApp && process.argv[1]) {
+  app.setAsDefaultProtocolClient(APP_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+} else {
+  app.setAsDefaultProtocolClient(APP_SCHEME);
+}
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
