@@ -11,7 +11,7 @@ pub struct ToolMeta {
     pub group: usize,
 }
 
-pub const TOOLS: [ToolMeta; 13] = [
+pub const TOOLS: [ToolMeta; 14] = [
     ToolMeta {
         id: Tool::Sessions,
         icon: Ico::Layers,
@@ -67,6 +67,12 @@ pub const TOOLS: [ToolMeta; 13] = [
         group: 1,
     },
     ToolMeta {
+        id: Tool::Storage,
+        icon: Ico::HardDrive,
+        label: "Storage",
+        group: 1,
+    },
+    ToolMeta {
         id: Tool::Plugins,
         icon: Ico::Puzzle,
         label: "Plugins",
@@ -109,6 +115,7 @@ pub fn shown(app: &AppState, tool: Tool) -> bool {
     match tool {
         Tool::Terminals => !app.prefs.flag("sessionsWithTerminals"),
         Tool::Companion => app.prefs.flag("companion") && crate::state::config::companion_gate(),
+        Tool::Storage => crate::state::disk::available(),
         _ => true,
     }
 }
