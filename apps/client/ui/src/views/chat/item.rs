@@ -149,18 +149,14 @@ fn SentUserMessage(
             .filter(|_| show)
             .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)))
     });
-    move || {
-        match placed.get() {
-            Some((side, s)) => view! {
-                <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                    <UserMessage text=text message_id=message_id.get_value() />
-                </SenderMessage>
-            }
-            .into_any(),
-            None => {
-                view! { <UserMessage text=text message_id=message_id.get_value() /> }.into_any()
-            }
+    move || match placed.get() {
+        Some((side, s)) => view! {
+            <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
+                <UserMessage text=text message_id=message_id.get_value() />
+            </SenderMessage>
         }
+        .into_any(),
+        None => view! { <UserMessage text=text message_id=message_id.get_value() /> }.into_any(),
     }
 }
 

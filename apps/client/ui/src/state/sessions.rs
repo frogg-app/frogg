@@ -66,7 +66,7 @@ impl Default for ListPrefs {
             show: Show::default(),
             label: None,
             show_hidden: false,
-            by_host: false,
+            by_host: true,
             collapsed_hosts: Vec::new(),
         }
     }

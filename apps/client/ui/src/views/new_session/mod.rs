@@ -433,6 +433,21 @@ impl Form {
     }
 }
 
+/// Last thinking option picked per provider, so the next dialog opens on it.
+const THINKING_KEY: &str = "frogg-next:new-session-thinking";
+
+fn last_thinking(provider: &str) -> Option<String> {
+    crate::state::storage::get_json::<std::collections::HashMap<String, String>>(THINKING_KEY)
+        .and_then(|m| m.get(provider).cloned())
+}
+
+fn remember_thinking(provider: &str, id: &str) {
+    let mut m: std::collections::HashMap<String, String> =
+        crate::state::storage::get_json(THINKING_KEY).unwrap_or_default();
+    m.insert(provider.to_string(), id.to_string());
+    crate::state::storage::set_json(THINKING_KEY, &m);
+}
+
 /// Keeps provider, model, mode, thinking and account valid as the snapshot and choices change.
 fn keep_choices_valid(f: Form) {
     Effect::new(move |_| {
@@ -479,9 +494,11 @@ fn keep_choices_valid(f: Form) {
             Some((m, o)) if !o.is_empty() => {
                 let t = f.thinking.get_untracked();
                 if !o.iter().any(|x| Some(&x.id) == t.as_ref()) {
+                    let provider = f.provider.get_untracked().unwrap_or_default();
                     f.thinking.set(
-                        m.default_thinking_option_id
-                            .clone()
+                        last_thinking(&provider)
+                            .filter(|l| o.iter().any(|x| &x.id == l))
+                            .or_else(|| m.default_thinking_option_id.clone())
                             .or_else(|| {
                                 o.iter()
                                     .find(|x| x.is_default == Some(true))
@@ -556,6 +573,7 @@ async fn submit(f: Form) {
             config["modeId"] = m.into();
         }
         if let Some(t) = f.thinking.get_untracked() {
+            remember_thinking(&entry.provider, &t);
             config["thinkingOptionId"] = t.into();
         }
         if let Some(a) = f.account.get_untracked() {
