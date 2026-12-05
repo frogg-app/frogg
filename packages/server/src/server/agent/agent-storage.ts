@@ -156,6 +156,11 @@ export class AgentStorage {
     return this.cache.get(agentId) ?? null;
   }
 
+  /** The record's file on disk, once loaded; null when unknown. */
+  recordPath(agentId: string): string | null {
+    return this.pathById.get(agentId) ?? null;
+  }
+
   async listByProviderSession(
     provider: string,
     providerHandleId: string,

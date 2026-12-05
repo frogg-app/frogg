@@ -1847,6 +1847,51 @@ export const DaemonStorageCleanRequestSchema = z.object({
 });
 export type DaemonStorageCleanRequest = z.infer<typeof DaemonStorageCleanRequestSchema>;
 
+/** Disk free/total for the volume holding FROGG_HOME. Gated on `features.storageScan`. */
+export const DaemonStorageGetStatusRequestSchema = z.object({
+  type: z.literal("daemon.storage.get_status.request"),
+  requestId: z.string(),
+});
+export type DaemonStorageGetStatusRequest = z.infer<typeof DaemonStorageGetStatusRequestSchema>;
+
+/**
+ * Host-wide storage breakdown (projects, worktrees, build caches, sessions,
+ * docker). Streams `daemon.storage.scan_progress` frames to the requesting
+ * client before the response. Gated on `features.storageScan`.
+ */
+export const DaemonStorageScanRequestSchema = z.object({
+  type: z.literal("daemon.storage.scan.request"),
+  requestId: z.string(),
+  /** Bypass the daemon's size cache. */
+  refresh: z.boolean().optional(),
+});
+export type DaemonStorageScanRequest = z.infer<typeof DaemonStorageScanRequestSchema>;
+
+export const StorageCleanupTargetSchema = z.object({
+  kind: z.enum(["worktree", "build_cache", "docker_build_cache"]),
+  /** Absolute path; `"docker"` for docker_build_cache. */
+  path: z.string().min(1).max(4096),
+});
+export type StorageCleanupTarget = z.infer<typeof StorageCleanupTargetSchema>;
+
+/** What run_cleanup would remove. Deletes nothing; omitted targets = every safe candidate. */
+export const DaemonStoragePreviewCleanupRequestSchema = z.object({
+  type: z.literal("daemon.storage.preview_cleanup.request"),
+  requestId: z.string(),
+  targets: z.array(StorageCleanupTargetSchema).max(500).optional(),
+});
+export type DaemonStoragePreviewCleanupRequest = z.infer<
+  typeof DaemonStoragePreviewCleanupRequestSchema
+>;
+
+/** Remove the given targets; each is re-validated and unsafe ones are skipped. */
+export const DaemonStorageRunCleanupRequestSchema = z.object({
+  type: z.literal("daemon.storage.run_cleanup.request"),
+  requestId: z.string(),
+  targets: z.array(StorageCleanupTargetSchema).min(1).max(500),
+});
+export type DaemonStorageRunCleanupRequest = z.infer<typeof DaemonStorageRunCleanupRequestSchema>;
+
 /** The skills built into the product (not the user's or a project's), with whether each is on. */
 export const DaemonSkillsListRequestSchema = z.object({
   type: z.literal("daemon.skills.list.request"),
@@ -3905,6 +3950,10 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonHostGetMetricsRequestSchema,
   DaemonStorageListRequestSchema,
   DaemonStorageCleanRequestSchema,
+  DaemonStorageGetStatusRequestSchema,
+  DaemonStorageScanRequestSchema,
+  DaemonStoragePreviewCleanupRequestSchema,
+  DaemonStorageRunCleanupRequestSchema,
   DaemonSkillsListRequestSchema,
   DaemonSkillsSetEnabledRequestSchema,
   DaemonSkillsGetContentRequestSchema,
@@ -4715,6 +4764,10 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.
         // `daemon.storage` config and the storage_alert status are available.
         storageAlerts: z.boolean().optional(),
+        // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
+        // daemon.storage.get_status, .scan (+ scan_progress), .preview_cleanup and
+        // .run_cleanup are available.
+        storageScan: z.boolean().optional(),
       })
       .optional(),
     // COMPAT(securityPosture): added in v1.6.0. Present for owner connections
@@ -5945,6 +5998,192 @@ export const DaemonStorageCleanResponseSchema = z.object({
     categoryId: z.string(),
     bytesFreed: z.number(),
     removedCount: z.number(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const StorageDiskSchema = z.object({
+  path: z.string(),
+  totalBytes: z.number(),
+  freeBytes: z.number(),
+  usedBytes: z.number(),
+});
+export type StorageDisk = z.infer<typeof StorageDiskSchema>;
+
+export const DaemonStorageGetStatusResponseSchema = z.object({
+  type: z.literal("daemon.storage.get_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    hostname: z.string(),
+    /** Volume holding FROGG_HOME; null when statfs is unavailable. */
+    disk: StorageDiskSchema.nullable(),
+    /** freeBytes < lowSpaceThresholdBytes. */
+    lowSpace: z.boolean(),
+    /** max(5 GiB, 10% of totalBytes); 0 when disk is null. */
+    lowSpaceThresholdBytes: z.number(),
+    error: z.string().nullable(),
+  }),
+});
+
+/** One measured block of the scan; ids are stable across scans. */
+export const StorageNodeSchema = z.object({
+  /** e.g. "project:/abs", "worktree:/abs", "cache:/abs/node_modules", "docker:images". */
+  id: z.string(),
+  parentId: z.string().nullable(),
+  /** project | worktree | build_cache | session | docker | frogg_home; unknown kinds may appear. */
+  kind: z.string(),
+  label: z.string(),
+  path: z.string().nullable(),
+  bytes: z.number(),
+});
+export type StorageNode = z.infer<typeof StorageNodeSchema>;
+
+/** Server push to the client that sent the scan request; precedes its response. */
+export const DaemonStorageScanProgressSchema = z.object({
+  type: z.literal("daemon.storage.scan_progress"),
+  payload: z.object({
+    /** The scan request's requestId. */
+    scanId: z.string(),
+    /** discovering | worktrees | projects | build_caches | sessions | docker | done. */
+    phase: z.string(),
+    node: StorageNodeSchema.nullable(),
+    scannedBytes: z.number(),
+    completed: z.number(),
+    /** Nodes expected once known; null while discovering. */
+    total: z.number().nullable(),
+  }),
+});
+
+export const StorageWorktreeSchema = z.object({
+  path: z.string(),
+  repoRoot: z.string(),
+  /** frogg | external. */
+  owner: z.string(),
+  /** frogg | claude_agent | codex | other. */
+  agentKind: z.string(),
+  branch: z.string().nullable(),
+  /** ms since epoch; 0 when unknown. */
+  lastActivityAt: z.number(),
+  /** HEAD is in the base branch, directly or as a squash/rebase merge. */
+  merged: z.boolean(),
+  mergedInto: z.string().nullable(),
+  /** `git status --porcelain` lines; -1 = unknown. */
+  uncommittedCount: z.number(),
+  locked: z.boolean(),
+  missing: z.boolean(),
+  /** Active workspace or live agent inside it. */
+  inUse: z.boolean(),
+  bytes: z.number(),
+  buildCacheBytes: z.number(),
+  createdBy: z
+    .object({
+      /** frogg_agent | claude_agent | workspace. */
+      kind: z.string(),
+      id: z.string(),
+      title: z.string().nullable(),
+    })
+    .nullable(),
+  cleanable: z.boolean(),
+  /** uncommitted | in_use | locked | unmerged | unknown_state; null when cleanable. */
+  cleanBlockedReason: z.string().nullable(),
+});
+export type StorageWorktree = z.infer<typeof StorageWorktreeSchema>;
+
+export const StorageReportSchema = z.object({
+  computedAt: z.string(),
+  hostname: z.string(),
+  disk: StorageDiskSchema.nullable(),
+  lowSpace: z.boolean(),
+  lowSpaceThresholdBytes: z.number(),
+  /** Overlapping totals: build_caches live inside projects/worktrees. Do not sum. */
+  categories: z.array(z.object({ id: z.string(), bytes: z.number() })),
+  projects: z.array(
+    z.object({
+      rootPath: z.string(),
+      name: z.string(),
+      projectId: z.string().nullable(),
+      checkoutBytes: z.number(),
+      worktreeBytes: z.number(),
+      buildCacheBytes: z.number(),
+      worktreeCount: z.number(),
+    }),
+  ),
+  worktrees: z.array(StorageWorktreeSchema),
+  buildCaches: z.array(
+    z.object({
+      path: z.string(),
+      /** node_modules | target. */
+      kind: z.string(),
+      bytes: z.number(),
+      worktreePath: z.string().nullable(),
+      projectRoot: z.string().nullable(),
+      inUse: z.boolean(),
+    }),
+  ),
+  sessions: z.array(
+    z.object({
+      agentId: z.string(),
+      provider: z.string(),
+      title: z.string().nullable(),
+      cwd: z.string(),
+      live: z.boolean(),
+      archived: z.boolean(),
+      lastActivityAt: z.number().nullable(),
+      recordBytes: z.number(),
+      worktreeBytes: z.number(),
+    }),
+  ),
+  /** null when docker is absent or unreachable. */
+  docker: z
+    .object({
+      imagesBytes: z.number(),
+      containersBytes: z.number(),
+      volumesBytes: z.number(),
+      buildCacheBytes: z.number(),
+      reclaimableBytes: z.number(),
+    })
+    .nullable(),
+  froggHomeBytes: z.number(),
+});
+export type StorageReport = z.infer<typeof StorageReportSchema>;
+
+export const DaemonStorageScanResponseSchema = z.object({
+  type: z.literal("daemon.storage.scan.response"),
+  payload: z.object({
+    requestId: z.string(),
+    report: StorageReportSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const StorageCleanupPreviewItemSchema = z.object({
+  kind: z.string(),
+  path: z.string(),
+  bytes: z.number(),
+  safe: z.boolean(),
+  /** Set when !safe: uncommitted | in_use | locked | unmerged | unknown_state | not_found | not_a_cache. */
+  reason: z.string().nullable(),
+});
+export type StorageCleanupPreviewItem = z.infer<typeof StorageCleanupPreviewItemSchema>;
+
+export const DaemonStoragePreviewCleanupResponseSchema = z.object({
+  type: z.literal("daemon.storage.preview_cleanup.response"),
+  payload: z.object({
+    requestId: z.string(),
+    items: z.array(StorageCleanupPreviewItemSchema),
+    /** Sum of safe items. */
+    totalBytes: z.number(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const DaemonStorageRunCleanupResponseSchema = z.object({
+  type: z.literal("daemon.storage.run_cleanup.response"),
+  payload: z.object({
+    requestId: z.string(),
+    removed: z.array(z.object({ kind: z.string(), path: z.string(), bytes: z.number() })),
+    skipped: z.array(z.object({ kind: z.string(), path: z.string(), reason: z.string() })),
+    bytesFreed: z.number(),
     error: z.string().nullable(),
   }),
 });
@@ -8406,6 +8645,11 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonHostGetMetricsResponseSchema,
   DaemonStorageListResponseSchema,
   DaemonStorageCleanResponseSchema,
+  DaemonStorageGetStatusResponseSchema,
+  DaemonStorageScanProgressSchema,
+  DaemonStorageScanResponseSchema,
+  DaemonStoragePreviewCleanupResponseSchema,
+  DaemonStorageRunCleanupResponseSchema,
   DaemonSkillsListResponseSchema,
   DaemonSkillsSetEnabledResponseSchema,
   DaemonSkillsGetContentResponseSchema,
@@ -8732,6 +8976,13 @@ export type DaemonGetStatusResponse = z.infer<typeof DaemonGetStatusResponseSche
 export type DaemonHostGetMetricsResponse = z.infer<typeof DaemonHostGetMetricsResponseSchema>;
 export type DaemonStorageListResponse = z.infer<typeof DaemonStorageListResponseSchema>;
 export type DaemonStorageCleanResponse = z.infer<typeof DaemonStorageCleanResponseSchema>;
+export type DaemonStorageGetStatusResponse = z.infer<typeof DaemonStorageGetStatusResponseSchema>;
+export type DaemonStorageScanProgress = z.infer<typeof DaemonStorageScanProgressSchema>;
+export type DaemonStorageScanResponse = z.infer<typeof DaemonStorageScanResponseSchema>;
+export type DaemonStoragePreviewCleanupResponse = z.infer<
+  typeof DaemonStoragePreviewCleanupResponseSchema
+>;
+export type DaemonStorageRunCleanupResponse = z.infer<typeof DaemonStorageRunCleanupResponseSchema>;
 export type DaemonSkillsListResponse = z.infer<typeof DaemonSkillsListResponseSchema>;
 export type DaemonSkillsSetEnabledResponse = z.infer<typeof DaemonSkillsSetEnabledResponseSchema>;
 export type DaemonSkillsGetContentResponse = z.infer<typeof DaemonSkillsGetContentResponseSchema>;

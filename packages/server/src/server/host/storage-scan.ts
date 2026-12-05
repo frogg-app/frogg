@@ -1,0 +1,1021 @@
+import { execFile } from "node:child_process";
+import { lstat, readdir, realpath, rm, stat, statfs } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type pino from "pino";
+import type {
+  StorageCleanupPreviewItem,
+  StorageCleanupTarget,
+  StorageDisk,
+  StorageNode,
+  StorageReport,
+  StorageWorktree,
+} from "@frogg/protocol/messages";
+import { runGitCommand } from "../../utils/run-git-command.js";
+import { isPathInsideRoot } from "../../utils/path.js";
+import { measureDirectory } from "./measure.js";
+import {
+  defaultBranchRefs,
+  findMergedInto,
+  duBytes,
+  lastActivity,
+  listLinkedWorktrees,
+  mapLimit,
+  type RawWorktree,
+  type WorktreeInventory,
+  uncommittedCount,
+} from "./worktree-inventory.js";
+
+const GIB = 1024 ** 3;
+const GIT_TIMEOUT_MS = 30_000;
+const SIZE_CACHE_TTL_MS = 30 * 60 * 1000;
+/** A preview without targets reuses a report this fresh instead of rescanning. */
+const REPORT_REUSE_MS = 10 * 60 * 1000;
+/** An external worktree touched this recently may belong to an agent the daemon cannot see. */
+const RECENT_ACTIVITY_MS = 30 * 60 * 1000;
+const DESCRIBE_CONCURRENCY = 6;
+const MEASURE_CONCURRENCY = 4;
+const CACHE_SEARCH_DEPTH = 4;
+const CACHE_SEARCH_MAX_DIRS = 5_000;
+const DOCKER_TIMEOUT_MS = 15_000;
+
+export type ScanPhase =
+  | "discovering"
+  | "worktrees"
+  | "projects"
+  | "build_caches"
+  | "sessions"
+  | "docker"
+  | "done";
+
+export interface ScanProgress {
+  phase: ScanPhase;
+  node: StorageNode | null;
+  scannedBytes: number;
+  completed: number;
+  total: number | null;
+}
+
+export interface StorageScanProject {
+  projectId: string;
+  rootPath: string;
+  displayName: string;
+  archivedAt: string | null;
+}
+
+export interface StorageScanWorkspace {
+  workspaceId: string;
+  cwd: string;
+  worktreeRoot?: string | null;
+  title?: string | null;
+  displayName: string;
+  baseBranch?: string | null;
+  mainRepoRoot?: string | null;
+  archivedAt: string | null;
+}
+
+export interface StorageScanAgent {
+  id: string;
+  provider: string;
+  cwd: string;
+  title: string | null;
+  archived: boolean;
+  lastActivityAt: number | null;
+  recordPath: string | null;
+}
+
+export interface DockerUsage {
+  imagesBytes: number;
+  containersBytes: number;
+  volumesBytes: number;
+  buildCacheBytes: number;
+  reclaimableBytes: number;
+}
+
+export interface StorageScannerOptions {
+  froggHome: string;
+  worktreesBaseRoot: string;
+  inventory: WorktreeInventory;
+  listProjects: () => Promise<StorageScanProject[]>;
+  listWorkspaces: () => Promise<StorageScanWorkspace[]>;
+  /** Persisted agent records (live or not). */
+  listAgents: () => Promise<StorageScanAgent[]>;
+  /** Ids of agents loaded in the daemon right now. */
+  listLiveAgentIds: () => string[];
+  /** Cwds of active workspaces, live agents and registered project roots. */
+  listReferencedPaths: () => Promise<string[]>;
+  /** Overridable for tests; defaults to `docker system df`. */
+  readDocker?: (signal?: AbortSignal) => Promise<DockerUsage | null>;
+  pruneDockerBuildCache?: () => Promise<number>;
+  hostname?: () => string;
+  now?: () => number;
+  logger: pino.Logger;
+}
+
+interface DescribedWorktree extends StorageWorktree {
+  head: string | null;
+}
+
+interface CacheEntry {
+  path: string;
+  kind: "node_modules" | "target";
+  worktreePath: string | null;
+  projectRoot: string | null;
+  inUse: boolean;
+  bytes: number;
+}
+
+export class ScanAbortedError extends Error {
+  constructor() {
+    super("Storage scan cancelled");
+    this.name = "ScanAbortedError";
+  }
+}
+
+export function lowSpaceThreshold(totalBytes: number): number {
+  return Math.max(5 * GIB, Math.floor(totalBytes * 0.1));
+}
+
+export async function readDisk(target: string): Promise<StorageDisk | null> {
+  const stats = await statfs(target).catch(() => null);
+  if (!stats) return null;
+  const totalBytes = stats.blocks * stats.bsize;
+  const freeBytes = stats.bavail * stats.bsize;
+  return {
+    path: target,
+    totalBytes,
+    freeBytes,
+    usedBytes: Math.max(0, (stats.blocks - stats.bfree) * stats.bsize),
+  };
+}
+
+export interface StorageStatus {
+  hostname: string;
+  disk: StorageDisk | null;
+  lowSpace: boolean;
+  lowSpaceThresholdBytes: number;
+}
+
+/**
+ * The Storage tab's host-wide scan: projects, every linked worktree of a known
+ * repository, build caches inside them, session records and docker. Sizes are
+ * cached per path with single-flight, so concurrent or repeated scans share
+ * the walk; the last report backs cleanup previews.
+ */
+export class StorageScanner {
+  private readonly sizes = new Map<string, { at: number; bytes: number }>();
+  private readonly inflight = new Map<string, Promise<number>>();
+  private lastReport: {
+    at: number;
+    report: StorageReport;
+    caches: CacheEntry[];
+  } | null = null;
+
+  constructor(private readonly options: StorageScannerOptions) {}
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  async status(): Promise<StorageStatus> {
+    const disk = await readDisk(this.options.froggHome);
+    const lowSpaceThresholdBytes = disk ? lowSpaceThreshold(disk.totalBytes) : 0;
+    return {
+      hostname: this.options.hostname?.() ?? os.hostname(),
+      disk,
+      lowSpace: disk !== null && disk.freeBytes < lowSpaceThresholdBytes,
+      lowSpaceThresholdBytes,
+    };
+  }
+
+  async scan(
+    options: {
+      refresh?: boolean;
+      signal?: AbortSignal;
+      onProgress?: (progress: ScanProgress) => void;
+    } = {},
+  ): Promise<StorageReport> {
+    const { signal, refresh = false } = options;
+    let scannedBytes = 0;
+    let completed = 0;
+    let total: number | null = null;
+    const tick = (phase: ScanPhase, node: StorageNode | null) => {
+      if (node) {
+        completed += 1;
+        scannedBytes += node.bytes;
+      }
+      options.onProgress?.({ phase, node, scannedBytes, completed, total });
+    };
+    const check = () => {
+      if (signal?.aborted) throw new ScanAbortedError();
+    };
+
+    tick("discovering", null);
+    const [projects, workspaces, agents, referenced, status] = await Promise.all([
+      this.options.listProjects().then((list) => list.filter((p) => !p.archivedAt)),
+      this.options.listWorkspaces().catch(() => []),
+      this.options.listAgents().catch(() => []),
+      this.referencedPaths(),
+      this.status(),
+    ]);
+    const liveIds = new Set(this.options.listLiveAgentIds());
+    check();
+    const worktrees = await this.describeWorktrees({
+      workspaces,
+      agents,
+      referenced,
+      signal,
+    });
+    check();
+    const projectRoots = new Map<string, StorageScanProject>();
+    for (const project of projects) projectRoots.set(path.resolve(project.rootPath), project);
+    // A registered project can itself be a linked worktree; count it once, as the worktree.
+    const worktreePaths = new Set(worktrees.map((w) => w.path));
+    const checkouts = [...projectRoots.keys()].filter((root) => !worktreePaths.has(root));
+    const caches = await this.discoverCaches({
+      worktrees,
+      checkouts,
+      referenced,
+      signal,
+    });
+    check();
+
+    const visibleSessions = agents.filter((agent) => agent.recordPath || liveIds.has(agent.id));
+    total =
+      worktrees.filter((w) => !w.missing).length +
+      checkouts.length +
+      caches.length +
+      visibleSessions.length +
+      2; // docker + frogg home
+    tick("discovering", null);
+
+    // Worktrees.
+    await mapLimit(
+      worktrees.filter((w) => !w.missing),
+      MEASURE_CONCURRENCY,
+      async (worktree) => {
+        check();
+        worktree.bytes = await this.sizeOf(worktree.path, { refresh, signal });
+        check();
+        tick("worktrees", {
+          id: `worktree:${worktree.path}`,
+          parentId: `project:${worktree.repoRoot}`,
+          kind: "worktree",
+          label: worktree.branch ?? path.basename(worktree.path),
+          path: worktree.path,
+          bytes: worktree.bytes,
+        });
+      },
+    );
+
+    // Project checkouts, minus the worktrees nested inside them.
+    const checkoutBytes = new Map<string, number>();
+    await mapLimit(checkouts, MEASURE_CONCURRENCY, async (root) => {
+      check();
+      const gross = await this.sizeOf(root, { refresh, signal });
+      const nested = worktrees
+        .filter((w) => isPathInsideRoot(root, w.path))
+        .reduce((sum, w) => sum + w.bytes, 0);
+      const bytes = Math.max(0, gross - nested);
+      checkoutBytes.set(root, bytes);
+      check();
+      tick("projects", {
+        id: `project:${root}`,
+        parentId: null,
+        kind: "project",
+        label: projectRoots.get(root)?.displayName ?? path.basename(root),
+        path: root,
+        bytes,
+      });
+    });
+
+    // Build caches.
+    await mapLimit(caches, MEASURE_CONCURRENCY, async (cache) => {
+      check();
+      cache.bytes = await this.sizeOf(cache.path, { refresh, signal });
+      check();
+      tick("build_caches", {
+        id: `cache:${cache.path}`,
+        parentId: cacheParentId(cache),
+        kind: "build_cache",
+        label: cache.kind,
+        path: cache.path,
+        bytes: cache.bytes,
+      });
+    });
+    for (const worktree of worktrees) {
+      worktree.buildCacheBytes = caches
+        .filter((cache) => cache.worktreePath === worktree.path)
+        .reduce((sum, cache) => sum + cache.bytes, 0);
+    }
+
+    // Sessions.
+    const sessions = await mapLimit(visibleSessions, DESCRIBE_CONCURRENCY, async (agent) => {
+      check();
+      const recordBytes = agent.recordPath
+        ? ((await stat(agent.recordPath).catch(() => null))?.size ?? 0)
+        : 0;
+      const cwd = path.resolve(agent.cwd);
+      const worktreeBytes = worktrees
+        .filter((w) => w.path === cwd || isPathInsideRoot(w.path, cwd))
+        .reduce((sum, w) => sum + w.bytes, 0);
+      tick("sessions", {
+        id: `session:${agent.id}`,
+        parentId: null,
+        kind: "session",
+        label: agent.title ?? agent.id,
+        path: agent.recordPath,
+        bytes: recordBytes,
+      });
+      return {
+        agentId: agent.id,
+        provider: agent.provider,
+        title: agent.title,
+        cwd: agent.cwd,
+        live: liveIds.has(agent.id),
+        archived: agent.archived,
+        lastActivityAt: agent.lastActivityAt,
+        recordBytes,
+        worktreeBytes,
+      };
+    });
+
+    // Frogg home, minus the Frogg worktrees that live under it (counted as worktrees).
+    check();
+    const froggHome = path.resolve(this.options.froggHome);
+    const froggGross = await this.sizeOf(froggHome, { refresh, signal });
+    const froggHomeBytes = Math.max(
+      0,
+      froggGross -
+        worktrees
+          .filter((w) => isPathInsideRoot(froggHome, w.path))
+          .reduce((sum, w) => sum + w.bytes, 0),
+    );
+    tick("sessions", {
+      id: "frogg_home",
+      parentId: null,
+      kind: "frogg_home",
+      label: path.basename(froggHome),
+      path: froggHome,
+      bytes: froggHomeBytes,
+    });
+
+    // Docker.
+    check();
+    const docker = await (this.options.readDocker ?? readDockerUsage)(signal).catch(() => null);
+    const dockerTotal = docker
+      ? docker.imagesBytes + docker.containersBytes + docker.volumesBytes + docker.buildCacheBytes
+      : 0;
+    tick("docker", {
+      id: "docker",
+      parentId: null,
+      kind: "docker",
+      label: "Docker",
+      path: null,
+      bytes: dockerTotal,
+    });
+    check();
+
+    const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+    const report: StorageReport = {
+      computedAt: new Date(this.now()).toISOString(),
+      hostname: status.hostname,
+      disk: status.disk,
+      lowSpace: status.lowSpace,
+      lowSpaceThresholdBytes: status.lowSpaceThresholdBytes,
+      categories: [
+        { id: "projects", bytes: sum([...checkoutBytes.values()]) },
+        {
+          id: "worktrees",
+          bytes: sum(worktrees.filter((w) => w.owner === "frogg").map((w) => w.bytes)),
+        },
+        {
+          id: "agent_worktrees",
+          bytes: sum(worktrees.filter((w) => w.owner !== "frogg").map((w) => w.bytes)),
+        },
+        { id: "build_caches", bytes: sum(caches.map((c) => c.bytes)) },
+        { id: "sessions", bytes: sum(sessions.map((s) => s.recordBytes)) },
+        { id: "docker", bytes: dockerTotal },
+        { id: "frogg_home", bytes: froggHomeBytes },
+      ],
+      projects: [...projectRoots.entries()].map(([root, project]) => {
+        const own = worktrees.filter((w) => w.repoRoot === root && w.path !== root);
+        return {
+          rootPath: root,
+          name: project.displayName,
+          projectId: project.projectId,
+          checkoutBytes: checkoutBytes.get(root) ?? 0,
+          worktreeBytes: sum(own.map((w) => w.bytes)),
+          buildCacheBytes: sum(
+            caches
+              .filter((c) => c.projectRoot === root || own.some((w) => w.path === c.worktreePath))
+              .map((c) => c.bytes),
+          ),
+          worktreeCount: own.length,
+        };
+      }),
+      worktrees: worktrees.map(({ head: _head, ...worktree }) => worktree),
+      buildCaches: caches.map((cache) => ({ ...cache })),
+      sessions,
+      docker,
+      froggHomeBytes,
+    };
+    this.lastReport = { at: this.now(), report, caches };
+    tick("done", null);
+    return report;
+  }
+
+  /** Each target re-validated against the current state; nothing is deleted. */
+  async previewCleanup(targets?: StorageCleanupTarget[]): Promise<StorageCleanupPreviewItem[]> {
+    const resolved = targets ?? (await this.defaultTargets());
+    return mapLimit(resolved, DESCRIBE_CONCURRENCY, (target) => this.validate(target));
+  }
+
+  async runCleanup(targets: StorageCleanupTarget[]): Promise<{
+    removed: Array<{ kind: string; path: string; bytes: number }>;
+    skipped: Array<{ kind: string; path: string; reason: string }>;
+    bytesFreed: number;
+  }> {
+    const removed: Array<{ kind: string; path: string; bytes: number }> = [];
+    const skipped: Array<{ kind: string; path: string; reason: string }> = [];
+    // Sequential: removals contend for the same disk and git locks.
+    for (const target of targets) {
+      const item = await this.validate(target, { forRemoval: true });
+      if (!item.safe || !item.removal) {
+        skipped.push({
+          kind: target.kind,
+          path: target.path,
+          reason: item.reason ?? "unsafe",
+        });
+        continue;
+      }
+      try {
+        const bytes = await item.removal();
+        removed.push({ kind: target.kind, path: target.path, bytes });
+        this.forgetSize(target.path);
+      } catch (error) {
+        this.options.logger.warn({ err: error, target }, "Storage cleanup target failed");
+        skipped.push({
+          kind: target.kind,
+          path: target.path,
+          reason: "failed",
+        });
+      }
+    }
+    if (removed.length > 0) this.lastReport = null;
+    return {
+      removed,
+      skipped,
+      bytesFreed: removed.reduce((sum, r) => sum + r.bytes, 0),
+    };
+  }
+
+  private async defaultTargets(): Promise<StorageCleanupTarget[]> {
+    const fresh =
+      this.lastReport && this.now() - this.lastReport.at < REPORT_REUSE_MS
+        ? this.lastReport.report
+        : await this.scan();
+    const targets: StorageCleanupTarget[] = [];
+    for (const worktree of fresh.worktrees) {
+      if (worktree.cleanable) targets.push({ kind: "worktree", path: worktree.path });
+    }
+    for (const cache of fresh.buildCaches) {
+      if (!cache.inUse) targets.push({ kind: "build_cache", path: cache.path });
+    }
+    if (fresh.docker && fresh.docker.buildCacheBytes > 0) {
+      targets.push({ kind: "docker_build_cache", path: "docker" });
+    }
+    return targets;
+  }
+
+  private async validate(
+    target: StorageCleanupTarget,
+    options: { forRemoval?: boolean } = {},
+  ): Promise<StorageCleanupPreviewItem & { removal?: () => Promise<number> }> {
+    const unsafe = (reason: string, bytes = 0) => ({
+      kind: target.kind,
+      path: target.path,
+      bytes,
+      safe: false,
+      reason,
+    });
+    if (target.kind === "docker_build_cache") {
+      const docker = await (this.options.readDocker ?? readDockerUsage)().catch(() => null);
+      if (!docker) return unsafe("not_found");
+      return {
+        kind: target.kind,
+        path: "docker",
+        bytes: docker.buildCacheBytes,
+        safe: true,
+        reason: null,
+        removal: () => (this.options.pruneDockerBuildCache ?? pruneDockerBuildCache)(),
+      };
+    }
+    if (!path.isAbsolute(target.path)) return unsafe("not_found");
+    const targetPath = path.resolve(target.path);
+
+    if (target.kind === "worktree") {
+      const worktree = await this.findWorktree(targetPath);
+      if (!worktree) return unsafe("not_found");
+      const bytes = worktree.missing
+        ? 0
+        : (this.cachedSize(targetPath) ??
+          (options.forRemoval ? await this.sizeOf(targetPath, {}) : 0));
+      if (!worktree.cleanable) return unsafe(worktree.cleanBlockedReason ?? "unknown_state", bytes);
+      return {
+        kind: target.kind,
+        path: targetPath,
+        bytes,
+        safe: true,
+        reason: null,
+        removal: async () => {
+          await this.options.inventory.remove({
+            path: worktree.path,
+            repoRoot: worktree.repoRoot,
+            owner: worktree.owner === "frogg" ? "frogg" : "external",
+            missing: worktree.missing,
+          });
+          return bytes;
+        },
+      };
+    }
+
+    // build_cache
+    const cache = await this.findCache(targetPath);
+    if (!cache.ok) return unsafe(cache.reason);
+    const bytes = this.cachedSize(targetPath) ?? (await this.sizeOf(targetPath, {}));
+    if (cache.inUse) return unsafe("in_use", bytes);
+    return {
+      kind: target.kind,
+      path: targetPath,
+      bytes,
+      safe: true,
+      reason: null,
+      removal: async () => {
+        // Re-check the directory is still a real directory, not a swapped-in symlink.
+        const current = await lstat(targetPath);
+        if (!current.isDirectory() || current.isSymbolicLink()) throw new Error("not a directory");
+        await rm(targetPath, { recursive: true, force: true });
+        return bytes;
+      },
+    };
+  }
+
+  /** Fresh state of one linked worktree of a known repository; null when git does not list it. */
+  private async findWorktree(targetPath: string): Promise<DescribedWorktree | null> {
+    const [workspaces, agents, referenced] = await Promise.all([
+      this.options.listWorkspaces().catch(() => []),
+      this.options.listAgents().catch(() => []),
+      this.referencedPaths(),
+    ]);
+    for (const repoRoot of await this.options.inventory.discoverRepoRoots()) {
+      const raw = (await listLinkedWorktrees(repoRoot)).find((w) => w.path === targetPath);
+      if (raw) {
+        const bases = await this.baseRefs(repoRoot, workspaces);
+        return this.describe(repoRoot, raw, {
+          workspaces,
+          agents,
+          referenced,
+          bases,
+        });
+      }
+    }
+    return null;
+  }
+
+  private async findCache(
+    targetPath: string,
+  ): Promise<{ ok: true; inUse: boolean } | { ok: false; reason: string }> {
+    const name = path.basename(targetPath);
+    const marker = CACHE_MARKERS[name] ?? null;
+    if (!marker) return { ok: false, reason: "not_a_cache" };
+    const entry = await lstat(targetPath).catch(() => null);
+    if (!entry) return { ok: false, reason: "not_found" };
+    if (!entry.isDirectory() || entry.isSymbolicLink()) return { ok: false, reason: "not_a_cache" };
+    const parent = path.dirname(targetPath);
+    if (!(await lstat(path.join(parent, marker)).catch(() => null))) {
+      return { ok: false, reason: "not_a_cache" };
+    }
+    // The cache must sit inside a registered project or a linked worktree of one,
+    // and must not be reached through a symlink out of it.
+    const realParent = await realpath(parent).catch(() => null);
+    if (!realParent) return { ok: false, reason: "not_found" };
+    const projects = (await this.options.listProjects()).filter((p) => !p.archivedAt);
+    const roots = projects.map((p) => path.resolve(p.rootPath));
+    const repoRoots = await this.options.inventory.discoverRepoRoots();
+    const linked: string[] = [];
+    for (const repoRoot of repoRoots) {
+      for (const raw of await listLinkedWorktrees(repoRoot)) linked.push(raw.path);
+    }
+    const trees = [...roots, ...linked];
+    // Innermost tree that holds it.
+    const owner = trees
+      .filter((tree) => isPathInsideRoot(tree, parent) || tree === parent)
+      .sort((a, b) => b.length - a.length)[0];
+    if (!owner) return { ok: false, reason: "not_a_cache" };
+    const realOwner = await realpath(owner).catch(() => owner);
+    if (!(realParent === realOwner || isPathInsideRoot(realOwner, realParent))) {
+      return { ok: false, reason: "not_a_cache" };
+    }
+    const referenced = await this.referencedPaths();
+    const nested = linked.filter((w) => w !== owner && isPathInsideRoot(owner, w));
+    const inUse = treeInUse(owner, nested, referenced);
+    return { ok: true, inUse };
+  }
+
+  private async referencedPaths(): Promise<string[]> {
+    return (await this.options.listReferencedPaths().catch(() => [])).map((p) => path.resolve(p));
+  }
+
+  private async describeWorktrees(input: {
+    workspaces: StorageScanWorkspace[];
+    agents: StorageScanAgent[];
+    referenced: string[];
+    signal?: AbortSignal;
+  }): Promise<DescribedWorktree[]> {
+    const found: Array<{ repoRoot: string; raw: RawWorktree }> = [];
+    const seen = new Set<string>();
+    for (const repoRoot of await this.options.inventory.discoverRepoRoots()) {
+      for (const raw of await listLinkedWorktrees(repoRoot)) {
+        if (seen.has(raw.path)) continue;
+        seen.add(raw.path);
+        found.push({ repoRoot, raw });
+      }
+    }
+    const basesByRepo = new Map<string, string[]>();
+    for (const { repoRoot } of found) {
+      if (!basesByRepo.has(repoRoot)) {
+        basesByRepo.set(repoRoot, await this.baseRefs(repoRoot, input.workspaces));
+      }
+    }
+    return mapLimit(found, DESCRIBE_CONCURRENCY, async ({ repoRoot, raw }) => {
+      if (input.signal?.aborted) throw new ScanAbortedError();
+      return this.describe(repoRoot, raw, {
+        ...input,
+        bases: basesByRepo.get(repoRoot) ?? [],
+      });
+    });
+  }
+
+  /**
+   * Base branches worth testing for merge: the repository's default branch plus
+   * every base a workspace of it was created from (`frogg-next`, release lines).
+   * Remote-tracking refs first: they reflect what actually landed.
+   */
+  private async baseRefs(repoRoot: string, workspaces: StorageScanWorkspace[]): Promise<string[]> {
+    const names = new Set<string>();
+    for (const workspace of workspaces) {
+      if (!workspace.baseBranch) continue;
+      const mainRoot = workspace.mainRepoRoot ? path.resolve(workspace.mainRepoRoot) : null;
+      if (mainRoot && mainRoot !== repoRoot) continue;
+      names.add(workspace.baseBranch.replace(/^origin\//, ""));
+    }
+    const refs: string[] = [];
+    for (const name of names) {
+      for (const ref of [`origin/${name}`, name]) {
+        const ok = await runGitCommand(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+          cwd: repoRoot,
+          timeout: GIT_TIMEOUT_MS,
+          acceptExitCodes: [0, 1],
+        }).catch(() => null);
+        if (ok?.exitCode === 0) {
+          refs.push(ref);
+          break;
+        }
+      }
+    }
+    return [...new Set([...(await defaultBranchRefs(repoRoot)), ...refs])];
+  }
+
+  private async describe(
+    repoRoot: string,
+    raw: RawWorktree,
+    input: {
+      workspaces: StorageScanWorkspace[];
+      agents: StorageScanAgent[];
+      referenced: string[];
+      bases: string[];
+    },
+  ): Promise<DescribedWorktree> {
+    const owner = isPathInsideRoot(this.options.worktreesBaseRoot, raw.path) ? "frogg" : "external";
+    const agentKind = worktreeAgentKind(owner, raw.path);
+    const createdBy = this.createdBy(raw.path, agentKind, input.workspaces, input.agents);
+    const referenced = input.referenced.some(
+      (cwd) => cwd === raw.path || isPathInsideRoot(raw.path, cwd),
+    );
+    const missing = raw.prunable || !(await lstat(raw.path).catch(() => null));
+    const base = {
+      path: raw.path,
+      repoRoot,
+      owner,
+      agentKind,
+      branch: raw.branch,
+      locked: raw.locked,
+      head: raw.head,
+      bytes: 0,
+      buildCacheBytes: 0,
+      createdBy,
+    };
+    if (missing) {
+      const blocked = firstBlock([
+        [referenced, "in_use"],
+        [raw.locked, "locked"],
+      ]);
+      return {
+        ...base,
+        lastActivityAt: 0,
+        merged: false,
+        mergedInto: null,
+        uncommittedCount: 0,
+        missing: true,
+        inUse: referenced,
+        cleanable: blocked === null,
+        cleanBlockedReason: blocked,
+      };
+    }
+    const lastActivityAt = await lastActivity(raw.path);
+    const [count, mergedInto] = await Promise.all([
+      uncommittedCount(raw.path),
+      findMergedInto(repoRoot, raw.head, input.bases),
+    ]);
+    const recentlyActive = owner === "external" && this.now() - lastActivityAt < RECENT_ACTIVITY_MS;
+    const inUse = referenced || recentlyActive;
+    const blocked = firstBlock([
+      [inUse, "in_use"],
+      [raw.locked, "locked"],
+      [count > 0, "uncommitted"],
+      [count < 0, "unknown_state"],
+      [mergedInto === null, "unmerged"],
+    ]);
+    return {
+      ...base,
+      lastActivityAt,
+      merged: mergedInto !== null,
+      mergedInto,
+      uncommittedCount: count,
+      missing: false,
+      inUse,
+      cleanable: blocked === null,
+      cleanBlockedReason: blocked,
+    };
+  }
+
+  private createdBy(
+    worktreePath: string,
+    agentKind: string,
+    workspaces: StorageScanWorkspace[],
+    agents: StorageScanAgent[],
+  ): StorageWorktree["createdBy"] {
+    if (agentKind === "claude_agent") {
+      return {
+        kind: "claude_agent",
+        id: path.basename(worktreePath).replace(/^agent-/, ""),
+        title: null,
+      };
+    }
+    const workspace = workspaces.find(
+      (w) =>
+        path.resolve(w.worktreeRoot ?? w.cwd) === worktreePath ||
+        path.resolve(w.cwd) === worktreePath,
+    );
+    if (workspace) {
+      return {
+        kind: "workspace",
+        id: workspace.workspaceId,
+        title: workspace.title ?? workspace.displayName,
+      };
+    }
+    const agent = agents
+      .filter((a) => {
+        const cwd = path.resolve(a.cwd);
+        return cwd === worktreePath || isPathInsideRoot(worktreePath, cwd);
+      })
+      .sort((a, b) => (a.lastActivityAt ?? 0) - (b.lastActivityAt ?? 0))[0];
+    return agent ? { kind: "frogg_agent", id: agent.id, title: agent.title } : null;
+  }
+
+  private async discoverCaches(input: {
+    worktrees: DescribedWorktree[];
+    checkouts: string[];
+    referenced: string[];
+    signal?: AbortSignal;
+  }): Promise<CacheEntry[]> {
+    const worktreePaths = input.worktrees.filter((w) => !w.missing).map((w) => w.path);
+    const trees = [
+      ...input.worktrees
+        .filter((w) => !w.missing)
+        .map((w) => ({
+          root: w.path,
+          worktree: w as DescribedWorktree | null,
+        })),
+      ...input.checkouts.map((root) => ({
+        root,
+        worktree: null as DescribedWorktree | null,
+      })),
+    ];
+    const perTree = await mapLimit(trees, DESCRIBE_CONCURRENCY, async ({ root, worktree }) => {
+      if (input.signal?.aborted) throw new ScanAbortedError();
+      const nested = worktreePaths.filter((w) => w !== root && isPathInsideRoot(root, w));
+      const inUse = worktree ? worktree.inUse : treeInUse(root, nested, input.referenced);
+      const found = await findBuildCaches(root, new Set(nested));
+      return found.map(
+        (cache): CacheEntry => ({
+          path: cache.path,
+          kind: cache.kind,
+          worktreePath: worktree ? root : null,
+          projectRoot: worktree ? null : root,
+          inUse,
+          bytes: 0,
+        }),
+      );
+    });
+    return perTree.flat();
+  }
+
+  private cachedSize(target: string): number | null {
+    const cached = this.sizes.get(target);
+    return cached && this.now() - cached.at < SIZE_CACHE_TTL_MS ? cached.bytes : null;
+  }
+
+  private forgetSize(target: string): void {
+    for (const key of this.sizes.keys()) {
+      if (key === target || isPathInsideRoot(target, key) || isPathInsideRoot(key, target)) {
+        this.sizes.delete(key);
+      }
+    }
+  }
+
+  private async sizeOf(
+    target: string,
+    options: { refresh?: boolean; signal?: AbortSignal },
+  ): Promise<number> {
+    if (!options.refresh) {
+      const cached = this.cachedSize(target);
+      if (cached !== null) return cached;
+    }
+    const pending = this.inflight.get(target);
+    if (pending) return pending;
+    const run = (async () => {
+      // The shared walk is not tied to one caller's signal: another scan may be waiting on it.
+      const bytes = (await duBytes(target)) ?? (await measureDirectory(target)).bytes;
+      this.sizes.set(target, { at: this.now(), bytes });
+      return bytes;
+    })().finally(() => this.inflight.delete(target));
+    this.inflight.set(target, run);
+    if (!options.signal) return run;
+    const signal = options.signal;
+    return new Promise<number>((resolve, reject) => {
+      const onAbort = () => reject(new ScanAbortedError());
+      if (signal.aborted) return onAbort();
+      signal.addEventListener("abort", onAbort, { once: true });
+      run.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
+  }
+}
+
+/** A checkout is in use when a referenced cwd is inside it but not inside a nested worktree. */
+const CACHE_MARKERS: Record<string, string> = {
+  node_modules: "package.json",
+  target: "Cargo.toml",
+};
+
+function cacheParentId(cache: { worktreePath: string | null; projectRoot: string | null }) {
+  if (cache.worktreePath) return `worktree:${cache.worktreePath}`;
+  if (cache.projectRoot) return `project:${cache.projectRoot}`;
+  return null;
+}
+
+function worktreeAgentKind(owner: string, worktreePath: string): StorageWorktree["agentKind"] {
+  if (owner === "frogg") return "frogg";
+  if (/[\\/]\.claude[\\/]worktrees[\\/]agent-[^\\/]+$/.test(worktreePath)) return "claude_agent";
+  if (/[\\/]\.codex[\\/]/.test(worktreePath)) return "codex";
+  return "other";
+}
+
+/** The first reason whose condition holds, in priority order. */
+function firstBlock<T extends string>(rules: Array<[boolean, T]>): T | null {
+  return rules.find(([hit]) => hit)?.[1] ?? null;
+}
+
+function treeInUse(root: string, nested: string[], referenced: string[]): boolean {
+  return referenced.some(
+    (cwd) =>
+      (cwd === root || isPathInsideRoot(root, cwd)) &&
+      !nested.some((w) => cwd === w || isPathInsideRoot(w, cwd)),
+  );
+}
+
+const SKIP_DIRS = new Set(["node_modules", "target", ".git"]);
+
+/**
+ * Topmost `node_modules` beside a `package.json` and `target` beside a
+ * `Cargo.toml`, a few levels deep. Never descends into a cache, a dot
+ * directory or a nested worktree.
+ */
+export async function findBuildCaches(
+  root: string,
+  skip: ReadonlySet<string> = new Set(),
+): Promise<Array<{ path: string; kind: "node_modules" | "target" }>> {
+  const found: Array<{ path: string; kind: "node_modules" | "target" }> = [];
+  let visited = 0;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (visited++ > CACHE_SEARCH_MAX_DIRS) return;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const names = new Set(entries.map((e) => e.name));
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const child = path.join(dir, entry.name);
+      if (entry.name === "node_modules" && names.has("package.json")) {
+        found.push({ path: child, kind: "node_modules" });
+      } else if (entry.name === "target" && names.has("Cargo.toml")) {
+        found.push({ path: child, kind: "target" });
+      } else if (
+        depth < CACHE_SEARCH_DEPTH &&
+        !SKIP_DIRS.has(entry.name) &&
+        !entry.name.startsWith(".") &&
+        !skip.has(child)
+      ) {
+        await walk(child, depth + 1);
+      }
+    }
+  };
+  await walk(root, 0);
+  return found;
+}
+
+/** Docker's human sizes (`1.2GB`, `512kB`, `0B`) are decimal. */
+export function parseDockerSize(value: string): number {
+  const match = value.trim().match(/^([\d.]+)\s*([kKMGTP]?)B?/);
+  if (!match) return 0;
+  const scale: Record<string, number> = {
+    "": 1,
+    k: 1e3,
+    K: 1e3,
+    M: 1e6,
+    G: 1e9,
+    T: 1e12,
+    P: 1e15,
+  };
+  return Math.round(Number.parseFloat(match[1]!) * (scale[match[2] ?? ""] ?? 1));
+}
+
+export function parseDockerSystemDf(stdout: string): DockerUsage {
+  const usage: DockerUsage = {
+    imagesBytes: 0,
+    containersBytes: 0,
+    volumesBytes: 0,
+    buildCacheBytes: 0,
+    reclaimableBytes: 0,
+  };
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    let row: { Type?: string; Size?: string; Reclaimable?: string };
+    try {
+      row = JSON.parse(line) as typeof row;
+    } catch {
+      continue;
+    }
+    const size = parseDockerSize(row.Size ?? "");
+    usage.reclaimableBytes += parseDockerSize(row.Reclaimable ?? "");
+    switch (row.Type) {
+      case "Images":
+        usage.imagesBytes = size;
+        break;
+      case "Containers":
+        usage.containersBytes = size;
+        break;
+      case "Local Volumes":
+        usage.volumesBytes = size;
+        break;
+      case "Build Cache":
+        usage.buildCacheBytes = size;
+        break;
+    }
+  }
+  return usage;
+}
+
+/** `docker system df`; null when docker is not installed or the engine is unreachable. */
+export function readDockerUsage(signal?: AbortSignal): Promise<DockerUsage | null> {
+  return new Promise((resolve) => {
+    execFile(
+      "docker",
+      ["system", "df", "--format", "{{json .}}"],
+      { timeout: DOCKER_TIMEOUT_MS, signal },
+      (error, stdout) => resolve(error ? null : parseDockerSystemDf(stdout)),
+    );
+  });
+}
+
+/** `docker builder prune -f`; images, containers and volumes are never touched. */
+export function pruneDockerBuildCache(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    execFile("docker", ["builder", "prune", "-f"], { timeout: 300_000 }, (error, stdout) => {
+      if (error) return reject(error);
+      const match = stdout.match(/Total(?:\s+reclaimed space)?:\s*([\d.]+\s*[kKMGTP]?B)/);
+      resolve(match ? parseDockerSize(match[1]!) : 0);
+    });
+  });
+}
+
+export { findMergedInto };

@@ -2081,6 +2081,10 @@ export class VoiceAssistantWebSocketServer {
     return this.daemonRuntimeConfig?.skills ? { skillsManagement: true } : {};
   }
 
+  private storageScanFeature(): { storageScan?: true } {
+    return this.daemonRuntimeConfig?.hostResources?.scanner ? { storageScan: true } : {};
+  }
+
   private hostResourcesFeature(): { hostResources?: true } {
     return this.daemonRuntimeConfig?.hostResources ? { hostResources: true } : {};
   }
@@ -2190,6 +2194,8 @@ export class VoiceAssistantWebSocketServer {
         terminalStartCommand: true,
         // COMPAT(hostResources): added in v1.6.0, remove gate after 2027-09-26.
         ...this.hostResourcesFeature(),
+        // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
+        ...this.storageScanFeature(),
         // COMPAT(skillsManagement): added in v1.6.6, remove gate after 2027-09-27.
         ...this.skillsManagementFeature(),
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.

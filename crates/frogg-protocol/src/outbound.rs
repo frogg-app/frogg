@@ -270,6 +270,16 @@ pub enum SessionMessage {
     DaemonStorageListResponse(DaemonStorageListResponse),
     #[serde(rename = "daemon.storage.clean.response")]
     DaemonStorageCleanResponse(DaemonStorageCleanResponse),
+    #[serde(rename = "daemon.storage.get_status.response")]
+    DaemonStorageGetStatusResponse(DaemonStorageGetStatusResponse),
+    #[serde(rename = "daemon.storage.scan_progress")]
+    DaemonStorageScanProgress(DaemonStorageScanProgress),
+    #[serde(rename = "daemon.storage.scan.response")]
+    DaemonStorageScanResponse(DaemonStorageScanResponse),
+    #[serde(rename = "daemon.storage.preview_cleanup.response")]
+    DaemonStoragePreviewCleanupResponse(DaemonStoragePreviewCleanupResponse),
+    #[serde(rename = "daemon.storage.run_cleanup.response")]
+    DaemonStorageRunCleanupResponse(DaemonStorageRunCleanupResponse),
     #[serde(rename = "daemon.skills.list.response")]
     DaemonSkillsListResponse(DaemonSkillsListResponse),
     #[serde(rename = "daemon.skills.set_enabled.response")]
@@ -7868,6 +7878,114 @@ pub struct DaemonStorageCleanResponsePayload {
     pub removed_count: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageGetStatusResponse {
+    pub payload: DaemonStorageGetStatusResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageGetStatusResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub hostname: String,
+    pub disk: serde_json::Value,
+    #[serde(rename = "lowSpace")]
+    pub low_space: bool,
+    #[serde(rename = "lowSpaceThresholdBytes")]
+    pub low_space_threshold_bytes: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageScanProgress {
+    pub payload: DaemonStorageScanProgressPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageScanProgressPayload {
+    #[serde(rename = "scanId")]
+    pub scan_id: String,
+    pub phase: String,
+    pub node: serde_json::Value,
+    #[serde(rename = "scannedBytes")]
+    pub scanned_bytes: f64,
+    pub completed: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageScanResponse {
+    pub payload: DaemonStorageScanResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageScanResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub report: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStoragePreviewCleanupResponse {
+    pub payload: DaemonStoragePreviewCleanupResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStoragePreviewCleanupResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub items: Vec<DaemonStoragePreviewCleanupResponsePayloadItemsItem>,
+    #[serde(rename = "totalBytes")]
+    pub total_bytes: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStoragePreviewCleanupResponsePayloadItemsItem {
+    pub kind: String,
+    pub path: String,
+    pub bytes: f64,
+    pub safe: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupResponse {
+    pub payload: DaemonStorageRunCleanupResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub removed: Vec<DaemonStorageRunCleanupResponsePayloadRemovedItem>,
+    pub skipped: Vec<DaemonStorageRunCleanupResponsePayloadSkippedItem>,
+    #[serde(rename = "bytesFreed")]
+    pub bytes_freed: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupResponsePayloadRemovedItem {
+    pub kind: String,
+    pub path: String,
+    pub bytes: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupResponsePayloadSkippedItem {
+    pub kind: String,
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -2765,6 +2765,14 @@ export class Session {
         return this.daemonSession.handleHostGetMetricsRequest(msg);
       case "daemon.storage.list.request":
         return this.daemonSession.handleStorageListRequest(msg);
+      case "daemon.storage.get_status.request":
+        return this.daemonSession.handleStorageGetStatusRequest(msg);
+      case "daemon.storage.scan.request":
+        return this.daemonSession.handleStorageScanRequest(msg);
+      case "daemon.storage.preview_cleanup.request":
+        return this.daemonSession.handleStoragePreviewCleanupRequest(msg);
+      case "daemon.storage.run_cleanup.request":
+        return this.daemonSession.handleStorageRunCleanupRequest(msg);
       case "daemon.storage.clean.request":
         return this.daemonSession.handleStorageCleanRequest(msg, {
           canManageDaemon: this.authorization.allowsPermission("daemon.manage"),

@@ -36775,6 +36775,743 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.storage.get_status.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "hostname": {
+                      "type": "string"
+                    },
+                    "disk": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string"
+                            },
+                            "totalBytes": {
+                              "type": "number"
+                            },
+                            "freeBytes": {
+                              "type": "number"
+                            },
+                            "usedBytes": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "path",
+                            "totalBytes",
+                            "freeBytes",
+                            "usedBytes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "lowSpace": {
+                      "type": "boolean"
+                    },
+                    "lowSpaceThresholdBytes": {
+                      "type": "number"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "hostname",
+                    "disk",
+                    "lowSpace",
+                    "lowSpaceThresholdBytes",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.scan_progress"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "scanId": {
+                      "type": "string"
+                    },
+                    "phase": {
+                      "type": "string"
+                    },
+                    "node": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "parentId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "kind": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "path": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "bytes": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "parentId",
+                            "kind",
+                            "label",
+                            "path",
+                            "bytes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "scannedBytes": {
+                      "type": "number"
+                    },
+                    "completed": {
+                      "type": "number"
+                    },
+                    "total": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "scanId",
+                    "phase",
+                    "node",
+                    "scannedBytes",
+                    "completed",
+                    "total"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.scan.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "report": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "computedAt": {
+                              "type": "string"
+                            },
+                            "hostname": {
+                              "type": "string"
+                            },
+                            "disk": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "path": {
+                                      "type": "string"
+                                    },
+                                    "totalBytes": {
+                                      "type": "number"
+                                    },
+                                    "freeBytes": {
+                                      "type": "number"
+                                    },
+                                    "usedBytes": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "path",
+                                    "totalBytes",
+                                    "freeBytes",
+                                    "usedBytes"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "lowSpace": {
+                              "type": "boolean"
+                            },
+                            "lowSpaceThresholdBytes": {
+                              "type": "number"
+                            },
+                            "categories": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "bytes": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "bytes"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "projects": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "rootPath": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "projectId": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "checkoutBytes": {
+                                    "type": "number"
+                                  },
+                                  "worktreeBytes": {
+                                    "type": "number"
+                                  },
+                                  "buildCacheBytes": {
+                                    "type": "number"
+                                  },
+                                  "worktreeCount": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "rootPath",
+                                  "name",
+                                  "projectId",
+                                  "checkoutBytes",
+                                  "worktreeBytes",
+                                  "buildCacheBytes",
+                                  "worktreeCount"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "worktrees": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "repoRoot": {
+                                    "type": "string"
+                                  },
+                                  "owner": {
+                                    "type": "string"
+                                  },
+                                  "agentKind": {
+                                    "type": "string"
+                                  },
+                                  "branch": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "lastActivityAt": {
+                                    "type": "number"
+                                  },
+                                  "merged": {
+                                    "type": "boolean"
+                                  },
+                                  "mergedInto": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "uncommittedCount": {
+                                    "type": "number"
+                                  },
+                                  "locked": {
+                                    "type": "boolean"
+                                  },
+                                  "missing": {
+                                    "type": "boolean"
+                                  },
+                                  "inUse": {
+                                    "type": "boolean"
+                                  },
+                                  "bytes": {
+                                    "type": "number"
+                                  },
+                                  "buildCacheBytes": {
+                                    "type": "number"
+                                  },
+                                  "createdBy": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string"
+                                          },
+                                          "id": {
+                                            "type": "string"
+                                          },
+                                          "title": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "id",
+                                          "title"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "cleanable": {
+                                    "type": "boolean"
+                                  },
+                                  "cleanBlockedReason": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "path",
+                                  "repoRoot",
+                                  "owner",
+                                  "agentKind",
+                                  "branch",
+                                  "lastActivityAt",
+                                  "merged",
+                                  "mergedInto",
+                                  "uncommittedCount",
+                                  "locked",
+                                  "missing",
+                                  "inUse",
+                                  "bytes",
+                                  "buildCacheBytes",
+                                  "createdBy",
+                                  "cleanable",
+                                  "cleanBlockedReason"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "buildCaches": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "kind": {
+                                    "type": "string"
+                                  },
+                                  "bytes": {
+                                    "type": "number"
+                                  },
+                                  "worktreePath": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "projectRoot": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "inUse": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "path",
+                                  "kind",
+                                  "bytes",
+                                  "worktreePath",
+                                  "projectRoot",
+                                  "inUse"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "sessions": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "agentId": {
+                                    "type": "string"
+                                  },
+                                  "provider": {
+                                    "type": "string"
+                                  },
+                                  "title": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "cwd": {
+                                    "type": "string"
+                                  },
+                                  "live": {
+                                    "type": "boolean"
+                                  },
+                                  "archived": {
+                                    "type": "boolean"
+                                  },
+                                  "lastActivityAt": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  },
+                                  "recordBytes": {
+                                    "type": "number"
+                                  },
+                                  "worktreeBytes": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "agentId",
+                                  "provider",
+                                  "title",
+                                  "cwd",
+                                  "live",
+                                  "archived",
+                                  "lastActivityAt",
+                                  "recordBytes",
+                                  "worktreeBytes"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "docker": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "imagesBytes": {
+                                      "type": "number"
+                                    },
+                                    "containersBytes": {
+                                      "type": "number"
+                                    },
+                                    "volumesBytes": {
+                                      "type": "number"
+                                    },
+                                    "buildCacheBytes": {
+                                      "type": "number"
+                                    },
+                                    "reclaimableBytes": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "imagesBytes",
+                                    "containersBytes",
+                                    "volumesBytes",
+                                    "buildCacheBytes",
+                                    "reclaimableBytes"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "froggHomeBytes": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "computedAt",
+                            "hostname",
+                            "disk",
+                            "lowSpace",
+                            "lowSpaceThresholdBytes",
+                            "categories",
+                            "projects",
+                            "worktrees",
+                            "buildCaches",
+                            "sessions",
+                            "docker",
+                            "froggHomeBytes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "report",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.preview_cleanup.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "safe": {
+                            "type": "boolean"
+                          },
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "path",
+                          "bytes",
+                          "safe",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "totalBytes": {
+                      "type": "number"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "items",
+                    "totalBytes",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.run_cleanup.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "removed": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "bytes": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "path",
+                          "bytes"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "skipped": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "path",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "bytesFreed": {
+                      "type": "number"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "removed",
+                    "skipped",
+                    "bytesFreed",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.skills.list.response"
                 },
                 "payload": {

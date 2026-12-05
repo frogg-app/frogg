@@ -109,16 +109,30 @@ Host settings → **Resources** is its own section when the daemon supports it
 
 ### Stale worktrees
 
-A worktree is stale when it is not locked, has no uncommitted or untracked changes, no active
-workspace, project or agent runs inside it, and either its `HEAD` is merged into the default
-branch and it has been idle a day, or it has been idle longer than the retention period
-(7 days). A detached `HEAD` that is not merged is never stale. Removing a worktree keeps its
+A worktree is stale when it is not locked, has no uncommitted or untracked changes, it is not
+a registered project root, no live agent runs inside it, and either its `HEAD` is merged into
+the default branch and it has been idle a day, or it has been idle longer than the retention
+period (7 days). Merged includes squash, rebase and cherry-pick merges: a branch whose changes
+already landed upstream under different commits counts as merged. An open workspace with no
+agent running in it does not keep a worktree. A detached `HEAD` that is not merged is never stale. Removing a worktree keeps its
 branch, so committed work survives; ignored files such as `node_modules` go with it.
 
 The daemon removes stale worktrees 5 minutes after start and every 6 hours. Set
 `daemon.worktreeRetentionDays` in `config.json` to change the retention period, or `0` to
 turn off the automatic sweep and the idle rule (merged worktrees can still be cleaned by hand).
 The setting is read at startup.
+
+### Storage scan
+
+Daemons that advertise `storageScan` back the Storage tab: a host-wide breakdown of disk use by
+project, worktree (Frogg-created and external), build cache (`node_modules`, `target`), session
+record and Docker, streamed as it is measured. Sizes are cached for 30 minutes unless a refresh
+is requested. Cleanup is two steps: a preview that deletes nothing, then a run that re-checks
+every target and skips any that became unsafe. Only clean, merged, unused, unlocked worktrees
+(or ones whose directory is gone), build caches next to a `package.json` or `Cargo.toml` that
+no live agent is using, and the Docker build cache (`docker builder prune`) can be removed.
+Images, containers, volumes and branches are never touched. Scanning and previewing need the
+operator role; running a cleanup needs write permission.
 
 ### Storage alerts
 

@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -87,6 +96,62 @@ describe("WorktreeInventory", () => {
     expect(entries.map((entry) => entry.stale)).toEqual([false, false, false]);
     expect(entries.find((entry) => entry.path === dirty)?.dirty).toBe(true);
     expect(entries.find((entry) => entry.path === used)?.referenced).toBe(true);
+  });
+
+  it("reaps an idle worktree whose reflog was just rewritten by git gc", async () => {
+    // Regression: activity read logs/HEAD, which `git gc` rewrites for every
+    // worktree at once, so on a real clock nothing ever looked idle.
+    const dir = addWorktree("agent-old", "old");
+    const old = new Date(Date.now() - 30 * DAY_MS);
+    writeFileSync(path.join(dir, "b.txt"), "b");
+    git(dir, "add", ".");
+    execFileSync("git", ["commit", "-q", "-m", "old work"], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: old.toISOString(),
+        GIT_COMMITTER_DATE: old.toISOString(),
+      },
+    });
+    git(repo, "merge", "-q", "--ff-only", "old");
+    const gitDir = git(dir, "rev-parse", "--absolute-git-dir").trim();
+    for (const target of [dir, path.join(gitDir, "HEAD"), path.join(gitDir, "index")]) {
+      utimesSync(target, old, old);
+    }
+    // What `git gc` / `git reflog expire --all` leaves behind.
+    const now = new Date();
+    utimesSync(path.join(gitDir, "logs", "HEAD"), now, now);
+
+    const [entry] = await inventory().list();
+    expect(entry).toMatchObject({
+      path: dir,
+      merged: true,
+      dirty: false,
+      stale: true,
+    });
+    expect(entry!.lastActivityAt).toBeLessThan(Date.now() - 29 * DAY_MS);
+    // The dirty check must not refresh the index and reset the idle clock.
+    expect(statSync(path.join(gitDir, "index")).mtimeMs).toBeLessThan(Date.now() - 29 * DAY_MS);
+
+    const result = await inventory().removeStale();
+    expect(result.removed).toEqual([dir]);
+  });
+
+  it("counts a squash-merged branch as merged", async () => {
+    const dir = addWorktree("agent-squash", "squash");
+    writeFileSync(path.join(dir, "b.txt"), "b");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "one");
+    writeFileSync(path.join(dir, "c.txt"), "c");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "two");
+    git(repo, "merge", "-q", "--squash", "squash");
+    git(repo, "commit", "-q", "-m", "squashed");
+
+    const [entry] = await inventory({
+      now: Date.now() + 2 * 24 * 60 * 60 * 1000,
+    }).list();
+    expect(entry).toMatchObject({ path: dir, merged: true, stale: true });
   });
 
   it("removes stale worktrees and keeps their branches", async () => {

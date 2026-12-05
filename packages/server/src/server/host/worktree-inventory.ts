@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import type pino from "pino";
@@ -130,7 +130,9 @@ export class WorktreeInventory {
     return result;
   }
 
-  private async remove(entry: WorktreeEntry): Promise<void> {
+  async remove(
+    entry: Pick<WorktreeEntry, "path" | "repoRoot" | "owner" | "missing">,
+  ): Promise<void> {
     if (entry.missing) {
       await runGitCommand(["worktree", "prune"], {
         cwd: entry.repoRoot,
@@ -187,11 +189,9 @@ export class WorktreeInventory {
       };
     }
 
-    const [dirty, merged, lastActivityAt] = await Promise.all([
-      isDirty(raw.path),
-      isMerged(repoRoot, raw.head),
-      lastActivity(raw.path),
-    ]);
+    // Read activity before running git status in the worktree.
+    const lastActivityAt = await lastActivity(raw.path);
+    const [dirty, merged] = await Promise.all([isDirty(raw.path), isMerged(repoRoot, raw.head)]);
     const idleMs = now - lastActivityAt;
     const retentionMs = (this.options.retentionDays ?? DEFAULT_WORKTREE_RETENTION_DAYS) * DAY_MS;
     // A detached HEAD that is not merged holds commits no branch keeps.
@@ -214,7 +214,7 @@ export class WorktreeInventory {
   }
 
   /** Registered projects plus the repositories behind worktrees found in scanned roots. */
-  private async discoverRepoRoots(): Promise<string[]> {
+  async discoverRepoRoots(): Promise<string[]> {
     const roots = new Set(
       (await this.options.listRepoRoots().catch(() => [])).map((p) => path.resolve(p)),
     );
@@ -232,7 +232,7 @@ export class WorktreeInventory {
   }
 }
 
-interface RawWorktree {
+export interface RawWorktree {
   path: string;
   head: string | null;
   branch: string | null;
@@ -277,28 +277,30 @@ export function parseWorktreeList(stdout: string): RawWorktree[] {
 }
 
 async function isDirty(worktree: string): Promise<boolean> {
-  const result = await runGitCommand(["status", "--porcelain", "--untracked-files=normal"], {
-    cwd: worktree,
-    timeout: GIT_TIMEOUT_MS,
-  }).catch(() => null);
+  const count = await uncommittedCount(worktree);
   // Unknown state counts as dirty so it is never removed.
-  return result === null || result.stdout.trim().length > 0;
+  return count !== 0;
+}
+
+/**
+ * `git status --porcelain` lines (tracked + untracked, non-ignored); -1 when
+ * unknown. `--no-optional-locks` stops status from rewriting the index, whose
+ * mtime is an activity signal.
+ */
+export async function uncommittedCount(worktree: string): Promise<number> {
+  const result = await runGitCommand(
+    ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"],
+    { cwd: worktree, timeout: GIT_TIMEOUT_MS },
+  ).catch(() => null);
+  if (result === null) return -1;
+  return result.stdout.split("\n").filter((line) => line.trim().length > 0).length;
 }
 
 async function isMerged(repoRoot: string, head: string | null): Promise<boolean> {
-  if (!head) return false;
-  for (const ref of await defaultBranchRefs(repoRoot)) {
-    const result = await runGitCommand(["merge-base", "--is-ancestor", head, ref], {
-      cwd: repoRoot,
-      timeout: GIT_TIMEOUT_MS,
-      acceptExitCodes: [0, 1],
-    }).catch(() => null);
-    if (result?.exitCode === 0) return true;
-  }
-  return false;
+  return (await findMergedInto(repoRoot, head, await defaultBranchRefs(repoRoot))) !== null;
 }
 
-async function defaultBranchRefs(repoRoot: string): Promise<string[]> {
+export async function defaultBranchRefs(repoRoot: string): Promise<string[]> {
   const refs: string[] = [];
   const originHead = await runGitCommand(
     ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
@@ -319,33 +321,41 @@ async function defaultBranchRefs(repoRoot: string): Promise<string[]> {
   return existing;
 }
 
-/** Latest touch of the worktree's git admin files or its root directory. */
-async function lastActivity(worktree: string): Promise<number> {
+/**
+ * Latest of the worktree root's mtime, its admin `HEAD`/`index` mtimes and
+ * the HEAD commit's committer time.
+ *
+ * Reflogs (`logs/HEAD`) are deliberately not read: `git gc` expires reflogs
+ * for every worktree of a repository at once, which rewrites each
+ * `logs/HEAD` and made every worktree look freshly active, so the sweep
+ * never found one idle long enough to reap.
+ */
+export async function lastActivity(worktree: string): Promise<number> {
   const candidates = [worktree];
   const gitDir = await readGitDir(worktree);
-  if (gitDir) {
-    candidates.push(
-      path.join(gitDir, "HEAD"),
-      path.join(gitDir, "index"),
-      path.join(gitDir, "logs", "HEAD"),
-    );
-  }
+  if (gitDir) candidates.push(path.join(gitDir, "HEAD"), path.join(gitDir, "index"));
   let latest = 0;
   for (const candidate of candidates) {
     const stat = await lstat(candidate).catch(() => null);
     if (stat) latest = Math.max(latest, stat.mtimeMs);
   }
+  const commit = await runGitCommand(["log", "-1", "--format=%ct", "HEAD"], {
+    cwd: worktree,
+    timeout: GIT_TIMEOUT_MS,
+  }).catch(() => null);
+  const seconds = Number.parseInt(commit?.stdout.trim() ?? "", 10);
+  if (Number.isFinite(seconds)) latest = Math.max(latest, seconds * 1000);
   return latest;
 }
 
-async function readGitDir(worktree: string): Promise<string | null> {
+export async function readGitDir(worktree: string): Promise<string | null> {
   const content = await readFile(path.join(worktree, ".git"), "utf8").catch(() => null);
   const match = content?.match(/^gitdir:\s*(.+)$/m);
   if (!match?.[1]) return null;
   return path.resolve(worktree, match[1].trim());
 }
 
-async function mainRepoRootOf(worktree: string): Promise<string | null> {
+export async function mainRepoRootOf(worktree: string): Promise<string | null> {
   const gitDir = await readGitDir(worktree);
   if (!gitDir) return null;
   // <common>/.git/worktrees/<name>
@@ -355,10 +365,10 @@ async function mainRepoRootOf(worktree: string): Promise<string | null> {
 }
 
 /** Disk usage via `du`, far faster than a JS walk on large trees; null where unavailable. */
-function duBytes(target: string): Promise<number | null> {
+export function duBytes(target: string, signal?: AbortSignal): Promise<number | null> {
   if (process.platform === "win32") return Promise.resolve(null);
   return new Promise((resolve) => {
-    execFile("du", ["-sk", target], { timeout: 300_000 }, (error, stdout) => {
+    execFile("du", ["-sk", target], { timeout: 300_000, signal }, (error, stdout) => {
       const kib = Number.parseInt(stdout?.split(/\s/)[0] ?? "", 10);
       // du exits non-zero on unreadable subdirs but still prints a total.
       if (Number.isFinite(kib)) resolve(kib * 1024);
@@ -367,7 +377,7 @@ function duBytes(target: string): Promise<number | null> {
   });
 }
 
-async function mapLimit<T, R>(
+export async function mapLimit<T, R>(
   items: T[],
   limit: number,
   fn: (item: T) => Promise<R>,
@@ -385,7 +395,7 @@ async function mapLimit<T, R>(
 }
 
 /** Directories holding a `.git` file, up to `depth` levels below `root`. */
-async function findWorktreeDirs(root: string, depth: number): Promise<string[]> {
+export async function findWorktreeDirs(root: string, depth: number): Promise<string[]> {
   const found: string[] = [];
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
@@ -416,4 +426,114 @@ export function startStaleWorktreeSweep(
   };
   schedule(SWEEP_INITIAL_DELAY_MS);
   return () => clearTimeout(timer);
+}
+
+/** Ranges longer than this skip squash detection; it would cost more than it tells. */
+const SQUASH_MAX_AHEAD = 200;
+const SQUASH_MAX_BASE_COMMITS = 500;
+
+/**
+ * The base ref HEAD has landed in, or null. Counts a fast-forward/merge (HEAD
+ * is an ancestor), a rebase or cherry-pick (every commit's patch-id is
+ * upstream, per `git cherry`) and a squash merge (the branch's whole diff
+ * matches one upstream commit's patch-id).
+ */
+export async function findMergedInto(
+  repoRoot: string,
+  head: string | null,
+  bases: string[],
+): Promise<string | null> {
+  if (!head) return null;
+  for (const ref of bases) {
+    const result = await runGitCommand(["merge-base", "--is-ancestor", head, ref], {
+      cwd: repoRoot,
+      timeout: GIT_TIMEOUT_MS,
+      acceptExitCodes: [0, 1],
+    }).catch(() => null);
+    if (result?.exitCode === 0) return ref;
+  }
+  for (const ref of bases) {
+    if (await isSquashOrRebaseMerged(repoRoot, head, ref)) return ref;
+  }
+  return null;
+}
+
+async function isSquashOrRebaseMerged(
+  repoRoot: string,
+  head: string,
+  ref: string,
+): Promise<boolean> {
+  const mergeBase = await runGitCommand(["merge-base", ref, head], {
+    cwd: repoRoot,
+    timeout: GIT_TIMEOUT_MS,
+    acceptExitCodes: [0, 1],
+  }).catch(() => null);
+  const base = mergeBase?.exitCode === 0 ? mergeBase.stdout.trim() : "";
+  if (!base) return false;
+  const ahead = await runGitCommand(["rev-list", "--count", `${base}..${head}`], {
+    cwd: repoRoot,
+    timeout: GIT_TIMEOUT_MS,
+  }).catch(() => null);
+  const aheadCount = Number.parseInt(ahead?.stdout.trim() ?? "", 10);
+  if (!Number.isFinite(aheadCount) || aheadCount === 0 || aheadCount > SQUASH_MAX_AHEAD) {
+    return false;
+  }
+  const cherry = await runGitCommand(["cherry", ref, head, base], {
+    cwd: repoRoot,
+    timeout: GIT_TIMEOUT_MS,
+  }).catch(() => null);
+  if (!cherry) return false;
+  const lines = cherry.stdout.split("\n").filter(Boolean);
+  if (lines.length > 0 && lines.every((line) => line.startsWith("-"))) return true;
+  // Squash: one upstream commit carries the branch's combined change.
+  const [branchId] = await patchIds(repoRoot, ["diff", base, head]);
+  if (!branchId) return false;
+  const upstream = await patchIds(repoRoot, [
+    "log",
+    "-p",
+    "--no-merges",
+    `--max-count=${SQUASH_MAX_BASE_COMMITS}`,
+    `${base}..${ref}`,
+  ]);
+  return upstream.includes(branchId);
+}
+
+/** `git <args> | git patch-id --stable`, the ids only. */
+function patchIds(cwd: string, args: string[]): Promise<string[]> {
+  return new Promise((resolve) => {
+    const producer = spawn("git", ["--no-pager", ...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const consumer = spawn("git", ["patch-id", "--stable"], {
+      cwd,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const timer = setTimeout(() => {
+      producer.kill();
+      consumer.kill();
+    }, GIT_TIMEOUT_MS);
+    producer.stdout.pipe(consumer.stdin);
+    producer.on("error", () => consumer.stdin.end());
+    consumer.stdin.on("error", () => undefined);
+    let out = "";
+    consumer.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+    });
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // oxlint-disable-next-line eslint-plugin-promise/no-multiple-resolved -- guarded by `settled`
+      resolve(
+        out
+          .split("\n")
+          .map((line) => line.split(" ")[0] ?? "")
+          .filter(Boolean),
+      );
+    };
+    consumer.on("close", finish);
+    consumer.on("error", finish);
+  });
 }

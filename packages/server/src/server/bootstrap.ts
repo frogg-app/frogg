@@ -277,6 +277,7 @@ import { describeDaemonInstall } from "./session/daemon/daemon-update-install.js
 import { DevDaemonService } from "./session/daemon/dev-daemon-service.js";
 import { WEB_UI_DEFAULT_HOST, WebUiServer } from "./web-ui-server.js";
 import { DaemonUpdateService } from "./session/daemon/daemon-update-service.js";
+import { StorageScanner } from "./host/storage-scan.js";
 import { createHostResources } from "./host/host-resources.js";
 import { sweepFroggDebris } from "./host/debris-sweep.js";
 import { startStaleWorktreeSweep } from "./host/worktree-inventory.js";
@@ -847,7 +848,12 @@ function resolveStorageAlerts(config: MutableDaemonConfig): MutableStorageAlerts
 
 /** Both automatic triggers on and no overrides when the launcher resolved none. */
 function resolveInitialCleanCut(config: FroggDaemonConfig): MutableCleanCutConfig {
-  return config.cleanCut ?? { auto: { usageLimit: true, daemonRestart: true }, providers: {} };
+  return (
+    config.cleanCut ?? {
+      auto: { usageLimit: true, daemonRestart: true },
+      providers: {},
+    }
+  );
 }
 
 export async function createFroggDaemon(
@@ -1224,7 +1230,10 @@ export async function createFroggDaemon(
     endpoints: () => {
       const target = publicListenTarget();
       if (target.type !== "tcp") return [];
-      return buildOfferEndpoints({ listenHost: target.host, port: target.port }).map((endpoint) => {
+      return buildOfferEndpoints({
+        listenHost: target.host,
+        port: target.port,
+      }).map((endpoint) => {
         const separator = endpoint.lastIndexOf(":");
         return {
           host: endpoint.slice(0, separator),
@@ -1660,7 +1669,9 @@ export async function createFroggDaemon(
     workspaceRegistry,
     workspaceGitService,
     providerSnapshotManager,
-    readDaemonConfig: () => ({ metadataGeneration: daemonConfigStore.get().metadataGeneration }),
+    readDaemonConfig: () => ({
+      metadataGeneration: daemonConfigStore.get().metadataGeneration,
+    }),
     gitMutation: createGitMutationService({
       workspaceGitService,
       logger,
@@ -1931,7 +1942,9 @@ export async function createFroggDaemon(
   const persistedRecords = await agentStorage.list();
   logger.info(
     { elapsed: elapsed() },
-    `Agent registry loaded (${persistedRecords.length} record${persistedRecords.length === 1 ? "" : "s"}); agents will initialize on demand`,
+    `Agent registry loaded (${persistedRecords.length} record${
+      persistedRecords.length === 1 ? "" : "s"
+    }); agents will initialize on demand`,
   );
   logger.info(
     "Voice mode configured for agent-scoped resume flow (no dedicated voice assistant provider)",
@@ -2061,9 +2074,9 @@ export async function createFroggDaemon(
         authorizationHeader: req.header("authorization"),
       });
       if (!mcpAuth.ok) {
-        res
-          .status(mcpAuth.status)
-          .json({ error: mcpAuth.status === 429 ? "Too many failed attempts" : "Unauthorized" });
+        res.status(mcpAuth.status).json({
+          error: mcpAuth.status === 429 ? "Too many failed attempts" : "Unauthorized",
+        });
         return;
       }
       if (config.mcpDebug) {
@@ -2177,7 +2190,9 @@ export async function createFroggDaemon(
     nativeVoicePreview: isCompanionNativeVoiceAvailable(companionModelInputs),
     capability: gatedCompanionCapability(),
     modelConfig: resolveCompanionModelConfig(companionModelInputs),
-    notebook: new CompanionNotebookStore({ filePath: companionNotebookPath(config.froggHome) }),
+    notebook: new CompanionNotebookStore({
+      filePath: companionNotebookPath(config.froggHome),
+    }),
     fillers: companionFillers,
     createBackend: createCompanionBackendFactory(config.froggHome),
     createTools: ({ deferredJobs, logger: sessionLogger, endConversation, conversationId }) =>
@@ -2214,7 +2229,10 @@ export async function createFroggDaemon(
           if (!result.ok) throw result.cause;
           const workspace = result.createdWorktree.workspace;
           await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
-          return { workspaceId: workspace.workspaceId, title: workspace.title ?? null };
+          return {
+            workspaceId: workspace.workspaceId,
+            title: workspace.title ?? null,
+          };
         },
       }),
     runDeferredJob: createCompanionSubagentRunner({
@@ -2225,7 +2243,9 @@ export async function createFroggDaemon(
       },
       agentManager,
       providerSnapshotManager,
-      daemonConfig: { metadataGeneration: daemonConfigStore.get().metadataGeneration },
+      daemonConfig: {
+        metadataGeneration: daemonConfigStore.get().metadataGeneration,
+      },
       cwd: config.froggHome,
       logger,
     }),
@@ -2386,7 +2406,9 @@ export async function createFroggDaemon(
             // Self-update lives next to the listener: the CLI verifies the restarted
             // daemon on this exact address (self-hosting/updates.mdx).
             const updateService = new DaemonUpdateService({
-              install: describeDaemonInstall({ desktopManaged: config.desktopManaged === true }),
+              install: describeDaemonInstall({
+                desktopManaged: config.desktopManaged === true,
+              }),
               daemonVersion,
               froggHome: config.froggHome,
               listen: formatListenTarget(publicListenTarget()),
@@ -2420,13 +2442,56 @@ export async function createFroggDaemon(
                 // A project may itself be registered at a linked worktree.
                 listReferencedPaths: async () => [
                   ...(await projectRegistry.list()).map((project) => project.rootPath),
-                  ...(await workspaceRegistry!.list())
-                    .filter((workspace) => !workspace.archivedAt)
-                    .map((workspace) => workspace.cwd),
+                  // Only live agents mark a workspace in use: an unarchived
+                  // workspace with nothing running in it must still be reapable.
                   ...agentManager.listAgents().map((agent) => agent.cwd),
                 ],
               },
               logger,
+            });
+            hostResources.scanner = new StorageScanner({
+              froggHome: config.froggHome,
+              worktreesBaseRoot: resolveFroggWorktreesBaseRoot({
+                froggHome: config.froggHome,
+                worktreesRoot: config.worktreesRoot,
+              }),
+              inventory: hostResources.worktrees,
+              listProjects: async () =>
+                (await projectRegistry.list()).map((project) => ({
+                  projectId: project.projectId,
+                  rootPath: project.rootPath,
+                  displayName: project.displayName,
+                  archivedAt: project.archivedAt ?? null,
+                })),
+              listWorkspaces: async () =>
+                (await workspaceRegistry!.list()).map((workspace) => ({
+                  workspaceId: workspace.workspaceId,
+                  cwd: workspace.cwd,
+                  worktreeRoot: workspace.worktreeRoot ?? null,
+                  title: workspace.title ?? null,
+                  displayName: workspace.displayName,
+                  baseBranch: workspace.baseBranch ?? null,
+                  mainRepoRoot: workspace.mainRepoRoot ?? null,
+                  archivedAt: workspace.archivedAt ?? null,
+                })),
+              listAgents: async () =>
+                (await agentStorage.list()).map((record) => ({
+                  id: record.id,
+                  provider: record.provider,
+                  cwd: record.cwd,
+                  title: record.title ?? null,
+                  archived: Boolean(record.archivedAt),
+                  lastActivityAt: record.lastActivityAt
+                    ? Date.parse(record.lastActivityAt) || null
+                    : null,
+                  recordPath: agentStorage.recordPath(record.id),
+                })),
+              listLiveAgentIds: () => agentManager.listAgents().map((agent) => agent.id),
+              listReferencedPaths: async () => [
+                ...(await projectRegistry.list()).map((project) => project.rootPath),
+                ...agentManager.listAgents().map((agent) => agent.cwd),
+              ],
+              logger: logger.child({ module: "storage-scan" }),
             });
             stopWorktreeSweep = startStaleWorktreeSweep(hostResources.worktrees, {
               enabled: config.worktreeRetentionDays !== 0,

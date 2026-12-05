@@ -261,6 +261,14 @@ pub enum SessionMessage {
     DaemonStorageListRequest(DaemonStorageListRequest),
     #[serde(rename = "daemon.storage.clean.request")]
     DaemonStorageCleanRequest(DaemonStorageCleanRequest),
+    #[serde(rename = "daemon.storage.get_status.request")]
+    DaemonStorageGetStatusRequest(DaemonStorageGetStatusRequest),
+    #[serde(rename = "daemon.storage.scan.request")]
+    DaemonStorageScanRequest(DaemonStorageScanRequest),
+    #[serde(rename = "daemon.storage.preview_cleanup.request")]
+    DaemonStoragePreviewCleanupRequest(DaemonStoragePreviewCleanupRequest),
+    #[serde(rename = "daemon.storage.run_cleanup.request")]
+    DaemonStorageRunCleanupRequest(DaemonStorageRunCleanupRequest),
     #[serde(rename = "daemon.skills.list.request")]
     DaemonSkillsListRequest(DaemonSkillsListRequest),
     #[serde(rename = "daemon.skills.set_enabled.request")]
@@ -1776,6 +1784,67 @@ pub struct DaemonStorageCleanRequest {
     pub request_id: String,
     #[serde(rename = "categoryId")]
     pub category_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageScanRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStoragePreviewCleanupRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<DaemonStoragePreviewCleanupRequestTargetsItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStoragePreviewCleanupRequestTargetsItem {
+    pub kind: DaemonStoragePreviewCleanupRequestTargetsItemKind,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DaemonStoragePreviewCleanupRequestTargetsItemKind {
+    #[serde(rename = "worktree")]
+    Worktree,
+    #[serde(rename = "build_cache")]
+    BuildCache,
+    #[serde(rename = "docker_build_cache")]
+    DockerBuildCache,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub targets: Vec<DaemonStorageRunCleanupRequestTargetsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupRequestTargetsItem {
+    pub kind: DaemonStorageRunCleanupRequestTargetsItemKind,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DaemonStorageRunCleanupRequestTargetsItemKind {
+    #[serde(rename = "worktree")]
+    Worktree,
+    #[serde(rename = "build_cache")]
+    BuildCache,
+    #[serde(rename = "docker_build_cache")]
+    DockerBuildCache,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
