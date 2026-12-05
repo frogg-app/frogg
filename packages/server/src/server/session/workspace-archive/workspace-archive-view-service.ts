@@ -49,6 +49,10 @@ export interface WorkspaceArchiveViewDeps {
   worktreesRoot?: string;
   listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
   removeWorkspaceRecord: (workspaceId: string) => Promise<void>;
+  /** Mark a workspace record archived (used by the one-time ghost migration). */
+  archiveWorkspaceRecord?: (workspaceId: string, archivedAt: string) => Promise<void>;
+  /** Stored agent records' cwd and archived state (ghost detection). */
+  listAgentRecords?: () => Promise<Array<{ cwd: string; archivedAt?: string | null }>>;
   /** Delete archived agent records whose cwd belongs to this workspace. */
   removeAgentsForWorkspace?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
   now?: () => number;
@@ -301,7 +305,44 @@ export function createWorkspaceArchiveViewService(deps: WorkspaceArchiveViewDeps
     return shelved;
   }
 
-  return { list, apply, autoShelve };
+  /**
+   * One-time migration (slice 7): active worktree workspaces whose every agent was archived
+   * (the Rust client used to archive only the agent) become archived, with a snapshot and
+   * their build output pruned. Workspaces with no agent records are left alone: they may be
+   * fresh and waiting for their first agent.
+   */
+  async function migrateGhosts(): Promise<string[]> {
+    if (!deps.archiveWorkspaceRecord || !deps.listAgentRecords) return [];
+    const agents = await deps.listAgentRecords();
+    const migrated: string[] = [];
+    for (const workspace of await deps.listWorkspaces()) {
+      if (workspace.archivedAt !== null || workspace.kind !== "worktree") continue;
+      if (!workspace.isFroggOwnedWorktree) continue;
+      const root = rootOf(workspace);
+      const mine = agents.filter((a) => a.cwd === root || a.cwd.startsWith(root + "/"));
+      if (mine.length === 0 || mine.some((a) => !a.archivedAt)) continue;
+      const latest = mine
+        .map((a) => a.archivedAt ?? "")
+        .sort()
+        .at(-1);
+      try {
+        if (await exists(root)) {
+          await snapshotWorktree(root, workspace.workspaceId).catch(() => null);
+          await pruneBuildOutput(root);
+        }
+        await deps.archiveWorkspaceRecord(
+          workspace.workspaceId,
+          latest || new Date(now()).toISOString(),
+        );
+        migrated.push(workspace.workspaceId);
+      } catch {
+        // Leave it; the next start retries only if the marker wasn't written.
+      }
+    }
+    return migrated;
+  }
+
+  return { list, apply, autoShelve, migrateGhosts };
 }
 
 export type WorkspaceArchiveViewService = ReturnType<typeof createWorkspaceArchiveViewService>;

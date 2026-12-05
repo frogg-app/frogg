@@ -4,7 +4,7 @@ import { pairingScheme } from "@frogg/branding/identity";
 import { DaemonHomeGuard } from "./file-explorer/daemon-home-guard.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
-import { constants, existsSync, unlinkSync } from "fs";
+import { constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "fs";
 import { open, rm } from "fs/promises";
 import { randomUUID } from "node:crypto";
 import { daemonHostname as getHostname } from "./daemon-hostname.js";
@@ -2442,7 +2442,27 @@ export async function createFroggDaemon(
                 worktreesRoot: config.worktreesRoot,
                 listWorkspaces: () => workspaceRegistry!.list(),
                 removeWorkspaceRecord: (workspaceId) => workspaceRegistry!.remove(workspaceId),
+                archiveWorkspaceRecord: (workspaceId, archivedAt) =>
+                  workspaceRegistry!.archive(workspaceId, archivedAt),
+                listAgentRecords: () => agentStorage.list(),
               });
+              // One-time: archive "ghost" workspaces (every agent archived, workspace
+              // still active) left by older Rust clients. A marker keeps it to one run.
+              const ghostMarker = path.join(config.froggHome, "migrations", "archive-ghosts-v1");
+              void (async () => {
+                if (existsSync(ghostMarker)) return;
+                const migrated = await archiveView.migrateGhosts();
+                mkdirSync(path.dirname(ghostMarker), { recursive: true });
+                writeFileSync(
+                  ghostMarker,
+                  JSON.stringify({ at: new Date().toISOString(), migrated }),
+                );
+                if (migrated.length > 0) {
+                  logger.info({ migrated }, "Archived ghost workspaces left by agent-only archive");
+                }
+              })().catch((err: unknown) =>
+                logger.warn({ err }, "Ghost workspace migration failed"),
+              );
               const runAutoShelve = () =>
                 void archiveView
                   .autoShelve()

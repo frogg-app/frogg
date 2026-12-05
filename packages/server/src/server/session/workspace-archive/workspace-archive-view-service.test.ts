@@ -116,3 +116,31 @@ describe("workspace archive view service", () => {
     expect(existsSync(old.worktree)).toBe(false);
   });
 });
+
+describe("ghost migration", () => {
+  it("archives active worktrees whose every agent is archived, and nothing else", async () => {
+    const { worktree, records } = await setup();
+    records[0]!.archivedAt = null;
+    const archived: string[] = [];
+    const make = (agents: Array<{ cwd: string; archivedAt: string | null }>) =>
+      createWorkspaceArchiveViewService({
+        listWorkspaces: async () => records,
+        removeWorkspaceRecord: async () => undefined,
+        archiveWorkspaceRecord: async (id) => {
+          archived.push(id);
+        },
+        listAgentRecords: async () => agents,
+      });
+    // A live agent keeps it active; no agents at all keeps it too.
+    expect(await make([{ cwd: worktree, archivedAt: null }]).migrateGhosts()).toEqual([]);
+    expect(await make([]).migrateGhosts()).toEqual([]);
+    const ghost = make([
+      { cwd: worktree, archivedAt: "2026-11-01T00:00:00.000Z" },
+      { cwd: join(worktree, "sub"), archivedAt: "2026-11-02T00:00:00.000Z" },
+    ]);
+    expect(await ghost.migrateGhosts()).toEqual(["ws1"]);
+    expect(archived).toEqual(["ws1"]);
+    expect(existsSync(join(worktree, "node_modules"))).toBe(false);
+    expect(existsSync(join(worktree, "a.txt"))).toBe(true);
+  });
+});
