@@ -316,7 +316,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.locator('[aria-label="Session actions"]').first().click();
     await page.getByRole("button", { name: "Copy session ID" }).waitFor({ timeout: STEP_TIMEOUT });
     await page.getByRole("button", { name: /^Archive session/ }).click();
-    await page.getByText(/leaves your lists/).waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByText(/moves to Archive/).waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
   });
 
@@ -380,6 +380,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     "Source control",
     "PRs & CI",
     "Tasks",
+    "Archive",
     "Hosts",
     "Usage",
     "Plugins",
@@ -390,6 +391,35 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
       await page.waitForTimeout(250);
     });
   }
+
+  await step(page, "archive view", async () => {
+    // The daemon answers workspace.archive.list; an empty scratch home shows the empty state.
+    await openTool(page, "Archive");
+    await page.getByText("Nothing archived").waitFor({ timeout: STEP_TIMEOUT });
+  });
+
+  await step(page, "archive demo rows", async () => {
+    // Debug builds fill the list from a fixture with ?archiveDemo; select a row for the bulk bar.
+    const url = new URL(page.url());
+    url.searchParams.set("archiveDemo", "1");
+    await page.goto(url.toString());
+    await openTool(page, "Archive");
+    await page.getByText("Steer running turn").waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".av-row").nth(1).hover();
+    await page.locator(".av-row .av-check").nth(2).click();
+    await page.waitForTimeout(600);
+    if (process.env.SMOKE_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.SMOKE_SHOTS, "archive-demo-list.png") });
+      await page.setViewportSize({ width: 900, height: 800 });
+      await page.waitForTimeout(300);
+      await page.screenshot({
+        path: path.join(process.env.SMOKE_SHOTS, "archive-demo-narrow.png"),
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+    url.searchParams.delete("archiveDemo");
+    await page.goto(url.toString());
+  });
 
   await step(page, "files", async () => {
     await openTool(page, "Files");

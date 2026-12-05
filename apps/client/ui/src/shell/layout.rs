@@ -24,6 +24,7 @@ fn side_panel(tool: Tool) -> AnyView {
         Tool::Files => view! { <p::files::FilesPanel /> }.into_any(),
         Tool::Search => view! { <p::search::SearchPanel /> }.into_any(),
         Tool::Usage => view! { <p::usage::UsagePanel /> }.into_any(),
+        Tool::Archive => view! { <p::archive::ArchivePanel /> }.into_any(),
         Tool::Hosts => view! { <p::hosts::HostsPanel /> }.into_any(),
         Tool::Prs => view! { <p::prs::PrsPanel /> }.into_any(),
         Tool::Tasks => view! { <p::tasks::TasksPanel /> }.into_any(),

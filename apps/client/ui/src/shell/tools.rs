@@ -11,7 +11,7 @@ pub struct ToolMeta {
     pub group: usize,
 }
 
-pub const TOOLS: [ToolMeta; 13] = [
+pub const TOOLS: [ToolMeta; 14] = [
     ToolMeta {
         id: Tool::Sessions,
         icon: Ico::Layers,
@@ -53,6 +53,12 @@ pub const TOOLS: [ToolMeta; 13] = [
         icon: Ico::ListChecks,
         label: "Tasks",
         group: 0,
+    },
+    ToolMeta {
+        id: Tool::Archive,
+        icon: Ico::Archive,
+        label: "Archive",
+        group: 1,
     },
     ToolMeta {
         id: Tool::Hosts,
