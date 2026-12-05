@@ -775,7 +775,7 @@ pub fn Composer(
             return;
         }
         // On touch screens Enter is a new line and the button sends, as in ui-next.
-        if k == "Enter" && !ev.shift_key() && !ev.is_composing() && !touch_keyboard() {
+        if enter_sends(&ev) {
             ev.prevent_default();
             submit(false);
         }
@@ -1085,6 +1085,12 @@ pub fn Composer(
 }
 
 /// A touch-first device, whose on-screen keyboard's Enter means a new line.
+/// The chat composer's send key: Enter sends, Shift+Enter is a new line, never while an IME
+/// is composing, and on touch screens Enter is always a new line (the button sends).
+pub(crate) fn enter_sends(ev: &web_sys::KeyboardEvent) -> bool {
+    ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() && !touch_keyboard()
+}
+
 fn touch_keyboard() -> bool {
     web_sys::window()
         .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())

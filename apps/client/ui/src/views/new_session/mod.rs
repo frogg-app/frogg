@@ -755,17 +755,6 @@ pub fn NewSession() -> impl IntoView {
         }
     };
     crate::shell::modal_stack::use_modal_layer(open, Callback::new(move |_| close()));
-    let keys = window_event_listener(leptos::ev::keydown, move |ev| {
-        if !open.get_untracked() {
-            return;
-        }
-        // Escape is the modal stack's (shell/modal_stack.rs): it closes the top layer only.
-        if ev.key() == "Enter" && (ev.meta_key() || ev.ctrl_key()) {
-            ev.prevent_default();
-            create();
-        }
-    });
-    on_cleanup(move || keys.remove());
     let foot = move || {
         let mut parts = Vec::new();
         if app.hosts.hosts.with(Vec::len) > 1 {
@@ -847,7 +836,6 @@ pub fn NewSession() -> impl IntoView {
                                     <Button
                                         label=Signal::derive(label)
                                         kind=ButtonKind::Primary
-                                        kbd="⌘↵"
                                         disabled=Signal::derive(move || !f.can_create())
                                         on_press=Callback::new(move |_| create())
                                     />
@@ -1179,6 +1167,15 @@ fn Fields(f: Form, phone: bool) -> impl IntoView {
                     placeholder="What should the agent do?"
                     prop:value=move || f.prompt.get()
                     on:input=move |ev| f.prompt.set(event_target_value(&ev))
+                    on:keydown=move |ev| {
+                        // Same keys as the chat composer: Enter creates, Shift+Enter is a new line.
+                        if crate::views::chat::composer::enter_sends(&ev) {
+                            ev.prevent_default();
+                            if untrack(|| f.can_create()) {
+                                spawn_local(submit(f));
+                            }
+                        }
+                    }
                     on:paste=move |ev| {
                         let files = crate::views::chat::composer::paste_pictures(&ev);
                         if !files.is_empty() {
