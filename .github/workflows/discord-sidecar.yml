@@ -1,0 +1,57 @@
+name: Discord sidecar
+
+# apps/discord-sidecar: the Discord triage sidecar (frogg-discord). Its tests run against a mocked
+# Discord API and a mocked daemon, on Linux, macOS and Windows. Not part of the frogg-next release
+# gate: the sidecar ships through the frogg.discord plugin, not the daemon bundles.
+
+on:
+  push:
+    branches: [frogg-next]
+    paths:
+      - apps/discord-sidecar/**
+      - crates/frogg-protocol/**
+      - scripts/discord/**
+      - .github/workflows/discord-sidecar.yml
+  pull_request:
+    paths:
+      - apps/discord-sidecar/**
+      - crates/frogg-protocol/**
+      - scripts/discord/**
+      - .github/workflows/discord-sidecar.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/discord-sidecar
+          save-if: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
+
+      - name: Tests
+        working-directory: apps/discord-sidecar
+        run: cargo test --locked
+
+      - name: Clippy
+        if: matrix.os == 'ubuntu-24.04'
+        working-directory: apps/discord-sidecar
+        run: cargo clippy --locked --all-targets -- -D warnings
