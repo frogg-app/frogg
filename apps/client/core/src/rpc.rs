@@ -1321,6 +1321,25 @@ impl DaemonClient {
         Ok(dir)
     }
 
+    /// [`Self::list_directory`] with `probe: true`: subfolders also carry `childCount` and
+    /// `git { branch, changed }` when the daemon supports it (older daemons omit them).
+    pub async fn list_directory_probed(&self, cwd: &str, path: &str) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                "file_explorer_request",
+                json!({ "cwd": cwd, "path": path, "mode": "list", "probe": true }),
+                "file_explorer_response",
+                None,
+            )
+            .await?;
+        check_error(&f)?;
+        let dir = f.json()["payload"]["directory"].clone();
+        if dir.is_null() {
+            return Err(Error::Daemon("Directory listing unavailable.".into()));
+        }
+        Ok(dir)
+    }
+
     /// Reads a file, over binary frames when the daemon streams it.
     pub async fn read_file(
         &self,
