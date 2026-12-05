@@ -238,6 +238,19 @@ impl Draft {
     }
 }
 
+/// A terminal's start command as the daemon's `command`/`args`: run through `sh -c`, then
+/// hand over to the user's shell so the terminal stays open. Empty means a plain shell.
+pub fn terminal_command(text: &str) -> (Option<String>, Option<Vec<String>>) {
+    let cmd = text.trim();
+    if cmd.is_empty() {
+        return (None, None);
+    }
+    (
+        Some("sh".into()),
+        Some(vec!["-c".into(), format!("{cmd}\nexec \"${{SHELL:-sh}}\"")]),
+    )
+}
+
 fn base64(bytes: &[u8]) -> String {
     let bin: String = bytes.iter().map(|b| *b as char).collect();
     web_sys::window()
@@ -297,6 +310,8 @@ struct Form {
     base: RwSignal<String>,
     prompt: RwSignal<String>,
     title: RwSignal<String>,
+    /// A terminal's optional start command.
+    command: RwSignal<String>,
     busy: RwSignal<bool>,
     error: RwSignal<Option<String>>,
     browsing: RwSignal<bool>,
@@ -323,6 +338,7 @@ impl Form {
             base: RwSignal::new("main".into()),
             prompt: RwSignal::new(String::new()),
             title: RwSignal::new(String::new()),
+            command: RwSignal::new(String::new()),
             busy: RwSignal::new(false),
             error: RwSignal::new(None),
             browsing: RwSignal::new(false),
@@ -427,6 +443,7 @@ impl Form {
     fn reset(&self) {
         self.prompt.set(String::new());
         self.title.set(String::new());
+        self.command.set(String::new());
         self.drafts.set(Vec::new());
         self.flags.set(String::new());
         self.error.set(None);
@@ -536,11 +553,14 @@ async fn submit(f: Form) {
             projects::add_project(&c, &cwd).await?;
         }
         if !agent {
+            let (command, args) = terminal_command(&f.command.get_untracked());
             let r = c
                 .create_terminal(
                     &cwd,
                     CreateTerminalOptions {
                         name: title.clone(),
+                        command,
+                        args,
                         ..Default::default()
                     },
                 )
@@ -773,8 +793,8 @@ pub fn NewSession() -> impl IntoView {
         match (f.agent(), f.busy.get()) {
             (true, false) => "Create session",
             (true, true) => "Creating…",
-            (false, false) => "Start terminal",
-            (false, true) => "Starting…",
+            (false, false) => "Open terminal",
+            (false, true) => "Opening…",
         }
         .to_string()
     };
@@ -817,19 +837,8 @@ pub fn NewSession() -> impl IntoView {
                                 class=move || format!("scrim blur {}", if closing { "m-fade-out" } else { "m-fade-in" })
                                 on:click=move |_| close()
                             ></div>
-                            <div class=format!("ns-box cut flip {}", if closing { "m-pop-out" } else { "m-rise" }) style="--c:16px" role="dialog" aria-modal="true">
-                                <div class="ns-content">
-                                    <div class="ns-head-row">
-                                        <div class="grow1">
-                                            <span class="t-mono ns-kbd">{crate::state::kbd::kbd("⌘N")}</span>
-                                            <span class="t-display ns-heading">"New session"</span>
-                                        </div>
-                                        <button class="icon-btn" aria-label="Close" on:click=move |_| close()>
-                                            <Icon ico=Ico::X size=16.0 />
-                                        </button>
-                                    </div>
-                                    <Fields f=f phone=false />
-                                </div>
+                            <div class=format!("ns-box ns-n3 cut flip {}", if closing { "m-pop-out" } else { "m-rise" }) style="--c:16px" role="dialog" aria-modal="true">
+                                <Fields f=f phone=false on_close=Callback::new(move |_| close()) />
                                 <div class="ns-foot">
                                     <span class="t-mono ns-foot-text">{foot}</span>
                                     <Button label="Cancel" on_press=Callback::new(move |_| close()) />
@@ -919,7 +928,8 @@ fn opt_set(s: RwSignal<Option<String>>) -> Callback<String> {
 }
 
 #[component]
-fn Fields(f: Form, phone: bool) -> impl IntoView {
+fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>) -> impl IntoView {
+    let on_close = on_close.unwrap_or(Callback::new(|_| ()));
     let app = crate::state::get();
     let host_options = move || {
         let active = app.hosts.active_id.get();
@@ -1032,113 +1042,124 @@ fn Fields(f: Form, phone: bool) -> impl IntoView {
             format!("{w}px")
         }
     };
-    view! {
-        <Show when=move || app.hosts.hosts.with(|h| h.len() > 1)>
-            <Row label="Host" phone=phone>
-                <div class="ns-select" style=format!("width:{}", width(240))>
-                    {move || view! {
-                        <Select options=opts(host_options()) value=host_signal on_change=opt_set(f.host_id) />
-                    }}
-                </div>
-            </Row>
-        </Show>
-        <Row label="Type" phone=phone>
-            <Seg options=kinds value=f.kind on_change=Callback::new(move |v| f.kind.set(v)) />
-        </Row>
-        <Row label="Project" phone=phone>
-            <div class="ns-project-row" class:phone=phone>
-                <div class="ns-select" style=format!("width:{}", width(260))>
-                    {move || {
-                        let o = opts(
-                            f.projects
-                                .get()
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|p| (p.project_id.clone(), p.name(), Some(p.project_root_path.clone())))
-                                .collect(),
-                        );
-                        let placeholder = if f.host_conn() != Conn::Online {
-                            "Host offline"
-                        } else if f.projects.with(Option::is_some) {
-                            "No projects yet"
-                        } else {
-                            "Loading projects…"
-                        };
-                        view! { <Select options=o value=opt_signal(f.project_id) on_change=opt_set(f.project_id) placeholder=placeholder /> }
-                    }}
-                </div>
-                <Show when=move || !f.browsing.get() && f.host_conn() == Conn::Online>
-                    <Button label="Choose folder…" on_press=Callback::new(move |_| {
-                        pick.set(None);
-                        pick_err.set(None);
-                        f.browsing.set(true);
-                    }) />
-                </Show>
+    let kinds = StoredValue::new(kinds);
+    let host_select = move || {
+        view! {
+            <div class="ns-select ns-host" style=format!("width:{}", width(240))>
+                {move || view! {
+                    <Select options=opts(host_options()) value=host_signal on_change=opt_set(f.host_id) />
+                }}
             </div>
-        </Row>
-        <Show when=move || f.browsing.get()>
+        }
+        .into_any()
+    };
+    let many_hosts = move || app.hosts.hosts.with(|h| h.len() > 1);
+    let kind_seg = move || {
+        view! { <Seg options=kinds.get_value() value=f.kind on_change=Callback::new(move |v| f.kind.set(v)) /> }
+            .into_any()
+    };
+    let start_browse = move || {
+        pick.set(None);
+        pick_err.set(None);
+        f.browsing.set(true);
+    };
+    let project_select = move || {
+        view! {
             {move || {
-                let host = f.host_id.get();
-                let from = untrack(|| f.project()).map(|p| p.project_root_path);
-                view! {
-                    <div class="ns-browse">
-                        <div class="ns-browse-list">
-                            {match from {
-                                Some(from) => view! { <FolderBrowser picked=pick cwd=pick_cwd host_id=host from=from project_paths=project_paths /> }.into_any(),
-                                None => view! { <FolderBrowser picked=pick cwd=pick_cwd host_id=host project_paths=project_paths /> }.into_any(),
-                            }}
-                        </div>
-                        {move || pick_err.get().map(|e| view! { <span class="t-mono sheet-err">{e}</span> })}
-                        <div class="ns-browse-acts">
-                            <Button label="Cancel" on_press=Callback::new(move |_| f.browsing.set(false)) />
-                            <Button
-                                label=Signal::derive(move || {
-                                    if adding.get() {
-                                        "Adding…".to_string()
-                                    } else {
-                                        match pick.get().or_else(|| pick_cwd.get()) {
-                                            Some(p) => format!("Use {}", Some(paths::base_name(&p)).filter(|b| !b.is_empty()).unwrap_or(p)),
-                                            None => "Pick a folder".into(),
-                                        }
-                                    }
-                                })
-                                kind=ButtonKind::Primary
-                                disabled=Signal::derive(move || adding.get() || (pick.get().is_none() && pick_cwd.get().is_none()))
-                                on_press=Callback::new(move |_| use_folder())
-                            />
-                        </div>
-                    </div>
-                }
+                let o = opts(
+                    f.projects
+                        .get()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|p| (p.project_id.clone(), p.name(), Some(p.project_root_path.clone())))
+                        .collect(),
+                );
+                let placeholder = if f.host_conn() != Conn::Online {
+                    "Host offline"
+                } else if f.projects.with(Option::is_some) {
+                    "No projects yet"
+                } else {
+                    "Loading projects…"
+                };
+                view! { <Select options=o value=opt_signal(f.project_id) on_change=opt_set(f.project_id) placeholder=placeholder /> }
             }}
-        </Show>
-        <Show when=move || f.agent() && f.is_git()>
-            <Row label="Isolation" phone=phone>
-                <Seg options=isolations.get_value() value=f.isolation on_change=Callback::new(move |v| f.isolation.set(v)) />
-            </Row>
-        </Show>
-        <Show when=move || f.worktree()>
-            <Row label="Start from" phone=phone>
-                <div class="ns-branch-row">
-                    <Icon ico=Ico::GitBranch size=13.0 class="faint" />
-                    <div class="ns-select" style=format!("width:{}", width(240))>
-                        {move || {
-                            let mut list = f.branches.get().unwrap_or_default();
-                            let base = f.base.get();
-                            if !list.iter().any(|b| b.value == base) {
-                                list.insert(0, SelectOption::new(base.clone(), base));
-                            }
-                            let placeholder = if f.branches.with(Option::is_some) { "No branches" } else { "Loading branches…" };
-                            view! { <Select options=list value=f.base on_change=Callback::new(move |v| f.base.set(v)) mono=true placeholder=placeholder /> }
-                        }}
-                    </div>
+        }
+        .into_any()
+    };
+    let browser = move || {
+        view! {
+            <Show when=move || f.browsing.get()>
+                {move || {
+                    let host = f.host_id.get();
+                    let from = untrack(|| f.project()).map(|p| p.project_root_path);
+                    view! {
+                        <div class="ns-browse">
+                            <div class="ns-browse-list">
+                                {match from {
+                                    Some(from) => view! { <FolderBrowser picked=pick cwd=pick_cwd host_id=host from=from project_paths=project_paths /> }.into_any(),
+                                    None => view! { <FolderBrowser picked=pick cwd=pick_cwd host_id=host project_paths=project_paths /> }.into_any(),
+                                }}
+                            </div>
+                            {move || pick_err.get().map(|e| view! { <span class="t-mono sheet-err">{e}</span> })}
+                            <div class="ns-browse-acts">
+                                <Button label="Cancel" on_press=Callback::new(move |_| f.browsing.set(false)) />
+                                <Button
+                                    label=Signal::derive(move || {
+                                        if adding.get() {
+                                            "Adding…".to_string()
+                                        } else {
+                                            match pick.get().or_else(|| pick_cwd.get()) {
+                                                Some(p) => format!("Use {}", Some(paths::base_name(&p)).filter(|b| !b.is_empty()).unwrap_or(p)),
+                                                None => "Pick a folder".into(),
+                                            }
+                                        }
+                                    })
+                                    kind=ButtonKind::Primary
+                                    disabled=Signal::derive(move || adding.get() || (pick.get().is_none() && pick_cwd.get().is_none()))
+                                    on_press=Callback::new(move |_| use_folder())
+                                />
+                            </div>
+                        </div>
+                    }
+                }}
+            </Show>
+        }
+        .into_any()
+    };
+    let isolation_seg = move |short: bool| {
+        let o = if short {
+            vec![
+                ("worktree".to_string(), "Worktree".to_string()),
+                ("local".to_string(), "Local".to_string()),
+            ]
+        } else {
+            isolations.get_value()
+        };
+        view! { <Seg options=o value=f.isolation on_change=Callback::new(move |v| f.isolation.set(v)) /> }.into_any()
+    };
+    let branch_row = move || {
+        view! {
+            <div class="ns-branch-row">
+                <Icon ico=Ico::GitBranch size=13.0 class="faint" />
+                <div class="ns-select" style=format!("width:{}", width(240))>
+                    {move || {
+                        let mut list = f.branches.get().unwrap_or_default();
+                        let base = f.base.get();
+                        if !list.iter().any(|b| b.value == base) {
+                            list.insert(0, SelectOption::new(base.clone(), base));
+                        }
+                        let placeholder = if f.branches.with(Option::is_some) { "No branches" } else { "Loading branches…" };
+                        view! { <Select options=list value=f.base on_change=Callback::new(move |v| f.base.set(v)) mono=true placeholder=placeholder /> }
+                    }}
                 </div>
-            </Row>
-        </Show>
-        <Show when=move || f.agent()>
-            <AgentFields f=f phone=phone />
-        </Show>
-        <Show when=move || f.agent()>
-            <div class="ns-prompt">
+            </div>
+        }
+        .into_any()
+    };
+    // The prompt card; on wide layouts the per-run agent choices ride in its footer as chips.
+    let prompt_box = move || {
+        view! {
+            <div class="ns-prompt" class:ns-prompt-grow=!phone>
                 <Show when=move || f.drafts.with(|d| !d.is_empty())>
                     <div class="ns-chips">
                         <For
@@ -1193,11 +1214,12 @@ fn Fields(f: Form, phone: bool) -> impl IntoView {
                     }
                 ></textarea>
                 <div class="ns-prompt-foot">
-                    <button class="ns-attach" aria-label="Attach files" on:click=move |_| attach()>
+                    <button class="ns-attach" aria-label="Attach files" title="Attach files" on:click=move |_| attach()>
                         <Icon ico=Ico::Paperclip size=14.0 />
-                        <span>"Attach"</span>
+                        {phone.then(|| view! { <span>"Attach"</span> })}
                     </button>
                     {(!phone).then(|| view! {
+                        <AgentChips f=f />
                         <input
                             class="ns-title"
                             placeholder="Title (optional)"
@@ -1207,29 +1229,147 @@ fn Fields(f: Form, phone: bool) -> impl IntoView {
                     })}
                 </div>
             </div>
-        </Show>
-        <Show when=move || phone || !f.agent()>
-            <Row label=Signal::derive(move || if f.agent() { "Title" } else { "Name" }.to_string()) phone=phone>
-                <input
-                    class="input ns-name"
-                    class:wide=!phone
-                    placeholder=move || if f.agent() { "Optional — named from the prompt otherwise" } else { "Optional" }
-                    prop:value=move || f.title.get()
-                    on:input=move |ev| f.title.set(event_target_value(&ev))
-                />
-            </Row>
-        </Show>
-        {move || f.error.get().map(|e| view! {
-            <div class="ns-error">
-                <span class="ns-error-head">{if f.agent() { "Could not create the session" } else { "Could not start the terminal" }}</span>
-                <span class="t-mono ns-error-text">{e}</span>
+        }
+        .into_any()
+    };
+    let error_box = move || {
+        view! {
+            {move || f.error.get().map(|e| view! {
+                <div class="ns-error">
+                    <span class="ns-error-head">{if f.agent() { "Could not create the session" } else { "Could not start the terminal" }}</span>
+                    <span class="t-mono ns-error-text">{e}</span>
+                </div>
+            })}
+        }
+        .into_any()
+    };
+    let command_input = move || {
+        view! {
+            <input
+                class="input t-mono ns-command"
+                placeholder="npm run dev"
+                spellcheck="false"
+                autocomplete="off"
+                prop:value=move || f.command.get()
+                on:input=move |ev| f.command.set(event_target_value(&ev))
+            />
+        }
+        .into_any()
+    };
+    if !phone {
+        let extras = RwSignal::new(false);
+        return view! {
+            <div class="ns-strip">
+                <span class="t-display ns-heading">"New session"</span>
+                <Show when=many_hosts>{host_select()}</Show>
+                {kind_seg()}
+                <span class="grow1"></span>
+                <span class="t-mono ns-kbd">{crate::state::kbd::kbd("⌘N")}</span>
+                <button class="icon-btn" aria-label="Close" on:click=move |_| on_close.run(())>
+                    <Icon ico=Ico::X size=16.0 />
+                </button>
             </div>
-        })}
+            <div class="ns-split">
+                <div class="ns-main">
+                    {browser()}
+                    <Show when=move || f.agent()>{prompt_box()}</Show>
+                    <Show when=move || !f.agent()>
+                        <div class="ns-term">
+                            <span class="t-label">"Start command (optional)"</span>
+                            {command_input()}
+                            <span class="t-mono ns-hint">"Leave empty for a plain shell in the workspace."</span>
+                        </div>
+                        <input
+                            class="input ns-name ns-term-name"
+                            placeholder="Name (optional)"
+                            prop:value=move || f.title.get()
+                            on:input=move |ev| f.title.set(event_target_value(&ev))
+                        />
+                    </Show>
+                    {error_box()}
+                </div>
+                <div class="ns-side">
+                    <div class="ns-card cut" style="--c:10px">
+                        <span class="t-label">"Workspace"</span>
+                        <Row label="Project" phone=false>
+                            <div class="ns-project-row">
+                                <div class="ns-select">{project_select()}</div>
+                                <button
+                                    class="icon-btn ns-iconbox"
+                                    aria-label="Choose folder"
+                                    title="Choose folder…"
+                                    disabled=move || f.browsing.get() || f.host_conn() != Conn::Online
+                                    on:click=move |_| start_browse()
+                                >
+                                    <Icon ico=Ico::Folder size=14.0 />
+                                </button>
+                            </div>
+                        </Row>
+                        <Show when=move || f.agent() && f.is_git()>
+                            <Row label="Isolation" phone=false>{isolation_seg(true)}</Row>
+                        </Show>
+                        <Show when=move || f.worktree()>
+                            <Row label="From" phone=false>{branch_row()}</Row>
+                        </Show>
+                    </div>
+                    <Show when=move || f.agent()>
+                        <span class="grow1"></span>
+                        <button class="ns-attach ns-extras-btn" on:click=move |_| extras.update(|x| *x = !*x)>
+                            {move || if extras.get() { "− Extra flags" } else { "+ Extra flags" }}
+                        </button>
+                        <Show when=move || extras.get() || !f.flags.get().trim().is_empty()>
+                            <div class="ns-extras">
+                                <AgentFields f=f phone=true extras_only=true />
+                            </div>
+                        </Show>
+                    </Show>
+                </div>
+            </div>
+        }
+        .into_any();
     }
+    view! {
+        <Show when=many_hosts>
+            <Row label="Host" phone=phone>{host_select()}</Row>
+        </Show>
+        <Row label="Type" phone=phone>{kind_seg()}</Row>
+        <Row label="Project" phone=phone>
+            <div class="ns-project-row" class:phone=phone>
+                <div class="ns-select" style=format!("width:{}", width(260))>{project_select()}</div>
+                <Show when=move || !f.browsing.get() && f.host_conn() == Conn::Online>
+                    <Button label="Choose folder…" on_press=Callback::new(move |_| start_browse()) />
+                </Show>
+            </div>
+        </Row>
+        {browser()}
+        <Show when=move || f.agent() && f.is_git()>
+            <Row label="Isolation" phone=phone>{isolation_seg(false)}</Row>
+        </Show>
+        <Show when=move || f.worktree()>
+            <Row label="Start from" phone=phone>{branch_row()}</Row>
+        </Show>
+        <Show when=move || f.agent()>
+            <AgentFields f=f phone=phone extras_only=false />
+        </Show>
+        <Show when=move || f.agent()>{prompt_box()}</Show>
+        <Show when=move || !f.agent()>
+            <Row label="Start command" phone=phone>{command_input()}</Row>
+        </Show>
+        <Row label=Signal::derive(move || if f.agent() { "Title" } else { "Name" }.to_string()) phone=phone>
+            <input
+                class="input ns-name"
+                placeholder=move || if f.agent() { "Optional — named from the prompt otherwise" } else { "Optional" }
+                prop:value=move || f.title.get()
+                on:input=move |ev| f.title.set(event_target_value(&ev))
+            />
+        </Row>
+        {error_box()}
+    }
+    .into_any()
 }
 
 #[component]
-fn AgentFields(f: Form, phone: bool) -> impl IntoView {
+fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
     let width = move |w: u32| {
         if phone {
             "100%".to_string()
@@ -1323,36 +1463,22 @@ fn AgentFields(f: Form, phone: bool) -> impl IntoView {
         }
     };
     view! {
-        {if phone {
-            view! {
-                <Row label="Agent" phone=true>{provider_select()}</Row>
-                <Show when=move || !model_options().is_empty()>
-                    <Row label="Model" phone=true>{model_select()}</Row>
-                </Show>
-                <Show when=move || !mode_options().is_empty()>
-                    <Row label="Mode" phone=true>{mode_select()}</Row>
-                </Show>
-            }
-            .into_any()
-        } else {
-            view! {
-                <Row label="Agent" phone=false>
-                    <div class="ns-agent-row">
-                        {provider_select()}
-                        {model_select()}
-                        {mode_select()}
+        {(!extras_only).then(|| view! {
+            <Row label="Agent" phone=phone>{provider_select()}</Row>
+            <Show when=move || !model_options().is_empty()>
+                <Row label="Model" phone=phone>{model_select()}</Row>
+            </Show>
+            <Show when=move || !mode_options().is_empty()>
+                <Row label="Mode" phone=phone>{mode_select()}</Row>
+            </Show>
+            <Show when=move || !thinking_options().is_empty()>
+                <Row label="Thinking" phone=phone>
+                    <div class="ns-select" style=format!("width:{}", width(170))>
+                        {move || view! { <Select options=thinking_options() value=opt_signal(f.thinking) on_change=opt_set(f.thinking) /> }}
                     </div>
                 </Row>
-            }
-            .into_any()
-        }}
-        <Show when=move || !thinking_options().is_empty()>
-            <Row label="Thinking" phone=phone>
-                <div class="ns-select" style=format!("width:{}", width(170))>
-                    {move || view! { <Select options=thinking_options() value=opt_signal(f.thinking) on_change=opt_set(f.thinking) /> }}
-                </div>
-            </Row>
-        </Show>
+            </Show>
+        })}
         <Show when=move || { account_options().len() > 1 }>
             <Row label="Account" phone=phone>
                 <div class="ns-select" style=format!("width:{}", width(220))>
@@ -1391,9 +1517,85 @@ fn AgentFields(f: Form, phone: bool) -> impl IntoView {
     }
 }
 
+/// Provider, model, mode and thinking as compact chip selects in the prompt footer (wide layouts).
+#[component]
+fn AgentChips(f: Form) -> impl IntoView {
+    let providers = move || {
+        opts(
+            f.providers
+                .get()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| (p.provider.clone(), p.name(), None))
+                .collect(),
+        )
+    };
+    let models = move || {
+        opts(
+            f.entry()
+                .map(|e| e.models())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| (m.id, m.label, None))
+                .collect(),
+        )
+    };
+    let modes = move || {
+        opts(
+            f.entry()
+                .map(|e| e.modes())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| (m.id, m.label, m.description))
+                .collect(),
+        )
+    };
+    let thinking = move || {
+        opts(
+            f.model_info()
+                .and_then(|m| m.thinking_options)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| (m.id, m.label, m.description))
+                .collect(),
+        )
+    };
+    view! {
+        <div class="ns-chip-sel" title="Agent">
+            {move || {
+                let placeholder = if f.providers.with(Option::is_some) { "No ready agents" } else { "Loading agents…" };
+                view! { <Select options=providers() value=opt_signal(f.provider) on_change=opt_set(f.provider) placeholder=placeholder chip=true /> }
+            }}
+        </div>
+        <Show when=move || !models().is_empty()>
+            <div class="ns-chip-sel model" title="Model">
+                {move || view! { <Select options=models() value=opt_signal(f.model) on_change=opt_set(f.model) mono=true chip=true /> }}
+            </div>
+        </Show>
+        <Show when=move || !modes().is_empty()>
+            <div class="ns-chip-sel" title="Mode">
+                {move || view! { <Select options=modes() value=opt_signal(f.mode) on_change=opt_set(f.mode) chip=true /> }}
+            </div>
+        </Show>
+        <Show when=move || !thinking().is_empty()>
+            <div class="ns-chip-sel" title="Thinking">
+                {move || view! { <Select options=thinking() value=opt_signal(f.thinking) on_change=opt_set(f.thinking) chip=true /> }}
+            </div>
+        </Show>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_commands() {
+        assert_eq!(terminal_command("  "), (None, None));
+        let (c, a) = terminal_command(" npm run dev ");
+        assert_eq!(c.as_deref(), Some("sh"));
+        assert_eq!(a.unwrap()[1], "npm run dev\nexec \"${SHELL:-sh}\"");
+    }
 
     #[test]
     fn slugs() {

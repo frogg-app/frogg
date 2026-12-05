@@ -1273,6 +1273,173 @@
   flex: 1;
 }
 
+/* ---- New session, wide layout (N3d agent / N3e terminal) ---- */
+.ns-box.ns-n3 {
+  max-width: 880px;
+}
+.ns-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 22px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.ns-strip .ns-heading {
+  margin: 0 6px 0 0;
+  white-space: nowrap;
+}
+.ns-strip .grow1 {
+  flex: 1;
+}
+.ns-strip .ns-host {
+  width: 200px !important;
+  min-width: 0;
+}
+.ns-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+}
+.ns-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 22px;
+}
+.ns-side {
+  flex: none;
+  width: 290px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  border-left: var(--bw) solid var(--line);
+}
+.ns-side .grow1 {
+  flex: 1;
+}
+.ns-card {
+  --cut-bg: var(--bg2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.ns-side .ns-field {
+  flex-wrap: nowrap;
+}
+.ns-side .ns-field:not(.phone) .ns-label {
+  width: 64px;
+  flex: none;
+}
+.ns-side .ns-field:not(.phone) .ns-body {
+  min-width: 0;
+}
+.ns-side .ns-field:not(.phone) .ns-body > * {
+  flex: 1;
+  min-width: 0;
+}
+.ns-side .ns-project-row,
+.ns-side .ns-branch-row {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.ns-side .ns-project-row .ns-select,
+.ns-side .ns-branch-row .ns-select {
+  flex: 1;
+  min-width: 0;
+  width: auto !important;
+}
+.ns-side .seg {
+  display: flex;
+}
+.ns-side .seg .seg-opt {
+  flex: 1;
+}
+.ns-iconbox {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: var(--bw) solid var(--line);
+  background: var(--bg);
+}
+.ns-iconbox:disabled {
+  opacity: 0.5;
+}
+.ns-extras-btn {
+  align-self: flex-start;
+}
+.ns-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ns-prompt.ns-prompt-grow {
+  flex: 1;
+  min-height: 220px;
+}
+.ns-prompt-grow .ns-prompt-in {
+  flex: 1;
+}
+.ns-n3 .ns-prompt-foot {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ns-chip-sel {
+  min-width: 0;
+  max-width: 170px;
+}
+.ns-chip-sel.model {
+  max-width: 240px;
+}
+.ns-chip-sel .select.chip {
+  max-width: 100%;
+}
+.ns-chip-sel .select-menu {
+  min-width: 220px;
+}
+.ns-n3 .ns-title {
+  flex: 1;
+  min-width: 110px;
+  width: auto;
+}
+.ns-term {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ns-hint {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+.ns-term-name {
+  margin-top: auto;
+}
+.ns-n3 .ns-browse-list {
+  max-height: 260px;
+}
+/* Narrow windows that still use the dialog: stack the workspace under the prompt. */
+@media (max-width: 760px) {
+  .ns-split {
+    flex-direction: column;
+  }
+  .ns-side {
+    width: auto;
+    border-left: 0;
+    border-top: var(--bw) solid var(--line);
+  }
+  .ns-strip {
+    flex-wrap: wrap;
+  }
+}
+
 /* ---- Project-first grouping (ui-next SessionList ProjectHead / ProjectTag / host sections) ---- */
 .proj-head {
   display: flex;
