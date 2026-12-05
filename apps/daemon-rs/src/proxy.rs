@@ -10,6 +10,9 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+/// Marks a forwarded browser connection; `BROWSER_VIA_FRONT_HEADER` in Node's websocket-server.ts.
+pub const BROWSER_HEADER: &str = "x-frogg-browser";
+
 /// A frame moving between the client and the Node daemon. Binary frames carry
 /// terminal I/O and file transfers and must be relayed intact.
 #[derive(Debug)]
@@ -42,8 +45,16 @@ impl Upstream {
     /// `bearer` is the credential the client authenticated with, forwarded so the
     /// Node daemon resolves the same device and role rather than treating this
     /// loopback connection as trusted. `client_ip` travels as X-Forwarded-For,
-    /// which Node honours when this front is one of its trusted proxies.
-    pub async fn connect(url: &str, bearer: Option<&str>, client_ip: &str) -> Result<Self> {
+    /// which Node honours when this front is one of its trusted proxies. `browser`
+    /// (the client sent an `Origin`) travels as `x-frogg-browser`, so Node never
+    /// takes a browser behind this front for a trusted local bridge; the header
+    /// can only withdraw trust, so a caller setting it gains nothing.
+    pub async fn connect(
+        url: &str,
+        bearer: Option<&str>,
+        client_ip: &str,
+        browser: bool,
+    ) -> Result<Self> {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut request = url
             .into_client_request()
@@ -54,6 +65,9 @@ impl Upstream {
         // connection from this front. Anyone else travels as X-Forwarded-For.
         if crate::netclass::classify(Some(client_ip)) != crate::netclass::Locality::Loopback {
             headers.insert("x-forwarded-for", client_ip.parse()?);
+        }
+        if browser {
+            headers.insert(BROWSER_HEADER, "1".parse()?);
         }
         if let Some(token) = bearer {
             headers.insert(

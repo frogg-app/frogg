@@ -4,7 +4,9 @@
 //! shrinks to a glyph and a long press opens the full sender, device and time.
 //!
 //! The daemon stamps `sender` on a user_message row (`features.messageSender`); rows without one
-//! (older daemons, provider history, relayed agents) keep the plain bubble.
+//! (older daemons, provider history, relayed agents) keep the plain bubble. A prompt a trusted
+//! bridge relayed for someone outside Frogg carries `source` (`features.messageOnBehalfOf`) and
+//! reads "<name> via Discord", with the source in place of a device.
 
 use std::collections::HashMap;
 
@@ -28,6 +30,8 @@ pub struct Sender {
     pub client_type: Option<String>,
     pub device_name: Option<String>,
     pub platform: Option<String>,
+    /// Where a bridge relayed the message from ("discord"); `None` for Frogg's own clients.
+    pub source: Option<String>,
 }
 
 impl Sender {
@@ -47,6 +51,7 @@ impl Sender {
             client_type: text("clientType"),
             device_name: text("deviceName"),
             platform: text("platform"),
+            source: text("source"),
         })
     }
 
@@ -55,8 +60,34 @@ impl Sender {
         format!("{}\u{0}{}", self.principal_id, self.client_key)
     }
 
-    /// What the device is called: its name, else what it is.
+    /// The relayed-from source's display name ("Discord"), when a bridge sent this.
+    pub fn source_text(&self) -> Option<String> {
+        let source = self.source.as_deref()?;
+        Some(match source {
+            "discord" => "Discord".to_owned(),
+            other => {
+                let mut c = other.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().chain(c).collect())
+                    .unwrap_or_default()
+            }
+        })
+    }
+
+    /// Who sent it, as the conversation shows it: "Alice via Discord" for a relayed message,
+    /// else the person.
+    pub fn from_text(&self) -> String {
+        match self.source_text() {
+            Some(source) => format!("{} via {source}", self.person()),
+            None => self.person(),
+        }
+    }
+
+    /// What the device is called: its name, else what it is. A relayed message names its source.
     pub fn device_text(&self) -> String {
+        if let Some(source) = self.source_text() {
+            return source;
+        }
         if let Some(name) = &self.device_name {
             return name.clone();
         }
@@ -65,12 +96,16 @@ impl Sender {
             DeviceKind::Phone => "Phone",
             DeviceKind::Web => "Web",
             DeviceKind::Terminal => "Terminal",
+            DeviceKind::Relayed => "Bridge",
             DeviceKind::Unknown => "Unknown device",
         }
         .to_owned()
     }
 
     pub fn kind(&self) -> DeviceKind {
+        if self.source.is_some() {
+            return DeviceKind::Relayed;
+        }
         match self.platform.as_deref() {
             Some("desktop") => return DeviceKind::Desktop,
             Some("android" | "ios") => return DeviceKind::Phone,
@@ -106,6 +141,8 @@ pub enum DeviceKind {
     Phone,
     Web,
     Terminal,
+    /// Relayed by a bridge from outside Frogg (Discord).
+    Relayed,
     Unknown,
 }
 
@@ -116,6 +153,7 @@ impl DeviceKind {
             DeviceKind::Phone => Ico::Smartphone,
             DeviceKind::Web => Ico::Globe,
             DeviceKind::Terminal => Ico::Terminal,
+            DeviceKind::Relayed => Ico::MessageSquare,
         }
     }
 }
@@ -301,6 +339,8 @@ pub fn SenderMessage(
     let device = sender.device_text();
     let ico = sender.kind().ico();
     let person = sender.person();
+    let from_text = sender.from_text();
+    let relayed = sender.source.is_some();
     let hue = person_hue(&sender.principal_id);
     let chip_text = match side {
         Side::MineHere => "This device".to_owned(),
@@ -343,21 +383,24 @@ pub fn SenderMessage(
         let mut parts = vec![if side.mine() {
             "You".to_owned()
         } else {
-            person.clone()
+            from_text.clone()
         }];
-        parts.push(device.clone());
+        // "Alice via Discord" already names where it came from.
+        if !relayed {
+            parts.push(device.clone());
+        }
         if let Some(t) = &full_time {
             parts.push(t.clone());
         }
         parts.join(" · ")
     };
     let other_device = side == Side::MineElsewhere;
-    let name_for_head = StoredValue::new(person.clone());
+    let name_for_head = StoredValue::new(from_text.clone());
     let device_for_sheet = device.clone();
     let from = if side.mine() {
         "You".to_owned()
     } else {
-        person.clone()
+        from_text.clone()
     };
     let chip_text = StoredValue::new(chip_text);
     let from = StoredValue::new(from);
@@ -413,7 +456,7 @@ pub fn SenderMessage(
             <dl class="tl-msg-details">
                 <dt>"From"</dt>
                 <dd>{from.get_value()}</dd>
-                <dt>"Device"</dt>
+                <dt>{if relayed { "Via" } else { "Device" }}</dt>
                 <dd class:other=other_device>
                     <Icon ico=ico size=13.0 />
                     <span>{device_for_sheet.get_value()}</span>
@@ -464,6 +507,35 @@ mod tests {
         .unwrap();
         assert_eq!(s.kind(), DeviceKind::Terminal);
         assert_eq!(s.person(), "Someone");
+    }
+
+    #[test]
+    fn relayed_message_reads_author_via_discord() {
+        let s = Sender::of(&json!({"sender": {
+            "principalId": "discord:123", "displayName": "alice", "clientKey": "bridge",
+            "clientType": "cli", "source": "discord"
+        }}))
+        .unwrap();
+        assert_eq!(s.from_text(), "alice via Discord");
+        assert_eq!(s.device_text(), "Discord");
+        assert_eq!(s.kind(), DeviceKind::Relayed);
+        // The bridge runs as the owner, but a relayed author is never "me".
+        let me = Viewer {
+            principal_id: Some("owner".into()),
+            client_key: Some("bridge".into()),
+        };
+        assert_eq!(me.side(&s), Side::Theirs);
+        // Two Discord authors through the one bridge are separate runs.
+        let bob = Sender::of(&json!({"sender": {
+            "principalId": "discord:456", "displayName": "bob", "clientKey": "bridge",
+            "source": "discord"
+        }}))
+        .unwrap();
+        assert_ne!(s.run_key(), bob.run_key());
+        // A Frogg client's message is unchanged.
+        let own = Sender::of(&sender("owner", "desk")).unwrap();
+        assert_eq!(own.source_text(), None);
+        assert_eq!(own.from_text(), "Owner");
     }
 
     #[test]

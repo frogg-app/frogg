@@ -428,6 +428,8 @@ export interface MessageSender {
   clientType?: string;
   deviceName?: string;
   platform?: string;
+  /** Set when a trusted bridge relayed the prompt for someone outside Frogg ("discord"). */
+  source?: string;
 }
 
 export type AgentTimelineItem =

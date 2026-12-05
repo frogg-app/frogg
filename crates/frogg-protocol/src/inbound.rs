@@ -1756,6 +1756,8 @@ pub struct SendAgentMessageRequest {
     pub images: Option<Vec<SendAgentMessageRequestImagesItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<serde_json::Value>,
+    #[serde(rename = "onBehalfOf", skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<SendAgentMessageRequestOnBehalfOf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1771,6 +1773,21 @@ pub struct SendAgentMessageRequestImagesItem {
     pub data: String,
     #[serde(rename = "mimeType")]
     pub mime_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendAgentMessageRequestOnBehalfOf {
+    pub source: SendAgentMessageRequestOnBehalfOfSource,
+    #[serde(rename = "externalId")]
+    pub external_id: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SendAgentMessageRequestOnBehalfOfSource {
+    #[serde(rename = "discord")]
+    Discord,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2506,6 +2523,8 @@ pub struct CreateAgentRequest {
     pub auto_archive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_json::Value>,
+    #[serde(rename = "onBehalfOf", skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<CreateAgentRequestOnBehalfOf>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -2593,6 +2612,21 @@ pub struct CreateAgentRequestGitCheckoutSource {
     pub number: i64,
     #[serde(rename = "projectPath", skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateAgentRequestOnBehalfOf {
+    pub source: CreateAgentRequestOnBehalfOfSource,
+    #[serde(rename = "externalId")]
+    pub external_id: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CreateAgentRequestOnBehalfOfSource {
+    #[serde(rename = "discord")]
+    Discord,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

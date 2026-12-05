@@ -5,6 +5,7 @@ import { dispatchProjectImport } from "./project-import/dispatch.js";
 import equal from "fast-deep-equal";
 import { createHash } from "node:crypto";
 import type { ConnectedClient } from "@frogg/protocol/device-access";
+import type { MessageOnBehalfOf } from "@frogg/protocol/messages";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, resolve, sep } from "path";
@@ -554,6 +555,12 @@ export interface SessionOptions {
    * and their label when the daemon knows one.
    */
   senderPrincipal?: { id: string; label?: string | null } | null;
+  /**
+   * A trusted local bridge (owner, local token, loopback, not a browser): its
+   * prompts may name who they are relayed for (`onBehalfOf`). See
+   * `isTrustedBridgeAdmission` in websocket-server.ts.
+   */
+  bridgeTrusted?: boolean;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
 }
@@ -791,6 +798,7 @@ export class Session {
   private helloDeviceName: string | null = null;
   private platform: string | null = null;
   private senderPrincipal: { id: string; label?: string | null } | null = null;
+  private bridgeTrusted = false;
   private readonly connectedAt = new Date().toISOString();
   private readonly providerCatalogSession: ProviderCatalogSession;
   private readonly providerAccountSession: ProviderAccountSession;
@@ -2304,6 +2312,11 @@ export class Session {
     this.authorization.replaceRole(role);
   }
 
+  /** A socket that is not a trusted bridge joined this session: drop the trust for good. */
+  public revokeBridgeTrust(): void {
+    this.bridgeTrusted = false;
+  }
+
   public setLocalityTrusted(localityTrusted: boolean): void {
     this.localityTrusted = localityTrusted;
   }
@@ -2387,7 +2400,17 @@ export class Session {
    * row. Built from the authenticated connection only; nothing a client sends in
    * a message can set it. Undefined when the connection has no known principal.
    */
-  private messageSender(): MessageSender | undefined {
+  private messageSender(onBehalfOf?: MessageOnBehalfOf): MessageSender | undefined {
+    if (onBehalfOf) {
+      if (this.bridgeTrusted && this.authorization.getRole() === "owner") {
+        return this.relayedSender(onBehalfOf);
+      }
+      // Not a bridge: the field is ignored and the real sender is stamped.
+      this.sessionLogger.warn(
+        { source: onBehalfOf.source },
+        "Ignoring onBehalfOf from a connection that is not a trusted bridge",
+      );
+    }
     const principalId = this.getSenderPrincipalId();
     if (!principalId) return undefined;
     // The owner is named by the device it sends from; a pairing's label is
@@ -2402,6 +2425,21 @@ export class Session {
       ...(this.clientType ? { clientType: this.clientType } : {}),
       ...(deviceName ? { deviceName } : {}),
       ...(this.platform ? { platform: this.platform } : {}),
+    };
+  }
+
+  /**
+   * The sender of a prompt a trusted bridge relayed for someone outside Frogg. Its
+   * principal is namespaced by source so it never collides with a Frogg principal
+   * (or with the owner), and it carries no device: the bridge host is not theirs.
+   */
+  private relayedSender(onBehalfOf: MessageOnBehalfOf): MessageSender {
+    return {
+      principalId: `${onBehalfOf.source}:${onBehalfOf.externalId}`,
+      displayName: onBehalfOf.displayName.trim() || onBehalfOf.externalId,
+      clientKey: this.clientKey(),
+      ...(this.clientType ? { clientType: this.clientType } : {}),
+      source: onBehalfOf.source,
     };
   }
 
@@ -2435,6 +2473,7 @@ export class Session {
     this.helloDeviceName = options.deviceName ?? null;
     this.platform = options.platform?.trim() || null;
     this.senderPrincipal = options.senderPrincipal ?? null;
+    this.bridgeTrusted = options.bridgeTrusted ?? false;
     return new DeviceAccessSession({
       host: { emit: (msg) => this.emit(msg) },
       deviceAccess: options.deviceAccess ?? null,
@@ -3762,8 +3801,11 @@ export class Session {
     }
   }
 
-  private withMessageSender(runOptions: AgentRunOptions | undefined): AgentRunOptions | undefined {
-    const sender = this.messageSender();
+  private withMessageSender(
+    runOptions: AgentRunOptions | undefined,
+    onBehalfOf?: MessageOnBehalfOf,
+  ): AgentRunOptions | undefined {
+    const sender = this.messageSender(onBehalfOf);
     return sender ? { ...runOptions, sender } : runOptions;
   }
 
@@ -3908,7 +3950,7 @@ export class Session {
           worktreeName,
           initialPrompt,
           clientMessageId,
-          sender: this.messageSender(),
+          sender: this.messageSender(msg.onBehalfOf),
           outputSchema,
           images,
           attachments,
@@ -7679,7 +7721,7 @@ export class Session {
           messageId: msg.messageId,
           // Steer by default: an interrupt cancels the turn and its background subagents.
           activeTurnBehavior: msg.activeTurnBehavior ?? "steer",
-          runOptions: this.withMessageSender(undefined),
+          runOptions: this.withMessageSender(undefined, msg.onBehalfOf),
           clearPendingPermissions: true,
           logger: this.sessionLogger,
         });
