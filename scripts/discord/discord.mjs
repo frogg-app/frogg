@@ -43,6 +43,7 @@ import {
   statSync,
 } from "node:fs";
 import { spawn as spawnChild } from "node:child_process";
+import { prompts, whoOf } from "./relay.mjs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1136,10 +1137,8 @@ async function dispatchPass(dry, sweep) {
   }
   // Render every job first, then send one message per live owner, so its threads' news arrive together.
   const entries = [...jobs];
-  for (const [, j] of entries) {
-    j.body = await render(j, state);
-    j.images = await imagesOf(j, state);
-  }
+  for (const [, j] of entries) j.parts = await parts(j, state);
+  const relay = await relays();
   const owners = new Map();
   await Promise.all(
     [...new Set(entries.map(([, j]) => j.owner).filter(Boolean))].map(
@@ -1155,8 +1154,10 @@ async function dispatchPass(dry, sweep) {
       id,
       steer(
         id,
-        wake(js.map((j) => j.body)),
-        js.flatMap((j) => j.images),
+        prompts(
+          js.flatMap((j) => j.parts),
+          { head: WAKE_HEAD, foot: HOWTO, relay },
+        ),
       ).then(
         () => true,
         (e) => (
@@ -1189,7 +1190,10 @@ async function dispatchPass(dry, sweep) {
           (t) => t.name,
           () => null,
         ));
-      const agent = await spawn(firstPrompt(j, j.body), topic, j.images);
+      const agent = await spawn(
+        prompts(j.parts, { head: firstHead(j), foot: HOWTO, relay }),
+        topic,
+      );
       commit(j, agent.id);
       await Promise.all(
         [...j.heads, ...answerHeads(state, j)].map((h) => setReact(h.channel, h.id, "thinking")),
@@ -1242,17 +1246,40 @@ async function line(m, state, { rootId, context } = {}) {
   return `${head} ${m.author.username} ${hhmm(m.timestamp)} UTC:\n  ${indent(text(m) || "(no text)")}${files.join("")}`;
 }
 
-async function render(j, state) {
+// A job's messages in prompt order, each with its author and images: [{ who, lines, images }].
+async function parts(j, state) {
   const out = [];
-  for (const m of j.posts) out.push(await line(m, state));
-  for (const m of j.context) out.push(await line(m, state, { context: true }));
-  for (const [rootId, m] of j.replies)
-    out.push(await line(m, state, { rootId }));
+  const add = async (m, opts) =>
+    out.push({
+      who: whoOf(m.author),
+      lines: [await line(m, state, opts)],
+      images: await imagesOf(m),
+    });
+  for (const m of j.posts) await add(m);
+  for (const m of j.context) await add(m, { context: true });
+  for (const [rootId, m] of j.replies) await add(m, { rootId });
+  // An answer click knows only the username; borrow the id when that person also wrote in this job.
+  const ids = new Map(
+    [...j.posts, ...j.context, ...j.replies.map(([, m]) => m)].map((m) => [
+      m.author.username,
+      m.author,
+    ]),
+  );
   for (const a of j.answers)
-    out.push(
-      `[answer to ask ${a.askId} in thread ${a.rootId}] ${a.author} picked ${a.choice} "${a.label}"`,
-    );
-  return out.join("\n");
+    out.push({
+      who: whoOf(
+        ids.get(a.author) ?? { id: `user:${a.author}`, username: a.author },
+      ),
+      lines: [
+        `[answer to ask ${a.askId} in thread ${a.rootId}] ${a.author} picked ${a.choice} "${a.label}"`,
+      ],
+      images: [],
+    });
+  return out;
+}
+
+async function render(j, state) {
+  return (await parts(j, state)).flatMap((p) => p.lines).join("\n");
 }
 
 const isImage = (f) => /\.(png|jpe?g|gif|webp)$/i.test(f);
@@ -1265,42 +1292,30 @@ const MIME = {
 };
 
 // Screenshots go in as images, so the agent sees them without a Read. Large files stay path-only.
-async function imagesOf(j, state) {
-  const msgs = [...j.posts, ...j.context, ...j.replies.map(([, m]) => m)];
+async function imagesOf(m) {
   const out = [];
-  for (const m of msgs)
-    for (const f of await download(m)) {
-      if (!isImage(f) || statSync(f).size > 4_000_000) continue;
-      out.push({
-        data: readFileSync(f).toString("base64"),
-        mimeType: MIME[f.split(".").pop().toLowerCase()],
-      });
-    }
+  for (const f of await download(m)) {
+    if (!isImage(f) || statSync(f).size > 4_000_000) continue;
+    out.push({
+      data: readFileSync(f).toString("base64"),
+      mimeType: MIME[f.split(".").pop().toLowerCase()],
+    });
+  }
   return out;
 }
 
 const HOWTO =
   "Answer with `scripts/discord/triage done -` (reply on stdin). It acts on the latest message above; `--item <id>` picks another. 🤔 is already set.";
 
-const wake = (bodies) =>
-  [
-    "New messages in your #frogg-app thread(s). Finish anything mid-edit, then handle them.",
-    "",
-    ...bodies,
-    "",
-    HOWTO,
-  ].join("\n");
+const WAKE_HEAD =
+  "New messages in your #frogg-app thread(s). Finish anything mid-edit, then handle them.";
 
-const firstPrompt = (j, body) =>
+const firstHead = (j) =>
   [
     "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.",
     j.posts.length
       ? `You own ${j.posts.length} new #frogg-app post(s) and the thread you open for them.`
       : "You now own an existing #frogg-app thread that an earlier agent answered; read it with `thread <id>` before replying.",
-    "",
-    body,
-    "",
-    HOWTO,
   ].join("\n");
 
 // Records a delivered job: its posts open in the ledger for that agent, its threads owned by it, thread
@@ -1384,7 +1399,19 @@ async function rename(agentId, name) {
   }
 }
 
-async function spawn(prompt, topic, images = []) {
+// Whether the daemon stamps relayed authors (`onBehalfOf`). server_info lands just after connect.
+async function relays() {
+  const c = await daemon();
+  for (let i = 0; i < 20 && !c.getLastServerInfoMessage?.(); i++)
+    await new Promise((r) => setTimeout(r, 100));
+  return c.getLastServerInfoMessage?.()?.features?.messageOnBehalfOf === true;
+}
+
+// `list` is from relay.mjs prompts(): the first prompt starts the agent, any others (more authors)
+// are steered into that first turn in order.
+async function spawn(list, topic) {
+  const [first, ...more] = list;
+  const { text: prompt, images } = first;
   const c = await daemon();
   const short = String(topic ?? "")
     .split("\n")[0]
@@ -1400,6 +1427,7 @@ async function spawn(prompt, topic, images = []) {
     labels: { role: TRIAGE_ROLE },
     initialPrompt: prompt,
     ...(images.length ? { images } : {}),
+    ...(first.onBehalfOf ? { onBehalfOf: first.onBehalfOf } : {}),
     modeId: "bypassPermissions",
     providerAccountId: paz(),
   };
@@ -1422,22 +1450,35 @@ async function spawn(prompt, topic, images = []) {
       .setWorkspaceTitle(agent.workspaceId, "Discord triage")
       .catch(() => {});
   }
+  // The agent exists and has the first author's messages: a failed follow-up is logged, not retried,
+  // or the next dispatch would spawn a second agent for the same posts.
+  if (more.length)
+    await steer(agent.id, more).catch((e) =>
+      console.error(`spawn ${agent.id}: later authors not sent: ${e.message}`),
+    );
   return agent;
 }
 
-async function steer(agentId, text, images = []) {
+// Sends relay.mjs prompts() in order, one per author run, each stamped with its author.
+async function steer(agentId, list) {
   const c = await daemon();
-  try {
-    await c.sendAgentMessage(agentId, text, {
+  for (const { text, images, onBehalfOf } of list) {
+    const base = {
       activeTurnBehavior: "steer",
-      ...(images.length ? { images } : {}),
-    });
-  } catch (e) {
-    if (!images.length) throw e;
-    console.error(
-      `steer ${agentId} with images: ${e.message}; sending text only`,
-    );
-    await c.sendAgentMessage(agentId, text, { activeTurnBehavior: "steer" });
+      ...(onBehalfOf ? { onBehalfOf } : {}),
+    };
+    try {
+      await c.sendAgentMessage(agentId, text, {
+        ...base,
+        ...(images.length ? { images } : {}),
+      });
+    } catch (e) {
+      if (!images.length) throw e;
+      console.error(
+        `steer ${agentId} with images: ${e.message}; sending text only`,
+      );
+      await c.sendAgentMessage(agentId, text, base);
+    }
   }
 }
 

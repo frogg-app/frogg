@@ -52,7 +52,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "typecheck:server": "npm run typecheck --workspace=@frogg/relay && npm run typecheck --workspace=@frogg/protocol && npm run typecheck --workspace=@frogg/client && npm run typecheck --workspace=@frogg/server && npm run typecheck --workspace=@frogg/cli",
     "test": "npm run test --workspaces --if-present",
-    "test:scripts": "node --test scripts/ci/*.test.mjs scripts/dev/*.test.mjs scripts/release/*.test.mjs",
+    "test:scripts": "node --test scripts/ci/*.test.mjs scripts/dev/*.test.mjs scripts/discord/*.test.mjs scripts/release/*.test.mjs",
     "format": "oxfmt .",
     "format:files": "oxfmt",
     "format:check": "oxfmt --check .",
