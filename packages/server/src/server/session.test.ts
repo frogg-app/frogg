@@ -293,7 +293,7 @@ interface SessionForTestOptions {
   /** Connection identity the websocket server would pass (device, hello fields, principal). */
   connection?: Pick<
     SessionOptions,
-    "device" | "deviceName" | "clientType" | "platform" | "senderPrincipal"
+    "device" | "deviceName" | "clientType" | "platform" | "senderPrincipal" | "bridgeTrusted"
   >;
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
@@ -5661,6 +5661,112 @@ describe("message sender", () => {
         platform: "desktop",
       },
     });
+    await session.cleanup();
+  });
+});
+
+describe("message sender on behalf of (Discord bridge)", () => {
+  const alice = { source: "discord", externalId: "111", displayName: "alice" } as const;
+
+  async function sendAs(
+    connection: NonNullable<SessionForTestOptions["connection"]>,
+    onBehalfOf: unknown,
+    role?: DeviceRole,
+  ) {
+    const tryRunOutOfBand = vi.fn(() => true);
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      role,
+      agentManager: {
+        listAgents: vi.fn(() => [{ id: "agent-1" }]),
+        waitForAgentClose: vi.fn(async () => undefined),
+        getAgent: vi.fn(() => ({ id: "agent-1", lifecycle: "idle" })),
+        tryRunOutOfBand,
+      },
+      connection,
+    });
+    await session.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-1",
+      agentId: "agent-1",
+      text: "hi",
+      onBehalfOf,
+    } as never);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "send_agent_message_response",
+        payload: expect.objectContaining({ accepted: true }),
+      }),
+    );
+    const runOptions = (tryRunOutOfBand.mock.calls[0] as unknown[])[2] as {
+      sender?: Record<string, unknown>;
+    };
+    return { session, sender: runOptions.sender };
+  }
+
+  test("a trusted bridge stamps the Discord author, not its own device", async () => {
+    const { session, sender } = await sendAs(
+      {
+        clientType: "cli",
+        deviceName: "frogg-host",
+        senderPrincipal: { id: "prn_local", label: null },
+        bridgeTrusted: true,
+      },
+      alice,
+    );
+    expect(sender).toEqual({
+      principalId: "discord:111",
+      displayName: "alice",
+      clientKey: session.clientKey(),
+      clientType: "cli",
+      source: "discord",
+    });
+    await session.cleanup();
+  });
+
+  test("an ordinary client cannot forge a Discord author", async () => {
+    const { session, sender } = await sendAs(
+      {
+        clientType: "browser",
+        platform: "web",
+        senderPrincipal: { id: "prn_x", label: null },
+      },
+      alice,
+    );
+    expect(sender).toMatchObject({ principalId: "owner", platform: "web" });
+    expect(sender).not.toHaveProperty("source");
+    expect(sender?.displayName).toBeUndefined();
+    await session.cleanup();
+  });
+
+  test("a bridge that is not owner-role cannot relay", async () => {
+    const { session, sender } = await sendAs(
+      {
+        clientType: "cli",
+        senderPrincipal: { id: "prn_priya", label: "Priya" },
+        bridgeTrusted: true,
+      },
+      alice,
+      "operator",
+    );
+    expect(sender).toMatchObject({ principalId: "prn_priya", displayName: "Priya" });
+    expect(sender).not.toHaveProperty("source");
+    await session.cleanup();
+  });
+
+  test("trust revoked by an untrusted socket joining the session stays revoked", async () => {
+    const session = createSessionForTest({
+      connection: { senderPrincipal: { id: "prn_local", label: null }, bridgeTrusted: true },
+    });
+    const senderOf = (o: unknown) =>
+      asSessionInternalsHelper<{ messageSender: (o: unknown) => unknown }>(session).messageSender(
+        o,
+      );
+    expect(senderOf(alice)).toMatchObject({ source: "discord" });
+    session.revokeBridgeTrust();
+    expect(senderOf(alice)).toMatchObject({ principalId: "owner" });
+    expect(senderOf(alice)).not.toHaveProperty("source");
     await session.cleanup();
   });
 });

@@ -548,6 +548,7 @@ interface SocketSessionOptions {
   clientType: string | null;
   platform?: string | null;
   senderPrincipal?: { id: string; label?: string | null } | null;
+  bridgeTrusted?: boolean;
   clientId: string;
   appVersion: string | null;
   clientCapabilities: Record<string, unknown> | null;
@@ -1642,6 +1643,7 @@ export class VoiceAssistantWebSocketServer {
     platform?: string | null;
     connectionLogger: pino.Logger;
     admission: SessionAdmission;
+    bridgeTrusted?: boolean;
   }): SessionConnection {
     const { ws, clientId, appVersion, clientCapabilities, connectionLogger, admission } = params;
     let connection: SessionConnection | null = null;
@@ -1659,6 +1661,7 @@ export class VoiceAssistantWebSocketServer {
         id: admission.principalId,
         label: admission.principalLabel ?? null,
       },
+      bridgeTrusted: params.bridgeTrusted ?? false,
       role: resolveAdmissionRole(admission),
       localityTrusted: admission.localityTrusted ?? false,
       connectionLogger,
@@ -1736,6 +1739,7 @@ export class VoiceAssistantWebSocketServer {
       clientType: options.clientType,
       platform: options.platform,
       senderPrincipal: options.senderPrincipal,
+      bridgeTrusted: options.bridgeTrusted ?? false,
       deviceAccess: this.deviceAccess,
       presence: this.presence,
       listConnections: () => this.listSessions(),
@@ -1954,6 +1958,7 @@ export class VoiceAssistantWebSocketServer {
       platform: message.platform ?? null,
       connectionLogger,
       admission: pending.admission,
+      bridgeTrusted: isTrustedBridge(pending),
     });
     this.sessions.set(ws, connection);
     if (connection.lifecycle === "reconnectable") {
@@ -2030,6 +2035,7 @@ export class VoiceAssistantWebSocketServer {
     }
     existing.session.setRole(resolveAdmissionRole(pending.admission));
     existing.session.setLocalityTrusted(pending.admission.localityTrusted ?? false);
+    if (!isTrustedBridge(pending)) existing.session.revokeBridgeTrust();
     existing.sockets.add(ws);
     this.sessions.set(ws, existing);
     pending.identity.sessionId = existing.session.getSessionId();
@@ -2178,6 +2184,8 @@ export class VoiceAssistantWebSocketServer {
         chats: true,
         // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
         messageSender: true,
+        // COMPAT(messageOnBehalfOf): added in v1.6.14, remove gate after 2027-12-05.
+        messageOnBehalfOf: true,
         // COMPAT(securityPosture): added in v1.6.0, remove gate after 2027-09-24.
         ...this.securityPostureFeature(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -3362,9 +3370,16 @@ export class VoiceAssistantWebSocketServer {
   }
 }
 
+/**
+ * Set by the Rust front (proxy.rs BROWSER_HEADER) when the client behind it sent an
+ * `Origin`, which its own dial here does not carry. It only ever withdraws trust.
+ */
+const BROWSER_VIA_FRONT_HEADER = "x-frogg-browser";
+
 interface SocketRequestMetadata {
   host?: string;
   origin?: string;
+  browserViaFront?: boolean;
   userAgent?: string;
   remoteAddress?: string;
 }
@@ -3377,7 +3392,7 @@ function createWebSocketConnectionIdentity(
     connectionId: `conn_${randomUUID().replaceAll("-", "")}`,
     transport: metadata?.transport ?? "direct",
     peer: resolveConnectionPeer(requestMetadata, metadata),
-    browserOrigin: requestMetadata.origin !== undefined,
+    browserOrigin: requestMetadata.origin !== undefined || requestMetadata.browserViaFront === true,
     ...(requestMetadata.host ? { host: requestMetadata.host } : {}),
     ...(requestMetadata.origin ? { origin: requestMetadata.origin } : {}),
     ...(requestMetadata.userAgent ? { userAgent: requestMetadata.userAgent } : {}),
@@ -3385,6 +3400,27 @@ function createWebSocketConnectionIdentity(
     ...(metadata?.relayConnectionId ? { relayConnectionId: metadata.relayConnectionId } : {}),
     ...(metadata?.hubDaemonId ? { hubDaemonId: metadata.hubDaemonId } : {}),
   };
+}
+
+/**
+ * A connection that may relay prompts for someone outside Frogg (`onBehalfOf`, the
+ * Discord triage bridge): owner authority from the daemon's own local token, over
+ * a direct loopback socket or local IPC, and not a browser. A paired device, the
+ * password, a relay or hub link, or any remote peer never qualifies, so ordinary
+ * clients cannot put a name on a message that is not theirs.
+ */
+export function isTrustedBridge(pending: {
+  identity: Pick<WebSocketConnectionIdentity, "transport" | "peer" | "browserOrigin">;
+  admission: SessionAdmission;
+}): boolean {
+  const { identity, admission } = pending;
+  return (
+    admission.registerVia === "local" &&
+    resolveAdmissionRole(admission) === "owner" &&
+    identity.transport === "direct" &&
+    (identity.peer === "loopback" || identity.peer === "local_ipc") &&
+    !identity.browserOrigin
+  );
 }
 
 function sessionConnectionKey(principalId: string, clientId: string): string {
@@ -3434,6 +3470,7 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
       host?: unknown;
       origin?: unknown;
       "user-agent"?: unknown;
+      [BROWSER_VIA_FRONT_HEADER]?: unknown;
     };
     url?: unknown;
     socket?: {
@@ -3448,9 +3485,11 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
   const remoteAddress =
     typeof record.socket?.remoteAddress === "string" ? record.socket.remoteAddress : undefined;
 
+  const browserViaFront = record.headers?.[BROWSER_VIA_FRONT_HEADER] !== undefined;
   return {
     ...(host ? { host } : {}),
     ...(origin ? { origin } : {}),
+    ...(browserViaFront ? { browserViaFront } : {}),
     ...(userAgent ? { userAgent } : {}),
     ...(remoteAddress ? { remoteAddress } : {}),
   };

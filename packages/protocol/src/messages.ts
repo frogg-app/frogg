@@ -969,6 +969,10 @@ export const MessageSenderSchema = z.object({
   clientType: z.string().optional(),
   deviceName: z.string().optional(),
   platform: z.string().optional(),
+  // COMPAT(messageOnBehalfOf): added in v1.6.14. Set when a trusted local bridge
+  // relayed the prompt for someone outside Frogg: where it came from ("discord").
+  // A free string so a newer daemon's source never fails an older client's parse.
+  source: z.string().optional(),
 });
 export type MessageSenderPayload = z.infer<typeof MessageSenderSchema>;
 
@@ -1793,6 +1797,19 @@ export const FetchAgentRequestMessageSchema = z.object({
   agentId: z.string(),
 });
 
+// COMPAT(messageOnBehalfOf): added in v1.6.14, remove gate after 2027-12-05.
+// Who a bridge relays a prompt for. The daemon honours it only from a trusted
+// bridge connection (owner, local token, loopback, not a browser) and ignores it
+// from any other client, which keeps its own stamped sender. Send it only when
+// server_info.features.messageOnBehalfOf; an older daemon rejects the field.
+export const MessageOnBehalfOfSchema = z.object({
+  source: z.enum(["discord"]),
+  /** The person's id on the source (a Discord user id); groups their messages. */
+  externalId: z.string().min(1).max(64),
+  displayName: z.string().min(1).max(80),
+});
+export type MessageOnBehalfOf = z.infer<typeof MessageOnBehalfOfSchema>;
+
 export const SendAgentMessageRequestSchema = z.object({
   type: z.literal("send_agent_message_request"),
   requestId: z.string(),
@@ -1803,6 +1820,7 @@ export const SendAgentMessageRequestSchema = z.object({
   activeTurnBehavior: ActiveTurnBehaviorSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
+  onBehalfOf: MessageOnBehalfOfSchema.optional(),
 });
 
 export const WaitForFinishRequestSchema = z.object({
@@ -2115,6 +2133,8 @@ export const CreateAgentRequestMessageSchema = z.object({
   worktree: CreateAgentWorktreeTargetSchema.optional(),
   autoArchive: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
+  // COMPAT(messageOnBehalfOf): see MessageOnBehalfOfSchema; stamps initialPrompt.
+  onBehalfOf: MessageOnBehalfOfSchema.optional(),
   requestId: z.string(),
 });
 
@@ -4743,6 +4763,10 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
         // user_message rows carry a daemon-stamped sender and server_info.callerPrincipalId.
         messageSender: z.boolean().optional(),
+        // COMPAT(messageOnBehalfOf): added in v1.6.14, remove gate after 2027-12-05.
+        // send_agent_message_request / create_agent_request accept onBehalfOf from
+        // a trusted bridge, stamping MessageSender.source.
+        messageOnBehalfOf: z.boolean().optional(),
         // COMPAT(connectedClients): added in v1.5.52, remove gate after 2027-09-26.
         // presence.list_connections and PresenceParticipant.clientKey.
         connectedClients: z.boolean().optional(),

@@ -7481,6 +7481,9 @@
                                         },
                                         "platform": {
                                           "type": "string"
+                                        },
+                                        "source": {
+                                          "type": "string"
                                         }
                                       },
                                       "required": [
@@ -15020,6 +15023,9 @@
                                           "type": "string"
                                         },
                                         "platform": {
+                                          "type": "string"
+                                        },
+                                        "source": {
                                           "type": "string"
                                         }
                                       },
@@ -26040,6 +26046,9 @@
                                       },
                                       "platform": {
                                         "type": "string"
+                                      },
+                                      "source": {
+                                        "type": "string"
                                       }
                                     },
                                     "required": [
@@ -28753,6 +28762,9 @@
                                       },
                                       "platform": {
                                         "type": "string"
+                                      },
+                                      "source": {
+                                        "type": "string"
                                       }
                                     },
                                     "required": [
@@ -31235,6 +31247,9 @@
                                       "type": "string"
                                     },
                                     "platform": {
+                                      "type": "string"
+                                    },
+                                    "source": {
                                       "type": "string"
                                     }
                                   },

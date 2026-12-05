@@ -3586,7 +3586,33 @@
                     ]
                   }
                 },
-                "attachments": {}
+                "attachments": {},
+                "onBehalfOf": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "discord"
+                      ]
+                    },
+                    "externalId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "displayName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "externalId",
+                    "displayName"
+                  ]
+                }
               },
               "required": [
                 "type",
@@ -5413,6 +5439,32 @@
                   "additionalProperties": {
                     "type": "string"
                   }
+                },
+                "onBehalfOf": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "discord"
+                      ]
+                    },
+                    "externalId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "displayName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "externalId",
+                    "displayName"
+                  ]
                 },
                 "requestId": {
                   "type": "string"

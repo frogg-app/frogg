@@ -652,6 +652,7 @@ async fn ws_upgrade(
         role,
         bearer: token,
         ip: peer.ip().to_string(),
+        browser: origin.is_some(),
     };
     ws.on_upgrade(move |socket| handle_socket(socket, state, client))
 }
@@ -689,6 +690,9 @@ struct Client {
     role: Option<auth::Role>,
     bearer: Option<String>,
     ip: String,
+    /// The client sent an `Origin` (a browser). Node only sees this front's own dial,
+    /// which has none, so it is told; see `proxy::Upstream::connect`.
+    browser: bool,
 }
 
 /// How long a client's frames wait for a supervised worker that is still starting before the
@@ -720,6 +724,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         let mut upstream = state.upstream.clone();
         let bearer = client.bearer.clone();
         let ip = client.ip.clone();
+        let browser = client.browser;
         tokio::spawn(async move {
             let result = async {
                 let url = tokio::time::timeout(UPSTREAM_WAIT, upstream.wait_for(Option::is_some))
@@ -728,7 +733,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     .map_err(|_| anyhow::anyhow!("daemon worker supervisor stopped"))?
                     .clone()
                     .unwrap_or_default();
-                proxy::Upstream::connect(&url, bearer.as_deref(), &ip).await
+                proxy::Upstream::connect(&url, bearer.as_deref(), &ip, browser).await
             }
             .await;
             let _ = connected_tx.send(result);
