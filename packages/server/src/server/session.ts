@@ -264,10 +264,15 @@ import {
   type CreateFroggWorktreeInput,
   type CreateFroggWorktreeResult,
 } from "./frogg-worktree-service.js";
+import {
+  createWorkspaceArchiveViewService,
+  type WorkspaceArchiveViewService,
+} from "./session/workspace-archive/workspace-archive-view-service.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import {
   buildAgentSessionConfig as buildWorktreeAgentSessionConfig,
   createFroggWorktreeWorkflow as createWorktreeWorkflow,
+  runWorktreeSetupInBackground,
   type CreateFroggWorktreeSetupContinuationInput,
   type CreateFroggWorktreeWorkflowResult,
   handleCreateFroggWorktreeRequest as handleCreateWorktreeRequest,
@@ -727,6 +732,7 @@ export class Session {
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly projectImport: ProjectImportService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
+  private readonly workspaceArchiveView: WorkspaceArchiveViewService;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly spokenAlerts: SessionOptions["spokenAlerts"];
@@ -993,6 +999,24 @@ export class Session {
         return { agentId: result.snapshot.id, skipped: false };
       },
     });
+    this.workspaceArchiveView = createWorkspaceArchiveViewService({
+      froggHome: this.froggHome,
+      worktreesRoot: this.worktreesRoot,
+      listWorkspaces: () => this.workspaceRegistry.list(),
+      removeWorkspaceRecord: async (workspaceId) => {
+        await this.workspaceRegistry.remove(workspaceId);
+      },
+      removeAgentsForWorkspace: async (workspace) => {
+        const root = workspace.worktreeRoot ?? workspace.cwd;
+        const inside = createRealpathAwarePathMatcher(root);
+        for (const record of await this.agentStorage.list()) {
+          if (!record.archivedAt) continue;
+          if (record.cwd === root || record.cwd.startsWith(root + sep) || inside(record.cwd)) {
+            await this.agentStorage.remove(record.id);
+          }
+        }
+      },
+    });
     this.workspaceRecovery = createWorkspaceRecoveryService({
       froggHome: this.froggHome,
       worktreesRoot: this.worktreesRoot,
@@ -1001,6 +1025,25 @@ export class Session {
       isDirectory: (path) => this.filesystem.isDirectory(path),
       unarchiveWorkspace: async (workspace) => {
         await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+      },
+      startSetup: (input) => {
+        const dependencies = this.worktreeWorkflowDependencies();
+        const runSetup = (signal: AbortSignal) =>
+          runWorktreeSetupInBackground(
+            dependencies,
+            {
+              requestCwd: input.repoRoot,
+              repoRoot: input.repoRoot,
+              workspaceId: input.workspaceId,
+              worktree: { branchName: input.branch, worktreePath: input.worktreePath },
+              shouldBootstrap: true,
+              slug: basename(input.worktreePath),
+              worktreePath: input.worktreePath,
+              workspaceCwd: input.workspaceCwd,
+            },
+            signal,
+          );
+        this.workspaceSetupRuntime.start(input.workspaceId, runSetup);
       },
     });
     this.checkoutSession = new CheckoutSession({
@@ -3049,6 +3092,10 @@ export class Session {
         return this.handleWorkspaceRecoveryInspectRequest(msg);
       case "workspace.recovery.restore.request":
         return this.handleWorkspaceRecoveryRestoreRequest(msg);
+      case "workspace.archive.list.request":
+        return this.handleWorkspaceArchiveListRequest(msg);
+      case "workspace.archive.apply.request":
+        return this.handleWorkspaceArchiveApplyRequest(msg);
       default:
         return undefined;
     }
@@ -3619,6 +3666,52 @@ export class Session {
           accepted: false,
           removedWorkspaceIds: [],
           error: getErrorMessageOr(error, "Failed to remove project"),
+        },
+      });
+    }
+  }
+
+  private async handleWorkspaceArchiveListRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.list.request" }>,
+  ): Promise<void> {
+    try {
+      const entries = await this.workspaceArchiveView.list({ refresh: request.refresh });
+      this.emit({
+        type: "workspace.archive.list.response",
+        payload: { requestId: request.requestId, entries, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.archive.list.response",
+        payload: {
+          requestId: request.requestId,
+          entries: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleWorkspaceArchiveApplyRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.apply.request" }>,
+  ): Promise<void> {
+    try {
+      const results = await this.workspaceArchiveView.apply({
+        workspaceIds: request.workspaceIds,
+        action: request.action,
+        confirmGuarded: request.confirmGuarded,
+      });
+      this.emit({
+        type: "workspace.archive.apply.response",
+        payload: { requestId: request.requestId, results, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.archive.apply.response",
+        payload: {
+          requestId: request.requestId,
+          results: [],
+          error: error instanceof Error ? error.message : String(error),
         },
       });
     }
@@ -6773,40 +6866,40 @@ export class Session {
       setupContinuation?: CreateFroggWorktreeSetupContinuationInput;
     },
   ): Promise<CreateFroggWorktreeWorkflowResult> {
-    return createWorktreeWorkflow(
-      {
-        froggHome: this.froggHome,
-        worktreesRoot: this.worktreesRoot,
-        createFroggWorktree: (workflowInput, serviceOptions) =>
-          this.createFroggWorktree(workflowInput, serviceOptions),
-        warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
-        autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
-          this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
-            currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
-          }),
-        startWorkspaceSetup: (workspaceId, operation) =>
-          this.workspaceSetupRuntime.start(workspaceId, operation),
-        emitWorkspaceUpdateForWorkspaceId: (workspaceId) =>
-          this.emitWorkspaceUpdateForWorkspaceId(workspaceId),
-        cacheWorkspaceSetupSnapshot: (workspaceId, snapshot) => {
-          this.workspaceSetupSnapshots.set(workspaceId, snapshot);
-        },
-        emit: (message) => this.emit(message),
-        sessionLogger: this.sessionLogger,
-        terminalManager: this.terminalManager,
-        archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
-        serviceProxy: this.serviceProxy,
-        scriptRuntimeStore: this.scriptRuntimeStore,
-        getDaemonTcpPort: this.getDaemonTcpPort,
-        getWorkspaceServiceBindHost: this.getWorkspaceServiceBindHost,
-        serviceProxyPublicBaseUrl: this.serviceProxyPublicBaseUrl,
-        onScriptsChanged: (workspaceId, workspaceDirectory) => {
-          this.workspaceScripts.emitStatusUpdate(workspaceId, workspaceDirectory);
-        },
+    return createWorktreeWorkflow(this.worktreeWorkflowDependencies(), input, options);
+  }
+
+  private worktreeWorkflowDependencies(): Parameters<typeof createWorktreeWorkflow>[0] {
+    return {
+      froggHome: this.froggHome,
+      worktreesRoot: this.worktreesRoot,
+      createFroggWorktree: (workflowInput, serviceOptions) =>
+        this.createFroggWorktree(workflowInput, serviceOptions),
+      warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
+      autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
+        this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
+          currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
+        }),
+      startWorkspaceSetup: (workspaceId, operation) =>
+        this.workspaceSetupRuntime.start(workspaceId, operation),
+      emitWorkspaceUpdateForWorkspaceId: (workspaceId) =>
+        this.emitWorkspaceUpdateForWorkspaceId(workspaceId),
+      cacheWorkspaceSetupSnapshot: (workspaceId, snapshot) => {
+        this.workspaceSetupSnapshots.set(workspaceId, snapshot);
       },
-      input,
-      options,
-    );
+      emit: (message) => this.emit(message),
+      sessionLogger: this.sessionLogger,
+      terminalManager: this.terminalManager,
+      archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
+      serviceProxy: this.serviceProxy,
+      scriptRuntimeStore: this.scriptRuntimeStore,
+      getDaemonTcpPort: this.getDaemonTcpPort,
+      getWorkspaceServiceBindHost: this.getWorkspaceServiceBindHost,
+      serviceProxyPublicBaseUrl: this.serviceProxyPublicBaseUrl,
+      onScriptsChanged: (workspaceId, workspaceDirectory) => {
+        this.workspaceScripts.emitStatusUpdate(workspaceId, workspaceDirectory);
+      },
+    };
   }
 
   private async handleWorkspaceSetupStatusRequest(

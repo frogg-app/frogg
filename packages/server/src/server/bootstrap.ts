@@ -1,3 +1,4 @@
+import { createWorkspaceArchiveViewService } from "./session/workspace-archive/workspace-archive-view-service.js";
 import { brand } from "@frogg/branding";
 import { pairingScheme } from "@frogg/branding/identity";
 import { DaemonHomeGuard } from "./file-explorer/daemon-home-guard.js";
@@ -2432,6 +2433,36 @@ export async function createFroggDaemon(
               enabled: config.worktreeRetentionDays !== 0,
               logger,
             });
+            // Archive policy (D2): archive prunes build output straight away;
+            // a checkout idle in the archive past 7 days is shelved (snapshot
+            // ref, then removed). Runs alongside the stale sweep's cadence.
+            {
+              const archiveView = createWorkspaceArchiveViewService({
+                froggHome: config.froggHome,
+                worktreesRoot: config.worktreesRoot,
+                listWorkspaces: () => workspaceRegistry!.list(),
+                removeWorkspaceRecord: (workspaceId) => workspaceRegistry!.remove(workspaceId),
+              });
+              const runAutoShelve = () =>
+                void archiveView
+                  .autoShelve()
+                  .then((shelved) => {
+                    if (shelved.length > 0)
+                      logger.info({ shelved }, "Auto-shelved archived worktrees");
+                    return shelved;
+                  })
+                  .catch((err: unknown) => logger.warn({ err }, "Archive auto-shelve failed"));
+              const first = setTimeout(runAutoShelve, 10 * 60 * 1000);
+              const every = setInterval(runAutoShelve, 6 * 60 * 60 * 1000);
+              first.unref?.();
+              every.unref?.();
+              const stopSweep = stopWorktreeSweep;
+              stopWorktreeSweep = () => {
+                stopSweep?.();
+                clearTimeout(first);
+                clearInterval(every);
+              };
+            }
             // Non-blocking: a slow or failing sweep never delays or breaks startup.
             void (async () =>
               sweepFroggDebris({

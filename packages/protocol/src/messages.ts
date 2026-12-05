@@ -1462,6 +1462,21 @@ export const WorkspaceRecoveryInspectRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceArchiveListRequestSchema = z.object({
+  type: z.literal("workspace.archive.list.request"),
+  requestId: z.string(),
+  refresh: z.boolean().optional(),
+});
+
+export const WorkspaceArchiveApplyRequestSchema = z.object({
+  type: z.literal("workspace.archive.apply.request"),
+  requestId: z.string(),
+  workspaceIds: z.array(z.string()),
+  action: z.enum(["prune", "shelve", "delete"]),
+  // Guarded rows (pinned, unpushed, dirty snapshot) the user ticked one by one.
+  confirmGuarded: z.array(z.string()).optional(),
+});
+
 export const WorkspaceRecoveryRestoreRequestSchema = z.object({
   type: z.literal("workspace.recovery.restore.request"),
   workspaceId: z.string(),
@@ -2719,6 +2734,43 @@ export const WorkspaceRecoveryInspectResponseSchema = z.object({
   }),
 });
 
+export const WorkspaceArchiveEntrySchema = z.object({
+  workspaceId: z.string(),
+  projectId: z.string(),
+  title: z.string(),
+  branch: z.string().nullable(),
+  cwd: z.string(),
+  archivedAt: z.string(),
+  state: z.enum(["full", "pruned", "shelved"]),
+  bytes: z.number().nullable(),
+  buildBytes: z.number().nullable(),
+  pinned: z.boolean(),
+  unpushedCommits: z.number(),
+  hasSnapshot: z.boolean(),
+  merged: z.boolean(),
+  eligible: z.boolean(),
+});
+
+export const WorkspaceArchiveListResponseSchema = z.object({
+  type: z.literal("workspace.archive.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    entries: z.array(WorkspaceArchiveEntrySchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const WorkspaceArchiveApplyResponseSchema = z.object({
+  type: z.literal("workspace.archive.apply.response"),
+  payload: z.object({
+    requestId: z.string(),
+    results: z.array(
+      z.object({ workspaceId: z.string(), ok: z.boolean(), error: z.string().nullable() }),
+    ),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceRecoveryRestoreResponseSchema = z.object({
   type: z.literal("workspace.recovery.restore.response"),
   payload: z.object({
@@ -3898,6 +3950,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceLabelDeleteInspectRequestSchema,
   WorkspaceRecoveryInspectRequestSchema,
   WorkspaceRecoveryRestoreRequestSchema,
+  WorkspaceArchiveListRequestSchema,
+  WorkspaceArchiveApplyRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
   WaitForFinishRequestSchema,
@@ -4715,6 +4769,10 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.
         // `daemon.storage` config and the storage_alert status are available.
         storageAlerts: z.boolean().optional(),
+        // COMPAT(archiveView): added in v1.6.14, remove gate after 2028-12-05.
+        // workspace.archive.list and workspace.archive.apply are available, and
+        // restore re-applies archive snapshots and runs setup.
+        archiveView: z.boolean().optional(),
       })
       .optional(),
     // COMPAT(securityPosture): added in v1.6.0. Present for owner connections
@@ -8441,6 +8499,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspacePinSetResponseSchema,
   WorkspaceRecoveryInspectResponseSchema,
   WorkspaceRecoveryRestoreResponseSchema,
+  WorkspaceArchiveListResponseSchema,
+  WorkspaceArchiveApplyResponseSchema,
   WaitForFinishResponseMessageSchema,
   AgentPermissionRequestMessageSchema,
   AgentPermissionResolvedMessageSchema,
@@ -9296,3 +9356,9 @@ export function parseServerInfoStatusPayload(payload: unknown): ServerInfoStatus
 export * from "./device-access-rpc.js";
 export * from "./plugins/rpc-schemas.js";
 export * from "./todos/rpc-schemas.js";
+
+export type WorkspaceArchiveEntry = z.infer<typeof WorkspaceArchiveEntrySchema>;
+export type WorkspaceArchiveListRequest = z.infer<typeof WorkspaceArchiveListRequestSchema>;
+export type WorkspaceArchiveListResponse = z.infer<typeof WorkspaceArchiveListResponseSchema>;
+export type WorkspaceArchiveApplyRequest = z.infer<typeof WorkspaceArchiveApplyRequestSchema>;
+export type WorkspaceArchiveApplyResponse = z.infer<typeof WorkspaceArchiveApplyResponseSchema>;

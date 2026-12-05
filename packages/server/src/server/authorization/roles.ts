@@ -303,6 +303,8 @@ const INBOUND_ROLE = {
   "workspace.label.list.request": "viewer",
   "workspace.label.update.request": "operator",
   "workspace.pin.set.request": "operator",
+  "workspace.archive.apply.request": "operator",
+  "workspace.archive.list.request": "viewer",
   "workspace.recovery.inspect.request": "viewer",
   "workspace.recovery.restore.request": "operator",
   "workspace.script.list.request": "viewer",

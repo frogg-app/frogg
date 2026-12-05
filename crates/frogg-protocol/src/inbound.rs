@@ -247,6 +247,10 @@ pub enum SessionMessage {
     WorkspaceRecoveryInspectRequest(WorkspaceRecoveryInspectRequest),
     #[serde(rename = "workspace.recovery.restore.request")]
     WorkspaceRecoveryRestoreRequest(WorkspaceRecoveryRestoreRequest),
+    #[serde(rename = "workspace.archive.list.request")]
+    WorkspaceArchiveListRequest(WorkspaceArchiveListRequest),
+    #[serde(rename = "workspace.archive.apply.request")]
+    WorkspaceArchiveApplyRequest(WorkspaceArchiveApplyRequest),
     #[serde(rename = "set_voice_mode")]
     SetVoiceMode(SetVoiceMode),
     #[serde(rename = "send_agent_message_request")]
@@ -1697,6 +1701,35 @@ pub struct WorkspaceRecoveryRestoreRequest {
     pub workspace_id: String,
     #[serde(rename = "requestId")]
     pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveListRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveApplyRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "workspaceIds")]
+    pub workspace_ids: Vec<String>,
+    pub action: WorkspaceArchiveApplyRequestAction,
+    #[serde(rename = "confirmGuarded", skip_serializing_if = "Option::is_none")]
+    pub confirm_guarded: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WorkspaceArchiveApplyRequestAction {
+    #[serde(rename = "prune")]
+    Prune,
+    #[serde(rename = "shelve")]
+    Shelve,
+    #[serde(rename = "delete")]
+    Delete,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

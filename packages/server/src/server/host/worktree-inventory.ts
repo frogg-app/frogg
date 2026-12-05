@@ -357,7 +357,7 @@ async function mainRepoRootOf(worktree: string): Promise<string | null> {
 }
 
 /** Disk usage via `du`, far faster than a JS walk on large trees; null where unavailable. */
-function duBytes(target: string): Promise<number | null> {
+export function duBytes(target: string): Promise<number | null> {
   if (process.platform === "win32") return Promise.resolve(null);
   return new Promise((resolve) => {
     execFile("du", ["-sk", target], { timeout: 300_000 }, (error, stdout) => {
