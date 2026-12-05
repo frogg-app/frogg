@@ -37,6 +37,7 @@ pub fn App() -> impl IntoView {
     }
     pair_links(app);
     native::alerts::install();
+    crate::shell::toast::update_toasts(app);
     view! {
         <TitleBar />
         <Shell />

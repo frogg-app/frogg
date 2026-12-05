@@ -652,6 +652,91 @@ pub fn host_toasts(app: crate::state::AppState) {
     });
 }
 
+/// Where the dismissed update version is kept, so a dismissed release doesn't come back.
+const UPDATE_DISMISSED_KEY: &str = "frogg.next.updateDismissed";
+
+/// The prompt an update state warrants: (title, action label, installs), or None.
+fn update_prompt(s: &crate::native::UpdateState) -> Option<(String, &'static str, bool)> {
+    let v = s.latest_version.clone().unwrap_or_default();
+    match (s.status.as_str(), s.mode.as_str()) {
+        ("ready", "apk") => Some((format!("Frogg {v} is ready to install"), "Install", true)),
+        ("ready", _) => Some((format!("Frogg {v} is ready"), "Restart to update", true)),
+        ("available", "download") => Some((format!("Frogg {v} is available"), "Download", false)),
+        ("available", "apk") => Some((format!("Frogg {v} is available"), "Download now", false)),
+        _ => None,
+    }
+}
+
+/// A sticky bottom-right toast when an app update is ready (auto mode, once downloaded) or
+/// available to fetch (download / apk mode), with the action and a dismiss that sticks for that
+/// version. Call once from the app root.
+pub fn update_toasts(app: crate::state::AppState) {
+    use crate::native;
+    let state = native::updates();
+    // (prompt key, toast id) of the toast up now.
+    let live = StoredValue::new(None::<(String, u64)>);
+    Effect::new(move |_| {
+        let Some(s) = state.get() else { return };
+        let prompt = update_prompt(&s);
+        let key = prompt
+            .as_ref()
+            .map(|(t, l, _)| format!("{}|{t}|{l}", s.latest_version.clone().unwrap_or_default()));
+        if let Some((k, id)) = live.get_value() {
+            if Some(&k) == key.as_ref() && app.toasts.showing(id) {
+                return;
+            }
+            if Some(&k) != key.as_ref() {
+                app.toasts.dismiss(id);
+                live.set_value(None);
+            }
+        }
+        let (Some((title, label, installs)), Some(key)) = (prompt, key) else {
+            return;
+        };
+        if live.get_value().is_some_and(|(k, _)| k == key) {
+            return; // Already shown and dismissed this run.
+        }
+        let version = s.latest_version.clone().unwrap_or_default();
+        let dismissed: Option<String> = crate::state::storage::get_json(UPDATE_DISMISSED_KEY);
+        if dismissed.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        let detail = format!("You're on {}.", s.current_version);
+        let id = app.toasts.push(
+            Toast::new(ToastKind::Info, title)
+                .detail(detail)
+                .sticky()
+                .action(label, move || {
+                    // Acting isn't dismissing: don't silence the version.
+                    live.set_value(None);
+                    leptos::task::spawn_local(async move {
+                        let r = if installs {
+                            native::update_install().await
+                        } else {
+                            native::update_download().await
+                        };
+                        if let Err(e) = r {
+                            app.toasts
+                                .push(Toast::new(ToastKind::Error, "Update failed").detail(e));
+                        }
+                    });
+                }),
+        );
+        live.set_value(Some((key, id)));
+        // Dismissing via the X (not the action) silences this version.
+        let v2 = version.clone();
+        Effect::new(move |_| {
+            let gone = app
+                .toasts
+                .list
+                .with(|l| l.iter().any(|t| t.id == id && t.leaving));
+            if gone && live.get_value().is_some_and(|(_, x)| x == id) {
+                crate::state::storage::set_json(UPDATE_DISMISSED_KEY, &v2);
+            }
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
