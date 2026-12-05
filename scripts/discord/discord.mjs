@@ -591,10 +591,19 @@ async function reply(args) {
   if (cardKind) {
     // V2 messages take no content, so ask buttons go inside the card. A thread's open progress card
     // is edited into the next card rather than followed by a new one, so the outcome replaces it.
-    const open = loadState().progressCard?.[tid];
+    // Only while it is still the thread's latest message: once someone has replied below it, an edit
+    // would land out of sight above their message, so the old card goes and a fresh one is posted.
+    let open = loadState().progressCard?.[tid];
+    if (open) {
+      const latest = await api(`/channels/${tid}/messages?limit=1`).catch(() => null);
+      if (latest?.[0] && latest[0].id !== open) {
+        await api(`/channels/${tid}/messages/${open}`, { method: "DELETE" }).catch(() => null);
+        open = null;
+      }
+    }
     // Progress steps are kept per thread: each progress card lists the steps before it, and the
     // outcome card that replaces it keeps them as a short log, so the updates are not lost.
-    const steps = open ? (loadState().progressLog?.[tid] ?? []) : [];
+    const steps = loadState().progressCard?.[tid] ? (loadState().progressLog?.[tid] ?? []) : [];
     const headline = body.trim().split("\n")[0].replace(/^[-*#\s]*/, "");
     const log = steps.length
       ? `\n---\n${steps.map((x) => `-# ✓ ${x}`).join("\n")}`.slice(0, 2000)
@@ -668,9 +677,12 @@ async function reply(args) {
   if (statusId) {
     const s0 = loadState();
     const cur = s0.kinds?.[statusId];
+    // Dispatch's 🤔 on a thread reply is not recorded in kinds, so fall back to the thread itself.
     const from =
-      s0.statusOn?.[statusId] ??
-      (cur && { channelId: cur.channelId, msgId: statusId });
+      s0.statusOn?.[statusId] ?? {
+        channelId: cur?.channelId ?? (statusId === tid ? s0.items?.[statusId]?.channelId : tid),
+        msgId: statusId,
+      };
     await setReact(
       tid,
       last.id,
@@ -678,7 +690,10 @@ async function reply(args) {
         ? cur.kind
         : "working",
     );
-    if (from) await setReact(from.channelId, from.msgId, "clear");
+    // Clear wherever the status was (an earlier card may be gone) and the item's own 🤔 as well.
+    for (const at of [from, { channelId: from.channelId, msgId: statusId }])
+      if (at.channelId && at.msgId !== last.id)
+        await setReact(at.channelId, at.msgId, "clear").catch(() => null);
     mutate((s1) => {
       s1.statusOn = {
         ...s1.statusOn,
