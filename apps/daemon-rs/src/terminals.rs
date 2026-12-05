@@ -19,6 +19,118 @@ struct ResizePayload {
     cols: u16,
 }
 
+/// What a terminal runs: the program and its argv.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+/// Host facts the launch resolution depends on, so tests can fake any platform.
+pub struct HostShell<'a> {
+    pub windows: bool,
+    pub shell: Option<String>,
+    pub comspec: Option<String>,
+    pub find_executable: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl HostShell<'_> {
+    fn default_shell(&self) -> String {
+        if self.windows {
+            self.comspec
+                .clone()
+                .unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".to_string())
+        } else {
+            self.shell.clone().unwrap_or_else(|| "/bin/sh".to_string())
+        }
+    }
+}
+
+fn quote_posix_word(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// Resolves a `create_terminal_request` into a launch. An explicit `command`
+/// wins; otherwise a `startCommand` runs in the host's shell, which stays open
+/// afterwards (Unix: `$SHELL -c '<cmd>\nexec $SHELL'`; Windows: PowerShell
+/// `-NoExit -Command`, else `cmd /K`); otherwise a plain shell.
+pub fn resolve_launch(
+    command: Option<&str>,
+    args: &[String],
+    start_command: Option<&str>,
+    host: &HostShell<'_>,
+) -> Launch {
+    if let Some(command) = command.filter(|c| !c.is_empty()) {
+        return Launch {
+            command: command.to_string(),
+            args: args.to_vec(),
+        };
+    }
+    let Some(start) = start_command.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Launch {
+            command: host.default_shell(),
+            args: Vec::new(),
+        };
+    };
+    if host.windows {
+        for candidate in ["pwsh", "powershell"] {
+            if let Some(path) = (host.find_executable)(candidate) {
+                return Launch {
+                    command: path,
+                    args: vec![
+                        "-NoLogo".into(),
+                        "-NoExit".into(),
+                        "-Command".into(),
+                        start.to_string(),
+                    ],
+                };
+            }
+        }
+        return Launch {
+            command: host.default_shell(),
+            args: vec!["/K".into(), start.to_string()],
+        };
+    }
+    let shell = host.default_shell();
+    // A newline rather than `;` so a trailing `&` or `# comment` cannot swallow the exec.
+    let script = format!("{start}\nexec {}", quote_posix_word(&shell));
+    Launch {
+        command: shell,
+        args: vec!["-c".into(), script],
+    }
+}
+
+/// Searches PATH for `name`, trying `.exe` on Windows.
+fn find_on_path(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    std::env::split_paths(&path)
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|candidate| candidate.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// [`resolve_launch`] against the running host.
+pub fn resolve_launch_for_host(
+    command: Option<&str>,
+    args: &[String],
+    start_command: Option<&str>,
+) -> Launch {
+    let host = HostShell {
+        windows: cfg!(windows),
+        shell: std::env::var("SHELL").ok().filter(|s| !s.is_empty()),
+        comspec: std::env::var("ComSpec")
+            .or_else(|_| std::env::var("COMSPEC"))
+            .ok(),
+        find_executable: &find_on_path,
+    };
+    resolve_launch(command, args, start_command, &host)
+}
+
 pub struct Terminals {
     sessions: HashMap<u8, Arc<PtySession>>,
     /// terminalId -> slot, so subscribe can find the session create made.
@@ -48,11 +160,12 @@ impl Terminals {
         cwd: Option<&str>,
         rows: u16,
         cols: u16,
+        launch: &Launch,
     ) -> anyhow::Result<(String, u8)> {
         let slot = self
             .free_slot()
             .ok_or_else(|| anyhow::anyhow!("no free terminal slots"))?;
-        self.open(slot, cwd, rows, cols)?;
+        self.open(slot, cwd, rows, cols, launch)?;
         let id = format!("rs-{}", uuid::Uuid::new_v4());
         self.by_id.insert(id.clone(), slot);
         Ok((id, slot))
@@ -66,18 +179,18 @@ impl Terminals {
         self.by_id.get(terminal_id).copied()
     }
 
-    /// Starts a shell on `slot`, replacing any session already there.
+    /// Starts `launch` on `slot`, replacing any session already there.
     pub fn open(
         &mut self,
         slot: u8,
         cwd: Option<&str>,
         rows: u16,
         cols: u16,
+        launch: &Launch,
     ) -> anyhow::Result<()> {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         let session = PtySession::spawn(Spawn {
-            command: &shell,
-            args: &[],
+            command: &launch.command,
+            args: &launch.args,
             cwd,
             rows,
             cols,
@@ -161,6 +274,116 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn shell() -> Launch {
+        resolve_launch_for_host(None, &[], None)
+    }
+
+    fn unix_host<'a>(find: &'a dyn Fn(&str) -> Option<String>) -> HostShell<'a> {
+        HostShell {
+            windows: false,
+            shell: Some("/bin/zsh".into()),
+            comspec: None,
+            find_executable: find,
+        }
+    }
+
+    fn windows_host<'a>(find: &'a dyn Fn(&str) -> Option<String>) -> HostShell<'a> {
+        HostShell {
+            windows: true,
+            shell: None,
+            comspec: Some(r"C:\Windows\cmd.exe".into()),
+            find_executable: find,
+        }
+    }
+
+    #[test]
+    fn explicit_command_and_args_are_honoured() {
+        let none = |_: &str| None;
+        let launch = resolve_launch(
+            Some("htop"),
+            &["-d".into(), "5".into()],
+            Some("ignored"),
+            &unix_host(&none),
+        );
+        assert_eq!(
+            launch,
+            Launch {
+                command: "htop".into(),
+                args: vec!["-d".into(), "5".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn no_command_opens_the_plain_host_shell() {
+        let none = |_: &str| None;
+        assert_eq!(
+            resolve_launch(None, &[], Some("  "), &unix_host(&none)),
+            Launch {
+                command: "/bin/zsh".into(),
+                args: vec![]
+            }
+        );
+        assert_eq!(
+            resolve_launch(None, &[], None, &windows_host(&none)).command,
+            r"C:\Windows\cmd.exe"
+        );
+    }
+
+    #[test]
+    fn unix_start_command_runs_in_shell_then_execs_it() {
+        let none = |_: &str| None;
+        let launch = resolve_launch(None, &[], Some("npm run dev &"), &unix_host(&none));
+        assert_eq!(launch.command, "/bin/zsh");
+        assert_eq!(
+            launch.args,
+            vec![
+                "-c".to_string(),
+                "npm run dev &\nexec '/bin/zsh'".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_start_command_prefers_powershell_then_cmd() {
+        let pwsh = |name: &str| (name == "pwsh").then(|| r"C:\pwsh.exe".to_string());
+        let launch = resolve_launch(None, &[], Some("npm run dev"), &windows_host(&pwsh));
+        assert_eq!(launch.command, r"C:\pwsh.exe");
+        assert_eq!(
+            launch.args,
+            ["-NoLogo", "-NoExit", "-Command", "npm run dev"]
+        );
+
+        let legacy = |name: &str| (name == "powershell").then(|| r"C:\powershell.exe".to_string());
+        assert_eq!(
+            resolve_launch(None, &[], Some("x"), &windows_host(&legacy)).command,
+            r"C:\powershell.exe"
+        );
+
+        let none = |_: &str| None;
+        let launch = resolve_launch(None, &[], Some("npm run dev"), &windows_host(&none));
+        assert_eq!(launch.command, r"C:\Windows\cmd.exe");
+        assert_eq!(launch.args, ["/K", "npm run dev"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_command_output_streams_and_the_shell_stays_open() {
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut terminals = Terminals::new(tx);
+        let launch = resolve_launch_for_host(None, &[], Some("echo START_RAN"));
+        terminals.open(1, Some("/tmp"), 24, 80, &launch).unwrap();
+        assert!(collect_output(&mut rx, "START_RAN").await);
+        // The exec'd shell keeps accepting input after the command finished.
+        assert!(
+            terminals
+                .handle(TerminalOpcode::Input, 1, b"echo STILL_OPEN\n")
+                .await
+        );
+        assert!(collect_output(&mut rx, "STILL_OPEN").await);
+        terminals.close_all();
+    }
+
     async fn collect_output(rx: &mut mpsc::Receiver<Vec<u8>>, needle: &str) -> bool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut seen = Vec::new();
@@ -184,7 +407,7 @@ mod tests {
     async fn opens_a_shell_and_streams_output_as_frames() {
         let (tx, mut rx) = mpsc::channel(256);
         let mut terminals = Terminals::new(tx);
-        terminals.open(3, Some("/tmp"), 24, 80).unwrap();
+        terminals.open(3, Some("/tmp"), 24, 80, &shell()).unwrap();
 
         assert!(
             terminals
@@ -199,8 +422,8 @@ mod tests {
     async fn create_allocates_distinct_slots_and_resolves_ids() {
         let (tx, _rx) = mpsc::channel(256);
         let mut terminals = Terminals::new(tx);
-        let (first_id, first_slot) = terminals.create(Some("/tmp"), 24, 80).unwrap();
-        let (second_id, second_slot) = terminals.create(Some("/tmp"), 24, 80).unwrap();
+        let (first_id, first_slot) = terminals.create(Some("/tmp"), 24, 80, &shell()).unwrap();
+        let (second_id, second_slot) = terminals.create(Some("/tmp"), 24, 80, &shell()).unwrap();
         assert_ne!(first_slot, second_slot);
         assert_eq!(terminals.slot_for(&first_id), Some(first_slot));
         assert_eq!(terminals.slot_for(&second_id), Some(second_slot));
@@ -223,7 +446,7 @@ mod tests {
     async fn resize_is_applied_and_bad_payloads_do_not_panic() {
         let (tx, _rx) = mpsc::channel(256);
         let mut terminals = Terminals::new(tx);
-        terminals.open(0, Some("/tmp"), 24, 80).unwrap();
+        terminals.open(0, Some("/tmp"), 24, 80, &shell()).unwrap();
 
         assert!(
             terminals
@@ -242,7 +465,7 @@ mod tests {
     async fn snapshot_requests_are_answered_with_a_snapshot_frame() {
         let (tx, mut rx) = mpsc::channel(256);
         let mut terminals = Terminals::new(tx);
-        terminals.open(1, Some("/tmp"), 24, 80).unwrap();
+        terminals.open(1, Some("/tmp"), 24, 80, &shell()).unwrap();
         terminals
             .handle(TerminalOpcode::Input, 1, b"echo SNAP\n")
             .await;

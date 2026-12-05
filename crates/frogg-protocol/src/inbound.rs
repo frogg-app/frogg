@@ -4130,6 +4130,8 @@ pub struct CreateTerminalRequest {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    #[serde(rename = "startCommand", skip_serializing_if = "Option::is_none")]
+    pub start_command: Option<String>,
     #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

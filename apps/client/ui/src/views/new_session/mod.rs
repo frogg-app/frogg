@@ -238,17 +238,26 @@ impl Draft {
     }
 }
 
-/// A terminal's start command as the daemon's `command`/`args`: run through `sh -c`, then
-/// hand over to the user's shell so the terminal stays open. Empty means a plain shell.
-pub fn terminal_command(text: &str) -> (Option<String>, Option<Vec<String>>) {
+/// A terminal's start command as create-terminal options. A daemon advertising
+/// `terminalStartCommand` gets the raw line and wraps it for its own host shell; an older
+/// daemon gets the `sh -c` form, which hands over to the user's shell so the terminal stays
+/// open. Empty means a plain shell.
+pub fn terminal_command(text: &str, daemon_wraps: bool) -> CreateTerminalOptions {
     let cmd = text.trim();
     if cmd.is_empty() {
-        return (None, None);
+        return CreateTerminalOptions::default();
     }
-    (
-        Some("sh".into()),
-        Some(vec!["-c".into(), format!("{cmd}\nexec \"${{SHELL:-sh}}\"")]),
-    )
+    if daemon_wraps {
+        return CreateTerminalOptions {
+            start_command: Some(cmd.into()),
+            ..Default::default()
+        };
+    }
+    CreateTerminalOptions {
+        command: Some("sh".into()),
+        args: Some(vec!["-c".into(), format!("{cmd}\nexec \"${{SHELL:-sh}}\"")]),
+        ..Default::default()
+    }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -553,15 +562,16 @@ async fn submit(f: Form) {
             projects::add_project(&c, &cwd).await?;
         }
         if !agent {
-            let (command, args) = terminal_command(&f.command.get_untracked());
+            let launch = terminal_command(
+                &f.command.get_untracked(),
+                c.has_feature("terminalStartCommand"),
+            );
             let r = c
                 .create_terminal(
                     &cwd,
                     CreateTerminalOptions {
                         name: title.clone(),
-                        command,
-                        args,
-                        ..Default::default()
+                        ..launch
                     },
                 )
                 .await
@@ -1591,10 +1601,18 @@ mod tests {
 
     #[test]
     fn terminal_commands() {
-        assert_eq!(terminal_command("  "), (None, None));
-        let (c, a) = terminal_command(" npm run dev ");
-        assert_eq!(c.as_deref(), Some("sh"));
-        assert_eq!(a.unwrap()[1], "npm run dev\nexec \"${SHELL:-sh}\"");
+        let plain = terminal_command("  ", true);
+        assert!(plain.command.is_none() && plain.start_command.is_none());
+        let raw = terminal_command(" npm run dev ", true);
+        assert_eq!(raw.start_command.as_deref(), Some("npm run dev"));
+        assert!(raw.command.is_none() && raw.args.is_none());
+        let legacy = terminal_command(" npm run dev ", false);
+        assert_eq!(legacy.command.as_deref(), Some("sh"));
+        assert!(legacy.start_command.is_none());
+        assert_eq!(
+            legacy.args.unwrap()[1],
+            "npm run dev\nexec \"${SHELL:-sh}\""
+        );
     }
 
     #[test]

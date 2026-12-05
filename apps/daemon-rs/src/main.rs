@@ -924,7 +924,23 @@ fn native_terminal_reply(
             let rows = size.and_then(|s| s.get("rows")?.as_u64()).unwrap_or(24) as u16;
             let cols = size.and_then(|s| s.get("cols")?.as_u64()).unwrap_or(80) as u16;
 
-            let payload = match terminals.create(cwd, rows, cols) {
+            let str_field = |key: &str| message.get(key).and_then(|v| v.as_str());
+            let args: Vec<String> = message
+                .get("args")
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let launch = terminals::resolve_launch_for_host(
+                str_field("command"),
+                &args,
+                str_field("startCommand"),
+            );
+
+            let payload = match terminals.create(cwd, rows, cols, &launch) {
                 Ok((id, _slot)) => json!({
                     "terminal": {
                         "id": id,

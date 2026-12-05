@@ -9217,6 +9217,9 @@
                     "type": "string"
                   }
                 },
+                "startCommand": {
+                  "type": "string"
+                },
                 "providerAccountId": {
                   "type": "string"
                 },

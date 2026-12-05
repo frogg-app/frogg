@@ -34,6 +34,7 @@ import {
 import type { TerminalSession } from "./terminal.js";
 import type { TerminalManager, TerminalsChangedEvent } from "./terminal-manager.js";
 import { applyTerminalSize } from "./terminal-size-ownership.js";
+import { resolveTerminalStartCommand } from "./terminal-start-command.js";
 import type { TerminalActivity } from "@frogg/protocol/terminal-activity";
 import { terminalSubscriptionKey } from "@frogg/protocol/terminal-subscription-key";
 
@@ -90,6 +91,8 @@ export interface TerminalSessionControllerOptions {
   // command the daemon applies to the PTY. The client only ever names an account
   // id; it never supplies an env map.
   resolveProviderAccountLaunch?: (accountId: string) => ProviderAccountLaunch | null;
+  // Wraps a raw start command for the host shell. Injectable for tests.
+  resolveStartCommand?: (startCommand: string) => Promise<{ command: string; args: string[] }>;
 }
 
 export interface ProviderAccountLaunch {
@@ -146,6 +149,9 @@ export class TerminalSessionController {
   private readonly resolveProviderAccountLaunch:
     | ((accountId: string) => ProviderAccountLaunch | null)
     | undefined;
+  private readonly resolveStartCommand: (
+    startCommand: string,
+  ) => Promise<{ command: string; args: string[] }>;
   private readonly terminalSizeOwner = {};
 
   // A subscription is scoped to a (cwd, workspaceId) pair, keyed by
@@ -175,6 +181,8 @@ export class TerminalSessionController {
       (async () => (await this.listTerminalWorkspaceRefs()).map((workspace) => workspace.cwd));
     this.clientSupportsWrapReflow = options.clientSupportsWrapReflow ?? (() => false);
     this.resolveProviderAccountLaunch = options.resolveProviderAccountLaunch;
+    this.resolveStartCommand =
+      options.resolveStartCommand ?? ((startCommand) => resolveTerminalStartCommand(startCommand));
     this.getClientBufferedAmount = options.getClientBufferedAmount ?? (() => 0);
   }
 
@@ -279,7 +287,10 @@ export class TerminalSessionController {
     }
   }
 
-  killTerminalForClose(terminalId: string): { terminalId: string; success: boolean } {
+  killTerminalForClose(terminalId: string): {
+    terminalId: string;
+    success: boolean;
+  } {
     if (!this.terminalManager) {
       return { terminalId, success: false };
     }
@@ -490,7 +501,9 @@ export class TerminalSessionController {
       return [];
     }
 
-    const terminals = await this.terminalManager.getTerminals(cwd, { workspaceId });
+    const terminals = await this.terminalManager.getTerminals(cwd, {
+      workspaceId,
+    });
     const workspaceRoots = await this.listTerminalWorkspaceRoots();
     if (workspaceRoots.length === 0) {
       return terminals;
@@ -596,8 +609,13 @@ export class TerminalSessionController {
 
       // With an account but no explicit command, run the provider's interactive
       // login command so the user can sign that account in.
-      const command = msg.command ?? accountLaunch?.loginCommand.command;
-      const args = msg.command ? msg.args : (accountLaunch?.loginCommand.args ?? msg.args);
+      let command = msg.command ?? accountLaunch?.loginCommand.command;
+      let args = msg.command ? msg.args : (accountLaunch?.loginCommand.args ?? msg.args);
+      // A raw start command runs in the host's own shell, which stays open after it.
+      const startCommand = msg.startCommand?.trim();
+      if (!msg.command && startCommand) {
+        ({ command, args } = await this.resolveStartCommand(startCommand));
+      }
 
       const session = await this.terminalManager.createTerminal({
         cwd: msg.cwd,
@@ -963,7 +981,9 @@ export class TerminalSessionController {
         }
         activeStream.outputCoalescer.handle(message.data);
       },
-      { initialSnapshot: resolveTerminalSubscriptionSnapshotMode(options?.restore) },
+      {
+        initialSnapshot: resolveTerminalSubscriptionSnapshotMode(options?.restore),
+      },
     );
     return slot;
   }

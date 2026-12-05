@@ -2186,6 +2186,8 @@ export class VoiceAssistantWebSocketServer {
         ciJobLogs: true,
         // COMPAT(directoryZip): added in v1.6.14, remove gate after 2027-10-15.
         directoryZip: true,
+        // COMPAT(terminalStartCommand): added in v1.6.14, remove gate after 2027-12-05.
+        terminalStartCommand: true,
         // COMPAT(hostResources): added in v1.6.0, remove gate after 2027-09-26.
         ...this.hostResourcesFeature(),
         // COMPAT(skillsManagement): added in v1.6.6, remove gate after 2027-09-27.

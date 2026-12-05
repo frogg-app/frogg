@@ -98,6 +98,10 @@ pub struct CreateTerminalOptions {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// A raw command line the daemon wraps for its host shell, leaving the shell open
+    /// afterwards. Only for daemons advertising `features.terminalStartCommand`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     /// `{ rows, cols }`.

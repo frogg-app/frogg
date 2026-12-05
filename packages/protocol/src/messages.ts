@@ -3617,6 +3617,11 @@ export const CreateTerminalRequestSchema = z.object({
   agentId: z.string().optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
+  // COMPAT(terminalStartCommand): added in v1.6.14. A raw shell command line the
+  // daemon runs in the host's own shell, leaving an interactive shell open after it
+  // (Unix: `$SHELL -c '<cmd>; exec $SHELL'`; Windows: PowerShell -NoExit, else cmd /K).
+  // Ignored when `command` is set. Gate on features.terminalStartCommand.
+  startCommand: z.string().optional(),
   // Run the terminal under a provider account's config directory. The daemon
   // resolves the account server-side and applies its env overlay to the PTY;
   // clients never supply an env map. With no `command`, the capability's
@@ -4457,6 +4462,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(directoryZip): added in v1.6.14, remove after 2027-10-15.
         // fs.directory.zip.request is available.
         directoryZip: z.boolean().optional(),
+        // COMPAT(terminalStartCommand): added in v1.6.14, remove after 2027-12-05.
+        // create_terminal_request honours startCommand, wrapped for the host shell.
+        terminalStartCommand: z.boolean().optional(),
         // COMPAT(ciRunWatch): added in v1.6.14, remove after 2027-11-25.
         // checkout.ci.watch_runs / unwatch_runs and the watched_runs.update push.
         ciRunWatch: z.boolean().optional(),

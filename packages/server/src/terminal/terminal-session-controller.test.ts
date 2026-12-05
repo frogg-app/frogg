@@ -76,7 +76,10 @@ describe("terminal-session-controller restore", () => {
       onActivityChange: () => vi.fn(),
       getSize: () => ({ rows: 1, cols: 80 }),
       getState: () => terminalState("restore-before"),
-      getStateSnapshot: () => ({ state: terminalState("restore-before"), revision: 1 }),
+      getStateSnapshot: () => ({
+        state: terminalState("restore-before"),
+        revision: 1,
+      }),
       getReplayPreamble: () => "\x1b[?1h\x1b[?2004h",
       getTitle: () => undefined,
       getActivity: () => null,
@@ -130,7 +133,11 @@ describe("terminal-session-controller restore", () => {
     await Promise.resolve();
     expect(terminalManager.getTerminalState).toHaveBeenCalledTimes(1);
 
-    terminalListener?.({ type: "output", data: "restore-after\n", revision: 2 });
+    terminalListener?.({
+      type: "output",
+      data: "restore-after\n",
+      revision: 2,
+    });
     snapshot.resolve({ state: terminalState("restore-before"), revision: 1 });
     await snapshot.promise;
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -314,7 +321,74 @@ describe("terminal-session-controller legacy terminal creation", () => {
     });
 
     expect(createTerminal).toHaveBeenCalledWith(
-      expect.objectContaining({ cwd: "/work/repo", workspaceId: "ws-1", rows: 55, cols: 136 }),
+      expect.objectContaining({
+        cwd: "/work/repo",
+        workspaceId: "ws-1",
+        rows: 55,
+        cols: 136,
+      }),
+    );
+  });
+
+  test("wraps startCommand for the host shell, and an explicit command wins", async () => {
+    const createTerminal = vi.fn(
+      async (options: Parameters<TerminalManager["createTerminal"]>[0]) =>
+        listSession({
+          id: "term-start",
+          name: options.name ?? "Terminal 1",
+          cwd: options.cwd,
+          workspaceId: options.workspaceId,
+        }),
+    );
+    const terminalManager = {
+      getTerminals: vi.fn(),
+      createTerminal,
+      subscribeTerminalsChanged: vi.fn(() => vi.fn()),
+      subscribeTerminalActivity: vi.fn(() => vi.fn()),
+      subscribeTerminalWorkspaceContributionChanged: vi.fn(() => vi.fn()),
+    } as unknown as TerminalManager;
+    const resolveStartCommand = vi.fn(async (startCommand: string) => ({
+      command: "/bin/zsh",
+      args: ["-c", `${startCommand}\nexec '/bin/zsh'`],
+    }));
+    const controller = new TerminalSessionController({
+      terminalManager,
+      emit: vi.fn(),
+      emitBinary: vi.fn(),
+      hasBinaryChannel: () => true,
+      isPathWithinRoot: isSameOrDescendantPath,
+      sessionLogger: createLogger(),
+      listTerminalWorkspaceRefs: async () => [],
+      resolveStartCommand,
+    });
+
+    await controller.dispatch({
+      type: "create_terminal_request",
+      cwd: "/work/repo",
+      workspaceId: "ws-1",
+      startCommand: "  npm run dev ",
+      requestId: "req-start",
+    });
+    expect(resolveStartCommand).toHaveBeenCalledWith("npm run dev");
+    expect(createTerminal).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        command: "/bin/zsh",
+        args: ["-c", "npm run dev\nexec '/bin/zsh'"],
+      }),
+    );
+
+    await controller.dispatch({
+      type: "create_terminal_request",
+      cwd: "/work/repo",
+      workspaceId: "ws-1",
+      command: "htop",
+      args: [],
+      startCommand: "ignored",
+      requestId: "req-explicit",
+    });
+    expect(resolveStartCommand).toHaveBeenCalledTimes(1);
+    expect(createTerminal).toHaveBeenLastCalledWith(
+      expect.objectContaining({ command: "htop", args: [] }),
     );
   });
 
@@ -386,7 +460,11 @@ describe("terminal-session-controller legacy terminal creation", () => {
       listTerminalWorkspaceRefs: async () => [],
     });
 
-    await controller.dispatch({ type: "create_terminal_request", cwd: "/tmp", requestId: "r" });
+    await controller.dispatch({
+      type: "create_terminal_request",
+      cwd: "/tmp",
+      requestId: "r",
+    });
 
     expect(createTerminal).not.toHaveBeenCalled();
     expect(outboundMessages[0]).toMatchObject({
@@ -437,7 +515,10 @@ describe("terminal-session-controller wrap-flag gating", () => {
       killAndWait: vi.fn(),
     };
     const getTerminalState = vi.fn(() =>
-      Promise.resolve<TerminalStateSnapshot>({ state: terminalState("hello"), revision: 1 }),
+      Promise.resolve<TerminalStateSnapshot>({
+        state: terminalState("hello"),
+        revision: 1,
+      }),
     );
     const terminalManager = {
       getTerminals: vi.fn(),
@@ -551,7 +632,14 @@ describe("terminal-session-controller subdirectory aggregation", () => {
 
     changedListener?.({
       cwd: subdirCwd,
-      terminals: [{ id: "subdir-term", name: "Mobile", cwd: subdirCwd, workspaceId: "ws-test" }],
+      terminals: [
+        {
+          id: "subdir-term",
+          name: "Mobile",
+          cwd: subdirCwd,
+          workspaceId: "ws-test",
+        },
+      ],
     });
     await flushMicrotasks();
 
@@ -561,8 +649,18 @@ describe("terminal-session-controller subdirectory aggregation", () => {
         payload: {
           cwd: rootCwd,
           terminals: [
-            { id: "root-term", name: "Terminal 1", workspaceId: "ws-test", activity: null },
-            { id: "subdir-term", name: "Mobile", workspaceId: "ws-test", activity: null },
+            {
+              id: "root-term",
+              name: "Terminal 1",
+              workspaceId: "ws-test",
+              activity: null,
+            },
+            {
+              id: "subdir-term",
+              name: "Mobile",
+              workspaceId: "ws-test",
+              activity: null,
+            },
           ],
         },
       },
@@ -572,7 +670,11 @@ describe("terminal-session-controller subdirectory aggregation", () => {
   test("keeps nested workspace terminals out of the parent workspace terminal list", async () => {
     const rootCwd = "/work/repo";
     const worktreeCwd = "/work/repo/.dev/frogg-home/worktrees/hash/feature-a";
-    const rootTerminal = listSession({ id: "root-term", name: "Terminal 1", cwd: rootCwd });
+    const rootTerminal = listSession({
+      id: "root-term",
+      name: "Terminal 1",
+      cwd: rootCwd,
+    });
     const worktreeTerminal = listSession({
       id: "worktree-term",
       name: "Feature",
@@ -626,7 +728,12 @@ describe("terminal-session-controller subdirectory aggregation", () => {
         payload: {
           cwd: rootCwd,
           terminals: [
-            { id: "root-term", name: "Terminal 1", workspaceId: "ws-test", activity: null },
+            {
+              id: "root-term",
+              name: "Terminal 1",
+              workspaceId: "ws-test",
+              activity: null,
+            },
           ],
           requestId: "req-root",
         },
@@ -636,7 +743,12 @@ describe("terminal-session-controller subdirectory aggregation", () => {
         payload: {
           cwd: worktreeCwd,
           terminals: [
-            { id: "worktree-term", name: "Feature", workspaceId: "ws-test", activity: null },
+            {
+              id: "worktree-term",
+              name: "Feature",
+              workspaceId: "ws-test",
+              activity: null,
+            },
           ],
           requestId: "req-worktree",
         },
@@ -693,8 +805,16 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
     });
     controller.start();
 
-    controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-a" });
-    controller.dispatch({ type: "subscribe_terminals_request", cwd, workspaceId: "ws-b" });
+    controller.dispatch({
+      type: "subscribe_terminals_request",
+      cwd,
+      workspaceId: "ws-a",
+    });
+    controller.dispatch({
+      type: "subscribe_terminals_request",
+      cwd,
+      workspaceId: "ws-b",
+    });
     await expect(controller.hasDirectorySubscription({ cwd, workspaceId: "ws-a" })).resolves.toBe(
       true,
     );
@@ -705,7 +825,11 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
     outboundMessages.length = 0;
 
     // Tearing down workspace B must not drop workspace A's live subscription.
-    controller.dispatch({ type: "unsubscribe_terminals_request", cwd, workspaceId: "ws-b" });
+    controller.dispatch({
+      type: "unsubscribe_terminals_request",
+      cwd,
+      workspaceId: "ws-b",
+    });
     await expect(controller.hasDirectorySubscription({ cwd, workspaceId: "ws-a" })).resolves.toBe(
       true,
     );
@@ -713,7 +837,10 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
       false,
     );
 
-    changedListener?.({ cwd, terminals: [{ id: "a", name: "A", cwd, workspaceId: "ws-a" }] });
+    changedListener?.({
+      cwd,
+      terminals: [{ id: "a", name: "A", cwd, workspaceId: "ws-a" }],
+    });
     await flushMicrotasks();
 
     expect(outboundMessages).toEqual([
@@ -745,7 +872,11 @@ describe("terminal-session-controller backpressure snapshot fallback", () => {
         // Legacy stream: a snapshot arrives on subscribe (one Snapshot frame),
         // after which output streams through the coalescer as Output frames.
         queueMicrotask(() =>
-          listener({ type: "snapshot", state: terminalState("live"), revision: 1 }),
+          listener({
+            type: "snapshot",
+            state: terminalState("live"),
+            revision: 1,
+          }),
         );
         return vi.fn();
       },
@@ -768,7 +899,10 @@ describe("terminal-session-controller backpressure snapshot fallback", () => {
       registerCwdEnv: vi.fn(),
       getTerminal: vi.fn(() => terminal),
       getTerminalState: vi.fn(() =>
-        Promise.resolve<TerminalStateSnapshot>({ state: terminalState("live"), revision: 1 }),
+        Promise.resolve<TerminalStateSnapshot>({
+          state: terminalState("live"),
+          revision: 1,
+        }),
       ),
       setTerminalTitle: vi.fn(),
       killTerminal: vi.fn(),
