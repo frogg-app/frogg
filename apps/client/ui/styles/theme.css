@@ -34,6 +34,14 @@
   --cyan-wash3: rgba(148, 180, 232, 0.28);
   --cyan-dim: #7b95c0;
   --mint-dim: #74ab86;
+  /* Host accents (sessions sidebar): built from the cool accents so every theme gets a set that
+     stays clear of the amber/coral attention colours. Indexed by `host_color`. */
+  --host-1: var(--cyan);
+  --host-2: var(--violet);
+  --host-3: var(--mint);
+  --host-4: color-mix(in oklch, var(--cyan) 50%, var(--mint));
+  --host-5: color-mix(in oklch, var(--cyan) 50%, var(--violet));
+  --host-6: color-mix(in oklch, var(--violet) 55%, var(--text));
 
   /* ---- Shape, type, depth and motion tokens (THEMING.md). The defaults are the Bracket look
      (cut corners, glow); a theme overrides any of them through `ThemeDef::tokens`. ---- */

@@ -1376,3 +1376,45 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Separate by host + Attention: items needing you float above the host sections, host first. */
+.attn-sec {
+  padding-bottom: 6px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.arow-line1 {
+  display: flex;
+  margin: 0 0 3px 18px;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: calc(11px * var(--text-scale));
+}
+.arow-host {
+  color: var(--hc, var(--muted));
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arow-dot {
+  color: var(--faint);
+}
+.arow-reason {
+  color: var(--amber);
+  white-space: nowrap;
+}
+.arow-reason.err {
+  color: var(--coral);
+}
+.arow-proj {
+  color: var(--faint);
+  font-size: calc(11px * var(--text-scale));
+}
+.host-head .host-ico {
+  display: inline-flex;
+  color: var(--hc, var(--muted));
+}
+.host-head .host-name {
+  color: color-mix(in srgb, var(--hc, var(--text)) 70%, var(--text));
+}

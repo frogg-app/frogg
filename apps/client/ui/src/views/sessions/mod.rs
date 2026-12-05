@@ -98,6 +98,20 @@ pub fn hue_of(name: &str, light: bool) -> String {
     )
 }
 
+/// Host accents defined in theme.css (`--host-1` ..).
+const HOST_COLORS: u32 = 6;
+
+/// A host's stable accent, as a CSS colour: its id hashed (FNV-1a) onto the theme's host palette.
+/// The single source for host colour; a per-host override setting would be consulted here first.
+pub fn host_color(id: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in id.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("var(--host-{})", h % HOST_COLORS + 1)
+}
+
 fn hue(name: &str) -> String {
     hue_of(name, crate::state::get().theme.scheme() == "light")
 }
@@ -202,6 +216,9 @@ struct Model {
     sections: Option<Vec<Section>>,
     /// Rows carry a host line (Show > Host, several hosts, not already named by a header).
     row_host: bool,
+    /// Separate by host with Group = Attention: rows needing you, listed above the host sections
+    /// (which then leave them out).
+    attention: Vec<Item>,
     /// Keys of the rows that draw their workspace's diff stat.
     diff_rows: HashSet<String>,
 }
@@ -471,9 +488,22 @@ fn model(needle: &str) -> Model {
     }
     let diff_rows = first_of_workspace(&groups);
     let active_id = active.clone().unwrap_or_default();
-    let sections = (prefs.by_host && !chats)
+    let mut sections = (prefs.by_host && !chats)
         .then(|| split_by_host(&groups, &active_id, &host_name))
         .filter(|s| s.len() > 1);
+    let mut attention = Vec::new();
+    if sections.is_some() && prefs.group == "attention" {
+        let urgent = |g: &Group| g.key == Bucket::Needs.id() || g.key == Bucket::Failed.id();
+        attention = groups
+            .iter()
+            .filter(|g| urgent(g))
+            .flat_map(|g| g.list.iter().cloned())
+            .collect();
+        if !attention.is_empty() {
+            let rest: Vec<Group> = groups.iter().filter(|g| !urgent(g)).cloned().collect();
+            sections = Some(split_by_host(&rest, &active_id, &host_name));
+        }
+    }
     // The host is named once: sections and project headers already say it, so rows repeat it
     // only in groupings that do not (attention, labels), and only when several hosts list.
     let host_shown = sections.is_some() || (prefs.group == "project" && !chats);
@@ -483,6 +513,7 @@ fn model(needle: &str) -> Model {
         total,
         sections,
         row_host: prefs.show.host && !host_shown && multi_host,
+        attention,
         diff_rows,
     }
 }
@@ -612,11 +643,14 @@ pub fn SessionList() -> impl IntoView {
                     </div>
                     <div class="panel-scroll">
                         {move || match m.with(|m| m.sections.clone()) {
-                            Some(secs) => secs
-                                .into_iter()
-                                .map(|sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> })
-                                .collect_view()
-                                .into_any(),
+                            Some(secs) => view! {
+                                <AttentionView m=m on_menu=on_menu />
+                                {secs
+                                    .into_iter()
+                                    .map(|sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> })
+                                    .collect_view()}
+                            }
+                            .into_any(),
                             None => view! {
                                 <For
                                     each=move || m.get().groups
@@ -752,6 +786,41 @@ fn ProjectTag(name: String) -> impl IntoView {
     }
 }
 
+/// Separate by host + Attention: what needs you, from every host, above the host sections. Each
+/// row leads with its host (in the host's accent, matching its section header) and the reason.
+#[component]
+fn AttentionView(m: Memo<Model>, on_menu: Callback<(String, At)>) -> impl IntoView {
+    let list = Memo::new(move |_| m.with(|m| m.attention.clone()));
+    let row_host = Signal::derive(|| false);
+    view! {
+        <Show when=move || list.with(|l| !l.is_empty())>
+            <div class="sgroup attn-sec">
+                <div class="sgroup-head">
+                    <span class="sgroup-text"><span class="t-label">"Needs attention"</span></span>
+                    <span class="t-mono group-count">{move || list.with(Vec::len)}</span>
+                </div>
+                <For
+                    each=move || list.get()
+                    key=|x| x.key()
+                    children=move |x| {
+                        let key = x.key();
+                        let k2 = key.clone();
+                        let item = Memo::new(move |_| {
+                            m.with(|m| m.attention.iter().find(|y| y.key() == key).cloned())
+                        });
+                        let host = x.host.clone();
+                        let show_diff = Signal::derive(move || m.with(|m| m.diff_rows.contains(&k2)));
+                        view! {
+                            <Row item=item fallback=x chat=false row_host=row_host host=host
+                                in_project=false show_diff=show_diff on_menu=on_menu lead=true />
+                        }
+                    }
+                />
+            </div>
+        </Show>
+    }
+}
+
 #[component]
 fn HostSectionView(
     sec: Section,
@@ -776,16 +845,18 @@ fn HostSectionView(
         })
     };
     let groups = StoredValue::new(sec.groups);
+    let hc = format!("--hc:{}", host_color(&sec.key));
     view! {
         <div class="host-sec">
             <button
                 class="host-head"
+                style=hc
                 aria-expanded=move || open().to_string()
                 aria-label=format!("{}, {} sessions", sec.name, sec.count)
                 on:click=toggle
             >
                 <span class="host-chev" class:open=open><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
-                <Icon ico=Ico::Server size=12.0 class="muted" />
+                <span class="host-ico"><Icon ico=Ico::Server size=12.0 /></span>
                 <span class="host-name">{sec.name.clone()}</span>
                 <span class="t-mono group-count">{sec.count}</span>
             </button>
@@ -862,6 +933,9 @@ fn Row(
     /// Draw the workspace diff stat (only its first row in a group does).
     show_diff: Signal<bool>,
     on_menu: Callback<(String, At)>,
+    /// Lead with a host line (host icon and name in its accent, then why it needs you).
+    #[prop(optional)]
+    lead: bool,
 ) -> impl IntoView {
     let app = crate::state::get();
     let d = projects::get();
@@ -937,6 +1011,39 @@ fn Row(
             on:touchmove=move |_| { if let Some(h) = press_timer.get_value() { h.clear(); } }
         >
             <Brackets on=selected />
+            {lead.then(|| {
+                let hid = host.get_value().or_else(|| app.active_host()).unwrap_or_default();
+                let name = host
+                    .get_value()
+                    .and_then(|h| app.hosts.find(&h))
+                    .or_else(|| app.hosts.active())
+                    .map(|h| h.name)
+                    .unwrap_or_else(|| "host".into());
+                let reason = move || {
+                    let x = it();
+                    if bucket_of(&x.s.agent) == Bucket::Failed {
+                        return ("error", true);
+                    }
+                    let kind = x
+                        .s
+                        .first_permission()
+                        .and_then(|p| p.get("kind").and_then(|v| v.as_str()).map(str::to_owned));
+                    (match kind.as_deref() {
+                        Some("question") => "question",
+                        Some("plan") => "plan ready",
+                        Some(_) => "permission",
+                        None => "waiting",
+                    }, false)
+                };
+                view! {
+                    <div class="arow-line1" style=format!("--hc:{}", host_color(&hid))>
+                        <span class="host-ico arow-host"><Icon ico=Ico::Server size=10.0 /></span>
+                        <span class="t-mono arow-host">{name}</span>
+                        <span class="arow-dot">"·"</span>
+                        <span class="arow-reason" class:err=move || reason().1>{move || reason().0}</span>
+                    </div>
+                }
+            })}
             <div class="srow2-top">
                 <span class="srow2-glyph">
                     {move || if chat {
