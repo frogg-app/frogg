@@ -7584,7 +7584,8 @@ export class Session {
           agentId,
           prompt,
           messageId: msg.messageId,
-          activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
+          // Steer by default: an interrupt cancels the turn and its background subagents.
+          activeTurnBehavior: msg.activeTurnBehavior ?? "steer",
           runOptions: this.withMessageSender(undefined),
           clearPendingPermissions: true,
           logger: this.sessionLogger,

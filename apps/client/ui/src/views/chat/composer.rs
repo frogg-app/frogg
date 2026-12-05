@@ -290,10 +290,14 @@ pub async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
 /// Sends a message with its attachments: images inline, uploaded files and fork context as
 /// `attachments[]`. Also the held-message send in `session_state`.
 pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(), String> {
-    let client = crate::state::get()
-        .conn
-        .client()
-        .ok_or("Not connected to a host")?;
+    let app = crate::state::get();
+    let client = app.conn.client().ok_or("Not connected to a host")?;
+    // A send while a turn runs steers it unless the user chose Interrupt. Interrupting cancels the
+    // turn and every background subagent it started; the daemon has no queue mode, so Queue steers.
+    let busy = match app.prefs.get_untracked::<String>("busyEnter").as_str() {
+        "interrupt" => "interrupt",
+        _ => "steer",
+    };
     let images: Vec<Value> = atts
         .iter()
         .filter_map(|a| match &a.kind {
@@ -339,6 +343,7 @@ pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(),
                 message_id: Some(message_id),
                 images: (!images.is_empty()).then_some(Value::Array(images)),
                 attachments: (!files.is_empty()).then_some(Value::Array(files)),
+                active_turn_behavior: Some(busy.into()),
                 ..Default::default()
             },
         )
