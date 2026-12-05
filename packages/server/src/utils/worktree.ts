@@ -1101,10 +1101,16 @@ export async function deleteFroggWorktree({
   const resolvedWorktree =
     ownership.allowed && ownership.worktreePath ? ownership.worktreePath : resolvedRequested;
 
-  const relativeWorktreePath = getRealpathAwareRelativePath(
-    resolvedWorktreesRoot,
-    resolvedWorktree,
-  );
+  let relativeWorktreePath = getRealpathAwareRelativePath(resolvedWorktreesRoot, resolvedWorktree);
+  // Flat layout: the worktree sits directly at worktrees/<slug>, which is also
+  // what getFroggWorktreesRoot resolves to. Ownership was already proven, so
+  // measure against the parent instead of refusing.
+  if (relativeWorktreePath === "" && ownership.allowed) {
+    relativeWorktreePath = getRealpathAwareRelativePath(
+      dirname(resolvedWorktreesRoot),
+      resolvedWorktree,
+    );
+  }
   if (relativeWorktreePath === null || relativeWorktreePath === "") {
     throw new Error("Refusing to delete a worktree this app did not create");
   }

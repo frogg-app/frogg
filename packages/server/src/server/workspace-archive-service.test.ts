@@ -215,7 +215,7 @@ describe("archiveByScope", () => {
       archivedWorkspaceIds: [workspaceId],
       removedDirectory: true,
     });
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true); // archive keeps the checkout; only build output is pruned;
   });
 
   test("workspace scope runs teardown while keeping a directory referenced by a sibling", async () => {
@@ -397,7 +397,7 @@ describe("archiveByScope", () => {
       archivedWorkspaceIds: [workspaceId],
       removedDirectory: true,
     });
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true); // archive keeps the checkout; only build output is pruned;
     expect(
       matchesWorkspaceCwd(readFileSync(path.join(repoDir, "nested-teardown.log"), "utf8")),
     ).toBe(true);
@@ -478,7 +478,7 @@ describe("archiveByScope", () => {
     );
     expect(result.archivedWorkspaceIds).toHaveLength(3);
     expect(result.removedDirectory).toBe(true);
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true); // archive keeps the checkout; only build output is pruned;
     expect(readFileSync(path.join(repoDir, "root-scope-teardown.log"), "utf8")).toBe("ok");
     expect(readFileSync(path.join(repoDir, "nested-scope-teardown.log"), "utf8")).toBe("ok");
   });
@@ -586,7 +586,7 @@ describe("archiveByScope", () => {
       archivedWorkspaceIds: [],
       removedDirectory: true,
     });
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
   test("marks archiving, emits an upsert carrying the archiving state, then clears it and emits a remove", async () => {
@@ -726,7 +726,7 @@ describe("archiveByScope", () => {
     expect(result.archivedAgentIds).toContain(targetStoredAgentId);
     expect(result.archivedAgentIds).not.toContain(otherStoredAgentId);
     expect(deps.archivedSnapshotIds).toEqual([targetStoredAgentId]);
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
   test("archives the durable snapshot when an observed live agent closes before teardown", async () => {
@@ -789,7 +789,7 @@ describe("archiveByScope", () => {
     );
     expect(result.archivedWorkspaceIds).toHaveLength(3);
     expect(result.removedDirectory).toBe(true);
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 });
 
