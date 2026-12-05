@@ -173,7 +173,9 @@ Account names are lowercase slugs (`[a-z0-9-]`, no leading, trailing or doubled 
 because the name becomes the config directory's suffix. **Renaming** an account afterwards
 only changes its label, so a rename accepts any single-line text up to 64 characters — and it
 never moves or renames the directory, so the sign-in inside it survives. The provider's
-implicit **Default** account can be renamed too.
+implicit **Default** account can be renamed too. In the Frogg Next app, open **Manage** on any
+account row in **Settings → Accounts** to rename it; the account new agents use is marked
+**active** (**Make active** switches it).
 
 Sign an account in by opening a terminal for it: the daemon launches the provider's
 interactive login command with `CLAUDE_CONFIG_DIR` pointed at that account's directory, and

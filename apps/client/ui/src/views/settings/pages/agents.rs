@@ -724,6 +724,7 @@ fn AccountRow(
         .into_iter()
         .take(2)
         .collect();
+    let new_name = RwSignal::new(s(&account, "name"));
     let ctx = StoredValue::new((host_id, id, provider));
     let rpc = move |key: &'static str, req: &'static str, fields: Value| {
         let (h, _, _) = ctx.get_value();
@@ -734,6 +735,18 @@ fn AccountRow(
                 ns(&c, req, fields).await
             },
             move |_| reload.run(()),
+        );
+    };
+    let rename = move || {
+        let n = new_name.get_untracked().trim().to_owned();
+        if n.is_empty() {
+            return;
+        }
+        let (_, id, _) = ctx.get_value();
+        rpc(
+            "rename",
+            "provider.account.rename.request",
+            json!({ "accountId": id, "name": n }),
         );
     };
     let sign_in = Callback::new(move |_| {
@@ -752,7 +765,9 @@ fn AccountRow(
                 <div class="acct-text">
                     <span class="acct-name">
                         {s(&account, "name")}
-                        {active.then(|| view! { <Pill text="default" /> })}
+                        // "active", not "default": a provider's built-in account is itself
+                        // named "default" until renamed, so the old badge read as a duplicate.
+                        {active.then(|| view! { <Pill text="active" /> })}
                     </span>
                     <span class="set-row-hint ellipsis">{sub}</span>
                 </div>
@@ -775,10 +790,20 @@ fn AccountRow(
             <Show when=move || open.get()>
                 <div class="acct-manage m-enter">
                     <ErrorLine text=act.error />
+                    // Every account can be renamed, the built-in `default:<provider>` one
+                    // included; only the label changes, the config directory stays put.
+                    <div class="set-acts grow">
+                        <Input value=new_name placeholder="Account name" grow=true on_enter=Callback::new(move |_| rename()) />
+                        <Button
+                            label="Rename"
+                            disabled=Signal::derive(move || act.busy() || new_name.get().trim().is_empty())
+                            on_press=Callback::new(move |_| rename())
+                        />
+                    </div>
                     <Acts>
                         {(!active).then(|| view! {
                             <Button
-                                label="Make default"
+                                label="Make active"
                                 disabled=Signal::derive(move || act.busy())
                                 on_press=Callback::new(move |_| {
                                     let (_, id, p) = ctx.get_value();

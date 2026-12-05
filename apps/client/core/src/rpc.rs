@@ -471,7 +471,9 @@ impl DaemonClient {
         if let Some(e) = p.get("error").and_then(Value::as_str) {
             return Err(Error::Daemon(e.to_owned()));
         }
-        Ok(p.get("archivedAt").and_then(Value::as_str).map(str::to_owned))
+        Ok(p.get("archivedAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
     }
 
     /// Archived sessions with disk state and sizes (`server_info.features.archiveView`).
@@ -1894,6 +1896,21 @@ impl DaemonClient {
         self.ns(
             "provider.account.delete.request",
             json!({ "accountId": account_id }),
+            None,
+        )
+        .await
+    }
+
+    /// Renames an account's display name. Works for a provider's implicit
+    /// `default:<provider>` account too; nothing on disk moves.
+    pub async fn rename_provider_account(
+        &self,
+        account_id: &str,
+        name: &str,
+    ) -> Result<outbound::ProviderAccountRenameResponsePayload> {
+        self.ns(
+            "provider.account.rename.request",
+            json!({ "accountId": account_id, "name": name }),
             None,
         )
         .await
