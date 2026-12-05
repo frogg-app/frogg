@@ -8,6 +8,7 @@ import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
+  deleteFroggWorktree,
   isFroggOwnedWorktreeCwd,
   runWorktreeTeardownCommands,
   WorktreeTeardownError,
@@ -73,6 +74,12 @@ export interface ArchiveResult {
 export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
   requestId: string;
+  /**
+   * Remove the checkout instead of keeping it with build output pruned. Only for throwaway
+   * worktrees the daemon created itself (auto-archive after the first turn). Uncommitted state
+   * is still snapshotted to refs/frogg/archive/<id> first.
+   */
+  removeCheckout?: boolean;
 }
 
 export async function requireActiveWorkspaceForArchive(
@@ -348,7 +355,7 @@ async function archiveTargetRecords(
 
 async function maybeRemoveDirectory(
   dependencies: ArchiveDependencies,
-  request: Pick<ArchiveByScopeRequest, "requestId">,
+  request: Pick<ArchiveByScopeRequest, "requestId" | "removeCheckout">,
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
 ): Promise<boolean> {
@@ -413,7 +420,18 @@ async function maybeRemoveDirectory(
         );
       });
     }
-    await pruneBuildOutput(backing.path);
+    if (request.removeCheckout) {
+      await deleteFroggWorktree({
+        cwd: backing.mainRepoRoot,
+        worktreePath: backing.path,
+        teardownCwds: [],
+        worktreesRoot: backing.froggWorktreesRoot ?? undefined,
+        froggHome: dependencies.froggHome,
+        worktreesBaseRoot: dependencies.froggWorktreesBaseRoot,
+      });
+    } else {
+      await pruneBuildOutput(backing.path);
+    }
     dependencies.github.invalidate({ cwd: backing.path });
     return true;
   } catch (error) {

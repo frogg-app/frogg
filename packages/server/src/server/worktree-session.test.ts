@@ -1882,7 +1882,7 @@ describe("handleFroggWorktreeArchiveRequest worktree scope", () => {
 
     expect(archivedWorkspaceRecords).toContain(workspaceA);
     expect(archivedWorkspaceRecords).toContain(workspaceB);
-    expect(existsSync(sharedCwd)).toBe(false);
+    expect(existsSync(sharedCwd)).toBe(true); // archive keeps the checkout (build output pruned)
     expect(
       emitted.find((message) => message.type === "frogg_worktree_archive_response"),
     ).toMatchObject({
@@ -1955,7 +1955,7 @@ describe("handleFroggWorktreeArchiveRequest worktree scope", () => {
     );
 
     expect(archivedWorkspaceRecords).toEqual([workspaceId]);
-    expect(existsSync(created.worktreePath)).toBe(false);
+    expect(existsSync(created.worktreePath)).toBe(true); // archive keeps the checkout (build output pruned)
     expect(
       emitted.find((message) => message.type === "frogg_worktree_archive_response"),
     ).toMatchObject({
@@ -2127,7 +2127,7 @@ describe("handleFroggWorktreeArchiveRequest worktree scope", () => {
     });
 
     expect(archivedWorkspaceRecords).toEqual([workspaceB]);
-    expect(existsSync(sharedCwd)).toBe(false);
+    expect(existsSync(sharedCwd)).toBe(true); // archive keeps the checkout (build output pruned)
     expect(
       emitted.filter((message) => message.type === "frogg_worktree_archive_response"),
     ).toHaveLength(2);
