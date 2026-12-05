@@ -44,6 +44,12 @@ use windows::Shell;
 
 /// The pairing-link scheme this app registers (beside Frogg Next's `frogg-next`).
 pub const SCHEME: &str = "frogg-next";
+/// Every scheme the app opens: its own and the shared `frogg://` links (the site emits these).
+pub const SCHEMES: [&str; 2] = [SCHEME, "frogg"];
+
+fn is_app_link(url: &str) -> bool {
+    SCHEMES.iter().any(|s| url.starts_with(&format!("{s}:")))
+}
 /// Event carrying a deep link to the UI.
 pub const OPEN_URL_EVENT: &str = "frogg://open-url";
 /// Largest attachment `pick_files` reads into memory.
@@ -59,7 +65,7 @@ pub(crate) fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str) {
 
 /// Hands a pairing link to the main window (focusing it), or keeps it until the UI asks.
 fn deliver_link<R: Runtime>(app: &AppHandle<R>, url: String) {
-    if !url.starts_with(&format!("{SCHEME}:")) {
+    if !is_app_link(&url) {
         return;
     }
     *app.state::<Shell>().pending_link.lock().unwrap() = Some(url.clone());
@@ -384,7 +390,7 @@ pub fn run() {
     {
         builder = builder
             .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-                if let Some(link) = argv.iter().find(|a| a.starts_with(&format!("{SCHEME}:"))) {
+                if let Some(link) = argv.iter().find(|a| is_app_link(a)) {
                     deliver_link(app, link.clone());
                 } else if let Some(window) = app.get_webview_window("main") {
                     let _ = window.unminimize();
@@ -446,7 +452,7 @@ pub fn run() {
             let handle = app.handle().clone();
             // The link that launched the app (argv on Windows/Linux, the intent on Android).
             if let Ok(Some(urls)) = app.deep_link().get_current() {
-                if let Some(url) = urls.into_iter().find(|u| u.scheme() == SCHEME) {
+                if let Some(url) = urls.into_iter().find(|u| SCHEMES.contains(&u.scheme())) {
                     *handle.state::<Shell>().pending_link.lock().unwrap() = Some(url.to_string());
                 }
             }

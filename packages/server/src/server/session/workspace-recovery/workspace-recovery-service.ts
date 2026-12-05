@@ -1,3 +1,4 @@
+import { applyArchiveSnapshot } from "../../../utils/worktree-archive-disk.js";
 import { basename } from "node:path";
 
 import { createRealpathAwarePathMatcher } from "../../../utils/path.js";
@@ -65,6 +66,14 @@ export function createWorkspaceRecoveryService(deps: {
   getProject: (projectId: string) => Promise<PersistedProjectRecord | null>;
   isDirectory: (path: string) => Promise<boolean>;
   unarchiveWorkspace: (workspace: PersistedWorkspaceRecord) => Promise<void>;
+  /** Run frogg.json setup in the background after a restore (pruned or shelved checkout). */
+  startSetup?: (input: {
+    workspaceId: string;
+    repoRoot: string;
+    branch: string;
+    worktreePath: string;
+    workspaceCwd: string;
+  }) => void;
 }): WorkspaceRecoveryService {
   async function resolveRecovery(
     workspaceId: string,
@@ -146,17 +155,40 @@ export function createWorkspaceRecoveryService(deps: {
       throw new Error(resolved.message);
     }
 
+    const workspace = resolved.workspace;
+    let worktreePath = workspace.worktreeRoot ?? null;
     if (resolved.kind === "restore") {
-      await recreateArchivedWorktree(resolved.workspace, resolved.sourceRepoRoot);
+      worktreePath = await recreateArchivedWorktree(workspace, resolved.sourceRepoRoot);
+      // Bring back the uncommitted state captured when the checkout was shelved.
+      await applyArchiveSnapshot(worktreePath, workspace.workspaceId).catch(() => false);
     }
-    await deps.unarchiveWorkspace(resolved.workspace);
+    await deps.unarchiveWorkspace(workspace);
+    // Archive prunes build output and shelving drops the checkout, so either
+    // way dependencies need reinstalling. Setup runs in the background.
+    const repoRoot =
+      resolved.kind === "restore" ? resolved.sourceRepoRoot : (workspace.mainRepoRoot ?? null);
+    if (
+      deps.startSetup &&
+      workspace.kind === "worktree" &&
+      workspace.branch &&
+      worktreePath &&
+      repoRoot
+    ) {
+      deps.startSetup({
+        workspaceId: workspace.workspaceId,
+        repoRoot,
+        branch: workspace.branch,
+        worktreePath,
+        workspaceCwd: workspace.cwd,
+      });
+    }
     return { workspaceId, action: resolved.kind };
   }
 
   async function recreateArchivedWorktree(
     workspace: PersistedWorkspaceRecord,
     sourceRepoRoot: string,
-  ): Promise<void> {
+  ): Promise<string> {
     const branch = workspace.branch;
     if (!branch) {
       throw new WorktreeRequestError({
@@ -229,6 +261,7 @@ export function createWorkspaceRecoveryService(deps: {
         error,
       );
     }
+    return recreatedWorktreePath;
   }
 
   return { inspect, restore };

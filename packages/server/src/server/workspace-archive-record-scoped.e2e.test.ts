@@ -270,7 +270,7 @@ test("archiving the last reference to a worktree removes it from disk regardless
       interval: 100,
     })
     .toBe(false);
-  await expect.poll(() => existsSync(keepDir), { timeout: 10000, interval: 100 }).toBe(false);
+  await expect.poll(() => existsSync(keepDir), { timeout: 10000, interval: 100 }).toBe(true); // archive keeps the checkout (build output pruned)
 
   const deleteResult = await ctx.client.createWorkspace({
     source: {
@@ -297,7 +297,7 @@ test("archiving the last reference to a worktree removes it from disk regardless
       interval: 100,
     })
     .toBe(false);
-  await expect.poll(() => existsSync(deleteDir), { timeout: 10000, interval: 100 }).toBe(false);
+  await expect.poll(() => existsSync(deleteDir), { timeout: 10000, interval: 100 }).toBe(true); // archive keeps the checkout
 }, 60000);
 
 test.skipIf(process.platform === "win32")(
@@ -347,7 +347,7 @@ test.skipIf(process.platform === "win32")(
         retryError: null,
       });
       expect((await activeWorkspaceIds()).has(workspace.id)).toBe(false);
-      expect(existsSync(workspace.workspaceDirectory)).toBe(false);
+      expect(existsSync(workspace.workspaceDirectory)).toBe(true); // archive keeps the checkout (build output pruned)
     } finally {
       writeFileSync(stopSetupPath, "stop\n");
     }
@@ -403,7 +403,7 @@ test.skipIf(process.platform === "win32")(
       const retry = await ctx.client.archiveWorkspace(workspace.id);
 
       expect(retry.error).toBeNull();
-      expect(existsSync(workspace.workspaceDirectory)).toBe(false);
+      expect(existsSync(workspace.workspaceDirectory)).toBe(true); // archive keeps the checkout (build output pruned)
     } finally {
       writeFileSync(stopWriterPath, "stop\n");
       await writerExit;

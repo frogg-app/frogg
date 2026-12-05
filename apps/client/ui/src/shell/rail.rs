@@ -193,8 +193,12 @@ pub fn Rail() -> impl IntoView {
                         <span class="ri-icon">
                             <Icon ico=t.icon size=18.0 />
                             {move || badge(&app, id).map(|n| view! { <span class="badge">{n}</span> })}
+                            {move || archive_tick(&app, id).then(|| view! { <span class="ri-tick"></span> })}
                         </span>
-                        <span class="ri-label" class:shown=move || open.get()>{t.label}</span>
+                        <span class="ri-label" class:shown=move || open.get()>
+                            {t.label}
+                            {move || archive_fig(&app, id).map(|f| view! { <span class="t-mono ri-fig">{f}</span> })}
+                        </span>
                     </div>
                 </button>
             </div>
@@ -255,4 +259,23 @@ pub fn Rail() -> impl IntoView {
             </div>
         </div>
     }
+}
+
+/// D10: the Archive item's quiet corner tick when sessions are eligible for deletion or more
+/// than 10 GB is reclaimable. Off when `railBadge = none`.
+fn archive_tick(app: &crate::state::AppState, id: crate::state::Tool) -> bool {
+    if id != crate::state::Tool::Archive || app.prefs.text("railBadge") == "none" {
+        return false;
+    }
+    let a = crate::state::archive::store();
+    a.any_eligible() || a.reclaimable() > crate::state::archive::TICK_BYTES
+}
+
+/// The open rail's reclaimable figure beside "Archive".
+fn archive_fig(app: &crate::state::AppState, id: crate::state::Tool) -> Option<String> {
+    if id != crate::state::Tool::Archive || app.prefs.text("railBadge") == "none" {
+        return None;
+    }
+    let n = crate::state::archive::store().reclaimable();
+    (n > 0.0).then(|| crate::state::config::fmt_bytes(n).replace("GiB", "GB").replace("MiB", "MB"))
 }

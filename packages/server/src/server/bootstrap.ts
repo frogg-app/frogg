@@ -1,9 +1,10 @@
+import { createWorkspaceArchiveViewService } from "./session/workspace-archive/workspace-archive-view-service.js";
 import { brand } from "@frogg/branding";
 import { pairingScheme } from "@frogg/branding/identity";
 import { DaemonHomeGuard } from "./file-explorer/daemon-home-guard.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
-import { constants, existsSync, unlinkSync } from "fs";
+import { constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "fs";
 import { open, rm } from "fs/promises";
 import { randomUUID } from "node:crypto";
 import { daemonHostname as getHostname } from "./daemon-hostname.js";
@@ -2497,6 +2498,56 @@ export async function createFroggDaemon(
               enabled: config.worktreeRetentionDays !== 0,
               logger,
             });
+            // Archive policy (D2): archive prunes build output straight away;
+            // a checkout idle in the archive past 7 days is shelved (snapshot
+            // ref, then removed). Runs alongside the stale sweep's cadence.
+            {
+              const archiveView = createWorkspaceArchiveViewService({
+                froggHome: config.froggHome,
+                worktreesRoot: config.worktreesRoot,
+                listWorkspaces: () => workspaceRegistry!.list(),
+                removeWorkspaceRecord: (workspaceId) => workspaceRegistry!.remove(workspaceId),
+                archiveWorkspaceRecord: (workspaceId, archivedAt) =>
+                  workspaceRegistry!.archive(workspaceId, archivedAt),
+                listAgentRecords: () => agentStorage.list(),
+              });
+              // One-time: archive "ghost" workspaces (every agent archived, workspace
+              // still active) left by older Rust clients. A marker keeps it to one run.
+              const ghostMarker = path.join(config.froggHome, "migrations", "archive-ghosts-v1");
+              void (async () => {
+                if (existsSync(ghostMarker)) return;
+                const migrated = await archiveView.migrateGhosts();
+                mkdirSync(path.dirname(ghostMarker), { recursive: true });
+                writeFileSync(
+                  ghostMarker,
+                  JSON.stringify({ at: new Date().toISOString(), migrated }),
+                );
+                if (migrated.length > 0) {
+                  logger.info({ migrated }, "Archived ghost workspaces left by agent-only archive");
+                }
+              })().catch((err: unknown) =>
+                logger.warn({ err }, "Ghost workspace migration failed"),
+              );
+              const runAutoShelve = () =>
+                void archiveView
+                  .autoShelve()
+                  .then((shelved) => {
+                    if (shelved.length > 0)
+                      logger.info({ shelved }, "Auto-shelved archived worktrees");
+                    return shelved;
+                  })
+                  .catch((err: unknown) => logger.warn({ err }, "Archive auto-shelve failed"));
+              const first = setTimeout(runAutoShelve, 10 * 60 * 1000);
+              const every = setInterval(runAutoShelve, 6 * 60 * 60 * 1000);
+              first.unref?.();
+              every.unref?.();
+              const stopSweep = stopWorktreeSweep;
+              stopWorktreeSweep = () => {
+                stopSweep?.();
+                clearTimeout(first);
+                clearInterval(every);
+              };
+            }
             // Non-blocking: a slow or failing sweep never delays or breaks startup.
             void (async () =>
               sweepFroggDebris({

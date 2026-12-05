@@ -1,3 +1,4 @@
+import { pruneBuildOutput, snapshotWorktree } from "../utils/worktree-archive-disk.js";
 import { resolve } from "node:path";
 
 import type { Logger } from "pino";
@@ -66,12 +67,19 @@ export type ArchiveScope =
 export interface ArchiveResult {
   archivedAgentIds: string[];
   archivedWorkspaceIds: string[];
+  /** True when archive ran its disk step (snapshot + build-output prune). The checkout is kept. */
   removedDirectory: boolean;
 }
 
 export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
   requestId: string;
+  /**
+   * Remove the checkout instead of keeping it with build output pruned. Only for throwaway
+   * worktrees the daemon created itself (auto-archive after the first turn). Uncommitted state
+   * is still snapshotted to refs/frogg/archive/<id> first.
+   */
+  removeCheckout?: boolean;
 }
 
 export async function requireActiveWorkspaceForArchive(
@@ -347,7 +355,7 @@ async function archiveTargetRecords(
 
 async function maybeRemoveDirectory(
   dependencies: ArchiveDependencies,
-  request: Pick<ArchiveByScopeRequest, "requestId">,
+  request: Pick<ArchiveByScopeRequest, "requestId" | "removeCheckout">,
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
 ): Promise<boolean> {
@@ -398,21 +406,38 @@ async function maybeRemoveDirectory(
     return false;
   }
 
+  // Archive keeps the checkout so uncommitted work survives. Snapshot any
+  // dirty state to refs/frogg/archive/<id> as a backstop, then drop only the
+  // regenerable build output. Shelving (removing the checkout) is a separate,
+  // explicit step: workspace.archive.shelve or the idle policy.
   try {
-    await deleteFroggWorktree({
-      cwd: backing.mainRepoRoot,
-      worktreePath: backing.path,
-      teardownCwds: [],
-      worktreesRoot: backing.froggWorktreesRoot ?? undefined,
-      froggHome: dependencies.froggHome,
-      worktreesBaseRoot: dependencies.froggWorktreesBaseRoot,
-    });
+    const snapshotId = archivedWorkspaceIds[0];
+    if (snapshotId) {
+      await snapshotWorktree(backing.path, snapshotId).catch((error: unknown) => {
+        dependencies.sessionLogger?.warn(
+          { err: error, targetPath: backing.path, requestId: request.requestId },
+          "Archive snapshot failed; keeping checkout untouched",
+        );
+      });
+    }
+    if (request.removeCheckout) {
+      await deleteFroggWorktree({
+        cwd: backing.mainRepoRoot,
+        worktreePath: backing.path,
+        teardownCwds: [],
+        worktreesRoot: backing.froggWorktreesRoot ?? undefined,
+        froggHome: dependencies.froggHome,
+        worktreesBaseRoot: dependencies.froggWorktreesBaseRoot,
+      });
+    } else {
+      await pruneBuildOutput(backing.path);
+    }
     dependencies.github.invalidate({ cwd: backing.path });
     return true;
   } catch (error) {
     dependencies.sessionLogger?.warn(
       { err: error, targetPath: backing.path, requestId: request.requestId },
-      "Worktree disk removal failed during archive; workspace already archived",
+      "Build output prune failed during archive; workspace already archived",
     );
     return false;
   }

@@ -1,5 +1,6 @@
 //! Side panels and their detail views (wave 2, panels stream), one module per tool.
 
+pub mod archive;
 pub mod companion;
 pub mod files;
 pub mod hosts;

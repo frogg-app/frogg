@@ -5,6 +5,7 @@ import type pino from "pino";
 import { runGitCommand } from "../../utils/run-git-command.js";
 import { isPathInsideRoot } from "../../utils/path.js";
 import { deleteFroggWorktree } from "../../utils/worktree.js";
+import { hasRealChanges } from "../../utils/worktree-archive-disk.js";
 import { measureDirectory } from "./measure.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -277,9 +278,13 @@ export function parseWorktreeList(stdout: string): RawWorktree[] {
 }
 
 async function isDirty(worktree: string): Promise<boolean> {
-  const count = await uncommittedCount(worktree);
-  // Unknown state counts as dirty so it is never removed.
-  return count !== 0;
+  const result = await runGitCommand(
+    ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"],
+    { cwd: worktree, timeout: GIT_TIMEOUT_MS },
+  ).catch(() => null);
+  // Unknown state counts as dirty so it is never removed. Untracked build
+  // output (dist/, target/, node_modules) doesn't count: it's regenerable.
+  return result === null || hasRealChanges(result.stdout);
 }
 
 /**

@@ -7481,6 +7481,9 @@
                                         },
                                         "platform": {
                                           "type": "string"
+                                        },
+                                        "source": {
+                                          "type": "string"
                                         }
                                       },
                                       "required": [
@@ -15020,6 +15023,9 @@
                                           "type": "string"
                                         },
                                         "platform": {
+                                          "type": "string"
+                                        },
+                                        "source": {
                                           "type": "string"
                                         }
                                       },
@@ -26040,6 +26046,9 @@
                                       },
                                       "platform": {
                                         "type": "string"
+                                      },
+                                      "source": {
+                                        "type": "string"
                                       }
                                     },
                                     "required": [
@@ -28753,6 +28762,9 @@
                                       },
                                       "platform": {
                                         "type": "string"
+                                      },
+                                      "source": {
+                                        "type": "string"
                                       }
                                     },
                                     "required": [
@@ -31235,6 +31247,9 @@
                                       "type": "string"
                                     },
                                     "platform": {
+                                      "type": "string"
+                                    },
+                                    "source": {
                                       "type": "string"
                                     }
                                   },
@@ -41771,6 +41786,181 @@
                     "requestId",
                     "workspaceId",
                     "accepted",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.archive.list.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "workspaceId": {
+                            "type": "string"
+                          },
+                          "projectId": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "branch": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "cwd": {
+                            "type": "string"
+                          },
+                          "archivedAt": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "full",
+                              "pruned",
+                              "shelved"
+                            ]
+                          },
+                          "bytes": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "buildBytes": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "pinned": {
+                            "type": "boolean"
+                          },
+                          "unpushedCommits": {
+                            "type": "number"
+                          },
+                          "hasSnapshot": {
+                            "type": "boolean"
+                          },
+                          "merged": {
+                            "type": "boolean"
+                          },
+                          "eligible": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "workspaceId",
+                          "projectId",
+                          "title",
+                          "branch",
+                          "cwd",
+                          "archivedAt",
+                          "state",
+                          "bytes",
+                          "buildBytes",
+                          "pinned",
+                          "unpushedCommits",
+                          "hasSnapshot",
+                          "merged",
+                          "eligible"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "entries",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.archive.apply.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "workspaceId": {
+                            "type": "string"
+                          },
+                          "ok": {
+                            "type": "boolean"
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "workspaceId",
+                          "ok",
+                          "error"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "results",
                     "error"
                   ],
                   "additionalProperties": false

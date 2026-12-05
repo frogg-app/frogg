@@ -219,6 +219,8 @@ export class CreateAgentLifecycleDispatch {
       {
         scope: { kind: "workspace", workspaceId: createdWorktree.workspace.workspaceId },
         requestId: randomUUID(),
+        // Auto-created for one turn; nothing to come back to.
+        removeCheckout: true,
       },
     );
 

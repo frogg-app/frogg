@@ -473,6 +473,11 @@ export interface SendMessageOptions {
   activeTurnBehavior?: ActiveTurnBehavior;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
+  /**
+   * Who a trusted bridge relays this prompt for. Send only when
+   * `serverInfo.features.messageOnBehalfOf`; other connections have it ignored.
+   */
+  onBehalfOf?: SendAgentMessageRequest["onBehalfOf"];
 }
 
 export interface AgentAttentionRequiredNotification {
@@ -505,6 +510,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
+  /** See `SendMessageOptions.onBehalfOf`; stamps the initial prompt. */
+  onBehalfOf?: CreateAgentRequestMessage["onBehalfOf"];
 }
 
 export interface CreateFroggWorktreeInput extends Pick<
@@ -2893,6 +2900,7 @@ export class DaemonClient {
       ...(options.labels && Object.keys(options.labels).length > 0
         ? { labels: options.labels }
         : {}),
+      ...(options.onBehalfOf ? { onBehalfOf: options.onBehalfOf } : {}),
     });
 
     const status = await this.sendRequest({
@@ -3455,6 +3463,7 @@ export class DaemonClient {
       ...(options?.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
       ...(options?.images ? { images: options.images } : {}),
       ...(options?.attachments ? { attachments: options.attachments } : {}),
+      ...(options?.onBehalfOf ? { onBehalfOf: options.onBehalfOf } : {}),
     });
     const payload = await this.sendRequest({
       requestId,

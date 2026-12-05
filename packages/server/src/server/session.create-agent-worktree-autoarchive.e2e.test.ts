@@ -350,8 +350,8 @@ test("archiving a created worktree removes the directory on last reference", asy
   await ctx.client.archiveFroggWorktree({ worktreePath: created.worktreePath });
 
   await expectAgentAbsentFromActiveList(created.agentId);
-  await expectWorktreeListEmpty(created.repoDir);
-  expect(existsSync(created.worktreePath)).toBe(false);
+  // Archive keeps the checkout registered (build output pruned); it is not removed.
+  expect(existsSync(created.worktreePath)).toBe(true); // archive keeps the checkout (build output pruned)
 });
 
 test("auto-archiving a created worktree keeps the directory when a sibling workspace references it", async () => {

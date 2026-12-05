@@ -54,11 +54,11 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["frogg-next"]
+        "schemes": ["frogg", "frogg-next"]
       },
       "mobile": [
         {
-          "scheme": ["frogg-next"],
+          "scheme": ["frogg", "frogg-next"],
           "appLink": false
         }
       ]

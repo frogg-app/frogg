@@ -456,6 +456,71 @@ impl DaemonClient {
         Ok(p.archived_at)
     }
 
+    /// Archives a whole workspace: stops its agents and terminals, archives the record and
+    /// prunes the checkout's build output. Returns `archivedAt`.
+    pub async fn archive_workspace(&self, workspace_id: &str) -> Result<Option<String>> {
+        let f = self
+            .rpc_frame(
+                "archive_workspace_request",
+                json!({ "workspaceId": workspace_id }),
+                "archive_workspace_response",
+                Some(120_000),
+            )
+            .await?;
+        let p = &f.json()["payload"];
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p.get("archivedAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
+    /// Archived sessions with disk state and sizes (`server_info.features.archiveView`).
+    pub async fn list_archive(&self, refresh: bool) -> Result<Value> {
+        let f = self
+            .ns_frame(
+                "workspace.archive.list.request",
+                json!({ "refresh": refresh }),
+                Some(300_000),
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
+    /// `action`: `prune` | `shelve` | `delete`. Returns the per-row results payload.
+    pub async fn apply_archive(
+        &self,
+        workspace_ids: &[String],
+        action: &str,
+        confirm_guarded: &[String],
+    ) -> Result<Value> {
+        let f = self
+            .ns_frame(
+                "workspace.archive.apply.request",
+                json!({
+                    "workspaceIds": workspace_ids,
+                    "action": action,
+                    "confirmGuarded": confirm_guarded,
+                }),
+                Some(600_000),
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
+    /// Restores an archived workspace (recreating a shelved checkout) and starts setup.
+    pub async fn restore_workspace(&self, workspace_id: &str) -> Result<()> {
+        let f = self
+            .ns_frame(
+                "workspace.recovery.restore.request",
+                json!({ "workspaceId": workspace_id }),
+                Some(300_000),
+            )
+            .await?;
+        check_accepted(&f, "accepted", "restore rejected")
+    }
+
     pub async fn detach_agent(&self, agent_id: &str) -> Result<()> {
         let f = self
             .ns_frame("agent.detach.request", json!({ "agentId": agent_id }), None)
@@ -1831,6 +1896,21 @@ impl DaemonClient {
         self.ns(
             "provider.account.delete.request",
             json!({ "accountId": account_id }),
+            None,
+        )
+        .await
+    }
+
+    /// Renames an account's display name. Works for a provider's implicit
+    /// `default:<provider>` account too; nothing on disk moves.
+    pub async fn rename_provider_account(
+        &self,
+        account_id: &str,
+        name: &str,
+    ) -> Result<outbound::ProviderAccountRenameResponsePayload> {
+        self.ns(
+            "provider.account.rename.request",
+            json!({ "accountId": account_id, "name": name }),
             None,
         )
         .await

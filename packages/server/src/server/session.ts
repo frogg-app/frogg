@@ -5,6 +5,7 @@ import { dispatchProjectImport } from "./project-import/dispatch.js";
 import equal from "fast-deep-equal";
 import { createHash } from "node:crypto";
 import type { ConnectedClient } from "@frogg/protocol/device-access";
+import type { MessageOnBehalfOf } from "@frogg/protocol/messages";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, resolve, sep } from "path";
@@ -264,10 +265,15 @@ import {
   type CreateFroggWorktreeInput,
   type CreateFroggWorktreeResult,
 } from "./frogg-worktree-service.js";
+import {
+  createWorkspaceArchiveViewService,
+  type WorkspaceArchiveViewService,
+} from "./session/workspace-archive/workspace-archive-view-service.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import {
   buildAgentSessionConfig as buildWorktreeAgentSessionConfig,
   createFroggWorktreeWorkflow as createWorktreeWorkflow,
+  runWorktreeSetupInBackground,
   type CreateFroggWorktreeSetupContinuationInput,
   type CreateFroggWorktreeWorkflowResult,
   handleCreateFroggWorktreeRequest as handleCreateWorktreeRequest,
@@ -549,6 +555,12 @@ export interface SessionOptions {
    * and their label when the daemon knows one.
    */
   senderPrincipal?: { id: string; label?: string | null } | null;
+  /**
+   * A trusted local bridge (owner, local token, loopback, not a browser): its
+   * prompts may name who they are relayed for (`onBehalfOf`). See
+   * `isTrustedBridgeAdmission` in websocket-server.ts.
+   */
+  bridgeTrusted?: boolean;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
 }
@@ -727,6 +739,7 @@ export class Session {
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly projectImport: ProjectImportService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
+  private readonly workspaceArchiveView: WorkspaceArchiveViewService;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly spokenAlerts: SessionOptions["spokenAlerts"];
@@ -785,6 +798,7 @@ export class Session {
   private helloDeviceName: string | null = null;
   private platform: string | null = null;
   private senderPrincipal: { id: string; label?: string | null } | null = null;
+  private bridgeTrusted = false;
   private readonly connectedAt = new Date().toISOString();
   private readonly providerCatalogSession: ProviderCatalogSession;
   private readonly providerAccountSession: ProviderAccountSession;
@@ -993,6 +1007,24 @@ export class Session {
         return { agentId: result.snapshot.id, skipped: false };
       },
     });
+    this.workspaceArchiveView = createWorkspaceArchiveViewService({
+      froggHome: this.froggHome,
+      worktreesRoot: this.worktreesRoot,
+      listWorkspaces: () => this.workspaceRegistry.list(),
+      removeWorkspaceRecord: async (workspaceId) => {
+        await this.workspaceRegistry.remove(workspaceId);
+      },
+      removeAgentsForWorkspace: async (workspace) => {
+        const root = workspace.worktreeRoot ?? workspace.cwd;
+        const inside = createRealpathAwarePathMatcher(root);
+        for (const record of await this.agentStorage.list()) {
+          if (!record.archivedAt) continue;
+          if (record.cwd === root || record.cwd.startsWith(root + sep) || inside(record.cwd)) {
+            await this.agentStorage.remove(record.id);
+          }
+        }
+      },
+    });
     this.workspaceRecovery = createWorkspaceRecoveryService({
       froggHome: this.froggHome,
       worktreesRoot: this.worktreesRoot,
@@ -1001,6 +1033,25 @@ export class Session {
       isDirectory: (path) => this.filesystem.isDirectory(path),
       unarchiveWorkspace: async (workspace) => {
         await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+      },
+      startSetup: (input) => {
+        const dependencies = this.worktreeWorkflowDependencies();
+        const runSetup = (signal: AbortSignal) =>
+          runWorktreeSetupInBackground(
+            dependencies,
+            {
+              requestCwd: input.repoRoot,
+              repoRoot: input.repoRoot,
+              workspaceId: input.workspaceId,
+              worktree: { branchName: input.branch, worktreePath: input.worktreePath },
+              shouldBootstrap: true,
+              slug: basename(input.worktreePath),
+              worktreePath: input.worktreePath,
+              workspaceCwd: input.workspaceCwd,
+            },
+            signal,
+          );
+        this.workspaceSetupRuntime.start(input.workspaceId, runSetup);
       },
     });
     this.checkoutSession = new CheckoutSession({
@@ -2261,6 +2312,11 @@ export class Session {
     this.authorization.replaceRole(role);
   }
 
+  /** A socket that is not a trusted bridge joined this session: drop the trust for good. */
+  public revokeBridgeTrust(): void {
+    this.bridgeTrusted = false;
+  }
+
   public setLocalityTrusted(localityTrusted: boolean): void {
     this.localityTrusted = localityTrusted;
   }
@@ -2344,7 +2400,17 @@ export class Session {
    * row. Built from the authenticated connection only; nothing a client sends in
    * a message can set it. Undefined when the connection has no known principal.
    */
-  private messageSender(): MessageSender | undefined {
+  private messageSender(onBehalfOf?: MessageOnBehalfOf): MessageSender | undefined {
+    if (onBehalfOf) {
+      if (this.bridgeTrusted && this.authorization.getRole() === "owner") {
+        return this.relayedSender(onBehalfOf);
+      }
+      // Not a bridge: the field is ignored and the real sender is stamped.
+      this.sessionLogger.warn(
+        { source: onBehalfOf.source },
+        "Ignoring onBehalfOf from a connection that is not a trusted bridge",
+      );
+    }
     const principalId = this.getSenderPrincipalId();
     if (!principalId) return undefined;
     // The owner is named by the device it sends from; a pairing's label is
@@ -2359,6 +2425,21 @@ export class Session {
       ...(this.clientType ? { clientType: this.clientType } : {}),
       ...(deviceName ? { deviceName } : {}),
       ...(this.platform ? { platform: this.platform } : {}),
+    };
+  }
+
+  /**
+   * The sender of a prompt a trusted bridge relayed for someone outside Frogg. Its
+   * principal is namespaced by source so it never collides with a Frogg principal
+   * (or with the owner), and it carries no device: the bridge host is not theirs.
+   */
+  private relayedSender(onBehalfOf: MessageOnBehalfOf): MessageSender {
+    return {
+      principalId: `${onBehalfOf.source}:${onBehalfOf.externalId}`,
+      displayName: onBehalfOf.displayName.trim() || onBehalfOf.externalId,
+      clientKey: this.clientKey(),
+      ...(this.clientType ? { clientType: this.clientType } : {}),
+      source: onBehalfOf.source,
     };
   }
 
@@ -2392,6 +2473,7 @@ export class Session {
     this.helloDeviceName = options.deviceName ?? null;
     this.platform = options.platform?.trim() || null;
     this.senderPrincipal = options.senderPrincipal ?? null;
+    this.bridgeTrusted = options.bridgeTrusted ?? false;
     return new DeviceAccessSession({
       host: { emit: (msg) => this.emit(msg) },
       deviceAccess: options.deviceAccess ?? null,
@@ -3057,6 +3139,10 @@ export class Session {
         return this.handleWorkspaceRecoveryInspectRequest(msg);
       case "workspace.recovery.restore.request":
         return this.handleWorkspaceRecoveryRestoreRequest(msg);
+      case "workspace.archive.list.request":
+        return this.handleWorkspaceArchiveListRequest(msg);
+      case "workspace.archive.apply.request":
+        return this.handleWorkspaceArchiveApplyRequest(msg);
       default:
         return undefined;
     }
@@ -3632,6 +3718,52 @@ export class Session {
     }
   }
 
+  private async handleWorkspaceArchiveListRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.list.request" }>,
+  ): Promise<void> {
+    try {
+      const entries = await this.workspaceArchiveView.list({ refresh: request.refresh });
+      this.emit({
+        type: "workspace.archive.list.response",
+        payload: { requestId: request.requestId, entries, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.archive.list.response",
+        payload: {
+          requestId: request.requestId,
+          entries: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleWorkspaceArchiveApplyRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.apply.request" }>,
+  ): Promise<void> {
+    try {
+      const results = await this.workspaceArchiveView.apply({
+        workspaceIds: request.workspaceIds,
+        action: request.action,
+        confirmGuarded: request.confirmGuarded,
+      });
+      this.emit({
+        type: "workspace.archive.apply.response",
+        payload: { requestId: request.requestId, results, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.archive.apply.response",
+        payload: {
+          requestId: request.requestId,
+          results: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
   private async handleWorkspaceRecoveryInspectRequest(
     request: Extract<SessionInboundMessage, { type: "workspace.recovery.inspect.request" }>,
   ): Promise<void> {
@@ -3677,8 +3809,11 @@ export class Session {
     }
   }
 
-  private withMessageSender(runOptions: AgentRunOptions | undefined): AgentRunOptions | undefined {
-    const sender = this.messageSender();
+  private withMessageSender(
+    runOptions: AgentRunOptions | undefined,
+    onBehalfOf?: MessageOnBehalfOf,
+  ): AgentRunOptions | undefined {
+    const sender = this.messageSender(onBehalfOf);
     return sender ? { ...runOptions, sender } : runOptions;
   }
 
@@ -3823,7 +3958,7 @@ export class Session {
           worktreeName,
           initialPrompt,
           clientMessageId,
-          sender: this.messageSender(),
+          sender: this.messageSender(msg.onBehalfOf),
           outputSchema,
           images,
           attachments,
@@ -6781,40 +6916,40 @@ export class Session {
       setupContinuation?: CreateFroggWorktreeSetupContinuationInput;
     },
   ): Promise<CreateFroggWorktreeWorkflowResult> {
-    return createWorktreeWorkflow(
-      {
-        froggHome: this.froggHome,
-        worktreesRoot: this.worktreesRoot,
-        createFroggWorktree: (workflowInput, serviceOptions) =>
-          this.createFroggWorktree(workflowInput, serviceOptions),
-        warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
-        autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
-          this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
-            currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
-          }),
-        startWorkspaceSetup: (workspaceId, operation) =>
-          this.workspaceSetupRuntime.start(workspaceId, operation),
-        emitWorkspaceUpdateForWorkspaceId: (workspaceId) =>
-          this.emitWorkspaceUpdateForWorkspaceId(workspaceId),
-        cacheWorkspaceSetupSnapshot: (workspaceId, snapshot) => {
-          this.workspaceSetupSnapshots.set(workspaceId, snapshot);
-        },
-        emit: (message) => this.emit(message),
-        sessionLogger: this.sessionLogger,
-        terminalManager: this.terminalManager,
-        archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
-        serviceProxy: this.serviceProxy,
-        scriptRuntimeStore: this.scriptRuntimeStore,
-        getDaemonTcpPort: this.getDaemonTcpPort,
-        getWorkspaceServiceBindHost: this.getWorkspaceServiceBindHost,
-        serviceProxyPublicBaseUrl: this.serviceProxyPublicBaseUrl,
-        onScriptsChanged: (workspaceId, workspaceDirectory) => {
-          this.workspaceScripts.emitStatusUpdate(workspaceId, workspaceDirectory);
-        },
+    return createWorktreeWorkflow(this.worktreeWorkflowDependencies(), input, options);
+  }
+
+  private worktreeWorkflowDependencies(): Parameters<typeof createWorktreeWorkflow>[0] {
+    return {
+      froggHome: this.froggHome,
+      worktreesRoot: this.worktreesRoot,
+      createFroggWorktree: (workflowInput, serviceOptions) =>
+        this.createFroggWorktree(workflowInput, serviceOptions),
+      warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
+      autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
+        this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
+          currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
+        }),
+      startWorkspaceSetup: (workspaceId, operation) =>
+        this.workspaceSetupRuntime.start(workspaceId, operation),
+      emitWorkspaceUpdateForWorkspaceId: (workspaceId) =>
+        this.emitWorkspaceUpdateForWorkspaceId(workspaceId),
+      cacheWorkspaceSetupSnapshot: (workspaceId, snapshot) => {
+        this.workspaceSetupSnapshots.set(workspaceId, snapshot);
       },
-      input,
-      options,
-    );
+      emit: (message) => this.emit(message),
+      sessionLogger: this.sessionLogger,
+      terminalManager: this.terminalManager,
+      archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
+      serviceProxy: this.serviceProxy,
+      scriptRuntimeStore: this.scriptRuntimeStore,
+      getDaemonTcpPort: this.getDaemonTcpPort,
+      getWorkspaceServiceBindHost: this.getWorkspaceServiceBindHost,
+      serviceProxyPublicBaseUrl: this.serviceProxyPublicBaseUrl,
+      onScriptsChanged: (workspaceId, workspaceDirectory) => {
+        this.workspaceScripts.emitStatusUpdate(workspaceId, workspaceDirectory);
+      },
+    };
   }
 
   private async handleWorkspaceSetupStatusRequest(
@@ -7594,7 +7729,7 @@ export class Session {
           messageId: msg.messageId,
           // Steer by default: an interrupt cancels the turn and its background subagents.
           activeTurnBehavior: msg.activeTurnBehavior ?? "steer",
-          runOptions: this.withMessageSender(undefined),
+          runOptions: this.withMessageSender(undefined, msg.onBehalfOf),
           clearPendingPermissions: true,
           logger: this.sessionLogger,
         });

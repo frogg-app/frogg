@@ -12,6 +12,7 @@ pub enum Tool {
     Prs,
     Terminals,
     Tasks,
+    Archive,
     Hosts,
     Usage,
     Storage,
@@ -22,7 +23,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 15] = [
         Tool::Sessions,
         Tool::Search,
         Tool::Files,
@@ -30,6 +31,7 @@ impl Tool {
         Tool::Prs,
         Tool::Terminals,
         Tool::Tasks,
+        Tool::Archive,
         Tool::Hosts,
         Tool::Usage,
         Tool::Storage,
@@ -48,6 +50,7 @@ impl Tool {
             Tool::Prs => "prs",
             Tool::Terminals => "terminals",
             Tool::Tasks => "tasks",
+            Tool::Archive => "archive",
             Tool::Hosts => "hosts",
             Tool::Usage => "usage",
             Tool::Storage => "storage",
@@ -67,7 +70,7 @@ impl Tool {
     pub fn is_full(self) -> bool {
         matches!(
             self,
-            Tool::Usage | Tool::Storage | Tool::Plugins | Tool::Companion
+            Tool::Usage | Tool::Storage | Tool::Plugins | Tool::Companion | Tool::Archive
         )
     }
 }

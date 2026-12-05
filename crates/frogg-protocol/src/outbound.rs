@@ -350,6 +350,10 @@ pub enum SessionMessage {
     WorkspaceRecoveryInspectResponse(WorkspaceRecoveryInspectResponse),
     #[serde(rename = "workspace.recovery.restore.response")]
     WorkspaceRecoveryRestoreResponse(WorkspaceRecoveryRestoreResponse),
+    #[serde(rename = "workspace.archive.list.response")]
+    WorkspaceArchiveListResponse(WorkspaceArchiveListResponse),
+    #[serde(rename = "workspace.archive.apply.response")]
+    WorkspaceArchiveApplyResponse(WorkspaceArchiveApplyResponse),
     #[serde(rename = "wait_for_finish_response")]
     WaitForFinishResponse(WaitForFinishResponse),
     #[serde(rename = "agent_permission_request")]
@@ -9208,6 +9212,79 @@ pub struct WorkspaceRecoveryRestoreResponsePayload {
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
     pub accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveListResponse {
+    pub payload: WorkspaceArchiveListResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveListResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub entries: Vec<WorkspaceArchiveListResponsePayloadEntriesItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveListResponsePayloadEntriesItem {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub cwd: String,
+    #[serde(rename = "archivedAt")]
+    pub archived_at: String,
+    pub state: WorkspaceArchiveListResponsePayloadEntriesItemState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<f64>,
+    #[serde(rename = "buildBytes", skip_serializing_if = "Option::is_none")]
+    pub build_bytes: Option<f64>,
+    pub pinned: bool,
+    #[serde(rename = "unpushedCommits")]
+    pub unpushed_commits: f64,
+    #[serde(rename = "hasSnapshot")]
+    pub has_snapshot: bool,
+    pub merged: bool,
+    pub eligible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WorkspaceArchiveListResponsePayloadEntriesItemState {
+    #[serde(rename = "full")]
+    Full,
+    #[serde(rename = "pruned")]
+    Pruned,
+    #[serde(rename = "shelved")]
+    Shelved,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveApplyResponse {
+    pub payload: WorkspaceArchiveApplyResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveApplyResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub results: Vec<WorkspaceArchiveApplyResponsePayloadResultsItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveApplyResponsePayloadResultsItem {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
