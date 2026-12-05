@@ -3345,6 +3345,15 @@ const FileExplorerEntrySchema = z.object({
   kind: z.enum(["file", "directory"]),
   size: z.number(),
   modifiedAt: z.string(),
+  // Folder-browser probes, present only when the request set `probe` and the entry is a
+  // directory within the daemon's probe limit. Older daemons omit them.
+  childCount: z.number().int().nonnegative().optional(),
+  git: z
+    .object({
+      branch: z.string().nullable(),
+      changed: z.number().int().nonnegative().nullable(),
+    })
+    .optional(),
 });
 
 const FileExplorerFileSchema = z.object({
@@ -3372,6 +3381,8 @@ export const FileExplorerRequestSchema = z.object({
   requestId: z.string(),
   acceptBinary: z.boolean().optional(),
   maxBytes: z.number().int().positive().optional(),
+  // List mode: also probe each subfolder for a child count and git status (folder browser).
+  probe: z.boolean().optional(),
 });
 
 export const FileVersionSchema = z.discriminatedUnion("status", [

@@ -47,7 +47,7 @@ describe("listDirectoryEntries", () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "frogg-list-unreadable-root-"));
     try {
       vi.spyOn(fs, "readdir").mockRejectedValue(errno("EPERM", root));
-      await expect(listDirectoryEntries({ root })).rejects.toThrow("EPERM");
+      await expect(listDirectoryEntries({ root })).rejects.toThrow("Permission denied: ");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

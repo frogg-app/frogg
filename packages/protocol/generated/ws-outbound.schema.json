@@ -49675,6 +49675,39 @@
                                   },
                                   "modifiedAt": {
                                     "type": "string"
+                                  },
+                                  "childCount": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "git": {
+                                    "type": "object",
+                                    "properties": {
+                                      "branch": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "changed": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "branch",
+                                      "changed"
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 },
                                 "required": [

@@ -3867,6 +3867,8 @@ pub struct FileExplorerRequest {
     pub accept_binary: Option<bool>,
     #[serde(rename = "maxBytes", skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
