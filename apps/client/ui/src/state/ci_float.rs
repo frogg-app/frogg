@@ -122,6 +122,58 @@ pub fn card_face(run: &Run, elapsed: Option<f64>, took: Option<f64>) -> CardFace
     }
 }
 
+/// One job row in a card's expanded details.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetailJob {
+    pub name: String,
+    pub state: CiState,
+    /// Failing step for a failed job, current step for a running one.
+    pub step: Option<String>,
+    /// Seconds the job has run (or took).
+    pub secs: Option<f64>,
+    pub url: Option<String>,
+}
+
+/// A card's expanded details: failed jobs first, then running (slowest first), then queued;
+/// passed and skipped jobs fold into a count.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Detail {
+    pub failed: Vec<DetailJob>,
+    pub running: Vec<DetailJob>,
+    pub queued: Vec<DetailJob>,
+    pub passed: usize,
+}
+
+/// `secs(started, completed)` gives a job's seconds; injected so tests need no clock.
+pub fn card_detail(run: &Run, secs: impl Fn(Option<&str>, Option<&str>) -> Option<f64>) -> Detail {
+    let mut d = Detail::default();
+    for j in &run.jobs {
+        let state = CiState::of(&j.status);
+        let step = |want: fn(CiState) -> bool| {
+            j.steps
+                .iter()
+                .find(|s| want(CiState::of(&s.status)))
+                .map(|s| s.name.clone())
+        };
+        let row = |step| DetailJob {
+            name: j.name.clone(),
+            state,
+            step,
+            secs: secs(j.started_at.as_deref(), j.completed_at.as_deref()),
+            url: j.url.clone(),
+        };
+        match state {
+            CiState::Fail => d.failed.push(row(step(|s| s == CiState::Fail))),
+            CiState::Run => d.running.push(row(step(|s| s == CiState::Run))),
+            CiState::Wait => d.queued.push(row(None)),
+            _ => d.passed += 1,
+        }
+    }
+    d.running
+        .sort_by(|a, b| b.secs.unwrap_or(0.0).total_cmp(&a.secs.unwrap_or(0.0)));
+    d
+}
+
 #[derive(Clone, Copy)]
 pub struct FloatingCi {
     /// Watched runs per cwd: active ones plus ones that finished in the last few minutes.
@@ -130,6 +182,8 @@ pub struct FloatingCi {
     pub dismissed: RwSignal<HashSet<String>>,
     /// Drag offset per run id, from the card's resting slot.
     pub offset: RwSignal<HashMap<String, (f64, f64)>>,
+    /// Run ids whose card is expanded to show its jobs.
+    pub expanded: RwSignal<HashSet<String>>,
 }
 
 thread_local! {
@@ -149,6 +203,7 @@ pub fn store() -> FloatingCi {
         runs: RwSignal::new(HashMap::new()),
         dismissed: RwSignal::new(HashSet::new()),
         offset: RwSignal::new(HashMap::new()),
+        expanded: RwSignal::new(HashSet::new()),
     });
     std::mem::forget(owner);
     STORE.with(|c| c.set(Some(s)));
@@ -169,6 +224,14 @@ impl FloatingCi {
     pub fn dismiss(self, id: &str) {
         self.dismissed.update(|d| {
             d.insert(id.to_owned());
+        });
+    }
+
+    pub fn toggle_expanded(self, id: &str) {
+        self.expanded.update(|e| {
+            if !e.remove(id) {
+                e.insert(id.to_owned());
+            }
         });
     }
 
@@ -315,5 +378,34 @@ mod tests {
         assert!(has_hidden_active(&[run("queued", &[])], &d));
         assert!(!has_hidden_active(&[run("success", &[])], &d));
         assert!(visible_runs(&[run("queued", &[])], &d).is_empty());
+    }
+
+    #[test]
+    fn detail_orders_jobs() {
+        let mut r = run(
+            "in_progress",
+            &[
+                ("a", "success"),
+                ("slow", "in_progress"),
+                ("fast", "in_progress"),
+                ("q", "queued"),
+                ("x", "failure"),
+                ("s", "skipped"),
+            ],
+        );
+        r.jobs[1].started_at = Some("100".into());
+        r.jobs[2].started_at = Some("10".into());
+        r.jobs[4].steps = serde_json::from_value(json!([{"name": "setup", "status": "success"}, {"name": "Gradle assemble", "status": "failure"}])).unwrap();
+        let d = card_detail(&r, |a, _| a.and_then(|v| v.parse().ok()));
+        assert_eq!(d.passed, 2);
+        assert_eq!(d.failed[0].step.as_deref(), Some("Gradle assemble"));
+        assert_eq!(
+            d.running
+                .iter()
+                .map(|j| j.name.as_str())
+                .collect::<Vec<_>>(),
+            ["slow", "fast"]
+        );
+        assert_eq!(d.queued[0].name, "q");
     }
 }
