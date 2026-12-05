@@ -498,7 +498,7 @@ fn ArchiveDialog(
         <Dialog open=open on_close=on_close title="Archive session".to_string()>
             <span class="t-display sheet-sub">{title}</span>
             <span class="sheet-muted">
-                "The agent stops and the session leaves your lists. Files on disk stay as they are; you can restore from History."
+                "The agent stops and the session moves to Archive. Build files are cleared to free space; your code and uncommitted changes are kept. Restore any time from Archive."
             </span>
             {move || match risk.get() {
                 None => view! { <span class="t-label">"checking for unsaved work…"</span> }.into_any(),

@@ -272,7 +272,7 @@ fn ArchiveDialog() -> impl IntoView {
     view! {
         <Dialog open=open on_close=Callback::new(move |_| l.close()) title="Archive session".to_string()>
             <span class="t-display sheet-sub">{move || format!("Archive {}?", title())}</span>
-            <span class="sheet-muted">"The agent stops and the session moves to History. You can restore it from there."</span>
+            <span class="sheet-muted">"The agent stops and the session moves to Archive. Build files are cleared to free space; your code and uncommitted changes are kept. Restore any time from Archive."</span>
             {err_line(err)}
             <div class="sheet-actions">
                 <Button label="Cancel" on_press=Callback::new(move |_| l.close()) />
