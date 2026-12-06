@@ -632,3 +632,24 @@
     0 0 0 2px var(--panel),
     0 0 0 3px var(--sw);
 }
+
+/* Settings pairing code card and device groups (#135). */
+.pair-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  transition: opacity 180ms ease;
+}
+.pair-card.expired {
+  opacity: 0.45;
+}
+.pair-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.set-sub {
+  padding: 10px 14px 4px;
+  color: var(--faint);
+}
