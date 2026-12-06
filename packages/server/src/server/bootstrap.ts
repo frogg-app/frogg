@@ -2244,9 +2244,9 @@ export async function createFroggDaemon(
       },
       agentManager,
       providerSnapshotManager,
-      daemonConfig: {
+      daemonConfig: () => ({
         metadataGeneration: daemonConfigStore.get().metadataGeneration,
-      },
+      }),
       cwd: config.froggHome,
       logger,
     }),

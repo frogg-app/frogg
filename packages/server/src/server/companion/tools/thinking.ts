@@ -25,7 +25,11 @@ export interface CompanionThinkingToolDependencies {
 export interface CompanionSubagentRunnerOptions {
   agentManager: AgentManager;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
-  daemonConfig: StructuredGenerationDaemonConfig | null;
+  /** Read on every job so a changed generated-text model applies without a restart. */
+  daemonConfig:
+    | StructuredGenerationDaemonConfig
+    | null
+    | (() => StructuredGenerationDaemonConfig | null);
   /** Where the ephemeral subagent runs. The daemon's own project root is fine. */
   cwd: string;
   logger: Logger;
@@ -111,7 +115,8 @@ export function createCompanionSubagentRunner(
     const providers = await resolveStructuredGenerationProviders({
       cwd,
       providerSnapshotManager: options.providerSnapshotManager,
-      daemonConfig: options.daemonConfig,
+      daemonConfig:
+        typeof options.daemonConfig === "function" ? options.daemonConfig() : options.daemonConfig,
     });
     const result = await generateStructuredAgentResponseWithFallback({
       manager: options.agentManager,
