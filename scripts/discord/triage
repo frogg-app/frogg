@@ -1,0 +1,18 @@
+#!/bin/sh
+# Agent-facing triage command: acts on your current Discord item. See .claude/agents/discord-triage.md.
+# Runs the frogg-discord sidecar (apps/discord-sidecar): $FROGG_DISCORD_BIN, else frogg-discord on
+# PATH, else a local build of this checkout.
+bin="${FROGG_DISCORD_BIN:-}"
+[ -n "$bin" ] || bin="$(command -v frogg-discord 2>/dev/null || true)"
+if [ -z "$bin" ]; then
+  here="$(cd "$(dirname "$0")" && pwd)"
+  for b in "$here/../../apps/discord-sidecar/target/release/frogg-discord" \
+    "$here/../../apps/discord-sidecar/target/debug/frogg-discord"; do
+    if [ -x "$b" ]; then bin="$b"; break; fi
+  done
+fi
+if [ -z "$bin" ]; then
+  echo "triage: frogg-discord not found; set FROGG_DISCORD_BIN or put it on PATH" >&2
+  exit 127
+fi
+exec "$bin" triage "$@"

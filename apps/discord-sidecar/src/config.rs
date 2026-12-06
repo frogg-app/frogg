@@ -1,0 +1,444 @@
+//! Settings: the sidecar's own `sidecar.json` (written by the web UI), environment overrides, and
+//! the frogg.discord plugin's `settings.json` as the fallback, so the sidecar can take over from
+//! `discord.mjs` without any new configuration.
+//!
+//! Precedence per key:
+//! - bot token: `DISCORD_BOT_TOKEN`, `sidecar.json` `botToken`, plugin `botToken`
+//! - channel: `DISCORD_CHANNEL_ID`, `sidecar.json` `channelId`, plugin `channelId`
+//! - allowlist: `sidecar.json` `allowedUserIds`, plugin `allowedUserIds`
+//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `sidecar.json` `repo`, the current directory
+//! - daemon: `sidecar.json` `daemon.url`, `FROGG_LISTEN`, `127.0.0.1:9999`
+//! - daemon credential: `sidecar.json` `daemon.credential`, `FROGG_PASSWORD`, then a loopback
+//!   daemon's `$FROGG_HOME/local-token`
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const DISCORD_API: &str = "https://discord.com/api/v10";
+pub const DEFAULT_DAEMON: &str = "127.0.0.1:9999";
+pub const DEFAULT_UI_LISTEN: &str = "127.0.0.1:7464";
+pub const DEFAULT_POLL_SECONDS: u64 = 120;
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// `$FROGG_HOME`, else `~/.frogg`.
+pub fn frogg_home() -> PathBuf {
+    env("FROGG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".frogg"))
+}
+
+/// `FROGG_DISCORD_STATE_DIR`, else `~/.frogg/discord-triage` (where discord.mjs keeps it).
+pub fn default_state_dir() -> PathBuf {
+    env("FROGG_DISCORD_STATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".frogg/discord-triage"))
+}
+
+/// `FROGG_DISCORD_CONFIG`, else `<state dir>/sidecar.json`.
+pub fn config_path(state_dir: &Path) -> PathBuf {
+    env("FROGG_DISCORD_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state_dir.join("sidecar.json"))
+}
+
+/// The plugin's settings file: `FROGG_DISCORD_SETTINGS`, else the first that exists of
+/// `$FROGG_HOME`, `~/.frogg` and `~/.frogg-beta` `/plugins/data/frogg.discord/settings.json`
+/// (the listener's order).
+pub fn plugin_settings_path() -> Option<PathBuf> {
+    if let Some(p) = env("FROGG_DISCORD_SETTINGS") {
+        return Some(PathBuf::from(p));
+    }
+    let rel = Path::new("plugins/data/frogg.discord/settings.json");
+    let mut c = Vec::new();
+    if let Some(h) = env("FROGG_HOME") {
+        c.push(PathBuf::from(h).join(rel));
+    }
+    c.push(home().join(".frogg").join(rel));
+    c.push(home().join(".frogg-beta").join(rel));
+    c.into_iter().find(|p| p.is_file())
+}
+
+/// What the web UI edits. Every key is optional; unset keys fall through to env and the plugin.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SidecarConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_user_ids: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_listen: Option<String>,
+    /// Required by the web UI for requests that don't come from loopback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_key: Option<String>,
+    pub daemon: DaemonConfig,
+    pub agent: AgentConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DaemonConfig {
+    /// `host:port`, `ws(s)://host:port/ws` or `http(s)://host:port`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A paired device credential (or the daemon password).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// Remembered from the daemon's `server_info`, for session links.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    /// Used as is when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_account_id: Option<String>,
+    /// Else looked up by name in `$FROGG_HOME/config.json` (default `paz`, as discord.mjs did).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_account_name: Option<String>,
+}
+
+impl SidecarConfig {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Written atomically and, on Unix, readable only by the owner: it holds the bot token.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension(format!("json.{}", std::process::id()));
+        let body = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        write_private(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)?.write_all(bytes)
+}
+
+/// Ids from a comma (or whitespace) separated string or an array, as the plugin stores them.
+pub fn parse_ids(v: Option<&Value>) -> Vec<String> {
+    let raw = match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| match x {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    raw.split(',')
+        .map(|x| x.trim().to_owned())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentSettings {
+    pub provider: String,
+    pub model: String,
+    pub thinking_option_id: String,
+    pub mode_id: String,
+    pub provider_account_id: Option<String>,
+    pub provider_account_name: Option<String>,
+}
+
+/// Everything resolved. Discord calls fail only when they run, so `status` works without a token.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub token: Option<String>,
+    pub channel_id: Option<String>,
+    pub allowed: Vec<String>,
+    pub api_base: String,
+    pub repo: String,
+    pub daemon_url: String,
+    pub daemon_credential: Option<String>,
+    pub device_name: String,
+    pub server_id: Option<String>,
+    pub frogg_home: PathBuf,
+    pub agent: AgentSettings,
+    pub poll_seconds: u64,
+    pub ui_listen: String,
+    pub ui_key: Option<String>,
+}
+
+impl Settings {
+    /// Resolves from the environment, `sidecar.json` and the plugin settings.
+    pub fn resolve(cfg: &SidecarConfig) -> Self {
+        let plugin: Value = plugin_settings_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or(Value::Null);
+        let pstr = |k: &str| {
+            plugin
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let frogg_home = frogg_home();
+        let daemon_url = normalize_daemon_url(
+            &cfg.daemon
+                .url
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| env("FROGG_LISTEN"))
+                .unwrap_or_else(|| DEFAULT_DAEMON.to_owned()),
+        );
+        let daemon_credential = cfg
+            .daemon
+            .credential
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| env("FROGG_PASSWORD"))
+            .or_else(|| {
+                is_loopback_url(&daemon_url)
+                    .then(|| read_trimmed(&frogg_home.join("local-token")))
+                    .flatten()
+            });
+        let server_id = env("FROGG_SERVER_ID")
+            .or_else(|| read_trimmed(&frogg_home.join("server-id")))
+            .or_else(|| cfg.daemon.server_id.clone());
+        Settings {
+            token: env("DISCORD_BOT_TOKEN")
+                .or_else(|| cfg.bot_token.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| pstr("botToken")),
+            channel_id: env("DISCORD_CHANNEL_ID")
+                .or_else(|| cfg.channel_id.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| pstr("channelId")),
+            allowed: match &cfg.allowed_user_ids {
+                Some(v) => parse_ids(Some(v)),
+                None => parse_ids(plugin.get("allowedUserIds")),
+            },
+            api_base: env("FROGG_DISCORD_API").unwrap_or_else(|| DISCORD_API.to_owned()),
+            repo: env("FROGG_DISCORD_REPO")
+                .or_else(|| cfg.repo.clone().filter(|s| !s.trim().is_empty()))
+                .unwrap_or_else(|| {
+                    std::env::current_dir()
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| ".".into())
+                }),
+            daemon_url,
+            daemon_credential,
+            device_name: cfg
+                .daemon
+                .device_name
+                .clone()
+                .unwrap_or_else(default_device_name),
+            server_id,
+            frogg_home,
+            agent: AgentSettings {
+                provider: cfg
+                    .agent
+                    .provider
+                    .clone()
+                    .unwrap_or_else(|| "claude".into()),
+                model: cfg.agent.model.clone().unwrap_or_else(|| "opus".into()),
+                thinking_option_id: cfg
+                    .agent
+                    .thinking_option_id
+                    .clone()
+                    .unwrap_or_else(|| "low".into()),
+                mode_id: cfg
+                    .agent
+                    .mode_id
+                    .clone()
+                    .unwrap_or_else(|| "bypassPermissions".into()),
+                provider_account_id: cfg
+                    .agent
+                    .provider_account_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty()),
+                provider_account_name: match &cfg.agent.provider_account_name {
+                    Some(n) if n.trim().is_empty() => None,
+                    Some(n) => Some(n.clone()),
+                    None => Some("paz".into()),
+                },
+            },
+            poll_seconds: cfg.poll_seconds.unwrap_or(DEFAULT_POLL_SECONDS).max(10),
+            ui_listen: env("FROGG_DISCORD_UI_LISTEN")
+                .or_else(|| cfg.ui_listen.clone())
+                .unwrap_or_else(|| DEFAULT_UI_LISTEN.into()),
+            ui_key: cfg.ui_key.clone(),
+        }
+    }
+
+    pub fn token(&self) -> Result<&str, String> {
+        self.token
+            .as_deref()
+            .ok_or_else(|| "no bot token: set DISCORD_BOT_TOKEN or configure frogg.discord".into())
+    }
+
+    pub fn channel(&self) -> Result<&str, String> {
+        self.channel_id
+            .as_deref()
+            .ok_or_else(|| "no channel: set DISCORD_CHANNEL_ID or configure frogg.discord".into())
+    }
+
+    /// The provider account triage agents run on: the configured id, else the named account in the
+    /// daemon's `config.json` (discord.mjs's `paz()`).
+    pub fn provider_account_id(&self) -> Option<String> {
+        if let Some(id) = &self.agent.provider_account_id {
+            return Some(id.clone());
+        }
+        let name = self.agent.provider_account_name.as_deref()?.to_lowercase();
+        let cfg: Value = serde_json::from_str(
+            &std::fs::read_to_string(self.frogg_home.join("config.json")).ok()?,
+        )
+        .ok()?;
+        let provider = &self.agent.provider;
+        cfg["providerAccounts"][provider]["accounts"]
+            .as_array()?
+            .iter()
+            .find(|a| a["name"].as_str().map(str::to_lowercase).as_deref() == Some(&name))
+            .and_then(|a| a["id"].as_str())
+            .map(str::to_owned)
+    }
+}
+
+fn read_trimmed(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn default_device_name() -> String {
+    let host = env("HOSTNAME")
+        .or_else(|| env("COMPUTERNAME"))
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_owned())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "host".into());
+    format!("{host} Discord sidecar")
+}
+
+/// `host:port` → `ws://host:port/ws`; `http(s)://` → `ws(s)://`; a bare origin gets `/ws`.
+pub fn normalize_daemon_url(input: &str) -> String {
+    let t = input.trim().trim_end_matches('/');
+    let t = t.strip_prefix("tcp://").unwrap_or(t);
+    let (scheme, rest) = if let Some(r) = t.strip_prefix("wss://") {
+        ("wss", r)
+    } else if let Some(r) = t.strip_prefix("ws://") {
+        ("ws", r)
+    } else if let Some(r) = t.strip_prefix("https://") {
+        ("wss", r)
+    } else if let Some(r) = t.strip_prefix("http://") {
+        ("ws", r)
+    } else {
+        ("ws", t)
+    };
+    if rest.contains('/') {
+        format!("{scheme}://{rest}")
+    } else {
+        format!("{scheme}://{rest}/ws")
+    }
+}
+
+/// The daemon's HTTP origin, for the pairing endpoints.
+pub fn http_origin(ws_url: &str) -> String {
+    let (scheme, rest) = if let Some(r) = ws_url.strip_prefix("wss://") {
+        ("https", r)
+    } else {
+        ("http", ws_url.strip_prefix("ws://").unwrap_or(ws_url))
+    };
+    let host = rest.split('/').next().unwrap_or(rest);
+    format!("{scheme}://{host}")
+}
+
+pub fn is_loopback_url(ws_url: &str) -> bool {
+    let rest = ws_url.split("://").nth(1).unwrap_or(ws_url);
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if let Some(h) = host_port.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        host_port
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(host_port)
+    };
+    matches!(host, "localhost" | "::1") || host.starts_with("127.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn daemon_urls() {
+        assert_eq!(
+            normalize_daemon_url("127.0.0.1:9999"),
+            "ws://127.0.0.1:9999/ws"
+        );
+        assert_eq!(
+            normalize_daemon_url("https://h.example:443"),
+            "wss://h.example:443/ws"
+        );
+        assert_eq!(normalize_daemon_url("ws://a:1/ws"), "ws://a:1/ws");
+        assert_eq!(http_origin("wss://h:1/ws"), "https://h:1");
+        assert!(is_loopback_url("ws://127.0.0.1:9999/ws"));
+        assert!(is_loopback_url("ws://[::1]:9999/ws"));
+        assert!(!is_loopback_url("ws://10.0.0.2:9999/ws"));
+    }
+
+    #[test]
+    fn ids_from_string_or_array() {
+        assert_eq!(parse_ids(Some(&json!("1, 2,,3"))), vec!["1", "2", "3"]);
+        assert_eq!(parse_ids(Some(&json!(["4", "5"]))), vec!["4", "5"]);
+        assert!(parse_ids(None).is_empty());
+    }
+}
