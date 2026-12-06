@@ -370,10 +370,20 @@ pub fn Chat(
                 "connecting to the host"
             };
             view! {
-                <div class="tl-loading">
+                // Shaped like a conversation: a prompt on the right, a reply's lines on the left.
+                <div class="tl-loading" aria-busy="true">
                     <span class="t-label m-shimmer-text">{text}</span>
-                    <div class="skel-row"></div>
-                    <div class="skel-row short"></div>
+                    <div class="tl-skel user"><div class="skel-bar sweep" style="width:46%"></div></div>
+                    <div class="tl-skel">
+                        <div class="skel-bar sweep" style="width:88%"></div>
+                        <div class="skel-bar sweep" style="width:94%"></div>
+                        <div class="skel-bar sweep" style="width:62%"></div>
+                    </div>
+                    <div class="tl-skel call"><div class="skel-bar sweep" style="width:38%"></div></div>
+                    <div class="tl-skel">
+                        <div class="skel-bar sweep" style="width:80%"></div>
+                        <div class="skel-bar sweep" style="width:52%"></div>
+                    </div>
                 </div>
             }
         })
@@ -404,10 +414,17 @@ pub fn Chat(
             mark_seen();
         }
     });
+    // Stale while revalidate: cached rows show at once; a slim bar under the header says the
+    // view is still catching up with the host and fades once it is in sync.
+    let catching_up = {
+        let (loaded, syncing) = (tl.loaded.clone(), tl.syncing.clone());
+        Memo::new(move |_| loaded.get() && syncing.get() > 0)
+    };
     let host_for_detail = host.clone();
     view! {
         <div class="chat" class:phone=phone>
             <ChatHead session=session on_back=on_back rows=all_rows />
+            <div class="chat-sync" class:on=catching_up role="progressbar" aria-label="Updating the conversation" aria-hidden=move || (!catching_up.get()).to_string()></div>
             {move || match work.detail.get() {
                 Some(sub) => view! {
                     <subwork::SubWorkDetail

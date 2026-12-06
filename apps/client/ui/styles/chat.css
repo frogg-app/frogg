@@ -133,8 +133,63 @@
   gap: 10px;
   margin-top: 12px;
 }
-.tl-loading .skel-row.short {
-  width: 60%;
+/* First open with nothing cached: conversation-shaped placeholders. */
+.tl-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+  animation: fade calc(240ms * var(--motion)) ease-out both;
+}
+.tl-skel.user {
+  align-items: flex-end;
+}
+.tl-skel.user .skel-bar {
+  height: 28px;
+  border-left: 2px solid var(--cyan2);
+}
+.tl-skel.call .skel-bar {
+  height: 22px;
+}
+
+/* Under the header while a cached chat catches up with the host (stale while revalidate). The
+   beam is the session summary bar's working sweep; the track fades out once in sync. */
+.chat-sync {
+  position: relative;
+  height: 2px;
+  margin-top: calc(-1 * var(--bw));
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity calc(320ms * var(--motion)) var(--ease);
+}
+.chat-sync.on {
+  opacity: 1;
+  transition-duration: calc(120ms * var(--motion));
+  /* Quick switches that are already in sync never flash the bar. */
+  transition-delay: calc(150ms * var(--motion));
+}
+.chat-sync::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 45%;
+  left: -45%;
+  background: linear-gradient(90deg, transparent, var(--cyan2), transparent);
+  animation: summary-beam calc(1.7s * var(--motion)) cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  animation-play-state: paused;
+}
+.chat-sync.on::after {
+  animation-play-state: running;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-sync::after {
+    left: 0;
+    width: 100%;
+    animation: none;
+    background: color-mix(in srgb, var(--cyan2) 45%, transparent);
+  }
 }
 
 .tl-user {

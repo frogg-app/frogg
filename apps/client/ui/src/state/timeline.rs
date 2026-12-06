@@ -168,6 +168,9 @@ pub struct Timeline {
     pub has_older: ArcRwSignal<bool>,
     pub loading_older: ArcRwSignal<bool>,
     pub error: ArcRwSignal<Option<String>>,
+    /// Tail fetches in flight. With `loaded` set the cached rows show meanwhile (stale while
+    /// revalidate) and the chat shows a progress bar until this is back to zero.
+    pub syncing: ArcRwSignal<u32>,
     /// Bumped on every change, rows included (scroll anchoring follows it).
     pub tick: ArcRwSignal<u64>,
     meta: ArcRwSignal<Meta>,
@@ -181,6 +184,7 @@ impl Timeline {
             has_older: ArcRwSignal::new(false),
             loading_older: ArcRwSignal::new(false),
             error: ArcRwSignal::new(None),
+            syncing: ArcRwSignal::new(0),
             tick: ArcRwSignal::new(0),
             meta: ArcRwSignal::new(Meta::default()),
         }
@@ -244,6 +248,7 @@ impl Timeline {
         };
         let mut rows = Vec::new();
         Self::fold_into(&mut meta, &mut rows, entries);
+        let rows = self.rows.with_untracked(|old| reuse_rows(old, rows));
         self.meta.set(meta);
         self.rows.set(rows);
         self.has_older.set(bool_of(payload, "hasOlder"));
@@ -344,6 +349,29 @@ impl Timeline {
     }
 }
 
+/// Keeps the row objects (uid and entry signal) of `old` rows whose key reappears in `fresh`,
+/// updating the entry only where it changed. A refetch of a cached timeline then catches up in
+/// place: unchanged rows keep their DOM, and only new or changed rows render.
+fn reuse_rows(old: &[Row], fresh: Vec<Row>) -> Vec<Row> {
+    if old.is_empty() {
+        return fresh;
+    }
+    let by_key: HashMap<&str, &Row> = old.iter().map(|r| (r.key.as_str(), r)).collect();
+    fresh
+        .into_iter()
+        .map(|r| match by_key.get(r.key.as_str()) {
+            Some(prev) => {
+                let e = r.entry.get_untracked();
+                if prev.entry.with_untracked(|x| *x != e) {
+                    prev.entry.set(e);
+                }
+                (*prev).clone()
+            }
+            None => r,
+        })
+        .collect()
+}
+
 fn bool_of(v: &Value, k: &str) -> bool {
     v.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -410,22 +438,24 @@ pub async fn open(client: DaemonClient, tl: Timeline, agent_id: String) {
         s.insert(agent_id.clone());
         s.iter().cloned().collect()
     });
+    tl.syncing.update(|n| *n += 1);
     let _ = client.set_agent_timeline_subscription(&ids).await;
-    match request_page(
+    let res = request_page(
         &client,
         &agent_id,
         inbound::FetchAgentTimelineRequestDirection::Tail,
         None,
         TAIL_LIMIT,
     )
-    .await
-    {
+    .await;
+    match res {
         Ok(p) => tl.reset_with(&p),
         Err(e) => {
             tl.error.set(Some(e));
             tl.loaded.set(true);
         }
     }
+    tl.syncing.update(|n| *n = n.saturating_sub(1));
 }
 
 /// Fetches the page before the oldest loaded entry.
@@ -619,6 +649,44 @@ mod tests {
             Fold::Replace(0, x) => assert_eq!(x.str("status"), Some("completed")),
             f => panic!("{f:?}"),
         }
+    }
+
+    fn tail(entries: Value) -> Value {
+        json!({ "epoch": "e", "entries": entries, "hasOlder": false })
+    }
+
+    fn row(seq: i64, item: Value) -> Value {
+        json!({ "seqStart": seq, "seqEnd": seq, "turnId": "t", "item": item })
+    }
+
+    #[test]
+    fn refetch_reuses_unchanged_rows() {
+        let tl = Timeline::new();
+        let u = json!({"type":"user_message","messageId":"m1","text":"hi"});
+        let tool = |s: &str| json!({"type":"tool_call","callId":"c1","status":s});
+        tl.reset_with(&tail(json!([row(1, u.clone()), row(2, tool("running"))])));
+        let before: Vec<(u64, String)> = tl
+            .rows
+            .with_untracked(|r| r.iter().map(|x| (x.uid, x.key.clone())).collect());
+        let tool_sig = tl.rows.with_untracked(|r| r[1].entry.clone());
+
+        let a = json!({"type":"assistant_message","messageId":"a1","text":"done"});
+        tl.reset_with(&tail(json!([
+            row(1, u),
+            row(2, tool("completed")),
+            row(3, a)
+        ])));
+        let after: Vec<(u64, String)> = tl
+            .rows
+            .with_untracked(|r| r.iter().map(|x| (x.uid, x.key.clone())).collect());
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[..2], before[..]);
+        // The changed tool call updates through the row's own signal.
+        assert_eq!(
+            tool_sig.with_untracked(|e| e.str("status").map(str::to_owned)),
+            Some("completed".into())
+        );
+        assert!(!before.iter().any(|(uid, _)| *uid == after[2].0));
     }
 
     #[test]
