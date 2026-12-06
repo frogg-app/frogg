@@ -113,6 +113,34 @@ fn items(q: &str) -> Vec<Item> {
             run: Callback::new(move |_| ui.set_tool(id)),
         });
     }
+    // Settings pages and common boolean prefs (#138); see `views::settings::index`.
+    use crate::views::settings::index;
+    for p in index::visible_pages() {
+        let id = p.id;
+        list.push(Item {
+            id: format!("settings-{id}"),
+            group: "Settings",
+            label: format!("Settings: {}", p.label),
+            hint: Some(p.scope.label().to_lowercase()),
+            kbd: None,
+            glyph: None,
+            run: Callback::new(move |_| index::jump(id, None)),
+        });
+    }
+    let prefs = app.prefs;
+    for en in index::visible_entries() {
+        let Some(key) = en.pref else { continue };
+        let on = prefs.flag(key);
+        list.push(Item {
+            id: format!("toggle-{key}"),
+            group: "Settings",
+            label: format!("Toggle {}", en.label.to_lowercase()),
+            hint: Some(if on { "on" } else { "off" }.to_owned()),
+            kbd: None,
+            glyph: None,
+            run: Callback::new(move |_| prefs.set(key, !prefs.flag(key))),
+        });
+    }
     let commands_only = q.starts_with('>');
     let needle = if commands_only { &q[1..] } else { q }
         .trim()

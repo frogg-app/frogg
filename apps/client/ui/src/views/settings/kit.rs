@@ -28,7 +28,7 @@ pub fn Row(
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     view! {
-        <div class="set-row">
+        <div class="set-row" data-set-row=move || label.get()>
             <div class="set-row-text">
                 <span class="set-row-label">{move || label.get()}</span>
                 {move || hint.get().filter(|h| !h.is_empty()).map(|h| view! {

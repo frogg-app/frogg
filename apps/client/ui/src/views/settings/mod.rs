@@ -1,6 +1,7 @@
 //! Settings (ui-next `components/settings/Settings.tsx`): the page list grouped by scope with a
 //! search box, and the page frame (scope eyebrow, title, host badge, config error, body).
 
+pub mod index;
 pub mod kit;
 pub mod pages;
 
@@ -261,8 +262,9 @@ fn host_label() -> Option<String> {
 pub fn SettingsNav() -> impl IntoView {
     let app = crate::state::get();
     let q = RwSignal::new(String::new());
+    let hits = Memo::new(move |_| index::search(&q.get()));
     let groups = move || {
-        let needle = q.get().to_lowercase();
+        let needle = q.get().trim().to_lowercase();
         SCOPES
             .iter()
             .filter_map(|scope| {
@@ -271,7 +273,8 @@ pub fn SettingsNav() -> impl IntoView {
                     .filter(|p| {
                         available(p)
                             && p.scope == *scope
-                            && p.label.to_lowercase().contains(&needle)
+                            && (needle.is_empty()
+                                || hits.with(|h| h.iter().any(|h| h.page == p.id)))
                     })
                     .collect();
                 (!pages.is_empty()).then_some((*scope, pages))
@@ -292,6 +295,30 @@ pub fn SettingsNav() -> impl IntoView {
                 on:input=move |ev| q.set(event_target_value(&ev))
             />
             <div class="panel-scroll">
+                {move || {
+                    let rows: Vec<index::Hit> = hits.get().into_iter().filter(|h| h.row.is_some()).take(12).collect();
+                    (!rows.is_empty()).then(|| view! {
+                        <div class="set-scope"><span class="t-label">"Jump to"</span></div>
+                        {rows.into_iter().map(|h| {
+                            let row = h.row.unwrap_or_default();
+                            view! {
+                                <button
+                                    class="set-nav-item set-jump"
+                                    title=h.hint
+                                    on:click=move |_| index::jump(h.page, Some(row))
+                                >
+                                    <span class="set-jump-t">
+                                        <span class="set-nav-t">{row}</span>
+                                        <span class="t-mono set-jump-page">{h.page_label}</span>
+                                    </span>
+                                </button>
+                            }
+                        }).collect_view()}
+                    })
+                }}
+                {move || q.with(|q| !q.trim().is_empty() && hits.with(Vec::is_empty)).then(|| view! {
+                    <span class="t-label set-nav-empty">"no matches"</span>
+                })}
                 {move || {
                     groups()
                         .into_iter()
@@ -352,6 +379,12 @@ pub fn SettingsPage(
         }
     });
     let offline = move || !online.get();
+    // A search or palette jump: scroll to and flash the row once the body renders.
+    Effect::new(move |_| {
+        if index::focus().get().is_some() {
+            index::reveal_focus();
+        }
+    });
     let eyebrow = if page.scope == Scope::You {
         "you · this device".to_owned()
     } else {
