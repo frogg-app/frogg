@@ -47,10 +47,41 @@ const PIN_PX: i32 = 48;
 /// Within this many px of the end a resize keeps the view at the end.
 const SLACK_PX: i32 = 24;
 
+/// How deep the scroll-lock anchor descends from a row towards the element at the top edge.
+const ANCHOR_DEPTH: usize = 24;
+
 /// Whole-pixel scrollTop correction that puts an anchor drifted from `saved` to `now` (both
 /// offsets from the scroller's top edge) back where it was.
 fn anchor_drift(saved: f64, now: f64) -> i32 {
     (now - saved).round() as i32
+}
+
+/// Layout top in document coordinates: the offsetTop chain, which ignores transforms (a row's
+/// enter animation slides it a few px without moving anything else) and scroll positions.
+fn layout_top(el: &web_sys::HtmlElement) -> f64 {
+    use wasm_bindgen::JsCast;
+    let mut y = 0.0;
+    let mut cur = Some(el.clone());
+    while let Some(c) = cur {
+        y += f64::from(c.offset_top());
+        cur = c
+            .offset_parent()
+            .and_then(|p| p.dyn_into::<web_sys::HtmlElement>().ok());
+    }
+    y
+}
+
+/// False for absolutely positioned, fixed and sticky elements (beams, sweeps, overlays): they
+/// do not move with the content around them, so they make poor anchors.
+fn in_flow(el: &web_sys::HtmlElement) -> bool {
+    let Some(style) = web_sys::window().and_then(|w| w.get_computed_style(el).ok().flatten())
+    else {
+        return true;
+    };
+    !matches!(
+        style.get_property_value("position").as_deref(),
+        Ok("absolute" | "fixed" | "sticky")
+    )
 }
 
 const PARENT_LABEL: &str = "frogg.parent-agent-id";
@@ -261,36 +292,51 @@ pub fn Chat(
     let pinned = StoredValue::new(true);
     let restore_from_bottom = StoredValue::new(None::<i32>);
     let last_top = StoredValue::new(0i32);
-    // Scrolled off the end, the first row crossing the top edge and its offset from it. Any
+    // Scrolled off the end, an element crossing the top edge and its offset from it. Any
     // layout change (rows above growing, streaming text, images) shifts scrollTop by the
     // anchor's drift so what is on screen stays put. Done by hand rather than with
     // `overflow-anchor` (unsupported in WebKit, and it fights the pin to the end).
-    let anchor = StoredValue::new_local(None::<(web_sys::Element, f64)>);
+    // The anchor is a path from the top-level row down to the deepest in-flow element crossing
+    // the top edge, so growth inside a tall row above the fold moves it; it is held by the
+    // deepest entry still in the document. Offsets are layout positions (offsetTop), so enter
+    // animations' transforms are not read as drift, and out-of-flow decorations are skipped.
+    let anchor = StoredValue::new_local(Vec::<(web_sys::HtmlElement, f64)>::new());
     let capture_anchor = move |el: &web_sys::HtmlElement| {
-        let top = el.get_bounding_client_rect().top();
+        use wasm_bindgen::JsCast;
+        let base = layout_top(el) + f64::from(el.scroll_top());
+        let mut path = Vec::new();
         let mut row = el
             .first_element_child()
             .and_then(|b| b.first_element_child());
         while let Some(r) = row {
-            let rect = r.get_bounding_client_rect();
-            if rect.bottom() > top && rect.height() > 0.0 {
-                let _ = anchor.try_set_value(Some((r, rect.top() - top)));
-                return;
+            let next = r.next_element_sibling();
+            let Ok(h) = r.dyn_into::<web_sys::HtmlElement>() else {
+                row = next;
+                continue;
+            };
+            let off = layout_top(&h) - base;
+            if h.offset_height() > 0 && off + f64::from(h.offset_height()) > 0.0 && in_flow(&h) {
+                row = h.first_element_child();
+                path.push((h, off));
+                if path.len() >= ANCHOR_DEPTH {
+                    break;
+                }
+            } else {
+                row = next;
             }
-            row = r.next_element_sibling();
         }
-        let _ = anchor.try_set_value(None);
+        let _ = anchor.try_set_value(path);
     };
     // Applies the anchor's drift; true when it moved the view.
     let hold_anchor = move |el: &web_sys::HtmlElement| -> bool {
-        let Some(Some((r, off))) = anchor.try_get_value() else {
-            return false;
-        };
-        if !r.is_connected() {
+        let Some((r, off)) = anchor
+            .try_with_value(|p| p.iter().rev().find(|(r, _)| r.is_connected()).cloned())
+            .flatten()
+        else {
             capture_anchor(el);
             return false;
-        }
-        let now = r.get_bounding_client_rect().top() - el.get_bounding_client_rect().top();
+        };
+        let now = layout_top(&r) - layout_top(el) - f64::from(el.scroll_top());
         let drift = anchor_drift(off, now);
         if drift != 0 {
             el.set_scroll_top(el.scroll_top() + drift);
@@ -314,7 +360,12 @@ pub fn Chat(
             }
             last_top.set_value(top);
             if pinned.get_value() {
-                anchor.set_value(None);
+                anchor.set_value(Vec::new());
+            } else if top == prev && anchor.with_value(|a| !a.is_empty()) {
+                // The event from our own correction lands a frame later, possibly after more
+                // layout change (a clamp settling, a streamed delta). Re-baselining here would
+                // swallow that change; hold it instead.
+                hold_anchor(&el);
             } else {
                 capture_anchor(&el);
             }
