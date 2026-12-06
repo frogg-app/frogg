@@ -4,6 +4,7 @@
 
 pub mod access;
 pub mod here;
+pub mod look;
 pub mod offline;
 pub mod pair;
 pub mod routes;
@@ -404,6 +405,7 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                     {owner.then(|| view! { <HostUpdate version=version.clone() /> })}
                 </Card>
                 <here::TailscaleCard host=host_s.get_value() info=raw_info />
+                <look::HostLook host_id=hid.get_value() />
             </div>
         }
         .into_any()
