@@ -1789,3 +1789,22 @@ body:has(.chat-composer) .ob-chip-place.phone {
   background: var(--wash);
   box-shadow: inset 0 0 0 var(--bw) var(--cyan);
 }
+.hd-conflict-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.hd-conflict-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.hd-conflict-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}

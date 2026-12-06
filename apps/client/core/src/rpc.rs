@@ -2253,6 +2253,20 @@ impl DaemonClient {
         Ok(f.json()["payload"].clone())
     }
 
+    /// Asks the daemon to stop for good (owner only); returns the `shutdown_requested` payload.
+    /// Callers must only send this to a daemon the user picked and confirmed.
+    pub async fn shutdown_server(&self) -> Result<Value> {
+        let f = self
+            .status_frame(
+                "shutdown_server_request",
+                json!({}),
+                &["shutdown_requested"],
+                None,
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
     pub async fn update_daemon(&self) -> Result<outbound::DaemonUpdateResponsePayload> {
         self.ns("daemon.update.request", json!({}), Some(300_000))
             .await
