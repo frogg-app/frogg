@@ -3,6 +3,7 @@
 //! open the shell's host sheet.
 
 pub mod access;
+pub mod conflicts;
 pub mod here;
 pub mod offline;
 pub mod pair;
@@ -369,6 +370,7 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                 {owner.then(|| view! { <Button label="Restart daemon" on_press=Callback::new(move |_| restart_daemon()) /> })}
                 <Button label="Edit" on_press=Callback::new(move |_| hv.open(HostDialog::Edit(hid.get_value()))) />
             </Head>
+            <conflicts::DaemonConflictWarning host_id=hid.get_value() />
             <div class="hd-grid">
                 <Card title="Load">
                     {move || match metrics.get() {
