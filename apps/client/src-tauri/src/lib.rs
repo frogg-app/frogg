@@ -429,6 +429,12 @@ pub fn run() {
         builder = builder.plugin(android_updates::plugin());
     }
 
+    // Scan to pair (#125): the UI calls `plugin:barcode-scanner|scan` (capabilities/mobile.json).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    }
+
     builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())

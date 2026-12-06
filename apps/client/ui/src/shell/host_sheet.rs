@@ -241,6 +241,7 @@ fn PairForm() -> impl IntoView {
             <Field label="Code or link" error=Signal::derive(move || error.get())>
                 <TextInput value=input placeholder="ABCD-1234 or frogg://pair…" mono=true autofocus=true on_enter=Callback::new(move |_| run(false)) />
             </Field>
+            <ScanRow input=input error=error />
             <Show when=needs_address>
                 <Field label="Address" hint=Signal::derive(|| Some("Where the daemon listens; codes need it".to_string()))>
                     <TextInput value=address placeholder="192.168.1.20:6767" mono=true on_enter=Callback::new(move |_| run(false)) />
@@ -337,6 +338,95 @@ fn PairForm() -> impl IntoView {
                     on_press=Callback::new(move |_| run(false))
                 />
             </div>
+        </div>
+    }
+}
+
+/// Scan to pair (#125): the camera on Android, a picture of the QR code or the clipboard
+/// elsewhere. A scanned link is validated, then fills "Code or link" and runs the usual confirm.
+#[component]
+fn ScanRow(input: RwSignal<String>, error: RwSignal<Option<String>>) -> impl IntoView {
+    use crate::native::scan;
+    let busy = RwSignal::new(false);
+    let denied = RwSignal::new(false);
+    let take = move |content: String| match scan::pairing_from_scan(&content) {
+        Ok(link) => {
+            error.set(None);
+            input.set(link);
+        }
+        Err(m) => error.set(Some(m.into())),
+    };
+    let camera = Callback::new(move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        denied.set(false);
+        spawn_local(async move {
+            let r = scan::scan_camera().await;
+            busy.set(false);
+            match r {
+                Ok(c) => take(c),
+                Err(scan::ScanError::Cancelled) => {}
+                Err(e) => {
+                    denied.set(e == scan::ScanError::Denied);
+                    error.set(Some(e.text()));
+                }
+            }
+        });
+    });
+    let picture = Callback::new(move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let picked = crate::native::pick_files(false).await;
+            let file = match picked {
+                Ok(mut f) if !f.is_empty() => f.remove(0),
+                Ok(_) => {
+                    busy.set(false);
+                    return;
+                }
+                Err(e) => {
+                    busy.set(false);
+                    error.set(Some(format!("Couldn't open the picture: {e}")));
+                    return;
+                }
+            };
+            let r = scan::decode_image(&file.bytes, &file.mime).await;
+            busy.set(false);
+            match r {
+                Ok(Some(c)) => take(c),
+                Ok(None) => error.set(Some("No QR code found in that picture.".into())),
+                Err(e) => error.set(Some(format!("Couldn't read the picture: {e}"))),
+            }
+        });
+    });
+    let paste = Callback::new(move |_| {
+        spawn_local(async move {
+            match crate::native::clipboard_read().await {
+                Ok(t) if !t.trim().is_empty() => {
+                    error.set(None);
+                    input.set(t.trim().to_owned());
+                }
+                Ok(_) => error.set(Some("The clipboard is empty.".into())),
+                Err(_) => error.set(Some(
+                    "Couldn't read the clipboard; paste into the field instead.".into(),
+                )),
+            }
+        });
+    });
+    view! {
+        <div class="add-actions pair-scan">
+            {scan::camera_available().then(|| view! {
+                <Button label="Scan QR" kind=ButtonKind::Primary icon=Ico::QrCode disabled=Signal::derive(move || busy.get()) on_press=camera />
+            })}
+            <Button label="QR from picture" icon=Ico::Image disabled=Signal::derive(move || busy.get()) on_press=picture />
+            <Button label="Paste" on_press=paste />
+            <Show when=move || denied.get()>
+                <Button label="Open settings" on_press=Callback::new(move |_| spawn_local(scan::open_app_settings())) />
+            </Show>
         </div>
     }
 }
