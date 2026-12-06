@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* oxlint-disable complexity, no-nested-ternary, no-shadow, unicorn/no-array-reverse, unicorn/no-invalid-fetch-options, unicorn/prefer-array-find, oxc/no-map-spread -- operator triage script, not shipped */
 // Discord triage CLI for #frogg-app. Read posts, reply in per-message threads, track what's handled.
 // Used by the discord-triage agent (.claude/agents/discord-triage.md) and the triage timer.
 //
