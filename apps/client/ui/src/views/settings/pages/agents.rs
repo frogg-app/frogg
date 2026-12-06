@@ -11,7 +11,10 @@ use crate::state::config::{self, call, ns, provider_label, s, Action};
 use crate::state::hosts::Host;
 use crate::state::signin::{open_sign_in, SignInTarget};
 use crate::state::Conn;
+use crate::views::new_session::ModelInfo;
 use crate::views::settings::kit::*;
+
+use super::account_prefs::{account_tint, AccountPrefs};
 
 fn status_tint(st: &str) -> &'static str {
     match st {
@@ -380,7 +383,24 @@ async fn load_accounts(c: DaemonClient) -> config::Answer {
             }
         }
     }
-    Ok(json!({ "list": list, "usage": usage }))
+    // Model catalogue per provider, for the default-model and model-access pickers.
+    let mut models = serde_json::Map::new();
+    if let Ok(snap) = call(
+        &c,
+        "get_providers_snapshot_request",
+        json!({}),
+        "get_providers_snapshot_response",
+        None,
+    )
+    .await
+    {
+        for e in entries(&Some(snap)) {
+            if let Some(m) = e.get("models") {
+                models.insert(s(&e, "provider"), m.clone());
+            }
+        }
+    }
+    Ok(json!({ "list": list, "usage": usage, "models": models }))
 }
 
 #[component]
@@ -633,6 +653,7 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                 .collect();
             let rest_on: Vec<(String, bool)> = rest.iter().map(|p| (p.clone(), enabled.contains(p))).collect();
             let usage = d.get("usage").cloned().unwrap_or(Value::Null);
+            let models = d.get("models").cloned().unwrap_or(Value::Null);
             let hid = hid.get_value();
             let all: Vec<String> = groups.iter().map(|g| g.0.clone()).collect();
             let hid_t = hid.clone();
@@ -646,13 +667,17 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                         let hid2 = hid.clone();
                         let hid = hid.clone();
                         let usage = usage.clone();
+                        let pm: Vec<ModelInfo> = models
+                            .get(&prov)
+                            .and_then(|m| serde_json::from_value(m.clone()).ok())
+                            .unwrap_or_default();
                         view! {
                             <Section title=provider_label(&prov)>
                                 {accts
                                     .into_iter()
                                     .map(|a| {
                                         let u = usage.get(s(&a, "id")).cloned();
-                                        view! { <AccountRow host_id=hid.clone() account=a usage=u tint=tint reload=reload /> }
+                                        view! { <AccountRow host_id=hid.clone() account=a usage=u tint=tint models=pm.clone() reload=reload /> }
                                     })
                                     .collect_view()}
                                 <AddAccount host_id=hid2 enabled=on_prov provider=prov reload=reload />
@@ -672,7 +697,7 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
     }
 }
 
-fn client_of(host_id: &str) -> Result<DaemonClient, String> {
+pub(super) fn client_of(host_id: &str) -> Result<DaemonClient, String> {
     crate::state::get()
         .conn
         .client_of(host_id)
@@ -686,8 +711,11 @@ fn AccountRow(
     account: Value,
     usage: Option<Value>,
     tint: &'static str,
+    models: Vec<ModelInfo>,
     reload: Callback<()>,
 ) -> impl IntoView {
+    let tint = account_tint(&account, tint);
+    let prefs_view = StoredValue::new((account.clone(), models));
     let open = RwSignal::new(false);
     let act = Action::new();
     let id = s(&account, "id");
@@ -800,6 +828,11 @@ fn AccountRow(
                             on_press=Callback::new(move |_| rename())
                         />
                     </div>
+                    {move || {
+                        let (a, m) = prefs_view.get_value();
+                        let (h, _, _) = ctx.get_value();
+                        view! { <AccountPrefs host_id=h account=a models=m reload=reload /> }
+                    }}
                     <Acts>
                         {(!active).then(|| view! {
                             <Button

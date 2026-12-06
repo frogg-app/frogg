@@ -1,5 +1,6 @@
 //! Settings page bodies, one module per scope.
 
+pub mod account_prefs;
 pub mod agents;
 pub mod app;
 pub mod ci;

@@ -1720,3 +1720,72 @@ body:has(.chat-composer) .ob-chip-place.phone {
   padding-top: 6px;
   padding-bottom: 6px;
 }
+
+/* Account preferences (#131) */
+.acct-prefs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0 6px;
+}
+.acct-pref {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.acct-pref.top {
+  align-items: flex-start;
+}
+.acct-pref > :not(.acct-pref-l):not(.acct-colors) {
+  flex: 1;
+  min-width: 0;
+}
+.acct-pref-l {
+  flex: none;
+  width: 110px;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.acct-pref.top .acct-pref-l {
+  padding-top: 6px;
+}
+.acct-colors {
+  display: flex;
+  gap: 8px;
+}
+.acct-color {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 var(--bw) var(--line);
+  transition: box-shadow calc(160ms * var(--motion)) var(--ease);
+}
+.acct-color.none {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--bw) var(--faint);
+}
+.acct-color.on {
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 3px var(--text);
+}
+.acct-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.acct-model {
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: var(--faint);
+  box-shadow: inset 0 0 0 var(--bw) var(--line);
+  font-size: calc(12px * var(--text-scale));
+  transition:
+    color calc(160ms * var(--motion)) var(--ease),
+    background calc(160ms * var(--motion)) var(--ease);
+}
+.acct-model.on {
+  color: var(--text);
+  background: var(--wash);
+  box-shadow: inset 0 0 0 var(--bw) var(--cyan);
+}
