@@ -176,7 +176,7 @@ Installed builds cannot be changed, so the old ones need a bridge:
 ## Cutting on a busy branch, staged releases, runner caches
 
 - **Every green run cuts what it tested.** `cut frogg next` runs `streams.mjs cut-next --tested
-  <run sha>`. On the tip the cut fast-forwards as before. Behind it, the tag goes on a
+<run sha>`. On the tip the cut fast-forwards as before. Behind it, the tag goes on a
   version-only commit whose parent is the tested commit (so `tested-chain` and
   `resolve-ci-artifacts.mjs` still match the run), and a `chore(release): cut ... into frogg-next`
   merge carries it into the tip; nobody's commits are rewritten. Version and tag come from the

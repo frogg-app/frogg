@@ -1029,7 +1029,8 @@ jobs:
     # A staged -next.N needs only its core (next-core, the Linux daemon bundles in daemon-reuse);
     # next-late attaches the rest. The Docker image adds no release asset, so it gates only classic
     # releases.
-    needs: [meta, desktop, daemon, daemon-reuse, android, updater-manifest, docker, next-rs, next-core]
+    needs:
+      [meta, desktop, daemon, daemon-reuse, android, updater-manifest, docker, next-rs, next-core]
     if: >-
       always() && needs.meta.result == 'success' &&
       needs.meta.outputs.publishable == 'true' &&
