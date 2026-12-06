@@ -240,6 +240,7 @@ mod tests {
             role: None,
             last_online_at: None,
             routes: None,
+            appearance: None,
         }
     }
 

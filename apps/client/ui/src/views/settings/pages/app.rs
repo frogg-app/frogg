@@ -438,6 +438,7 @@ pub fn About() -> impl IntoView {
                 <Button label="View notices" on_press=Callback::new(|_| native::open_external(NOTICES)) />
             </Row>
         </Section>
+        <super::updates::HostVersions />
         <Section title="Diagnostics">
             <Row label="Host diagnostic" hint="Daemon, providers and runtime details">
                 <Button
