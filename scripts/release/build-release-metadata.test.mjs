@@ -249,13 +249,19 @@ test("-next prereleases carry Frogg Next and never a classic Electron feed", asy
         }),
       /Classic app payloads/,
     );
+    // A staged release publishes before the Mac platform lands: its feed may be absent.
     const missingFeed = {
       ...release,
       assets: assets.filter((asset) => asset.name !== "frogg-next-latest-mac.yml"),
     };
+    verifyReleaseAssets({ descriptor, manifests: {}, release: missingFeed, brand });
+    const noFeed = {
+      ...release,
+      assets: assets.filter((asset) => !/^frogg-next-latest.*\.yml$/.test(asset.name)),
+    };
     assert.throws(
-      () => verifyReleaseAssets({ descriptor, manifests: {}, release: missingFeed, brand }),
-      /not uploaded: frogg-next-latest-mac\.yml/,
+      () => verifyReleaseAssets({ descriptor, manifests: {}, release: noFeed, brand }),
+      /No Frogg Next feed is uploaded/,
     );
     const missingPayload = {
       ...release,

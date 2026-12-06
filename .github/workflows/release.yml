@@ -101,6 +101,10 @@ jobs:
       # 'true' when the frogg-next.yml run that cut a -next.N tag built its Rust client and daemon
       # bundles at exactly this code and version; next-rs and daemon-reuse then attach those.
       reuse: ${{ steps.reuse.outputs.reuse }}
+      # Staged release (reuse only): the daemon targets attached before publishing, and the client
+      # platforms and daemon targets attached as their CI jobs finish (next-late).
+      core_daemon_matrix: ${{ steps.reuse.outputs.core_daemon }}
+      late_matrix: ${{ steps.reuse.outputs.late }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -317,11 +321,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_RUN: ${{ inputs.ci-run }}
           DAEMON_MATRIX: ${{ steps.platforms.outputs.daemon }}
+        # The CI run cuts once its core jobs pass (frogg-next.yml), so only the core artifacts must
+        # exist now: the Linux client and the Linux daemon bundles. The rest are attached by
+        # next-late from the same vetted run as they land.
         run: |
-          required="frogg-next-rs-linux-x64,frogg-next-rs-windows-x64,frogg-next-rs-macos-arm64,frogg-next-rs-android"
+          required="frogg-next-rs-linux-x64"
+          core='{"include":[]}'
+          late='{"include":[
+            {"kind":"client","artifact":"frogg-next-rs-windows-x64"},
+            {"kind":"client","artifact":"frogg-next-rs-macos-arm64"},
+            {"kind":"client","artifact":"frogg-next-rs-android"}]}'
           for target in $(jq -r '.include[].target' <<<"$DAEMON_MATRIX"); do
-            required="$required,daemon-bundle-$target"
+            case "$target" in
+              linux-*)
+                required="$required,daemon-bundle-$target"
+                core=$(jq -c --arg t "$target" '.include += [{target: $t}]' <<<"$core")
+                ;;
+              *) late=$(jq -c --arg a "daemon-bundle-$target" '.include += [{kind: "daemon", artifact: $a}]' <<<"$late") ;;
+            esac
           done
+          echo "core_daemon=$(jq -c . <<<"$core")" >> "$GITHUB_OUTPUT"
+          echo "late=$(jq -c . <<<"$late")" >> "$GITHUB_OUTPUT"
           node scripts/ci/resolve-ci-artifacts.mjs --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
             --run "$CI_RUN" --require "$required"
           if grep -q '^reuse=true' "$GITHUB_OUTPUT"; then
@@ -590,7 +610,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.meta.outputs.daemon_matrix) }}
+      matrix: ${{ fromJSON(needs.meta.outputs.core_daemon_matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -776,7 +796,7 @@ jobs:
   next-rs:
     name: frogg next
     needs: meta
-    if: needs.meta.outputs.client == 'frogg-next'
+    if: needs.meta.outputs.client == 'frogg-next' && needs.meta.outputs.reuse != 'true'
     permissions:
       contents: write
       # Reads the CI run's artifacts when reusing them.
@@ -798,19 +818,83 @@ jobs:
       FROGG_NEXT_ANDROID_KEY_ALIAS: ${{ secrets.FROGG_NEXT_ANDROID_KEY_ALIAS }}
       FROGG_NEXT_ANDROID_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_ANDROID_KEY_PASSWORD }}
 
+  # Staged Frogg Next release, when meta vetted the CI run: the Linux client gates publication, the
+  # other platforms and daemon targets attach as their CI jobs finish, before or after publication.
+  # attach-next-assets.mjs uploads each platform's payloads before its feed entries, and rewrites
+  # the shared feed and checksum list from the release until they match it, so parallel uploaders
+  # cannot leave an entry out and no feed names a missing file.
+  next-core:
+    name: frogg next linux-x64 (from CI)
+    needs: meta
+    if: needs.meta.outputs.client == 'frogg-next' && needs.meta.outputs.reuse == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      signed: ${{ steps.attach.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            scripts/ci
+      - name: Attach
+        id: attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci-run }}
+          CLOBBER: ${{ needs.meta.outputs.clobber }}
+        run: |
+          node scripts/release/attach-next-assets.mjs --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
+            --run "$CI_RUN" --artifact frogg-next-rs-linux-x64 --kind client --clobber "$CLOBBER"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx frogg-next-latest.json; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  next-late:
+    name: attach ${{ matrix.artifact }} (from CI)
+    needs: [meta, next-core]
+    if: needs.meta.outputs.reuse == 'true' && needs.next-core.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.meta.outputs.late_matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            scripts/ci
+      - name: Attach when CI finishes it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_RUN: ${{ inputs.ci-run }}
+          CLOBBER: ${{ needs.meta.outputs.clobber }}
+        run: |
+          node scripts/release/attach-next-assets.mjs --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
+            --run "$CI_RUN" --artifact "${{ matrix.artifact }}" --kind "${{ matrix.kind }}" --clobber "$CLOBBER"
+
   # release.json for every release. A classic or frogg beta release also gets its Electron update
   # feeds (electron-latest or electron-beta), built from the desktop payloads; a Frogg Next release
   # names the feeds next-rs uploaded, and publication checks they and their payloads are on
   # the release.
   updater-manifest:
     name: Release metadata and update compatibility
-    needs: [meta, desktop, next-rs]
+    needs: [meta, desktop, next-rs, next-core]
     if: >-
       always() && needs.meta.result == 'success' &&
       inputs.only != 'android' && needs.meta.outputs.publishable == 'true' &&
       (((needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta') &&
       needs.desktop.result == 'success') ||
-      (needs.meta.outputs.client == 'frogg-next' && needs.next-rs.result == 'success') ||
+      (needs.meta.outputs.client == 'frogg-next' &&
+      (needs.next-rs.result == 'success' || needs.next-core.result == 'success')) ||
       needs.meta.outputs.client == 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -838,7 +922,9 @@ jobs:
         # none, unsigned or signed: what next-rs uploaded (the Rust client's assets and feed).
         env:
           NEXT_RS: >-
-            ${{ needs.next-rs.result != 'success' && 'none' ||
+            ${{ needs.next-core.result == 'success' &&
+            (needs.next-core.outputs.signed == 'true' && 'signed' || 'unsigned') ||
+            needs.next-rs.result != 'success' && 'none' ||
             needs.next-rs.outputs.signed == 'true' && 'signed' || 'unsigned' }}
         run: >-
           node scripts/release/build-release-metadata.mjs
@@ -940,17 +1026,21 @@ jobs:
     name: publish completed release
     # Every job of the release's client is required: the classic desktop and Android builds on a
     # stable or -beta.N tag, Frogg Next's on a -next.N. The daemon bundles and metadata always are.
-    needs: [meta, desktop, daemon, daemon-reuse, android, updater-manifest, docker, next-rs]
+    # A staged -next.N needs only its core (next-core, the Linux daemon bundles in daemon-reuse);
+    # next-late attaches the rest. The Docker image adds no release asset, so it gates only classic
+    # releases.
+    needs: [meta, desktop, daemon, daemon-reuse, android, updater-manifest, docker, next-rs, next-core]
     if: >-
       always() && needs.meta.result == 'success' &&
       needs.meta.outputs.publishable == 'true' &&
       (needs.daemon.result == 'success' || needs.daemon-reuse.result == 'success') &&
       needs.updater-manifest.result == 'success' &&
-      (needs.docker.result == 'success' || needs.docker.result == 'skipped') &&
+      (needs.docker.result == 'success' || needs.docker.result == 'skipped' ||
+      needs.meta.outputs.client == 'frogg-next' || needs.meta.outputs.client == 'none') &&
       (((needs.meta.outputs.client == 'classic' || needs.meta.outputs.client == 'classic-beta') &&
       needs.desktop.result == 'success' && needs.android.result == 'success') ||
       (needs.meta.outputs.client == 'frogg-next' &&
-      needs.next-rs.result == 'success') ||
+      (needs.next-rs.result == 'success' || needs.next-core.result == 'success')) ||
       needs.meta.outputs.client == 'none')
     runs-on: ubuntu-latest
     steps:

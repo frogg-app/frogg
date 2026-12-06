@@ -87,9 +87,11 @@ function verifyClientAssets({ descriptor, assets, brand, nextFeeds }) {
   const { feeds, checksums } = descriptor.froggNext ?? {};
   if (!Array.isArray(feeds) || !feeds.length || typeof checksums !== "string")
     throw new Error("Frogg Next release descriptor names no feeds or checksum list");
-  for (const name of [...feeds, checksums]) {
-    if (!assets.has(name)) throw new Error(`Frogg Next asset is not uploaded: ${name}`);
-  }
+  // A staged release publishes before every platform lands; each platform's feed arrives with its
+  // payload (attach-next-assets.mjs), so only the checksum list and one feed must be there.
+  if (!assets.has(checksums)) throw new Error(`Frogg Next asset is not uploaded: ${checksums}`);
+  if (!feeds.some((name) => assets.has(name)))
+    throw new Error(`No Frogg Next feed is uploaded: ${feeds.join(", ")}`);
   for (const feed of feeds) verifyNextFeed(feed, nextFeeds[feed], assets);
   verifyNextChecksums(checksums, nextFeeds[checksums], assets);
   verifyRustClientAssets(descriptor, assets, nextFeeds);
