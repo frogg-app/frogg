@@ -67,6 +67,61 @@ pub struct ProviderEntry {
     pub default_account_id: Option<String>,
 }
 
+/// The synthetic row for the provider's primary config dir when the daemon does not list it.
+pub const PRIMARY_ACCOUNT: &str = "__primary";
+
+/// The account picker for a provider (ui-next `accountChoices`). `None` when the provider has no
+/// accounts capability (the snapshot carries no `accounts`). The daemon leaves the implicit
+/// default sign-in (the primary config dir) out of the list, so a "Default" row is added unless a
+/// `default:` account is listed. A single option still returns: the row shows read-only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountChoices {
+    /// (value, label, hint)
+    pub options: Vec<(String, String, Option<String>)>,
+    pub initial: String,
+    pub primary: String,
+}
+
+pub fn account_choices(entry: &ProviderEntry) -> Option<AccountChoices> {
+    let accounts = entry.accounts.as_ref()?;
+    let listed = accounts.iter().find(|a| a.id.starts_with("default:"));
+    let mut options: Vec<(String, String, Option<String>)> = Vec::new();
+    if listed.is_none() {
+        options.push((PRIMARY_ACCOUNT.into(), "Default".into(), None));
+    }
+    for a in accounts {
+        let label = if Some(&a.id) == listed.map(|l| &l.id) && a.name == "default" {
+            "Default".to_string()
+        } else {
+            a.name.clone()
+        };
+        let hint = (!a.authenticated).then(|| "signed out".to_string());
+        options.push((a.id.clone(), label, hint));
+    }
+    let primary = listed.map_or_else(|| PRIMARY_ACCOUNT.to_string(), |l| l.id.clone());
+    let initial = entry
+        .default_account_id
+        .clone()
+        .filter(|d| options.iter().any(|o| &o.0 == d))
+        .unwrap_or_else(|| primary.clone());
+    Some(AccountChoices {
+        options,
+        initial,
+        primary,
+    })
+}
+
+/// The create-agent `providerAccountId` for a pick: the primary config dir is `null`; no pick
+/// leaves the field out so the daemon uses its active account.
+pub fn account_id_for(pick: Option<&str>, primary: &str) -> Option<Value> {
+    let pick = pick?;
+    Some(if pick == primary {
+        Value::Null
+    } else {
+        pick.into()
+    })
+}
+
 impl ProviderEntry {
     fn models(&self) -> Vec<ModelInfo> {
         self.models.clone().unwrap_or_default()
@@ -520,14 +575,13 @@ fn keep_choices_valid(f: Form) {
                     .or_else(|| modes.first().map(|x| x.id.clone())),
             );
         }
-        let accounts = e.accounts.clone().unwrap_or_default();
         let a = f.account.get_untracked();
-        if !accounts.iter().any(|x| Some(&x.id) == a.as_ref()) {
-            f.account.set(
-                e.default_account_id
-                    .clone()
-                    .filter(|d| accounts.iter().any(|x| &x.id == d)),
-            );
+        match account_choices(&e) {
+            Some(c) if !c.options.iter().any(|o| Some(&o.0) == a.as_ref()) => {
+                f.account.set(Some(c.initial))
+            }
+            None if a.is_some() => f.account.set(None),
+            _ => {}
         }
     });
     Effect::new(move |_| {
@@ -628,8 +682,10 @@ async fn submit(f: Form) {
             remember_thinking(&entry.provider, &t);
             config["thinkingOptionId"] = t.into();
         }
-        if let Some(a) = f.account.get_untracked() {
-            config["providerAccountId"] = a.into();
+        if let Some(c) = account_choices(&entry) {
+            if let Some(v) = account_id_for(f.account.get_untracked().as_deref(), &c.primary) {
+                config["providerAccountId"] = v;
+            }
         }
         if let Some(t) = &title {
             config["title"] = t.clone().into();
@@ -1436,18 +1492,20 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
                 .collect(),
         )
     };
+    let account_choices_now = Memo::new(move |_| f.entry().as_ref().and_then(account_choices));
     let account_options = move || {
         opts(
-            f.entry()
-                .and_then(|e| e.accounts)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|a| {
-                    let hint = (!a.authenticated).then(|| "signed out".to_string());
-                    (a.id, a.name, hint)
-                })
-                .collect(),
+            account_choices_now
+                .get()
+                .map(|c| c.options)
+                .unwrap_or_default(),
         )
+    };
+    let add_account = move |_| {
+        let ui = crate::state::get().ui;
+        ui.new_session_open.set(false);
+        ui.set_tool(Tool::Settings);
+        ui.open_settings(Some("accounts".to_owned()));
     };
     let provider_select = move || {
         view! {
@@ -1498,11 +1556,25 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
                 </Row>
             </Show>
         })}
-        <Show when=move || { account_options().len() > 1 }>
+        <Show when=move || account_choices_now.with(Option::is_some)>
             <Row label="Account" phone=phone>
-                <div class="ns-select" style=format!("width:{}", width(220))>
-                    {move || view! { <Select options=account_options() value=opt_signal(f.account) on_change=opt_set(f.account) /> }}
-                </div>
+                <Show
+                    when=move || { account_options().len() > 1 }
+                    fallback=move || view! {
+                        <div class="ns-account-single">
+                            <span class="ns-account-name">
+                                {move || account_options().first().map(|o| o.label.clone()).unwrap_or_default()}
+                            </span>
+                            <button type="button" class="ns-account-add" on:click=add_account>
+                                "Add or sign in to another account"
+                            </button>
+                        </div>
+                    }
+                >
+                    <div class="ns-select" style=format!("width:{}", width(220))>
+                        {move || view! { <Select options=account_options() value=opt_signal(f.account) on_change=opt_set(f.account) /> }}
+                    </div>
+                </Show>
             </Row>
         </Show>
         <Show when=move || f.flags_supported()>
@@ -1606,6 +1678,66 @@ fn AgentChips(f: Form) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+    use super::{account_choices, account_id_for, Account, ProviderEntry, PRIMARY_ACCOUNT};
+
+    fn acct(id: &str, name: &str) -> Account {
+        Account {
+            id: id.into(),
+            name: name.into(),
+            authenticated: true,
+            preferences: None,
+        }
+    }
+
+    #[test]
+    fn account_row_needs_the_capability() {
+        assert_eq!(account_choices(&ProviderEntry::default()), None);
+    }
+
+    #[test]
+    fn empty_account_list_still_offers_default() {
+        let e = ProviderEntry {
+            accounts: Some(vec![]),
+            ..Default::default()
+        };
+        let c = account_choices(&e).unwrap();
+        assert_eq!(c.options.len(), 1);
+        assert_eq!(c.options[0].1, "Default");
+        assert_eq!(c.initial, PRIMARY_ACCOUNT);
+    }
+
+    #[test]
+    fn one_extra_account_gives_two_choices_and_active_initial() {
+        let e = ProviderEntry {
+            accounts: Some(vec![acct("work", "work")]),
+            default_account_id: Some("work".into()),
+            ..Default::default()
+        };
+        let c = account_choices(&e).unwrap();
+        assert_eq!(c.options.len(), 2);
+        assert_eq!(c.initial, "work");
+        assert_eq!(
+            account_id_for(Some("work"), &c.primary),
+            Some("work".into())
+        );
+        assert_eq!(
+            account_id_for(Some(PRIMARY_ACCOUNT), &c.primary),
+            Some(serde_json::Value::Null)
+        );
+        assert_eq!(account_id_for(None, &c.primary), None);
+    }
+
+    #[test]
+    fn listed_default_account_is_not_duplicated() {
+        let e = ProviderEntry {
+            accounts: Some(vec![acct("default:claude", "default")]),
+            ..Default::default()
+        };
+        let c = account_choices(&e).unwrap();
+        assert_eq!(c.options.len(), 1);
+        assert_eq!(c.options[0].1, "Default");
+        assert_eq!(c.primary, "default:claude");
+    }
     use super::*;
 
     #[test]
