@@ -11,6 +11,7 @@ pub mod merged;
 pub mod sheets;
 pub mod summary;
 
+use crate::state::hosts::{HostAppearance, HostBadge};
 use std::collections::{HashMap, HashSet};
 
 use leptos::html;
@@ -104,6 +105,22 @@ const HOST_COLORS: u32 = 6;
 /// A host's stable accent, as a CSS colour: its id hashed (FNV-1a) onto the theme's host palette.
 /// The single source for host colour; a per-host override setting would be consulted here first.
 pub fn host_color(id: &str) -> String {
+    host_look(id)
+        .css_color()
+        .unwrap_or_else(|| hashed_host_color(id))
+}
+
+/// A saved host's sidebar look (defaults for unknown ids).
+pub fn host_look(id: &str) -> HostAppearance {
+    crate::state::get()
+        .hosts
+        .find_untracked(id)
+        .map(|h| h.look())
+        .unwrap_or_default()
+}
+
+/// The automatic host accent: the id hashed (FNV-1a) onto the theme's host palette.
+pub fn hashed_host_color(id: &str) -> String {
     let mut h: u32 = 0x811c_9dc5;
     for b in id.bytes() {
         h ^= b as u32;
@@ -894,7 +911,8 @@ fn HostSectionView(
         })
     };
     let groups = StoredValue::new(sec.groups);
-    let hc = format!("--hc:{}", host_color(&sec.key));
+    let plain = host_look(&sec.key).badge == HostBadge::Hidden;
+    let hc = (!plain).then(|| format!("--hc:{}", host_color(&sec.key)));
     view! {
         <div class="host-sec">
             <button
@@ -905,7 +923,7 @@ fn HostSectionView(
                 on:click=toggle
             >
                 <span class="host-chev" class:open=open><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
-                <span class="host-ico"><Icon ico=Ico::Server size=12.0 /></span>
+                {(!plain).then(|| view! { <span class="host-ico"><Icon ico=Ico::Server size=12.0 /></span> })}
                 <span class="host-name">{sec.name.clone()}</span>
                 <span class="t-mono group-count">{sec.count}</span>
             </button>
@@ -1084,11 +1102,14 @@ fn Row(
                         None => "waiting",
                     }, false)
                 };
+                let badge = host_look(&hid).badge;
                 view! {
-                    <div class="arow-line1" style=format!("--hc:{}", host_color(&hid))>
-                        <span class="host-ico arow-host"><Icon ico=Ico::Server size=10.0 /></span>
-                        <span class="t-mono arow-host">{name}</span>
-                        <span class="arow-dot">"·"</span>
+                    <div class="arow-line1" style=format!("--hc:{}", host_color(&hid)) title=name.clone()>
+                        {(badge != HostBadge::Hidden).then(|| view! {
+                            <span class="host-ico arow-host"><Icon ico=Ico::Server size=10.0 /></span>
+                            {(badge == HostBadge::Name).then(|| view! { <span class="t-mono arow-host">{name.clone()}</span> })}
+                            <span class="arow-dot">"·"</span>
+                        })}
                         <span class="arow-reason" class:err=move || reason().1>{move || reason().0}</span>
                     </div>
                 }

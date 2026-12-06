@@ -595,3 +595,40 @@
     text-shadow: 0 0 0 transparent;
   }
 }
+
+/* Host appearance card (#128). */
+.hl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+}
+.hl-swatches {
+  display: flex;
+  gap: 6px;
+}
+.hl-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  background: var(--sw);
+  box-shadow: 0 0 0 1px var(--line);
+  transition:
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+.hl-swatch.auto {
+  background: conic-gradient(var(--host-1), var(--host-2), var(--host-3), var(--host-1));
+}
+.hl-swatch:hover {
+  transform: scale(1.08);
+}
+.hl-swatch.on {
+  box-shadow:
+    0 0 0 2px var(--panel),
+    0 0 0 3px var(--sw);
+}
