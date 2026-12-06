@@ -103,7 +103,7 @@ jobs:
         env:
           SCOPE: ${{ inputs.scope || 'full' }}
           LINUX_RUNNER: ${{ vars.FROGG_LINUX_RUNNER == 'self-hosted' && 'xolotl' || 'ubuntu-latest' }}
-          WINDOWS_RUNNER: ${{ vars.FROGG_NEXT_WINDOWS_RUNNER == 'self-hosted' && 'winpc' || 'ubuntu-latest' }}
+          WINDOWS_RUNNER: ${{ vars.FROGG_NEXT_WINDOWS_RUNNER == 'self-hosted' && 'paz-desktop' || 'ubuntu-latest' }}
         run: |
           minimal='{"include":[
             {"runner":"ubuntu-latest","target":"linux-x64"},
@@ -118,7 +118,7 @@ jobs:
           if [ "$SCOPE" = minimal ]; then full="$minimal"; fi
           # Linux daemon bundles cross-link glibc 2.28 with zig, so the self-hosted host's glibc is moot.
           full=${full//'"runner":"ubuntu-latest","target":"linux-'/'"runner":"'$LINUX_RUNNER'","target":"linux-'}
-          # Windows daemon bundles build natively on winpc, or cross-compile on GitHub's Linux runners.
+          # Windows daemon bundles build natively on paz-desktop, or cross-compile on GitHub's Linux runners.
           full=${full//'"runner":"ubuntu-latest","target":"win-'/'"runner":"'$WINDOWS_RUNNER'","target":"win-'}
           echo "targets=$(tr -d '\n ' <<<"$full")" >> "$GITHUB_OUTPUT"
           if [ "$(node scripts/release/streams.mjs needs-tests HEAD)" != true ]; then

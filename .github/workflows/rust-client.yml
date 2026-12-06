@@ -211,7 +211,7 @@ jobs:
             os: ubuntu-22.04
             bundles: deb,appimage
           - platform: windows-x64
-            os: ${{ vars.FROGG_NEXT_WINDOWS_RUNNER == 'self-hosted' && 'winpc' || 'windows-latest' }}
+            os: ${{ vars.FROGG_NEXT_WINDOWS_RUNNER == 'self-hosted' && 'paz-desktop' || 'windows-latest' }}
             bundles: nsis
           - platform: macos-arm64
             os: macos-latest
