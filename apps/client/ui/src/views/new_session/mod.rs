@@ -5,7 +5,7 @@
 //! title. Desktop: a centred cut card; phone: a full-screen sheet.
 
 pub mod launch;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use frogg_client_core::protocol::inbound;
 use frogg_client_core::{CreateTerminalOptions, DaemonClient, FileUploadInput};
@@ -242,7 +242,7 @@ pub fn branch_option(b: &BranchRow) -> SelectOption {
 async fn load_branches(
     c: &DaemonClient,
     cwd: &str,
-) -> Result<(Vec<SelectOption>, Option<String>), String> {
+) -> Result<(Vec<SelectOption>, Option<String>, HashMap<String, String>), String> {
     let r = c
         .get_branch_suggestions(cwd, None, Some(500))
         .await
@@ -285,6 +285,7 @@ async fn load_branches(
     // Repo default / current branch and checked-out worktrees: best effort, the list
     // still works without them.
     let mut heads = RepoHeads::default();
+    let mut paths: HashMap<String, String> = HashMap::new();
     if let Ok(s) = c.get_checkout_status(cwd).await {
         let s = s.get("payload").unwrap_or(&s);
         heads.current = s["currentBranch"].as_str().map(str::to_owned);
@@ -293,6 +294,7 @@ async fn load_branches(
             let root = s["repoRoot"].as_str().unwrap_or(cwd);
             if let Some(b) = rows.iter_mut().find(|b| &b.name == cur) {
                 b.worktree = Some(folder_name(root));
+                paths.insert(cur.clone(), root.to_owned());
             }
         }
     }
@@ -305,12 +307,64 @@ async fn load_branches(
             };
             if let Some(b) = rows.iter_mut().find(|b| b.name == branch) {
                 b.worktree.get_or_insert_with(|| folder_name(path));
+                paths
+                    .entry(branch.to_owned())
+                    .or_insert_with(|| path.to_owned());
             }
         }
     }
     order_branches(&mut rows, &heads);
     let base = default_base(&rows, &heads);
-    Ok((rows.iter().map(branch_option).collect(), base))
+    Ok((rows.iter().map(branch_option).collect(), base, paths))
+}
+
+/// How a worktree session gets its branch: a new branch off `base`, or the picked branch
+/// itself checked out into a fresh worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartMode {
+    BranchOff,
+    Checkout,
+}
+
+impl StartMode {
+    pub fn parse(v: &str) -> Self {
+        if v == "checkout" {
+            Self::Checkout
+        } else {
+            Self::BranchOff
+        }
+    }
+}
+
+/// Where a worktree-isolated session runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorktreePlan {
+    /// Ask the daemon for a new worktree (the `worktree` target of `create_agent_request`).
+    Create(Value),
+    /// The branch is already out in this folder: run the session there instead (git won't
+    /// check one branch out twice).
+    Open(String),
+}
+
+/// Pick the worktree request for a session. `existing` maps branch names to the folder
+/// that already has them checked out.
+pub fn worktree_plan(
+    mode: StartMode,
+    new_branch: &str,
+    base: &str,
+    existing: &HashMap<String, String>,
+) -> WorktreePlan {
+    match mode {
+        StartMode::BranchOff => WorktreePlan::Create(json!({
+            "mode": "branch-off",
+            "newBranch": new_branch,
+            "base": base,
+        })),
+        StartMode::Checkout => match existing.get(base) {
+            Some(path) => WorktreePlan::Open(path.clone()),
+            None => WorktreePlan::Create(json!({ "mode": "checkout-branch", "branch": base })),
+        },
+    }
 }
 
 /// A branch name from the title or prompt: lowercase words joined by dashes, at most five.
@@ -511,6 +565,10 @@ struct Form {
     account: RwSignal<Option<String>>,
     flags: RwSignal<String>,
     branches: RwSignal<Option<Vec<SelectOption>>>,
+    /// "branch-off" or "checkout" (see [`StartMode`]).
+    start: RwSignal<String>,
+    /// Branch name to the folder that already has it checked out.
+    branch_paths: RwSignal<HashMap<String, String>>,
     drafts: RwSignal<Vec<Draft>>,
     launch: StoredValue<Option<launch::Launch>>,
 }
@@ -539,6 +597,8 @@ impl Form {
             account: RwSignal::new(None),
             flags: RwSignal::new(String::new()),
             branches: RwSignal::new(None),
+            start: RwSignal::new("branch-off".into()),
+            branch_paths: RwSignal::new(HashMap::new()),
             drafts: RwSignal::new(Vec::new()),
             launch: StoredValue::new(None),
         }
@@ -601,6 +661,17 @@ impl Form {
         let t = self.title.get();
         let p = self.prompt.get();
         slug(if t.trim().is_empty() { &p } else { &t })
+    }
+
+    fn plan(&self) -> WorktreePlan {
+        self.branch_paths.with(|m| {
+            worktree_plan(
+                StartMode::parse(&self.start.get()),
+                &self.branch(),
+                &self.base.get(),
+                m,
+            )
+        })
     }
 
     fn flags_supported(&self) -> bool {
@@ -759,7 +830,11 @@ async fn submit(f: Form) {
     }
     f.busy.set(true);
     f.error.set(None);
-    let cwd = project.project_root_path.clone();
+    let mut cwd = project.project_root_path.clone();
+    let plan = untrack(|| f.worktree().then(|| f.plan()));
+    if let Some(WorktreePlan::Open(path)) = &plan {
+        cwd = path.clone();
+    }
     let title = Some(f.title.get_untracked().trim().to_owned()).filter(|t| !t.is_empty());
     let host = f.host_id.get_untracked();
     let res: Result<(), String> = async {
@@ -845,12 +920,8 @@ async fn submit(f: Form) {
         if !attachments.is_empty() {
             req["attachments"] = attachments.into();
         }
-        if untrack(|| f.worktree()) {
-            req["worktree"] = json!({
-                "mode": "branch-off",
-                "newBranch": untrack(|| f.branch()),
-                "base": f.base.get_untracked(),
-            });
+        if let Some(WorktreePlan::Create(target)) = plan {
+            req["worktree"] = target;
         }
         let req: inbound::CreateAgentRequest = build(req)?;
         let agent = c.create_agent(&req).await.map_err(err)?;
@@ -961,6 +1032,7 @@ pub fn NewSession() -> impl IntoView {
     // Start from: the picked checkout's branches.
     Effect::new(move |_| {
         f.branches.set(None);
+        f.branch_paths.set(HashMap::new());
         if !open.get() {
             return;
         }
@@ -970,7 +1042,8 @@ pub fn NewSession() -> impl IntoView {
         let Some(c) = f.client() else { return };
         spawn_local(async move {
             match load_branches(&c, &p.project_root_path).await {
-                Ok((list, default)) => {
+                Ok((list, default, paths)) => {
+                    f.branch_paths.set(paths);
                     // Each load (open or project change) starts from the repo's default.
                     if let Some(d) = default {
                         f.base.set(d);
@@ -999,7 +1072,17 @@ pub fn NewSession() -> impl IntoView {
             }
         }
         if f.worktree() {
-            parts.push(format!("worktree · {} from {}", f.branch(), f.base.get()));
+            parts.push(match f.plan() {
+                WorktreePlan::Open(path) => format!("in {path}"),
+                WorktreePlan::Create(_)
+                    if StartMode::parse(&f.start.get()) == StartMode::Checkout =>
+                {
+                    format!("worktree · check out {}", f.base.get())
+                }
+                WorktreePlan::Create(_) => {
+                    format!("worktree · {} from {}", f.branch(), f.base.get())
+                }
+            });
         } else if let Some(p) = f.project() {
             parts.push(format!("in {}", p.project_root_path));
         }
@@ -1343,6 +1426,14 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
     let branch_row = move || {
         view! {
             <div class="ns-branch-row">
+                <Seg
+                    options=vec![
+                        ("branch-off".to_string(), "Branch off".to_string()),
+                        ("checkout".to_string(), "Check out".to_string()),
+                    ]
+                    value=f.start
+                    on_change=Callback::new(move |v| f.start.set(v))
+                />
                 <Icon ico=Ico::GitBranch size=13.0 class="faint" />
                 <div class="ns-select" style=format!("width:{}", width(240))>
                     {move || {
@@ -1355,6 +1446,14 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                         view! { <Select options=list value=f.base on_change=Callback::new(move |v| f.base.set(v)) mono=true searchable=true placeholder=placeholder /> }
                     }}
                 </div>
+                {move || match f.plan() {
+                    WorktreePlan::Open(path) => Some(view! {
+                        <span class="faint ns-branch-note" title=path.clone()>
+                            {format!("Already checked out in {}: opens there", folder_name(&path))}
+                        </span>
+                    }),
+                    WorktreePlan::Create(_) => None,
+                }}
             </div>
         }
         .into_any()
@@ -1972,6 +2071,35 @@ mod tests {
             Some("feature")
         );
         assert_eq!(default_base(&[], &h(Some("main"), None)), None);
+    }
+
+    #[test]
+    fn worktree_plan_branch_off_checkout_and_open_existing() {
+        let mut existing = HashMap::new();
+        existing.insert("feat".to_string(), "/repo/.wt/feat".to_string());
+        assert_eq!(
+            worktree_plan(StartMode::BranchOff, "fix-it", "feat", &existing),
+            WorktreePlan::Create(
+                json!({"mode": "branch-off", "newBranch": "fix-it", "base": "feat"})
+            )
+        );
+        assert_eq!(
+            worktree_plan(StartMode::Checkout, "fix-it", "other", &existing),
+            WorktreePlan::Create(json!({"mode": "checkout-branch", "branch": "other"}))
+        );
+        assert_eq!(
+            worktree_plan(StartMode::Checkout, "fix-it", "feat", &existing),
+            WorktreePlan::Open("/repo/.wt/feat".into())
+        );
+        assert_eq!(StartMode::parse("checkout"), StartMode::Checkout);
+        assert_eq!(StartMode::parse("x"), StartMode::BranchOff);
+        // The request the plan builds is one the protocol accepts.
+        let req: Result<inbound::CreateAgentRequest, _> = build(json!({
+            "requestId": "",
+            "config": {"provider": "claude", "cwd": "/repo"},
+            "worktree": {"mode": "checkout-branch", "branch": "other"},
+        }));
+        assert!(req.is_ok(), "{:?}", req.err());
     }
 
     #[test]
