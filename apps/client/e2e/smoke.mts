@@ -298,8 +298,8 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.getByRole("button", { name: `Select ${REPO_NAME}` }).click();
     await page.locator(".fb").waitFor({ state: "detached", timeout: STEP_TIMEOUT });
     // The mock provider, on its short stream.
-    await choose(page, "Agent", 0, "Mock Load Test");
-    await choose(page, "Agent", 1, "Ten second stream");
+    await chip(page, "Agent", "Mock Load Test");
+    await chip(page, "Model", "Ten second stream");
     await prompt.fill("Smoke test: say hello.");
     await page.locator(".ns-title").fill(title);
     await page.getByRole("button", { name: /^Create session/ }).click();
@@ -479,11 +479,9 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
 }
 
 /** Picks `option` in the `index`th select of the new-session row labelled `label`. */
-async function choose(page: Page, label: string, index: number, option: string) {
-  const row = page
-    .locator(".ns-field")
-    .filter({ has: page.locator(".ns-label", { hasText: label }) });
-  await row.locator('[aria-haspopup="listbox"]').nth(index).click();
+// Desktop new-session pickers are chips under the prompt, each titled by what it picks.
+async function chip(page: Page, title: string, option: string) {
+  await page.locator(`.ns-chip-sel[title="${title}"] [aria-haspopup="listbox"]`).first().click();
   await page.getByRole("option", { name: option }).first().click();
 }
 
