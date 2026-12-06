@@ -1,0 +1,47 @@
+name: Rust target dir
+description: >-
+  Where a job's Cargo build output goes. On a self-hosted runner it lives outside the checkout
+  (actions/checkout cleans the workspace, which would delete target/), so incremental builds
+  survive between runs: D:/frogg-ci-cache on Windows, ~/.cache/frogg-ci on Linux and macOS, one
+  directory per runner, workspace and key. Sets CARGO_TARGET_DIR there and reports
+  `persistent=true`, so the job skips Swatinem/rust-cache. On a hosted runner it changes nothing
+  and reports the workspace's own target/.
+
+inputs:
+  workspace:
+    description: "The Cargo workspace (apps/client, apps/daemon-rs)"
+    required: true
+  key:
+    description: "Separates builds that must not share output: job, profile, target"
+    required: true
+
+outputs:
+  dir:
+    description: "The Cargo target directory to read build output from"
+    value: ${{ steps.dir.outputs.dir }}
+  persistent:
+    description: "'true' on a self-hosted runner"
+    value: ${{ steps.dir.outputs.persistent }}
+
+runs:
+  using: composite
+  steps:
+    - id: dir
+      shell: bash
+      env:
+        WORKSPACE_DIR: ${{ inputs.workspace }}
+        KEY: ${{ inputs.key }}
+      run: |
+        if [ "$RUNNER_ENVIRONMENT" != "self-hosted" ]; then
+          echo "dir=$WORKSPACE_DIR/target" >> "$GITHUB_OUTPUT"
+          echo "persistent=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [ "$RUNNER_OS" = "Windows" ]; then base="D:/frogg-ci-cache"; else base="$HOME/.cache/frogg-ci"; fi
+        safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'; }
+        dir="$base/$(safe "$RUNNER_NAME")/$(safe "$GITHUB_REPOSITORY")/$(safe "$WORKSPACE_DIR")/$(safe "$KEY")"
+        mkdir -p "$dir"
+        echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        echo "persistent=true" >> "$GITHUB_OUTPUT"
+        echo "Persistent Cargo target dir: $dir"

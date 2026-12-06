@@ -172,3 +172,41 @@ Installed builds cannot be changed, so the old ones need a bridge:
   publication of a `-next.N`, and runs on Android-only runs too.
 - Every `-next.N` daemon bundle carries `bin/frogg-daemond` (Windows via `cargo xwin`) and serves
   the Rust client as its web UI (`build:daemon-web-ui -- --app client`).
+
+## Cutting on a busy branch, staged releases, runner caches
+
+- **Every green run cuts what it tested.** `cut frogg next` runs `streams.mjs cut-next --tested
+  <run sha>`. On the tip the cut fast-forwards as before. Behind it, the tag goes on a
+  version-only commit whose parent is the tested commit (so `tested-chain` and
+  `resolve-ci-artifacts.mjs` still match the run), and a `chore(release): cut ... into frogg-next`
+  merge carries it into the tip; nobody's commits are rewritten. Version and tag come from the
+  tip, and branch and tag go up in one `git push --atomic`, so two runs cannot cut one version: the
+  loser refetches and recomputes. A commit a newer cut already contains (`git tag --contains`),
+  a release cut, or a commit force-pushed away is skipped. A run whose stamp lost a race to
+  another cut gets a warning and the release builds its own artifacts.
+- **Concurrency.** Pull requests cancel their own older run. Push and manual runs each get a
+  group of their own; `plan` of a push cancels older unfinished push runs whose cut step has not
+  started (`scripts/ci/next-run-jobs.mjs cancel-superseded`). A run that has started its cut keeps
+  running so its late jobs finish, and the cut job's `always()` condition keeps a cut in flight
+  from being cancelled. Manual (`scope=minimal`) runs are never cancelled and never queue behind
+  push CI.
+- **Staged release.** The cut job starts after `ci` and `rust-daemon`, then waits for the core
+  jobs (`next-run-jobs.mjs wait-core`): the Rust client's check, WASM bundle, browser smoke and
+  `desktop linux-x64`; the shared daemon build and the `linux-x64`/`linux-arm64` daemon bundles.
+  The release's `meta` vets the run against those core artifacts only. `next-core` attaches the
+  Linux client and `daemon-reuse` the Linux daemon bundles; publication waits on them, the
+  metadata and verification. `next-late` attaches the Windows, macOS and Android clients and the
+  other daemon targets from the same vetted run as each artifact lands (before or after
+  publication), and fails if the run ends without it.
+  `scripts/release/attach-next-assets.mjs` uploads a platform's payloads and signatures, then its
+  own electron-updater feed, then rewrites `frogg-next-latest.json` and the SHA256SUMS list from the
+  release's assets (GitHub's digests and the uploaded `.sig` files) and repeats until they match
+  the release, so concurrent uploaders converge and no feed names a missing file. Daemon
+  self-update already takes only a release carrying its own bundle. Docker no longer gates a
+  `-next.N` publication. Without a reusable run, `next-rs` and `daemon` build everything and gate
+  publication as before.
+- **Self-hosted caches.** `.github/actions/rust-target-dir` puts `CARGO_TARGET_DIR` outside the
+  checkout on self-hosted runners (`D:/frogg-ci-cache/<runner>/<repo>/<workspace>/<key>` on
+  Windows, `~/.cache/frogg-ci/...` elsewhere) and those jobs skip Swatinem/rust-cache. Bundle
+  globs and the daemon's Rust front path read the action's `dir` output. Hosted runners are
+  unchanged.

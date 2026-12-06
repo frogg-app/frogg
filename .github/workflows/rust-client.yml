@@ -111,7 +111,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - id: target
+        uses: ./.github/actions/rust-target-dir
+        with:
+          workspace: apps/client
+          key: check
       - uses: Swatinem/rust-cache@v2
+        if: steps.target.outputs.persistent != 'true'
         with:
           workspaces: apps/client
           key: check
@@ -143,7 +149,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - id: target
+        uses: ./.github/actions/rust-target-dir
+        with:
+          workspace: apps/client
+          key: ui
       - uses: Swatinem/rust-cache@v2
+        if: steps.target.outputs.persistent != 'true'
         with:
           workspaces: apps/client
           key: ui
@@ -236,7 +248,14 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev patchelf xdg-utils
       - uses: dtolnay/rust-toolchain@stable
+      # A self-hosted runner (paz-desktop for windows-x64) keeps target/ on its own disk.
+      - id: target
+        uses: ./.github/actions/rust-target-dir
+        with:
+          workspace: apps/client
+          key: desktop-${{ matrix.platform }}
       - uses: Swatinem/rust-cache@v2
+        if: steps.target.outputs.persistent != 'true'
         with:
           workspaces: apps/client
           key: ${{ matrix.platform }}
@@ -256,6 +275,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         # beforeBuildCommand is dropped: the ui job built ui/dist (JSON merge patch, null removes).
         run: |
+          # A persistent target dir still holds the previous run's bundles (other versions).
+          if [ -n "${CARGO_TARGET_DIR:-}" ]; then rm -rf "$CARGO_TARGET_DIR/release/bundle"; fi
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "Updater key present: building updater artifacts."
             config='{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true}}'
@@ -270,14 +291,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: |
-            apps/client/target/release/bundle/deb/*.deb
-            apps/client/target/release/bundle/appimage/*.AppImage
-            apps/client/target/release/bundle/appimage/*.AppImage.sig
-            apps/client/target/release/bundle/nsis/*.exe
-            apps/client/target/release/bundle/nsis/*.exe.sig
-            apps/client/target/release/bundle/dmg/*.dmg
-            apps/client/target/release/bundle/macos/*.app.tar.gz
-            apps/client/target/release/bundle/macos/*.app.tar.gz.sig
+            ${{ steps.target.outputs.dir }}/release/bundle/deb/*.deb
+            ${{ steps.target.outputs.dir }}/release/bundle/appimage/*.AppImage
+            ${{ steps.target.outputs.dir }}/release/bundle/appimage/*.AppImage.sig
+            ${{ steps.target.outputs.dir }}/release/bundle/nsis/*.exe
+            ${{ steps.target.outputs.dir }}/release/bundle/nsis/*.exe.sig
+            ${{ steps.target.outputs.dir }}/release/bundle/dmg/*.dmg
+            ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz
+            ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz.sig
 
   android:
     needs: [check, ui]

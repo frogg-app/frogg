@@ -238,8 +238,16 @@ jobs:
 
       # One entry per target, written only by frogg-next pushes: pull requests and release runs
       # read it. The repository's cache budget is shared with main.
-      - uses: Swatinem/rust-cache@v2
+      # A self-hosted runner keeps the Rust front's target/ on its own disk instead.
+      - id: target
         if: steps.rust.outputs.triple != ''
+        uses: ./.github/actions/rust-target-dir
+        with:
+          workspace: apps/daemon-rs
+          key: front-${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.rust.outputs.triple != '' && steps.target.outputs.persistent != 'true'
         with:
           workspaces: apps/daemon-rs
           key: front-${{ matrix.target }}
@@ -267,6 +275,7 @@ jobs:
         env:
           TRIPLE: ${{ steps.rust.outputs.triple }}
           RUNNER_IS_WINDOWS: ${{ runner.os == 'Windows' }}
+          TARGET_DIR: ${{ steps.target.outputs.dir }}
         run: |
           exe=
           case "$TRIPLE" in
@@ -281,7 +290,12 @@ jobs:
               ;;
             *) cargo build --release --locked --target "$TRIPLE" ;;
           esac
-          echo "binary=apps/daemon-rs/target/$TRIPLE/release/frogg-daemond$exe" >> "$GITHUB_OUTPUT"
+          # TARGET_DIR is apps/daemon-rs/target on hosted runners (relative to the repository root).
+          case "$TARGET_DIR" in
+            /*|[A-Za-z]:*) dir="$TARGET_DIR" ;;
+            *) dir="$GITHUB_WORKSPACE/$TARGET_DIR" ;;
+          esac
+          echo "binary=$dir/$TRIPLE/release/frogg-daemond$exe" >> "$GITHUB_OUTPUT"
 
       - name: Build daemon bundle
         env:
