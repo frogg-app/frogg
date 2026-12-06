@@ -590,7 +590,10 @@ fn RunList() -> impl IntoView {
                     <span class="cyan2">{format!("{live} live")}</span>
                 </div>
             })}
-            {shown.is_empty().then(|| view! { <div class="pn-empty pn-muted">"No CI runs for this repository."</div> })}
+            {shown.is_empty().then(|| {
+                let none = ci.providers.with(|p| p.as_ref().is_some_and(|p| p.is_empty()));
+                view! { <div class="pn-empty pn-muted">{if none { "No CI provider for this checkout: it has no GitHub remote and no Jenkins config." } else { "No CI runs for this repository." }}</div> }
+            })}
             {shown
                 .into_iter()
                 .map(|r| {

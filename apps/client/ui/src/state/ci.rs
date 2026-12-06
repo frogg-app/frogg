@@ -215,6 +215,8 @@ pub struct Ci {
     pub runs: RwSignal<Option<Vec<Run>>>,
     pub branch: RwSignal<Option<String>>,
     pub provider_errors: RwSignal<Vec<(String, String)>>,
+    /// Providers the daemon asked; empty when the repo has no GitHub remote or CI config.
+    pub providers: RwSignal<Option<Vec<String>>>,
 }
 
 thread_local! {
@@ -226,6 +228,7 @@ fn reset(c: Ci) {
     c.runs.set(None);
     c.branch.set(None);
     c.provider_errors.set(Vec::new());
+    c.providers.set(None);
 }
 
 pub fn store() -> Ci {
@@ -238,6 +241,7 @@ pub fn store() -> Ci {
             runs: RwSignal::new(None),
             branch: RwSignal::new(None),
             provider_errors: RwSignal::new(Vec::new()),
+            providers: RwSignal::new(None),
         },
         reset,
     );
@@ -280,6 +284,11 @@ impl Ci {
                 })
                 .unwrap_or_default();
             self.branch.set(v["branch"].as_str().map(str::to_owned));
+            self.providers.set(v["providers"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect()
+            }));
             self.provider_errors.set(
                 v["providerErrors"]
                     .as_array()
