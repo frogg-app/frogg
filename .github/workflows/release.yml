@@ -832,9 +832,11 @@ jobs:
     outputs:
       signed: ${{ steps.attach.outputs.signed }}
     steps:
+      # Release tooling comes from this workflow's commit, so a tooling fix also reaches an
+      # existing tag; the payloads still come only from the vetted CI run.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
             scripts/release
@@ -864,9 +866,11 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.meta.outputs.late_matrix) }}
     steps:
+      # Release tooling comes from this workflow's commit, so a tooling fix also reaches an
+      # existing tag; the payloads still come only from the vetted CI run.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
             scripts/release
