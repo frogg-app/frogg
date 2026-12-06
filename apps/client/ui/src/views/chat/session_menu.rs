@@ -470,23 +470,8 @@ fn ArchiveDialog(
             return;
         };
         busy.set(true);
-        let id = s.agent.id.clone();
-        let title = s.agent.title.clone();
-        spawn_local(async move {
-            match crate::state::projects::archive_session(&id).await {
-                Ok(()) => {
-                    ok_toast("Archived", title);
-                    on_close.run(());
-                    if app.ui.selected.get_untracked().as_deref() == Some(id.as_str()) {
-                        app.ui.select(None);
-                    }
-                }
-                Err(e) => {
-                    busy.set(false);
-                    toast_err("Archive failed", e);
-                }
-            }
-        });
+        on_close.run(());
+        crate::state::projects::archive_session_optimistic(&s.agent.id);
     };
     let title = move || {
         session

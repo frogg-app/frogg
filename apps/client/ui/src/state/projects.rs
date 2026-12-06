@@ -387,6 +387,44 @@ pub async fn archive_session(agent_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Archives optimistically: the session leaves the lists (and the view, if open) at once and
+/// the daemon call finishes in the background. On failure the session comes back and an error
+/// toast says why.
+pub fn archive_session_optimistic(agent_id: &str) {
+    let app = super::get();
+    let client = match need() {
+        Ok(c) => c,
+        Err(e) => {
+            push_archive_error(e);
+            return;
+        }
+    };
+    let Some(host) = app.hosts.active_id.get_untracked() else {
+        return;
+    };
+    let id = agent_id.to_owned();
+    if app.ui.selected.get_untracked().as_deref() == Some(id.as_str()) {
+        app.ui.select(None);
+    }
+    let removed = app.agents.begin_archive(&host, &id);
+    spawn_local(async move {
+        match client.archive_agent(&id).await {
+            Ok(_) => app.agents.end_archive(&host, &id, None),
+            Err(e) => {
+                app.agents.end_archive(&host, &id, removed);
+                push_archive_error(err(e));
+            }
+        }
+    });
+}
+
+fn push_archive_error(e: String) {
+    use crate::shell::toast::{Toast, ToastKind};
+    super::get()
+        .toasts
+        .push(Toast::new(ToastKind::Error, "Archive failed").detail(e));
+}
+
 /// Approves (or denies) a pending permission in place.
 /// The `response` body of an `agent_permission_response`. Optional fields are omitted, never
 /// sent as `null`: the daemon validates `selectedActionId` / `message` as `undefined | string`

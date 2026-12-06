@@ -4,7 +4,7 @@
 //! Agents decode into a local struct with the fields the shell reads; `raw` keeps the whole
 //! snapshot so later views can read anything else without a second fetch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use serde::Deserialize;
@@ -147,6 +147,17 @@ pub fn bucket_of(a: &Agent) -> Bucket {
 #[derive(Clone, Copy)]
 pub struct Agents {
     pub by_host: RwSignal<HashMap<String, HashMap<String, Session>>>,
+    /// Agent ids archived optimistically whose `archive_agent_request` has not answered yet.
+    /// List snapshots and upsert pushes that still carry them are filtered so they don't
+    /// reappear before the daemon catches up.
+    pub archiving: RwSignal<HashSet<String>>,
+}
+
+/// Drops sessions that are being archived from a host's map.
+pub(crate) fn drop_archiving(sessions: &mut HashMap<String, Session>, archiving: &HashSet<String>) {
+    if !archiving.is_empty() {
+        sessions.retain(|id, _| !archiving.contains(id));
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -162,6 +173,7 @@ impl Agents {
     pub fn init() -> Self {
         Self {
             by_host: RwSignal::new(HashMap::new()),
+            archiving: RwSignal::new(HashSet::new()),
         }
     }
 
@@ -209,10 +221,39 @@ impl Agents {
         b
     }
 
-    pub(crate) fn replace_host(&self, host_id: &str, sessions: HashMap<String, Session>) {
+    pub(crate) fn replace_host(&self, host_id: &str, mut sessions: HashMap<String, Session>) {
+        self.archiving
+            .with_untracked(|a| drop_archiving(&mut sessions, a));
         self.by_host.update(|m| {
             m.insert(host_id.to_owned(), sessions);
         });
+    }
+
+    /// Optimistically removes a session being archived; returns it so a failure can restore it.
+    pub fn begin_archive(&self, host_id: &str, agent_id: &str) -> Option<Session> {
+        self.archiving.update(|a| {
+            a.insert(agent_id.to_owned());
+        });
+        let mut taken = None;
+        self.by_host.update(|m| {
+            taken = m.get_mut(host_id).and_then(|s| s.remove(agent_id));
+        });
+        taken
+    }
+
+    /// Ends an optimistic archive. On failure the removed session (if any) is put back.
+    pub fn end_archive(&self, host_id: &str, agent_id: &str, restore: Option<Session>) {
+        self.archiving.update(|a| {
+            a.remove(agent_id);
+        });
+        if let Some(s) = restore {
+            self.by_host.update(|m| {
+                m.entry(host_id.to_owned())
+                    .or_default()
+                    .entry(agent_id.to_owned())
+                    .or_insert(s);
+            });
+        }
     }
 
     pub(crate) fn drop_host(&self, host_id: &str) {
@@ -224,6 +265,7 @@ impl Agents {
     /// Applies an `agent_update` / `agent_deleted` push's payload.
     pub(crate) fn apply_push(&self, host_id: &str, kind: &str, payload: &Value) {
         let agent_id = payload.get("agentId").and_then(Value::as_str);
+        let archiving = self.archiving.get_untracked();
         self.by_host.update(|m| {
             let sessions = m.entry(host_id.to_owned()).or_default();
             match (kind, payload.get("kind").and_then(Value::as_str)) {
@@ -240,7 +282,7 @@ impl Agents {
                     let Some(mut s) = Session::from_entry(agent, project) else {
                         return;
                     };
-                    if s.agent.archived_at.is_some() {
+                    if s.agent.archived_at.is_some() || archiving.contains(&s.agent.id) {
                         sessions.remove(&s.agent.id);
                         return;
                     }
@@ -280,5 +322,52 @@ mod tests {
             bucket_of(&Agent::from_value(&agent("error")).unwrap()),
             Bucket::Failed
         );
+    }
+
+    fn upsert(id: &str) -> Value {
+        let mut a = agent("idle");
+        a["id"] = json!(id);
+        json!({"kind":"upsert","agentId":id,"agent":a})
+    }
+
+    #[test]
+    fn optimistic_archive_is_not_resurrected_and_restores_on_failure() {
+        let _owner = Owner::new();
+        let agents = Agents::init();
+        agents.apply_push("h", "agent_update", &upsert("a1"));
+        agents.apply_push("h", "agent_update", &upsert("a2"));
+
+        let removed = agents.begin_archive("h", "a1");
+        assert!(removed.is_some());
+        assert!(agents.get_untracked("h", "a1").is_none());
+
+        // A stale upsert push and a stale list snapshot while the RPC is in flight.
+        agents.apply_push("h", "agent_update", &upsert("a1"));
+        assert!(agents.get_untracked("h", "a1").is_none());
+        let mut snap = HashMap::new();
+        for id in ["a1", "a2"] {
+            let mut a = agent("idle");
+            a["id"] = json!(id);
+            snap.insert(id.to_string(), Session::from_entry(&a, None).unwrap());
+        }
+        agents.replace_host("h", snap);
+        assert!(agents.get_untracked("h", "a1").is_none());
+        assert!(agents.get_untracked("h", "a2").is_some());
+
+        // Daemon failed: the session comes back.
+        agents.end_archive("h", "a1", removed);
+        assert!(agents.get_untracked("h", "a1").is_some());
+        assert!(agents.archiving.get_untracked().is_empty());
+    }
+
+    #[test]
+    fn successful_archive_does_not_restore() {
+        let _owner = Owner::new();
+        let agents = Agents::init();
+        agents.apply_push("h", "agent_update", &upsert("a1"));
+        let _ = agents.begin_archive("h", "a1");
+        agents.end_archive("h", "a1", None);
+        assert!(agents.get_untracked("h", "a1").is_none());
+        assert!(agents.archiving.get_untracked().is_empty());
     }
 }

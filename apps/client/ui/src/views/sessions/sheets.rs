@@ -242,8 +242,6 @@ fn ArchiveDialog() -> impl IntoView {
         _ => None,
     });
     let open = Signal::derive(move || agent.get().is_some());
-    let err = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
     let title = move || {
         agent
             .get()
@@ -256,30 +254,18 @@ fn ArchiveDialog() -> impl IntoView {
         let Some(id) = agent.get_untracked() else {
             return;
         };
-        if app.ui.selected.get_untracked().as_deref() == Some(id.as_str()) {
-            app.ui.select(None);
-        }
-        busy.set(true);
-        err.set(None);
-        spawn_local(async move {
-            match projects::archive_session(&id).await {
-                Ok(()) => l.close(),
-                Err(e) => err.set(Some(e)),
-            }
-            busy.set(false);
-        });
+        l.close();
+        projects::archive_session_optimistic(&id);
     };
     view! {
         <Dialog open=open on_close=Callback::new(move |_| l.close()) title="Archive session".to_string()>
             <span class="t-display sheet-sub">{move || format!("Archive {}?", title())}</span>
             <span class="sheet-muted">"The agent stops and the session moves to Archive. Build files are cleared to free space; your code and uncommitted changes are kept. Restore any time from Archive."</span>
-            {err_line(err)}
             <div class="sheet-actions">
                 <Button label="Cancel" on_press=Callback::new(move |_| l.close()) />
                 <Button
-                    label=Signal::derive(move || if busy.get() { "Archiving…".to_string() } else { "Archive".to_string() })
+                    label="Archive"
                     kind=ButtonKind::Danger
-                    disabled=busy
                     on_press=Callback::new(move |_| go())
                 />
             </div>
