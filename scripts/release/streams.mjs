@@ -25,6 +25,7 @@ import {
   isVersionOwnedFile,
   nextBetaVersion,
   nextFroggNextVersion,
+  planNextCut,
   promotionVersion,
 } from "./streams-core.mjs";
 
@@ -178,6 +179,13 @@ function strandedOnStable(devRef, stableRef) {
       return !source || gitTry(["merge-base", "--is-ancestor", source, devRef]) === null;
     });
 }
+/** Step outputs for the calling workflow, when there is one. */
+function report(values) {
+  const text = Object.entries(values)
+    .map(([key, value]) => `${key}=${value}\n`)
+    .join("");
+  if (process.env.GITHUB_OUTPUT) writeFileSync(process.env.GITHUB_OUTPUT, text, { flag: "a" });
+}
 function flag(args, name) {
   const index = args.indexOf(name);
   if (index === -1) return false;
@@ -263,6 +271,8 @@ const commands = {
                               put fork commits on a branch off upstream and offer them back
   next [--print]              cut the next Frogg Next prerelease (X.Y.Z-next.N) on the next branch
   sync-main [--continue]      merge the development branch into the next branch, keeping its version
+  cut-next --tested <commit>  CI: cut the next Frogg Next prerelease from the commit a green run
+                              tested, even if the next branch has moved past it
   init [--push]               create the stable branch from the newest stable tag
   assert-tag <tag>            CI: fail unless the tag is on its stream's branch
   channel-for-ref <branch>    CI: which classic brand channel a branch builds (stable or beta)
@@ -624,6 +634,90 @@ Add --skip-check to beta/promote to skip release:check (CI has already run it).
     });
     if (print) return void process.stdout.write(`${version}\n`);
     cut(version, { skipCheck });
+  },
+
+  // A green frogg-next.yml run cuts the commit it tested. Version and tag come from the branch
+  // tip, so cuts stay in order however runs finish. On the tip, the cut fast-forwards the branch.
+  // Behind it, the tag sits on a version-only commit whose parent is the tested commit (so the
+  // release's tested-chain and resolve-ci-artifacts.mjs see exactly that code) and a merge carries
+  // it into the tip without rewriting anyone's commits. The branch and tag go up in one atomic
+  // push: two runs racing for one version cannot both win, and the loser recomputes.
+  "cut-next"(args) {
+    const config = loadStreamsConfig();
+    const skipCheck = flag(args, "--skip-check");
+    const tested = option(args, "--tested") ?? fail("usage: cut-next --tested <commit>");
+    if (config.upstream?.suffix) fail("A fork's Frogg Next line is not supported yet.");
+    assertClean();
+    if (!skipCheck) npm(["run", "release:check"]);
+    const testedSha = gitOut(["rev-parse", `${tested}^{commit}`]);
+    const branchRef = `origin/${config.next}`;
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      // A failed attempt leaves its tag behind, and fetch will not replace it with origin's.
+      for (const stale of (gitTry(["tag", "-l", "v*-next.*"]) ?? "").split("\n").filter(Boolean))
+        gitTry(["tag", "-d", stale]);
+      fetchOrigin(config.development, config.next);
+      const tip = gitOut(["rev-parse", branchRef]);
+      const plan = planNextCut({
+        tested: testedSha,
+        tip,
+        testedOnBranch: gitTry(["merge-base", "--is-ancestor", testedSha, tip]) !== null,
+        testedIsReleaseCut: testedSource(testedSha) !== testedSha,
+        coveringTags: (gitTry(["tag", "--contains", testedSha, "--list", "v*-next.*"]) ?? "")
+          .split("\n")
+          .filter(Boolean),
+      });
+      if (plan.action === "skip") {
+        process.stdout.write(`::notice::${plan.reason}\n`);
+        return void report({ cut: false, version: "" });
+      }
+      const devRef = refExists(`origin/${config.development}`)
+        ? `origin/${config.development}`
+        : config.development;
+      const version = nextFroggNextVersion({
+        nextVersion: readVersion(tip),
+        developmentVersion: readVersion(devRef),
+      });
+      const tag = `v${version}`;
+      git(["checkout", "-q", "-B", config.next, testedSha]);
+      execFileSync(
+        process.execPath,
+        [path.join(rootDir, "scripts/release/set-release-version.mjs"), "--version", version],
+        { cwd: rootDir, stdio: "inherit" },
+      );
+      if (gitOut(["rev-list", "-n", "1", tag]) !== gitOut(["rev-parse", "HEAD"])) {
+        fail(`${tag} does not point at the cut commit.`);
+      }
+      if (plan.action === "merge") {
+        const cutCommit = gitOut(["rev-parse", "HEAD"]);
+        git(["checkout", "-q", "-B", config.next, tip]);
+        // Version files are the only possible conflict (the tip may carry an older cut's
+        // version); the cut's side wins them.
+        git([
+          "merge",
+          "--no-ff",
+          "--no-verify",
+          "-X",
+          "theirs",
+          "-m",
+          `chore(release): cut ${version} into ${config.next} (tested ${testedSha.slice(0, 8)})`,
+          cutCommit,
+        ]);
+        if (readVersion("HEAD") !== version) fail(`The merge did not take ${version}.`);
+      }
+      const pushed = gitTry([
+        "push",
+        "--atomic",
+        "origin",
+        `HEAD:refs/heads/${config.next}`,
+        `refs/tags/${tag}`,
+      ]);
+      if (pushed !== null) {
+        process.stdout.write(`Cut ${version} from ${testedSha.slice(0, 8)} (${plan.action}).\n`);
+        return void report({ cut: true, version });
+      }
+      process.stdout.write(`${config.next} or ${tag} moved while cutting; retrying.\n`);
+    }
+    fail(`Could not push a cut of ${testedSha.slice(0, 8)} after 5 attempts.`);
   },
 
   // The next branch follows the development branch: shared work lands there and arrives here by

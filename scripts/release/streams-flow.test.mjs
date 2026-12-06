@@ -189,6 +189,51 @@ test("Frogg Next cuts -next.N on frogg-next and syncs main", { timeout: 120_000 
   }
 });
 
+test("CI cuts the commit it tested even after frogg-next moves on", { timeout: 120_000 }, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "streams-cut-next-"));
+  try {
+    const { origin, work } = scaffold(root, "product");
+    git(work, "switch", "-q", "-c", "frogg-next");
+    const tested = commit(work, "next.txt", "a\n", "feat: tested by run A");
+    git(work, "push", "-q", "origin", "frogg-next");
+    const other = path.join(root, "other");
+    git(root, "clone", "-q", "-b", "frogg-next", origin, other);
+    const later = commit(other, "later.txt", "b\n", "feat: pushed while run A ran [skip ci]");
+    git(other, "push", "-q", "origin", "frogg-next");
+
+    // Run A goes green after the branch moved: it still cuts A, and keeps B.
+    streams(work, "cut-next", "--tested", tested, "--skip-check");
+    git(work, "fetch", "-q", "origin", "--tags");
+    assert.equal(git(work, "rev-parse", "v1.5.0-next.1^"), tested);
+    assert.equal(streams(work, "tested-source", "v1.5.0-next.1"), tested);
+    assert.match(streams(work, "assert-tag", "v1.5.0-next.1"), /on origin\/frogg-next/);
+    git(work, "merge-base", "--is-ancestor", later, "origin/frogg-next");
+    const tip = JSON.parse(git(work, "show", "origin/frogg-next:package.json"));
+    assert.equal(tip.version, "1.5.0-next.1");
+    assert.equal(git(work, "show", "origin/frogg-next:later.txt"), "b");
+
+    // A rerun of A finds it shipped; B cuts next.2 on the tip.
+    assert.match(streams(work, "cut-next", "--tested", tested, "--skip-check"), /already ships/);
+    streams(work, "cut-next", "--tested", later, "--skip-check");
+    git(work, "fetch", "-q", "origin", "--tags");
+    assert.equal(git(work, "rev-parse", "v1.5.0-next.2^"), later);
+    assert.match(streams(work, "cut-next", "--tested", later, "--skip-check"), /already ships/);
+
+    // A fresh commit on the tip fast-forwards.
+    git(work, "switch", "-q", "-C", "frogg-next", "origin/frogg-next");
+    const head = commit(work, "c.txt", "c\n", "feat: on the tip");
+    git(work, "push", "-q", "origin", "frogg-next");
+    streams(work, "cut-next", "--tested", head, "--skip-check");
+    git(work, "fetch", "-q", "origin", "--tags");
+    assert.equal(
+      git(work, "rev-parse", "origin/frogg-next"),
+      git(work, "rev-parse", "v1.5.0-next.3^{commit}"),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a fork syncs upstream releases and contributes changes back", { timeout: 120_000 }, () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "streams-fork-"));
   try {

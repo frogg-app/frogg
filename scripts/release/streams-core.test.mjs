@@ -16,6 +16,7 @@ import {
   isVersionOwnedFile,
   nextBetaVersion,
   nextFroggNextVersion,
+  planNextCut,
   promotionVersion,
 } from "./streams-core.mjs";
 
@@ -264,5 +265,28 @@ test("Frogg Next prereleases follow the development line's core", () => {
     () =>
       nextFroggNextVersion({ nextVersion: "1.7.0-next.1", developmentVersion: "1.6.15-beta.1" }),
     /ahead of the development line/,
+  );
+});
+
+test("a green run cuts the commit it tested, wherever the branch is", () => {
+  const base = { tested: "a".repeat(40), testedOnBranch: true, testedIsReleaseCut: false };
+  assert.deepEqual(planNextCut({ ...base, tip: "a".repeat(40), coveringTags: [] }), {
+    action: "fast-forward",
+  });
+  assert.deepEqual(planNextCut({ ...base, tip: "b".repeat(40), coveringTags: [] }), {
+    action: "merge",
+  });
+  assert.match(
+    planNextCut({ ...base, tip: "b".repeat(40), coveringTags: ["v1.6.14-next.3"] }).reason,
+    /already ships in v1\.6\.14-next\.3/,
+  );
+  assert.equal(
+    planNextCut({ ...base, testedIsReleaseCut: true, tip: "a".repeat(40), coveringTags: [] })
+      .action,
+    "skip",
+  );
+  assert.match(
+    planNextCut({ ...base, testedOnBranch: false, tip: "b".repeat(40), coveringTags: [] }).reason,
+    /no longer on the branch/,
   );
 });
