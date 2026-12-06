@@ -18,6 +18,7 @@
 //!   later links arrive as the `frogg://open-url` event (payload: the url string)
 //! - `update_check` → `UpdateState`, `update_state` → the last one, `update_download`,
 //!   `update_install` (desktop only); changes arrive as the `frogg://update-state` event
+//! - `desktop_*`: desktop settings and diagnostics, see desktop.rs
 
 use base64::Engine as _;
 use serde::Serialize;
@@ -34,6 +35,8 @@ mod android_updates;
 // Pure APK-update logic: built on Android and for host tests.
 #[cfg(any(target_os = "android", test))]
 mod apk;
+#[cfg(desktop)]
+mod desktop;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 #[cfg(desktop)]
@@ -392,15 +395,33 @@ pub fn run() {
             .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
                 if let Some(link) = argv.iter().find(|a| is_app_link(a)) {
                     deliver_link(app, link.clone());
-                } else if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
+                } else {
+                    desktop::show_main(app);
                 }
             }))
             .plugin(tauri_plugin_window_state::Builder::default().build())
             .plugin(tauri_plugin_updater::Builder::new().build())
             .plugin(tauri_plugin_process::init())
-            .manage(updates::Updates::default());
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                Some(vec![desktop::AUTOSTART_ARG]),
+            ))
+            .plugin(
+                tauri_plugin_log::Builder::new()
+                    .clear_targets()
+                    .target(tauri_plugin_log::Target::new(
+                        tauri_plugin_log::TargetKind::LogDir { file_name: None },
+                    ))
+                    .target(tauri_plugin_log::Target::new(
+                        tauri_plugin_log::TargetKind::Stdout,
+                    ))
+                    .level(log::LevelFilter::Info)
+                    .max_file_size(2_000_000)
+                    .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+                    .build(),
+            )
+            .manage(updates::Updates::default())
+            .manage(desktop::Desktop::default());
     }
 
     #[cfg(target_os = "android")]
@@ -439,13 +460,27 @@ pub fn run() {
             update_install,
             update_state,
             update_download,
+            #[cfg(desktop)]
+            desktop::desktop_settings,
+            #[cfg(desktop)]
+            desktop::desktop_set,
+            #[cfg(desktop)]
+            desktop::desktop_info,
+            #[cfg(desktop)]
+            desktop::desktop_open_folder,
+            #[cfg(desktop)]
+            desktop::desktop_reset_window,
+            #[cfg(desktop)]
+            desktop::desktop_clear_webview_data,
         ])
         // macOS puts the traffic lights back on these; centre them on the title strip again.
         // macOS puts the traffic lights back on some events; centre them on the strip again.
         .on_window_event(|window, event| {
             #[cfg(target_os = "macos")]
             traffic_lights::on_event(window, event);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(desktop)]
+            desktop::on_window_event(window, event);
+            #[cfg(mobile)]
             let _ = (window, event);
         })
         .setup(|app| {
@@ -467,7 +502,11 @@ pub fn run() {
             });
             // The main window shows at once; index.html paints the splash before the wasm loads.
             // A launch link goes into its `?pair=` query (and is consumed there).
+            #[cfg(desktop)]
+            desktop::init(&handle);
             windows::create_main_window(&handle)?;
+            #[cfg(desktop)]
+            desktop::after_main_window(&handle);
             #[cfg(desktop)]
             updates::start(&handle);
             #[cfg(target_os = "android")]

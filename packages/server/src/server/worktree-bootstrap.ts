@@ -882,7 +882,7 @@ export async function spawnWorkspaceScript(
   if (!configResult.ok) {
     throw froggConfigParseError(configResult);
   }
-  const scriptConfigs = getScriptConfigs(configResult.config);
+  const scriptConfigs = getScriptConfigs(configResult.config, { repoRoot });
   const config = scriptConfigs.get(scriptName);
   if (!config) {
     throw new Error(`Script '${scriptName}' is not configured in frogg.json`);
@@ -922,6 +922,10 @@ export async function spawnWorkspaceScript(
       hostname = serviceSetup.hostname;
       port = serviceSetup.port;
       env = serviceSetup.env;
+      if (config.source === "package.json" && env.FROGG_PORT) {
+        // A plain package.json dev script knows PORT, not FROGG_PORT.
+        env = { ...env, PORT: env.FROGG_PORT };
+      }
       routeRegistered = true;
     }
 

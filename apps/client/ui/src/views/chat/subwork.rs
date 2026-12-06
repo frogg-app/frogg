@@ -223,6 +223,13 @@ pub mod model {
         pub health: Value,
         pub exit_code: Option<f64>,
         pub terminal_id: Option<String>,
+        /// `script` / `service`.
+        #[serde(rename = "type")]
+        pub kind: String,
+        pub hostname: String,
+        pub proxy_url: Option<String>,
+        pub local_proxy_url: Option<String>,
+        pub public_proxy_url: Option<String>,
     }
 
     #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
