@@ -73,9 +73,10 @@ export class WorktreeInventory {
   /** `measure: "stale"` sizes only removal candidates, which is all a sweep needs. */
   async list(options: { measure?: "all" | "stale" } = {}): Promise<WorktreeEntry[]> {
     const repoRoots = await this.discoverRepoRoots();
-    const referenced = (await this.options.listReferencedPaths().catch(() => [])).map((p) =>
-      path.resolve(p),
-    );
+    // If references can't be read, treat every worktree as in use.
+    const referenced =
+      (await this.options.listReferencedPaths().catch(() => null))?.map((p) => path.resolve(p)) ??
+      null;
     const found: Array<{ repoRoot: string; raw: RawWorktree }> = [];
     const seen = new Set<string>();
     for (const repoRoot of repoRoots) {
@@ -111,6 +112,9 @@ export class WorktreeInventory {
     for (const entry of await this.list({ measure: "stale" })) {
       if (!entry.stale || (owner && entry.owner !== owner)) continue;
       try {
+        // Frogg-owned removal forces past git's own checks, so re-verify just
+        // before deleting: an agent may have started or written work since the scan.
+        if (!entry.missing && !(await this.stillRemovable(entry.path))) continue;
         await this.remove(entry);
         this.sizes.delete(entry.path);
         result.bytesFreed += entry.bytes;
@@ -129,6 +133,15 @@ export class WorktreeInventory {
       );
     }
     return result;
+  }
+
+  private async stillRemovable(worktree: string): Promise<boolean> {
+    const referenced = await this.options.listReferencedPaths().catch(() => null);
+    if (referenced === null) return false;
+    const inUse = referenced
+      .map((p) => path.resolve(p))
+      .some((cwd) => cwd === worktree || isPathInsideRoot(worktree, cwd));
+    return !inUse && !(await isDirty(worktree));
   }
 
   async remove(
@@ -161,15 +174,15 @@ export class WorktreeInventory {
   private async describe(
     repoRoot: string,
     raw: RawWorktree,
-    referencedPaths: string[],
+    referencedPaths: string[] | null,
   ): Promise<WorktreeEntry> {
     const now = this.options.now?.() ?? Date.now();
     const owner: WorktreeOwner = isPathInsideRoot(this.options.worktreesBaseRoot, raw.path)
       ? "frogg"
       : "external";
-    const referenced = referencedPaths.some(
-      (cwd) => cwd === raw.path || isPathInsideRoot(raw.path, cwd),
-    );
+    const referenced =
+      referencedPaths === null ||
+      referencedPaths.some((cwd) => cwd === raw.path || isPathInsideRoot(raw.path, cwd));
     const base = {
       path: raw.path,
       repoRoot,
@@ -231,6 +244,19 @@ export class WorktreeInventory {
     }
     return [...roots];
   }
+}
+
+/**
+ * Paths that keep a worktree in use: registered project roots (a project may
+ * itself live at a linked worktree) and the cwd of every live agent. Workspace
+ * records are deliberately not included: a workspace with no live agents is a
+ * ghost and must not pin its worktree.
+ */
+export function referencedWorktreePaths(input: {
+  projectRoots: readonly string[];
+  agentCwds: readonly string[];
+}): string[] {
+  return [...input.projectRoots, ...input.agentCwds];
 }
 
 export interface RawWorktree {

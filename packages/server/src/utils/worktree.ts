@@ -1067,6 +1067,32 @@ export interface DeleteFroggWorktreeOptions {
   worktreesBaseRoot?: string;
 }
 
+/**
+ * True when `worktreePath` sits exactly one level below the worktrees base
+ * root and git lists it as a linked (non-main) worktree of the repo at `cwd`.
+ */
+async function isFlatRegisteredWorktree(
+  cwd: string,
+  worktreePath: string,
+  froggHome?: string,
+  worktreesBaseRoot?: string,
+): Promise<boolean> {
+  const baseRoot = resolveFroggWorktreesBaseRoot({ froggHome, worktreesRoot: worktreesBaseRoot });
+  const relative = getRealpathAwareRelativePath(baseRoot, worktreePath);
+  if (!relative || relative.split(sep).filter(Boolean).length !== 1) return false;
+  try {
+    const { stdout } = await runGitCommand(["worktree", "list", "--porcelain"], {
+      cwd,
+      timeout: 20_000,
+    });
+    return parseWorktreeList(stdout)
+      .slice(1)
+      .some((entry) => getRealpathAwareRelativePath(entry.path, worktreePath) === "");
+  } catch {
+    return false;
+  }
+}
+
 export async function deleteFroggWorktree({
   cwd,
   worktreePath,
@@ -1102,14 +1128,16 @@ export async function deleteFroggWorktree({
     ownership.allowed && ownership.worktreePath ? ownership.worktreePath : resolvedRequested;
 
   let relativeWorktreePath = getRealpathAwareRelativePath(resolvedWorktreesRoot, resolvedWorktree);
-  // Flat layout: the worktree sits directly at worktrees/<slug>, which is also
-  // what getFroggWorktreesRoot resolves to. Ownership was already proven, so
-  // measure against the parent instead of refusing.
-  if (relativeWorktreePath === "" && ownership.allowed) {
-    relativeWorktreePath = getRealpathAwareRelativePath(
-      dirname(resolvedWorktreesRoot),
-      resolvedWorktree,
-    );
+  // Flat layout: the worktree sits directly at <worktrees-base>/<slug> rather
+  // than <worktrees-base>/<hash>/<slug>, so it fails the hash-root check. The
+  // path shape alone doesn't prove ownership there; require git to list it as
+  // a linked worktree of the repo at `cwd`.
+  if (
+    (relativeWorktreePath === null || relativeWorktreePath === "") &&
+    cwd &&
+    (await isFlatRegisteredWorktree(cwd, resolvedRequested, froggHome, worktreesBaseRoot))
+  ) {
+    relativeWorktreePath = basename(resolvedRequested);
   }
   if (relativeWorktreePath === null || relativeWorktreePath === "") {
     throw new Error("Refusing to delete a worktree this app did not create");
