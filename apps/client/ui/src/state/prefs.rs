@@ -36,6 +36,7 @@ pub fn defaults() -> Map<String, Value> {
         "prLinks": "tool",
         "downloads": "ask",
         "hiddenFolders": false,
+        "folderFavourites": null,
         "vim": false,
         "openFiles": "main",
         "openDiffs": "main",

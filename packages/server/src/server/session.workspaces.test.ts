@@ -1055,7 +1055,7 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
       agent: { cwd: child },
     });
   } finally {
-    rmSync(workdir, { recursive: true, force: true });
+    rmSync(workdir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1210,7 +1210,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
       agent: { cwd: createdAgent?.cwd },
     });
   } finally {
-    rmSync(workdir, { recursive: true, force: true });
+    rmSync(workdir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1336,7 +1336,7 @@ test("create_agent_request does not title an existing workspace from the agent p
     });
   } finally {
     vi.useRealTimers();
-    rmSync(workdir, { recursive: true, force: true });
+    rmSync(workdir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
