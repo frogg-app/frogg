@@ -84,6 +84,9 @@ pub fn Floating(
     #[prop(optional)] up: bool,
     #[prop(optional)] align_right: bool,
     #[prop(optional, into)] class: String,
+    /// Opens at this viewport point (a right-click) instead of against the anchor.
+    #[prop(optional, into)]
+    point: MaybeProp<(f64, f64)>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let p = use_presence(open, OVERLAY_OUT_MS);
@@ -100,11 +103,19 @@ pub fn Floating(
             side_up.set(up);
             return;
         }
-        request_animation_frame(move || place(node, marker, up, align_right, side_up));
+        let pt = point.get();
+        request_animation_frame(move || place(node, marker, pt, up, align_right, side_up));
     });
     let resize = window_event_listener(leptos::ev::resize, move |_| {
         if p.mounted.get_untracked() {
-            place(node, marker, up, align_right, side_up);
+            place(
+                node,
+                marker,
+                point.get_untracked(),
+                up,
+                align_right,
+                side_up,
+            );
         }
     });
     on_cleanup(move || resize.remove());
@@ -142,6 +153,7 @@ pub fn Floating(
 fn place(
     node: NodeRef<leptos::html::Div>,
     marker: NodeRef<leptos::html::Span>,
+    point: Option<(f64, f64)>,
     prefer_up: bool,
     align_right: bool,
     side_up: RwSignal<bool>,
@@ -150,15 +162,23 @@ fn place(
     let (Some(el), Some(m)) = (node.get_untracked(), marker.get_untracked()) else {
         return;
     };
-    let Some(anchor) = m.parent_element() else {
-        return;
+    // A pointer-opened menu anchors to a zero-size rect at the pointer, left-aligned.
+    let (a_top, a_bottom, a_left, a_right, a_width) = match point {
+        Some((x, y)) => (y, y, x, x, 0.0),
+        None => {
+            let Some(anchor) = m.parent_element() else {
+                return;
+            };
+            let a = anchor.get_bounding_client_rect();
+            (a.top(), a.bottom(), a.left(), a.right(), a.width())
+        }
     };
-    let a = anchor.get_bounding_client_rect();
+    let align_right = align_right && point.is_none();
     let style = web_sys::HtmlElement::style(&el);
-    let _ = style.set_property("min-width", &format!("{}px", a.width().max(180.0)));
+    let _ = style.set_property("min-width", &format!("{}px", a_width.max(180.0)));
     let _ = style.remove_property("max-height");
     let need = el.scroll_height() as f64 + 2.0;
-    let (above, below) = fit::room_around(a.top(), a.bottom(), 4.0);
+    let (above, below) = fit::room_around(a_top, a_bottom, 4.0);
     let up = fit::flip_up(prefer_up, need, above, below);
     let room = if up { above } else { below }.max(80.0);
     let _ = style.set_property("max-height", &format!("{}px", need.min(room)));
@@ -177,14 +197,20 @@ fn place(
         })
         .unwrap_or((1024.0, 768.0));
     if up {
-        let _ = style.set_property("bottom", &format!("{}px", vh - a.top() + 4.0));
+        let _ = style.set_property(
+            "bottom",
+            &format!("{}px", vh - a_top + if point.is_some() { 0.0 } else { 4.0 }),
+        );
         let _ = style.remove_property("top");
     } else {
-        let _ = style.set_property("top", &format!("{}px", a.bottom() + 4.0));
+        let _ = style.set_property(
+            "top",
+            &format!("{}px", a_bottom + if point.is_some() { 0.0 } else { 4.0 }),
+        );
         let _ = style.remove_property("bottom");
     }
     let w = el.get_bounding_client_rect().width();
-    let left = if align_right { a.right() - w } else { a.left() };
+    let left = if align_right { a_right - w } else { a_left };
     let left = left.min(vw - w - 8.0).max(8.0);
     let _ = style.set_property("left", &format!("{left}px"));
     let _ = style.remove_property("visibility");

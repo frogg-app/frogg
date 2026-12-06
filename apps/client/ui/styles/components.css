@@ -652,7 +652,9 @@
   max-height: 300px;
   overflow: auto;
   padding: 4px 0;
-  background: var(--raise);
+  /* Opaque in every theme: a translucent custom --raise sits over solid --bg. */
+  background-color: var(--bg);
+  background-image: linear-gradient(var(--raise), var(--raise));
   border: var(--bw) solid var(--line2);
   box-shadow: var(--elev-2);
 }

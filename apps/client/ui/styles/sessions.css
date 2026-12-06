@@ -548,7 +548,8 @@
   max-height: min(70vh, 560px);
   overflow: auto;
   padding: 4px 0;
-  background: var(--raise);
+  background-color: var(--bg);
+  background-image: linear-gradient(var(--raise), var(--raise));
   border: var(--bw) solid var(--line2);
   box-shadow: var(--elev-2);
   transform-origin: top;
