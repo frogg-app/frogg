@@ -710,10 +710,6 @@ pub fn Automation() -> impl IntoView {
             return view! { <span class="t-label">"loading…"</span> }.into_any();
         }
         let resume = cfg.flag("/autoResumeOnUsageLimit");
-        let choose = cfg
-            .at("/metadataGeneration/providers")
-            .and_then(|v| v.as_array().map(|a| !a.is_empty()))
-            .unwrap_or(false);
         view! {
             <Section title="Sessions">
                 <Row label="Archive sessions when their PR merges" hint="The worktree is kept; the session leaves the list.">
@@ -731,12 +727,152 @@ pub fn Automation() -> impl IntoView {
                 </Row>
             </Section>
             <Section title="Generated names, commits and PR text">
-                <Row label="Model" hint="Which provider writes titles, branch names and commit messages.">
-                    <Value text=if choose { "Chosen per provider" } else { "Automatic" } />
+                <Row label="Model" hint="Writes titles, branch names and commit messages. Falls back to the automatic choice when unavailable.">
+                    <GenerationModel />
                 </Row>
             </Section>
         }
         .into_any()
+    }
+}
+
+/// Option value for "let the daemon choose" (no configured `metadataGeneration.providers`).
+pub const AUTO_MODEL: &str = "";
+const SEP: char = '\u{1f}';
+
+/// Picker options from a providers snapshot: Automatic, then every enabled+ready provider/model.
+pub fn generation_options(snapshot: &Value) -> Vec<SelectOption> {
+    let mut out = vec![SelectOption {
+        value: AUTO_MODEL.into(),
+        label: "Automatic".into(),
+        hint: Some("A small, fast model from whichever provider is ready".into()),
+    }];
+    for e in snapshot["entries"].as_array().into_iter().flatten() {
+        if e["enabled"] != Value::Bool(true) || e["status"] != "ready" {
+            continue;
+        }
+        let Some(provider) = e["provider"].as_str() else {
+            continue;
+        };
+        let pname = e["label"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::state::sessions::provider_label(provider));
+        for m in e["models"].as_array().into_iter().flatten() {
+            let Some(id) = m["id"].as_str() else { continue };
+            let label = m["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(id);
+            out.push(SelectOption {
+                value: format!("{provider}{SEP}{id}"),
+                label: format!("{pname} · {label}"),
+                hint: None,
+            });
+        }
+    }
+    out
+}
+
+/// The picker value for the configured `metadataGeneration.providers` (first entry wins).
+pub fn generation_value(providers: Option<&Value>) -> String {
+    providers
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|p| {
+            let provider = p["provider"].as_str()?;
+            Some(match p["model"].as_str() {
+                Some(m) => format!("{provider}{SEP}{m}"),
+                None => provider.to_owned(),
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// The config patch for a picked value.
+pub fn generation_patch(value: &str) -> Value {
+    let providers = match value.split_once(SEP) {
+        _ if value.is_empty() => json!([]),
+        Some((p, m)) => json!([{ "provider": p, "model": m }]),
+        None => json!([{ "provider": value }]),
+    };
+    json!({ "metadataGeneration": { "providers": providers } })
+}
+
+#[component]
+fn GenerationModel() -> impl IntoView {
+    let cfg = config::get();
+    let snap = config::use_rpc(
+        |c: DaemonClient| async move {
+            let s = c
+                .get_providers_snapshot(None, None)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(&s).map_err(|e| e.to_string())
+        },
+        Signal::derive(|| true),
+        None,
+    );
+    let value =
+        Signal::derive(move || generation_value(cfg.at("/metadataGeneration/providers").as_ref()));
+    move || {
+        let mut options = snap
+            .data
+            .get()
+            .map(|s| generation_options(&s))
+            .unwrap_or_else(|| generation_options(&Value::Null));
+        // Keep a configured model visible even if its provider is not ready right now.
+        let v = value.get();
+        if !options.iter().any(|o| o.value == v) {
+            options.push(SelectOption {
+                value: v.clone(),
+                label: v.replace(SEP, " · "),
+                hint: Some("Not available now; the automatic choice is used".into()),
+            });
+        }
+        view! {
+            <Select
+                options=options
+                value=value
+                searchable=true
+                on_change=Callback::new(move |v: String| cfg.patch(generation_patch(&v)))
+            />
+        }
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    #[test]
+    fn options_list_ready_models_after_automatic() {
+        let snap = json!({ "entries": [
+            { "provider": "claude", "enabled": true, "status": "ready", "label": "Claude",
+              "models": [{ "id": "haiku", "label": "Haiku" }, { "id": "opus", "label": "" }] },
+            { "provider": "codex", "enabled": false, "status": "ready", "models": [{ "id": "x" }] },
+            { "provider": "gemini", "enabled": true, "status": "error", "models": [{ "id": "y" }] },
+        ]});
+        let o = generation_options(&snap);
+        let labels: Vec<_> = o.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Automatic", "Claude · Haiku", "Claude · opus"]);
+        assert_eq!(o[1].value, format!("claude{SEP}haiku"));
+    }
+
+    #[test]
+    fn value_and_patch_round_trip() {
+        assert_eq!(generation_value(None), AUTO_MODEL);
+        assert_eq!(generation_value(Some(&json!([]))), AUTO_MODEL);
+        let v = generation_value(Some(&json!([{ "provider": "claude", "model": "haiku" }])));
+        assert_eq!(
+            generation_patch(&v),
+            json!({ "metadataGeneration": { "providers": [{ "provider": "claude", "model": "haiku" }] } })
+        );
+        assert_eq!(
+            generation_patch(AUTO_MODEL),
+            json!({ "metadataGeneration": { "providers": [] } })
+        );
+        assert_eq!(
+            generation_patch("codex"),
+            json!({ "metadataGeneration": { "providers": [{ "provider": "codex" }] } })
+        );
     }
 }
 

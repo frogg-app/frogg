@@ -234,6 +234,7 @@ mod tests {
             endpoint: endpoint.into(),
             tls: None,
             password: None,
+            appearance: None,
             server_id: sid.map(Into::into),
             relay: None,
             fingerprint: None,
