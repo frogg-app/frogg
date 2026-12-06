@@ -250,6 +250,19 @@ pub fn store() -> Ci {
 }
 
 impl Ci {
+    /// The tab PRs & CI should open on: the pull request when the branch has one, else CI runs.
+    /// "pr" until the status has loaded, so a branch with a PR never flashes CI first.
+    pub fn default_tab(self) -> &'static str {
+        let no_pr = self
+            .pr
+            .with(|p| p.as_ref().is_some_and(|p| p["status"].is_null()));
+        if no_pr {
+            "ci"
+        } else {
+            "pr"
+        }
+    }
+
     pub fn load(self, cwd: String) {
         let Some(c) = get().conn.client() else { return };
         let c2 = c.clone();

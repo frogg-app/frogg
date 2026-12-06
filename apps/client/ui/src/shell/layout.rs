@@ -226,6 +226,21 @@ pub fn Shell() -> impl IntoView {
             && app.prefs.flag("terminalListHidden")
     };
 
+    // Prefetch the session checkout's PR and CI runs as soon as it is known, so PRs & CI opens
+    // on the right tab with data already there.
+    Effect::new(move |prev: Option<Option<String>>| {
+        let cwd = crate::state::checkout::session_cwd();
+        let online = app.conn.active_link().conn == crate::state::Conn::Online;
+        if online && cwd.is_some() && prev.as_ref() != Some(&cwd) {
+            crate::state::ci::store().load(cwd.clone().unwrap_or_default());
+            return cwd;
+        }
+        if online {
+            cwd
+        } else {
+            None
+        }
+    });
     let phone = Memo::new(move |_| ff.get() == FormFactor::Phone);
     // A tool this host or device stops offering (Companion gated off, terminals merged into
     // Sessions) falls back to Sessions rather than leaving a dead pane.

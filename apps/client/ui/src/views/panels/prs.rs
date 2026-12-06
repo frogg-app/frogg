@@ -132,7 +132,17 @@ fn headline(run: &Run, now: f64) -> String {
 pub fn PrsPanel() -> impl IntoView {
     let app = state::get();
     let ci = store();
-    let tab = RwSignal::new("pr".to_owned());
+    // Opens on CI when the branch has no PR. The status is prefetched at launch (shell layout),
+    // so this is usually known before the panel mounts and nothing flickers; until the user
+    // picks a tab themselves, a late answer still moves it.
+    let tab = RwSignal::new(ci.default_tab().to_owned());
+    let picked = RwSignal::new(false);
+    Effect::new(move |_| {
+        let t = ci.default_tab();
+        if !picked.get_untracked() && tab.get_untracked() != "streams" {
+            tab.set(t.to_owned());
+        }
+    });
     let cwd = Memo::new(move |_| session_cwd());
     let streams = RwSignal::new(None::<Result<Value, String>>);
     let load_streams = move || {
@@ -230,7 +240,7 @@ pub fn PrsPanel() -> impl IntoView {
                 </button>
             </PanelHead>
             <div class="pn-views">
-                {move || view! { <Seg options=tabs() value=tab on_change=Callback::new(move |v| tab.set(v)) /> }}
+                {move || view! { <Seg options=tabs() value=tab on_change=Callback::new(move |v| { picked.set(true); tab.set(v) }) /> }}
             </div>
             <div class="panel-scroll">
                 {move || if cwd.get().is_none() {
