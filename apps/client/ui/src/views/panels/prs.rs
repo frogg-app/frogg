@@ -29,7 +29,7 @@ fn forge(p: &str) -> String {
 
 /// A wall clock (ms) that ticks every second while anything is live, so open durations count.
 #[derive(Clone, Copy)]
-struct Now(RwSignal<f64>);
+pub(crate) struct Now(pub(crate) RwSignal<f64>);
 
 fn use_now() -> Now {
     if let Some(n) = use_context::<Now>() {
@@ -39,20 +39,20 @@ fn use_now() -> Now {
 }
 
 /// Seconds between two ISO stamps, counting to `now` while still open.
-fn secs(a: Option<&str>, b: Option<&str>, now: f64) -> Option<f64> {
+pub(crate) fn secs(a: Option<&str>, b: Option<&str>, now: f64) -> Option<f64> {
     let a = js_sys::Date::parse(a?);
     let b = b.map(js_sys::Date::parse).unwrap_or(now);
     (a.is_finite() && b.is_finite()).then(|| ((b - a) / 1000.0).max(0.0))
 }
 
 /// Remaining seconds from elapsed and progress; none until there is enough basis to guess.
-fn eta(elapsed: Option<f64>, progress: Option<f64>) -> Option<f64> {
+pub(crate) fn eta(elapsed: Option<f64>, progress: Option<f64>) -> Option<f64> {
     let (e, p) = (elapsed?, progress?);
     (0.08..1.0).contains(&p).then(|| (e / p) * (1.0 - p))
 }
 
 /// The step a job is on (running) or stopped at (failed), 1-based, of how many, and its name.
-fn current_step(job: &Job) -> Option<(usize, usize, String)> {
+pub(crate) fn current_step(job: &Job) -> Option<(usize, usize, String)> {
     let want = if CiState::of(&job.status) == CiState::Fail {
         CiState::Fail
     } else {
@@ -992,7 +992,9 @@ pub fn CiRunDetail(
 ) -> impl IntoView {
     let ci = store();
     let pick = RwSignal::new(None::<String>);
+    let open = RwSignal::new(std::collections::HashSet::<String>::new());
     let run = Memo::new(move |_| ci.find(&id));
+    let run_m = run;
     // The detail lives outside the panel, so it keeps its own clock.
     let now = Now(RwSignal::new(js_sys::Date::now()));
     provide_context(now);
@@ -1011,23 +1013,6 @@ pub fn CiRunDetail(
             return view! { <div class="detail"></div> }.into_any();
         };
         let st = CiState::of(&run.status);
-        let fallback = run
-            .jobs
-            .iter()
-            .find(|j| CiState::of(&j.status) == CiState::Fail)
-            .or_else(|| {
-                run.jobs
-                    .iter()
-                    .find(|j| CiState::of(&j.status) == CiState::Run)
-            })
-            .or(run.jobs.first())
-            .map(|j| j.id.clone());
-        let job_id = pick.get().or(fallback);
-        let job = run
-            .jobs
-            .iter()
-            .find(|j| Some(&j.id) == job_id.as_ref())
-            .cloned();
         let url = run.url.clone();
         let meta = [
             run.trigger.clone(),
@@ -1073,41 +1058,8 @@ pub fn CiRunDetail(
                         </button>
                     })}
                 </div>
-                <div class="pn-run-body">
-                    <div class="pn-jobs">
-                        <GroupHead label="Jobs" count=Signal::derive({ let n = run.jobs.len(); move || n }) />
-                        {run.jobs
-                            .iter()
-                            .cloned()
-                            .map(|j| {
-                                let on = job_id.as_ref() == Some(&j.id);
-                                view! {
-                                    <JobRow
-                                        job=j
-                                        selected=Signal::derive(move || on)
-                                        on_press=Callback::new(move |id| pick.set(Some(id)))
-                                    />
-                                }
-                            })
-                            .collect_view()}
-                    </div>
-                    <div class="pn-steps">
-                        {job.map(|j| view! {
-                            <GroupHead label=format!("Steps · {}", j.name) />
-                            {j.steps
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, s)| view! {
-                                    <div class="pn-check">
-                                        <span class="t-mono pn-small faint pn-step-n">{i + 1}</span>
-                                        <CiGlyph state=CiState::of(&s.status) />
-                                        <span class="pn-line-text">{s.name}</span>
-                                    </div>
-                                })
-                                .collect_view()}
-                        })}
-                    </div>
-                </div>
+                <super::ci_timeline::CiStats run=run_m now=now />
+                <super::ci_timeline::CiTimeline run=run_m now=now pick=pick open=open />
             </div>
         }
         .into_any()

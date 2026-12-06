@@ -35,6 +35,18 @@ pub struct Job {
     pub steps: Vec<Step>,
     #[serde(default)]
     pub attempt: Option<f64>,
+    #[serde(default)]
+    pub runner: Option<Runner>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Runner {
+    pub name: String,
+    #[serde(default)]
+    pub hosted: bool,
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
