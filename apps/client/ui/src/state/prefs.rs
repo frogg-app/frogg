@@ -11,8 +11,8 @@ use super::storage;
 const KEY: &str = "frogg.next.prefs";
 const METER_DEFAULTS_V: u64 = 2;
 
-fn ch(inbox: bool, desktop: bool, push: bool, spoken: bool, sound: bool) -> Value {
-    json!({ "inbox": inbox, "desktop": desktop, "push": push, "spoken": spoken, "sound": sound })
+fn ch(inbox: bool, desktop: bool, push: bool, _spoken: bool, sound: bool) -> Value {
+    json!({ "inbox": inbox, "desktop": desktop, "push": push, "sound": sound })
 }
 
 /// `PREF_DEFAULTS` from prefs.ts.
@@ -29,21 +29,13 @@ pub fn defaults() -> Map<String, Value> {
         "busyEnter": "steer",
         "toolCalls": "full",
         "expandReasoning": false,
-        "chatOutline": true,
         "senderInSolo": true,
-        "subagents": "tab",
         "serviceUrls": "ask",
         "prLinks": "tool",
-        "downloads": "ask",
         "hiddenFolders": false,
         "folderFavourites": null,
-        "vim": false,
-        "openFiles": "main",
-        "openDiffs": "main",
-        "externalEditor": "vscode",
         "scrollback": 10000,
         "copyOnSelect": false,
-        "legacyRenderer": false,
         "keepDays": "30",
         "railBadge": "attention",
         "deliver": {
@@ -59,18 +51,6 @@ pub fn defaults() -> Map<String, Value> {
         "quietFrom": "22:00",
         "quietTo": "07:30",
         "companion": true,
-        "replyLength": "brief",
-        "spokenUpdates": "both",
-        "acknowledge": false,
-        "audioMode": "call",
-        "voiceSpeed": 1.3,
-        "pause": "natural",
-        "bargeIn": "instant",
-        "animateVoice": true,
-        "showReplyText": true,
-        "codexVoice": false,
-        "autoplayAlerts": false,
-        "confirmReplies": true,
         "defaultMode": "edits",
         "allowUnattended": true,
         "unattendedWorktreesOnly": true,
@@ -83,7 +63,6 @@ pub fn defaults() -> Map<String, Value> {
         "criticalPct": 90,
         "meterAnimate": true,
         "resumeCountdown": "reset",
-        "suggestSwitch": true,
         "staleCacheWarning": true,
         "railPinned": false,
         "terminalListHidden": false,

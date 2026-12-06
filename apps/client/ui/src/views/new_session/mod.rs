@@ -340,6 +340,8 @@ struct Form {
     provider: RwSignal<Option<String>>,
     model: RwSignal<Option<String>>,
     mode: RwSignal<Option<String>>,
+    /// The provider `mode` was last defaulted for.
+    mode_provider: RwSignal<Option<String>>,
     thinking: RwSignal<Option<String>>,
     account: RwSignal<Option<String>>,
     flags: RwSignal<String>,
@@ -367,6 +369,7 @@ impl Form {
             provider: RwSignal::new(None),
             model: RwSignal::new(None),
             mode: RwSignal::new(None),
+            mode_provider: RwSignal::new(None),
             thinking: RwSignal::new(None),
             account: RwSignal::new(None),
             flags: RwSignal::new(String::new()),
@@ -510,14 +513,31 @@ fn keep_choices_valid(f: Form) {
                     .map(|x| x.id.clone()),
             );
         }
-        let modes = e.modes();
+        // Settings → Permission modes: the default mode, and Unattended only where allowed.
+        let prefs = crate::state::get().prefs;
+        prefs.all.track();
+        let wt = f.worktree();
+        let modes: Vec<Choice> = e
+            .modes()
+            .into_iter()
+            .filter(|x| crate::state::modes::allowed(prefs, &x.id, &x.label, wt))
+            .collect();
         let md = f.mode.get_untracked();
-        if !modes.iter().any(|x| Some(&x.id) == md.as_ref()) {
+        let provider_changed = f.mode_provider.get_untracked().as_ref() != Some(&e.provider);
+        if provider_changed || !modes.iter().any(|x| Some(&x.id) == md.as_ref()) {
+            f.mode_provider.set(Some(e.provider.clone()));
             f.mode.set(
-                e.default_mode_id
-                    .clone()
-                    .filter(|d| modes.iter().any(|x| &x.id == d))
-                    .or_else(|| modes.first().map(|x| x.id.clone())),
+                crate::state::modes::default_id(
+                    prefs,
+                    modes.iter().map(|x| (x.id.as_str(), x.label.as_str())),
+                    wt,
+                )
+                .or_else(|| {
+                    e.default_mode_id
+                        .clone()
+                        .filter(|d| modes.iter().any(|x| &x.id == d))
+                })
+                .or_else(|| modes.first().map(|x| x.id.clone())),
             );
         }
         let accounts = e.accounts.clone().unwrap_or_default();
@@ -1422,6 +1442,14 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
                 .map(|e| e.modes())
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|m| {
+                    crate::state::modes::allowed(
+                        crate::state::get().prefs,
+                        &m.id,
+                        &m.label,
+                        f.worktree(),
+                    )
+                })
                 .map(|m| (m.id, m.label, m.description))
                 .collect(),
         )
@@ -1565,6 +1593,14 @@ fn AgentChips(f: Form) -> impl IntoView {
                 .map(|e| e.modes())
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|m| {
+                    crate::state::modes::allowed(
+                        crate::state::get().prefs,
+                        &m.id,
+                        &m.label,
+                        f.worktree(),
+                    )
+                })
                 .map(|m| (m.id, m.label, m.description))
                 .collect(),
         )

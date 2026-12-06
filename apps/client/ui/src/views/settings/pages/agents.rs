@@ -1094,13 +1094,13 @@ pub fn UsageLimits() -> impl IntoView {
             <Row label="Animate changes"><PrefToggle key="meterAnimate" /></Row>
         </Section>
         <Note>"Device settings for the rings in the composer and status bar"</Note>
-        <LimitHit usage=usage />
+        <LimitHit />
     }
 }
 
-/// "When a limit is hit": the host's auto-resume, the composer countdown, account switching.
+/// "When a limit is hit": the host's auto-resume and the composer countdown.
 #[component]
-fn LimitHit(usage: config::Rpc) -> impl IntoView {
+fn LimitHit() -> impl IntoView {
     let app = crate::state::get();
     let prefs = app.prefs;
     let cfg = config::get();
@@ -1110,28 +1110,8 @@ fn LimitHit(usage: config::Rpc) -> impl IntoView {
             .server_name
             .unwrap_or_else(|| "host".to_owned())
     });
-    // Providers with more than one account reporting usage can suggest a switch.
-    let multi = Signal::derive(move || {
-        let list = usage
-            .data
-            .get()
-            .and_then(|d| d.get("providers").and_then(Value::as_array).cloned())
-            .unwrap_or_default();
-        let mut names: Vec<String> = Vec::new();
-        for p in &list {
-            let id = s(p, "providerId");
-            let n = list.iter().filter(|q| s(q, "providerId") == id).count();
-            let label = provider_label(&id);
-            if n > 1 && !names.contains(&label) {
-                names.push(label);
-            }
-        }
-        names
-    });
     let countdown = vec![
-        SelectOption::new("reset", "Immediately at reset"),
-        SelectOption::new("1m", "1 minute after reset"),
-        SelectOption::new("5m", "5 minutes after reset"),
+        SelectOption::new("reset", "Count down to the reset"),
         SelectOption::new("off", "No countdown"),
     ];
     view! {
@@ -1155,19 +1135,6 @@ fn LimitHit(usage: config::Rpc) -> impl IntoView {
                     value=Signal::derive(move || prefs.text("resumeCountdown"))
                     on_change=Callback::new(move |v: String| prefs.set("resumeCountdown", v))
                 />
-            </Row>
-            <Row
-                label="Suggest moving to another account"
-                hint=Signal::derive(move || {
-                    let m = multi.get();
-                    if m.is_empty() {
-                        "Needs a second account on the same provider".to_owned()
-                    } else {
-                        format!("Offers the {} account with headroom", m.join(" or "))
-                    }
-                })
-            >
-                <PrefToggle key="suggestSwitch" />
             </Row>
         </Section>
     }

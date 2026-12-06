@@ -16,6 +16,7 @@ pub mod hosts;
 pub mod hostview;
 pub mod kbd;
 pub mod look;
+pub mod modes;
 pub mod onboarding;
 pub mod pairing;
 pub mod prefs;

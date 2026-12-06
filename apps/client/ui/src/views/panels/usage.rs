@@ -64,6 +64,8 @@ pub fn Meter(
     let p = Memo::new(move |_| pct.get().map(|p| p.clamp(0.0, 100.0)));
     let filled = Memo::new(move |_| p.get().map(|p| (p / 5.0).round() as usize).unwrap_or(0));
     let tint = Memo::new(move |_| tone_for(p.get()));
+    // Settings → Agents → Meters → Animate changes.
+    let still = move || !state::get().prefs.get::<bool>("meterAnimate");
     view! {
         <div
             class="pn-meter"
@@ -80,7 +82,7 @@ pub fn Meter(
                     {move || p.get().map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into())}
                 </span>
             </div>
-            <div class="pn-meter-bar" style=move || format!("--tint:{}", tint.get())>
+            <div class="pn-meter-bar" class:still=still style=move || format!("--tint:{}", tint.get())>
                 {(0..CELLS)
                     .map(|n| {
                         view! {

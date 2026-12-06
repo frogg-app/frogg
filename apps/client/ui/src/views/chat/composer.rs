@@ -747,6 +747,11 @@ pub fn Composer(
             toggle_stash();
             return;
         }
+        if k == "Tab" && ev.shift_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key() {
+            ev.prevent_default();
+            crate::state::modes::cycle_agent(&id.get_value());
+            return;
+        }
         let m = matches.get_untracked();
         if slash_query.get_untracked().is_some() && !m.is_empty() {
             match k.as_str() {
@@ -1264,9 +1269,17 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
         }
         let current = opt_str(&a.raw, "currentModeId").unwrap_or_default();
         let id = a.id.clone();
+        let prefs = crate::state::get().prefs;
+        let wt = crate::state::modes::in_worktree(&a.cwd);
+        let options: Vec<SelectOption> = options_of(&modes)
+            .into_iter()
+            .filter(|o| {
+                o.value == current || crate::state::modes::allowed(prefs, &o.value, &o.label, wt)
+            })
+            .collect();
         Some(view! {
             <Select
-                options=options_of(&modes)
+                options=options
                 value=current
                 chip=true
                 on_change=Callback::new(move |v: String| {

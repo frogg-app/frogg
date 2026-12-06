@@ -201,8 +201,11 @@ pub fn ComposerNotices(session: Memo<Option<Session>>) -> impl IntoView {
                     <div class="nt-note">
                         <StatusGlyph bucket=Bucket::Working size=7.0 />
                         <span class="nt-t">
-                            "Usage limit reached · auto-resume in "
-                            <b>{move || clock(at - now.get())}</b>
+                            {move || if crate::state::get().prefs.text("resumeCountdown") == "off" {
+                                view! { "Usage limit reached · auto-resumes after the reset" }.into_any()
+                            } else {
+                                view! { "Usage limit reached · auto-resume in " <b>{move || clock(at - now.get())}</b> }.into_any()
+                            }}
                         </span>
                         <Link label="Cancel auto-resume" run=cancel />
                     </div>
