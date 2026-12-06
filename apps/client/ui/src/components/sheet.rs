@@ -108,7 +108,14 @@ pub fn Floating(
     });
     let resize = window_event_listener(leptos::ev::resize, move |_| {
         if p.mounted.get_untracked() {
-            place(node, marker, point.get_untracked(), up, align_right, side_up);
+            place(
+                node,
+                marker,
+                point.get_untracked(),
+                up,
+                align_right,
+                side_up,
+            );
         }
     });
     on_cleanup(move || resize.remove());
@@ -190,10 +197,16 @@ fn place(
         })
         .unwrap_or((1024.0, 768.0));
     if up {
-        let _ = style.set_property("bottom", &format!("{}px", vh - a_top + if point.is_some() { 0.0 } else { 4.0 }));
+        let _ = style.set_property(
+            "bottom",
+            &format!("{}px", vh - a_top + if point.is_some() { 0.0 } else { 4.0 }),
+        );
         let _ = style.remove_property("top");
     } else {
-        let _ = style.set_property("top", &format!("{}px", a_bottom + if point.is_some() { 0.0 } else { 4.0 }));
+        let _ = style.set_property(
+            "top",
+            &format!("{}px", a_bottom + if point.is_some() { 0.0 } else { 4.0 }),
+        );
         let _ = style.remove_property("bottom");
     }
     let w = el.get_bounding_client_rect().width();

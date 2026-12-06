@@ -736,13 +736,15 @@ fn FileTabs(
     // One tab menu for the strip, outside its scroller so it isn't clipped.
     let bar = NodeRef::<leptos::html::Div>::new();
     let tab_menu = RwSignal::new(None::<(Vec<MenuItem>, f64, Option<(f64, f64)>)>);
-    let open_menu = Callback::new(move |(items, x, pt): (Vec<MenuItem>, f64, Option<(f64, f64)>)| {
-        let left = bar
-            .get_untracked()
-            .map(|b| b.get_bounding_client_rect().left())
-            .unwrap_or(0.0);
-        tab_menu.set(Some((items, (x - left).max(0.0), pt)));
-    });
+    let open_menu = Callback::new(
+        move |(items, x, pt): (Vec<MenuItem>, f64, Option<(f64, f64)>)| {
+            let left = bar
+                .get_untracked()
+                .map(|b| b.get_bounding_client_rect().left())
+                .unwrap_or(0.0);
+            tab_menu.set(Some((items, (x - left).max(0.0), pt)));
+        },
+    );
     let menu_open = Signal::derive(move || tab_menu.with(Option::is_some));
     view! {
         <div class="pn-tabs" node_ref=bar>
