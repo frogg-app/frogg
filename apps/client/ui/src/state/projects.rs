@@ -388,15 +388,33 @@ pub async fn archive_session(agent_id: &str) -> Result<(), String> {
 }
 
 /// Approves (or denies) a pending permission in place.
-pub fn answer_permission(agent_id: &str, request_id: &str, allow: bool) -> Result<(), String> {
-    let response = if allow {
-        json!({ "behavior": "allow" })
-    } else {
-        json!({ "behavior": "deny", "message": "Denied from Frogg" })
-    };
+/// The `response` body of an `agent_permission_response`. Optional fields are omitted, never
+/// sent as `null`: the daemon validates `selectedActionId` / `message` as `undefined | string`
+/// and silently drops the whole message when either is `null`.
+pub fn permission_response(allow: bool, action: Option<&str>, message: Option<&str>) -> Value {
+    let mut r = serde_json::Map::new();
+    r.insert(
+        "behavior".into(),
+        json!(if allow { "allow" } else { "deny" }),
+    );
+    if let Some(a) = action {
+        r.insert("selectedActionId".into(), json!(a));
+    }
+    if let Some(m) = message.or((!allow).then_some("Denied from Frogg")) {
+        r.insert("message".into(), json!(m));
+    }
+    Value::Object(r)
+}
+
+/// Answers a pending permission. Shared by the session row's inline approve and the chat card.
+pub fn respond_permission(agent_id: &str, request_id: &str, response: Value) -> Result<(), String> {
     need()?
         .respond_to_permission(agent_id, request_id, response)
         .map_err(err)
+}
+
+pub fn answer_permission(agent_id: &str, request_id: &str, allow: bool) -> Result<(), String> {
+    respond_permission(agent_id, request_id, permission_response(allow, None, None))
 }
 
 pub async fn clear_attention(ids: Vec<String>) -> Result<(), String> {

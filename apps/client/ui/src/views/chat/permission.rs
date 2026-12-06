@@ -12,6 +12,7 @@ use super::item::on_link;
 use super::{client_or_toast, toast_err};
 use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::shell::toast::ToastKind;
+use crate::state::projects::permission_response;
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
@@ -41,10 +42,7 @@ fn answer(
     done: &'static str,
     detail: String,
 ) -> bool {
-    let Some(c) = client_or_toast() else {
-        return false;
-    };
-    match c.respond_to_permission(agent_id, request_id, response) {
+    match crate::state::projects::respond_permission(agent_id, request_id, response) {
         Ok(()) => {
             crate::state::get()
                 .toasts
@@ -111,11 +109,7 @@ pub fn PermissionCard(
         let sent = answer(
             &a,
             &r,
-            // Omit the key when unset: the daemon rejects `null` (the field is `string | undefined`).
-            match selected {
-                Some(id) => json!({ "behavior": "allow", "selectedActionId": id }),
-                None => json!({ "behavior": "allow" }),
-            },
+            permission_response(true, selected.as_deref(), None),
             ToastKind::Ok,
             done,
             w,
@@ -129,7 +123,7 @@ pub fn PermissionCard(
         let sent = answer(
             &a,
             &r,
-            json!({ "behavior": "deny", "message": "Denied from Frogg" }),
+            permission_response(false, None, None),
             ToastKind::Info,
             done,
             w,
@@ -146,7 +140,7 @@ pub fn PermissionCard(
         let sent = answer(
             &a,
             &r,
-            json!({ "behavior": "deny", "message": t }),
+            permission_response(false, None, Some(&t)),
             ToastKind::Info,
             "Reply sent",
             w,
@@ -573,5 +567,31 @@ mod tests {
         assert_eq!(a["DB"], "mysql");
         assert_eq!(a["Top"], "b, a");
         assert_eq!(a["Name it"], "Frogg");
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use crate::state::projects::permission_response;
+    use serde_json::json;
+
+    #[test]
+    fn never_sends_null_fields() {
+        assert_eq!(
+            permission_response(true, None, None),
+            json!({"behavior":"allow"})
+        );
+        assert_eq!(
+            permission_response(true, Some("implement"), None),
+            json!({"behavior":"allow","selectedActionId":"implement"})
+        );
+        assert_eq!(
+            permission_response(false, None, None),
+            json!({"behavior":"deny","message":"Denied from Frogg"})
+        );
+        assert_eq!(
+            permission_response(false, None, Some("no")),
+            json!({"behavior":"deny","message":"no"})
+        );
     }
 }
