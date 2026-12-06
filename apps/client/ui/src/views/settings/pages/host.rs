@@ -168,6 +168,13 @@ const ROLES: &[(&str, &str)] = &[
     ("viewer", "Viewer"),
 ];
 const INVITE_ROLES: &[(&str, &str)] = &[("operator", "Operator"), ("viewer", "Viewer")];
+/// Roles an owner can grant when approving a pairing request (the daemon's `DEVICE_ROLES`).
+/// The default is operator; owner is only accepted from an owner caller.
+pub const APPROVE_ROLES: &[(&str, &str)] = &[
+    ("viewer", "Viewer"),
+    ("operator", "Operator"),
+    ("owner", "Owner"),
+];
 
 pub fn device_icon(name: &str) -> Ico {
     let n = name.to_lowercase();
@@ -398,7 +405,7 @@ fn PendingRow(req: Value, on_done: Callback<()>) -> impl IntoView {
     );
     view! {
         <Item ico=Ico::ShieldAlert title=s(&req, "deviceName") sub=sub>
-            <Seg options=opts(INVITE_ROLES) value=role on_change=Callback::new(move |v| role.set(v)) />
+            <Seg options=opts(APPROVE_ROLES) value=role on_change=Callback::new(move |v| role.set(v)) />
             <Button label="Deny" disabled=Signal::derive(move || act.busy()) on_press=Callback::new(move |_| decide("deny")) />
             <Button
                 kind=ButtonKind::Primary
