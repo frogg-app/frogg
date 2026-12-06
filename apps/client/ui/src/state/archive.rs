@@ -314,7 +314,11 @@ impl Archive {
             return;
         };
         let Some(c) = get().conn.client_of(&p.host) else {
-            self.set_op(&p.host, &p.ids, Some(RowOp::Failed("Host is offline".into())));
+            self.set_op(
+                &p.host,
+                &p.ids,
+                Some(RowOp::Failed("Host is offline".into())),
+            );
             return;
         };
         let this = *self;
@@ -359,7 +363,11 @@ impl Archive {
                 .collect();
             this.set_op(&p.host, &ok, None);
             for (id, e) in &failed {
-                this.set_op(&p.host, std::slice::from_ref(id), Some(RowOp::Failed(e.clone())));
+                this.set_op(
+                    &p.host,
+                    std::slice::from_ref(id),
+                    Some(RowOp::Failed(e.clone())),
+                );
             }
             if !failed.is_empty() && p.ids.len() > 1 {
                 get().toasts.push(
@@ -376,9 +384,10 @@ impl Archive {
                     .keep_on_action(),
                 );
             } else if let Some((_, e)) = failed.first() {
-                get()
-                    .toasts
-                    .push(Toast::new(ToastKind::Error, format!("{} failed", p.action.wire())).detail(e.clone()));
+                get().toasts.push(
+                    Toast::new(ToastKind::Error, format!("{} failed", p.action.wire()))
+                        .detail(e.clone()),
+                );
             }
             this.load(&p.host, true);
         });
@@ -398,7 +407,11 @@ impl Archive {
         } else {
             "Opening…"
         };
-        self.set_op(&host, std::slice::from_ref(&id), Some(RowOp::Restoring(step)));
+        self.set_op(
+            &host,
+            std::slice::from_ref(&id),
+            Some(RowOp::Restoring(step)),
+        );
         spawn_local(async move {
             match c.restore_workspace(&id).await {
                 Ok(()) => {
@@ -433,8 +446,11 @@ impl Archive {
     }
 
     pub fn any_eligible(&self) -> bool {
-        self.by_host
-            .with(|m| m.values().flat_map(|a| a.entries.iter()).any(|e| e.eligible))
+        self.by_host.with(|m| {
+            m.values()
+                .flat_map(|a| a.entries.iter())
+                .any(|e| e.eligible)
+        })
     }
 }
 
@@ -450,7 +466,13 @@ impl Archive {
                 .as_string()
                 .unwrap_or_default()
         };
-        let mk = |id: &str, title: &str, branch: &str, days: f64, state: &str, bytes: f64, build: f64| Entry {
+        let mk = |id: &str,
+                  title: &str,
+                  branch: &str,
+                  days: f64,
+                  state: &str,
+                  bytes: f64,
+                  build: f64| Entry {
             workspace_id: id.into(),
             project_id: "p".into(),
             title: title.into(),
@@ -467,11 +489,51 @@ impl Archive {
             eligible: false,
         };
         let mut rows = vec![
-            mk("a1", "Rust client CI cards", "feat/ci-card-details", 2.0, "full", 10.9 * GB, 10.2 * GB),
-            mk("a2", "Steer running turn", "fix/steer-turn", 5.0, "full", 6.1 * GB, 5.7 * GB),
-            mk("a3", "Toast on app update", "feat/update-toast", 12.0, "pruned", 0.3 * GB, 0.0),
-            mk("a4", "Old relay experiment", "spike/relay", 41.0, "full", 3.2 * GB, 2.9 * GB),
-            mk("a5", "Docs refresh", "docs/refresh", 60.0, "shelved", 0.0, 0.0),
+            mk(
+                "a1",
+                "Rust client CI cards",
+                "feat/ci-card-details",
+                2.0,
+                "full",
+                10.9 * GB,
+                10.2 * GB,
+            ),
+            mk(
+                "a2",
+                "Steer running turn",
+                "fix/steer-turn",
+                5.0,
+                "full",
+                6.1 * GB,
+                5.7 * GB,
+            ),
+            mk(
+                "a3",
+                "Toast on app update",
+                "feat/update-toast",
+                12.0,
+                "pruned",
+                0.3 * GB,
+                0.0,
+            ),
+            mk(
+                "a4",
+                "Old relay experiment",
+                "spike/relay",
+                41.0,
+                "full",
+                3.2 * GB,
+                2.9 * GB,
+            ),
+            mk(
+                "a5",
+                "Docs refresh",
+                "docs/refresh",
+                60.0,
+                "shelved",
+                0.0,
+                0.0,
+            ),
         ];
         rows[1].unpushed_commits = 2;
         rows[2].has_snapshot = true;
@@ -480,7 +542,13 @@ impl Archive {
         rows[3].merged = true;
         rows[4].eligible = true;
         rows[0].bytes = None;
-        let hosts: Vec<String> = get().hosts.hosts.get_untracked().into_iter().map(|h| h.id).collect();
+        let hosts: Vec<String> = get()
+            .hosts
+            .hosts
+            .get_untracked()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
         self.by_host.update(|m| {
             for (i, h) in hosts.iter().enumerate() {
                 let mut r = rows.clone();

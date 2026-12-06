@@ -277,5 +277,9 @@ fn archive_fig(app: &crate::state::AppState, id: crate::state::Tool) -> Option<S
         return None;
     }
     let n = crate::state::archive::store().reclaimable();
-    (n > 0.0).then(|| crate::state::config::fmt_bytes(n).replace("GiB", "GB").replace("MiB", "MB"))
+    (n > 0.0).then(|| {
+        crate::state::config::fmt_bytes(n)
+            .replace("GiB", "GB")
+            .replace("MiB", "MB")
+    })
 }

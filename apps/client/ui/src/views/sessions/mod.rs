@@ -237,7 +237,46 @@ fn scope_name(scope: &str, d: &Directory) -> String {
     }
 }
 
-fn sort_items(list: &mut [Item], prefs: &ListPrefs, pinned: &dyn Fn(&Session) -> bool) {
+/// The state and time a row is ordered and grouped by: (bucket, updated_at).
+type OrderKey = (Bucket, String);
+
+thread_local! {
+    static ORDER_ANCHORS: std::cell::RefCell<HashMap<String, OrderKey>> = Default::default();
+}
+
+/// Opening a session has side effects the daemon reports back: it clears "ready to review" and
+/// resuming an expired session touches `updated_at`. Ordering on those live values made rows jump
+/// on click. A row's anchor only moves when it leaves idle (a turn starts, it needs you, it fails,
+/// it finishes with something to review); settling back to idle keeps its place, and a reviewed
+/// row stays under Ready to review until its next turn. Counts and row display stay live.
+fn order_key(key: &str, a: &crate::state::Agent) -> OrderKey {
+    let live = (bucket_of(a), a.updated_at.clone());
+    ORDER_ANCHORS.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.get(key) {
+            Some((b, at)) if live.0 == Bucket::Idle => {
+                let b = if *b == Bucket::Review {
+                    Bucket::Review
+                } else {
+                    Bucket::Idle
+                };
+                (b, at.clone())
+            }
+            _ => {
+                m.insert(key.to_owned(), live.clone());
+                live
+            }
+        }
+    })
+}
+
+fn sort_items(
+    list: &mut [Item],
+    prefs: &ListPrefs,
+    pinned: &dyn Fn(&Session) -> bool,
+    order: &HashMap<String, OrderKey>,
+) {
+    let of = |x: &Item| order.get(&x.key()).cloned();
     list.sort_by(|a, b| {
         let p = pinned(&b.s).cmp(&pinned(&a.s));
         if p != std::cmp::Ordering::Equal {
@@ -253,20 +292,26 @@ fn sort_items(list: &mut [Item], prefs: &ListPrefs, pinned: &dyn Fn(&Session) ->
                     .cmp(&b.s.agent.title.clone().unwrap_or_default().to_lowercase())
             }
             sort => {
+                let (oa, ob) = (of(a), of(b));
+                let bucket = |o: &Option<OrderKey>, x: &Item| {
+                    o.as_ref().map_or_else(|| bucket_of(&x.s.agent), |o| o.0)
+                };
+                let at = |o: &Option<OrderKey>, x: &Item| {
+                    o.as_ref()
+                        .map_or_else(|| x.s.agent.updated_at.clone(), |o| o.1.clone())
+                };
                 if sort == "state" {
-                    let r = bucket_of(&a.s.agent)
-                        .rank()
-                        .cmp(&bucket_of(&b.s.agent).rank());
+                    let r = bucket(&oa, a).rank().cmp(&bucket(&ob, b).rank());
                     if r != std::cmp::Ordering::Equal {
                         return r;
                     }
                 }
                 let (x, y) = if sort == "created" {
-                    (&a.s.agent.created_at, &b.s.agent.created_at)
+                    (a.s.agent.created_at.clone(), b.s.agent.created_at.clone())
                 } else {
-                    (&a.s.agent.updated_at, &b.s.agent.updated_at)
+                    (at(&oa, a), at(&ob, b))
                 };
-                parse_ms(y).total_cmp(&parse_ms(x))
+                parse_ms(&y).total_cmp(&parse_ms(&x))
             }
         }
     });
@@ -335,6 +380,10 @@ fn model(needle: &str) -> Model {
         cur
     };
     let roots: Vec<usize> = (0..pool.len()).map(root_of).collect();
+    let order: HashMap<String, OrderKey> = pool
+        .iter()
+        .map(|x| (x.key(), order_key(&x.key(), &x.s.agent)))
+        .collect();
     let in_scope_root = |r: usize| {
         let s = &pool[r].s;
         if pool[r].host.is_some() {
@@ -375,7 +424,7 @@ fn model(needle: &str) -> Model {
         let b = bucket_of(&pool[i].s.agent);
         *counts.entry(b).or_insert(0) += 1;
         let w = worst.entry(r).or_insert(4);
-        *w = (*w).min(b.rank());
+        *w = (*w).min(order[&pool[i].key()].0.rank());
         if passes(r) && matches(&pool[i].s) {
             shown.insert(r);
         }
@@ -392,7 +441,7 @@ fn model(needle: &str) -> Model {
     let mut visible: Vec<(usize, Item)> = shown.iter().map(|&r| (r, pool[r].clone())).collect();
     {
         let mut items: Vec<Item> = visible.iter().map(|(_, x)| x.clone()).collect();
-        sort_items(&mut items, &prefs, &pinned);
+        sort_items(&mut items, &prefs, &pinned, &order);
         visible = items.into_iter().map(|x| (index[&x.key()], x)).collect();
     }
     let host_name = |id: &str| {

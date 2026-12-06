@@ -70,7 +70,11 @@ impl Row {
 
 fn gb(n: f64) -> String {
     // `+ 0.0` turns the -0.0 an empty f64 sum yields into 0.
-    fmt_bytes(n.max(0.0) + 0.0).replace("GiB", "GB").replace("MiB", "MB").replace("KiB", "KB").replace("TiB", "TB")
+    fmt_bytes(n.max(0.0) + 0.0)
+        .replace("GiB", "GB")
+        .replace("MiB", "MB")
+        .replace("KiB", "KB")
+        .replace("TiB", "TB")
 }
 
 #[component]
@@ -141,7 +145,12 @@ pub fn ArchivePanel() -> impl IntoView {
             .filter(|r| {
                 q.is_empty()
                     || r.entry.title.to_lowercase().contains(&q)
-                    || r.entry.branch.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                    || r.entry
+                        .branch
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q)
                     || r.entry.cwd.to_lowercase().contains(&q)
                     || r.host_name.to_lowercase().contains(&q)
             })
@@ -192,7 +201,10 @@ pub fn ArchivePanel() -> impl IntoView {
             }
         }
         let rows: Vec<Row> = match action {
-            Action::Prune => rows.into_iter().filter(|r| r.entry.state == "full").collect(),
+            Action::Prune => rows
+                .into_iter()
+                .filter(|r| r.entry.state == "full")
+                .collect(),
             Action::Shelve => rows.into_iter().filter(|r| r.entry.on_disk()).collect(),
             Action::Delete => rows,
         };
