@@ -632,3 +632,52 @@
     0 0 0 2px var(--panel),
     0 0 0 3px var(--sw);
 }
+
+/* Daemon self-update stepper (settings Daemon page). */
+.upd-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.upd-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: color calc(0.2s * var(--motion)) ease;
+}
+.upd-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line);
+  transition: background calc(0.2s * var(--motion)) ease;
+}
+.upd-step.done {
+  color: var(--muted);
+}
+.upd-step.done .upd-dot {
+  background: var(--mint);
+}
+.upd-step.active {
+  color: var(--text);
+}
+.upd-step.active .upd-dot {
+  background: var(--cyan);
+  animation: upd-pulse calc(1.2s * var(--motion)) ease-in-out infinite;
+}
+.upd-step.failed {
+  color: var(--coral);
+}
+.upd-step.failed .upd-dot {
+  background: var(--coral);
+}
+@keyframes upd-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}

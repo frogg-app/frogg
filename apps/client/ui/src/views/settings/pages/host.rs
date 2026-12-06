@@ -580,16 +580,7 @@ pub fn DaemonUpdates() -> impl IntoView {
             <Block>{move || view! { <HostUpdate version=version.get() /> }}</Block>
         </Section>
         <ErrorLine text=Signal::derive(move || status.error.get().or_else(|| update.error.get())) />
-        {move || update.data.get().and_then(|u| u.get("run").filter(|r| !r.is_null()).cloned()).map(|r| view! {
-            <Section title="Updating">
-                <Row
-                    label=format!("{} → {}", r.get("from").and_then(Value::as_str).unwrap_or("?"), s(&r, "to"))
-                    hint=r.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| s(&r, "phase"))
-                >
-                    <Value text=s(&r, "phase") />
-                </Row>
-            </Section>
-        })}
+        <super::updates::RunProgress run=Signal::derive(move || update.data.get().and_then(|u| u.get("run").filter(|r| !r.is_null()).cloned())) />
         <Section title="Updates">
             {move || match auto.get() {
                 None => view! { <Row label="Automatic updates" hint="Configuration unavailable" /> }.into_any(),

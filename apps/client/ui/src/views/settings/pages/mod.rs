@@ -18,6 +18,7 @@ pub mod scripts;
 pub mod security;
 pub mod terminals;
 pub mod tools;
+pub mod updates;
 pub mod voice;
 pub mod worktrees;
 pub mod you;
