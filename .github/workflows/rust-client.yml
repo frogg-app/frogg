@@ -202,6 +202,8 @@ jobs:
           if-no-files-found: ignore
 
   desktop:
+    # frogg-next.yml's cut waits on "desktop linux-x64" by this name.
+    name: desktop ${{ matrix.platform }}
     needs: [check, ui]
     strategy:
       fail-fast: false

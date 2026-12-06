@@ -39,8 +39,14 @@ on:
         type: choice
         options: [full, minimal]
 
+# A pull request cancels its own older run. Pushes and manual runs each get a group of their own,
+# so a manual release never queues behind push CI and a push never waits for an older run's late
+# jobs: `plan` cancels the older push runs it supersedes instead (scripts/ci/next-run-jobs.mjs),
+# except a run that has started its cut, which keeps building the assets its release attaches.
 concurrency:
-  group: frogg-next-${{ github.ref }}
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('frogg-next-pr-{0}', github.ref) ||
+    format('frogg-next-{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -52,6 +58,9 @@ jobs:
     name: plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
     outputs:
       node: ${{ steps.paths.outputs.node }}
       client: ${{ steps.paths.outputs.client }}
@@ -64,6 +73,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Cancel the older push runs this one supersedes
+        if: github.event_name == 'push' && github.ref == 'refs/heads/frogg-next'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/next-run-jobs.mjs cancel-superseded --repo "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID"
 
       # A pull request runs what its diff touches; pushes and manual runs run everything, since
       # every frogg-next push is a release candidate and its artifacts must all exist.
@@ -195,22 +210,26 @@ jobs:
     secrets:
       BRANDING_READ_TOKEN: ${{ secrets.BRANDING_READ_TOKEN }}
 
+  # Starts once the Node and protocol gates pass, then waits for the core jobs (the Rust client's
+  # checks, browser smoke and Linux bundle; the shared daemon build and the Linux daemon bundles)
+  # and cuts the commit this run tested. The Windows, macOS and Android clients and the other
+  # daemon targets keep building; the release attaches each when its artifact lands.
+  #
+  # `always()` keeps this job running when the run is cancelled after it started (the server
+  # re-evaluates a running job's `if`): a cut in flight finishes and its release is dispatched.
+  # A cancelled run's core jobs fail the wait, so a run cancelled before its cut never cuts.
   next:
     name: cut frogg next
-    needs: [plan, ci, rust-client, rust-daemon, daemon]
-    # Every gate must have run and passed: a push runs them all (see plan).
+    needs: [plan, ci, rust-daemon]
     if: >-
-      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/frogg-next' &&
-      needs.ci.result == 'success' && needs.rust-client.result == 'success' &&
-      needs.rust-daemon.result == 'success' && needs.daemon.result == 'success'
+      always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/frogg-next' &&
+      needs.plan.result == 'success' && needs.ci.result == 'success' &&
+      needs.rust-daemon.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     permissions:
       contents: write
       actions: write
-    concurrency:
-      group: frogg-next-cut
-      cancel-in-progress: false
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
       CI: "true"
@@ -221,42 +240,38 @@ jobs:
           ref: frogg-next
           fetch-depth: 0
 
-      - name: Skip if frogg-next has moved on
-        id: current
-        run: |
-          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
-            echo "::notice::frogg-next moved past $GITHUB_SHA; the newer push cuts the prerelease."
-            echo "cut=false" >> "$GITHUB_OUTPUT"
-          elif [ "$(node scripts/release/streams.mjs needs-tests HEAD)" != "true" ]; then
-            echo "::notice::$GITHUB_SHA is a release cut; nothing new to ship."
-            echo "cut=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "cut=true" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Wait for the core jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE: >-
+            rust client / check,rust client / WASM bundle,rust client / Browser smoke,
+            rust client / desktop linux-x64,daemon / shared daemon build,
+            daemon / daemon bundle linux-x64,daemon / daemon bundle linux-arm64
+        run: node scripts/ci/next-run-jobs.mjs wait-core --repo "$GITHUB_REPOSITORY" --run "$GITHUB_RUN_ID" --jobs "$CORE"
 
-      - if: steps.current.outputs.cut == 'true'
-        uses: ./.github/actions/setup-node-deps
+      - uses: ./.github/actions/setup-node-deps
 
-      # Pushed with GITHUB_TOKEN, which starts no workflows (no CI loop); the release is
-      # dispatched explicitly below.
+      # Cuts GITHUB_SHA even when frogg-next has moved on (streams.mjs cut-next): tagged on a
+      # version-only commit over it, merged into the tip, branch and tag pushed atomically. Skips a
+      # commit a newer cut already ships. Pushed with GITHUB_TOKEN, which starts no workflows (no
+      # CI loop); the release is dispatched explicitly below.
       - name: Cut and push the Frogg Next prerelease
-        if: steps.current.outputs.cut == 'true'
+        id: cut
         env:
           BUILT: ${{ needs.plan.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          node scripts/release/streams.mjs next --skip-check
-          cut="$(node -p "require('./package.json').version")"
-          if [ "$cut" != "$BUILT" ]; then
-            echo "::warning::Cut $cut, but this run built $BUILT (main moved?); the release builds its own artifacts."
+          node scripts/release/streams.mjs cut-next --tested "$GITHUB_SHA" --skip-check
+          cut="$(sed -n 's/^version=//p' "$GITHUB_OUTPUT" | tail -n1)"
+          if [ -n "$cut" ] && [ "$cut" != "$BUILT" ]; then
+            echo "::warning::Cut $cut, but this run built $BUILT (another cut landed first, or main moved); the release builds its own artifacts."
           fi
 
       - name: Start the release build
-        if: steps.current.outputs.cut == 'true'
+        if: steps.cut.outputs.cut == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PLATFORMS: ${{ inputs.scope == 'minimal' && 'minimal' || 'all' }}
-        run: |
-          gh workflow run release.yml --ref frogg-next -f platforms="$PLATFORMS" \
-            -f tag="v$(node -p "require('./package.json').version")" -f ci-run="$GITHUB_RUN_ID"
+          TAG: v${{ steps.cut.outputs.version }}
+        run: gh workflow run release.yml --ref frogg-next -f platforms="$PLATFORMS" -f tag="$TAG" -f ci-run="$GITHUB_RUN_ID"
