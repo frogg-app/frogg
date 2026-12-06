@@ -45,6 +45,11 @@ export interface SidebarProjectionInput {
   pinnedKeys: PinnedSidebarKeys;
   pinnedWorkspaceOrder: string[];
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  /**
+   * What rows are ordered and status-grouped by, when it differs from the live entries — see
+   * `applySidebarOrderAnchors`. Defaults to `workspaceEntriesByKey`.
+   */
+  orderEntriesByKey?: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
   /** Absent means manual: the stored drag order, as before sorting existed. */
@@ -64,7 +69,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   // Pinned rows keep their own hand-arranged order; only the unpinned projects are sorted.
   const sortedProjects = sortSidebarProjects(
     splitGroups.unpinnedProjects,
-    input.workspaceEntriesByKey,
+    input.orderEntriesByKey ?? input.workspaceEntriesByKey,
     sort,
   );
   const pinnedGroups: PinnedSidebarGroups =
@@ -118,13 +123,18 @@ function buildWorkspaceGroups(
       return [];
     case "status": {
       // Status groups keep their fixed urgency order; the sort applies to the rows inside each.
+      const orderEntries = input.orderEntriesByKey ?? input.workspaceEntriesByKey;
       const groups = statusWorkspaceGroups(
-        buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey),
+        buildStatusGroups(
+          unpinnedWorkspaces,
+          input.projectNamesByViewKey,
+          (ws) => orderEntries.get(ws.workspaceKey)?.statusBucket ?? ws.statusBucket,
+        ),
       );
       const sort = input.sort ?? MANUAL_SORT;
       // The groups are freshly built above, so replacing their rows in place is safe.
       for (const group of groups) {
-        const rows = sortSidebarWorkspaces(group.rows, input.workspaceEntriesByKey, sort);
+        const rows = sortSidebarWorkspaces(group.rows, orderEntries, sort);
         if (rows !== group.rows) group.rows = [...rows];
       }
       return groups;
