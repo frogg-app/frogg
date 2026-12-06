@@ -36923,6 +36923,125 @@
                         }
                       ]
                     },
+                    "worktree": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "path": {
+                              "type": "string"
+                            },
+                            "repoRoot": {
+                              "type": "string"
+                            },
+                            "owner": {
+                              "type": "string"
+                            },
+                            "agentKind": {
+                              "type": "string"
+                            },
+                            "branch": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "lastActivityAt": {
+                              "type": "number"
+                            },
+                            "merged": {
+                              "type": "boolean"
+                            },
+                            "mergedInto": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "uncommittedCount": {
+                              "type": "number"
+                            },
+                            "locked": {
+                              "type": "boolean"
+                            },
+                            "missing": {
+                              "type": "boolean"
+                            },
+                            "inUse": {
+                              "type": "boolean"
+                            },
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "buildCacheBytes": {
+                              "type": "number"
+                            },
+                            "createdBy": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "title": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "title"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "cleanable": {
+                              "type": "boolean"
+                            },
+                            "cleanBlockedReason": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "path",
+                            "repoRoot",
+                            "owner",
+                            "agentKind",
+                            "branch",
+                            "lastActivityAt",
+                            "merged",
+                            "mergedInto",
+                            "uncommittedCount",
+                            "locked",
+                            "missing",
+                            "inUse",
+                            "bytes",
+                            "buildCacheBytes",
+                            "createdBy",
+                            "cleanable",
+                            "cleanBlockedReason"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "scannedBytes": {
                       "type": "number"
                     },
@@ -37426,6 +37545,79 @@
                     "requestId",
                     "items",
                     "totalBytes",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.list_dir.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "modifiedAt": {
+                            "type": "number"
+                          },
+                          "isDir": {
+                            "type": "boolean"
+                          },
+                          "ignored": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "path",
+                          "bytes",
+                          "modifiedAt",
+                          "isDir",
+                          "ignored"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "path",
+                    "entries",
                     "error"
                   ],
                   "additionalProperties": false

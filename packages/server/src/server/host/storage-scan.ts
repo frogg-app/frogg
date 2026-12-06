@@ -22,6 +22,7 @@ import {
   lastActivity,
   listLinkedWorktrees,
   mapLimit,
+  readGitDir,
   type RawWorktree,
   type WorktreeInventory,
   uncommittedCount,
@@ -35,6 +36,11 @@ const REPORT_REUSE_MS = 10 * 60 * 1000;
 /** An external worktree touched this recently may belong to an agent the daemon cannot see. */
 const RECENT_ACTIVITY_MS = 30 * 60 * 1000;
 const DESCRIBE_CONCURRENCY = 6;
+/** Each git-state read runs up to three git processes in sequence; keep the fan-out small. */
+const GIT_CONCURRENCY = 3;
+const GIT_STATE_TTL_MS = 10 * 60 * 1000;
+const GIT_STATE_CACHE_MAX = 2_000;
+const SIZE_CACHE_MAX = 10_000;
 const MEASURE_CONCURRENCY = 4;
 const CACHE_SEARCH_DEPTH = 4;
 const CACHE_SEARCH_MAX_DIRS = 5_000;
@@ -47,11 +53,14 @@ export type ScanPhase =
   | "build_caches"
   | "sessions"
   | "docker"
+  | "git"
   | "done";
 
 export interface ScanProgress {
   phase: ScanPhase;
   node: StorageNode | null;
+  /** Git/age/merge state of one worktree, streamed in the `git` phase after the sizes. */
+  worktree?: StorageWorktree | null;
   scannedBytes: number;
   completed: number;
   total: number | null;
@@ -113,6 +122,20 @@ export interface StorageScannerOptions {
   logger: pino.Logger;
 }
 
+interface GitState {
+  lastActivityAt: number;
+  uncommittedCount: number;
+  mergedInto: string | null;
+}
+
+/** Drops the oldest insertion-order entries past `max` (a Map iterates oldest first). */
+function evictOldest<K, V>(map: Map<K, V>, max: number): void {
+  for (const key of map.keys()) {
+    if (map.size <= max) break;
+    map.delete(key);
+  }
+}
+
 interface DescribedWorktree extends StorageWorktree {
   head: string | null;
 }
@@ -164,8 +187,10 @@ export interface StorageStatus {
  * the walk; the last report backs cleanup previews.
  */
 export class StorageScanner {
-  private readonly sizes = new Map<string, { at: number; bytes: number }>();
+  private readonly sizes = new Map<string, { at: number; bytes: number; mtimeMs: number }>();
   private readonly inflight = new Map<string, Promise<number>>();
+  private readonly gitStates = new Map<string, { at: number; key: string; state: GitState }>();
+  private readonly tips = new Map<string, { at: number; value: Promise<string> }>();
   private lastReport: {
     at: number;
     report: StorageReport;
@@ -237,14 +262,11 @@ export class StorageScanner {
         total: discoverTotal || null,
       });
     };
-    const worktrees = await this.describeWorktrees({
-      workspaces,
-      agents,
-      referenced,
-      signal,
-      onFound: (n) => step(n * 2),
-      onStep: () => step(),
-    });
+    // First pass is sizes-only: list worktrees (one `git worktree list` per repo) without
+    // reading their git state, so blocks start arriving at once. Git state streams in last.
+    const listed = await this.listWorktrees({ workspaces, agents, referenced, signal });
+    const worktrees = listed.map((entry) => entry.worktree);
+    step(worktrees.filter((w) => !w.missing).length);
     check();
     const projectRoots = new Map<string, StorageScanProject>();
     for (const project of projects) projectRoots.set(path.resolve(project.rootPath), project);
@@ -262,12 +284,14 @@ export class StorageScanner {
     check();
 
     const visibleSessions = agents.filter((agent) => agent.recordPath || liveIds.has(agent.id));
+    const presentWorktrees = listed.filter((entry) => !entry.worktree.missing);
     total =
       worktrees.filter((w) => !w.missing).length +
       checkouts.length +
       caches.length +
       visibleSessions.length +
-      2; // docker + frogg home
+      2 + // docker + frogg home
+      presentWorktrees.length; // git state, streamed last
     tick("discovering", null);
 
     // Worktrees.
@@ -396,6 +420,35 @@ export class StorageScanner {
       bytes: dockerTotal,
     });
     check();
+
+    // Git, age and merge state, one worktree at a time (bounded), each streamed as it lands.
+    // Results are cached per worktree and reused while HEAD, index and the base tips are unchanged.
+    const basesByRepo = new Map<string, Promise<string[]>>();
+    const basesOf = (repoRoot: string) => {
+      let bases = basesByRepo.get(repoRoot);
+      if (!bases) {
+        bases = this.baseRefs(repoRoot, workspaces);
+        basesByRepo.set(repoRoot, bases);
+      }
+      return bases;
+    };
+    await mapLimit(presentWorktrees, GIT_CONCURRENCY, async (entry) => {
+      check();
+      const state = await this.gitState(entry.repoRoot, entry.raw, await basesOf(entry.repoRoot), {
+        refresh,
+      });
+      check();
+      Object.assign(entry.worktree, this.applyGitState(entry.worktree, entry.raw, state));
+      completed += 1;
+      const { head: _head, ...worktree } = entry.worktree;
+      options.onProgress?.({ phase: "git", node: null, worktree, scannedBytes, completed, total });
+    });
+    // Caches inherit their worktree's final in-use state (recent activity is known only now).
+    const byPath = new Map(worktrees.map((w) => [w.path, w]));
+    for (const cache of caches) {
+      const owner = cache.worktreePath ? byPath.get(cache.worktreePath) : undefined;
+      if (owner) cache.inUse = owner.inUse;
+    }
 
     const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
     const report: StorageReport = {
@@ -740,40 +793,28 @@ export class StorageScanner {
   private async referencedPaths(): Promise<string[]> {
     return (await this.options.listReferencedPaths().catch(() => [])).map((p) => path.resolve(p));
   }
-
-  private async describeWorktrees(input: {
+  /** Linked worktrees of every known repository, without git state (cheap: no per-tree git). */
+  private async listWorktrees(input: {
     workspaces: StorageScanWorkspace[];
     agents: StorageScanAgent[];
     referenced: string[];
     signal?: AbortSignal;
-    onFound?: (count: number) => void;
-    onStep?: () => void;
-  }): Promise<DescribedWorktree[]> {
+  }): Promise<Array<{ repoRoot: string; raw: RawWorktree; worktree: DescribedWorktree }>> {
     const found: Array<{ repoRoot: string; raw: RawWorktree }> = [];
     const seen = new Set<string>();
     for (const repoRoot of await this.options.inventory.discoverRepoRoots()) {
+      if (input.signal?.aborted) throw new ScanAbortedError();
       for (const raw of await listLinkedWorktrees(repoRoot)) {
         if (seen.has(raw.path)) continue;
         seen.add(raw.path);
         found.push({ repoRoot, raw });
       }
     }
-    input.onFound?.(found.length);
-    const basesByRepo = new Map<string, string[]>();
-    for (const { repoRoot } of found) {
-      if (!basesByRepo.has(repoRoot)) {
-        basesByRepo.set(repoRoot, await this.baseRefs(repoRoot, input.workspaces));
-      }
-    }
-    return mapLimit(found, DESCRIBE_CONCURRENCY, async ({ repoRoot, raw }) => {
-      if (input.signal?.aborted) throw new ScanAbortedError();
-      const described = await this.describe(repoRoot, raw, {
-        ...input,
-        bases: basesByRepo.get(repoRoot) ?? [],
-      });
-      input.onStep?.();
-      return described;
-    });
+    return mapLimit(found, DESCRIBE_CONCURRENCY, async ({ repoRoot, raw }) => ({
+      repoRoot,
+      raw,
+      worktree: await this.lite(repoRoot, raw, input),
+    }));
   }
 
   /**
@@ -806,6 +847,7 @@ export class StorageScanner {
     return [...new Set([...(await defaultBranchRefs(repoRoot)), ...refs])];
   }
 
+  /** Fresh, uncached state of one worktree (cleanup validation). */
   private async describe(
     repoRoot: string,
     raw: RawWorktree,
@@ -814,6 +856,25 @@ export class StorageScanner {
       agents: StorageScanAgent[];
       referenced: string[];
       bases: string[];
+    },
+  ): Promise<DescribedWorktree> {
+    const worktree = await this.lite(repoRoot, raw, input);
+    if (worktree.missing) return worktree;
+    const state = await this.gitState(repoRoot, raw, input.bases, { refresh: true });
+    return { ...worktree, ...this.applyGitState(worktree, raw, state) };
+  }
+
+  /**
+   * Ownership, creator, presence and in-use from cheap facts (one lstat). Git state is left
+   * pending (`unknown_state`) until `applyGitState`; a missing tree is final here.
+   */
+  private async lite(
+    repoRoot: string,
+    raw: RawWorktree,
+    input: {
+      workspaces: StorageScanWorkspace[];
+      agents: StorageScanAgent[];
+      referenced: string[];
     },
   ): Promise<DescribedWorktree> {
     const owner = isPathInsideRoot(this.options.worktreesBaseRoot, raw.path) ? "frogg" : "external";
@@ -834,49 +895,121 @@ export class StorageScanner {
       bytes: 0,
       buildCacheBytes: 0,
       createdBy,
+      lastActivityAt: 0,
+      merged: false,
+      mergedInto: null,
+      uncommittedCount: 0,
+      missing,
+      inUse: referenced,
     };
     if (missing) {
       const blocked = firstBlock([
         [referenced, "in_use"],
         [raw.locked, "locked"],
       ]);
-      return {
-        ...base,
-        lastActivityAt: 0,
-        merged: false,
-        mergedInto: null,
-        uncommittedCount: 0,
-        missing: true,
-        inUse: referenced,
-        cleanable: blocked === null,
-        cleanBlockedReason: blocked,
-      };
+      return { ...base, cleanable: blocked === null, cleanBlockedReason: blocked };
     }
-    const lastActivityAt = await lastActivity(raw.path);
-    const [count, mergedInto] = await Promise.all([
-      uncommittedCount(raw.path),
-      findMergedInto(repoRoot, raw.head, input.bases),
-    ]);
-    const recentlyActive = owner === "external" && this.now() - lastActivityAt < RECENT_ACTIVITY_MS;
-    const inUse = referenced || recentlyActive;
+    return {
+      ...base,
+      cleanable: false,
+      cleanBlockedReason: referenced ? "in_use" : "unknown_state",
+    };
+  }
+
+  /** The cleanup verdict for a present worktree once its git state is known. */
+  private applyGitState(
+    worktree: DescribedWorktree,
+    raw: RawWorktree,
+    state: GitState,
+  ): Partial<DescribedWorktree> {
+    const recentlyActive =
+      worktree.owner === "external" && this.now() - state.lastActivityAt < RECENT_ACTIVITY_MS;
+    const inUse = worktree.inUse || recentlyActive;
+    const count = state.uncommittedCount;
     const blocked = firstBlock([
       [inUse, "in_use"],
       [raw.locked, "locked"],
       [count > 0, "uncommitted"],
       [count < 0, "unknown_state"],
-      [mergedInto === null, "unmerged"],
+      [state.mergedInto === null, "unmerged"],
     ]);
     return {
-      ...base,
-      lastActivityAt,
-      merged: mergedInto !== null,
-      mergedInto,
+      lastActivityAt: state.lastActivityAt,
+      merged: state.mergedInto !== null,
+      mergedInto: state.mergedInto,
       uncommittedCount: count,
-      missing: false,
       inUse,
       cleanable: blocked === null,
       cleanBlockedReason: blocked,
     };
+  }
+
+  /**
+   * Age, uncommitted count and merge target of one worktree. Cached per path and reused while
+   * its HEAD, index, top-level mtime and the base tips are unchanged (and within a TTL, since
+   * edits deep in the tree touch none of those); `refresh` always reads git.
+   */
+  private async gitState(
+    repoRoot: string,
+    raw: RawWorktree,
+    bases: string[],
+    options: { refresh?: boolean },
+  ): Promise<GitState> {
+    const key = await this.gitStateKey(repoRoot, raw, bases);
+    const cached = this.gitStates.get(raw.path);
+    if (
+      !options.refresh &&
+      key !== null &&
+      cached?.key === key &&
+      this.now() - cached.at < GIT_STATE_TTL_MS
+    ) {
+      return cached.state;
+    }
+    // Sequential, not parallel: bounded process count matters more than per-tree latency.
+    const lastActivityAt = await lastActivity(raw.path);
+    const uncommitted = await uncommittedCount(raw.path);
+    const mergedInto = await findMergedInto(repoRoot, raw.head, bases);
+    const state = { lastActivityAt, uncommittedCount: uncommitted, mergedInto };
+    if (key !== null) {
+      this.gitStates.delete(raw.path);
+      this.gitStates.set(raw.path, { at: this.now(), key, state });
+      evictOldest(this.gitStates, GIT_STATE_CACHE_MAX);
+    }
+    return state;
+  }
+
+  private async gitStateKey(
+    repoRoot: string,
+    raw: RawWorktree,
+    bases: string[],
+  ): Promise<string | null> {
+    const gitDir = await readGitDir(raw.path);
+    if (!gitDir) return null;
+    const mtimes = await Promise.all(
+      [raw.path, path.join(gitDir, "HEAD"), path.join(gitDir, "index")].map(
+        async (p) => (await stat(p).catch(() => null))?.mtimeMs ?? 0,
+      ),
+    );
+    return [raw.head, ...mtimes, await this.baseTips(repoRoot, bases)].join("|");
+  }
+
+  /** Commit ids of the base refs, one git call per repo per scan-second. */
+  private baseTips(repoRoot: string, bases: string[]): Promise<string> {
+    const id = `${repoRoot}\0${bases.join(",")}`;
+    const hit = this.tips.get(id);
+    if (hit && this.now() - hit.at < 5_000) return hit.value;
+    const value =
+      bases.length === 0
+        ? Promise.resolve("")
+        : runGitCommand(["rev-parse", ...bases.map((b) => `${b}^{commit}`)], {
+            cwd: repoRoot,
+            timeout: GIT_TIMEOUT_MS,
+            acceptExitCodes: [0, 128],
+          })
+            .then((r) => r.stdout.trim().replace(/\s+/g, ","))
+            .catch(() => `err${this.now()}`);
+    this.tips.set(id, { at: this.now(), value });
+    return value;
   }
 
   private createdBy(
@@ -970,16 +1103,21 @@ export class StorageScanner {
     target: string,
     options: { refresh?: boolean; signal?: AbortSignal },
   ): Promise<number> {
+    // Reuse a size while the directory's own mtime is unchanged (an entry was added, removed or
+    // renamed at the top level otherwise) and within the TTL for deeper edits.
+    const mtimeMs = (await stat(target).catch(() => null))?.mtimeMs ?? -1;
     if (!options.refresh) {
       const cached = this.cachedSize(target);
-      if (cached !== null) return cached;
+      if (cached !== null && this.sizes.get(target)?.mtimeMs === mtimeMs) return cached;
     }
     const pending = this.inflight.get(target);
     if (pending) return pending;
     const run = (async () => {
       // The shared walk is not tied to one caller's signal: another scan may be waiting on it.
       const bytes = (await duBytes(target)) ?? (await measureDirectory(target)).bytes;
-      this.sizes.set(target, { at: this.now(), bytes });
+      this.sizes.delete(target);
+      this.sizes.set(target, { at: this.now(), bytes, mtimeMs });
+      evictOldest(this.sizes, SIZE_CACHE_MAX);
       return bytes;
     })().finally(() => this.inflight.delete(target));
     this.inflight.set(target, run);

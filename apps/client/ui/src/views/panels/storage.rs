@@ -307,6 +307,17 @@ fn scan_step_label() -> String {
     match (s.phase.get().as_str(), total) {
         ("discovering", Some(t)) if t > 0 => format!("Checking worktrees {}/{t}", done.min(t)),
         ("discovering", _) => "Finding worktrees".into(),
+        ("git", _) => {
+            let read = s.git_states.with(Vec::len);
+            let trees = s
+                .nodes
+                .with(|n| n.iter().filter(|n| n.kind == "worktree").count());
+            format!(
+                "Reading git state {}/{}",
+                read.min(trees.max(read)),
+                trees.max(read)
+            )
+        }
         (_, Some(t)) if t > 0 => format!("Measuring {}%", (done * 100 / t).min(99)),
         _ => "Scanning".into(),
     }
@@ -739,7 +750,7 @@ fn MapView() -> impl IntoView {
                     <b>{scan_step_label}</b>
                     <span class="faint">
                         {move || if s.phase.get() == "discovering" {
-                            "Reading git state for each worktree before sizes come in. Blocks appear as each one is measured."
+                            "Listing worktrees. Blocks appear as each one is measured; git state follows."
                         } else {
                             "Blocks appear as each one is measured."
                         }}

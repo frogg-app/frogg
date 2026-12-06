@@ -84,6 +84,8 @@ pub struct Progress {
     pub scan_id: String,
     pub phase: String,
     pub node: Option<Node>,
+    /// `git` phase (newer daemons): one worktree's git/age/merge state, after all sizes.
+    pub worktree: Option<Worktree>,
     pub scanned_bytes: f64,
     pub completed: u64,
     pub total: Option<u64>,
@@ -728,6 +730,14 @@ fn group_label(id: &str) -> &'static str {
     }
 }
 
+/// Inserts or replaces one streamed worktree state by path.
+pub fn fold_worktree(v: &mut Vec<Worktree>, w: Worktree) {
+    match v.iter_mut().find(|x| x.path == w.path) {
+        Some(x) => *x = w,
+        None => v.push(w),
+    }
+}
+
 /// Nodes rebuilt from a final report, for cached scans that streamed no blocks.
 pub fn nodes_from_report(r: &Report) -> Vec<Node> {
     let mut out = Vec::new();
@@ -898,6 +908,8 @@ pub struct Storage {
     pub drilling: RwSignal<Option<String>>,
     /// When the shown report was produced (ms), fresh or from the local cache.
     pub scanned_at: RwSignal<Option<f64>>,
+    /// Worktree git states streamed so far in the scan's `git` phase (the report replaces them).
+    pub git_states: RwSignal<Vec<Worktree>>,
     pub mock: bool,
 }
 
@@ -921,6 +933,7 @@ fn reset(s: Storage) {
     s.clean.set(Clean::Closed);
     s.picked.set(vec![]);
     s.scanned_at.set(None);
+    s.git_states.set(vec![]);
 }
 
 /// The last report per host survives reloads, so reopening Storage shows it at once instead of
@@ -970,6 +983,7 @@ pub fn store() -> Storage {
             picked: RwSignal::new(vec![]),
             drilling: RwSignal::new(None),
             scanned_at: RwSignal::new(None),
+            git_states: RwSignal::new(vec![]),
             mock,
         },
         reset,
@@ -1036,6 +1050,7 @@ impl Storage {
         self.scanned.set(0.0);
         self.completed.set(0);
         self.total.set(None);
+        self.git_states.set(vec![]);
         self.phase.set("discovering".into());
         if self.mock {
             super::disk_mock::run_scan(self, seq);
@@ -1093,6 +1108,9 @@ impl Storage {
         if let Some(n) = p.node {
             self.current.set(Some(n.id.clone()));
             self.nodes.update(|v| fold(v, n));
+        }
+        if let Some(w) = p.worktree {
+            self.git_states.update(|v| fold_worktree(v, w));
         }
     }
 
@@ -1381,5 +1399,29 @@ mod tests {
     fn short_sizes() {
         assert_eq!(short(3.3 * 1024f64.powi(3)), "3.3G");
         assert_eq!(short(502.0 * 1024f64.powi(3)), "502G");
+    }
+
+    #[test]
+    fn fold_worktree_replaces_by_path() {
+        let w = |p: &str, n: i64| Worktree {
+            path: p.into(),
+            uncommitted_count: n,
+            ..Default::default()
+        };
+        let mut v = vec![];
+        fold_worktree(&mut v, w("/a", 1));
+        fold_worktree(&mut v, w("/b", 0));
+        fold_worktree(&mut v, w("/a", 3));
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].uncommitted_count, 3);
+    }
+
+    #[test]
+    fn progress_decodes_streamed_worktree() {
+        let p: Progress = serde_json::from_str(
+            r#"{"scanId":"s","phase":"git","node":null,"worktree":{"path":"/a","merged":true},"scannedBytes":1,"completed":2,"total":3}"#,
+        )
+        .unwrap();
+        assert!(p.worktree.unwrap().merged);
     }
 }

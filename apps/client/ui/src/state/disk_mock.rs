@@ -364,6 +364,7 @@ pub fn run_scan(s: Storage, seq: u64) {
             scan_id: "mock".into(),
             phase: phase.into(),
             node: Some(n),
+            worktree: None,
             scanned_bytes: scanned,
             completed: i as u64 + 1,
             total: Some(total),
