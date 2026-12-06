@@ -173,6 +173,10 @@ ${home}${executionEnv}Restart=on-failure
 RestartSec=5
 KillMode=${killMode}
 TimeoutStopSec=30
+# A build child hitting the OOM killer must not stop the daemon (#146).
+# The daemon raises its children's oom_score_adj so they are killed first.
+OOMPolicy=continue
+MemoryAccounting=yes
 
 [Install]
 WantedBy=default.target

@@ -42,6 +42,13 @@ describe("systemd user unit", () => {
     expect(independent.file?.contents).toContain("Environment=FROGG_EXECUTION_SERVICE=1");
   });
 
+  test("keeps the daemon running when a child is OOM-killed", () => {
+    const contents = resolveServicePlan(planInput()).file?.contents ?? "";
+    expect(contents).toMatch(/^OOMPolicy=continue$/m);
+    expect(contents).not.toMatch(/^OOMPolicy=stop$/m);
+    expect(contents).not.toMatch(/^OOMScoreAdjust=-/m);
+  });
+
   test("is written under XDG_CONFIG_HOME and starts the daemon in the foreground", () => {
     const plan = resolveServicePlan(
       planInput({

@@ -22,6 +22,7 @@ Official Frogg continues to use `FROGG_*`.
 | ----------------------- | ------------------------- | ------- |
 | `FROGG_HOME`              | `~/.frogg`                  | State directory |
 | `FROGG_LISTEN`            | brand bind on port `9999` (`0.0.0.0:9999` for `frogg`) | Listen target (`host:port`, port, socket or pipe) |
+| `FROGG_CHILD_OOM_SCORE_ADJ` | `500`                 | Linux: `oom_score_adj` (1-1000) the daemon gives processes it spawns, so builds and installs that exhaust memory are OOM-killed before the daemon. `off` disables. The systemd unit also sets `OOMPolicy=continue` so a killed child never stops the service |
 | `PORT`                  |                           | Port used only when neither `FROGG_LISTEN` nor `daemon.listen` is set; the bind host still comes from the brand |
 | `FROGG_PASSWORD`          |                           | Plaintext password, hashed at startup. Overrides `daemon.auth.password`. Also read by the CLI as its credential. Set it in the service environment, not on a command line |
 | `FROGG_TRUST_LAN`         | brand default (`true` for `frogg`) | Treat private-network clients like loopback. Ignored while claim mode is on |
