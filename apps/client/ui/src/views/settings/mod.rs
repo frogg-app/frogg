@@ -223,10 +223,15 @@ pub const PAGES: &[Page] = &[
     page("updates", "App updates", Ico::RefreshCw, Scope::App, true),
 ];
 
+/// Whether a page shows on this device: built, and the shortcuts page only with a keyboard.
+pub fn available(p: &Page) -> bool {
+    p.built && !(p.id == "keys" && crate::state::keymap::touch_only())
+}
+
 pub fn find(id: &str) -> &'static Page {
     PAGES
         .iter()
-        .find(|p| p.id == id && p.built)
+        .find(|p| p.id == id && available(p))
         .unwrap_or(&PAGES[0])
 }
 
@@ -251,7 +256,9 @@ pub fn SettingsNav() -> impl IntoView {
                 let pages: Vec<&'static Page> = PAGES
                     .iter()
                     .filter(|p| {
-                        p.built && p.scope == *scope && p.label.to_lowercase().contains(&needle)
+                        available(p)
+                            && p.scope == *scope
+                            && p.label.to_lowercase().contains(&needle)
                     })
                     .collect();
                 (!pages.is_empty()).then_some((*scope, pages))

@@ -77,6 +77,7 @@ pub fn defaults() -> Map<String, Value> {
         "scmBaseCommits": true,
         "scmStashes": true,
         "toastSeconds": 5,
+        "keybindings": {},
     });
     match v {
         Value::Object(m) => m,

@@ -307,27 +307,129 @@ pub fn FilesEditor() -> impl IntoView {
     }
 }
 
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("Command palette", "⌘K"),
-    ("New session", "⌘N"),
-    ("Approve permission", "A"),
-    ("Deny permission", "Esc"),
-    ("Next / previous session", "J / K"),
-    ("Filter sessions", "/"),
-    ("New terminal", "⌃`"),
-];
-
+/// Keyboard shortcuts (classic `keyboard-shortcuts-dialog.tsx`): every global shortcut with its
+/// binding; Change captures the next key combo (Esc cancels), warning when another action already
+/// has it; Clear unbinds; Reset restores the default. Stored in the `keybindings` pref.
 #[component]
 pub fn Shortcuts() -> impl IntoView {
+    use crate::state::keymap::{self, Action, Combo, ACTIONS};
+    let apple = crate::state::kbd::is_apple();
+    // The action waiting for a key, and a captured combo held back by a conflict.
+    let capturing = RwSignal::new(None::<Action>);
+    let pending = RwSignal::new(None::<(Action, Combo, Vec<Action>)>);
+    let commit = move |a: Action, c: &Combo, steal: &[Action]| {
+        keymap::update(|m| {
+            for other in steal {
+                keymap::set(m, *other, None);
+            }
+            keymap::set(m, a, Some(c));
+        });
+        capturing.set(None);
+        pending.set(None);
+    };
+    let on_key = move |a: Action, ev: web_sys::KeyboardEvent| {
+        if capturing.get_untracked() != Some(a) {
+            return;
+        }
+        ev.prevent_default();
+        ev.stop_propagation();
+        let plain_esc = ev.key() == "Escape" && !ev.meta_key() && !ev.ctrl_key() && !ev.alt_key();
+        if plain_esc {
+            capturing.set(None);
+            return;
+        }
+        let Some(combo) = keymap::event_combo(&ev) else {
+            return; // a lone modifier: keep waiting for the key
+        };
+        let clash = keymap::conflicts(&untrack(keymap::overrides), a, &combo, apple);
+        if clash.is_empty() {
+            commit(a, &combo, &[]);
+        } else {
+            capturing.set(None);
+            pending.set(Some((a, combo, clash)));
+        }
+    };
+    let row = move |a: Action| {
+        let binding = move || keymap::binding(&keymap::overrides(), a);
+        let is_default = move || keymap::is_default(&keymap::overrides(), a);
+        let listening = move || capturing.get() == Some(a);
+        let warn = move || {
+            pending.with(|p| {
+                p.as_ref().filter(|(pa, ..)| *pa == a).map(|(_, c, clash)| {
+                    let names = clash
+                        .iter()
+                        .map(|x| x.label())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (
+                        c.clone(),
+                        format!("{} is already used by {names}", c.display(apple)),
+                    )
+                })
+            })
+        };
+        let hint = Signal::derive(move || warn().map(|(_, w)| w).unwrap_or_default());
+        view! {
+            <Row label=a.label() hint=hint bad=Signal::derive(move || warn().is_some())>
+                {move || match warn() {
+                    Some((c, _)) => {
+                        let steal = pending.with_untracked(|p| p.as_ref().map(|p| p.2.clone()).unwrap_or_default());
+                        view! {
+                            <Button kind=ButtonKind::Danger label="Replace" on_press=Callback::new(move |_| commit(a, &c, &steal)) />
+                            <Button kind=ButtonKind::Ghost label="Cancel" on_press=Callback::new(move |_| pending.set(None)) />
+                        }.into_any()
+                    }
+                    None => view! {
+                        <button
+                            class="kbd-chip kbd-bind t-mono"
+                            class:listening=listening
+                            class:unbound=move || binding().is_none()
+                            title="Click, then press the new shortcut"
+                            on:click=move |_| {
+                                pending.set(None);
+                                capturing.update(|c| *c = if *c == Some(a) { None } else { Some(a) });
+                            }
+                            on:keydown=move |ev| on_key(a, ev)
+                            on:blur=move |_| if capturing.get_untracked() == Some(a) { capturing.set(None) }
+                        >
+                            {move || if listening() {
+                                "Press keys…".to_owned()
+                            } else {
+                                binding().map(|c| c.display(apple)).unwrap_or_else(|| "Not set".into())
+                            }}
+                        </button>
+                        <Show when=move || binding().is_some()>
+                            <button class="icon-btn" title="Clear" aria-label="Clear shortcut"
+                                on:click=move |_| keymap::update(|m| keymap::set(m, a, None))>
+                                <Icon ico=Ico::X size=14.0 />
+                            </button>
+                        </Show>
+                        <Show when=move || !is_default()>
+                            <button class="icon-btn" title=format!("Reset to {}", a.default_combo().display(apple))
+                                aria-label="Reset shortcut"
+                                on:click=move |_| keymap::update(|m| keymap::reset(m, a))>
+                                <Icon ico=Ico::RefreshCw size=14.0 />
+                            </button>
+                        </Show>
+                    }.into_any(),
+                }}
+            </Row>
+        }
+    };
+    let any_custom = move || !keymap::overrides().is_empty();
     view! {
         <Section title="Global">
-            {SHORTCUTS
-                .iter()
-                .map(|(label, k)| view! {
-                    <Row label=*label><span class="kbd-chip t-mono">{crate::state::kbd::kbd(k)}</span></Row>
-                })
-                .collect_view()}
+            {ACTIONS.into_iter().map(row).collect_view()}
         </Section>
+        <Show when=any_custom>
+            <div class="set-actions">
+                <Button kind=ButtonKind::Ghost label="Reset all to defaults" icon=Ico::RefreshCw
+                    on_press=Callback::new(move |_| {
+                        pending.set(None);
+                        keymap::update(keymap::reset_all);
+                    }) />
+            </div>
+        </Show>
     }
 }
 

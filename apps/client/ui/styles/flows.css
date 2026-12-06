@@ -442,6 +442,33 @@
   border: var(--bw) solid var(--line2);
   color: var(--text);
 }
+.kbd-bind {
+  min-width: 72px;
+  padding: 4px 10px;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
+}
+.kbd-bind:hover {
+  border-color: var(--cyan);
+}
+.kbd-bind.listening {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+}
+.kbd-bind.unbound {
+  color: var(--text2);
+}
+.set-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
 .swatch {
   width: 16px;
   height: 16px;
