@@ -3759,6 +3759,28 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.storage.list_dir.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "path"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.storage.preview_cleanup.request"
                 },
                 "requestId": {
@@ -3775,7 +3797,8 @@
                         "enum": [
                           "worktree",
                           "build_cache",
-                          "docker_build_cache"
+                          "docker_build_cache",
+                          "path"
                         ]
                       },
                       "path": {
@@ -3818,7 +3841,8 @@
                         "enum": [
                           "worktree",
                           "build_cache",
-                          "docker_build_cache"
+                          "docker_build_cache",
+                          "path"
                         ]
                       },
                       "path": {

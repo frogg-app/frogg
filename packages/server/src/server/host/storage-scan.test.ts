@@ -140,6 +140,67 @@ describe("StorageScanner", () => {
     });
   });
 
+  it("streams every size before any git state, then git state per worktree", async () => {
+    const merged = addWorktree("agent-merged", "merged");
+    addWorktree("agent-other", "other");
+    const progress: ScanProgress[] = [];
+    await scanner().scan({ onProgress: (p) => progress.push(p) });
+
+    const firstGit = progress.findIndex((p) => p.phase === "git");
+    const lastNode = progress.findLastIndex((p) => p.node !== null);
+    expect(firstGit).toBeGreaterThan(lastNode);
+    const gitFrames = progress.filter((p) => p.phase === "git");
+    expect(gitFrames).toHaveLength(2);
+    expect(gitFrames.find((p) => p.worktree?.path === merged)?.worktree).toMatchObject({
+      merged: true,
+      cleanable: true,
+    });
+    // Git frames carry no internal fields.
+    expect(gitFrames[0]?.worktree).not.toHaveProperty("head");
+    const last = progress.at(-1)!;
+    expect(last.phase).toBe("done");
+    expect(last.completed).toBe(last.total);
+  });
+
+  it("reuses cached git state until HEAD, index or the tree's top level changes", async () => {
+    mkdirSync(path.join(repo, "deep"));
+    commitFile(repo, "deep/keep.txt");
+    const tree = addWorktree("agent-cached", "cached");
+    const s = scanner();
+    const state = async (refresh = false) =>
+      (await s.scan({ refresh })).worktrees.find((w) => w.path === tree)!;
+    expect((await state()).uncommittedCount).toBe(0);
+
+    // A deep edit touches no key: served from the cache until a refresh.
+    writeFileSync(path.join(tree, "deep", "new.txt"), "x");
+    expect((await state()).uncommittedCount).toBe(0);
+    expect((await state(true)).uncommittedCount).toBe(1);
+
+    // A top-level change invalidates without a refresh.
+    writeFileSync(path.join(tree, "top.txt"), "x");
+    expect((await state()).uncommittedCount).toBe(2);
+  });
+
+  it("re-measures a cached size when the directory's mtime changes", async () => {
+    const tree = addWorktree("agent-sized", "sized");
+    const s = scanner();
+    const bytes = async () => (await s.scan()).worktrees.find((w) => w.path === tree)!.bytes;
+    const before = await bytes();
+    writeFileSync(path.join(tree, "big.bin"), Buffer.alloc(256 * 1024));
+    expect(await bytes()).toBeGreaterThanOrEqual(before + 256 * 1024);
+  });
+
+  it("cleanup validation never trusts cached git state", async () => {
+    mkdirSync(path.join(repo, "deep"));
+    commitFile(repo, "deep/keep.txt");
+    const tree = addWorktree("agent-stale", "stale");
+    const s = scanner();
+    await s.scan();
+    writeFileSync(path.join(tree, "deep", "new.txt"), "x");
+    const [item] = await s.previewCleanup([{ kind: "worktree", path: tree }]);
+    expect(item).toMatchObject({ safe: false, reason: "uncommitted" });
+  });
+
   it("previews without deleting, then removes only safe targets", async () => {
     const merged = addWorktree("agent-merged", "merged");
     const dirty = addWorktree("agent-dirty", "dirty");

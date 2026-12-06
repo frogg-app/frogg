@@ -269,6 +269,8 @@ pub enum SessionMessage {
     DaemonStorageGetStatusRequest(DaemonStorageGetStatusRequest),
     #[serde(rename = "daemon.storage.scan.request")]
     DaemonStorageScanRequest(DaemonStorageScanRequest),
+    #[serde(rename = "daemon.storage.list_dir.request")]
+    DaemonStorageListDirRequest(DaemonStorageListDirRequest),
     #[serde(rename = "daemon.storage.preview_cleanup.request")]
     DaemonStoragePreviewCleanupRequest(DaemonStoragePreviewCleanupRequest),
     #[serde(rename = "daemon.storage.run_cleanup.request")]
@@ -1853,6 +1855,13 @@ pub struct DaemonStorageScanRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageListDirRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonStoragePreviewCleanupRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -1874,6 +1883,8 @@ pub enum DaemonStoragePreviewCleanupRequestTargetsItemKind {
     BuildCache,
     #[serde(rename = "docker_build_cache")]
     DockerBuildCache,
+    #[serde(rename = "path")]
+    Path,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1897,6 +1908,8 @@ pub enum DaemonStorageRunCleanupRequestTargetsItemKind {
     BuildCache,
     #[serde(rename = "docker_build_cache")]
     DockerBuildCache,
+    #[serde(rename = "path")]
+    Path,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
