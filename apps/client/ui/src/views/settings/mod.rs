@@ -212,6 +212,7 @@ pub const PAGES: &[Page] = &[
         Scope::App,
         true,
     ),
+    page("desktop", "Desktop app", Ico::Activity, Scope::App, true),
     page(
         "developer",
         "Developer",
@@ -223,9 +224,21 @@ pub const PAGES: &[Page] = &[
     page("updates", "App updates", Ico::RefreshCw, Scope::App, true),
 ];
 
-/// Whether a page shows on this device: built, and the shortcuts page only with a keyboard.
+/// Pages that exist only in the desktop shell (hidden on the web and Android).
+pub const DESKTOP_ONLY: &[&str] = &["desktop"];
+
+/// Whether a page is listed here: built, and on a target it applies to.
+pub fn visible(p: &Page) -> bool {
+    visible_on(p, crate::native::desktop::is_desktop())
+}
+
+pub fn visible_on(p: &Page, desktop: bool) -> bool {
+    p.built && (desktop || !DESKTOP_ONLY.contains(&p.id))
+}
+
+/// Whether a page shows on this device: visible on this target, and the shortcuts page only with a keyboard.
 pub fn available(p: &Page) -> bool {
-    p.built && !(p.id == "keys" && crate::state::keymap::touch_only())
+    visible(p) && !(p.id == "keys" && crate::state::keymap::touch_only())
 }
 
 pub fn find(id: &str) -> &'static Page {
@@ -384,5 +397,19 @@ pub fn SettingsPage(
                 </div>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod desktop_page_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_page_only_on_desktop() {
+        let p = PAGES.iter().find(|p| p.id == "desktop").unwrap();
+        assert!(visible_on(p, true));
+        assert!(!visible_on(p, false));
+        let about = PAGES.iter().find(|p| p.id == "about").unwrap();
+        assert!(visible_on(about, false));
     }
 }

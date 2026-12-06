@@ -223,6 +223,8 @@ pub fn create_window<R: Runtime>(
     #[cfg(mobile)]
     let _ = popout;
     let window = builder.build()?;
+    #[cfg(desktop)]
+    crate::desktop::on_window_created(&window);
     #[cfg(target_os = "macos")]
     crate::traffic_lights::register(&window);
     Ok(window)

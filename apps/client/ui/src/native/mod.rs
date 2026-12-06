@@ -47,6 +47,7 @@
 #![allow(dead_code)] // The API is for other streams; not all of it is called yet.
 
 pub mod alerts;
+pub mod desktop;
 pub mod sniff;
 
 use leptos::task::spawn_local;
