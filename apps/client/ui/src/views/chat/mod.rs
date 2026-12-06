@@ -47,6 +47,12 @@ const PIN_PX: i32 = 48;
 /// Within this many px of the end a resize keeps the view at the end.
 const SLACK_PX: i32 = 24;
 
+/// Whole-pixel scrollTop correction that puts an anchor drifted from `saved` to `now` (both
+/// offsets from the scroller's top edge) back where it was.
+fn anchor_drift(saved: f64, now: f64) -> i32 {
+    (now - saved).round() as i32
+}
+
 const PARENT_LABEL: &str = "frogg.parent-agent-id";
 
 pub(crate) fn toast_err(title: &str, e: impl std::fmt::Display) {
@@ -255,6 +261,44 @@ pub fn Chat(
     let pinned = StoredValue::new(true);
     let restore_from_bottom = StoredValue::new(None::<i32>);
     let last_top = StoredValue::new(0i32);
+    // Scrolled off the end, the first row crossing the top edge and its offset from it. Any
+    // layout change (rows above growing, streaming text, images) shifts scrollTop by the
+    // anchor's drift so what is on screen stays put. Done by hand rather than with
+    // `overflow-anchor` (unsupported in WebKit, and it fights the pin to the end).
+    let anchor = StoredValue::new_local(None::<(web_sys::Element, f64)>);
+    let capture_anchor = move |el: &web_sys::HtmlElement| {
+        let top = el.get_bounding_client_rect().top();
+        let mut row = el
+            .first_element_child()
+            .and_then(|b| b.first_element_child());
+        while let Some(r) = row {
+            let rect = r.get_bounding_client_rect();
+            if rect.bottom() > top && rect.height() > 0.0 {
+                let _ = anchor.try_set_value(Some((r, rect.top() - top)));
+                return;
+            }
+            row = r.next_element_sibling();
+        }
+        let _ = anchor.try_set_value(None);
+    };
+    // Applies the anchor's drift; true when it moved the view.
+    let hold_anchor = move |el: &web_sys::HtmlElement| -> bool {
+        let Some(Some((r, off))) = anchor.try_get_value() else {
+            return false;
+        };
+        if !r.is_connected() {
+            capture_anchor(el);
+            return false;
+        }
+        let now = r.get_bounding_client_rect().top() - el.get_bounding_client_rect().top();
+        let drift = anchor_drift(off, now);
+        if drift != 0 {
+            el.set_scroll_top(el.scroll_top() + drift);
+            last_top.set_value(el.scroll_top());
+        }
+        capture_anchor(el);
+        drift != 0
+    };
     // Only a move up unpins. The scroll event from our own jump to the end lands a frame later,
     // after streamed content has grown again, so its gap can exceed PIN_PX without the user
     // having moved; reading that as "scrolled away" stopped the view following.
@@ -269,6 +313,11 @@ pub fn Chat(
                 pinned.set_value(false);
             }
             last_top.set_value(top);
+            if pinned.get_value() {
+                anchor.set_value(None);
+            } else {
+                capture_anchor(&el);
+            }
         }
     };
     let keep_place = move || {
@@ -291,8 +340,11 @@ pub fn Chat(
                     restore_from_bottom.try_update_value(Option::take).flatten()
                 {
                     el.set_scroll_top(el.scroll_height() - from_bottom);
+                    capture_anchor(&el);
                 } else if pinned.try_get_value().unwrap_or(false) {
                     el.set_scroll_top(el.scroll_height());
+                } else {
+                    hold_anchor(&el);
                 }
             });
         });
@@ -324,8 +376,9 @@ pub fn Chat(
                     let gap = (pc - ph - el2.scroll_top()).max(0);
                     if gap <= SLACK_PX || pinned.try_get_value().unwrap_or(false) {
                         el2.set_scroll_top(content);
-                    } else if h != ph {
-                        el2.set_scroll_top((content - h - gap).max(0));
+                    } else {
+                        // Locked: what is on screen stays where it is; growth only adds height.
+                        hold_anchor(&el2);
                     }
                 }
                 let _ = last.try_set_value((el2.client_height(), el2.scroll_height()));
@@ -612,5 +665,18 @@ fn ChatHead(
                 })}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod scroll_lock_tests {
+    use super::anchor_drift;
+
+    #[test]
+    fn drift_compensates_growth_above() {
+        // A row above grew by 40px: the anchor sits 40px lower, scroll down by 40.
+        assert_eq!(anchor_drift(-12.0, 28.0), 40);
+        assert_eq!(anchor_drift(10.0, 4.4), -6);
+        assert_eq!(anchor_drift(5.0, 5.2), 0);
     }
 }
