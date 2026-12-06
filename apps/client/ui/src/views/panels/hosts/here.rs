@@ -6,12 +6,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
-use crate::components::{Button, ButtonKind, Cut, Icon, Select, SelectOption};
+use crate::components::{Button, ButtonKind, Cut, Icon, Seg, Select, SelectOption};
 use crate::state::config::{self, need, ns, s};
 use crate::state::hosts::Host;
 use crate::state::ui::Tool;
-use crate::views::settings::kit::{Input, Pill};
-use crate::views::settings::pages::host::{device_icon, seen_text};
+use crate::views::settings::kit::{opts, Input, Pill};
+use crate::views::settings::pages::host::{device_icon, seen_text, APPROVE_ROLES};
 
 const ROLES: &[(&str, &str)] = &[
     ("owner", "Owner"),
@@ -197,17 +197,15 @@ fn DeviceLine(d: Value, owner: bool, done: Callback<()>) -> impl IntoView {
 fn RequestLine(r: Value, done: Callback<()>) -> impl IntoView {
     let err = RwSignal::new(None::<String>);
     let id = StoredValue::new(s(&r, "id"));
+    let role = RwSignal::new("operator".to_owned());
     let decide = move |decision: &'static str| {
+        let mut fields = json!({ "pairingRequestId": id.get_value(), "decision": decision });
+        if decision == "approve" {
+            fields["role"] = json!(role.get_untracked());
+        }
         spawn_local(async move {
             let res = match need() {
-                Ok(c) => {
-                    ns(
-                        &c,
-                        "auth.pairing_request.decide.request",
-                        json!({ "pairingRequestId": id.get_value(), "decision": decision, "role": "operator" }),
-                    )
-                    .await
-                }
+                Ok(c) => ns(&c, "auth.pairing_request.decide.request", fields).await,
                 Err(e) => Err(e),
             };
             if let Err(e) = res {
@@ -225,10 +223,11 @@ fn RequestLine(r: Value, done: Callback<()>) -> impl IntoView {
         <div class="hn-request">
             <span class="hn-diamond"></span>
             <span class="grow">
-                <span class="hd-strong">{format!("{} wants Operator access", s(&r, "deviceName"))}</span>
+                <span class="hd-strong">{format!("{} wants access", s(&r, "deviceName"))}</span>
                 <span class="muted">"Match code "<span class="t-mono cyan2">{s(&r, "matchCode")}</span>{format!(" on that device{addr}")}</span>
                 {move || err.get().map(|e| view! { <span class="hn-err">{e}</span> })}
             </span>
+            <Seg options=opts(APPROVE_ROLES) value=role on_change=Callback::new(move |v| role.set(v)) />
             <Button label="Deny" on_press=Callback::new(move |_| decide("deny")) />
             <Button kind=ButtonKind::Primary label="Approve" on_press=Callback::new(move |_| decide("approve")) />
         </div>
