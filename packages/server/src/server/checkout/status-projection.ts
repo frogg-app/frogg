@@ -111,8 +111,7 @@ export function buildCheckoutPrStatusPayloadFromSnapshot({
     status: normalizeCheckoutPrStatusPayload(snapshot.forge.pullRequest, forge),
     githubFeaturesEnabled: snapshot.forge.featuresEnabled,
     authState: snapshot.forge.authState,
-    // The wire default is "github"; sending it keeps strict decoders (the Rust client) happy.
-    forge: forge ?? "github",
+    ...(forge ? { forge } : {}),
     error: snapshot.forge.error
       ? {
           code: "UNKNOWN",
@@ -131,8 +130,7 @@ export function normalizeCheckoutPrStatusPayload(
     return null;
   }
   const payload: CheckoutPrStatusWireStatus = {
-    // The wire default is "github"; sending it keeps strict decoders (the Rust client) happy.
-    forge: forge ?? "github",
+    ...(forge ? { forge } : {}),
     number: status.number,
     url: status.url,
     title: status.title,

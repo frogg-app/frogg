@@ -1256,13 +1256,21 @@ impl DaemonClient {
         &self,
         cwd: &str,
     ) -> Result<outbound::CheckoutPrStatusResponsePayload> {
-        self.call(
-            "checkout_pr_status_request",
-            json!({ "cwd": cwd }),
-            "checkout_pr_status_response",
-            None,
-        )
-        .await
+        let mut v: Value = self
+            .call(
+                "checkout_pr_status_request",
+                json!({ "cwd": cwd }),
+                "checkout_pr_status_response",
+                None,
+            )
+            .await?;
+        // The schema defaults `forge` to "github" and the daemon omits it when no forge resolved
+        // (a checkout with no remote); the generated type requires it, so apply the default here.
+        if let Some(o) = v.as_object_mut() {
+            o.entry("forge").or_insert_with(|| json!("github"));
+        }
+        serde_json::from_value(v)
+            .map_err(|e| Error::Decode(format!("checkout_pr_status_response: {e}")))
     }
 
     /// `method` is required when enabling.
