@@ -182,7 +182,10 @@ pub fn create_window<R: Runtime>(
     let url = WebviewUrl::App(format!("index.html?{}", encode_query(&query)).into());
     let builder = WebviewWindowBuilder::new(app, label, url)
         .title("Frogg Next")
-        .background_color(window_theme(app).bg_color());
+        .background_color(window_theme(app).bg_color())
+        // Tauri's native file-drop handler swallows HTML5 drag events, so the composer and
+        // terminal drop zones never saw a drop. Let the webview handle them.
+        .disable_drag_drop_handler();
     let handle = app.clone();
     let builder = builder.on_navigation(move |url| {
         // The app's own origin stays in the window; anything else opens in the browser.
