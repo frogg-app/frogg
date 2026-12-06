@@ -1061,6 +1061,18 @@ impl DaemonClient {
 
     // ---- checkout / git -----------------------------------------------------------------------
 
+    /// Frogg-owned worktrees of the repo containing `cwd` (`{ worktrees: [{ worktreePath,
+    /// branchName?, .. }], error }`).
+    pub async fn list_frogg_worktrees(&self, cwd: &str) -> Result<Value> {
+        self.call(
+            "frogg_worktree_list_request",
+            json!({ "cwd": cwd }),
+            "frogg_worktree_list_response",
+            None,
+        )
+        .await
+    }
+
     pub async fn get_checkout_status(&self, cwd: &str) -> Result<Value> {
         self.call(
             "checkout_status_request",
@@ -2176,8 +2188,12 @@ impl DaemonClient {
     /// `daemon.storage.list_dir`: one level of a directory with sizes and newest mtimes
     /// (`features.storageListDir`).
     pub async fn storage_list_dir(&self, path: &str, timeout_ms: Option<u64>) -> Result<Value> {
-        self.storage_payload("daemon.storage.list_dir", json!({ "path": path }), timeout_ms)
-            .await
+        self.storage_payload(
+            "daemon.storage.list_dir",
+            json!({ "path": path }),
+            timeout_ms,
+        )
+        .await
     }
 
     /// `daemon.storage.run_cleanup` (`workspace.write`). Targets are re-validated daemon-side.

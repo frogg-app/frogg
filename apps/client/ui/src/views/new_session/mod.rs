@@ -150,10 +150,101 @@ async fn ready_providers(c: &DaemonClient) -> Result<Vec<ProviderEntry>, String>
         .unwrap_or_default())
 }
 
-/// Every local and published branch of a checkout, local and remote marked.
-async fn load_branches(c: &DaemonClient, cwd: &str) -> Result<Vec<SelectOption>, String> {
+/// One branch of a checkout, as the base picker lists it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BranchRow {
+    pub name: String,
+    pub has_local: bool,
+    pub has_remote: bool,
+    pub ahead: u64,
+    pub behind: u64,
+    /// Folder of the checkout that has this branch out, when one does.
+    pub worktree: Option<String>,
+}
+
+/// What the repo itself says to start from: its default branch (`baseRef`, which may be
+/// `origin/…`) and the branch checked out in the project root.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RepoHeads {
+    pub default: Option<String>,
+    pub current: Option<String>,
+}
+
+fn short_ref(r: &str) -> &str {
+    r.strip_prefix("refs/heads/")
+        .or_else(|| r.strip_prefix("refs/remotes/origin/"))
+        .or_else(|| r.strip_prefix("origin/"))
+        .unwrap_or(r)
+}
+
+fn folder_name(path: &str) -> String {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_owned()
+}
+
+/// Sort for the picker: the repo default, then the current branch, then the well-known
+/// trunks, then published branches, with throwaway agent worktree branches last. Within a
+/// group the daemon's order (most recent commit first) is kept.
+pub fn order_branches(rows: &mut [BranchRow], heads: &RepoHeads) {
+    let default = heads.default.as_deref().map(short_ref);
+    let current = heads.current.as_deref();
+    rows.sort_by_key(|b| {
+        let n = b.name.as_str();
+        (
+            Some(n) != default,
+            Some(n) != current,
+            !matches!(n, "main" | "master" | "frogg-next"),
+            !b.has_remote,
+            n.starts_with("worktree-agent-"),
+        )
+    });
+}
+
+/// The base a new session starts from: the repo default branch, else the current branch,
+/// else a well-known trunk, else the first listed.
+pub fn default_base(rows: &[BranchRow], heads: &RepoHeads) -> Option<String> {
+    let has = |n: &str| rows.iter().any(|b| b.name == n);
+    heads
+        .default
+        .as_deref()
+        .map(short_ref)
+        .filter(|n| has(n))
+        .or_else(|| heads.current.as_deref().filter(|n| has(n)))
+        .or_else(|| {
+            ["main", "master", "frogg-next"]
+                .into_iter()
+                .find(|n| has(n))
+        })
+        .map(str::to_owned)
+        .or_else(|| rows.first().map(|b| b.name.clone()))
+}
+
+pub fn branch_option(b: &BranchRow) -> SelectOption {
+    let parts: Vec<String> = [
+        (b.has_remote && !b.has_local).then(|| "remote only".to_string()),
+        (b.has_local && b.has_remote).then(|| "published".to_string()),
+        (b.has_local && !b.has_remote).then(|| "local".to_string()),
+        (b.ahead > 0 || b.behind > 0).then(|| format!("↑{} ↓{}", b.ahead, b.behind)),
+        b.worktree.as_ref().map(|w| format!("in {w}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut o = SelectOption::new(&b.name, &b.name);
+    o.hint = (!parts.is_empty()).then(|| parts.join(" · "));
+    o
+}
+
+/// Every local and published branch of a checkout, ordered, plus the default base.
+async fn load_branches(
+    c: &DaemonClient,
+    cwd: &str,
+) -> Result<(Vec<SelectOption>, Option<String>), String> {
     let r = c
-        .get_branch_suggestions(cwd, None, Some(200))
+        .get_branch_suggestions(cwd, None, Some(500))
         .await
         .map_err(err)?;
     let v: Value = conv(&r)?;
@@ -161,46 +252,65 @@ async fn load_branches(c: &DaemonClient, cwd: &str) -> Result<Vec<SelectOption>,
         return Err(e.to_owned());
     }
     let details = v["branchDetails"].as_array().cloned().unwrap_or_default();
-    if details.is_empty() {
-        return Ok(v["branches"]
+    let mut rows: Vec<BranchRow> = if details.is_empty() {
+        v["branches"]
             .as_array()
             .map(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
-                    .map(|b| SelectOption::new(b, b))
+                    .map(|b| BranchRow {
+                        name: b.to_owned(),
+                        has_local: true,
+                        ..Default::default()
+                    })
                     .collect()
             })
-            .unwrap_or_default());
+            .unwrap_or_default()
+    } else {
+        details
+            .iter()
+            .filter_map(|b| {
+                Some(BranchRow {
+                    name: b["name"].as_str()?.to_owned(),
+                    // Older daemons omit the flags; treat those rows as local.
+                    has_local: b["hasLocal"].as_bool().unwrap_or(b["hasRemote"].is_null()),
+                    has_remote: b["hasRemote"].as_bool() == Some(true),
+                    ahead: b["localAhead"].as_u64().unwrap_or(0),
+                    behind: b["localBehind"].as_u64().unwrap_or(0),
+                    worktree: None,
+                })
+            })
+            .collect()
+    };
+    // Repo default / current branch and checked-out worktrees: best effort, the list
+    // still works without them.
+    let mut heads = RepoHeads::default();
+    if let Ok(s) = c.get_checkout_status(cwd).await {
+        let s = s.get("payload").unwrap_or(&s);
+        heads.current = s["currentBranch"].as_str().map(str::to_owned);
+        heads.default = s["baseRef"].as_str().map(str::to_owned);
+        if let Some(cur) = &heads.current {
+            let root = s["repoRoot"].as_str().unwrap_or(cwd);
+            if let Some(b) = rows.iter_mut().find(|b| &b.name == cur) {
+                b.worktree = Some(folder_name(root));
+            }
+        }
     }
-    // Published branches first (main, frogg-next, …), local-only worktree branches after.
-    let mut details = details;
-    details.sort_by_key(|b| {
-        let name = b["name"].as_str().unwrap_or_default();
-        (
-            !matches!(name, "main" | "master" | "frogg-next"),
-            b["hasRemote"].as_bool() != Some(true),
-            name.starts_with("worktree-agent-"),
-        )
-    });
-    Ok(details
-        .iter()
-        .filter_map(|b| {
-            let name = b["name"].as_str()?;
-            let ahead = b["localAhead"].as_u64().unwrap_or(0);
-            let behind = b["localBehind"].as_u64().unwrap_or(0);
-            let parts: Vec<String> = [
-                (b["hasLocal"].as_bool() == Some(true)).then(|| "local".to_string()),
-                (b["hasRemote"].as_bool() == Some(true)).then(|| "published".to_string()),
-                (ahead > 0 || behind > 0).then(|| format!("↑{ahead} ↓{behind}")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            let mut o = SelectOption::new(name, name);
-            o.hint = (!parts.is_empty()).then(|| parts.join(" · "));
-            Some(o)
-        })
-        .collect())
+    if let Ok(w) = c.list_frogg_worktrees(cwd).await {
+        let w = w.get("payload").unwrap_or(&w);
+        for t in w["worktrees"].as_array().into_iter().flatten() {
+            let (Some(branch), Some(path)) = (t["branchName"].as_str(), t["worktreePath"].as_str())
+            else {
+                continue;
+            };
+            if let Some(b) = rows.iter_mut().find(|b| b.name == branch) {
+                b.worktree.get_or_insert_with(|| folder_name(path));
+            }
+        }
+    }
+    order_branches(&mut rows, &heads);
+    let base = default_base(&rows, &heads);
+    Ok((rows.iter().map(branch_option).collect(), base))
 }
 
 /// A branch name from the title or prompt: lowercase words joined by dashes, at most five.
@@ -860,12 +970,10 @@ pub fn NewSession() -> impl IntoView {
         let Some(c) = f.client() else { return };
         spawn_local(async move {
             match load_branches(&c, &p.project_root_path).await {
-                Ok(list) => {
-                    let b = f.base.get_untracked();
-                    if !list.iter().any(|x| x.value == b) {
-                        if let Some(first) = list.first() {
-                            f.base.set(first.value.clone());
-                        }
+                Ok((list, default)) => {
+                    // Each load (open or project change) starts from the repo's default.
+                    if let Some(d) = default {
+                        f.base.set(d);
                     }
                     f.branches.set(Some(list));
                 }
@@ -1799,6 +1907,83 @@ mod tests {
             "fix-the-login-bug-please"
         );
         assert_eq!(slug("  !! "), "session");
+    }
+
+    fn row(name: &str, local: bool, remote: bool) -> BranchRow {
+        BranchRow {
+            name: name.into(),
+            has_local: local,
+            has_remote: remote,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn branch_order_puts_default_current_trunks_published_first() {
+        let mut rows = vec![
+            row("worktree-agent-x", true, false),
+            row("feature", true, true),
+            row("local-only", true, false),
+            row("main", true, true),
+            row("dev", true, true),
+            row("frogg-next", true, true),
+        ];
+        let heads = RepoHeads {
+            default: Some("origin/dev".into()),
+            current: Some("local-only".into()),
+        };
+        order_branches(&mut rows, &heads);
+        let names: Vec<_> = rows.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "dev",
+                "local-only",
+                "main",
+                "frogg-next",
+                "feature",
+                "worktree-agent-x"
+            ]
+        );
+    }
+
+    #[test]
+    fn default_base_prefers_repo_default_then_current_then_trunk() {
+        let rows = vec![
+            row("feature", true, true),
+            row("main", true, true),
+            row("dev", true, false),
+        ];
+        let h = |d: Option<&str>, c: Option<&str>| RepoHeads {
+            default: d.map(Into::into),
+            current: c.map(Into::into),
+        };
+        assert_eq!(
+            default_base(&rows, &h(Some("refs/remotes/origin/dev"), Some("feature"))).as_deref(),
+            Some("dev")
+        );
+        assert_eq!(
+            default_base(&rows, &h(Some("gone"), Some("feature"))).as_deref(),
+            Some("feature")
+        );
+        assert_eq!(default_base(&rows, &h(None, None)).as_deref(), Some("main"));
+        assert_eq!(
+            default_base(&rows[..1], &h(None, None)).as_deref(),
+            Some("feature")
+        );
+        assert_eq!(default_base(&[], &h(Some("main"), None)), None);
+    }
+
+    #[test]
+    fn branch_hints_label_remote_only_and_worktree() {
+        let mut b = row("feat", false, true);
+        assert_eq!(branch_option(&b).hint.as_deref(), Some("remote only"));
+        b.has_local = true;
+        b.worktree = Some(folder_name("/repos/wt/my-feat/"));
+        assert_eq!(
+            branch_option(&b).hint.as_deref(),
+            Some("published · in my-feat")
+        );
     }
 
     #[test]
