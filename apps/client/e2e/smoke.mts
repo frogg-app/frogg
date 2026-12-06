@@ -289,13 +289,14 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     const prompt = page.locator(".ns-prompt-in");
     await prompt.waitFor({ timeout: STEP_TIMEOUT });
     // No projects yet: add one with the folder browser (type the parent's path, pick the repo).
-    await page.getByRole("button", { name: "Choose folder…" }).click();
-    await page.getByRole("button", { name: "Type a path" }).click();
-    await page.locator(".path-input input").fill(home);
-    await page.locator(".path-input input").press("Enter");
-    await page.locator(".dir-row").filter({ hasText: REPO_NAME }).click();
-    await page.getByRole("button", { name: `Use ${REPO_NAME}` }).click();
-    await page.locator(".ns-browse").waitFor({ state: "detached", timeout: STEP_TIMEOUT });
+    // Desktop shows an icon button ("Choose folder"); narrow layouts show "Choose folder…".
+    await page.getByRole("button", { name: "Choose folder" }).first().click();
+    const filter = page.getByPlaceholder("Filter, or type a path");
+    await filter.fill(home);
+    await filter.press("Enter");
+    await page.locator(".dir-row").filter({ hasText: REPO_NAME }).first().click();
+    await page.getByRole("button", { name: `Select ${REPO_NAME}` }).click();
+    await page.locator(".fb").waitFor({ state: "detached", timeout: STEP_TIMEOUT });
     // The mock provider, on its short stream.
     await choose(page, "Agent", 0, "Mock Load Test");
     await choose(page, "Agent", 1, "Ten second stream");
@@ -400,9 +401,9 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
 
   await step(page, "archive demo rows", async () => {
     // Debug builds fill the list from a fixture with ?archiveDemo; select a row for the bulk bar.
-    const url = new URL(page.url());
-    url.searchParams.set("archiveDemo", "1");
-    await page.goto(url.toString());
+    const demoUrl = new URL(page.url());
+    demoUrl.searchParams.set("archiveDemo", "1");
+    await page.goto(demoUrl.toString());
     await openTool(page, "Archive");
     await page.getByText("Steer running turn").waitFor({ timeout: STEP_TIMEOUT });
     await page.locator(".av-row").nth(1).hover();
@@ -417,8 +418,8 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
       });
       await page.setViewportSize({ width: 1440, height: 900 });
     }
-    url.searchParams.delete("archiveDemo");
-    await page.goto(url.toString());
+    demoUrl.searchParams.delete("archiveDemo");
+    await page.goto(demoUrl.toString());
   });
 
   await step(page, "files", async () => {

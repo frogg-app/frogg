@@ -79,6 +79,7 @@ const sessionMock = vi.hoisted(() => {
     setLocalityTrusted = vi.fn((localityTrusted: boolean) => {
       this.args.localityTrusted = localityTrusted;
     });
+    revokeBridgeTrust = vi.fn(() => {});
     allowsPermission = vi.fn(() => true);
     publish = vi.fn((message: unknown) => {
       const onMessage = this.args.onMessage as ((message: unknown) => void) | undefined;
