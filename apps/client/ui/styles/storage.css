@@ -530,3 +530,75 @@
     display: none;
   }
 }
+.sto-map-wait {
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  font-size: calc(13px * var(--text-scale));
+}
+.sto-map-wait .faint {
+  max-width: 340px;
+  font-size: calc(12px * var(--text-scale));
+}
+.sto-wait-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--cyan2);
+  animation: sto-wait-pulse 1.2s ease-in-out infinite;
+}
+@keyframes sto-wait-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+.sto-colour .seg {
+  transform: scale(0.9);
+}
+.sto-tb.picked {
+  outline: 2px solid var(--coral);
+  outline-offset: -2px;
+  z-index: 50 !important;
+}
+.sto-age-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(11px * var(--text-scale));
+  padding: 4px 2px;
+}
+.sto-age-legend i {
+  width: 12px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.sto-drilling {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--cyan2);
+  padding: 4px 2px;
+}
+.sto-nav {
+  display: flex;
+  gap: 2px;
+  margin-right: 6px;
+}
+.sto-nav .icon-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 16px;
+  line-height: 1;
+}
+.sto-nav .icon-btn:disabled {
+  opacity: 0.3;
+}

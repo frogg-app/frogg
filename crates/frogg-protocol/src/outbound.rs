@@ -278,6 +278,8 @@ pub enum SessionMessage {
     DaemonStorageScanResponse(DaemonStorageScanResponse),
     #[serde(rename = "daemon.storage.preview_cleanup.response")]
     DaemonStoragePreviewCleanupResponse(DaemonStoragePreviewCleanupResponse),
+    #[serde(rename = "daemon.storage.list_dir.response")]
+    DaemonStorageListDirResponse(DaemonStorageListDirResponse),
     #[serde(rename = "daemon.storage.run_cleanup.response")]
     DaemonStorageRunCleanupResponse(DaemonStorageRunCleanupResponse),
     #[serde(rename = "daemon.skills.list.response")]
@@ -7959,6 +7961,33 @@ pub struct DaemonStoragePreviewCleanupResponsePayloadItemsItem {
     pub safe: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageListDirResponse {
+    pub payload: DaemonStorageListDirResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageListDirResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub path: String,
+    pub entries: Vec<DaemonStorageListDirResponsePayloadEntriesItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageListDirResponsePayloadEntriesItem {
+    pub name: String,
+    pub path: String,
+    pub bytes: f64,
+    #[serde(rename = "modifiedAt")]
+    pub modified_at: f64,
+    #[serde(rename = "isDir")]
+    pub is_dir: bool,
+    pub ignored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

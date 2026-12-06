@@ -155,7 +155,7 @@ pub fn Pop(
                 class=move || format!("pop m-pop-down {}", class.get_value())
                 style=move || {
                     let (x, y) = clamp(at.get().unwrap_or(At { x: 0.0, y: 0.0 }), width);
-                    format!("left:{x}px;top:{y}px;width:{width}px")
+                    format!("left:{x}px;top:{y}px;min-width:{width}px;max-width:calc(100vw - 16px)")
                 }
             >
                 {move || children.with_value(|c| c())}

@@ -6,6 +6,7 @@ import type pino from "pino";
 import type {
   StorageCleanupPreviewItem,
   StorageCleanupTarget,
+  StorageDirEntry,
   StorageDisk,
   StorageNode,
   StorageReport,
@@ -220,11 +221,29 @@ export class StorageScanner {
     ]);
     const liveIds = new Set(this.options.listLiveAgentIds());
     check();
+    // Discovery (git state per worktree, then a cache search per tree) can take a while on a
+    // host with many worktrees; report it step by step so the client is not left on a blank map.
+    // `completed`/`total` count discovery steps here and restart for the measuring phases.
+    let discovered = 0;
+    let discoverTotal = 0;
+    const step = (grow = 0) => {
+      discoverTotal += grow;
+      if (grow === 0) discovered += 1;
+      options.onProgress?.({
+        phase: "discovering",
+        node: null,
+        scannedBytes: 0,
+        completed: discovered,
+        total: discoverTotal || null,
+      });
+    };
     const worktrees = await this.describeWorktrees({
       workspaces,
       agents,
       referenced,
       signal,
+      onFound: (n) => step(n * 2),
+      onStep: () => step(),
     });
     check();
     const projectRoots = new Map<string, StorageScanProject>();
@@ -232,11 +251,13 @@ export class StorageScanner {
     // A registered project can itself be a linked worktree; count it once, as the worktree.
     const worktreePaths = new Set(worktrees.map((w) => w.path));
     const checkouts = [...projectRoots.keys()].filter((root) => !worktreePaths.has(root));
+    if (checkouts.length > 0) step(checkouts.length);
     const caches = await this.discoverCaches({
       worktrees,
       checkouts,
-      referenced,
+      referenced: agents.filter((a) => liveIds.has(a.id)).map((a) => path.resolve(a.cwd)),
       signal,
+      onStep: () => step(),
     });
     check();
 
@@ -540,6 +561,8 @@ export class StorageScanner {
       };
     }
 
+    if (target.kind === "path") return this.validatePath(targetPath, unsafe);
+
     // build_cache
     const cache = await this.findCache(targetPath);
     if (!cache.ok) return unsafe(cache.reason);
@@ -583,6 +606,87 @@ export class StorageScanner {
     return null;
   }
 
+  /** Projects and linked worktrees the daemon knows: the trees drill-down and `path` cleanup may enter. */
+  private async knownTrees(): Promise<string[]> {
+    const projects = (await this.options.listProjects()).filter((p) => !p.archivedAt);
+    const trees = projects.map((p) => path.resolve(p.rootPath));
+    for (const repoRoot of await this.options.inventory.discoverRepoRoots()) {
+      for (const raw of await listLinkedWorktrees(repoRoot)) trees.push(path.resolve(raw.path));
+    }
+    return [...new Set(trees)];
+  }
+
+  /**
+   * One level under `dirPath`: each child's size and the newest mtime under it, from a single
+   * `du --time` walk, plus whether git ignores it. Only inside a known tree or FROGG_HOME.
+   */
+  async listDir(dirPath: string): Promise<{ path: string; entries: StorageDirEntry[] }> {
+    if (!path.isAbsolute(dirPath)) throw new Error("Path must be absolute");
+    const target = await realpath(path.resolve(dirPath));
+    const froggHome = path.resolve(this.options.froggHome);
+    const trees = await this.knownTrees();
+    const inside = (root: string) => target === root || isPathInsideRoot(root, target);
+    if (!inside(froggHome) && !trees.some(inside)) {
+      throw new Error("Outside the projects, worktrees and Frogg home this daemon manages");
+    }
+    const entries = await duChildren(target);
+    const tree = trees.filter(inside).sort((a, b) => b.length - a.length)[0];
+    const ignored = tree
+      ? await gitIgnored(
+          tree,
+          entries.map((e) => e.path),
+        )
+      : new Set<string>();
+    return {
+      path: target,
+      entries: entries
+        .map((e) => Object.assign(e, { ignored: ignored.has(e.path) }))
+        .sort((a, b) => b.bytes - a.bytes),
+    };
+  }
+
+  /**
+   * A `path` target: a git-ignored file or folder strictly inside a known worktree or checkout
+   * (node_modules, target, dist, …), never tracked files, never through a symlink, and not
+   * while an agent is using the tree.
+   */
+  private async validatePath(
+    targetPath: string,
+    unsafe: (reason: string, bytes?: number) => StorageCleanupPreviewItem,
+  ): Promise<StorageCleanupPreviewItem & { removal?: () => Promise<number> }> {
+    const entry = await lstat(targetPath).catch(() => null);
+    if (!entry) return unsafe("not_found");
+    if (entry.isSymbolicLink()) return unsafe("not_a_cache");
+    const real = await realpath(targetPath).catch(() => null);
+    if (real !== targetPath) return unsafe("not_found");
+    const tree = (await this.knownTrees())
+      .filter((root) => isPathInsideRoot(root, targetPath) && root !== targetPath)
+      .sort((a, b) => b.length - a.length)[0];
+    if (!tree) return unsafe("not_found");
+    if (!(await gitIgnored(tree, [targetPath])).has(targetPath)) return unsafe("tracked");
+    const live = await this.liveCwds();
+    if (live.some((r) => r === tree || isPathInsideRoot(tree, r))) {
+      return unsafe("in_use");
+    }
+    const bytes =
+      this.cachedSize(targetPath) ??
+      (entry.isDirectory() ? await this.sizeOf(targetPath, {}) : entry.size);
+    return {
+      kind: "path",
+      path: targetPath,
+      bytes,
+      safe: true,
+      reason: null,
+      removal: async () => {
+        const current = await lstat(targetPath);
+        if (current.isSymbolicLink()) throw new Error("became a symlink");
+        await rm(targetPath, { recursive: true, force: true });
+        this.sizes.delete(targetPath);
+        return bytes;
+      },
+    };
+  }
+
   private async findCache(
     targetPath: string,
   ): Promise<{ ok: true; inUse: boolean } | { ok: false; reason: string }> {
@@ -617,10 +721,20 @@ export class StorageScanner {
     if (!(realParent === realOwner || isPathInsideRoot(realOwner, realParent))) {
       return { ok: false, reason: "not_a_cache" };
     }
-    const referenced = await this.referencedPaths();
     const nested = linked.filter((w) => w !== owner && isPathInsideRoot(owner, w));
-    const inUse = treeInUse(owner, nested, referenced);
+    const inUse = treeInUse(owner, nested, await this.liveCwds());
     return { ok: true, inUse };
+  }
+
+  /**
+   * Working directories of agents running now. A cache in a main checkout is busy only while a
+   * live agent works there; registered project roots alone (in `referencedPaths`) mean nothing
+   * is building, and treating them as busy kept every checkout cache from ever being removable.
+   */
+  private async liveCwds(): Promise<string[]> {
+    const live = new Set(this.options.listLiveAgentIds());
+    const agents = await this.options.listAgents().catch(() => []);
+    return agents.filter((a) => live.has(a.id)).map((a) => path.resolve(a.cwd));
   }
 
   private async referencedPaths(): Promise<string[]> {
@@ -632,6 +746,8 @@ export class StorageScanner {
     agents: StorageScanAgent[];
     referenced: string[];
     signal?: AbortSignal;
+    onFound?: (count: number) => void;
+    onStep?: () => void;
   }): Promise<DescribedWorktree[]> {
     const found: Array<{ repoRoot: string; raw: RawWorktree }> = [];
     const seen = new Set<string>();
@@ -642,6 +758,7 @@ export class StorageScanner {
         found.push({ repoRoot, raw });
       }
     }
+    input.onFound?.(found.length);
     const basesByRepo = new Map<string, string[]>();
     for (const { repoRoot } of found) {
       if (!basesByRepo.has(repoRoot)) {
@@ -650,10 +767,12 @@ export class StorageScanner {
     }
     return mapLimit(found, DESCRIBE_CONCURRENCY, async ({ repoRoot, raw }) => {
       if (input.signal?.aborted) throw new ScanAbortedError();
-      return this.describe(repoRoot, raw, {
+      const described = await this.describe(repoRoot, raw, {
         ...input,
         bases: basesByRepo.get(repoRoot) ?? [],
       });
+      input.onStep?.();
+      return described;
     });
   }
 
@@ -799,6 +918,7 @@ export class StorageScanner {
     checkouts: string[];
     referenced: string[];
     signal?: AbortSignal;
+    onStep?: () => void;
   }): Promise<CacheEntry[]> {
     const worktreePaths = input.worktrees.filter((w) => !w.missing).map((w) => w.path);
     const trees = [
@@ -818,6 +938,7 @@ export class StorageScanner {
       const nested = worktreePaths.filter((w) => w !== root && isPathInsideRoot(root, w));
       const inUse = worktree ? worktree.inUse : treeInUse(root, nested, input.referenced);
       const found = await findBuildCaches(root, new Set(nested));
+      input.onStep?.();
       return found.map(
         (cache): CacheEntry => ({
           path: cache.path,
@@ -1019,3 +1140,57 @@ export function pruneDockerBuildCache(): Promise<number> {
 }
 
 export { findMergedInto };
+
+/** `du -a -d1 --time` over one directory: size and newest mtime of each direct child. */
+async function duChildren(dir: string): Promise<Omit<StorageDirEntry, "ignored">[]> {
+  const stdout = await new Promise<string>((resolve, reject) => {
+    execFile(
+      "du",
+      ["-a", "-d", "1", "-B1", "--time", "--time-style=+%s", "-x", dir],
+      { maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000 },
+      // du exits 1 on unreadable entries but still prints the rest.
+      (error, out) => {
+        if (out || !error) resolve(out);
+        else reject(error);
+      },
+    );
+  });
+  const rows: Omit<StorageDirEntry, "ignored">[] = [];
+  for (const line of stdout.split("\n")) {
+    const m = /^(\d+)\t(\d+)\t(.+)$/.exec(line);
+    if (!m) continue;
+    const full = m[3]!;
+    if (full === dir) continue;
+    const st = await lstat(full).catch(() => null);
+    if (!st || st.isSymbolicLink()) continue;
+    rows.push({
+      name: path.basename(full),
+      path: full,
+      bytes: Number(m[1]),
+      modifiedAt: Number(m[2]) * 1000,
+      isDir: st.isDirectory(),
+    });
+  }
+  return rows;
+}
+
+/** Which of `paths` git ignores inside `tree`. Empty when `tree` is not a git checkout. */
+async function gitIgnored(tree: string, paths: string[]): Promise<Set<string>> {
+  if (paths.length === 0) return new Set();
+  const stdout = await new Promise<string>((resolve) => {
+    const child = execFile(
+      "git",
+      ["-C", tree, "check-ignore", "--stdin", "-z"],
+      { maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS },
+      // Exit 1 means nothing is ignored.
+      (_error, out) => resolve(out ?? ""),
+    );
+    child.stdin?.end(paths.map((p) => path.relative(tree, p)).join("\0") + "\0");
+  });
+  return new Set(
+    stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((rel) => path.resolve(tree, rel)),
+  );
+}

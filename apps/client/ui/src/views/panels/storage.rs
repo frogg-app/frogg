@@ -13,6 +13,171 @@ use crate::components::{Button, ButtonKind, CountUp, Ico, Seg, Select, SelectOpt
 use crate::shell::panel_head::PanelHead;
 use crate::state::disk::{self, short, store, Block, Clean, Node, Report, Target, Worktree};
 use crate::state::{self};
+use crate::views::sessions::menus::{pointer, At, Entry, PopMenu};
+
+/// When anything under `n` last saw activity: its worktree's last activity (caches and other
+/// paths inside a worktree inherit it), the newest worktree for a project, or a session's.
+fn last_active(r: &Report, n: &Node) -> Option<f64> {
+    let path = n.path.as_deref()?;
+    let inside = |root: &str| path == root || path.starts_with(&format!("{root}/"));
+    let newest = |it: &mut dyn Iterator<Item = f64>| it.filter(|t| *t > 0.0).reduce(f64::max);
+    if n.kind == "project" {
+        return newest(
+            &mut r
+                .worktrees
+                .iter()
+                .filter(|w| w.repo_root == path)
+                .map(|w| w.last_activity_at),
+        );
+    }
+    newest(
+        &mut r
+            .worktrees
+            .iter()
+            .filter(|w| inside(&w.path))
+            .map(|w| w.last_activity_at),
+    )
+    .or_else(|| {
+        newest(
+            &mut r
+                .sessions
+                .iter()
+                .filter(|x| inside(&x.cwd))
+                .filter_map(|x| x.last_activity_at),
+        )
+    })
+}
+
+/// The node a block stands for: `…#rest` leaves (a node's loose files) map to the node.
+fn block_node(key: &str) -> Option<Node> {
+    let id = key.strip_suffix("#rest").unwrap_or(key);
+    store()
+        .nodes
+        .with(|ns| ns.iter().find(|x| x.id == id).cloned())
+}
+
+/// Newest activity for a node: a drilled folder's own mtime, else its worktree/session's.
+fn node_age(r: Option<&Report>, n: &Node) -> Option<f64> {
+    n.modified_at
+        .filter(|t| *t > 0.0)
+        .or_else(|| r.and_then(|r| last_active(r, n)))
+}
+
+/// Heatmap colour by staleness: fresh mint through amber to coral at ~6 months, log-scaled.
+fn age_colour(ms: Option<f64>) -> String {
+    let Some(ms) = ms else {
+        return "var(--faint)".into();
+    };
+    let days = ((js_sys::Date::now() - ms) / 86_400_000.0).max(0.0);
+    let t = ((days + 1.0).ln() / 181f64.ln()).clamp(0.0, 1.0);
+    if t < 0.5 {
+        format!(
+            "color-mix(in oklch, var(--amber) {:.0}%, var(--mint))",
+            t * 200.0
+        )
+    } else {
+        format!(
+            "color-mix(in oklch, var(--coral) {:.0}%, var(--amber))",
+            (t - 0.5) * 200.0
+        )
+    }
+}
+
+/// Whether a block can be listed one level deeper.
+fn drillable(n: &Node) -> bool {
+    n.path.is_some()
+        && matches!(
+            n.kind.as_str(),
+            "project" | "worktree" | "build_cache" | "dir"
+        )
+        && crate::state::config::feature(disk::FEATURE_LIST_DIR) == Some(true)
+}
+
+/// "12d ago · 24 Nov 2026".
+fn when(ms: f64) -> String {
+    let d = js_sys::Date::new(&JsValue::from_f64(ms));
+    let opts = js_sys::Object::new();
+    for (k, v) in [("day", "numeric"), ("month", "short"), ("year", "numeric")] {
+        let _ = js_sys::Reflect::set(&opts, &k.into(), &v.into());
+    }
+    let date: String = d.to_locale_date_string("en-GB", &opts).into();
+    format!("{} ago · {date}", age(ms))
+}
+
+/// What removing a node means: a cleanup target with its button label, or why it stays.
+fn node_action(
+    r: Option<&Report>,
+    n: &Node,
+    title: &str,
+) -> Result<(String, Target, bool), String> {
+    let path = n.path.clone().unwrap_or_default();
+    match n.kind.as_str() {
+        "worktree" => match r.and_then(|r| r.worktrees.iter().find(|w| w.path == path)) {
+            Some(w) if w.cleanable => Ok((
+                "Preview removal".into(),
+                Target {
+                    kind: "worktree".into(),
+                    path,
+                },
+                true,
+            )),
+            Some(w) => Err(format!(
+                "Kept: {}",
+                disk::reason_text(w.clean_blocked_reason.as_deref().unwrap_or(""))
+            )),
+            None => Err("State arrives with the finished scan.".into()),
+        },
+        "build_cache" => {
+            let busy = r
+                .and_then(|r| {
+                    r.build_caches
+                        .iter()
+                        .find(|c| c.path == path)
+                        .map(|c| c.in_use)
+                })
+                .unwrap_or(false);
+            if busy {
+                Err("In use by a live agent".into())
+            } else {
+                Ok((
+                    format!("Delete {title}"),
+                    Target {
+                        kind: "build_cache".into(),
+                        path,
+                    },
+                    false,
+                ))
+            }
+        }
+        "docker" if n.id == "docker:build_cache" => Ok((
+            "Prune build cache".into(),
+            Target {
+                kind: "docker_build_cache".into(),
+                path: "docker".into(),
+            },
+            false,
+        )),
+        "docker" => Err("Outside Frogg. Only the build cache is pruned here.".into()),
+        "dir" | "file" if n.ignored => Ok((
+            format!("Delete {title}"),
+            Target {
+                kind: "path".into(),
+                path,
+            },
+            false,
+        )),
+        "dir" | "file" => Err(
+            "Tracked by git: only ignored files (builds, deps, caches) are removed here.".into(),
+        ),
+        _ => Err(String::new()),
+    }
+}
+
+fn copy(text: String) {
+    if let Some(w) = web_sys::window() {
+        let _ = w.navigator().clipboard().write_text(&text);
+    }
+}
 
 fn pct_tone(p: f64) -> &'static str {
     if p > 0.95 {
@@ -30,8 +195,11 @@ fn age(ms: f64) -> String {
     }
     let d = ((js_sys::Date::now() - ms) / 86_400_000.0).floor();
     if d < 1.0 {
-        let h = ((js_sys::Date::now() - ms) / 3_600_000.0).floor().max(0.0);
-        format!("{h}h")
+        let mins = ((js_sys::Date::now() - ms) / 60_000.0).floor().max(0.0);
+        if mins < 60.0 {
+            return format!("{mins}m");
+        }
+        format!("{}h", (mins / 60.0).floor())
     } else {
         format!("{d}d")
     }
@@ -51,7 +219,7 @@ pub fn StoragePanel() -> impl IntoView {
         }
         untrack(|| {
             s.load_status();
-            if s.report.get().is_none() && !s.scanning.get() {
+            if s.report.get().is_none() && !s.scanning.get() && (s.mock || !s.load_cached()) {
                 s.scan(false);
             }
         });
@@ -119,17 +287,29 @@ fn ScanState() -> impl IntoView {
     let s = store();
     let label = move || {
         if s.scanning.get() {
-            match s.total.get() {
-                Some(t) if t > 0 => format!("Scanning {}%", (s.completed.get() * 100 / t).min(99)),
-                _ => "Scanning".into(),
-            }
+            scan_step_label()
         } else if s.report.with(|r| r.is_some()) {
-            "Scanned".into()
+            match s.scanned_at.get() {
+                Some(t) => format!("Scanned {} ago", age(t)),
+                None => "Scanned".into(),
+            }
         } else {
             String::new()
         }
     };
     view! { <span class="t-label sto-state" class:on=move || s.scanning.get()>{label}</span> }
+}
+
+/// What the scan is doing now, with counts: "Checking worktrees 12/80", "Measuring 40%".
+fn scan_step_label() -> String {
+    let s = store();
+    let (done, total) = (s.completed.get(), s.total.get());
+    match (s.phase.get().as_str(), total) {
+        ("discovering", Some(t)) if t > 0 => format!("Checking worktrees {}/{t}", done.min(t)),
+        ("discovering", _) => "Finding worktrees".into(),
+        (_, Some(t)) if t > 0 => format!("Measuring {}%", (done * 100 / t).min(99)),
+        _ => "Scanning".into(),
+    }
 }
 
 /// Ring gauge for the active host's disk.
@@ -346,6 +526,127 @@ fn MapView() -> impl IntoView {
     let size = use_size(el);
     let zoom = RwSignal::new(None::<String>);
     let selected = RwSignal::new(None::<String>);
+    let colour_by = RwSignal::new(
+        crate::state::storage::get_json::<String>("frogg-next:storage-colour")
+            .unwrap_or_else(|| "type".into()),
+    );
+    let drill = Callback::new(move |id: String| {
+        let id = id.strip_suffix("#rest").map(str::to_string).unwrap_or(id);
+        s.drill(id, Callback::new(move |id: String| zoom.set(Some(id))));
+    });
+    // Zoom history: back/forward buttons, mouse back/forward and Alt+←/→ move through the folders
+    // and blocks zoomed into, like a file browser.
+    let back = RwSignal::new(Vec::<Option<String>>::new());
+    let fwd = RwSignal::new(Vec::<Option<String>>::new());
+    let prev = StoredValue::new(None::<String>);
+    let nav = StoredValue::new(false);
+    Effect::new(move |_| {
+        let z = zoom.get();
+        let p = prev.get_value();
+        if p != z {
+            if !nav.get_value() {
+                back.update(|b| b.push(p));
+                fwd.update(Vec::clear);
+            }
+            nav.set_value(false);
+            prev.set_value(z);
+        }
+    });
+    let go_back = move || {
+        if let Some(z) = back.try_update(|b| b.pop()).flatten() {
+            fwd.update(|f| f.push(zoom.get_untracked()));
+            nav.set_value(true);
+            zoom.set(z);
+        }
+    };
+    let go_fwd = move || {
+        if let Some(z) = fwd.try_update(|f| f.pop()).flatten() {
+            back.update(|b| b.push(zoom.get_untracked()));
+            nav.set_value(true);
+            zoom.set(z);
+        }
+    };
+    let keys_h = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.alt_key() && ev.key() == "ArrowLeft" {
+            ev.prevent_default();
+            go_back();
+        } else if ev.alt_key() && ev.key() == "ArrowRight" {
+            ev.prevent_default();
+            go_fwd();
+        }
+    });
+    let mouse_h = window_event_listener(leptos::ev::mouseup, move |ev| match ev.button() {
+        3 => go_back(),
+        4 => go_fwd(),
+        _ => {}
+    });
+    on_cleanup(move || {
+        keys_h.remove();
+        mouse_h.remove();
+    });
+    let menu_at = RwSignal::new(None::<At>);
+    let menu_entries = Signal::derive(move || {
+        let Some(k) = selected.get() else {
+            return vec![];
+        };
+        let Some(n) = s.nodes.with(|ns| ns.iter().find(|x| x.id == k).cloned()) else {
+            return vec![];
+        };
+        let report = s.report.get();
+        let has_kids = s.nodes.with(|ns| {
+            ns.iter()
+                .any(|x| x.parent_id.as_deref() == Some(k.as_str()))
+        });
+        let mut out = vec![Entry::Head(match node_age(report.as_ref(), &n) {
+            Some(t) => format!("{} · {} · active {}", n.label, short(n.bytes), when(t)),
+            None => format!("{} · {}", n.label, short(n.bytes)),
+        })];
+        if has_kids {
+            let k2 = k.clone();
+            out.push(
+                Entry::item("Zoom in", move || zoom.set(Some(k2.clone()))).icon(Ico::Maximize2),
+            );
+        }
+        if zoom.get().is_some() {
+            out.push(Entry::item("Zoom out to host", move || zoom.set(None)).icon(Ico::Minimize2));
+        }
+        if let Some(p) = n.path.clone() {
+            out.push(Entry::item("Copy path", move || copy(p.clone())).icon(Ico::Copy));
+        }
+        let name = n.label.clone();
+        out.push(Entry::item("Copy name", move || copy(name.clone())).icon(Ico::Copy));
+        match node_action(report.as_ref(), &n, &n.label) {
+            Ok((label, t, danger)) => {
+                out.push(Entry::Sep);
+                let t2 = t.clone();
+                let picked = s.picked.with(|p| p.contains(&t));
+                out.push(
+                    Entry::item(
+                        if picked {
+                            "Unpick for cleanup"
+                        } else {
+                            "Pick for cleanup"
+                        },
+                        move || s.toggle_pick(t2.clone()),
+                    )
+                    .icon(Ico::Check)
+                    .on(picked),
+                );
+                let mut e =
+                    Entry::item(label, move || s.preview(Some(vec![t.clone()]))).icon(Ico::Trash2);
+                if danger {
+                    e = e.danger();
+                }
+                out.push(e);
+            }
+            Err(why) if !why.is_empty() => {
+                out.push(Entry::Sep);
+                out.push(Entry::Head(why));
+            }
+            Err(_) => {}
+        }
+        out
+    });
     let blocks = Memo::new(move |_| {
         let (w, h) = size.get();
         let z = zoom.get();
@@ -384,13 +685,22 @@ fn MapView() -> impl IntoView {
                 0.0
             };
         }
-        match s.total.get() {
-            Some(t) if t > 0 => s.completed.get() as f64 / t as f64 * 100.0,
-            _ => 4.0,
+        let frac = match s.total.get() {
+            Some(t) if t > 0 => s.completed.get() as f64 / t as f64,
+            _ => 0.0,
+        };
+        if s.phase.get() == "discovering" {
+            2.0 + frac * 13.0
+        } else {
+            15.0 + frac * 85.0
         }
     };
     view! {
         <div class="sto-ticker t-mono">
+            <div class="sto-nav">
+                <button class="icon-btn" title="Back (Alt+←)" disabled=move || back.with(Vec::is_empty) on:click=move |_| go_back()>"‹"</button>
+                <button class="icon-btn" title="Forward (Alt+→)" disabled=move || fwd.with(Vec::is_empty) on:click=move |_| go_fwd()>"›"</button>
+            </div>
             <div class="sto-crumbs">
                 <a on:click=move |_| zoom.set(None)>{move || state_host()}</a>
                 {move || {
@@ -403,18 +713,53 @@ fn MapView() -> impl IntoView {
                 }}
                 <span class="faint">{move || format!("  {}", short(in_view()))}</span>
             </div>
+            <div class="sto-colour">
+                <Seg
+                    options=vec![("type".into(), "Type".into()), ("age".into(), "Age".into())]
+                    value=colour_by
+                    on_change=Callback::new(move |v: String| {
+                        crate::state::storage::set_json("frogg-next:storage-colour", &v);
+                        colour_by.set(v);
+                    })
+                />
+            </div>
             <span class="sto-path faint">{move || if s.scanning.get() { ticker().map(|p| format!("{p}/…")).unwrap_or_default() } else if s.report.with(|r| r.is_some()) { "finished · cached".into() } else { String::new() }}</span>
             <span>{move || short(s.scanned.get().max(in_view()))}</span>
         </div>
         <div class="sto-prog"><i style=move || format!("width:{:.1}%", progress())></i></div>
         <div class="sto-map" node_ref=el on:click=move |_| selected.set(None)>
             <For each=move || keys.get() key=|k| k.clone() let:k>
-                <MapBlock k=k by_key=by_key selected=selected zoom=zoom />
+                <MapBlock k=k by_key=by_key selected=selected zoom=zoom menu_at=menu_at colour_by=colour_by drill=drill />
             </For>
             {move || (keys.with(|k| k.is_empty()) && !s.scanning.get() && s.report.with(|r| r.is_some()))
                 .then(|| view! { <div class="sto-map-empty faint">"Nothing measured here."</div> })}
+            {move || (keys.with(|k| k.is_empty()) && s.scanning.get()).then(|| view! {
+                <div class="sto-map-empty sto-map-wait">
+                    <span class="sto-wait-dot"></span>
+                    <b>{scan_step_label}</b>
+                    <span class="faint">
+                        {move || if s.phase.get() == "discovering" {
+                            "Reading git state for each worktree before sizes come in. Blocks appear as each one is measured."
+                        } else {
+                            "Blocks appear as each one is measured."
+                        }}
+                    </span>
+                </div>
+            })}
         </div>
+        <Show when=move || colour_by.get() == "age">
+            <div class="sto-age-legend t-mono faint">
+                <span>"modified"</span>
+                <i style=format!("background:{}", age_colour(Some(js_sys::Date::now())))></i><span>"today"</span>
+                <i style=format!("background:{}", age_colour(Some(js_sys::Date::now() - 7.0 * 86_400_000.0)))></i><span>"1w"</span>
+                <i style=format!("background:{}", age_colour(Some(js_sys::Date::now() - 30.0 * 86_400_000.0)))></i><span>"1mo"</span>
+                <i style=format!("background:{}", age_colour(Some(js_sys::Date::now() - 180.0 * 86_400_000.0)))></i><span>"6mo+"</span>
+                <i style="background:var(--faint)"></i><span>"unknown"</span>
+            </div>
+        </Show>
+        {move || s.drilling.get().map(|_| view! { <div class="sto-drilling t-mono"><span class="sto-wait-dot"></span>"Scanning inside…"</div> })}
         <SelBar selected=selected zoom=zoom in_view=Signal::derive(in_view) />
+        <PopMenu at=menu_at entries=menu_entries width=300.0 />
     }
 }
 
@@ -432,15 +777,38 @@ fn MapBlock(
     by_key: Memo<HashMap<String, Block>>,
     selected: RwSignal<Option<String>>,
     zoom: RwSignal<Option<String>>,
+    menu_at: RwSignal<Option<At>>,
+    colour_by: RwSignal<String>,
+    drill: Callback<String>,
 ) -> impl IntoView {
     let s = store();
     let key = StoredValue::new(k);
+    let active = Memo::new(move |_| {
+        let n = block_node(&key.get_value())?;
+        s.report.with(|r| node_age(r.as_ref(), &n))
+    });
+    let picked = Memo::new(move |_| {
+        if key.with_value(|k| k.ends_with("#rest")) {
+            return false;
+        }
+        let Some(n) = block_node(&key.get_value()) else {
+            return false;
+        };
+        let t = s
+            .report
+            .with(|r| node_action(r.as_ref(), &n, "").ok().map(|(_, t, _)| t));
+        t.is_some_and(|t| s.picked.with(|p| p.contains(&t)))
+    });
     let b = Memo::new(move |_| by_key.with(|m| key.with_value(|k| m.get(k).cloned())));
     let style = move || {
         let Some(b) = b.get() else {
             return "display:none".to_string();
         };
-        let colour = disk::kind_colour(&b.kind);
+        let colour = if colour_by.get() == "age" && !b.frame {
+            age_colour(active.get())
+        } else {
+            disk::kind_colour(&b.kind).to_string()
+        };
         let mix = if b.frame {
             26
         } else {
@@ -467,7 +835,9 @@ fn MapBlock(
         show_name.then(|| {
             view! {
                 <span class="sto-tb-name">{b.label.clone()}</span>
-                {show_size.then(|| view! { <s>{short(b.bytes)}</s> })}
+                {show_size.then(|| view! {
+                    <s>{short(b.bytes)}{active.get().map(|t| format!(" · {}", age(t)))}</s>
+                })}
             }
         })
     };
@@ -480,11 +850,33 @@ fn MapBlock(
             class:frame=move || b.with(|b| b.as_ref().is_some_and(|b| b.frame))
             class:sel=move || key.with_value(|k| selected.with(|s| s.as_deref() == Some(k.as_str())))
             class:scan=scanning
+            class:picked=move || picked.get()
             style=style
-            title=move || b.get().map(|b| format!("{} · {}", b.path.unwrap_or(b.label), short(b.bytes))).unwrap_or_default()
+            title=move || b.get().map(|b| {
+                let t = active.get().map(|t| format!("\nactive {}", when(t))).unwrap_or_default();
+                format!("{} · {}{t}", b.path.unwrap_or(b.label), short(b.bytes))
+            }).unwrap_or_default()
+            on:contextmenu=move |ev: web_sys::MouseEvent| {
+                ev.prevent_default();
+                ev.stop_propagation();
+                if let Some(blk) = b.get_untracked() {
+                    selected.set(Some(blk.key));
+                    menu_at.set(Some(pointer(&ev)));
+                }
+            }
             on:click=move |ev: web_sys::MouseEvent| {
                 ev.stop_propagation();
                 let Some(blk) = b.get_untracked() else { return };
+                // Ctrl/Cmd/Shift-click: add to or drop from the cleanup selection.
+                if ev.ctrl_key() || ev.meta_key() || ev.shift_key() {
+                    if let Some(n) = block_node(&blk.key).filter(|_| !blk.key.ends_with("#rest")) {
+                        match s.report.with_untracked(|r| node_action(r.as_ref(), &n, "")) {
+                            Ok((_, t, _)) => s.toggle_pick(t),
+                            Err(why) => s.error.set(Some(if why.is_empty() { format!("{} can't be removed here.", n.label) } else { format!("{}: {why}", n.label) })),
+                        }
+                    }
+                    return;
+                }
                 if blk.frame && ev.offset_y() < disk::FRAME_HEAD as i32 {
                     zoom.set(Some(blk.key));
                 } else {
@@ -493,8 +885,11 @@ fn MapBlock(
             }
             on:dblclick=move |ev: web_sys::MouseEvent| {
                 ev.stop_propagation();
-                if let Some(blk) = b.get_untracked().filter(|b| b.frame) {
+                let Some(blk) = b.get_untracked() else { return };
+                if blk.frame {
                     zoom.set(Some(blk.key));
+                } else if block_node(&blk.key).is_some_and(|n| drillable(&n)) {
+                    drill.run(blk.key);
                 }
             }
         >
@@ -516,7 +911,7 @@ fn SelBar(
             let hint = if s.scanning.get() {
                 "Measured blocks can be selected now. Double-click to zoom."
             } else {
-                "Click a block to select it. Double-click to zoom."
+                "Click to select · Ctrl-click to pick several · double-click to dive in · right-click for actions."
             };
             return view! {
                 <div class="sto-selbar cut cut-stroke">
@@ -533,36 +928,24 @@ fn SelBar(
             Some(n) => (n.label.clone(), n.path.clone().unwrap_or_default(), n.bytes),
             None => (k.clone(), String::new(), 0.0),
         };
-        let action: AnyView = match node.as_ref().map(|n| n.kind.as_str()) {
-            Some("worktree") => {
-                let w = report.as_ref().and_then(|r| r.worktrees.iter().find(|w| Some(&w.path) == node.as_ref().and_then(|n| n.path.as_ref())).cloned());
-                match w {
-                    Some(w) if w.cleanable => {
-                        let t = Target { kind: "worktree".into(), path: w.path.clone() };
-                        view! { <Button label="Preview removal" kind=ButtonKind::Danger on_press=Callback::new(move |_| s.preview(Some(vec![t.clone()]))) /> }.into_any()
-                    }
-                    Some(w) => view! { <span class="faint">{format!("Kept: {}", disk::reason_text(w.clean_blocked_reason.as_deref().unwrap_or("")))}</span> }.into_any(),
-                    None => view! { <span class="faint">"State arrives with the finished scan."</span> }.into_any(),
-                }
-            }
-            Some("build_cache") => {
-                let p = path.clone();
-                let busy = report.as_ref().and_then(|r| r.build_caches.iter().find(|c| c.path == p).map(|c| c.in_use)).unwrap_or(false);
-                if busy {
-                    view! { <span class="faint">"In use by a live agent"</span> }.into_any()
+        let active = node.as_ref().and_then(|n| node_age(report.as_ref(), n));
+        let action: AnyView = match node
+            .as_ref()
+            .map(|n| node_action(report.as_ref(), n, &title))
+        {
+            Some(Ok((label, t, danger))) => {
+                let hint = (t.kind == "build_cache")
+                    .then(|| view! { <span class="faint">"rebuilds on next run"</span> });
+                let kind = if danger {
+                    ButtonKind::Danger
                 } else {
-                    let t = Target { kind: "build_cache".into(), path: p };
-                    view! {
-                        <span class="faint">"rebuilds on next run"</span>
-                        <Button label=format!("Delete {title}") kind=ButtonKind::Primary on_press=Callback::new(move |_| s.preview(Some(vec![t.clone()]))) />
-                    }.into_any()
-                }
+                    ButtonKind::Primary
+                };
+                view! { {hint} <Button label=label kind=kind on_press=Callback::new(move |_| s.preview(Some(vec![t.clone()]))) /> }.into_any()
             }
-            Some("docker") if k == "docker:build_cache" => {
-                let t = Target { kind: "docker_build_cache".into(), path: "docker".into() };
-                view! { <Button label="Prune build cache" kind=ButtonKind::Primary on_press=Callback::new(move |_| s.preview(Some(vec![t.clone()]))) /> }.into_any()
+            Some(Err(why)) if !why.is_empty() => {
+                view! { <span class="faint">{why}</span> }.into_any()
             }
-            Some("docker") => view! { <span class="faint">"Outside Frogg. Only the build cache is pruned here."</span> }.into_any(),
             _ => {
                 let k2 = k.clone();
                 view! { <Button label="Zoom in" kind=ButtonKind::Ghost on_press=Callback::new(move |_| zoom.set(Some(k2.clone()))) /> }.into_any()
@@ -573,6 +956,7 @@ fn SelBar(
                 <b class="sto-sel-title">{title}</b>
                 <span class="t-mono faint sto-sel-path">{path}</span>
                 <span class="t-mono">{short(bytes)}</span>
+                {active.map(|t| view! { <span class="t-mono muted">{format!("active {}", when(t))}</span> })}
                 <span class="sp"></span>
                 {action}
             </div>

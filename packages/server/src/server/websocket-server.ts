@@ -2087,8 +2087,10 @@ export class VoiceAssistantWebSocketServer {
     return this.daemonRuntimeConfig?.skills ? { skillsManagement: true } : {};
   }
 
-  private storageScanFeature(): { storageScan?: true } {
-    return this.daemonRuntimeConfig?.hostResources?.scanner ? { storageScan: true } : {};
+  private storageScanFeature(): { storageScan?: true; storageListDir?: true } {
+    return this.daemonRuntimeConfig?.hostResources?.scanner
+      ? { storageScan: true, storageListDir: true }
+      : {};
   }
 
   private hostResourcesFeature(): { hostResources?: true } {

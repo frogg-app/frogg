@@ -63,6 +63,18 @@ pub fn Plugins() -> impl IntoView {
         >
             <Button label="Open Plugins" on_press=Callback::new(move |_| app.ui.set_tool(Tool::Plugins)) />
         </Banner>
+        <Section title="Frogg Development (mock)">
+            <Row
+                label="Live dev servers"
+                hint="Adds a Dev server button to each session to boot this checkout's live stack on the session's branch, and shows servers agents started."
+            >
+                <Toggle
+                    value=Signal::derive(move || crate::state::devserver::get().enabled.get())
+                    on_change=Callback::new(move |v: bool| crate::state::devserver::get().set_enabled(v))
+                    label="Frogg Development"
+                />
+            </Row>
+        </Section>
         {if supported == Some(false) {
             view! { <span class="set-muted">"Update this daemon to manage plugins."</span> }.into_any()
         } else {

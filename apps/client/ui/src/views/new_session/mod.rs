@@ -117,6 +117,16 @@ async fn load_branches(c: &DaemonClient, cwd: &str) -> Result<Vec<SelectOption>,
             })
             .unwrap_or_default());
     }
+    // Published branches first (main, frogg-next, …), local-only worktree branches after.
+    let mut details = details;
+    details.sort_by_key(|b| {
+        let name = b["name"].as_str().unwrap_or_default();
+        (
+            !matches!(name, "main" | "master" | "frogg-next"),
+            b["hasRemote"].as_bool() != Some(true),
+            name.starts_with("worktree-agent-"),
+        )
+    });
     Ok(details
         .iter()
         .filter_map(|b| {
@@ -462,15 +472,23 @@ impl Form {
 /// Last thinking option picked per provider, so the next dialog opens on it.
 const THINKING_KEY: &str = "frogg-next:new-session-thinking";
 
-fn last_thinking(provider: &str) -> Option<String> {
-    crate::state::storage::get_json::<std::collections::HashMap<String, String>>(THINKING_KEY)
-        .and_then(|m| m.get(provider).cloned())
+/// The provider's last pick, else the last pick on any provider (stored under `*`).
+fn last_thinking(provider: &str) -> Vec<String> {
+    let m =
+        crate::state::storage::get_json::<std::collections::HashMap<String, String>>(THINKING_KEY)
+            .unwrap_or_default();
+    [m.get(provider), m.get("*")]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 fn remember_thinking(provider: &str, id: &str) {
     let mut m: std::collections::HashMap<String, String> =
         crate::state::storage::get_json(THINKING_KEY).unwrap_or_default();
     m.insert(provider.to_string(), id.to_string());
+    m.insert("*".to_string(), id.to_string());
     crate::state::storage::set_json(THINKING_KEY, &m);
 }
 
@@ -520,10 +538,14 @@ fn keep_choices_valid(f: Form) {
             Some((m, o)) if !o.is_empty() => {
                 let t = f.thinking.get_untracked();
                 if !o.iter().any(|x| Some(&x.id) == t.as_ref()) {
-                    let provider = f.provider.get_untracked().unwrap_or_default();
+                    // The entry, not `f.provider`: the provider signal may not be set yet on open.
+                    let provider = untrack(|| f.entry())
+                        .map(|e| e.provider)
+                        .unwrap_or_default();
                     f.thinking.set(
                         last_thinking(&provider)
-                            .filter(|l| o.iter().any(|x| &x.id == l))
+                            .into_iter()
+                            .find(|l| o.iter().any(|x| &x.id == l))
                             .or_else(|| m.default_thinking_option_id.clone())
                             .or_else(|| {
                                 o.iter()
@@ -933,6 +955,16 @@ fn opt_signal(s: RwSignal<Option<String>>) -> Signal<String> {
     Signal::derive(move || s.get().unwrap_or_default())
 }
 
+/// Sets thinking and remembers it straight away, so a cancelled dialog still keeps the pick.
+fn thinking_set(f: Form) -> Callback<String> {
+    Callback::new(move |v: String| {
+        if let Some(e) = untrack(|| f.entry()) {
+            remember_thinking(&e.provider, &v);
+        }
+        f.thinking.set(Some(v));
+    })
+}
+
 fn opt_set(s: RwSignal<Option<String>>) -> Callback<String> {
     Callback::new(move |v: String| s.set(Some(v)))
 }
@@ -1136,7 +1168,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                             list.insert(0, SelectOption::new(base.clone(), base));
                         }
                         let placeholder = if f.branches.with(Option::is_some) { "No branches" } else { "Loading branches…" };
-                        view! { <Select options=list value=f.base on_change=Callback::new(move |v| f.base.set(v)) mono=true placeholder=placeholder /> }
+                        view! { <Select options=list value=f.base on_change=Callback::new(move |v| f.base.set(v)) mono=true searchable=true placeholder=placeholder /> }
                     }}
                 </div>
             </div>
@@ -1461,7 +1493,7 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
             <Show when=move || !thinking_options().is_empty()>
                 <Row label="Thinking" phone=phone>
                     <div class="ns-select" style=format!("width:{}", width(170))>
-                        {move || view! { <Select options=thinking_options() value=opt_signal(f.thinking) on_change=opt_set(f.thinking) /> }}
+                        {move || view! { <Select options=thinking_options() value=opt_signal(f.thinking) on_change=thinking_set(f) /> }}
                     </div>
                 </Row>
             </Show>
@@ -1566,7 +1598,7 @@ fn AgentChips(f: Form) -> impl IntoView {
         </Show>
         <Show when=move || !thinking().is_empty()>
             <div class="ns-chip-sel" title="Thinking">
-                {move || view! { <Select options=thinking() value=opt_signal(f.thinking) on_change=opt_set(f.thinking) chip=true /> }}
+                {move || view! { <Select options=thinking() value=opt_signal(f.thinking) on_change=thinking_set(f) chip=true /> }}
             </div>
         </Show>
     }

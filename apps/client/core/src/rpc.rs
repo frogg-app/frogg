@@ -2150,6 +2150,13 @@ impl DaemonClient {
             .await
     }
 
+    /// `daemon.storage.list_dir`: one level of a directory with sizes and newest mtimes
+    /// (`features.storageListDir`).
+    pub async fn storage_list_dir(&self, path: &str, timeout_ms: Option<u64>) -> Result<Value> {
+        self.storage_payload("daemon.storage.list_dir", json!({ "path": path }), timeout_ms)
+            .await
+    }
+
     /// `daemon.storage.run_cleanup` (`workspace.write`). Targets are re-validated daemon-side.
     pub async fn storage_run_cleanup(
         &self,

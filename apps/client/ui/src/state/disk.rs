@@ -16,6 +16,8 @@ use super::checkout::{detached, err_text};
 
 /// The server_info feature that gates the whole tool.
 pub const FEATURE: &str = "storageScan";
+/// Drill-down (`list_dir`) and `path` cleanup targets.
+pub const FEATURE_LIST_DIR: &str = "storageListDir";
 pub const PROGRESS: &str = "daemon.storage.scan_progress";
 const SCAN_TIMEOUT_MS: u64 = 15 * 60_000;
 const CLEAN_TIMEOUT_MS: u64 = 10 * 60_000;
@@ -51,6 +53,29 @@ pub struct Node {
     pub label: String,
     pub path: Option<String>,
     pub bytes: f64,
+    /// Drilled-in folders (`dir`): newest mtime under it, from `list_dir`.
+    pub modified_at: Option<f64>,
+    /// Drilled-in folders: git ignores it, so it can be removed as a `path` target.
+    pub ignored: bool,
+}
+
+/// One child from `daemon.storage.list_dir`.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DirEntry {
+    pub name: String,
+    pub path: String,
+    pub bytes: f64,
+    pub modified_at: f64,
+    pub is_dir: bool,
+    pub ignored: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct DirListing {
+    entries: Vec<DirEntry>,
+    error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -260,6 +285,9 @@ pub fn kind_colour(kind: &str) -> &'static str {
         "session" => "var(--amber)",
         "docker" => "var(--violet)",
         "frogg_home" => "var(--host-6)",
+        "dir" => "var(--deep)",
+        "dir_ignored" => "var(--mint)",
+        "file" => "var(--faint)",
         _ => "var(--faint)",
     }
 }
@@ -512,7 +540,9 @@ pub fn layout(nodes: &[Node], w: f64, h: f64, zoom: Option<&str>) -> Vec<Block> 
         .collect();
     t[root].kids = gi.clone();
     for n in nodes {
-        let kind = if n.kind == "worktree"
+        let kind = if n.kind == "dir" && n.ignored {
+            "dir_ignored".to_string()
+        } else if n.kind == "worktree"
             && (n.id.contains("/.claude/worktrees/") || n.id.contains("codex"))
         {
             "agent_worktree".to_string()
@@ -542,10 +572,26 @@ pub fn layout(nodes: &[Node], w: f64, h: f64, zoom: Option<&str>) -> Vec<Block> 
                 "frogg_home" => gi[3],
                 _ => gi[0],
             });
-        if n.kind == "build_cache" && parent >= gi.len() + 1 {
+        if matches!(n.kind.as_str(), "build_cache" | "dir" | "file") && parent >= gi.len() + 1 {
             t[me].inner = true;
         }
         t[parent].kids.push(me);
+    }
+    // A drilled node shows its folder listing, which already contains its caches.
+    let drilled: Vec<usize> = (gi.len() + 1..t.len())
+        .filter(|i| {
+            t[*i]
+                .kids
+                .iter()
+                .any(|k| matches!(t[*k].kind.as_str(), "dir" | "dir_ignored" | "file"))
+        })
+        .collect();
+    for i in drilled {
+        let kids = std::mem::take(&mut t[i].kids);
+        t[i].kids = kids
+            .into_iter()
+            .filter(|k| t[*k].kind != "build_cache")
+            .collect();
     }
     // Leaves for the part of a node's own bytes its inner caches don't cover.
     let real = t.len();
@@ -563,6 +609,7 @@ pub fn layout(nodes: &[Node], w: f64, h: f64, zoom: Option<&str>) -> Vec<Block> 
         if rest > 0.0 {
             let label = match t[i].kind.as_str() {
                 "project" => "checkout",
+                "dir" | "dir_ignored" => "files",
                 _ => "source",
             };
             let kind = t[i].kind.clone();
@@ -692,6 +739,7 @@ pub fn nodes_from_report(r: &Report) -> Vec<Node> {
             label: p.name.clone(),
             path: Some(p.root_path.clone()),
             bytes: p.checkout_bytes,
+            ..Default::default()
         });
     }
     let project_of = |root: &str| {
@@ -708,6 +756,7 @@ pub fn nodes_from_report(r: &Report) -> Vec<Node> {
             label: tail(&w.path).into(),
             path: Some(w.path.clone()),
             bytes: w.bytes,
+            ..Default::default()
         });
     }
     for c in &r.build_caches {
@@ -723,6 +772,7 @@ pub fn nodes_from_report(r: &Report) -> Vec<Node> {
             label: c.kind.clone(),
             path: Some(c.path.clone()),
             bytes: c.bytes,
+            ..Default::default()
         });
     }
     for s in &r.sessions {
@@ -733,6 +783,7 @@ pub fn nodes_from_report(r: &Report) -> Vec<Node> {
             label: s.title.clone().unwrap_or_else(|| s.agent_id.clone()),
             path: Some(s.cwd.clone()),
             bytes: s.record_bytes,
+            ..Default::default()
         });
     }
     if let Some(d) = &r.docker {
@@ -749,6 +800,7 @@ pub fn nodes_from_report(r: &Report) -> Vec<Node> {
                 label: label.into(),
                 path: None,
                 bytes: b,
+                ..Default::default()
             });
         }
     }
@@ -760,6 +812,7 @@ pub fn nodes_from_report(r: &Report) -> Vec<Node> {
             label: "~/.frogg".into(),
             path: None,
             bytes: r.frogg_home_bytes,
+            ..Default::default()
         });
     }
     out
@@ -841,6 +894,10 @@ pub struct Storage {
     pub clean: RwSignal<Clean>,
     /// Worktree/cache targets ticked in the tables.
     pub picked: RwSignal<Vec<Target>>,
+    /// Node being listed by `drill`.
+    pub drilling: RwSignal<Option<String>>,
+    /// When the shown report was produced (ms), fresh or from the local cache.
+    pub scanned_at: RwSignal<Option<f64>>,
     pub mock: bool,
 }
 
@@ -863,6 +920,26 @@ fn reset(s: Storage) {
     s.error.set(None);
     s.clean.set(Clean::Closed);
     s.picked.set(vec![]);
+    s.scanned_at.set(None);
+}
+
+/// The last report per host survives reloads, so reopening Storage shows it at once instead of
+/// walking the disk again; Rescan replaces it.
+fn cache_key() -> Option<String> {
+    let host = super::get().hosts.active_id.get_untracked()?;
+    Some(format!("frogg-next:storage-report:{host}"))
+}
+
+fn save_cached(report: &Value) {
+    if report.is_null() || store().mock {
+        return;
+    }
+    if let Some(key) = cache_key() {
+        super::storage::set_json(
+            &key,
+            &serde_json::json!({ "at": js_sys::Date::now(), "report": report }),
+        );
+    }
 }
 
 /// `?mock=storage` in the page URL: the tool runs on canned data with a simulated scan.
@@ -891,6 +968,8 @@ pub fn store() -> Storage {
             error: RwSignal::new(None),
             clean: RwSignal::new(Clean::Closed),
             picked: RwSignal::new(vec![]),
+            drilling: RwSignal::new(None),
+            scanned_at: RwSignal::new(None),
             mock,
         },
         reset,
@@ -992,6 +1071,7 @@ impl Storage {
                 .storage_scan(&request_id, refresh, Some(SCAN_TIMEOUT_MS))
                 .await
                 .map_err(err_text)
+                .inspect(|v| save_cached(&v["report"]))
                 .and_then(decode::<ScanResponse>);
             c.unsubscribe(sub);
             if SCAN_SEQ.with(|q| q.get()) != seq {
@@ -1016,11 +1096,29 @@ impl Storage {
         }
     }
 
+    /// Shows the last report saved for the active host, if any. True when one was loaded.
+    pub fn load_cached(self) -> bool {
+        let Some(key) = cache_key() else { return false };
+        let Some(c) = super::storage::get_json::<Value>(&key) else {
+            return false;
+        };
+        let Ok(r) = decode::<Report>(c["report"].clone()) else {
+            return false;
+        };
+        self.scanned_at.set(c["at"].as_f64());
+        self.nodes.set(vec![]);
+        self.finish(Ok(r));
+        true
+    }
+
     pub(super) fn finish(self, res: Result<Report, String>) {
         self.scanning.try_set(false);
         self.current.try_set(None);
         match res {
             Ok(r) => {
+                if self.scanning.get_untracked() || self.scanned_at.get_untracked().is_none() {
+                    self.scanned_at.try_set(Some(js_sys::Date::now()));
+                }
                 if self.nodes.with_untracked(|n| n.is_empty()) {
                     self.nodes.try_set(nodes_from_report(&r));
                 }
@@ -1123,6 +1221,57 @@ impl Storage {
         });
     }
 
+    /// Lists one level under a node's path and folds the children in as `dir`/`file` nodes,
+    /// so the map can zoom into them. Re-drilling replaces the previous listing.
+    pub fn drill(self, node_id: String, then: Callback<String>) {
+        let Some(path) = self.nodes.with_untracked(|n| {
+            n.iter()
+                .find(|x| x.id == node_id)
+                .and_then(|x| x.path.clone())
+        }) else {
+            return;
+        };
+        let Ok(c) = super::config::need() else { return };
+        self.drilling.set(Some(node_id.clone()));
+        spawn_local(async move {
+            let res = c
+                .storage_list_dir(&path, Some(CLEAN_TIMEOUT_MS))
+                .await
+                .map_err(err_text)
+                .and_then(decode::<DirListing>);
+            self.drilling.try_set(None);
+            match res {
+                Ok(l) if l.error.is_none() => {
+                    self.nodes.try_update(|ns| {
+                        ns.retain(|x| {
+                            x.parent_id.as_deref() != Some(node_id.as_str())
+                                || !matches!(x.kind.as_str(), "dir" | "file")
+                        });
+                        for e in l.entries {
+                            ns.push(Node {
+                                id: format!("dir:{}", e.path),
+                                parent_id: Some(node_id.clone()),
+                                kind: if e.is_dir { "dir" } else { "file" }.into(),
+                                label: e.name,
+                                path: Some(e.path),
+                                bytes: e.bytes,
+                                modified_at: Some(e.modified_at),
+                                ignored: e.ignored,
+                            });
+                        }
+                    });
+                    then.run(node_id);
+                }
+                Ok(l) => {
+                    self.error.try_set(l.error);
+                }
+                Err(e) => {
+                    self.error.try_set(Some(e));
+                }
+            }
+        });
+    }
+
     pub fn toggle_pick(self, t: Target) {
         self.picked
             .update(|v| match v.iter().position(|x| *x == t) {
@@ -1146,6 +1295,7 @@ mod tests {
             label: tail(id).into(),
             path: None,
             bytes,
+            ..Default::default()
         }
     }
 

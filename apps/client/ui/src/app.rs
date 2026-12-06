@@ -22,6 +22,14 @@ pub fn App() -> impl IntoView {
             app.hosts.active_id.set(Some(h));
         }
     }
+    // A dev stack names its tab after the session that launched it: "Frogg [storage, context menus]".
+    Effect::new(move |_| {
+        if let Some(t) = state::devserver::get().dev_title.get() {
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                doc.set_title(&format!("Frogg [{t}]"));
+            }
+        }
+    });
     keys::install();
     crate::shell::back::install();
     crate::shell::keyboard::install();
@@ -54,6 +62,21 @@ pub fn App() -> impl IntoView {
     .into_any()
 }
 
+/// Removes `?pair=` from the address bar, so a reload doesn't offer the same link again.
+fn drop_pair_query() {
+    let Some(w) = web_sys::window() else { return };
+    let Ok(href) = w.location().href() else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::new(&href) else {
+        return;
+    };
+    url.search_params().delete("pair");
+    if let Ok(h) = w.history() {
+        let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url.href()));
+    }
+}
+
 /// Pairing links from the launch URL (`?pair=`) and from the OS while running open the host
 /// sheet's pairing form for confirmation (ui-next `offerPairLink`).
 fn pair_links(app: state::AppState) {
@@ -68,7 +91,21 @@ fn pair_links(app: state::AppState) {
     };
     // The launch link rides in the `?pair=` query, whatever kind it is.
     if let Some(url) = native::launch().pair {
-        if native::share_text(&url).is_some() {
+        drop_pair_query();
+        // Already paired with that daemon (e.g. a dev launcher's link reopened on reload): the
+        // saved host is used as is, no confirmation sheet.
+        let known = frogg_client_core::pairing::parse_connection_offer(&url)
+            .ok()
+            .flatten()
+            .is_some_and(|o| {
+                let sid = o.server_id().to_string();
+                app.hosts.hosts.with_untracked(|hs| {
+                    hs.iter()
+                        .any(|h| h.server_id.as_deref() == Some(sid.as_str()))
+                })
+            });
+        if known {
+        } else if native::share_text(&url).is_some() {
             route(url);
         } else {
             app.ui.pair_link.set(Some(url));

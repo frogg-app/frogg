@@ -543,7 +543,7 @@
 /* ---- Popovers (menus.rs) ---- */
 .pop {
   position: fixed;
-  z-index: 80;
+  z-index: 1000;
   max-width: calc(100vw - 16px);
   max-height: min(70vh, 560px);
   overflow: auto;

@@ -162,6 +162,7 @@ import type {
   DaemonHostGetMetricsResponse,
   DaemonStorageCleanResponse,
   DaemonStorageListResponse,
+  DaemonStorageListDirResponse,
   DaemonSkillsListResponse,
   DaemonSkillsSetEnabledResponse,
   DaemonSkillsGetContentResponse,
@@ -5990,6 +5991,18 @@ export class DaemonClient {
       },
       // Sizing every worktree of every known repository is disk-bound.
       timeout: options?.timeout ?? 300_000,
+    });
+  }
+
+  /** One level of a directory with sizes and newest mtimes (features.storageListDir). */
+  async listStorageDir(
+    path: string,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<DaemonStorageListDirResponse["payload"]> {
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.storage.list_dir.response">({
+      requestId: options?.requestId,
+      message: { type: "daemon.storage.list_dir.request", path },
+      timeout: options?.timeout ?? 600_000,
     });
   }
 

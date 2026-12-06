@@ -7,6 +7,7 @@ mod chips;
 mod ci_cards;
 pub mod composer;
 mod composer_size;
+mod devserver;
 mod item;
 mod lightbox;
 mod notices;
@@ -590,6 +591,7 @@ fn ChatHead(
                     let tip = full.clone();
                     view! { <span class="t-display chat-title chat-title-reveal" title=tip>{full}</span> }
                 }}
+                <devserver::DevServerChip session=session />
                 <session_menu::SessionMenu session=session rows=rows />
             </div>
             <div class="chat-sub">

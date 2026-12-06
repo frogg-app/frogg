@@ -1900,8 +1900,21 @@ export const DaemonStorageScanRequestSchema = z.object({
 });
 export type DaemonStorageScanRequest = z.infer<typeof DaemonStorageScanRequestSchema>;
 
+/**
+ * One level of a directory for the storage map's drill-down: each child's size and the newest
+ * modification time anywhere under it. Only inside a known project, worktree or FROGG_HOME.
+ * Gated on `features.storageListDir`.
+ */
+export const DaemonStorageListDirRequestSchema = z.object({
+  type: z.literal("daemon.storage.list_dir.request"),
+  requestId: z.string(),
+  path: z.string().min(1).max(4096),
+});
+export type DaemonStorageListDirRequest = z.infer<typeof DaemonStorageListDirRequestSchema>;
+
 export const StorageCleanupTargetSchema = z.object({
-  kind: z.enum(["worktree", "build_cache", "docker_build_cache"]),
+  /** `path`: a git-ignored file or folder inside a known worktree or checkout (node_modules, target, …). */
+  kind: z.enum(["worktree", "build_cache", "docker_build_cache", "path"]),
   /** Absolute path; `"docker"` for docker_build_cache. */
   path: z.string().min(1).max(4096),
 });
@@ -4026,6 +4039,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonStorageCleanRequestSchema,
   DaemonStorageGetStatusRequestSchema,
   DaemonStorageScanRequestSchema,
+  DaemonStorageListDirRequestSchema,
   DaemonStoragePreviewCleanupRequestSchema,
   DaemonStorageRunCleanupRequestSchema,
   DaemonSkillsListRequestSchema,
@@ -4846,6 +4860,9 @@ export const ServerInfoStatusPayloadSchema = z
         // daemon.storage.get_status, .scan (+ scan_progress), .preview_cleanup and
         // .run_cleanup are available.
         storageScan: z.boolean().optional(),
+        // COMPAT(storageListDir): added in v1.6.14, remove gate after 2028-12-05.
+        // daemon.storage.list_dir is available and cleanup accepts `path` targets.
+        storageListDir: z.boolean().optional(),
         // COMPAT(archiveView): added in v1.6.14, remove gate after 2028-12-05.
         // workspace.archive.list and workspace.archive.apply are available, and
         // restore re-applies archive snapshots and runs setup.
@@ -6247,6 +6264,29 @@ export const StorageCleanupPreviewItemSchema = z.object({
   reason: z.string().nullable(),
 });
 export type StorageCleanupPreviewItem = z.infer<typeof StorageCleanupPreviewItemSchema>;
+
+export const StorageDirEntrySchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  bytes: z.number(),
+  /** Newest mtime (ms) of anything under the entry. */
+  modifiedAt: z.number(),
+  isDir: z.boolean(),
+  /** Git-ignored inside its checkout: removable as a `path` cleanup target. */
+  ignored: z.boolean(),
+});
+export type StorageDirEntry = z.infer<typeof StorageDirEntrySchema>;
+
+export const DaemonStorageListDirResponseSchema = z.object({
+  type: z.literal("daemon.storage.list_dir.response"),
+  payload: z.object({
+    requestId: z.string(),
+    path: z.string(),
+    entries: z.array(StorageDirEntrySchema),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonStorageListDirResponse = z.infer<typeof DaemonStorageListDirResponseSchema>;
 
 export const DaemonStoragePreviewCleanupResponseSchema = z.object({
   type: z.literal("daemon.storage.preview_cleanup.response"),
@@ -8731,6 +8771,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonStorageScanProgressSchema,
   DaemonStorageScanResponseSchema,
   DaemonStoragePreviewCleanupResponseSchema,
+  DaemonStorageListDirResponseSchema,
   DaemonStorageRunCleanupResponseSchema,
   DaemonSkillsListResponseSchema,
   DaemonSkillsSetEnabledResponseSchema,

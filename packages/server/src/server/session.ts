@@ -2851,6 +2851,8 @@ export class Session {
         return this.daemonSession.handleStorageGetStatusRequest(msg);
       case "daemon.storage.scan.request":
         return this.daemonSession.handleStorageScanRequest(msg);
+      case "daemon.storage.list_dir.request":
+        return this.daemonSession.handleStorageListDirRequest(msg);
       case "daemon.storage.preview_cleanup.request":
         return this.daemonSession.handleStoragePreviewCleanupRequest(msg);
       case "daemon.storage.run_cleanup.request":

@@ -373,6 +373,28 @@ export class DaemonSession {
     }
   }
 
+  async handleStorageListDirRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.storage.list_dir.request" }>,
+  ): Promise<void> {
+    try {
+      const listed = await this.storageScanner().listDir(msg.path);
+      this.host.emit({
+        type: "daemon.storage.list_dir.response",
+        payload: { requestId: msg.requestId, ...listed, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "daemon.storage.list_dir.response",
+        payload: {
+          requestId: msg.requestId,
+          path: msg.path,
+          entries: [],
+          error: errorMessage(error),
+        },
+      });
+    }
+  }
+
   async handleStoragePreviewCleanupRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.storage.preview_cleanup.request" }>,
   ): Promise<void> {

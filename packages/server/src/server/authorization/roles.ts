@@ -142,6 +142,7 @@ const INBOUND_ROLE = {
   "daemon.storage.clean.request": "operator",
   "daemon.storage.get_status.request": "viewer",
   "daemon.storage.list.request": "operator",
+  "daemon.storage.list_dir.request": "operator",
   "daemon.storage.preview_cleanup.request": "operator",
   "daemon.storage.run_cleanup.request": "operator",
   "daemon.storage.scan.request": "operator",

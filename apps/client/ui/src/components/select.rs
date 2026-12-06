@@ -32,8 +32,21 @@ pub fn Select(
     /// Compact chip look instead of a full-width field.
     #[prop(optional)]
     chip: bool,
+    /// A filter box above the list, for long lists such as branches.
+    #[prop(optional)]
+    searchable: bool,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
+    let search_ref = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        if open.get() {
+            query.set(String::new());
+            if let Some(el) = search_ref.get() {
+                let _ = el.focus();
+            }
+        }
+    });
     let options = StoredValue::new(options);
     let current = move || {
         let v = value.get();
@@ -56,11 +69,34 @@ pub fn Select(
                 <Icon ico=Ico::ChevronDown size=14.0 />
             </button>
             <Floating open=open on_close=Callback::new(move |_| open.set(false)) class="select-menu">
+                {searchable.then(|| view! {
+                    <input
+                        class="select-search field-box"
+                        node_ref=search_ref
+                        placeholder="Filter…"
+                        prop:value=move || query.get()
+                        on:input=move |e| query.set(event_target_value(&e))
+                        on:keydown=move |e| {
+                            if e.key() == "Enter" {
+                                let q = query.get_untracked().to_lowercase();
+                                let hit = options.with_value(|o| {
+                                    o.iter().find(|x| x.label.to_lowercase().contains(&q)).map(|x| x.value.clone())
+                                });
+                                if let Some(v) = hit {
+                                    open.set(false);
+                                    on_change.run(v);
+                                }
+                            }
+                        }
+                    />
+                })}
                 <div role="listbox">
                     {move || {
+                        let q = query.get().to_lowercase();
                         options
                             .get_value()
                             .into_iter()
+                            .filter(|o| q.is_empty() || o.label.to_lowercase().contains(&q))
                             .map(|o| {
                                 let v = o.value.clone();
                                 let on = o.value == value.get_untracked();
