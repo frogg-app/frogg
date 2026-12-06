@@ -1268,7 +1268,12 @@
   border-top: var(--bw) solid var(--line);
 }
 .ns-field.phone .ns-branch-row {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+}
+.ns-branch-note {
+  flex-basis: 100%;
+  text-align: right;
+  font-size: 12px;
 }
 .ns-field.phone .ns-branch-row .ns-select {
   flex: 1;
