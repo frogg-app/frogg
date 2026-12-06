@@ -1118,6 +1118,33 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       ]);
     });
 
+    it("offers package.json's dev script as a dev service when frogg.json has none", () => {
+      writeFileSync(join(repoDir, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+      writeFileSync(join(repoDir, "pnpm-lock.yaml"), "");
+      writeFileSync(
+        join(repoDir, "frogg.json"),
+        JSON.stringify({ scripts: { typecheck: { command: "tsc" } } }),
+      );
+      const configs = getScriptConfigs(loadConfigForTest(repoDir), { repoRoot: repoDir });
+      expect(configs.get("dev")).toEqual({
+        type: "service",
+        command: "pnpm run dev",
+        source: "package.json",
+      });
+      // Without a repo root only frogg.json counts.
+      expect(getScriptConfigs(loadConfigForTest(repoDir)).has("dev")).toBe(false);
+    });
+
+    it("prefers a frogg.json dev script over package.json", () => {
+      writeFileSync(join(repoDir, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+      writeFileSync(
+        join(repoDir, "frogg.json"),
+        JSON.stringify({ scripts: { "dev:live:rs": { type: "service", command: "x" } } }),
+      );
+      const configs = getScriptConfigs(loadConfigForTest(repoDir), { repoRoot: repoDir });
+      expect([...configs.keys()]).toEqual(["dev:live:rs"]);
+    });
+
     it("parses omitted script type as a plain script", async () => {
       writeFileSync(
         join(repoDir, "frogg.json"),

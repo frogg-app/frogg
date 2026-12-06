@@ -878,8 +878,16 @@
   text-decoration: underline;
 }
 .dev-chip.booting {
-  cursor: default;
   color: var(--cyan2);
+}
+.dev-chip.failed {
+  color: var(--text);
+  border-color: color-mix(in oklch, var(--coral) 60%, var(--line));
+  cursor: default;
+  position: relative;
+}
+.dev-chip.failed .dev-dot {
+  background: var(--coral);
 }
 .dev-dot {
   width: 7px;
