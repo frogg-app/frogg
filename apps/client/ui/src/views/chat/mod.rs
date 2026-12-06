@@ -154,6 +154,13 @@ pub fn Chat(
             .unwrap_or_default()
     });
     let work = subwork::SubWork::new();
+    // Tool rows settle calls the timeline left "running" once the agent is no longer working.
+    provide_context(subwork::TurnLive(Signal::derive(move || {
+        session.with(|s| {
+            s.as_ref()
+                .map(|s| matches!(s.agent.status.as_str(), "running" | "initializing"))
+        })
+    })));
 
     // Subscribe and fetch the tail whenever the host is (back) online; drop the listeners on
     // close or before the next connection's.

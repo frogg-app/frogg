@@ -8,7 +8,8 @@ use leptos::prelude::*;
 use serde_json::Value;
 
 use super::item::on_link;
-use super::subwork::{SpawnedElapsed, SpawnedLink, Status as SubStatus, SubWork};
+use super::subwork::model::tool_status;
+use super::subwork::{SpawnedElapsed, SpawnedLink, SubWork, TurnLive};
 use crate::components::{Ico, Icon, StatusGlyph};
 use crate::state::timeline::Entry;
 use crate::state::Bucket;
@@ -327,22 +328,21 @@ pub fn ToolCall(entry: ArcRwSignal<Entry>) -> impl IntoView {
     });
     // Claude leaves a Task call "running" in the timeline after its subagent settles; the
     // subagent track knows better.
+    // Once the owning agent stops working, anything still "running" is over.
     let work = use_context::<SubWork>();
+    let turn = use_context::<TurnLive>();
     let e = entry.clone();
     let status = Memo::new(move |_| {
         let raw = e.with(|e| e.str("status").unwrap_or("running").to_owned());
         if raw != "running" {
             return raw;
         }
-        let settled = sub_call
+        let sub = sub_call
             .get()
             .and_then(|c| work.and_then(|w| w.spawned(&c)))
             .map(|sub| sub.status);
-        match settled {
-            Some(SubStatus::Done) => "completed".to_owned(),
-            Some(SubStatus::Failed) => "failed".to_owned(),
-            _ => raw,
-        }
+        let live = turn.and_then(|t| t.0.get());
+        tool_status(&raw, sub, live).to_owned()
     });
     let e = entry.clone();
     let head = Memo::new(move |_| {
