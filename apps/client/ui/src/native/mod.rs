@@ -48,6 +48,7 @@
 
 pub mod alerts;
 pub mod desktop;
+pub mod scan;
 pub mod sniff;
 
 use leptos::task::spawn_local;

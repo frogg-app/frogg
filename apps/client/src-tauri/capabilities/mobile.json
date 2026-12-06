@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "Scan to pair (#125): the UI drives the barcode-scanner plugin (camera permission, scan, cancel, app settings) through invoke. Mobile only, where the plugin exists.",
+  "windows": ["*"],
+  "platforms": ["android", "iOS"],
+  "permissions": ["barcode-scanner:default"]
+}
