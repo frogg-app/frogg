@@ -10,23 +10,6 @@ use crate::state::config::{self, s};
 use crate::state::Conn;
 use crate::views::settings::kit::*;
 
-const LENGTH: &[(&str, &str)] = &[("brief", "Brief"), ("detailed", "Detailed")];
-const UPDATES: &[(&str, &str)] = &[
-    ("both", "Completions and failures"),
-    ("completions", "Completions"),
-    ("off", "Off"),
-];
-const AUDIO: &[(&str, &str)] = &[("call", "Call"), ("media", "Media")];
-const PAUSE: &[(&str, &str)] = &[
-    ("quick", "Quick"),
-    ("natural", "Natural"),
-    ("relaxed", "Relaxed"),
-];
-const BARGE: &[(&str, &str)] = &[
-    ("instant", "Instantly"),
-    ("short", "Short"),
-    ("deliberate", "Deliberate"),
-];
 const DEFAULT: &str = "__default__";
 
 /// A value from the active host's `server_info` payload by JSON pointer. Reactive on the link.
@@ -177,12 +160,6 @@ pub fn VoiceCompanion() -> impl IntoView {
             });
         }
     });
-    let speed = Signal::derive(move || {
-        prefs
-            .all
-            .with(|m| m.get("voiceSpeed").and_then(Value::as_f64))
-    });
-    let set_speed = Callback::new(move |v: Option<f64>| prefs.set("voiceSpeed", v.unwrap_or(1.0)));
     let host_hint = Signal::derive(move || {
         format!(
             "{} config.json",
@@ -198,30 +175,12 @@ pub fn VoiceCompanion() -> impl IntoView {
             <Pill text="preview" tint="amber" />
         </div>
         <Section title="">
-            <Row label="Enable Companion" hint="Talk to your sessions hands-free">
+            <Row label="Enable Companion" hint="A host companion that tracks your sessions' topics and tasks">
                 <Toggle value=on on_change=set_companion label="Enable Companion" />
             </Row>
             {move || on.get().then(|| view! { <CompanionPluginRow /> })}
             <Row label="Conversation model" hint=host_hint>
                 <ModelPicker />
-            </Row>
-            <Row label="Reply length"><PrefSeg key="replyLength" options=LENGTH /></Row>
-            <Row label="Spoken task updates"><PrefSeg key="spokenUpdates" options=UPDATES /></Row>
-            <Row label="Acknowledge tasks before working"><PrefToggle key="acknowledge" /></Row>
-            <Row label="Audio mode"><PrefSeg key="audioMode" options=AUDIO /></Row>
-            <Row label="Voice speed">
-                <NumField value=speed on_change=set_speed unit="×" min=0.5 max=2.0 step=0.1 />
-            </Row>
-            <Row label="Pause before replying"><PrefSeg key="pause" options=PAUSE /></Row>
-            <Row label="Let me interrupt by speaking"><PrefSeg key="bargeIn" options=BARGE /></Row>
-            <Row label="Animate voice graphics"><PrefToggle key="animateVoice" /></Row>
-            <Row label="Show reply text"><PrefToggle key="showReplyText" /></Row>
-            <Row label="Codex voice" hint="Experimental"><PrefToggle key="codexVoice" /></Row>
-        </Section>
-        <Section title="Spoken alerts">
-            <Row label="Auto-play spoken alerts"><PrefToggle key="autoplayAlerts" /></Row>
-            <Row label="Confirm voice replies" hint="Shows the transcript for 2 s before sending">
-                <PrefToggle key="confirmReplies" />
             </Row>
         </Section>
     }

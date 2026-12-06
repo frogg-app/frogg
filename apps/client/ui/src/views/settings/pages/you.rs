@@ -238,14 +238,11 @@ pub fn ChatComposer() -> impl IntoView {
         <Section title="Transcript">
             <Row label="Tool calls"><PrefSeg key="toolCalls" options=&[("full", "Full detail"), ("summary", "Summary")] /></Row>
             <Row label="Expand reasoning"><PrefToggle key="expandReasoning" /></Row>
-            <Row label="Chat outline" hint="Jump list of your messages at the right edge"><PrefToggle key="chatOutline" /></Row>
             <Row label="Sender in solo chats" hint="Show the device each message came from, even when only you are in the chat"><PrefToggle key="senderInSolo" /></Row>
-            <Row label="Open subagents"><PrefSeg key="subagents" options=&[("tab", "In a tab"), ("pane", "Side pane")] /></Row>
         </Section>
         <Section title="Links and files from chat">
-            <Row label="Service URLs"><PrefSeg key="serviceUrls" options=&[("ask", "Ask"), ("frogg", "In Frogg"), ("external", "External browser")] /></Row>
-            <Row label="Pull requests open in"><PrefSeg key="prLinks" options=&[("tool", "PRs & CI tool"), ("pane", "Side pane"), ("browser", "Browser")] /></Row>
-            <Row label="Downloads"><PrefSeg key="downloads" options=&[("ask", "Ask every time"), ("folder", "Save to folder")] /></Row>
+            <Row label="Service URLs"><PrefSeg key="serviceUrls" options=&[("ask", "Ask"), ("external", "Browser")] /></Row>
+            <Row label="Pull requests open in"><PrefSeg key="prLinks" options=&[("tool", "PRs & CI tool"), ("browser", "Browser")] /></Row>
             <Row label="Show hidden folders in pickers"><PrefToggle key="hiddenFolders" /></Row>
         </Section>
         <Section title="Session list">
@@ -272,35 +269,16 @@ fn SortSeg() -> impl IntoView {
     }
 }
 
-const WHERE: &[(&str, &str)] = &[("main", "Main area"), ("pane", "Side pane")];
-
 #[component]
 pub fn FilesEditor() -> impl IntoView {
     let prefs = crate::state::get().prefs;
-    let editors = vec![
-        SelectOption::new("vscode", "VS Code"),
-        SelectOption::new("cursor", "Cursor"),
-        SelectOption::new("zed", "Zed"),
-        SelectOption::new("idea", "IntelliJ IDEA"),
-        SelectOption::new("system", "System default"),
-    ];
     view! {
         <Section title="Editor">
-            <Row label="Vim keybindings"><PrefToggle key="vim" /></Row>
-            <Row label="Open files from the explorer"><PrefSeg key="openFiles" options=WHERE /></Row>
             <Row
                 label="Keep every opened file as a tab"
                 hint="Off: a single click opens a preview tab (italic) that the next click replaces; edit it or double-click its tab to keep it"
             >
                 <PrefToggle key="autoPinTabs" />
-            </Row>
-            <Row label="Open diffs"><PrefSeg key="openDiffs" options=WHERE /></Row>
-            <Row label="Default external editor">
-                <Select
-                    options=editors
-                    value=Signal::derive(move || prefs.text("externalEditor"))
-                    on_change=Callback::new(move |v: String| prefs.set("externalEditor", v))
-                />
             </Row>
         </Section>
         <Section title="Source control">
@@ -325,7 +303,6 @@ pub fn FilesEditor() -> impl IntoView {
             <Row label="Copy on select"><PrefToggle key="copyOnSelect" /></Row>
             <Row label="List terminals from every host" hint="Off: the Terminals panel lists only the active host's terminals"><PrefToggle key="terminalsAllHosts" /></Row>
             <Row label="Show terminals in the Sessions list" hint="Lists each host's terminals under its sessions, grouped by host, and hides the Terminals tool"><PrefToggle key="sessionsWithTerminals" /></Row>
-            <Row label="Legacy renderer" hint="Use only if text renders incorrectly"><PrefToggle key="legacyRenderer" /></Row>
         </Section>
     }
 }
@@ -358,7 +335,6 @@ const CHANNELS: &[(&str, &str)] = &[
     ("inbox", "Inbox"),
     ("desktop", "Desktop"),
     ("push", "Push"),
-    ("spoken", "Spoken"),
     ("sound", "Sound"),
 ];
 

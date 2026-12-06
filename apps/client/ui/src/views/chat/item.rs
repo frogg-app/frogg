@@ -13,9 +13,81 @@ use crate::components::{Ico, Icon};
 use crate::state::timeline::{sent, Entry};
 use frogg_render::markdown::HostImage;
 
-/// Links in rendered markdown open outside the app.
+/// Links in rendered markdown: service URLs (a local port) go through the Service URLs
+/// choice, pull/merge request links follow "Pull requests open in", the rest open outside.
 pub fn on_link() -> Callback<String> {
-    Callback::new(|href: String| crate::native::open_external(&href))
+    Callback::new(|href: String| match classify_link(&href) {
+        Link::Service(port) => {
+            crate::views::panels::hosts::service_url::open_service_url(&href, None, port)
+        }
+        Link::Pr if crate::state::get().prefs.get_untracked::<String>("prLinks") == "tool" => {
+            crate::state::get().ui.set_tool(crate::state::ui::Tool::Prs)
+        }
+        _ => crate::native::open_external(&href),
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum Link {
+    Service(Option<u16>),
+    Pr,
+    Other,
+}
+
+fn classify_link(href: &str) -> Link {
+    let Some(rest) = href
+        .strip_prefix("http://")
+        .or_else(|| href.strip_prefix("https://"))
+    else {
+        return Link::Other;
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || authority.starts_with('[') => {
+            (h, p.parse::<u16>().ok())
+        }
+        _ => (authority, None),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1") || host.ends_with(".localhost")
+    {
+        return Link::Service(port);
+    }
+    let segs: Vec<&str> = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .collect();
+    let is_pr = segs
+        .windows(2)
+        .any(|w| matches!(w[0], "pull" | "merge_requests") && w[1].parse::<u64>().is_ok());
+    if is_pr {
+        Link::Pr
+    } else {
+        Link::Other
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::{classify_link, Link};
+
+    #[test]
+    fn classifies_links() {
+        assert_eq!(
+            classify_link("http://localhost:3000/x"),
+            Link::Service(Some(3000))
+        );
+        assert_eq!(classify_link("http://127.0.0.1/"), Link::Service(None));
+        assert_eq!(classify_link("https://github.com/a/b/pull/12"), Link::Pr);
+        assert_eq!(
+            classify_link("https://gitlab.com/a/b/-/merge_requests/3#n"),
+            Link::Pr
+        );
+        assert_eq!(classify_link("https://example.com/pull/x"), Link::Other);
+        assert_eq!(classify_link("mailto:a@b.c"), Link::Other);
+    }
 }
 
 #[component]
@@ -55,7 +127,11 @@ pub fn TimelineItem(
         }
         .into_any(),
         "reasoning" => {
-            let open = RwSignal::new(false);
+            let open = RwSignal::new(
+                crate::state::get()
+                    .prefs
+                    .get_untracked::<bool>("expandReasoning"),
+            );
             view! {
                 <button
                     class="tl-reasoning"

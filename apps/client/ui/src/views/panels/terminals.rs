@@ -586,6 +586,21 @@ pub fn TerminalSurface(terminal_id: String) -> impl IntoView {
             }
             on:dragleave=move |_| over.set(false)
             on:drop=on_drop
+            on:mouseup=move |_| {
+                // Settings → Terminal → Copy on select.
+                if !state::get().prefs.flag("copyOnSelect") {
+                    return;
+                }
+                let text = web_sys::window()
+                    .and_then(|w| w.get_selection().ok().flatten())
+                    .and_then(|s| s.to_string().as_string())
+                    .unwrap_or_default();
+                if !text.is_empty() {
+                    leptos::task::spawn_local(async move {
+                        let _ = crate::native::clipboard_write(&text).await;
+                    });
+                }
+            }
         >
             <Terminal handle=handle on_input=on_input on_resize=on_resize autofocus=true />
             {move || app.viewport.phone().then(|| view! { <KeyBar ctrl=ctrl send=Callback::new(send) /> })}
