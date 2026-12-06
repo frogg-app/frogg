@@ -87,6 +87,7 @@ const INBOUND_ROLE = {
   "chat/read": "viewer",
   "chat/wait": "viewer",
   "checkout.ci.download_job_log.request": "operator",
+  "checkout.ci.get_job_log_tail.request": "viewer",
   "checkout.ci.list_runs.request": "viewer",
   "checkout.ci.unwatch_runs.request": "viewer",
   "checkout.ci.watch_runs.request": "viewer",

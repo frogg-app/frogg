@@ -3,7 +3,10 @@ import type {
   ProviderAccountExportBundle,
   ProviderAccountPreferences,
 } from "@frogg/protocol/provider-accounts";
-import { CLIENT_CAPS, type ClientCapability } from "@frogg/protocol/client-capabilities";
+import {
+  CLIENT_CAPS,
+  type ClientCapability,
+} from "@frogg/protocol/client-capabilities";
 import type { AgentAttentionNotificationPayload } from "@frogg/protocol/agent-attention-notification";
 import type {
   DeviceRole,
@@ -31,13 +34,15 @@ type AuthDeviceRevokePayload = AuthDeviceRevokeResponse["payload"];
 type AuthDeviceSetRolePayload = AuthDeviceSetRoleResponse["payload"];
 type AuthPairingCodeCreatePayload = AuthPairingCodeCreateResponse["payload"];
 type AuthPairingRequestListPayload = AuthPairingRequestListResponse["payload"];
-type AuthPairingRequestDecidePayload = AuthPairingRequestDecideResponse["payload"];
+type AuthPairingRequestDecidePayload =
+  AuthPairingRequestDecideResponse["payload"];
 type AuthSettingsGetPayload = AuthSettingsGetResponse["payload"];
 type AuthSettingsUpdatePayload = AuthSettingsUpdateResponse["payload"];
 type AuthPasswordSetPayload = AuthPasswordSetResponse["payload"];
 type PresenceReportPayload = PresenceReportResponse["payload"];
 type PresenceGetPayload = PresenceGetResponse["payload"];
-type PresenceListConnectionsPayload = PresenceListConnectionsResponse["payload"];
+type PresenceListConnectionsPayload =
+  PresenceListConnectionsResponse["payload"];
 import {
   AgentCreateFailedStatusPayloadSchema,
   AgentCreatedStatusPayloadSchema,
@@ -105,6 +110,7 @@ import type {
   CheckoutCiUnwatchRunsResponse,
   CheckoutStreamsGetGraphResponse,
   CheckoutCiDownloadJobLogResponse,
+  CheckoutCiGetJobLogTailResponse,
   CheckoutGithubSetAutoMergeResponse,
   CheckoutForgeGetCheckDetailsResponse,
   CheckoutGithubGetCheckDetailsResponse,
@@ -237,17 +243,22 @@ import {
   normalizeProviderSnapshotUpdateMessage,
   normalizeProvidersSnapshotPayload,
 } from "./compat/normalize-provider-models.js";
-import { TerminalStreamRouter, type TerminalStreamEvent } from "./terminal-stream-router.js";
+import {
+  TerminalStreamRouter,
+  type TerminalStreamEvent,
+} from "./terminal-stream-router.js";
 import type {
   BrowserAutomationExecuteRequest,
   BrowserAutomationExecuteResponse,
 } from "@frogg/protocol/browser-automation/rpc-schemas";
 
-export type DaemonDevDaemonStatusPayload = DaemonDevDaemonGetStatusResponse["payload"];
+export type DaemonDevDaemonStatusPayload =
+  DaemonDevDaemonGetStatusResponse["payload"];
 /** Web client status; every web client action answers with it and its own `error`. */
 export type DaemonWebUiStatusPayload = DaemonWebUiGetStatusResponse["payload"];
 /** Start/stop of the development daemon: `error` is null on success. */
-export type DaemonControlResultPayload = DaemonDevDaemonStartResponse["payload"];
+export type DaemonControlResultPayload =
+  DaemonDevDaemonStartResponse["payload"];
 
 export interface Logger {
   debug(obj: object, msg?: string): void;
@@ -293,13 +304,19 @@ function normalizePassword(value: string | undefined): string | null {
   return value.length > 0 ? value : null;
 }
 
-function extractCorrelatedResponseIdentity(input: unknown): CorrelatedResponseIdentity | null {
+function extractCorrelatedResponseIdentity(
+  input: unknown
+): CorrelatedResponseIdentity | null {
   if (!input || typeof input !== "object") {
     return null;
   }
 
   const envelope = input as { type?: unknown; message?: unknown };
-  if (envelope.type !== "session" || !envelope.message || typeof envelope.message !== "object") {
+  if (
+    envelope.type !== "session" ||
+    !envelope.message ||
+    typeof envelope.message !== "object"
+  ) {
     return null;
   }
 
@@ -380,21 +397,33 @@ export type DaemonEvent =
   | {
       type: "agent_update";
       agentId: string;
-      payload: Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"];
+      payload: Extract<
+        SessionOutboundMessage,
+        { type: "agent_update" }
+      >["payload"];
     }
   | {
       type: "workspace_update";
       workspaceId: string;
-      payload: Extract<SessionOutboundMessage, { type: "workspace_update" }>["payload"];
+      payload: Extract<
+        SessionOutboundMessage,
+        { type: "workspace_update" }
+      >["payload"];
     }
   | {
       type: "project.update";
-      payload: Extract<SessionOutboundMessage, { type: "project.update" }>["payload"];
+      payload: Extract<
+        SessionOutboundMessage,
+        { type: "project.update" }
+      >["payload"];
     }
   | {
       type: "workspace_setup_progress";
       workspaceId: string;
-      payload: Extract<SessionOutboundMessage, { type: "workspace_setup_progress" }>["payload"];
+      payload: Extract<
+        SessionOutboundMessage,
+        { type: "workspace_setup_progress" }
+      >["payload"];
     }
   | {
       type: "agent_stream";
@@ -419,13 +448,18 @@ export type DaemonEvent =
     }
   | {
       type: "providers_snapshot_update";
-      payload: Extract<SessionOutboundMessage, { type: "providers_snapshot_update" }>["payload"];
+      payload: Extract<
+        SessionOutboundMessage,
+        { type: "providers_snapshot_update" }
+      >["payload"];
     }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
-export type BrowserAutomationExecuteRequestMessage = BrowserAutomationExecuteRequest;
-export type BrowserAutomationExecuteResponseMessage = BrowserAutomationExecuteResponse;
+export type BrowserAutomationExecuteRequestMessage =
+  BrowserAutomationExecuteRequest;
+export type BrowserAutomationExecuteResponseMessage =
+  BrowserAutomationExecuteResponse;
 
 export interface DaemonClientConfig {
   url: string;
@@ -489,7 +523,9 @@ export interface AgentAttentionRequiredNotification {
   notification?: AgentAttentionNotificationPayload;
 }
 
-type AgentConfigOverrides = Partial<Omit<AgentSessionConfig, "provider" | "cwd">>;
+type AgentConfigOverrides = Partial<
+  Omit<AgentSessionConfig, "provider" | "cwd">
+>;
 
 export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   config?: AgentSessionConfig;
@@ -515,17 +551,18 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   onBehalfOf?: CreateAgentRequestMessage["onBehalfOf"];
 }
 
-export interface CreateFroggWorktreeInput extends Pick<
-  CreateFroggWorktreeRequest,
-  | "cwd"
-  | "projectId"
-  | "worktreeSlug"
-  | "firstAgentContext"
-  | "refName"
-  | "action"
-  | "checkoutSource"
-  | "githubPrNumber"
-> {}
+export interface CreateFroggWorktreeInput
+  extends Pick<
+    CreateFroggWorktreeRequest,
+    | "cwd"
+    | "projectId"
+    | "worktreeSlug"
+    | "firstAgentContext"
+    | "refName"
+    | "action"
+    | "checkoutSource"
+    | "githubPrNumber"
+  > {}
 
 type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
 type SubscribeCheckoutDiffPayload = Extract<
@@ -541,7 +578,8 @@ type CheckoutPushPayload = CheckoutPushResponse["payload"];
 type CheckoutRefreshPayload = CheckoutRefreshResponse["payload"];
 type CheckoutPrCreatePayload = CheckoutPrCreateResponse["payload"];
 type CheckoutPrMergePayload = CheckoutPrMergeResponse["payload"];
-type CheckoutForgeSetAutoMergePayload = CheckoutForgeSetAutoMergeResponse["payload"];
+type CheckoutForgeSetAutoMergePayload =
+  CheckoutForgeSetAutoMergeResponse["payload"];
 
 /** A plugins.* RPC that answered with `payload.error`. `code` is one of the contract codes. */
 export class PluginRequestError extends Error {
@@ -555,9 +593,9 @@ export class PluginRequestError extends Error {
   }
 }
 
-function unwrapPluginPayload<T extends { requestId: string; error: PluginError | null }>(
-  payload: T,
-): Omit<T, "requestId" | "error"> {
+function unwrapPluginPayload<
+  T extends { requestId: string; error: PluginError | null }
+>(payload: T): Omit<T, "requestId" | "error"> {
   if (payload.error) {
     throw new PluginRequestError(payload.error);
   }
@@ -577,15 +615,22 @@ export type {
 };
 export type CheckoutCiListRunsPayload = CheckoutCiListRunsResponse["payload"];
 export type CheckoutCiWatchRunsPayload = CheckoutCiWatchRunsResponse["payload"];
-export type CheckoutCiUnwatchRunsPayload = CheckoutCiUnwatchRunsResponse["payload"];
-export type CheckoutStreamsGetGraphPayload = CheckoutStreamsGetGraphResponse["payload"];
-type CheckoutGithubSetAutoMergePayload = CheckoutGithubSetAutoMergeResponse["payload"];
-type CheckoutForgeGetCheckDetailsPayload = CheckoutForgeGetCheckDetailsResponse["payload"];
-type CheckoutGithubGetCheckDetailsPayload = CheckoutGithubGetCheckDetailsResponse["payload"];
+export type CheckoutCiUnwatchRunsPayload =
+  CheckoutCiUnwatchRunsResponse["payload"];
+export type CheckoutStreamsGetGraphPayload =
+  CheckoutStreamsGetGraphResponse["payload"];
+type CheckoutGithubSetAutoMergePayload =
+  CheckoutGithubSetAutoMergeResponse["payload"];
+type CheckoutForgeGetCheckDetailsPayload =
+  CheckoutForgeGetCheckDetailsResponse["payload"];
+type CheckoutGithubGetCheckDetailsPayload =
+  CheckoutGithubGetCheckDetailsResponse["payload"];
 type CheckoutPrStatusPayload = CheckoutPrStatusResponse["payload"];
 type PullRequestTimelinePayload = PullRequestTimelineResponse["payload"];
 type CheckoutSwitchBranchPayload = CheckoutSwitchBranchResponse["payload"];
-export type RenameBranchResult = z.infer<typeof CheckoutRenameBranchResponseSchema>["payload"];
+export type RenameBranchResult = z.infer<
+  typeof CheckoutRenameBranchResponseSchema
+>["payload"];
 type StashSavePayload = StashSaveResponse["payload"];
 type StashPopPayload = StashPopResponse["payload"];
 type StashListPayload = StashListResponse["payload"];
@@ -605,7 +650,9 @@ type WorkspaceCreatePayload = Extract<
   { type: "workspace.create.response" }
 >["payload"];
 type FileExplorerPayload = FileExplorerResponse["payload"];
-export type FileExplorerDirectoryPayload = NonNullable<FileExplorerPayload["directory"]>;
+export type FileExplorerDirectoryPayload = NonNullable<
+  FileExplorerPayload["directory"]
+>;
 type LegacyFileExplorerFilePayload = NonNullable<FileExplorerPayload["file"]>;
 export interface FileReadResult {
   bytes: Uint8Array;
@@ -639,30 +686,45 @@ export interface FileUploadStreamInput {
 }
 type FileDownloadTokenPayload = FileDownloadTokenResponse["payload"];
 type DirectoryZipPayload = DirectoryZipResponse["payload"];
-type ListProviderFeaturesPayload = ListProviderFeaturesResponseMessage["payload"];
+type ListProviderFeaturesPayload =
+  ListProviderFeaturesResponseMessage["payload"];
 type ListProviderModelsPayload = ListProviderModelsResponseMessage["payload"];
 type ListProviderModesPayload = ListProviderModesResponseMessage["payload"];
 type ListAvailableProvidersPayload = ListAvailableProvidersResponse["payload"];
-type GetProvidersSnapshotPayload = GetProvidersSnapshotResponseMessage["payload"];
-type RefreshProvidersSnapshotPayload = RefreshProvidersSnapshotResponseMessage["payload"];
+type GetProvidersSnapshotPayload =
+  GetProvidersSnapshotResponseMessage["payload"];
+type RefreshProvidersSnapshotPayload =
+  RefreshProvidersSnapshotResponseMessage["payload"];
 type ProviderDiagnosticPayload = ProviderDiagnosticResponseMessage["payload"];
 type ProviderUsageListPayload = ProviderUsageListResponseMessage["payload"];
 type ProviderUpdateCheckPayload = ProviderUpdateCheckResponseMessage["payload"];
-type ProviderUpdateInstallPayload = ProviderUpdateInstallResponseMessage["payload"];
-type ProviderUpdateSetPreferencesPayload = ProviderUpdateSetPreferencesResponseMessage["payload"];
+type ProviderUpdateInstallPayload =
+  ProviderUpdateInstallResponseMessage["payload"];
+type ProviderUpdateSetPreferencesPayload =
+  ProviderUpdateSetPreferencesResponseMessage["payload"];
 type ProviderAccountListPayload = ProviderAccountListResponseMessage["payload"];
-type ProviderClaudePluginsListPayload = ProviderClaudePluginsListResponseMessage["payload"];
-type ProviderAccountCreatePayload = ProviderAccountCreateResponseMessage["payload"];
-type ProviderAccountDeletePayload = ProviderAccountDeleteResponseMessage["payload"];
-type ProviderAccountSetActivePayload = ProviderAccountSetActiveResponseMessage["payload"];
-type ProviderAccountRenamePayload = ProviderAccountRenameResponseMessage["payload"];
-type ProviderAccountSetEnabledPayload = ProviderAccountSetEnabledResponseMessage["payload"];
-type ProviderAccountSignOutPayload = ProviderAccountSignOutResponseMessage["payload"];
-type ProviderAccountExportPayload = ProviderAccountExportResponseMessage["payload"];
-type ProviderAccountImportPayload = ProviderAccountImportResponseMessage["payload"];
+type ProviderClaudePluginsListPayload =
+  ProviderClaudePluginsListResponseMessage["payload"];
+type ProviderAccountCreatePayload =
+  ProviderAccountCreateResponseMessage["payload"];
+type ProviderAccountDeletePayload =
+  ProviderAccountDeleteResponseMessage["payload"];
+type ProviderAccountSetActivePayload =
+  ProviderAccountSetActiveResponseMessage["payload"];
+type ProviderAccountRenamePayload =
+  ProviderAccountRenameResponseMessage["payload"];
+type ProviderAccountSetEnabledPayload =
+  ProviderAccountSetEnabledResponseMessage["payload"];
+type ProviderAccountSignOutPayload =
+  ProviderAccountSignOutResponseMessage["payload"];
+type ProviderAccountExportPayload =
+  ProviderAccountExportResponseMessage["payload"];
+type ProviderAccountImportPayload =
+  ProviderAccountImportResponseMessage["payload"];
 type ProviderAccountSetAllowedModelsPayload =
   ProviderAccountSetAllowedModelsResponseMessage["payload"];
-type ProviderAccountSetPreferencesPayload = ProviderAccountSetPreferencesResponseMessage["payload"];
+type ProviderAccountSetPreferencesPayload =
+  ProviderAccountSetPreferencesResponseMessage["payload"];
 type DaemonStatusPayload = DaemonGetStatusResponse["payload"];
 type DaemonHostMetricsPayload = DaemonHostGetMetricsResponse["payload"];
 type DaemonStorageListPayload = DaemonStorageListResponse["payload"];
@@ -672,8 +734,12 @@ type DaemonSkillsGetContentPayload = DaemonSkillsGetContentResponse["payload"];
 type DaemonStorageCleanPayload = DaemonStorageCleanResponse["payload"];
 type DaemonPairingOfferPayload = DaemonGetPairingOfferResponse["payload"];
 type DaemonSecurityPosturePayload = DaemonGetSecurityPostureResponse["payload"];
-type DaemonSecurityAcknowledgePayload = DaemonSetSecurityFindingAcknowledgedResponse["payload"];
-type CheckoutCiDownloadJobLogPayload = CheckoutCiDownloadJobLogResponse["payload"];
+type DaemonSecurityAcknowledgePayload =
+  DaemonSetSecurityFindingAcknowledgedResponse["payload"];
+type CheckoutCiDownloadJobLogPayload =
+  CheckoutCiDownloadJobLogResponse["payload"];
+type CheckoutCiGetJobLogTailPayload =
+  CheckoutCiGetJobLogTailResponse["payload"];
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
   SessionOutboundMessage,
@@ -712,17 +778,25 @@ type DictationFinishAcceptedPayload = Extract<
 type AgentPermissionResolvedPayload = AgentPermissionResolvedMessage["payload"];
 type ListTerminalsPayload = ListTerminalsResponse["payload"];
 type CreateTerminalPayload = CreateTerminalResponse["payload"];
-export type RenameTerminalResult = z.infer<typeof RenameTerminalResponseSchema>["payload"];
+export type RenameTerminalResult = z.infer<
+  typeof RenameTerminalResponseSchema
+>["payload"];
 type SubscribeTerminalPayload = SubscribeTerminalResponse["payload"];
 type CloseItemsPayload = CloseItemsResponse["payload"];
 type KillTerminalPayload = KillTerminalResponse["payload"];
 type CaptureTerminalPayload = CaptureTerminalResponse["payload"];
-export type FetchAgentTimelinePayload = FetchAgentTimelineResponseMessage["payload"];
-export type AgentForkContextPayload = AgentForkContextResponseMessage["payload"];
+export type FetchAgentTimelinePayload =
+  FetchAgentTimelineResponseMessage["payload"];
+export type AgentForkContextPayload =
+  AgentForkContextResponseMessage["payload"];
 
-export type FetchAgentTimelineDirection = FetchAgentTimelinePayload["direction"];
-export type FetchAgentTimelineProjection = FetchAgentTimelinePayload["projection"];
-export type FetchAgentTimelineCursor = NonNullable<FetchAgentTimelinePayload["startCursor"]>;
+export type FetchAgentTimelineDirection =
+  FetchAgentTimelinePayload["direction"];
+export type FetchAgentTimelineProjection =
+  FetchAgentTimelinePayload["projection"];
+export type FetchAgentTimelineCursor = NonNullable<
+  FetchAgentTimelinePayload["startCursor"]
+>;
 export interface FetchAgentOptions {
   agentId: string;
   requestId?: string;
@@ -769,7 +843,7 @@ export interface FetchProviderSubagentTimelineOptions {
 // 2026-12-29 once SDK callers have migrated to object parameters.
 function normalizeFetchAgentOptions(
   input: FetchAgentOptions | string,
-  legacyOptions?: LegacyFetchAgentOptions | string,
+  legacyOptions?: LegacyFetchAgentOptions | string
 ): FetchAgentOptions {
   if (typeof input !== "string") {
     return input;
@@ -782,7 +856,7 @@ function normalizeFetchAgentOptions(
 
 function normalizeListCommandsOptions(
   input: ListCommandsOptions | string,
-  legacyOptions?: LegacyListCommandsOptions | string,
+  legacyOptions?: LegacyListCommandsOptions | string
 ): ListCommandsOptions {
   if (typeof input !== "string") {
     return input;
@@ -798,9 +872,15 @@ export interface AgentForkContextOptions {
   requestId?: string;
 }
 
-type AgentRefreshedStatusPayload = z.infer<typeof AgentRefreshedStatusPayloadSchema>;
-type RestartRequestedStatusPayload = z.infer<typeof RestartRequestedStatusPayloadSchema>;
-type ShutdownRequestedStatusPayload = z.infer<typeof ShutdownRequestedStatusPayloadSchema>;
+type AgentRefreshedStatusPayload = z.infer<
+  typeof AgentRefreshedStatusPayloadSchema
+>;
+type RestartRequestedStatusPayload = z.infer<
+  typeof RestartRequestedStatusPayloadSchema
+>;
+type ShutdownRequestedStatusPayload = z.infer<
+  typeof ShutdownRequestedStatusPayloadSchema
+>;
 export interface ShutdownServerOptions {
   requestId?: string;
   timeout?: number;
@@ -818,8 +898,14 @@ type FetchAgentsPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_agents_response" }
 >["payload"];
-type FetchAgentsRequest = Extract<SessionInboundMessage, { type: "fetch_agents_request" }>;
-export type FetchAgentsOptions = Omit<FetchAgentsRequest, "type" | "requestId"> & {
+type FetchAgentsRequest = Extract<
+  SessionInboundMessage,
+  { type: "fetch_agents_request" }
+>;
+export type FetchAgentsOptions = Omit<
+  FetchAgentsRequest,
+  "type" | "requestId"
+> & {
   requestId?: string;
   timeout?: number;
 };
@@ -833,10 +919,14 @@ type FetchAgentHistoryRequest = Extract<
   SessionInboundMessage,
   { type: "fetch_agent_history_request" }
 >;
-export type FetchAgentHistoryOptions = Omit<FetchAgentHistoryRequest, "type" | "requestId"> & {
+export type FetchAgentHistoryOptions = Omit<
+  FetchAgentHistoryRequest,
+  "type" | "requestId"
+> & {
   requestId?: string;
 };
-export type FetchAgentHistoryEntry = FetchAgentHistoryPayload["entries"][number];
+export type FetchAgentHistoryEntry =
+  FetchAgentHistoryPayload["entries"][number];
 export type FetchAgentHistoryPageInfo = FetchAgentHistoryPayload["pageInfo"];
 type FetchRecentProviderSessionsPayload = Extract<
   SessionOutboundMessage,
@@ -852,13 +942,20 @@ export type FetchRecentProviderSessionsOptions = Omit<
 > & {
   requestId?: string;
 };
-export type FetchRecentProviderSessionEntry = FetchRecentProviderSessionsPayload["entries"][number];
+export type FetchRecentProviderSessionEntry =
+  FetchRecentProviderSessionsPayload["entries"][number];
 type FetchWorkspacesPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
 >["payload"];
-type FetchWorkspacesRequest = Extract<SessionInboundMessage, { type: "fetch_workspaces_request" }>;
-export type FetchWorkspacesOptions = Omit<FetchWorkspacesRequest, "type" | "requestId"> & {
+type FetchWorkspacesRequest = Extract<
+  SessionInboundMessage,
+  { type: "fetch_workspaces_request" }
+>;
+export type FetchWorkspacesOptions = Omit<
+  FetchWorkspacesRequest,
+  "type" | "requestId"
+> & {
   requestId?: string;
 };
 export type FetchWorkspacesEntry = FetchWorkspacesPayload["entries"][number];
@@ -897,13 +994,14 @@ type ProjectTodoRequest<T extends `project.todo.${string}.request`> = Omit<
   Extract<SessionInboundMessage, { type: T }>,
   "type" | "requestId"
 > & { requestId?: string };
-type ProjectTodoResponsePayload<T extends `project.todo.${string}.response`> = Extract<
-  SessionOutboundMessage,
-  { type: T }
->["payload"];
-export type ProjectTodoListPayload = ProjectTodoResponsePayload<"project.todo.list.response">;
-export type ProjectTodoItemPayload = ProjectTodoResponsePayload<"project.todo.get.response">;
-export type ProjectTodoDeletePayload = ProjectTodoResponsePayload<"project.todo.delete.response">;
+type ProjectTodoResponsePayload<T extends `project.todo.${string}.response`> =
+  Extract<SessionOutboundMessage, { type: T }>["payload"];
+export type ProjectTodoListPayload =
+  ProjectTodoResponsePayload<"project.todo.list.response">;
+export type ProjectTodoItemPayload =
+  ProjectTodoResponsePayload<"project.todo.get.response">;
+export type ProjectTodoDeletePayload =
+  ProjectTodoResponsePayload<"project.todo.delete.response">;
 export type ProjectTodoUnsubscribePayload =
   ProjectTodoResponsePayload<"project.todo.unsubscribe.response">;
 export type ProjectTodoChangedPayload = Extract<
@@ -914,8 +1012,14 @@ export type ProjectListPayload = Extract<
   SessionOutboundMessage,
   { type: "project.list.response" }
 >["payload"];
-type ProjectListRequest = Extract<SessionInboundMessage, { type: "project.list.request" }>;
-export type ProjectListOptions = Omit<ProjectListRequest, "type" | "requestId"> & {
+type ProjectListRequest = Extract<
+  SessionInboundMessage,
+  { type: "project.list.request" }
+>;
+export type ProjectListOptions = Omit<
+  ProjectListRequest,
+  "type" | "requestId"
+> & {
   requestId?: string;
 };
 export interface RenameBranchInput {
@@ -930,12 +1034,14 @@ export interface RenameTerminalInput {
 }
 type OpenProjectPayload = OpenProjectResponseMessage["payload"];
 type ProjectAddPayload = ProjectAddResponse["payload"];
-export type ProjectCreateDirectoryPayload = ProjectCreateDirectoryResponse["payload"];
+export type ProjectCreateDirectoryPayload =
+  ProjectCreateDirectoryResponse["payload"];
 export type WorkspaceGithubSearchRepositoriesPayload =
   WorkspaceGithubSearchRepositoriesResponse["payload"];
 type ProjectGithubClonePayload = ProjectGithubCloneResponse["payload"];
 type ArchiveWorkspacePayload = ArchiveWorkspaceResponseMessage["payload"];
-type WorkspaceSetupStatusPayload = WorkspaceSetupStatusResponseMessage["payload"];
+type WorkspaceSetupStatusPayload =
+  WorkspaceSetupStatusResponseMessage["payload"];
 
 export interface FetchAgentResult {
   agent: AgentSnapshotPayload;
@@ -990,7 +1096,9 @@ interface BinaryFileTransferState extends PendingBinaryFileRead {
   chunks: Uint8Array[];
 }
 
-type RpcWaitResult<T> = { kind: "ok"; value: T } | { kind: "error"; error: DaemonRpcError };
+type RpcWaitResult<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "error"; error: DaemonRpcError };
 type GetDaemonConfigResponse = Extract<
   SessionOutboundMessage,
   { type: "get_daemon_config_response" }
@@ -1014,7 +1122,12 @@ class DaemonRpcError extends Error {
   readonly requestType?: string;
   readonly code?: string;
 
-  constructor(params: { requestId: string; error: string; requestType?: string; code?: string }) {
+  constructor(params: {
+    requestId: string;
+    error: string;
+    requestType?: string;
+    code?: string;
+  }) {
     const parts = [params.error];
     if (params.requestType) parts.push(`requestType=${params.requestType}`);
     if (params.code) parts.push(`code=${params.code}`);
@@ -1031,7 +1144,11 @@ export class CompanionMessageRejectedError extends Error {
   readonly reasonCode: string | null;
 
   constructor(params: { reasonCode: string | null }) {
-    super(`Companion rejected the message${params.reasonCode ? ` (${params.reasonCode})` : ""}`);
+    super(
+      `Companion rejected the message${
+        params.reasonCode ? ` (${params.reasonCode})` : ""
+      }`
+    );
     this.name = "CompanionMessageRejectedError";
     this.reasonCode = params.reasonCode;
   }
@@ -1058,7 +1175,11 @@ class PingTimeoutError extends Error {
   }
 }
 
-function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error {
+function toTimeoutError(
+  error: unknown,
+  label: string,
+  timeoutMs: number
+): Error {
   if (error instanceof PingTimeoutError) {
     return new Error(`${label} timed out (${timeoutMs}ms)`);
   }
@@ -1083,12 +1204,16 @@ const LIVENESS_FAILURE_RECONNECT_THRESHOLD = 2;
 
 /** Default timeout for waiting for connection before sending queued messages */
 const DEFAULT_SEND_QUEUE_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
-const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
+const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS =
+  DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
 
 function isWaiterTimeoutError(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith("Timeout waiting for message");
+  return (
+    error instanceof Error &&
+    error.message.startsWith("Timeout waiting for message")
+  );
 }
 
 function normalizeClientId(value: unknown): string | null {
@@ -1108,7 +1233,9 @@ function decodeBase64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
-function legacyExplorerFileToBytes(file: LegacyFileExplorerFilePayload): FileReadResult {
+function legacyExplorerFileToBytes(
+  file: LegacyFileExplorerFilePayload
+): FileReadResult {
   let bytes: Uint8Array;
   if (file.encoding === "base64" && file.content) {
     bytes = decodeBase64ToBytes(file.content);
@@ -1129,11 +1256,18 @@ function legacyExplorerFileToBytes(file: LegacyFileExplorerFilePayload): FileRea
   };
 }
 
-function binaryFileKind(mime: string, encoding: string): FileReadResult["kind"] {
+function binaryFileKind(
+  mime: string,
+  encoding: string
+): FileReadResult["kind"] {
   if (mime.startsWith("image/")) {
     return "image";
   }
-  if (encoding === "utf-8" || mime.startsWith("text/") || mime === "application/json") {
+  if (
+    encoding === "utf-8" ||
+    mime.startsWith("text/") ||
+    mime === "application/json"
+  ) {
     return "text";
   }
   return "binary";
@@ -1149,7 +1283,9 @@ function concatByteChunks(chunks: Uint8Array[], size: number): Uint8Array {
   return bytes;
 }
 
-function getTransportFrameSize(frame: string | Uint8Array | ArrayBuffer): number {
+function getTransportFrameSize(
+  frame: string | Uint8Array | ArrayBuffer
+): number {
   if (typeof frame === "string") {
     return frame.length;
   }
@@ -1158,7 +1294,7 @@ function getTransportFrameSize(frame: string | Uint8Array | ArrayBuffer): number
 
 function describeInboundTransportFrame(
   frame: unknown,
-  rawBytes: Uint8Array | null,
+  rawBytes: Uint8Array | null
 ): Record<string, string> {
   if (typeof frame === "string") {
     return { kind: "text", size: String(frame.length) };
@@ -1222,18 +1358,23 @@ interface PingProbe {
 export class DaemonClient {
   private transport: DaemonTransport | null = null;
   private transportCleanup: Array<() => void> = [];
-  private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
+  private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> =
+    new Set();
   private messageHandlers: Map<
     SessionOutboundMessage["type"],
     Set<(message: SessionOutboundMessage) => void>
   > = new Map();
   private eventListeners: Set<DaemonEventHandler> = new Set();
   private waiters: Set<Waiter<unknown>> = new Set();
-  private checkoutStatusInFlight: Map<string, Promise<CheckoutStatusPayload>> = new Map();
-  private connectionListeners: Set<(status: ConnectionState) => void> = new Set();
+  private checkoutStatusInFlight: Map<string, Promise<CheckoutStatusPayload>> =
+    new Map();
+  private connectionListeners: Set<(status: ConnectionState) => void> =
+    new Set();
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private connectTimeout: ReturnType<typeof setTimeout> | null = null;
-  private pendingGenericTransportErrorTimeout: ReturnType<typeof setTimeout> | null = null;
+  private pendingGenericTransportErrorTimeout: ReturnType<
+    typeof setTimeout
+  > | null = null;
   private reconnectAttempt = 0;
   private shouldReconnect = true;
   private connectPromise: Promise<void> | null = null;
@@ -1257,14 +1398,20 @@ export class DaemonClient {
       };
     }
   >();
-  private terminalDirectorySubscriptions = new Map<string, { cwd: string; workspaceId?: string }>();
+  private terminalDirectorySubscriptions = new Map<
+    string,
+    { cwd: string; workspaceId?: string }
+  >();
   private fileSubscriptions = new Map<
     string,
     { cwd: string; path: string; onUpdate: (version: FileVersion) => void }
   >();
   private readonly terminalStreams = new TerminalStreamRouter();
   private pendingBinaryFileReads = new Map<string, PendingBinaryFileRead>();
-  private activeBinaryFileTransfers = new Map<string, BinaryFileTransferState>();
+  private activeBinaryFileTransfers = new Map<
+    string,
+    BinaryFileTransferState
+  >();
   private completedBinaryFileReads = new Map<string, FileReadResult>();
   private logger: Logger;
   private pendingSendQueue: PendingSend[] = [];
@@ -1282,14 +1429,18 @@ export class DaemonClient {
 
   constructor(private config: DaemonClientConfig) {
     this.logger = config.logger ?? consoleLogger;
-    this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
+    this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url)
+      ? "relay"
+      : "direct";
     let parsedUrlForLog: URL | null = null;
     try {
       parsedUrlForLog = new URL(this.config.url);
     } catch {
       parsedUrlForLog = null;
     }
-    const parsedServerIdForLog = normalizeClientId(parsedUrlForLog?.searchParams.get("serverId"));
+    const parsedServerIdForLog = normalizeClientId(
+      parsedUrlForLog?.searchParams.get("serverId")
+    );
     this.logServerId = parsedServerIdForLog ?? parsedUrlForLog?.host ?? null;
     const resolvedClientId = normalizeClientId(this.config.clientId);
     if (!resolvedClientId) {
@@ -1303,12 +1454,14 @@ export class DaemonClient {
         ? this.config.runtimeGeneration
         : null;
     const runtimeMetricsIntervalMs =
-      typeof config.runtimeMetricsIntervalMs === "number" && config.runtimeMetricsIntervalMs > 0
+      typeof config.runtimeMetricsIntervalMs === "number" &&
+      config.runtimeMetricsIntervalMs > 0
         ? config.runtimeMetricsIntervalMs
         : 0;
     if (runtimeMetricsIntervalMs > 0) {
       const runtimeMetricsWindowMs =
-        typeof config.runtimeMetricsWindowMs === "number" && config.runtimeMetricsWindowMs > 0
+        typeof config.runtimeMetricsWindowMs === "number" &&
+        config.runtimeMetricsWindowMs > 0
           ? Math.max(config.runtimeMetricsWindowMs, runtimeMetricsIntervalMs)
           : undefined;
       this.runtimeMetrics = new DaemonClientRuntimeMetrics(
@@ -1318,7 +1471,9 @@ export class DaemonClient {
           serverId: this.logServerId,
           getConnectionStatus: () => this.connectionState.status,
         },
-        runtimeMetricsWindowMs ? { windowMs: runtimeMetricsWindowMs } : undefined,
+        runtimeMetricsWindowMs
+          ? { windowMs: runtimeMetricsWindowMs }
+          : undefined
       );
       this.runtimeMetricsInterval = setInterval(() => {
         this.runtimeMetrics?.flush();
@@ -1380,9 +1535,12 @@ export class DaemonClient {
       this.disposeTransport();
       const baseTransportFactory =
         this.config.transportFactory ??
-        createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
+        createWebSocketTransportFactory(
+          this.config.webSocketFactory ?? defaultWebSocketFactory
+        );
       const shouldUseRelayE2ee =
-        this.config.e2ee?.enabled === true && isRelayClientWebSocketUrl(this.config.url);
+        this.config.e2ee?.enabled === true &&
+        isRelayClientWebSocketUrl(this.config.url);
 
       let transportFactory = baseTransportFactory;
       if (shouldUseRelayE2ee) {
@@ -1410,10 +1568,13 @@ export class DaemonClient {
           status: "connecting",
           attempt: this.reconnectAttempt,
         },
-        { event: "CONNECT_REQUEST" },
+        { event: "CONNECT_REQUEST" }
       );
       this.resetConnectTimeout();
-      const timeoutMs = Math.max(1, this.config.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+      const timeoutMs = Math.max(
+        1,
+        this.config.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
+      );
       this.connectTimeout = setTimeout(() => {
         if (this.connectionState.status !== "connecting") {
           return;
@@ -1444,7 +1605,10 @@ export class DaemonClient {
           }
           // The handshake error already reported pairing_required; the close
           // that follows it (code 1006) must not overwrite that.
-          if (!this.shouldReconnect && this.lastErrorInfoValue?.info.code === "pairing_required") {
+          if (
+            !this.shouldReconnect &&
+            this.lastErrorInfoValue?.info.code === "pairing_required"
+          ) {
             return;
           }
           const reason = describeTransportClose(event);
@@ -1511,7 +1675,8 @@ export class DaemonClient {
       ];
     } catch (error) {
       this.resetConnectTimeout();
-      const message = error instanceof Error ? error.message : "Failed to connect";
+      const message =
+        error instanceof Error ? error.message : "Failed to connect";
       this.lastErrorValue = message;
       this.scheduleReconnect({
         reason: message,
@@ -1568,7 +1733,7 @@ export class DaemonClient {
     }
     this.updateConnectionState(
       { status: "disposed" },
-      { event: "DISPOSE", reason: "Client closed", reasonCode: "disposed" },
+      { event: "DISPOSE", reason: "Client closed", reasonCode: "disposed" }
     );
   }
 
@@ -1592,7 +1757,9 @@ export class DaemonClient {
     return this.connectionState;
   }
 
-  subscribeConnectionStatus(listener: (status: ConnectionState) => void): () => void {
+  subscribeConnectionStatus(
+    listener: (status: ConnectionState) => void
+  ): () => void {
     this.connectionListeners.add(listener);
     listener(this.connectionState);
     return () => {
@@ -1631,7 +1798,9 @@ export class DaemonClient {
     return () => this.eventListeners.delete(handler);
   }
 
-  subscribeRawMessages(handler: (message: SessionOutboundMessage) => void): () => void {
+  subscribeRawMessages(
+    handler: (message: SessionOutboundMessage) => void
+  ): () => void {
     this.rawMessageListeners.add(handler);
     return () => {
       this.rawMessageListeners.delete(handler);
@@ -1640,12 +1809,12 @@ export class DaemonClient {
 
   on<TType extends SessionOutboundMessage["type"]>(
     type: TType,
-    handler: (message: Extract<SessionOutboundMessage, { type: TType }>) => void,
+    handler: (message: Extract<SessionOutboundMessage, { type: TType }>) => void
   ): () => void;
   on(handler: DaemonEventHandler): () => void;
   on(
     arg1: SessionOutboundMessage["type"] | DaemonEventHandler,
-    arg2?: (message: SessionOutboundMessage) => void,
+    arg2?: (message: SessionOutboundMessage) => void
   ): () => void {
     if (typeof arg1 === "function") {
       return this.subscribe(arg1);
@@ -1672,7 +1841,7 @@ export class DaemonClient {
   }
 
   onAgentAttentionRequired(
-    handler: (notification: AgentAttentionRequiredNotification) => void,
+    handler: (notification: AgentAttentionRequiredNotification) => void
   ): () => void {
     const unsubscribeLegacy = this.on("agent_stream", (message) => {
       if (message.payload.event.type !== "attention_required") {
@@ -1687,9 +1856,12 @@ export class DaemonClient {
         ...(event.notification ? { notification: event.notification } : {}),
       });
     });
-    const unsubscribeDedicated = this.on("agent_attention_required", (message) => {
-      handler(message.payload);
-    });
+    const unsubscribeDedicated = this.on(
+      "agent_attention_required",
+      (message) => {
+        handler(message.payload);
+      }
+    );
     return () => {
       unsubscribeLegacy();
       unsubscribeDedicated();
@@ -1700,7 +1872,10 @@ export class DaemonClient {
   // Core Send Helpers
   // ============================================================================
 
-  private beginTraceSection(name: string, args?: Record<string, string>): boolean {
+  private beginTraceSection(
+    name: string,
+    args?: Record<string, string>
+  ): boolean {
     const trace = this.config.trace;
     if (!trace?.isEnabled()) {
       return false;
@@ -1720,7 +1895,11 @@ export class DaemonClient {
     this.endTraceSection(isOpen);
   }
 
-  private sendJsonMessage(envelopeType: string, messageType: string, message: unknown): void {
+  private sendJsonMessage(
+    envelopeType: string,
+    messageType: string,
+    message: unknown
+  ): void {
     this.traceInstant("frogg.ws.message.outbound", {
       envelopeType,
       messageType,
@@ -1753,7 +1932,9 @@ export class DaemonClient {
       if (this.config.suppressSendErrors) {
         return;
       }
-      throw new Error(`Transport not connected (status: ${this.connectionState.status})`);
+      throw new Error(
+        `Transport not connected (status: ${this.connectionState.status})`
+      );
     }
     const payload = SessionInboundMessageSchema.parse(message);
     try {
@@ -1774,7 +1955,9 @@ export class DaemonClient {
       if (this.config.suppressSendErrors) {
         return;
       }
-      throw new Error(`Transport not connected (status: ${this.connectionState.status})`);
+      throw new Error(
+        `Transport not connected (status: ${this.connectionState.status})`
+      );
     }
     try {
       this.traceInstant("frogg.ws.message.outbound", {
@@ -1796,7 +1979,9 @@ export class DaemonClient {
    * is queued and will be sent once connected (or rejected after timeout).
    * This prevents waiters from hanging forever when called during connection.
    */
-  private sendSessionMessageOrThrow(message: SessionInboundMessage): Promise<void> {
+  private sendSessionMessageOrThrow(
+    message: SessionInboundMessage
+  ): Promise<void> {
     const status = this.connectionState.status;
 
     // If connected, send immediately
@@ -1814,7 +1999,9 @@ export class DaemonClient {
       return new Promise((resolve, reject) => {
         const timeoutHandle = setTimeout(() => {
           // Remove from queue
-          const idx = this.pendingSendQueue.findIndex((p) => p.resolve === resolve);
+          const idx = this.pendingSendQueue.findIndex(
+            (p) => p.resolve === resolve
+          );
           if (idx !== -1) {
             this.pendingSendQueue.splice(idx, 1);
           }
@@ -1826,7 +2013,9 @@ export class DaemonClient {
     }
 
     // Not connected and not connecting - fail immediately
-    return Promise.reject(new Error(`Transport not connected (status: ${status})`));
+    return Promise.reject(
+      new Error(`Transport not connected (status: ${status})`)
+    );
   }
 
   /**
@@ -1847,10 +2036,14 @@ export class DaemonClient {
           });
           pending.resolve();
         } else {
-          pending.reject(new Error("Connection lost before message could be sent"));
+          pending.reject(
+            new Error("Connection lost before message could be sent")
+          );
         }
       } catch (error) {
-        pending.reject(error instanceof Error ? error : new Error(String(error)));
+        pending.reject(
+          error instanceof Error ? error : new Error(String(error))
+        );
       }
     }
   }
@@ -1878,7 +2071,10 @@ export class DaemonClient {
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
     const { promise, cancel } = this.waitForWithCancel<RpcWaitResult<T>>(
       (msg) => {
-        if (msg.type === "rpc_error" && msg.payload.requestId === params.requestId) {
+        if (
+          msg.type === "rpc_error" &&
+          msg.payload.requestId === params.requestId
+        ) {
           return {
             kind: "error",
             error: new DaemonRpcError({
@@ -1896,7 +2092,7 @@ export class DaemonClient {
         return { kind: "ok", value };
       },
       timeout,
-      { ...params.options, requestId: params.requestId },
+      { ...params.options, requestId: params.requestId }
     );
 
     try {
@@ -1917,14 +2113,16 @@ export class DaemonClient {
 
   private async sendCorrelatedRequest<
     TResponseType extends CorrelatedResponseType,
-    TResult = CorrelatedResponsePayload<TResponseType>,
+    TResult = CorrelatedResponsePayload<TResponseType>
   >(params: {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
     responseType: TResponseType;
     options?: { skipQueue?: boolean };
-    selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
+    selectPayload?: (
+      payload: CorrelatedResponsePayload<TResponseType>
+    ) => TResult | null;
   }): Promise<TResult> {
     return this.sendRequest({
       requestId: params.requestId,
@@ -1936,7 +2134,8 @@ export class DaemonClient {
         if (correlated.type !== params.responseType) {
           return null;
         }
-        const payload = correlated.payload as unknown as CorrelatedResponsePayload<TResponseType>;
+        const payload =
+          correlated.payload as unknown as CorrelatedResponsePayload<TResponseType>;
         if (payload.requestId !== params.requestId) {
           return null;
         }
@@ -1950,13 +2149,15 @@ export class DaemonClient {
 
   private sendCorrelatedSessionRequest<
     TResponseType extends CorrelatedResponseType,
-    TResult = CorrelatedResponsePayload<TResponseType>,
+    TResult = CorrelatedResponsePayload<TResponseType>
   >(params: {
     requestId?: string;
     message: { type: SessionInboundMessage["type"] } & Record<string, unknown>;
     responseType: TResponseType;
     timeout?: number;
-    selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
+    selectPayload?: (
+      payload: CorrelatedResponsePayload<TResponseType>
+    ) => TResult | null;
   }): Promise<TResult> {
     const resolvedRequestId = this.createRequestId(params.requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -1975,16 +2176,21 @@ export class DaemonClient {
 
   private sendNamespacedCorrelatedSessionRequest<
     TResponseType extends CorrelatedResponseType,
-    TResult = CorrelatedResponsePayload<TResponseType>,
+    TResult = CorrelatedResponsePayload<TResponseType>
   >(params: {
     requestId?: string;
     message: {
       type: Extract<SessionInboundMessage["type"], `${string}.request`>;
     } & Record<string, unknown>;
     timeout?: number;
-    selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
+    selectPayload?: (
+      payload: CorrelatedResponsePayload<TResponseType>
+    ) => TResult | null;
   }): Promise<TResult> {
-    const responseType = params.message.type.replace(/\.request$/, ".response") as TResponseType;
+    const responseType = params.message.type.replace(
+      /\.request$/,
+      ".response"
+    ) as TResponseType;
     return this.sendCorrelatedSessionRequest({
       ...params,
       responseType,
@@ -2096,7 +2302,9 @@ export class DaemonClient {
    * none (spoken alerts off, TTS failed, or the cache evicted it). Travels over the session
    * so relay-connected phones can play it without an HTTP path to the daemon.
    */
-  async fetchNotificationAudio(notificationId: string): Promise<NotificationAudio | null> {
+  async fetchNotificationAudio(
+    notificationId: string
+  ): Promise<NotificationAudio | null> {
     const payload = await this.sendCorrelatedSessionRequest({
       message: { type: "notification.audio.request", notificationId },
       responseType: "notification.audio.response",
@@ -2113,7 +2321,8 @@ export class DaemonClient {
     rttMs: number;
   }> {
     const requestId =
-      params?.requestId ?? `ping-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      params?.requestId ??
+      `ping-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const clientSentAt = Date.now();
 
     const payload = await this.sendRequest({
@@ -2139,7 +2348,10 @@ export class DaemonClient {
   }
 
   measureLatency(params?: { timeoutMs?: number }): Promise<number> {
-    const timeoutMs = Math.max(1, params?.timeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS);
+    const timeoutMs = Math.max(
+      1,
+      params?.timeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    );
     return this.sendPingAwaitRtt({
       timeoutMs,
       drivesLivenessFailure: false,
@@ -2149,7 +2361,10 @@ export class DaemonClient {
   }
 
   private async livenessPing(params?: { timeoutMs?: number }): Promise<number> {
-    const timeoutMs = Math.max(1, params?.timeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS);
+    const timeoutMs = Math.max(
+      1,
+      params?.timeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    );
     try {
       const rttMs = await this.sendPingAwaitRtt({
         timeoutMs,
@@ -2168,7 +2383,9 @@ export class DaemonClient {
   }): Promise<number> {
     if (this.connectionState.status !== "connected" || !this.transport) {
       return Promise.reject(
-        new Error(`Transport not connected (status: ${this.connectionState.status})`),
+        new Error(
+          `Transport not connected (status: ${this.connectionState.status})`
+        )
       );
     }
 
@@ -2196,7 +2413,9 @@ export class DaemonClient {
         const error = new PingTimeoutError(timeoutMs);
         probe.reject(error);
         if (probe.drivesLivenessFailure) {
-          this.recordLivenessFailure(toTimeoutError(error, "Liveness check", timeoutMs));
+          this.recordLivenessFailure(
+            toTimeoutError(error, "Liveness check", timeoutMs)
+          );
         }
       }, timeoutMs),
       startedAt,
@@ -2208,7 +2427,8 @@ export class DaemonClient {
       this.sendJsonMessage("ping", "ping", { type: "ping" });
     } catch (error) {
       this.clearPingProbe();
-      const sendError = error instanceof Error ? error : new Error(String(error));
+      const sendError =
+        error instanceof Error ? error : new Error(String(error));
       if (probe.drivesLivenessFailure) {
         this.recordLivenessFailure(sendError);
       }
@@ -2233,7 +2453,10 @@ export class DaemonClient {
   }
 
   private scheduleNextLivenessHeartbeat(): void {
-    if (this.connectionState.status !== "connected" || this.livenessHeartbeatTimer) {
+    if (
+      this.connectionState.status !== "connected" ||
+      this.livenessHeartbeatTimer
+    ) {
       return;
     }
     this.livenessHeartbeatTimer = setTimeout(() => {
@@ -2279,7 +2502,9 @@ export class DaemonClient {
     });
   }
 
-  async fetchAgentHistory(options?: FetchAgentHistoryOptions): Promise<FetchAgentHistoryPayload> {
+  async fetchAgentHistory(
+    options?: FetchAgentHistoryOptions
+  ): Promise<FetchAgentHistoryPayload> {
     const resolvedRequestId = this.createRequestId(options?.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_agent_history_request",
@@ -2306,7 +2531,7 @@ export class DaemonClient {
   }
 
   async fetchRecentProviderSessions(
-    options?: FetchRecentProviderSessionsOptions,
+    options?: FetchRecentProviderSessionsOptions
   ): Promise<FetchRecentProviderSessionsPayload> {
     const resolvedRequestId = this.createRequestId(options?.requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -2333,7 +2558,9 @@ export class DaemonClient {
     });
   }
 
-  async fetchWorkspaces(options?: FetchWorkspacesOptions): Promise<FetchWorkspacesPayload> {
+  async fetchWorkspaces(
+    options?: FetchWorkspacesOptions
+  ): Promise<FetchWorkspacesPayload> {
     const resolvedRequestId = this.createRequestId(options?.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_workspaces_request",
@@ -2398,94 +2625,110 @@ export class DaemonClient {
   updateWorkspaceLabel(options: {
     name: string;
     newName?: string;
-    color?: Extract<SessionInboundMessage, { type: "workspace.label.update.request" }>["color"];
+    color?: Extract<
+      SessionInboundMessage,
+      { type: "workspace.label.update.request" }
+    >["color"];
     requestId?: string;
   }): Promise<WorkspaceLabelUpdatePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.update.response">({
-      requestId: options.requestId,
-      message: {
-        type: "workspace.label.update.request",
-        name: options.name,
-        ...(options.newName === undefined ? {} : { newName: options.newName }),
-        ...(options.color === undefined ? {} : { color: options.color }),
-      },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.update.response">(
+      {
+        requestId: options.requestId,
+        message: {
+          type: "workspace.label.update.request",
+          name: options.name,
+          ...(options.newName === undefined
+            ? {}
+            : { newName: options.newName }),
+          ...(options.color === undefined ? {} : { color: options.color }),
+        },
+      }
+    );
   }
 
   deleteWorkspaceLabel(options: {
     name: string;
     requestId?: string;
   }): Promise<WorkspaceLabelDeletePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.delete.response">({
-      requestId: options.requestId,
-      message: { type: "workspace.label.delete.request", name: options.name },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.delete.response">(
+      {
+        requestId: options.requestId,
+        message: { type: "workspace.label.delete.request", name: options.name },
+      }
+    );
   }
 
   // Project to-dos. Gate callers on `serverInfo.features.projectTodos`.
   private sendProjectTodoRequest<TOp extends ProjectTodoOperation>(
     op: TOp,
-    options: ProjectTodoRequest<`project.todo.${TOp}.request`>,
-  ): Promise<CorrelatedResponsePayload<`project.todo.${TOp}.response` & CorrelatedResponseType>> {
+    options: ProjectTodoRequest<`project.todo.${TOp}.request`>
+  ): Promise<
+    CorrelatedResponsePayload<
+      `project.todo.${TOp}.response` & CorrelatedResponseType
+    >
+  > {
     const { requestId, ...fields } = options;
     return this.sendNamespacedCorrelatedSessionRequest<
       `project.todo.${TOp}.response` & CorrelatedResponseType
     >({
       requestId,
-      message: { ...(fields as Record<string, unknown>), type: `project.todo.${op}.request` },
+      message: {
+        ...(fields as Record<string, unknown>),
+        type: `project.todo.${op}.request`,
+      },
     });
   }
 
   listProjectTodos(
-    options: ProjectTodoRequest<"project.todo.list.request">,
+    options: ProjectTodoRequest<"project.todo.list.request">
   ): Promise<ProjectTodoListPayload> {
     return this.sendProjectTodoRequest("list", options);
   }
 
   getProjectTodo(
-    options: ProjectTodoRequest<"project.todo.get.request">,
+    options: ProjectTodoRequest<"project.todo.get.request">
   ): Promise<ProjectTodoItemPayload> {
     return this.sendProjectTodoRequest("get", options);
   }
 
   createProjectTodo(
-    options: ProjectTodoRequest<"project.todo.create.request">,
+    options: ProjectTodoRequest<"project.todo.create.request">
   ): Promise<ProjectTodoItemPayload> {
     return this.sendProjectTodoRequest("create", options);
   }
 
   updateProjectTodo(
-    options: ProjectTodoRequest<"project.todo.update.request">,
+    options: ProjectTodoRequest<"project.todo.update.request">
   ): Promise<ProjectTodoItemPayload> {
     return this.sendProjectTodoRequest("update", options);
   }
 
   updateProjectTodoPlan(
-    options: ProjectTodoRequest<"project.todo.update_plan.request">,
+    options: ProjectTodoRequest<"project.todo.update_plan.request">
   ): Promise<ProjectTodoItemPayload> {
     return this.sendProjectTodoRequest("update_plan", options);
   }
 
   setProjectTodoStatus(
-    options: ProjectTodoRequest<"project.todo.set_status.request">,
+    options: ProjectTodoRequest<"project.todo.set_status.request">
   ): Promise<ProjectTodoItemPayload> {
     return this.sendProjectTodoRequest("set_status", options);
   }
 
   releaseProjectTodo(
-    options: ProjectTodoRequest<"project.todo.release.request">,
+    options: ProjectTodoRequest<"project.todo.release.request">
   ): Promise<ProjectTodoItemPayload> {
     return this.sendProjectTodoRequest("release", options);
   }
 
   deleteProjectTodo(
-    options: ProjectTodoRequest<"project.todo.delete.request">,
+    options: ProjectTodoRequest<"project.todo.delete.request">
   ): Promise<ProjectTodoDeletePayload> {
     return this.sendProjectTodoRequest("delete", options);
   }
 
   unsubscribeProjectTodos(
-    options: ProjectTodoRequest<"project.todo.unsubscribe.request">,
+    options: ProjectTodoRequest<"project.todo.unsubscribe.request">
   ): Promise<ProjectTodoUnsubscribePayload> {
     return this.sendProjectTodoRequest("unsubscribe", options);
   }
@@ -2494,22 +2737,29 @@ export class DaemonClient {
     name: string;
     requestId?: string;
   }): Promise<WorkspaceLabelDeleteInspectPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.delete.inspect.response">({
-      requestId: options.requestId,
-      message: {
-        type: "workspace.label.delete.inspect.request",
-        name: options.name,
-      },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.delete.inspect.response">(
+      {
+        requestId: options.requestId,
+        message: {
+          type: "workspace.label.delete.inspect.request",
+          name: options.name,
+        },
+      }
+    );
   }
 
-  async listProjects(options?: string | ProjectListOptions): Promise<ProjectListPayload> {
-    const requestId = typeof options === "string" ? options : options?.requestId;
+  async listProjects(
+    options?: string | ProjectListOptions
+  ): Promise<ProjectListPayload> {
+    const requestId =
+      typeof options === "string" ? options : options?.requestId;
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "project.list.request",
       requestId: resolvedRequestId,
-      ...(typeof options === "object" && options.sync ? { sync: options.sync } : {}),
+      ...(typeof options === "object" && options.sync
+        ? { sync: options.sync }
+        : {}),
     });
     return this.sendRequest({
       requestId: resolvedRequestId,
@@ -2523,7 +2773,10 @@ export class DaemonClient {
     });
   }
 
-  async openProject(cwd: string, requestId?: string): Promise<OpenProjectPayload> {
+  async openProject(
+    cwd: string,
+    requestId?: string
+  ): Promise<OpenProjectPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -2540,15 +2793,17 @@ export class DaemonClient {
     conversationDirectory?: string;
   }) {
     const requestId = crypto.randomUUID();
-    return this.sendNamespacedCorrelatedSessionRequest<"project.import.prepare.response">({
-      requestId,
-      message: {
-        type: "project.import.prepare.request",
+    return this.sendNamespacedCorrelatedSessionRequest<"project.import.prepare.response">(
+      {
         requestId,
-        ...input,
-      },
-      timeout: 120_000,
-    });
+        message: {
+          type: "project.import.prepare.request",
+          requestId,
+          ...input,
+        },
+        timeout: 120_000,
+      }
+    );
   }
 
   async projectImportUpload(input: {
@@ -2560,74 +2815,89 @@ export class DaemonClient {
     complete: boolean;
   }) {
     const requestId = crypto.randomUUID();
-    return this.sendNamespacedCorrelatedSessionRequest<"project.import.upload.response">({
-      requestId,
-      message: { type: "project.import.upload.request", requestId, ...input },
-      timeout: 120_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"project.import.upload.response">(
+      {
+        requestId,
+        message: { type: "project.import.upload.request", requestId, ...input },
+        timeout: 120_000,
+      }
+    );
   }
 
   async projectImportPreview(importId: string) {
     const requestId = crypto.randomUUID();
-    return this.sendNamespacedCorrelatedSessionRequest<"project.import.preview.response">({
-      requestId,
-      message: {
-        type: "project.import.preview.request",
+    return this.sendNamespacedCorrelatedSessionRequest<"project.import.preview.response">(
+      {
         requestId,
-        importId,
-      },
-      timeout: 120_000,
-    });
+        message: {
+          type: "project.import.preview.request",
+          requestId,
+          importId,
+        },
+        timeout: 120_000,
+      }
+    );
   }
 
   async projectImportCommit(importId: string, sessionIds: string[]) {
     const requestId = crypto.randomUUID();
-    return this.sendNamespacedCorrelatedSessionRequest<"project.import.commit.response">({
-      requestId,
-      message: {
-        type: "project.import.commit.request",
+    return this.sendNamespacedCorrelatedSessionRequest<"project.import.commit.response">(
+      {
         requestId,
-        importId,
-        sessionIds,
-      },
-      timeout: 120_000,
-    });
+        message: {
+          type: "project.import.commit.request",
+          requestId,
+          importId,
+          sessionIds,
+        },
+        timeout: 120_000,
+      }
+    );
   }
 
   async projectImportCancel(importId: string) {
     const requestId = crypto.randomUUID();
-    return this.sendNamespacedCorrelatedSessionRequest<"project.import.cancel.response">({
-      requestId,
-      message: { type: "project.import.cancel.request", requestId, importId },
-      timeout: 120_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"project.import.cancel.response">(
+      {
+        requestId,
+        message: { type: "project.import.cancel.request", requestId, importId },
+        timeout: 120_000,
+      }
+    );
   }
 
   async projectImportList(projectId: string) {
     const requestId = crypto.randomUUID();
-    return this.sendNamespacedCorrelatedSessionRequest<"project.import.list.response">({
-      requestId,
-      message: { type: "project.import.list.request", requestId, projectId },
-      timeout: 120_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"project.import.list.response">(
+      {
+        requestId,
+        message: { type: "project.import.list.request", requestId, projectId },
+        timeout: 120_000,
+      }
+    );
   }
 
   async projectImportRead(projectId: string, id: string, offset = 0) {
     const requestId = crypto.randomUUID();
-    return this.sendNamespacedCorrelatedSessionRequest<"project.import.read.response">({
-      requestId,
-      message: {
-        type: "project.import.read.request",
+    return this.sendNamespacedCorrelatedSessionRequest<"project.import.read.response">(
+      {
         requestId,
-        projectId,
-        id,
-        offset,
-      },
-      timeout: 120_000,
-    });
+        message: {
+          type: "project.import.read.request",
+          requestId,
+          projectId,
+          id,
+          offset,
+        },
+        timeout: 120_000,
+      }
+    );
   }
 
-  async addProject(cwd: string, requestId?: string): Promise<ProjectAddPayload> {
+  async addProject(
+    cwd: string,
+    requestId?: string
+  ): Promise<ProjectAddPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -2640,21 +2910,23 @@ export class DaemonClient {
 
   async createProjectDirectory(
     input: { parentPath: string; name: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<ProjectCreateDirectoryPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"project.create_directory.response">({
-      requestId,
-      message: {
-        type: "project.create_directory.request",
-        parentPath: input.parentPath,
-        name: input.name,
-      },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"project.create_directory.response">(
+      {
+        requestId,
+        message: {
+          type: "project.create_directory.request",
+          parentPath: input.parentPath,
+          name: input.name,
+        },
+      }
+    );
   }
 
   async searchGithubRepositories(
     input: { query: string; limit?: number },
-    requestId?: string,
+    requestId?: string
   ): Promise<WorkspaceGithubSearchRepositoriesPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"workspace.github.search_repositories.response">(
       {
@@ -2664,7 +2936,7 @@ export class DaemonClient {
           query: input.query,
           limit: input.limit,
         },
-      },
+      }
     );
   }
 
@@ -2674,7 +2946,7 @@ export class DaemonClient {
       targetDirectory: string;
       cloneProtocol?: ProjectGithubCloneProtocol;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<ProjectGithubClonePayload> {
     const message = {
       type: "project.github.clone.request",
@@ -2682,19 +2954,24 @@ export class DaemonClient {
       targetDirectory: input.targetDirectory,
       ...(input.cloneProtocol ? { cloneProtocol: input.cloneProtocol } : {}),
     } as const;
-    return this.sendNamespacedCorrelatedSessionRequest<"project.github.clone.response">({
-      requestId,
-      message,
-      timeout: PROJECT_GITHUB_CLONE_TIMEOUT_MS,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"project.github.clone.response">(
+      {
+        requestId,
+        message,
+        timeout: PROJECT_GITHUB_CLONE_TIMEOUT_MS,
+      }
+    );
   }
 
   async startWorkspaceScript(
     workspaceId: string,
     scriptName: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<
-    Extract<SessionOutboundMessage, { type: "start_workspace_script_response" }>["payload"]
+    Extract<
+      SessionOutboundMessage,
+      { type: "start_workspace_script_response" }
+    >["payload"]
   > {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -2709,9 +2986,12 @@ export class DaemonClient {
 
   async listWorkspaceScripts(
     workspaceId: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<
-    Extract<SessionOutboundMessage, { type: "workspace.script.list.response" }>["payload"]
+    Extract<
+      SessionOutboundMessage,
+      { type: "workspace.script.list.response" }
+    >["payload"]
   > {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -2723,9 +3003,12 @@ export class DaemonClient {
   async startWorkspaceScriptWithStatus(
     workspaceId: string,
     scriptName: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<
-    Extract<SessionOutboundMessage, { type: "workspace.script.start.response" }>["payload"]
+    Extract<
+      SessionOutboundMessage,
+      { type: "workspace.script.start.response" }
+    >["payload"]
   > {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -2741,9 +3024,12 @@ export class DaemonClient {
   async stopWorkspaceScript(
     workspaceId: string,
     scriptName: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<
-    Extract<SessionOutboundMessage, { type: "workspace.script.stop.response" }>["payload"]
+    Extract<
+      SessionOutboundMessage,
+      { type: "workspace.script.stop.response" }
+    >["payload"]
   > {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -2758,7 +3044,7 @@ export class DaemonClient {
 
   async archiveWorkspace(
     workspaceId: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -2772,7 +3058,7 @@ export class DaemonClient {
 
   async fetchWorkspaceSetupStatus(
     workspaceId: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<WorkspaceSetupStatusPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -2784,15 +3070,20 @@ export class DaemonClient {
     });
   }
 
-  async fetchAgent(options: FetchAgentOptions): Promise<FetchAgentResult | null>;
-  async fetchAgent(agentId: string, requestId?: string): Promise<FetchAgentResult | null>;
+  async fetchAgent(
+    options: FetchAgentOptions
+  ): Promise<FetchAgentResult | null>;
   async fetchAgent(
     agentId: string,
-    options?: LegacyFetchAgentOptions,
+    requestId?: string
+  ): Promise<FetchAgentResult | null>;
+  async fetchAgent(
+    agentId: string,
+    options?: LegacyFetchAgentOptions
   ): Promise<FetchAgentResult | null>;
   async fetchAgent(
     input: FetchAgentOptions | string,
-    legacyOptions?: LegacyFetchAgentOptions | string,
+    legacyOptions?: LegacyFetchAgentOptions | string
   ): Promise<FetchAgentResult | null> {
     const options = normalizeFetchAgentOptions(input, legacyOptions);
     const resolvedRequestId = this.createRequestId(options.requestId);
@@ -2829,7 +3120,8 @@ export class DaemonClient {
     if (this.checkoutDiffSubscriptions.size === 0) {
       return;
     }
-    for (const [subscriptionId, subscription] of this.checkoutDiffSubscriptions) {
+    for (const [subscriptionId, subscription] of this
+      .checkoutDiffSubscriptions) {
       const message = SessionInboundMessageSchema.parse({
         type: "subscribe_checkout_diff_request",
         subscriptionId,
@@ -2876,7 +3168,9 @@ export class DaemonClient {
   // Agent Lifecycle
   // ============================================================================
 
-  async createAgent(options: CreateAgentRequestOptions): Promise<AgentSnapshotPayload> {
+  async createAgent(
+    options: CreateAgentRequestOptions
+  ): Promise<AgentSnapshotPayload> {
     const requestId = this.createRequestId(options.requestId);
     const config = resolveAgentConfig(options);
 
@@ -2885,18 +3179,30 @@ export class DaemonClient {
       requestId,
       config,
       ...(options.env ? { env: options.env } : {}),
-      ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
-      ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
-      ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
-      ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+      ...(options.workspaceId !== undefined
+        ? { workspaceId: options.workspaceId }
+        : {}),
+      ...(options.callerAgentId !== undefined
+        ? { callerAgentId: options.callerAgentId }
+        : {}),
+      ...(options.initialPrompt
+        ? { initialPrompt: options.initialPrompt }
+        : {}),
+      ...(options.clientMessageId
+        ? { clientMessageId: options.clientMessageId }
+        : {}),
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
-      ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
+      ...(options.images && options.images.length > 0
+        ? { images: options.images }
+        : {}),
       ...(options.attachments && options.attachments.length > 0
         ? { attachments: options.attachments }
         : {}),
       ...(options.git ? { git: options.git } : {}),
       ...(options.worktree ? { worktree: options.worktree } : {}),
-      ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
+      ...(options.autoArchive !== undefined
+        ? { autoArchive: options.autoArchive }
+        : {}),
       ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
       ...(options.labels && Object.keys(options.labels).length > 0
         ? { labels: options.labels }
@@ -2916,7 +3222,9 @@ export class DaemonClient {
         if (created.success && created.data.requestId === requestId) {
           return created.data;
         }
-        const failed = AgentCreateFailedStatusPayloadSchema.safeParse(msg.payload);
+        const failed = AgentCreateFailedStatusPayloadSchema.safeParse(
+          msg.payload
+        );
         if (failed.success && failed.data.requestId === requestId) {
           return failed.data;
         }
@@ -2978,12 +3286,15 @@ export class DaemonClient {
   }
 
   async detachAgent(agentId: string): Promise<void> {
-    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
-      message: {
-        type: "agent.detach.request",
-        agentId,
-      },
-    });
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">(
+        {
+          message: {
+            type: "agent.detach.request",
+            agentId,
+          },
+        }
+      );
     if (!payload.accepted) {
       throw new Error(payload.error ?? "detachAgent rejected");
     }
@@ -2991,12 +3302,14 @@ export class DaemonClient {
 
   async cancelAgentAutoResume(agentId: string): Promise<void> {
     const payload =
-      await this.sendNamespacedCorrelatedSessionRequest<"agent.cancel_auto_resume.response">({
-        message: {
-          type: "agent.cancel_auto_resume.request",
-          agentId,
-        },
-      });
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.cancel_auto_resume.response">(
+        {
+          message: {
+            type: "agent.cancel_auto_resume.request",
+            agentId,
+          },
+        }
+      );
     if (!payload.accepted) {
       throw new Error(payload.error ?? "cancelAgentAutoResume rejected");
     }
@@ -3004,7 +3317,7 @@ export class DaemonClient {
 
   async updateAgent(
     agentId: string,
-    updates: { name?: string; labels?: Record<string, string> },
+    updates: { name?: string; labels?: Record<string, string> }
   ): Promise<void> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -3038,7 +3351,7 @@ export class DaemonClient {
   async renameProject(
     projectId: string,
     customName: string | null,
-    requestId?: string,
+    requestId?: string
   ): Promise<{ customName: string | null }> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
@@ -3058,26 +3371,33 @@ export class DaemonClient {
   async setProjectIcon(
     projectId: string,
     source: ProjectIconSource,
-    requestId?: string,
+    requestId?: string
   ): Promise<void> {
-    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.icon.set.response">({
-      requestId,
-      message: { type: "project.icon.set.request", projectId, source },
-    });
-    if (!payload.accepted) throw new Error(payload.error ?? "setProjectIcon rejected");
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"project.icon.set.response">(
+        {
+          requestId,
+          message: { type: "project.icon.set.request", projectId, source },
+        }
+      );
+    if (!payload.accepted)
+      throw new Error(payload.error ?? "setProjectIcon rejected");
   }
 
   async removeProject(
     projectId: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<{ removedWorkspaceIds: string[] }> {
-    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.remove.response">({
-      requestId,
-      message: {
-        type: "project.remove.request",
-        projectId,
-      },
-    });
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"project.remove.response">(
+        {
+          requestId,
+          message: {
+            type: "project.remove.request",
+            projectId,
+          },
+        }
+      );
     if (!payload.accepted) {
       throw new Error(payload.error ?? "removeProject rejected");
     }
@@ -3087,7 +3407,7 @@ export class DaemonClient {
   async setWorkspaceTitle(
     workspaceId: string,
     title: string | null,
-    requestId?: string,
+    requestId?: string
   ): Promise<{ title: string | null }> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
@@ -3107,7 +3427,7 @@ export class DaemonClient {
   async setWorkspacePinned(
     workspaceId: string,
     pinned: boolean,
-    requestId?: string,
+    requestId?: string
   ): Promise<{ pinnedAt: string | null }> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
@@ -3126,37 +3446,46 @@ export class DaemonClient {
 
   async inspectWorkspaceRecovery(
     workspaceId: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<WorkspaceRecoveryState> {
     const payload =
-      await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.inspect.response">({
-        requestId,
-        message: {
-          type: "workspace.recovery.inspect.request",
-          workspaceId,
-        },
-      });
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.inspect.response">(
+        {
+          requestId,
+          message: {
+            type: "workspace.recovery.inspect.request",
+            workspaceId,
+          },
+        }
+      );
     return payload.state;
   }
 
-  async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {
+  async restoreWorkspace(
+    workspaceId: string,
+    requestId?: string
+  ): Promise<void> {
     const payload =
-      await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.restore.response">({
-        requestId,
-        message: {
-          type: "workspace.recovery.restore.request",
-          workspaceId,
-        },
-        timeout: 150_000,
-      });
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.restore.response">(
+        {
+          requestId,
+          message: {
+            type: "workspace.recovery.restore.request",
+            workspaceId,
+          },
+          timeout: 150_000,
+        }
+      );
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "Workspace recovery was rejected by the host");
+      throw new Error(
+        payload.error ?? "Workspace recovery was rejected by the host"
+      );
     }
   }
 
   async resumeAgent(
     handle: AgentPersistenceHandle,
-    overrides?: Partial<AgentSessionConfig>,
+    overrides?: Partial<AgentSessionConfig>
   ): Promise<AgentSnapshotPayload> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -3198,7 +3527,9 @@ export class DaemonClient {
         : { provider: input.provider, sessionId: input.sessionId }),
       ...(input.cwd ? { cwd: input.cwd } : {}),
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-      ...(input.labels && Object.keys(input.labels).length > 0 ? { labels: input.labels } : {}),
+      ...(input.labels && Object.keys(input.labels).length > 0
+        ? { labels: input.labels }
+        : {}),
     });
 
     const status = await this.sendRequest({
@@ -3214,7 +3545,9 @@ export class DaemonClient {
           return resumed.data;
         }
 
-        const failed = AgentCreateFailedStatusPayloadSchema.safeParse(msg.payload);
+        const failed = AgentCreateFailedStatusPayloadSchema.safeParse(
+          msg.payload
+        );
         if (failed.success && failed.data.requestId === requestId) {
           return failed.data;
         }
@@ -3230,7 +3563,10 @@ export class DaemonClient {
     return status.agent;
   }
 
-  async refreshAgent(agentId: string, requestId?: string): Promise<AgentRefreshedStatusPayload> {
+  async refreshAgent(
+    agentId: string,
+    requestId?: string
+  ): Promise<AgentRefreshedStatusPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "refresh_agent_request",
@@ -3245,8 +3581,13 @@ export class DaemonClient {
         if (msg.type !== "status") {
           return null;
         }
-        const refreshed = AgentRefreshedStatusPayloadSchema.safeParse(msg.payload);
-        if (refreshed.success && refreshed.data.requestId === resolvedRequestId) {
+        const refreshed = AgentRefreshedStatusPayloadSchema.safeParse(
+          msg.payload
+        );
+        if (
+          refreshed.success &&
+          refreshed.data.requestId === resolvedRequestId
+        ) {
           return refreshed.data;
         }
         return null;
@@ -3256,7 +3597,7 @@ export class DaemonClient {
 
   async fetchAgentTimeline(
     agentId: string,
-    options: FetchAgentTimelineOptions = {},
+    options: FetchAgentTimelineOptions = {}
   ): Promise<FetchAgentTimelinePayload> {
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -3295,7 +3636,7 @@ export class DaemonClient {
 
   async listAgentTimelinePrompts(
     agentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: { requestId?: string; timeout?: number } = {}
   ): Promise<AgentTimelinePromptIndexPayload> {
     const requestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -3322,7 +3663,7 @@ export class DaemonClient {
 
   async listProviderSubagents(
     parentAgentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: { requestId?: string; timeout?: number } = {}
   ): Promise<ProviderSubagentListPayload> {
     const requestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -3350,7 +3691,7 @@ export class DaemonClient {
   async fetchProviderSubagentTimeline(
     parentAgentId: string,
     subagentId: string,
-    options: FetchProviderSubagentTimelineOptions = {},
+    options: FetchProviderSubagentTimelineOptions = {}
   ): Promise<ProviderSubagentTimelinePayload> {
     const requestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -3403,22 +3744,28 @@ export class DaemonClient {
         if (response.type !== "agent.timeline.set_subscription.response") {
           return null;
         }
-        return response.payload.requestId === requestId ? response.payload : null;
+        return response.payload.requestId === requestId
+          ? response.payload
+          : null;
       },
     });
   }
 
   async buildAgentForkContext(
     agentId: string,
-    options: AgentForkContextOptions = {},
+    options: AgentForkContextOptions = {}
   ): Promise<AgentForkContextPayload> {
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "agent.fork_context.request",
       agentId,
       requestId: resolvedRequestId,
-      ...(options.boundaryCursor ? { boundaryCursor: options.boundaryCursor } : {}),
-      ...(options.boundaryMessageId ? { boundaryMessageId: options.boundaryMessageId } : {}),
+      ...(options.boundaryCursor
+        ? { boundaryCursor: options.boundaryCursor }
+        : {}),
+      ...(options.boundaryMessageId
+        ? { boundaryMessageId: options.boundaryMessageId }
+        : {}),
     });
 
     const payload = await this.sendRequest({
@@ -3451,7 +3798,7 @@ export class DaemonClient {
   async sendAgentMessage(
     agentId: string,
     text: string,
-    options?: SendMessageOptions,
+    options?: SendMessageOptions
   ): Promise<void> {
     const requestId = this.createRequestId();
     const messageId = options?.messageId ?? crypto.randomUUID();
@@ -3461,7 +3808,9 @@ export class DaemonClient {
       agentId,
       text,
       ...(messageId ? { messageId } : {}),
-      ...(options?.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
+      ...(options?.activeTurnBehavior
+        ? { activeTurnBehavior: options.activeTurnBehavior }
+        : {}),
       ...(options?.images ? { images: options.images } : {}),
       ...(options?.attachments ? { attachments: options.attachments } : {}),
       ...(options?.onBehalfOf ? { onBehalfOf: options.onBehalfOf } : {}),
@@ -3485,14 +3834,18 @@ export class DaemonClient {
     }
   }
 
-  async sendMessage(agentId: string, text: string, options?: SendMessageOptions): Promise<void> {
+  async sendMessage(
+    agentId: string,
+    text: string,
+    options?: SendMessageOptions
+  ): Promise<void> {
     await this.sendAgentMessage(agentId, text, options);
   }
 
   async rewindAgent(
     agentId: string,
     messageId: string,
-    mode: "conversation" | "files" | "both",
+    mode: "conversation" | "files" | "both"
   ): Promise<AgentRewindResponseMessage["payload"]> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -3548,7 +3901,10 @@ export class DaemonClient {
     }
   }
 
-  async setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null> {
+  async setAgentMode(
+    agentId: string,
+    modeId: string
+  ): Promise<AgentProviderNotice | null> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "set_agent_mode_request",
@@ -3603,7 +3959,11 @@ export class DaemonClient {
     }
   }
 
-  async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+  async setAgentFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown
+  ): Promise<void> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "set_agent_feature_request",
@@ -3633,7 +3993,7 @@ export class DaemonClient {
 
   async setAgentThinkingOption(
     agentId: string,
-    thinkingOptionId: string | null,
+    thinkingOptionId: string | null
   ): Promise<AgentProviderNotice | null> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -3671,7 +4031,7 @@ export class DaemonClient {
    */
   async applyAgentConfig(
     agentId: string,
-    config: AgentConfigApply,
+    config: AgentConfigApply
   ): Promise<AgentProviderNotice | null> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -3713,7 +4073,7 @@ export class DaemonClient {
    */
   async transferAgentProviderAccount(
     agentId: string,
-    providerAccountId: string | null,
+    providerAccountId: string | null
   ): Promise<AgentProviderNotice | null> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -3758,7 +4118,7 @@ export class DaemonClient {
       providerAccountId?: string | null;
       model?: string | null;
       thinkingOptionId?: string | null;
-    } = {},
+    } = {}
   ): Promise<{ subagents: AgentCleanCutSubagentResult[] }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -3789,7 +4149,10 @@ export class DaemonClient {
     return { subagents: payload.subagents ?? [] };
   }
 
-  async restartServer(reason?: string, requestId?: string): Promise<RestartRequestedStatusPayload> {
+  async restartServer(
+    reason?: string,
+    requestId?: string
+  ): Promise<RestartRequestedStatusPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "restart_server_request",
@@ -3804,7 +4167,9 @@ export class DaemonClient {
         if (msg.type !== "status") {
           return null;
         }
-        const restarted = RestartRequestedStatusPayloadSchema.safeParse(msg.payload);
+        const restarted = RestartRequestedStatusPayloadSchema.safeParse(
+          msg.payload
+        );
         if (!restarted.success) {
           return null;
         }
@@ -3816,7 +4181,9 @@ export class DaemonClient {
     });
   }
 
-  async shutdownServer(options?: ShutdownServerOptions): Promise<ShutdownRequestedStatusPayload> {
+  async shutdownServer(
+    options?: ShutdownServerOptions
+  ): Promise<ShutdownRequestedStatusPayload> {
     const resolvedRequestId = this.createRequestId(options?.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "shutdown_server_request",
@@ -3831,7 +4198,9 @@ export class DaemonClient {
         if (msg.type !== "status") {
           return null;
         }
-        const shutdown = ShutdownRequestedStatusPayloadSchema.safeParse(msg.payload);
+        const shutdown = ShutdownRequestedStatusPayloadSchema.safeParse(
+          msg.payload
+        );
         if (!shutdown.success) {
           return null;
         }
@@ -3843,7 +4212,9 @@ export class DaemonClient {
     });
   }
 
-  async updateDaemon(requestId?: string): Promise<DaemonUpdateResponse["payload"]> {
+  async updateDaemon(
+    requestId?: string
+  ): Promise<DaemonUpdateResponse["payload"]> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "daemon.update.request",
@@ -3871,7 +4242,10 @@ export class DaemonClient {
   // Audio / Voice
   // ============================================================================
 
-  async setVoiceMode(enabled: boolean, agentId?: string): Promise<SetVoiceModePayload> {
+  async setVoiceMode(
+    enabled: boolean,
+    agentId?: string
+  ): Promise<SetVoiceModePayload> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "set_voice_mode",
@@ -3894,15 +4268,22 @@ export class DaemonClient {
     });
     if (!response.accepted) {
       const codeSuffix =
-        typeof response.reasonCode === "string" && response.reasonCode.trim().length > 0
+        typeof response.reasonCode === "string" &&
+        response.reasonCode.trim().length > 0
           ? ` (${response.reasonCode})`
           : "";
-      throw new Error((response.error ?? "Failed to set voice mode") + codeSuffix);
+      throw new Error(
+        (response.error ?? "Failed to set voice mode") + codeSuffix
+      );
     }
     return response;
   }
 
-  async sendVoiceAudioChunk(audio: string, format: string, isLast = false): Promise<void> {
+  async sendVoiceAudioChunk(
+    audio: string,
+    format: string,
+    isLast = false
+  ): Promise<void> {
     this.sendSessionMessage({
       type: "voice_audio_chunk",
       audio,
@@ -3911,7 +4292,10 @@ export class DaemonClient {
     });
   }
 
-  async startDictationStream(dictationId: string, format: string): Promise<void> {
+  async startDictationStream(
+    dictationId: string,
+    format: string
+  ): Promise<void> {
     const ack = this.waitForWithCancel(
       (msg) => {
         if (msg.type !== "dictation_stream_ack") {
@@ -3926,7 +4310,7 @@ export class DaemonClient {
         return msg.payload;
       },
       30000,
-      { skipQueue: true },
+      { skipQueue: true }
     );
     const ackPromise = ack.promise.then(() => undefined);
 
@@ -3941,7 +4325,7 @@ export class DaemonClient {
         return msg.payload;
       },
       30000,
-      { skipQueue: true },
+      { skipQueue: true }
     );
     const errorPromise = streamError.promise.then((payload) => {
       throw new Error(payload.error);
@@ -3963,7 +4347,12 @@ export class DaemonClient {
     }
   }
 
-  sendDictationStreamChunk(dictationId: string, seq: number, audio: string, format: string): void {
+  sendDictationStreamChunk(
+    dictationId: string,
+    seq: number,
+    audio: string,
+    format: string
+  ): void {
     this.sendSessionMessageStrict({
       type: "dictation_stream_chunk",
       dictationId,
@@ -3975,7 +4364,7 @@ export class DaemonClient {
 
   async finishDictationStream(
     dictationId: string,
-    finalSeq: number,
+    finalSeq: number
   ): Promise<{ dictationId: string; text: string }> {
     const final = this.waitForWithCancel(
       (msg) => {
@@ -3988,7 +4377,7 @@ export class DaemonClient {
         return msg.payload;
       },
       0,
-      { skipQueue: true },
+      { skipQueue: true }
     );
 
     const streamError = this.waitForWithCancel(
@@ -4002,22 +4391,23 @@ export class DaemonClient {
         return msg.payload;
       },
       0,
-      { skipQueue: true },
+      { skipQueue: true }
     );
 
-    const finishAccepted = this.waitForWithCancel<DictationFinishAcceptedPayload>(
-      (msg) => {
-        if (msg.type !== "dictation_stream_finish_accepted") {
-          return null;
-        }
-        if (msg.payload.dictationId !== dictationId) {
-          return null;
-        }
-        return msg.payload;
-      },
-      DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS,
-      { skipQueue: true },
-    );
+    const finishAccepted =
+      this.waitForWithCancel<DictationFinishAcceptedPayload>(
+        (msg) => {
+          if (msg.type !== "dictation_stream_finish_accepted") {
+            return null;
+          }
+          if (msg.payload.dictationId !== dictationId) {
+            return null;
+          }
+          return msg.payload;
+        },
+        DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS,
+        { skipQueue: true }
+      );
 
     const finalPromise = final.promise;
     const errorPromise = streamError.promise.then((payload) => {
@@ -4037,7 +4427,7 @@ export class DaemonClient {
       (error) => ({
         kind: "error" as const,
         error: error instanceof Error ? error : new Error(String(error)),
-      }),
+      })
     );
     const finishAcceptedOutcomePromise = finishAcceptedPromise.then(
       (payload) => ({ kind: "accepted" as const, payload }),
@@ -4049,14 +4439,17 @@ export class DaemonClient {
           kind: "accepted_error" as const,
           error: error instanceof Error ? error : new Error(String(error)),
         };
-      },
+      }
     );
 
     const waitForFinalResult = async (
-      timeoutMs: number,
+      timeoutMs: number
     ): Promise<{ dictationId: string; text: string }> => {
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-        const outcome = await Promise.race([finalOutcomePromise, errorOutcomePromise]);
+        const outcome = await Promise.race([
+          finalOutcomePromise,
+          errorOutcomePromise,
+        ]);
         if (outcome.kind === "error") {
           throw outcome.error;
         }
@@ -4065,7 +4458,10 @@ export class DaemonClient {
 
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) => {
-        timeoutHandle = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+        timeoutHandle = setTimeout(
+          () => resolve({ kind: "timeout" }),
+          timeoutMs
+        );
       });
 
       const outcome = await Promise.race([
@@ -4079,7 +4475,9 @@ export class DaemonClient {
       }
 
       if (outcome.kind === "timeout") {
-        throw new Error(`Timeout waiting for dictation finalization (${timeoutMs}ms)`);
+        throw new Error(
+          `Timeout waiting for dictation finalization (${timeoutMs}ms)`
+        );
       }
       if (outcome.kind === "error") {
         throw outcome.error;
@@ -4109,11 +4507,14 @@ export class DaemonClient {
 
       if (firstOutcome.kind === "accepted") {
         return await waitForFinalResult(
-          firstOutcome.payload.timeoutMs + DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS,
+          firstOutcome.payload.timeoutMs +
+            DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS
         );
       }
 
-      return await waitForFinalResult(DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS);
+      return await waitForFinalResult(
+        DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS
+      );
     } finally {
       final.cancel(cleanupError);
       streamError.cancel(cleanupError);
@@ -4148,7 +4549,7 @@ export class DaemonClient {
       kind: "codex-webrtc";
       sdp: string;
     },
-    conversation?: CompanionConversationOptions,
+    conversation?: CompanionConversationOptions
   ): Promise<CompanionSessionStartResponse["payload"]> {
     const requestId = this.createRequestId();
     return this.sendRequest({
@@ -4180,7 +4581,11 @@ export class DaemonClient {
     });
   }
 
-  async sendCompanionAudioChunk(audio: string, format: string, isLast = false): Promise<void> {
+  async sendCompanionAudioChunk(
+    audio: string,
+    format: string,
+    isLast = false
+  ): Promise<void> {
     this.sendSessionMessage({
       type: "companion.audio.chunk",
       audio,
@@ -4193,7 +4598,10 @@ export class DaemonClient {
     this.sendSessionMessage({ type: "companion.audio.played", id });
   }
 
-  async sendCompanionMessage(text: string, requestId = this.createRequestId()): Promise<void> {
+  async sendCompanionMessage(
+    text: string,
+    requestId = this.createRequestId()
+  ): Promise<void> {
     const response = await this.sendRequest({
       requestId,
       message: { type: "companion.message.send.request", requestId, text },
@@ -4230,7 +4638,7 @@ export class DaemonClient {
 
   async getCheckoutStatus(
     cwd: string,
-    options?: { requestId?: string },
+    options?: { requestId?: string }
   ): Promise<CheckoutStatusPayload> {
     const requestId = options?.requestId;
 
@@ -4309,7 +4717,7 @@ export class DaemonClient {
       baseRef?: string;
       ignoreWhitespace?: boolean;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutDiffPayload> {
     const oneShotSubscriptionId = `oneshot-checkout-diff:${crypto.randomUUID()}`;
     try {
@@ -4340,11 +4748,12 @@ export class DaemonClient {
       baseRef?: string;
       ignoreWhitespace?: boolean;
     },
-    options?: { subscriptionId?: string; requestId?: string },
+    options?: { subscriptionId?: string; requestId?: string }
   ): Promise<SubscribeCheckoutDiffPayload> {
     const subscriptionId = options?.subscriptionId ?? crypto.randomUUID();
     const normalizedCompare = this.normalizeCheckoutDiffCompare(compare);
-    const previousSubscription = this.checkoutDiffSubscriptions.get(subscriptionId) ?? null;
+    const previousSubscription =
+      this.checkoutDiffSubscriptions.get(subscriptionId) ?? null;
     this.checkoutDiffSubscriptions.set(subscriptionId, {
       cwd,
       compare: normalizedCompare,
@@ -4374,7 +4783,10 @@ export class DaemonClient {
       });
     } catch (error) {
       if (previousSubscription) {
-        this.checkoutDiffSubscriptions.set(subscriptionId, previousSubscription);
+        this.checkoutDiffSubscriptions.set(
+          subscriptionId,
+          previousSubscription
+        );
       } else {
         this.checkoutDiffSubscriptions.delete(subscriptionId);
       }
@@ -4393,7 +4805,7 @@ export class DaemonClient {
   async checkoutCommit(
     cwd: string,
     input: { message?: string; addAll?: boolean },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutCommitPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4414,7 +4826,7 @@ export class DaemonClient {
       strategy?: "merge" | "squash";
       requireCleanTarget?: boolean;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutMergePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4432,7 +4844,7 @@ export class DaemonClient {
   async checkoutMergeFromBase(
     cwd: string,
     input: { baseRef?: string; requireCleanTarget?: boolean },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutMergeFromBasePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4446,7 +4858,10 @@ export class DaemonClient {
     });
   }
 
-  async checkoutPull(cwd: string, requestId?: string): Promise<CheckoutPullPayload> {
+  async checkoutPull(
+    cwd: string,
+    requestId?: string
+  ): Promise<CheckoutPullPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -4457,7 +4872,10 @@ export class DaemonClient {
     });
   }
 
-  async checkoutPush(cwd: string, requestId?: string): Promise<CheckoutPushPayload> {
+  async checkoutPush(
+    cwd: string,
+    requestId?: string
+  ): Promise<CheckoutPushPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -4468,7 +4886,10 @@ export class DaemonClient {
     });
   }
 
-  async checkoutRefresh(cwd: string, requestId?: string): Promise<CheckoutRefreshPayload> {
+  async checkoutRefresh(
+    cwd: string,
+    requestId?: string
+  ): Promise<CheckoutRefreshPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -4481,17 +4902,19 @@ export class DaemonClient {
 
   async listCheckoutCommits(
     cwd: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<{ baseRef: string | null; commits: CheckoutCommit[] }> {
     const payload =
-      await this.sendNamespacedCorrelatedSessionRequest<"checkout.commits.list.response">({
-        requestId,
-        message: {
-          type: "checkout.commits.list.request",
-          cwd,
-        },
-        timeout: 60000,
-      });
+      await this.sendNamespacedCorrelatedSessionRequest<"checkout.commits.list.response">(
+        {
+          requestId,
+          message: {
+            type: "checkout.commits.list.request",
+            cwd,
+          },
+          timeout: 60000,
+        }
+      );
     if (payload.error) {
       throw new Error(payload.error.message);
     }
@@ -4502,19 +4925,21 @@ export class DaemonClient {
     cwd: string,
     sha: string,
     path: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<{ file: ParsedDiffFile | null }> {
     const payload =
-      await this.sendNamespacedCorrelatedSessionRequest<"checkout.commits.file_diff.response">({
-        requestId,
-        message: {
-          type: "checkout.commits.file_diff.request",
-          cwd,
-          sha,
-          path,
-        },
-        timeout: 60000,
-      });
+      await this.sendNamespacedCorrelatedSessionRequest<"checkout.commits.file_diff.response">(
+        {
+          requestId,
+          message: {
+            type: "checkout.commits.file_diff.request",
+            cwd,
+            sha,
+            path,
+          },
+          timeout: 60000,
+        }
+      );
     if (payload.error) {
       throw new Error(payload.error.message);
     }
@@ -4524,7 +4949,7 @@ export class DaemonClient {
   async checkoutPrCreate(
     cwd: string,
     input: { title?: string; body?: string; baseRef?: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutPrCreatePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4542,7 +4967,7 @@ export class DaemonClient {
   async checkoutPrMerge(
     cwd: string,
     input: { method: CheckoutPrMergeMethod },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutPrMergePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4559,65 +4984,95 @@ export class DaemonClient {
   /** Save a CI job's log on the daemon and get it back as an attachable file (features.ciJobLogs). */
   async checkoutCiDownloadJobLog(
     input: { cwd: string; jobId: string; jobName?: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutCiDownloadJobLogPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.download_job_log.response">({
-      requestId,
-      message: { type: "checkout.ci.download_job_log.request", ...input },
-      // A long job's log can take a while for GitHub to serve.
-      timeout: 60_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.download_job_log.response">(
+      {
+        requestId,
+        message: { type: "checkout.ci.download_job_log.request", ...input },
+        // A long job's log can take a while for GitHub to serve.
+        timeout: 60_000,
+      }
+    );
   }
 
-  async checkoutCiListRuns(cwd: string, requestId?: string): Promise<CheckoutCiListRunsPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.list_runs.response">({
-      requestId,
-      message: {
-        type: "checkout.ci.list_runs.request",
-        cwd,
-      },
-      timeout: 45000,
-    });
+  /** The last lines of a finished CI job's log (features.ciJobLogTail). */
+  async checkoutCiGetJobLogTail(
+    input: { cwd: string; jobId: string; lines?: number },
+    requestId?: string
+  ): Promise<CheckoutCiGetJobLogTailPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.get_job_log_tail.response">(
+      {
+        requestId,
+        message: { type: "checkout.ci.get_job_log_tail.request", ...input },
+        timeout: 60_000,
+      }
+    );
+  }
+
+  async checkoutCiListRuns(
+    cwd: string,
+    requestId?: string
+  ): Promise<CheckoutCiListRunsPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.list_runs.response">(
+      {
+        requestId,
+        message: {
+          type: "checkout.ci.list_runs.request",
+          cwd,
+        },
+        timeout: 45000,
+      }
+    );
   }
 
   /**
    * Watch the checkout's own CI runs; updates arrive as `checkout.ci.watched_runs.update`.
    * Gate on `features.ciRunWatch`.
    */
-  async checkoutCiWatchRuns(cwd: string, requestId?: string): Promise<CheckoutCiWatchRunsPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.watch_runs.response">({
-      requestId,
-      message: { type: "checkout.ci.watch_runs.request", cwd },
-      timeout: 15000,
-    });
+  async checkoutCiWatchRuns(
+    cwd: string,
+    requestId?: string
+  ): Promise<CheckoutCiWatchRunsPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.watch_runs.response">(
+      {
+        requestId,
+        message: { type: "checkout.ci.watch_runs.request", cwd },
+        timeout: 15000,
+      }
+    );
   }
 
   async checkoutCiUnwatchRuns(
     cwd: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutCiUnwatchRunsPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.unwatch_runs.response">({
-      requestId,
-      message: { type: "checkout.ci.unwatch_runs.request", cwd },
-      timeout: 15000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.unwatch_runs.response">(
+      {
+        requestId,
+        message: { type: "checkout.ci.unwatch_runs.request", cwd },
+        timeout: 15000,
+      }
+    );
   }
 
   async checkoutStreamsGetGraph(
     cwd: string,
     options: { fetch?: boolean } = {},
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutStreamsGetGraphPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.streams.get_graph.response">({
-      requestId,
-      message: {
-        type: "checkout.streams.get_graph.request",
-        cwd,
-        ...(options.fetch ? { fetch: true } : {}),
-      },
-      // A fetch of origin and upstream can take a while on a slow link.
-      timeout: 120_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.streams.get_graph.response">(
+      {
+        requestId,
+        message: {
+          type: "checkout.streams.get_graph.request",
+          cwd,
+          ...(options.fetch ? { fetch: true } : {}),
+        },
+        // A fetch of origin and upstream can take a while on a slow link.
+        timeout: 120_000,
+      }
+    );
   }
 
   // ============================================================================
@@ -4634,17 +5089,21 @@ export class DaemonClient {
     policy: PluginPolicy;
   }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.list.response">({
-        message: { type: "plugins.list.request" },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.list.response">(
+        {
+          message: { type: "plugins.list.request" },
+        }
+      )
     );
   }
 
   async pluginsReposList(): Promise<{ repos: PluginRepo[] }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.repos.list.response">({
-        message: { type: "plugins.repos.list.request" },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.repos.list.response">(
+        {
+          message: { type: "plugins.repos.list.request" },
+        }
+      )
     );
   }
 
@@ -4654,37 +5113,43 @@ export class DaemonClient {
     name?: string;
   }): Promise<{ repo: PluginRepo | null }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.repos.add.response">({
-        message: {
-          type: "plugins.repos.add.request",
-          url: input.url,
-          ...(input.publicKey ? { publicKey: input.publicKey } : {}),
-          ...(input.name ? { name: input.name } : {}),
-        },
-        timeout: 60_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.repos.add.response">(
+        {
+          message: {
+            type: "plugins.repos.add.request",
+            url: input.url,
+            ...(input.publicKey ? { publicKey: input.publicKey } : {}),
+            ...(input.name ? { name: input.name } : {}),
+          },
+          timeout: 60_000,
+        }
+      )
     );
   }
 
   async pluginsReposRemove(url: string): Promise<{ success: boolean }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.repos.remove.response">({
-        message: { type: "plugins.repos.remove.request", url },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.repos.remove.response">(
+        {
+          message: { type: "plugins.repos.remove.request", url },
+        }
+      )
     );
   }
 
   async pluginsGetCatalog(
-    options: { refresh?: boolean } = {},
+    options: { refresh?: boolean } = {}
   ): Promise<{ plugins: PluginCatalogEntry[]; repos: PluginRepo[] }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.get_catalog.response">({
-        message: {
-          type: "plugins.get_catalog.request",
-          ...(options.refresh ? { refresh: true } : {}),
-        },
-        timeout: 60_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.get_catalog.response">(
+        {
+          message: {
+            type: "plugins.get_catalog.request",
+            ...(options.refresh ? { refresh: true } : {}),
+          },
+          timeout: 60_000,
+        }
+      )
     );
   }
 
@@ -4695,49 +5160,57 @@ export class DaemonClient {
     grantedCapabilities: string[];
   }): Promise<{ plugin: PluginInstalled | null }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.install.response">({
-        message: {
-          type: "plugins.install.request",
-          id: input.id,
-          repoUrl: input.repoUrl,
-          grantedCapabilities: input.grantedCapabilities,
-          ...(input.version ? { version: input.version } : {}),
-        },
-        timeout: 120_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.install.response">(
+        {
+          message: {
+            type: "plugins.install.request",
+            id: input.id,
+            repoUrl: input.repoUrl,
+            grantedCapabilities: input.grantedCapabilities,
+            ...(input.version ? { version: input.version } : {}),
+          },
+          timeout: 120_000,
+        }
+      )
     );
   }
 
   async pluginsUninstall(id: string): Promise<{ success: boolean }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.uninstall.response">({
-        message: { type: "plugins.uninstall.request", id },
-        timeout: 60_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.uninstall.response">(
+        {
+          message: { type: "plugins.uninstall.request", id },
+          timeout: 60_000,
+        }
+      )
     );
   }
 
   async pluginsSetEnabled(
     id: string,
-    enabled: boolean,
+    enabled: boolean
   ): Promise<{ plugin: PluginInstalled | null }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.set_enabled.response">({
-        message: { type: "plugins.set_enabled.request", id, enabled },
-        timeout: 60_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.set_enabled.response">(
+        {
+          message: { type: "plugins.set_enabled.request", id, enabled },
+          timeout: 60_000,
+        }
+      )
     );
   }
 
   async pluginsSetRemoteControl(
     id: string,
-    enabled: boolean,
+    enabled: boolean
   ): Promise<{ plugin: PluginInstalled | null }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.set_remote_control.response">({
-        message: { type: "plugins.set_remote_control.request", id, enabled },
-        timeout: 60_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.set_remote_control.response">(
+        {
+          message: { type: "plugins.set_remote_control.request", id, enabled },
+          timeout: 60_000,
+        }
+      )
     );
   }
 
@@ -4747,40 +5220,54 @@ export class DaemonClient {
     grantedCapabilities?: string[];
   }): Promise<{ plugin: PluginInstalled | null }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.update.response">({
-        message: {
-          type: "plugins.update.request",
-          id: input.id,
-          ...(input.version ? { version: input.version } : {}),
-          ...(input.grantedCapabilities ? { grantedCapabilities: input.grantedCapabilities } : {}),
-        },
-        timeout: 120_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.update.response">(
+        {
+          message: {
+            type: "plugins.update.request",
+            id: input.id,
+            ...(input.version ? { version: input.version } : {}),
+            ...(input.grantedCapabilities
+              ? { grantedCapabilities: input.grantedCapabilities }
+              : {}),
+          },
+          timeout: 120_000,
+        }
+      )
     );
   }
 
-  async pluginsDevLink(path: string): Promise<{ plugin: PluginInstalled | null }> {
+  async pluginsDevLink(
+    path: string
+  ): Promise<{ plugin: PluginInstalled | null }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.dev.link.response">({
-        message: { type: "plugins.dev.link.request", path },
-        timeout: 60_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.dev.link.response">(
+        {
+          message: { type: "plugins.dev.link.request", path },
+          timeout: 60_000,
+        }
+      )
     );
   }
 
   async pluginsDevUnlink(id: string): Promise<{ success: boolean }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.dev.unlink.response">({
-        message: { type: "plugins.dev.unlink.request", id },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.dev.unlink.response">(
+        {
+          message: { type: "plugins.dev.unlink.request", id },
+        }
+      )
     );
   }
 
-  async pluginsDevSetEnabled(enabled: boolean): Promise<{ policy: PluginPolicy }> {
+  async pluginsDevSetEnabled(
+    enabled: boolean
+  ): Promise<{ policy: PluginPolicy }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.dev.set_enabled.response">({
-        message: { type: "plugins.dev.set_enabled.request", enabled },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.dev.set_enabled.response">(
+        {
+          message: { type: "plugins.dev.set_enabled.request", enabled },
+        }
+      )
     );
   }
 
@@ -4790,15 +5277,17 @@ export class DaemonClient {
     params?: unknown;
   }): Promise<{ result?: unknown }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.rpc.call.response">({
-        message: {
-          type: "plugins.rpc.call.request",
-          pluginId: input.pluginId,
-          method: input.method,
-          ...(input.params === undefined ? {} : { params: input.params }),
-        },
-        timeout: 60_000,
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.rpc.call.response">(
+        {
+          message: {
+            type: "plugins.rpc.call.request",
+            pluginId: input.pluginId,
+            method: input.method,
+            ...(input.params === undefined ? {} : { params: input.params }),
+          },
+          timeout: 60_000,
+        }
+      )
     );
   }
 
@@ -4806,28 +5295,34 @@ export class DaemonClient {
     contributions: PluginContributionSet[];
   }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.get_contributions.response">({
-        message: { type: "plugins.get_contributions.request" },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.get_contributions.response">(
+        {
+          message: { type: "plugins.get_contributions.request" },
+        }
+      )
     );
   }
 
   async pluginsSettingsGet(id: string) {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.settings.get.response">({
-        message: { type: "plugins.settings.get.request", id },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.settings.get.response">(
+        {
+          message: { type: "plugins.settings.get.request", id },
+        }
+      )
     );
   }
 
   async pluginsSettingsSet(
     id: string,
-    values: Record<string, unknown>,
+    values: Record<string, unknown>
   ): Promise<{ success: boolean }> {
     return unwrapPluginPayload(
-      await this.sendNamespacedCorrelatedSessionRequest<"plugins.settings.set.response">({
-        message: { type: "plugins.settings.set.request", id, values },
-      }),
+      await this.sendNamespacedCorrelatedSessionRequest<"plugins.settings.set.response">(
+        {
+          message: { type: "plugins.settings.set.request", id, values },
+        }
+      )
     );
   }
 
@@ -4845,35 +5340,43 @@ export class DaemonClient {
 
   async checkoutForgeSetAutoMerge(
     cwd: string,
-    input: { enabled: true; method: CheckoutPrMergeMethod } | { enabled: false },
-    requestId?: string,
+    input:
+      | { enabled: true; method: CheckoutPrMergeMethod }
+      | { enabled: false },
+    requestId?: string
   ): Promise<CheckoutForgeSetAutoMergePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.forge.set_auto_merge.response">({
-      requestId,
-      message: {
-        type: "checkout.forge.set_auto_merge.request",
-        cwd,
-        enabled: input.enabled,
-        ...(input.enabled ? { mergeMethod: input.method } : {}),
-      },
-      timeout: 60000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.forge.set_auto_merge.response">(
+      {
+        requestId,
+        message: {
+          type: "checkout.forge.set_auto_merge.request",
+          cwd,
+          enabled: input.enabled,
+          ...(input.enabled ? { mergeMethod: input.method } : {}),
+        },
+        timeout: 60000,
+      }
+    );
   }
 
   async checkoutGithubSetAutoMerge(
     cwd: string,
-    input: { enabled: true; method: CheckoutPrMergeMethod } | { enabled: false },
-    requestId?: string,
+    input:
+      | { enabled: true; method: CheckoutPrMergeMethod }
+      | { enabled: false },
+    requestId?: string
   ): Promise<CheckoutGithubSetAutoMergePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.github.set_auto_merge.response">({
-      requestId,
-      message: {
-        type: "checkout.github.set_auto_merge.request",
-        cwd,
-        enabled: input.enabled,
-        ...(input.enabled ? { mergeMethod: input.method } : {}),
-      },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.github.set_auto_merge.response">(
+      {
+        requestId,
+        message: {
+          type: "checkout.github.set_auto_merge.request",
+          cwd,
+          enabled: input.enabled,
+          ...(input.enabled ? { mergeMethod: input.method } : {}),
+        },
+      }
+    );
   }
 
   async checkoutForgeGetCheckDetails(
@@ -4885,7 +5388,7 @@ export class DaemonClient {
       workflowRunId?: number;
       changeRequestNumber?: number;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutForgeGetCheckDetailsPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"checkout.forge.get_check_details.response">(
       {
@@ -4900,7 +5403,7 @@ export class DaemonClient {
           changeRequestNumber: input.changeRequestNumber,
         },
         timeout: 60000,
-      },
+      }
     );
   }
 
@@ -4912,7 +5415,7 @@ export class DaemonClient {
       checkRunId?: number;
       workflowRunId?: number;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutGithubGetCheckDetailsPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"checkout.github.get_check_details.response">(
       {
@@ -4925,11 +5428,14 @@ export class DaemonClient {
           checkRunId: input.checkRunId,
           workflowRunId: input.workflowRunId,
         },
-      },
+      }
     );
   }
 
-  async checkoutPrStatus(cwd: string, requestId?: string): Promise<CheckoutPrStatusPayload> {
+  async checkoutPrStatus(
+    cwd: string,
+    requestId?: string
+  ): Promise<CheckoutPrStatusPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -4947,7 +5453,7 @@ export class DaemonClient {
       repoOwner: string;
       repoName: string;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<PullRequestTimelinePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4965,7 +5471,7 @@ export class DaemonClient {
   async checkoutSwitchBranch(
     cwd: string,
     branch: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<CheckoutSwitchBranchPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4993,7 +5499,7 @@ export class DaemonClient {
   async stashSave(
     cwd: string,
     options?: { branch?: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<StashSavePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5006,7 +5512,11 @@ export class DaemonClient {
     });
   }
 
-  async stashPop(cwd: string, stashIndex: number, requestId?: string): Promise<StashPopPayload> {
+  async stashPop(
+    cwd: string,
+    stashIndex: number,
+    requestId?: string
+  ): Promise<StashPopPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -5021,7 +5531,7 @@ export class DaemonClient {
   async stashList(
     cwd: string,
     options?: { froggOnly?: boolean },
-    requestId?: string,
+    requestId?: string
   ): Promise<StashListPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5036,7 +5546,7 @@ export class DaemonClient {
 
   async getFroggWorktreeList(
     input: { cwd?: string; repoRoot?: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<FroggWorktreeListPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5057,7 +5567,7 @@ export class DaemonClient {
       workspaceId?: string;
       scope?: "workspace" | "worktree";
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<FroggWorktreeArchivePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5066,7 +5576,9 @@ export class DaemonClient {
         worktreePath: input.worktreePath,
         repoRoot: input.repoRoot,
         branchName: input.branchName,
-        ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+        ...(input.workspaceId !== undefined
+          ? { workspaceId: input.workspaceId }
+          : {}),
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
       },
       responseType: "frogg_worktree_archive_response",
@@ -5075,22 +5587,28 @@ export class DaemonClient {
 
   async createFroggWorktree(
     input: CreateFroggWorktreeInput,
-    requestId?: string,
+    requestId?: string
   ): Promise<CreateFroggWorktreePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "create_frogg_worktree_request",
         cwd: input.cwd,
-        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+        ...(input.projectId !== undefined
+          ? { projectId: input.projectId }
+          : {}),
         worktreeSlug: input.worktreeSlug,
         ...(input.firstAgentContext !== undefined
           ? { firstAgentContext: input.firstAgentContext }
           : {}),
         ...(input.refName !== undefined ? { refName: input.refName } : {}),
         ...(input.action !== undefined ? { action: input.action } : {}),
-        ...(input.checkoutSource !== undefined ? { checkoutSource: input.checkoutSource } : {}),
-        ...(input.githubPrNumber !== undefined ? { githubPrNumber: input.githubPrNumber } : {}),
+        ...(input.checkoutSource !== undefined
+          ? { checkoutSource: input.checkoutSource }
+          : {}),
+        ...(input.githubPrNumber !== undefined
+          ? { githubPrNumber: input.githubPrNumber }
+          : {}),
       },
       responseType: "create_frogg_worktree_response",
     });
@@ -5102,7 +5620,7 @@ export class DaemonClient {
       title?: string;
       firstAgentContext?: WorkspaceCreateRequest["firstAgentContext"];
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<WorkspaceCreatePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5120,7 +5638,7 @@ export class DaemonClient {
 
   async validateBranch(
     options: { cwd: string; branchName: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<ValidateBranchPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5135,7 +5653,7 @@ export class DaemonClient {
 
   async getBranchSuggestions(
     options: { cwd: string; query?: string; limit?: number },
-    requestId?: string,
+    requestId?: string
   ): Promise<BranchSuggestionsPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5156,7 +5674,7 @@ export class DaemonClient {
       limit?: number;
       kinds?: ForgeSearchRequest["kinds"];
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<ForgeSearchPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5179,7 +5697,7 @@ export class DaemonClient {
       limit?: number;
       kinds?: GitHubSearchRequest["kinds"];
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<GitHubSearchPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5204,7 +5722,7 @@ export class DaemonClient {
       includeHiddenDirectories?: boolean;
       matchMode?: "fuzzy" | "suffix";
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<DirectorySuggestionsPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5234,7 +5752,7 @@ export class DaemonClient {
     mode: "list" | "file",
     requestId?: string,
     acceptBinary = false,
-    maxBytes?: number,
+    maxBytes?: number
   ): Promise<FileExplorerPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5253,9 +5771,14 @@ export class DaemonClient {
   async listDirectory(
     cwd: string,
     path: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<FileExplorerDirectoryPayload> {
-    const payload = await this.requestFileExplorer(cwd, path, "list", requestId);
+    const payload = await this.requestFileExplorer(
+      cwd,
+      path,
+      "list",
+      requestId
+    );
     if (payload.error) {
       throw new Error(payload.error);
     }
@@ -5269,7 +5792,7 @@ export class DaemonClient {
     cwd: string,
     path: string,
     requestId?: string,
-    maxBytes?: number,
+    maxBytes?: number
   ): Promise<FileReadResult> {
     const resolvedRequestId = this.createRequestId(requestId);
     this.pendingBinaryFileReads.set(resolvedRequestId, { cwd, path, maxBytes });
@@ -5280,7 +5803,7 @@ export class DaemonClient {
         "file",
         resolvedRequestId,
         true,
-        maxBytes,
+        maxBytes
       );
       if (payload.error) {
         throw new Error(payload.error);
@@ -5307,7 +5830,7 @@ export class DaemonClient {
 
   async subscribeFile(
     input: { cwd: string; path: string },
-    onUpdate: (version: FileVersion) => void,
+    onUpdate: (version: FileVersion) => void
   ): Promise<{ initial: FileVersion; unsubscribe: () => void }> {
     const subscriptionId = this.createRequestId();
     this.fileSubscriptions.set(subscriptionId, { ...input, onUpdate });
@@ -5357,9 +5880,11 @@ export class DaemonClient {
     name: string;
     kind: "file" | "directory";
   }): Promise<CorrelatedResponsePayload<"fs.entry.create.response">> {
-    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.create.response">({
-      message: { type: "fs.entry.create.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.create.response">(
+      {
+        message: { type: "fs.entry.create.request", ...input },
+      }
+    );
   }
 
   async renameFileEntry(input: {
@@ -5367,40 +5892,48 @@ export class DaemonClient {
     path: string;
     name: string;
   }): Promise<CorrelatedResponsePayload<"fs.entry.rename.response">> {
-    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.rename.response">({
-      message: { type: "fs.entry.rename.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.rename.response">(
+      {
+        message: { type: "fs.entry.rename.request", ...input },
+      }
+    );
   }
 
   async duplicateFileEntry(input: {
     cwd: string;
     path: string;
   }): Promise<CorrelatedResponsePayload<"fs.entry.duplicate.response">> {
-    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.duplicate.response">({
-      message: { type: "fs.entry.duplicate.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.duplicate.response">(
+      {
+        message: { type: "fs.entry.duplicate.request", ...input },
+      }
+    );
   }
 
   async deleteFileEntry(input: {
     cwd: string;
     path: string;
   }): Promise<CorrelatedResponsePayload<"fs.entry.delete.response">> {
-    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.delete.response">({
-      message: { type: "fs.entry.delete.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"fs.entry.delete.response">(
+      {
+        message: { type: "fs.entry.delete.request", ...input },
+      }
+    );
   }
 
   async checkoutDiscardChanges(
     cwd: string,
-    input: { paths: string[] },
+    input: { paths: string[] }
   ): Promise<CorrelatedResponsePayload<"checkout.discard_changes.response">> {
-    return this.sendNamespacedCorrelatedSessionRequest<"checkout.discard_changes.response">({
-      message: {
-        type: "checkout.discard_changes.request",
-        cwd,
-        paths: input.paths,
-      },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.discard_changes.response">(
+      {
+        message: {
+          type: "checkout.discard_changes.request",
+          cwd,
+          paths: input.paths,
+        },
+      }
+    );
   }
 
   async uploadFile(input: FileUploadInput): Promise<FileUploadResult> {
@@ -5421,7 +5954,8 @@ export class DaemonClient {
         requestId: resolvedRequestId,
       },
       responseType: "file.upload.response",
-      timeout: DEFAULT_SESSION_RPC_TIMEOUT_MS + Math.ceil(bytes.byteLength / 64),
+      timeout:
+        DEFAULT_SESSION_RPC_TIMEOUT_MS + Math.ceil(bytes.byteLength / 64),
       options: { skipQueue: true },
     });
 
@@ -5436,7 +5970,7 @@ export class DaemonClient {
           modifiedAt,
           fileName: input.fileName,
         },
-      }),
+      })
     );
 
     const chunkSize = input.chunkSize ?? 1024 * 1024;
@@ -5445,8 +5979,11 @@ export class DaemonClient {
         encodeFileTransferFrame({
           opcode: FileTransferOpcode.FileChunk,
           requestId: resolvedRequestId,
-          payload: bytes.subarray(offset, Math.min(offset + chunkSize, bytes.byteLength)),
-        }),
+          payload: bytes.subarray(
+            offset,
+            Math.min(offset + chunkSize, bytes.byteLength)
+          ),
+        })
       );
     }
 
@@ -5454,7 +5991,7 @@ export class DaemonClient {
       encodeFileTransferFrame({
         opcode: FileTransferOpcode.FileEnd,
         requestId: resolvedRequestId,
-      }),
+      })
     );
 
     return responsePromise;
@@ -5465,7 +6002,9 @@ export class DaemonClient {
    * sent only while the socket's send buffer has room. Aborting `signal` ends the transfer
    * short, which makes the host drop the partial file, and rejects with an AbortError.
    */
-  async uploadFileStream(input: FileUploadStreamInput): Promise<FileUploadResult> {
+  async uploadFileStream(
+    input: FileUploadStreamInput
+  ): Promise<FileUploadResult> {
     const requestId = this.createRequestId(input.requestId);
     const modifiedAt = input.modifiedAt ?? new Date().toISOString();
     const { size, signal } = input;
@@ -5494,7 +6033,10 @@ export class DaemonClient {
     void response.catch(() => undefined);
     const end = () =>
       this.sendBinaryFrame(
-        encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId }),
+        encodeFileTransferFrame({
+          opcode: FileTransferOpcode.FileEnd,
+          requestId,
+        })
       );
     this.sendBinaryFrame(
       encodeFileTransferFrame({
@@ -5507,14 +6049,17 @@ export class DaemonClient {
           modifiedAt,
           fileName: input.fileName,
         },
-      }),
+      })
     );
     const highWater = chunkSize * 8;
     let sent = 0;
     input.onProgress?.(0, size);
     try {
       while (sent < size && !done.settled) {
-        while (!done.settled && (this.transport?.bufferedAmount?.() ?? 0) > highWater) {
+        while (
+          !done.settled &&
+          (this.transport?.bufferedAmount?.() ?? 0) > highWater
+        ) {
           signal?.throwIfAborted();
           await new Promise((resolve) => setTimeout(resolve, 15));
         }
@@ -5525,7 +6070,11 @@ export class DaemonClient {
         signal?.throwIfAborted();
         if (done.settled) break;
         this.sendBinaryFrame(
-          encodeFileTransferFrame({ opcode: FileTransferOpcode.FileChunk, requestId, payload }),
+          encodeFileTransferFrame({
+            opcode: FileTransferOpcode.FileChunk,
+            requestId,
+            payload,
+          })
         );
         sent += payload.byteLength;
         input.onProgress?.(sent, size);
@@ -5557,22 +6106,27 @@ export class DaemonClient {
     requestId?: string;
   }): Promise<DirectoryZipPayload & { bytes: Uint8Array | null }> {
     const requestId = this.createRequestId(input.requestId);
-    this.pendingBinaryFileReads.set(requestId, { cwd: input.cwd, path: input.path });
+    this.pendingBinaryFileReads.set(requestId, {
+      cwd: input.cwd,
+      path: input.path,
+    });
     try {
       const payload =
-        await this.sendNamespacedCorrelatedSessionRequest<"fs.directory.zip.response">({
-          requestId,
-          message: {
-            type: "fs.directory.zip.request",
-            cwd: input.cwd,
-            path: input.path,
-            ...(input.includeIgnored ? { includeIgnored: true } : {}),
-          },
-          timeout: 300_000,
-        });
+        await this.sendNamespacedCorrelatedSessionRequest<"fs.directory.zip.response">(
+          {
+            requestId,
+            message: {
+              type: "fs.directory.zip.request",
+              cwd: input.cwd,
+              path: input.path,
+              ...(input.includeIgnored ? { includeIgnored: true } : {}),
+            },
+            timeout: 300_000,
+          }
+        );
       const bytes = payload.error
         ? null
-        : (this.completedBinaryFileReads.get(requestId)?.bytes ?? null);
+        : this.completedBinaryFileReads.get(requestId)?.bytes ?? null;
       return { ...payload, bytes };
     } finally {
       this.pendingBinaryFileReads.delete(requestId);
@@ -5584,7 +6138,7 @@ export class DaemonClient {
   async requestDownloadToken(
     cwd: string,
     path: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<FileDownloadTokenPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5599,7 +6153,7 @@ export class DaemonClient {
 
   async requestProjectIcon(
     cwd: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<ProjectIconResponse["payload"]> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5614,25 +6168,29 @@ export class DaemonClient {
   /** Agent definitions providers load from disk: user-level, or project-level when `cwd` is set. */
   async listProviderAgentDefinitions(
     options: { cwd?: string } = {},
-    requestId?: string,
+    requestId?: string
   ): Promise<ProviderAgentDefinitionsListPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"agent.provider_definitions.list.response">({
-      requestId,
-      message: {
-        type: "agent.provider_definitions.list.request",
-        ...(options.cwd ? { cwd: options.cwd } : {}),
-      },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.provider_definitions.list.response">(
+      {
+        requestId,
+        message: {
+          type: "agent.provider_definitions.list.request",
+          ...(options.cwd ? { cwd: options.cwd } : {}),
+        },
+      }
+    );
   }
 
   async getProjectIcon(
     projectId: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<ProjectIconGetResponse["payload"]> {
-    return this.sendNamespacedCorrelatedSessionRequest<"project.icon.get.response">({
-      requestId,
-      message: { type: "project.icon.get.request", projectId },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"project.icon.get.response">(
+      {
+        requestId,
+        message: { type: "project.icon.get.request", projectId },
+      }
+    );
   }
 
   // ============================================================================
@@ -5641,7 +6199,7 @@ export class DaemonClient {
 
   async listProviderModels(
     provider: AgentProvider,
-    options?: { cwd?: string; requestId?: string },
+    options?: { cwd?: string; requestId?: string }
   ): Promise<ListProviderModelsPayload> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
@@ -5659,7 +6217,7 @@ export class DaemonClient {
 
   async listProviderModes(
     provider: AgentProvider,
-    options?: { cwd?: string; requestId?: string },
+    options?: { cwd?: string; requestId?: string }
   ): Promise<ListProviderModesPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
@@ -5675,7 +6233,7 @@ export class DaemonClient {
 
   async listProviderFeatures(
     draftConfig: ListCommandsDraftConfig,
-    options?: { requestId?: string },
+    options?: { requestId?: string }
   ): Promise<ListProviderFeaturesPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
@@ -5718,7 +6276,7 @@ export class DaemonClient {
   }
 
   async getDaemonConfig(
-    requestId?: string,
+    requestId?: string
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -5729,7 +6287,9 @@ export class DaemonClient {
     });
   }
 
-  async getDaemonStatus(options?: DaemonStatusOptions): Promise<DaemonStatusPayload> {
+  async getDaemonStatus(
+    options?: DaemonStatusOptions
+  ): Promise<DaemonStatusPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
       message: {
@@ -5740,7 +6300,9 @@ export class DaemonClient {
     });
   }
 
-  async reloadDaemonConfig(requestId?: string): Promise<DaemonConfigReloadResponse["payload"]> {
+  async reloadDaemonConfig(
+    requestId?: string
+  ): Promise<DaemonConfigReloadResponse["payload"]> {
     this.requireDaemonConfigReloadSupport();
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId,
@@ -5749,7 +6311,7 @@ export class DaemonClient {
   }
 
   async checkDaemonUpdate(
-    options: { channel?: DaemonUpdateChannel; requestId?: string } = {},
+    options: { channel?: DaemonUpdateChannel; requestId?: string } = {}
   ): Promise<DaemonUpdateCheckResponse["payload"]> {
     this.requireDaemonUpdateRunsSupport();
     return this.sendNamespacedCorrelatedSessionRequest({
@@ -5767,7 +6329,7 @@ export class DaemonClient {
       version?: string;
       channel?: DaemonUpdateChannel;
       requestId?: string;
-    } = {},
+    } = {}
   ): Promise<DaemonUpdateStartResponse["payload"]> {
     this.requireDaemonUpdateRunsSupport();
     return this.sendNamespacedCorrelatedSessionRequest({
@@ -5782,7 +6344,7 @@ export class DaemonClient {
   }
 
   async getDaemonUpdateStatus(
-    requestId?: string,
+    requestId?: string
   ): Promise<DaemonUpdateGetStatusResponse["payload"]> {
     this.requireDaemonUpdateRunsSupport();
     return this.sendNamespacedCorrelatedSessionRequest({
@@ -5791,89 +6353,122 @@ export class DaemonClient {
     });
   }
 
-  async getDevDaemonStatus(requestId?: string): Promise<DaemonDevDaemonStatusPayload> {
+  async getDevDaemonStatus(
+    requestId?: string
+  ): Promise<DaemonDevDaemonStatusPayload> {
     this.requireDaemonChannelControlSupport();
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.get_status.response">({
-      requestId,
-      message: { type: "daemon.dev_daemon.get_status.request" },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.get_status.response">(
+      {
+        requestId,
+        message: { type: "daemon.dev_daemon.get_status.request" },
+      }
+    );
   }
 
-  async startDevDaemon(cwd: string, requestId?: string): Promise<DaemonControlResultPayload> {
+  async startDevDaemon(
+    cwd: string,
+    requestId?: string
+  ): Promise<DaemonControlResultPayload> {
     this.requireDaemonChannelControlSupport();
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.start.response">({
-      requestId,
-      message: { type: "daemon.dev_daemon.start.request", cwd },
-      timeout: DAEMON_CONTROL_TIMEOUT_MS,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.start.response">(
+      {
+        requestId,
+        message: { type: "daemon.dev_daemon.start.request", cwd },
+        timeout: DAEMON_CONTROL_TIMEOUT_MS,
+      }
+    );
   }
 
   /** "daemon": build protocol and client, then restart the daemon. "web": restart the web app. */
   async rebuildDevDaemon(
     target: "daemon" | "web",
     cwd?: string,
-    requestId?: string,
+    requestId?: string
   ): Promise<DaemonControlResultPayload> {
     // COMPAT(devDaemonRebuild): added in v1.6.7, remove gate after 2027-09-29.
     if (this.lastServerInfoMessage?.features?.devDaemonRebuild !== true) {
-      throw new Error("Update the host to rebuild the development daemon from the app.");
+      throw new Error(
+        "Update the host to rebuild the development daemon from the app."
+      );
     }
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.rebuild.response">({
-      requestId,
-      message: { type: "daemon.dev_daemon.rebuild.request", target, ...(cwd ? { cwd } : {}) },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.rebuild.response">(
+      {
+        requestId,
+        message: {
+          type: "daemon.dev_daemon.rebuild.request",
+          target,
+          ...(cwd ? { cwd } : {}),
+        },
+      }
+    );
   }
 
   /** Stops the dev build in `cwd`; every one when omitted (all an older host can do). */
-  async stopDevDaemon(cwd?: string, requestId?: string): Promise<DaemonControlResultPayload> {
+  async stopDevDaemon(
+    cwd?: string,
+    requestId?: string
+  ): Promise<DaemonControlResultPayload> {
     this.requireDaemonChannelControlSupport();
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.stop.response">({
-      requestId,
-      message: { type: "daemon.dev_daemon.stop.request", ...(cwd ? { cwd } : {}) },
-      timeout: DAEMON_CONTROL_TIMEOUT_MS,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.stop.response">(
+      {
+        requestId,
+        message: {
+          type: "daemon.dev_daemon.stop.request",
+          ...(cwd ? { cwd } : {}),
+        },
+        timeout: DAEMON_CONTROL_TIMEOUT_MS,
+      }
+    );
   }
 
   async getWebUiStatus(requestId?: string): Promise<DaemonWebUiStatusPayload> {
     this.requireWebUiControlSupport();
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.get_status.response">({
-      requestId,
-      message: { type: "daemon.web_ui.get_status.request" },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.get_status.response">(
+      {
+        requestId,
+        message: { type: "daemon.web_ui.get_status.request" },
+      }
+    );
   }
 
   async updateWebUi(
     input: { startOnLaunch?: boolean; host?: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<DaemonWebUiStatusPayload> {
     this.requireWebUiControlSupport();
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.update.response">({
-      requestId,
-      message: { type: "daemon.web_ui.update.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.update.response">(
+      {
+        requestId,
+        message: { type: "daemon.web_ui.update.request", ...input },
+      }
+    );
   }
 
   async startWebUi(requestId?: string): Promise<DaemonWebUiStatusPayload> {
     this.requireWebUiControlSupport();
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.start.response">({
-      requestId,
-      message: { type: "daemon.web_ui.start.request" },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.start.response">(
+      {
+        requestId,
+        message: { type: "daemon.web_ui.start.request" },
+      }
+    );
   }
 
   async stopWebUi(requestId?: string): Promise<DaemonWebUiStatusPayload> {
     this.requireWebUiControlSupport();
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.stop.response">({
-      requestId,
-      message: { type: "daemon.web_ui.stop.request" },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.web_ui.stop.response">(
+      {
+        requestId,
+        message: { type: "daemon.web_ui.stop.request" },
+      }
+    );
   }
 
   async connectHub(
     hubUrl: string,
     token: string,
     permissions: readonly string[] = [],
-    requestId?: string,
+    requestId?: string
   ) {
     this.requireHubRelationshipSupport();
     return this.sendCorrelatedSessionRequest({
@@ -5890,7 +6485,7 @@ export class DaemonClient {
 
   async updateHubPermissions(
     input: { grant?: readonly string[]; revoke?: readonly string[] },
-    requestId?: string,
+    requestId?: string
   ) {
     this.requireHubRelationshipSupport();
     return this.sendCorrelatedSessionRequest({
@@ -5923,7 +6518,7 @@ export class DaemonClient {
   }
 
   async getDaemonPairingOffer(
-    options?: DaemonPairingOfferOptions,
+    options?: DaemonPairingOfferOptions
   ): Promise<DaemonPairingOfferPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
@@ -5940,17 +6535,19 @@ export class DaemonClient {
     requestId?: string;
     timeout?: number;
   }): Promise<DaemonSecurityPosturePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.get_security_posture.response">({
-      requestId: options?.requestId,
-      message: { type: "daemon.get_security_posture.request" },
-      timeout: options?.timeout,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.get_security_posture.response">(
+      {
+        requestId: options?.requestId,
+        message: { type: "daemon.get_security_posture.request" },
+        timeout: options?.timeout,
+      }
+    );
   }
 
   /** Mark a warning finding as intended, or undo that (features.securityAcknowledge). */
   async setSecurityFindingAcknowledged(
     input: { findingId: string; acknowledged: boolean },
-    requestId?: string,
+    requestId?: string
   ): Promise<DaemonSecurityAcknowledgePayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"daemon.set_security_finding_acknowledged.response">(
       {
@@ -5959,7 +6556,7 @@ export class DaemonClient {
           type: "daemon.set_security_finding_acknowledged.request",
           ...input,
         },
-      },
+      }
     );
   }
 
@@ -5970,11 +6567,13 @@ export class DaemonClient {
     requestId?: string;
     timeout?: number;
   }): Promise<DaemonHostMetricsPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.host.get_metrics.response">({
-      requestId: options?.requestId,
-      message: { type: "daemon.host.get_metrics.request" },
-      timeout: options?.timeout,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.host.get_metrics.response">(
+      {
+        requestId: options?.requestId,
+        message: { type: "daemon.host.get_metrics.request" },
+        timeout: options?.timeout,
+      }
+    );
   }
 
   /** Sizes of Frogg-owned storage; cached daemon-side unless `refresh`. */
@@ -5983,15 +6582,17 @@ export class DaemonClient {
     requestId?: string;
     timeout?: number;
   }): Promise<DaemonStorageListPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.storage.list.response">({
-      requestId: options?.requestId,
-      message: {
-        type: "daemon.storage.list.request",
-        ...(options?.refresh ? { refresh: true } : {}),
-      },
-      // Sizing every worktree of every known repository is disk-bound.
-      timeout: options?.timeout ?? 300_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.storage.list.response">(
+      {
+        requestId: options?.requestId,
+        message: {
+          type: "daemon.storage.list.request",
+          ...(options?.refresh ? { refresh: true } : {}),
+        },
+        // Sizing every worktree of every known repository is disk-bound.
+        timeout: options?.timeout ?? 300_000,
+      }
+    );
   }
 
   /** One level of a directory with sizes and newest mtimes (features.storageListDir). */
@@ -6009,13 +6610,15 @@ export class DaemonClient {
   /** Clean one cleanable storage category (owner/admin: daemon.manage). */
   async cleanOwnedStorage(
     categoryId: string,
-    options?: { requestId?: string; timeout?: number },
+    options?: { requestId?: string; timeout?: number }
   ): Promise<DaemonStorageCleanPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.storage.clean.response">({
-      requestId: options?.requestId,
-      message: { type: "daemon.storage.clean.request", categoryId },
-      timeout: options?.timeout ?? 600_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.storage.clean.response">(
+      {
+        requestId: options?.requestId,
+        message: { type: "daemon.storage.clean.request", categoryId },
+        timeout: options?.timeout ?? 600_000,
+      }
+    );
   }
 
   // --- skills (features.skillsManagement) ----------------------------------
@@ -6025,62 +6628,81 @@ export class DaemonClient {
     requestId?: string;
     timeout?: number;
   }): Promise<DaemonSkillsListPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.list.response">({
-      requestId: options?.requestId,
-      message: { type: "daemon.skills.list.request" },
-      timeout: options?.timeout ?? 30_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.list.response">(
+      {
+        requestId: options?.requestId,
+        message: { type: "daemon.skills.list.request" },
+        timeout: options?.timeout ?? 30_000,
+      }
+    );
   }
 
   /** Switch a skill on or off for agents started from now on (owner: daemon.manage). */
   async setSkillEnabled(
     skillId: string,
     enabled: boolean,
-    options?: { requestId?: string; timeout?: number },
+    options?: { requestId?: string; timeout?: number }
   ): Promise<DaemonSkillsSetEnabledPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.set_enabled.response">({
-      requestId: options?.requestId,
-      message: { type: "daemon.skills.set_enabled.request", skillId, enabled },
-      timeout: options?.timeout ?? 30_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.set_enabled.response">(
+      {
+        requestId: options?.requestId,
+        message: {
+          type: "daemon.skills.set_enabled.request",
+          skillId,
+          enabled,
+        },
+        timeout: options?.timeout ?? 30_000,
+      }
+    );
   }
 
   /** The full SKILL.md text of one listed skill. */
   async getSkillContent(
     skillId: string,
-    options?: { requestId?: string; timeout?: number },
+    options?: { requestId?: string; timeout?: number }
   ): Promise<DaemonSkillsGetContentPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.get_content.response">({
-      requestId: options?.requestId,
-      message: { type: "daemon.skills.get_content.request", skillId },
-      timeout: options?.timeout ?? 30_000,
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.get_content.response">(
+      {
+        requestId: options?.requestId,
+        message: { type: "daemon.skills.get_content.request", skillId },
+        timeout: options?.timeout ?? 30_000,
+      }
+    );
   }
 
   // --- device access (features.deviceAccess) --------------------------------
 
   async listDevices(requestId?: string): Promise<AuthDeviceListPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.list.response">({
-      requestId,
-      message: { type: "auth.device.list.request" },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.list.response">(
+      {
+        requestId,
+        message: { type: "auth.device.list.request" },
+      }
+    );
   }
 
   async renameDevice(
     input: { deviceId: string; name: string },
-    requestId?: string,
+    requestId?: string
   ): Promise<AuthDeviceRenamePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.rename.response">({
-      requestId,
-      message: { type: "auth.device.rename.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.rename.response">(
+      {
+        requestId,
+        message: { type: "auth.device.rename.request", ...input },
+      }
+    );
   }
 
-  async revokeDevice(deviceId: string, requestId?: string): Promise<AuthDeviceRevokePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.revoke.response">({
-      requestId,
-      message: { type: "auth.device.revoke.request", deviceId },
-    });
+  async revokeDevice(
+    deviceId: string,
+    requestId?: string
+  ): Promise<AuthDeviceRevokePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.revoke.response">(
+      {
+        requestId,
+        message: { type: "auth.device.revoke.request", deviceId },
+      }
+    );
   }
 
   /**
@@ -6089,29 +6711,37 @@ export class DaemonClient {
    */
   async setDeviceRole(
     input: { credentialId: string; role: DeviceRole },
-    requestId?: string,
+    requestId?: string
   ): Promise<AuthDeviceSetRolePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.set_role.response">({
-      requestId,
-      message: { type: "auth.device.set_role.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.device.set_role.response">(
+      {
+        requestId,
+        message: { type: "auth.device.set_role.request", ...input },
+      }
+    );
   }
 
   async createPairingCode(
     input: { role?: DeviceRole; ttlSeconds?: number } = {},
-    requestId?: string,
+    requestId?: string
   ): Promise<AuthPairingCodeCreatePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.pairing_code.create.response">({
-      requestId,
-      message: { type: "auth.pairing_code.create.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.pairing_code.create.response">(
+      {
+        requestId,
+        message: { type: "auth.pairing_code.create.request", ...input },
+      }
+    );
   }
 
-  async listPairingRequests(requestId?: string): Promise<AuthPairingRequestListPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.pairing_request.list.response">({
-      requestId,
-      message: { type: "auth.pairing_request.list.request" },
-    });
+  async listPairingRequests(
+    requestId?: string
+  ): Promise<AuthPairingRequestListPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.pairing_request.list.response">(
+      {
+        requestId,
+        message: { type: "auth.pairing_request.list.request" },
+      }
+    );
   }
 
   async decidePairingRequest(
@@ -6121,40 +6751,48 @@ export class DaemonClient {
       role?: DeviceRole;
       name?: string;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<AuthPairingRequestDecidePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.pairing_request.decide.response">({
-      requestId,
-      message: { type: "auth.pairing_request.decide.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.pairing_request.decide.response">(
+      {
+        requestId,
+        message: { type: "auth.pairing_request.decide.request", ...input },
+      }
+    );
   }
 
   async getAuthSettings(requestId?: string): Promise<AuthSettingsGetPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.settings.get.response">({
-      requestId,
-      message: { type: "auth.settings.get.request" },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.settings.get.response">(
+      {
+        requestId,
+        message: { type: "auth.settings.get.request" },
+      }
+    );
   }
 
   async updateAuthSettings(
     input: { claimMode?: boolean; trustLan?: boolean },
-    requestId?: string,
+    requestId?: string
   ): Promise<AuthSettingsUpdatePayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.settings.update.response">({
-      requestId,
-      message: { type: "auth.settings.update.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.settings.update.response">(
+      {
+        requestId,
+        message: { type: "auth.settings.update.request", ...input },
+      }
+    );
   }
 
   /** `null` turns password auth off. */
   async setDaemonPassword(
     password: string | null,
-    requestId?: string,
+    requestId?: string
   ): Promise<AuthPasswordSetPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"auth.password.set.response">({
-      requestId,
-      message: { type: "auth.password.set.request", password },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"auth.password.set.response">(
+      {
+        requestId,
+        message: { type: "auth.password.set.request", password },
+      }
+    );
   }
 
   // --- presence (features.sessionPresence) ----------------------------------
@@ -6165,27 +6803,38 @@ export class DaemonClient {
       state: PresenceReportState;
       deviceName?: string;
     },
-    requestId?: string,
+    requestId?: string
   ): Promise<PresenceReportPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"presence.report.response">({
-      requestId,
-      message: { type: "presence.report.request", ...input },
-    });
+    return this.sendNamespacedCorrelatedSessionRequest<"presence.report.response">(
+      {
+        requestId,
+        message: { type: "presence.report.request", ...input },
+      }
+    );
   }
 
-  async getPresence(target: PresenceTarget, requestId?: string): Promise<PresenceGetPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"presence.get.response">({
-      requestId,
-      message: { type: "presence.get.request", target },
-    });
+  async getPresence(
+    target: PresenceTarget,
+    requestId?: string
+  ): Promise<PresenceGetPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"presence.get.response">(
+      {
+        requestId,
+        message: { type: "presence.get.request", target },
+      }
+    );
   }
 
   /** `features.connectedClients`: every client connected to the daemon right now. */
-  async listConnections(requestId?: string): Promise<PresenceListConnectionsPayload> {
-    return this.sendNamespacedCorrelatedSessionRequest<"presence.list_connections.response">({
-      requestId,
-      message: { type: "presence.list_connections.request" },
-    });
+  async listConnections(
+    requestId?: string
+  ): Promise<PresenceListConnectionsPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"presence.list_connections.response">(
+      {
+        requestId,
+        message: { type: "presence.list_connections.request" },
+      }
+    );
   }
 
   async collectDiagnostics(requestId?: string): Promise<DiagnosticsPayload> {
@@ -6199,7 +6848,7 @@ export class DaemonClient {
 
   async patchDaemonConfig(
     config: MutableDaemonConfigPatch,
-    requestId?: string,
+    requestId?: string
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -6211,11 +6860,16 @@ export class DaemonClient {
     });
   }
 
-  sendBrowserAutomationExecuteResponse(response: BrowserAutomationExecuteResponse): void {
+  sendBrowserAutomationExecuteResponse(
+    response: BrowserAutomationExecuteResponse
+  ): void {
     this.sendSessionMessageStrict(response);
   }
 
-  async readProjectConfig(repoRoot: string, requestId?: string): Promise<ReadProjectConfigPayload> {
+  async readProjectConfig(
+    repoRoot: string,
+    requestId?: string
+  ): Promise<ReadProjectConfigPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -6226,7 +6880,9 @@ export class DaemonClient {
     });
   }
 
-  async writeProjectConfig(input: WriteProjectConfigInput): Promise<WriteProjectConfigPayload> {
+  async writeProjectConfig(
+    input: WriteProjectConfigInput
+  ): Promise<WriteProjectConfigPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: input.requestId,
       message: {
@@ -6258,7 +6914,7 @@ export class DaemonClient {
 
   async getProviderDiagnostic(
     provider: AgentProvider,
-    options?: { requestId?: string },
+    options?: { requestId?: string }
   ): Promise<ProviderDiagnosticPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
@@ -6291,9 +6947,13 @@ export class DaemonClient {
       requestId: options?.requestId,
       message: {
         type: "provider.usage.list.request",
-        ...(options?.maxAgeMs === undefined ? {} : { maxAgeMs: options.maxAgeMs }),
+        ...(options?.maxAgeMs === undefined
+          ? {}
+          : { maxAgeMs: options.maxAgeMs }),
         ...(options?.provider ? { provider: options.provider } : {}),
-        ...(options && "providerAccountId" in options && options.providerAccountId !== undefined
+        ...(options &&
+        "providerAccountId" in options &&
+        options.providerAccountId !== undefined
           ? { providerAccountId: options.providerAccountId }
           : {}),
       },
@@ -6312,7 +6972,9 @@ export class DaemonClient {
       requestId: options?.requestId,
       message: {
         type: "provider.update.check.request",
-        ...(options?.forceRefresh !== undefined ? { forceRefresh: options.forceRefresh } : {}),
+        ...(options?.forceRefresh !== undefined
+          ? { forceRefresh: options.forceRefresh }
+          : {}),
       },
     });
   }
@@ -6348,8 +7010,12 @@ export class DaemonClient {
       requestId: options.requestId,
       message: {
         type: "provider.update.set_preferences.request",
-        ...(options.checkEnabled !== undefined ? { checkEnabled: options.checkEnabled } : {}),
-        ...(options.autoUpdate !== undefined ? { autoUpdate: options.autoUpdate } : {}),
+        ...(options.checkEnabled !== undefined
+          ? { checkEnabled: options.checkEnabled }
+          : {}),
+        ...(options.autoUpdate !== undefined
+          ? { autoUpdate: options.autoUpdate }
+          : {}),
         ...(options.checkIntervalMinutes !== undefined
           ? { checkIntervalMinutes: options.checkIntervalMinutes }
           : {}),
@@ -6546,15 +7212,20 @@ export class DaemonClient {
     });
   }
 
-  async listCommands(options: ListCommandsOptions): Promise<ListCommandsPayload>;
-  async listCommands(agentId: string, requestId?: string): Promise<ListCommandsPayload>;
+  async listCommands(
+    options: ListCommandsOptions
+  ): Promise<ListCommandsPayload>;
   async listCommands(
     agentId: string,
-    options?: LegacyListCommandsOptions,
+    requestId?: string
+  ): Promise<ListCommandsPayload>;
+  async listCommands(
+    agentId: string,
+    options?: LegacyListCommandsOptions
   ): Promise<ListCommandsPayload>;
   async listCommands(
     input: ListCommandsOptions | string,
-    legacyOptions?: LegacyListCommandsOptions | string,
+    legacyOptions?: LegacyListCommandsOptions | string
   ): Promise<ListCommandsPayload> {
     const options = normalizeListCommandsOptions(input, legacyOptions);
     return this.sendCorrelatedSessionRequest({
@@ -6575,7 +7246,7 @@ export class DaemonClient {
   async respondToPermission(
     agentId: string,
     requestId: string,
-    response: AgentPermissionResponse,
+    response: AgentPermissionResponse
   ): Promise<void> {
     this.sendSessionMessage({
       type: "agent_permission_response",
@@ -6589,7 +7260,7 @@ export class DaemonClient {
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
-    timeout = 15000,
+    timeout = 15000
   ): Promise<AgentPermissionResolvedPayload> {
     const message = SessionInboundMessageSchema.parse({
       type: "agent_permission_response",
@@ -6624,13 +7295,16 @@ export class DaemonClient {
   async waitForAgentUpsert(
     agentId: string,
     predicate: (snapshot: AgentSnapshotPayload) => boolean,
-    timeout = 60000,
+    timeout = 60000
   ): Promise<AgentSnapshotPayload> {
     const deadline = Date.now() + timeout;
     const remainingTimeoutMs = () => Math.max(1, deadline - Date.now());
-    const timeoutError = () => new Error(`Timed out waiting for agent ${agentId}`);
+    const timeoutError = () =>
+      new Error(`Timed out waiting for agent ${agentId}`);
     const fetchAgentWithinDeadline = () =>
-      this.fetchAgent({ agentId, timeout: remainingTimeoutMs() }).catch(() => null);
+      this.fetchAgent({ agentId, timeout: remainingTimeoutMs() }).catch(
+        () => null
+      );
 
     const initialResult = await fetchAgentWithinDeadline();
     if (initialResult && predicate(initialResult.agent)) {
@@ -6648,7 +7322,9 @@ export class DaemonClient {
       let unsubscribe: (() => void) | null = null;
 
       const finish = (
-        result: { kind: "ok"; snapshot: AgentSnapshotPayload } | { kind: "error"; error: Error },
+        result:
+          | { kind: "ok"; snapshot: AgentSnapshotPayload }
+          | { kind: "error"; error: Error }
       ) => {
         if (settled) {
           return;
@@ -6726,7 +7402,10 @@ export class DaemonClient {
     });
   }
 
-  async waitForFinish(agentId: string, timeout = 60000): Promise<WaitForFinishResult> {
+  async waitForFinish(
+    agentId: string,
+    timeout = 60000
+  ): Promise<WaitForFinishResult> {
     const requestId = this.createRequestId();
     const hasTimeout = Number.isFinite(timeout) && timeout > 0;
     const message = SessionInboundMessageSchema.parse({
@@ -6755,23 +7434,28 @@ export class DaemonClient {
   // ============================================================================
 
   subscribeTerminals(input: { cwd: string; workspaceId?: string }): void {
-    this.terminalDirectorySubscriptions.set(terminalSubscriptionKey(input.cwd, input.workspaceId), {
-      cwd: input.cwd,
-      workspaceId: input.workspaceId,
-    });
+    this.terminalDirectorySubscriptions.set(
+      terminalSubscriptionKey(input.cwd, input.workspaceId),
+      {
+        cwd: input.cwd,
+        workspaceId: input.workspaceId,
+      }
+    );
     if (!this.transport || this.connectionState.status !== "connected") {
       return;
     }
     this.sendSessionMessage({
       type: "subscribe_terminals_request",
       cwd: input.cwd,
-      ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+      ...(input.workspaceId !== undefined
+        ? { workspaceId: input.workspaceId }
+        : {}),
     });
   }
 
   unsubscribeTerminals(input: { cwd: string; workspaceId?: string }): void {
     this.terminalDirectorySubscriptions.delete(
-      terminalSubscriptionKey(input.cwd, input.workspaceId),
+      terminalSubscriptionKey(input.cwd, input.workspaceId)
     );
     if (!this.transport || this.connectionState.status !== "connected") {
       return;
@@ -6779,20 +7463,24 @@ export class DaemonClient {
     this.sendSessionMessage({
       type: "unsubscribe_terminals_request",
       cwd: input.cwd,
-      ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+      ...(input.workspaceId !== undefined
+        ? { workspaceId: input.workspaceId }
+        : {}),
     });
   }
 
   async listTerminals(
     cwd?: string,
     requestId?: string,
-    options?: { workspaceId?: string },
+    options?: { workspaceId?: string }
   ): Promise<ListTerminalsPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "list_terminals_request",
       ...(cwd === undefined ? {} : { cwd }),
-      ...(options?.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
+      ...(options?.workspaceId !== undefined
+        ? { workspaceId: options.workspaceId }
+        : {}),
       requestId: resolvedRequestId,
     });
     return this.sendCorrelatedRequest({
@@ -6819,7 +7507,7 @@ export class DaemonClient {
        * command. The env overlay is resolved server-side; clients never send env.
        */
       providerAccountId?: string;
-    },
+    }
   ): Promise<CreateTerminalPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -6829,7 +7517,9 @@ export class DaemonClient {
       agentId: options?.agentId,
       command: options?.command,
       args: options?.args,
-      ...(options?.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
+      ...(options?.workspaceId !== undefined
+        ? { workspaceId: options.workspaceId }
+        : {}),
       ...(options?.size !== undefined ? { size: options.size } : {}),
       ...(options?.providerAccountId !== undefined
         ? { providerAccountId: options.providerAccountId }
@@ -6844,7 +7534,9 @@ export class DaemonClient {
     });
   }
 
-  async renameTerminal(input: RenameTerminalInput): Promise<RenameTerminalResult> {
+  async renameTerminal(
+    input: RenameTerminalInput
+  ): Promise<RenameTerminalResult> {
     return this.sendCorrelatedSessionRequest({
       requestId: input.requestId,
       message: {
@@ -6860,11 +7552,16 @@ export class DaemonClient {
     terminalId: string,
     optionsOrRequestId?:
       | { restore?: SubscribeTerminalRequest["restore"]; requestId?: string }
-      | string,
+      | string
   ): Promise<SubscribeTerminalPayload> {
-    const restore = typeof optionsOrRequestId === "object" ? optionsOrRequestId.restore : undefined;
+    const restore =
+      typeof optionsOrRequestId === "object"
+        ? optionsOrRequestId.restore
+        : undefined;
     const requestId =
-      typeof optionsOrRequestId === "object" ? optionsOrRequestId.requestId : optionsOrRequestId;
+      typeof optionsOrRequestId === "object"
+        ? optionsOrRequestId.requestId
+        : optionsOrRequestId;
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "subscribe_terminal_request",
@@ -6892,7 +7589,10 @@ export class DaemonClient {
     });
   }
 
-  sendTerminalInput(terminalId: string, message: TerminalInput["message"]): void {
+  sendTerminalInput(
+    terminalId: string,
+    message: TerminalInput["message"]
+  ): void {
     const frame = this.terminalStreams.encodeInput(terminalId, message);
     if (frame) {
       this.sendBinaryFrame(frame);
@@ -6905,7 +7605,10 @@ export class DaemonClient {
     });
   }
 
-  async killTerminal(terminalId: string, requestId?: string): Promise<KillTerminalPayload> {
+  async killTerminal(
+    terminalId: string,
+    requestId?: string
+  ): Promise<KillTerminalPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "kill_terminal_request",
@@ -6922,7 +7625,7 @@ export class DaemonClient {
 
   async closeItems(
     input: { agentIds?: string[]; terminalIds?: string[] },
-    requestId?: string,
+    requestId?: string
   ): Promise<CloseItemsPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -6942,7 +7645,7 @@ export class DaemonClient {
   async captureTerminal(
     terminalId: string,
     options?: { start?: number; end?: number; stripAnsi?: boolean },
-    requestId?: string,
+    requestId?: string
   ): Promise<CaptureTerminalPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -6950,7 +7653,9 @@ export class DaemonClient {
       terminalId,
       ...(options?.start === undefined ? {} : { start: options.start }),
       ...(options?.end === undefined ? {} : { end: options.end }),
-      ...(options?.stripAnsi === undefined ? {} : { stripAnsi: options.stripAnsi }),
+      ...(options?.stripAnsi === undefined
+        ? {}
+        : { stripAnsi: options.stripAnsi }),
       requestId: resolvedRequestId,
     });
     return this.sendCorrelatedRequest({
@@ -6961,18 +7666,22 @@ export class DaemonClient {
     });
   }
 
-  onTerminalStreamEvent(handler: (event: TerminalStreamEvent) => void): () => void {
+  onTerminalStreamEvent(
+    handler: (event: TerminalStreamEvent) => void
+  ): () => void {
     return this.terminalStreams.onEvent(handler);
   }
 
   async waitForTerminalStreamEvent(
     predicate: (event: TerminalStreamEvent) => boolean,
-    timeout = 5000,
+    timeout = 5000
   ): Promise<TerminalStreamEvent> {
     return new Promise<TerminalStreamEvent>((resolve, reject) => {
       const timeoutHandle = setTimeout(() => {
         unsubscribe();
-        reject(new Error(`Timeout waiting for terminal stream event (${timeout}ms)`));
+        reject(
+          new Error(`Timeout waiting for terminal stream event (${timeout}ms)`)
+        );
       }, timeout);
 
       const unsubscribe = this.onTerminalStreamEvent((event) => {
@@ -7062,16 +7771,22 @@ export class DaemonClient {
           [CLIENT_CAPS.compactProviderSnapshots]: true,
           ...this.config.capabilities,
         },
-        ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
-        ...(this.config.deviceName ? { deviceName: this.config.deviceName } : {}),
+        ...(this.config.appVersion
+          ? { appVersion: this.config.appVersion }
+          : {}),
+        ...(this.config.deviceName
+          ? { deviceName: this.config.deviceName }
+          : {}),
         // A relay socket reaches the daemon through a tunnel, so the bearer
         // that a direct connection puts in a header travels in the hello.
-        ...(this.logConnectionPath === "relay" && normalizePassword(this.config.password)
+        ...(this.logConnectionPath === "relay" &&
+        normalizePassword(this.config.password)
           ? { auth: { token: normalizePassword(this.config.password)! } }
           : {}),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to send hello message";
+      const message =
+        error instanceof Error ? error.message : "Failed to send hello message";
       this.lastErrorValue = message;
       this.scheduleReconnect({
         reason: message,
@@ -7120,7 +7835,9 @@ export class DaemonClient {
 
   private handleTransportMessage(data: unknown): void {
     const rawData =
-      data && typeof data === "object" && "data" in data ? (data as { data: unknown }).data : data;
+      data && typeof data === "object" && "data" in data
+        ? (data as { data: unknown }).data
+        : data;
 
     if (
       typeof Blob !== "undefined" &&
@@ -7142,7 +7859,7 @@ export class DaemonClient {
     const rawBytes = asUint8Array(rawData);
     const isOpen = this.beginTraceSection(
       "frogg.ws.frame.inbound",
-      describeInboundTransportFrame(rawData, rawBytes),
+      describeInboundTransportFrame(rawData, rawBytes)
     );
     try {
       if (rawBytes && this.tryHandleBinaryFrame(rawBytes)) {
@@ -7158,7 +7875,10 @@ export class DaemonClient {
     }
   }
 
-  private handleJsonPayload(payload: string, rawBytesLength: number | undefined): void {
+  private handleJsonPayload(
+    payload: string,
+    rawBytesLength: number | undefined
+  ): void {
     const bytes = rawBytesLength ?? payload.length;
     const startMs = perfNow();
     let parsedJson: unknown;
@@ -7184,11 +7904,14 @@ export class DaemonClient {
           ? parsedJson.type
           : "unknown";
       const msgType = responseIdentity?.responseType ?? envelopeType;
-      this.logger.warn({ msgType, error: parsed.error.message }, "Message validation failed");
+      this.logger.warn(
+        { msgType, error: parsed.error.message },
+        "Message validation failed"
+      );
       if (responseIdentity) {
         this.rejectWaitersForRequestId(
           responseIdentity.requestId,
-          new DaemonProtocolError(responseIdentity),
+          new DaemonProtocolError(responseIdentity)
         );
       }
       return;
@@ -7255,7 +7978,7 @@ export class DaemonClient {
     this.runtimeMetrics?.recordBinaryFrame(
       frameKind,
       rawBytes.byteLength,
-      perfNow() - binaryStartMs,
+      perfNow() - binaryStartMs
     );
     return true;
   }
@@ -7338,13 +8061,15 @@ export class DaemonClient {
 
   private updateConnectionState(
     next: ConnectionState,
-    metadata?: { event: string; reason?: string; reasonCode?: string },
+    metadata?: { event: string; reason?: string; reasonCode?: string }
   ): void {
     const previous = this.connectionState;
     this.connectionState = next;
     if (next.status === "connected") this.lastErrorInfoValue = null;
     const reasonFromNext =
-      next.status === "disconnected" && typeof next.reason === "string" ? next.reason : null;
+      next.status === "disconnected" && typeof next.reason === "string"
+        ? next.reason
+        : null;
     const reason = metadata?.reason ?? reasonFromNext;
     const reasonCode = metadata?.reasonCode ?? toReasonCode(reason);
     this.logger.debug(
@@ -7359,7 +8084,7 @@ export class DaemonClient {
         reasonCode,
         reason,
       },
-      "DaemonClientTransition",
+      "DaemonClientTransition"
     );
     for (const listener of this.connectionListeners) {
       try {
@@ -7415,7 +8140,9 @@ export class DaemonClient {
     }
     this.emitDisconnectedStateForReconnect(reason, input);
     if (!this.shouldReconnect || this.config.reconnect?.enabled === false) {
-      this.rejectConnect(new Error(reason ?? "Transport disconnected before connect"));
+      this.rejectConnect(
+        new Error(reason ?? "Transport disconnected before connect")
+      );
       return;
     }
 
@@ -7424,7 +8151,7 @@ export class DaemonClient {
 
   private emitDisconnectedStateForReconnect(
     reason: string | undefined,
-    input: { reason?: string; event?: string; reasonCode?: string } | undefined,
+    input: { reason?: string; event?: string; reasonCode?: string } | undefined
   ): void {
     this.updateConnectionState(
       {
@@ -7435,14 +8162,16 @@ export class DaemonClient {
         event: input?.event ?? "TRANSPORT_CLOSE",
         ...(reason ? { reason } : {}),
         ...(input?.reasonCode ? { reasonCode: input.reasonCode } : {}),
-      },
+      }
     );
   }
 
   private armReconnectTimer(): void {
     const attempt = this.reconnectAttempt;
-    const baseDelay = this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
-    const maxDelay = this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
+    const baseDelay =
+      this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+    const maxDelay =
+      this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
     const delay = Math.min(baseDelay * 2 ** attempt, maxDelay);
     this.reconnectAttempt = attempt + 1;
     this.reconnectTimeout = setTimeout(() => {
@@ -7489,7 +8218,7 @@ export class DaemonClient {
     const reason = `This address is now answered by a different daemon (${serverId}), not this host (${expected}). Stop the other daemon or check the address; reconnecting keeps trying.`;
     this.logger.warn(
       { expectedServerId: expected, serverId },
-      "daemon_client_server_identity_mismatch",
+      "daemon_client_server_identity_mismatch"
     );
     this.resetConnectTimeout();
     this.lastErrorValue = reason;
@@ -7518,7 +8247,9 @@ export class DaemonClient {
    */
   private handleAuthRejectedClose(event: unknown, reason: string): boolean {
     const code =
-      event && typeof event === "object" ? (event as { code?: unknown }).code : undefined;
+      event && typeof event === "object"
+        ? (event as { code?: unknown }).code
+        : undefined;
     if (code !== DAEMON_AUTH_FAILED_CLOSE_CODE) return false;
     if (reason === DAEMON_AUTH_RATE_LIMITED_REASON) return false;
     this.reportAuthRejected(reason);
@@ -7531,10 +8262,11 @@ export class DaemonClient {
    */
   private reportAuthRejected(reason: string): void {
     const credentialRejected =
-      normalizePassword(this.config.password) !== null || Boolean(this.config.authHeader);
+      normalizePassword(this.config.password) !== null ||
+      Boolean(this.config.authHeader);
     this.logger.warn(
       { serverId: this.logServerId, reason, credentialRejected },
-      "daemon_client_auth_rejected",
+      "daemon_client_auth_rejected"
     );
     this.lastErrorValue = reason;
     this.lastErrorInfoValue = {
@@ -7551,7 +8283,9 @@ export class DaemonClient {
 
   private recordLivenessFailure(error: Error): void {
     this.consecutiveLivenessFailures += 1;
-    if (this.consecutiveLivenessFailures < LIVENESS_FAILURE_RECONNECT_THRESHOLD) {
+    if (
+      this.consecutiveLivenessFailures < LIVENESS_FAILURE_RECONNECT_THRESHOLD
+    ) {
       return;
     }
     this.consecutiveLivenessFailures = 0;
@@ -7577,7 +8311,10 @@ export class DaemonClient {
         if (this.connectionState.status === "connecting") {
           this.resetConnectTimeout();
           this.reconnectAttempt = 0;
-          this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
+          this.updateConnectionState(
+            { status: "connected" },
+            { event: "HELLO_SERVER_INFO" }
+          );
           this.startLivenessHeartbeat();
           this.resubscribeCheckoutDiffSubscriptions();
           this.resubscribeTerminalDirectorySubscriptions();
@@ -7670,13 +8407,19 @@ export class DaemonClient {
       case "agent_update":
         return {
           type: "agent_update",
-          agentId: msg.payload.kind === "upsert" ? msg.payload.agent.id : msg.payload.agentId,
+          agentId:
+            msg.payload.kind === "upsert"
+              ? msg.payload.agent.id
+              : msg.payload.agentId,
           payload: msg.payload,
         };
       case "workspace_update":
         return {
           type: "workspace_update",
-          workspaceId: msg.payload.kind === "upsert" ? msg.payload.workspace.id : msg.payload.id,
+          workspaceId:
+            msg.payload.kind === "upsert"
+              ? msg.payload.workspace.id
+              : msg.payload.id,
           payload: msg.payload,
         };
       case "project.update":
@@ -7693,8 +8436,12 @@ export class DaemonClient {
           agentId: msg.payload.agentId,
           event: msg.payload.event,
           timestamp: msg.payload.timestamp,
-          ...(typeof msg.payload.seq === "number" ? { seq: msg.payload.seq } : {}),
-          ...(typeof msg.payload.epoch === "string" ? { epoch: msg.payload.epoch } : {}),
+          ...(typeof msg.payload.seq === "number"
+            ? { seq: msg.payload.seq }
+            : {}),
+          ...(typeof msg.payload.epoch === "string"
+            ? { epoch: msg.payload.epoch }
+            : {}),
         };
       case "status":
         return { type: "status", payload: msg.payload };
@@ -7726,10 +8473,12 @@ export class DaemonClient {
   private waitForWithCancel<T>(
     predicate: (msg: SessionOutboundMessage) => T | null,
     timeout = 30000,
-    options?: WaitOptions,
+    options?: WaitOptions
   ): WaitHandle<T> {
     // Capture stack trace at call site, not inside setTimeout
-    const timeoutError = new Error(`Timeout waiting for message (${timeout}ms)`);
+    const timeoutError = new Error(
+      `Timeout waiting for message (${timeout}ms)`
+    );
 
     let waiter: Waiter<T> | null = null;
     let settled = false;
@@ -7797,7 +8546,9 @@ export class DaemonClient {
   }
 }
 
-function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionConfig {
+function resolveAgentConfig(
+  options: CreateAgentRequestOptions
+): AgentSessionConfig {
   const {
     config,
     provider,

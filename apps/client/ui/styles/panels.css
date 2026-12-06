@@ -1445,3 +1445,28 @@
   border-color: var(--cyan);
   color: var(--cyan);
 }
+.ci-row.dim { opacity: 0.35; }
+.ci-row.dim:hover { opacity: 0.7; }
+.ci-log {
+  margin: 6px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
+  background: var(--bg);
+  border: var(--bw) solid var(--line);
+  border-radius: 6px;
+  font: calc(11px * var(--text-scale)) / 1.5 var(--font-mono);
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.ci-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 34px;
+  margin-top: 6px;
+}
+.ci-spark i { flex: 1; border-radius: 1px; background: var(--mint); opacity: 0.6; }
+.ci-spark i.fail { background: var(--coral); opacity: 0.9; }
+.ci-spark i.cancel, .ci-spark i.skip { background: var(--wash3); }

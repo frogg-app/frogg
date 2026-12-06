@@ -37442,79 +37442,6 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "daemon.storage.list_dir.response"
-                },
-                "payload": {
-                  "type": "object",
-                  "properties": {
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "path": {
-                      "type": "string"
-                    },
-                    "entries": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "name": {
-                            "type": "string"
-                          },
-                          "path": {
-                            "type": "string"
-                          },
-                          "bytes": {
-                            "type": "number"
-                          },
-                          "modifiedAt": {
-                            "type": "number"
-                          },
-                          "isDir": {
-                            "type": "boolean"
-                          },
-                          "ignored": {
-                            "type": "boolean"
-                          }
-                        },
-                        "required": [
-                          "name",
-                          "path",
-                          "bytes",
-                          "modifiedAt",
-                          "isDir",
-                          "ignored"
-                        ],
-                        "additionalProperties": false
-                      }
-                    },
-                    "error": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "requestId",
-                    "path",
-                    "entries",
-                    "error"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "required": [
-                "type",
-                "payload"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
                   "const": "daemon.storage.run_cleanup.response"
                 },
                 "payload": {
@@ -46909,6 +46836,18 @@
                                       },
                                       "status": {
                                         "type": "string"
+                                      },
+                                      "startedAt": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "completedAt": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
                                       }
                                     },
                                     "required": [
@@ -46916,6 +46855,18 @@
                                       "status"
                                     ],
                                     "additionalProperties": false
+                                  }
+                                },
+                                "createdAt": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "needs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
                                   }
                                 }
                               },
@@ -46929,6 +46880,35 @@
                                 "url",
                                 "runner",
                                 "steps"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "history": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "number": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "durationSec": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "number",
+                                "status",
+                                "durationSec"
                               ],
                               "additionalProperties": false
                             }
@@ -47550,6 +47530,77 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "checkout.ci.get_job_log_tail.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "jobId": {
+                      "type": "string"
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "error": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string",
+                              "enum": [
+                                "NOT_GIT_REPO",
+                                "NOT_ALLOWED",
+                                "MERGE_CONFLICT",
+                                "UNKNOWN"
+                              ]
+                            },
+                            "message": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "cwd",
+                    "jobId",
+                    "lines",
+                    "error",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "checkout.ci.watch_runs.response"
                 },
                 "payload": {
@@ -47701,6 +47752,18 @@
                                       },
                                       "status": {
                                         "type": "string"
+                                      },
+                                      "startedAt": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "completedAt": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
                                       }
                                     },
                                     "required": [
@@ -47708,6 +47771,18 @@
                                       "status"
                                     ],
                                     "additionalProperties": false
+                                  }
+                                },
+                                "createdAt": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "needs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
                                   }
                                 }
                               },
@@ -47721,6 +47796,35 @@
                                 "url",
                                 "runner",
                                 "steps"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "history": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "number": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "durationSec": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "number",
+                                "status",
+                                "durationSec"
                               ],
                               "additionalProperties": false
                             }
@@ -48006,6 +48110,18 @@
                                       },
                                       "status": {
                                         "type": "string"
+                                      },
+                                      "startedAt": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "completedAt": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
                                       }
                                     },
                                     "required": [
@@ -48013,6 +48129,18 @@
                                       "status"
                                     ],
                                     "additionalProperties": false
+                                  }
+                                },
+                                "createdAt": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "needs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
                                   }
                                 }
                               },
@@ -48026,6 +48154,35 @@
                                 "url",
                                 "runner",
                                 "steps"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "history": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "number": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "durationSec": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "number",
+                                "status",
+                                "durationSec"
                               ],
                               "additionalProperties": false
                             }

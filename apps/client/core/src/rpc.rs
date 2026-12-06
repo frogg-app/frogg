@@ -1293,6 +1293,21 @@ impl DaemonClient {
         .await
     }
 
+    /// The last `lines` lines of a finished CI job's log (`features.ciJobLogTail`).
+    pub async fn checkout_ci_get_job_log_tail(
+        &self,
+        cwd: &str,
+        job_id: &str,
+        lines: u32,
+    ) -> Result<outbound::CheckoutCiGetJobLogTailResponsePayload> {
+        self.ns(
+            "checkout.ci.get_job_log_tail.request",
+            json!({ "cwd": cwd, "jobId": job_id, "lines": lines }),
+            Some(60_000),
+        )
+        .await
+    }
+
     pub async fn checkout_streams_get_graph(
         &self,
         cwd: &str,

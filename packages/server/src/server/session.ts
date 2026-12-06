@@ -3012,6 +3012,8 @@ export class Session {
         return this.checkoutSession.handleCheckoutForgeGetCheckDetailsRequest(msg);
       case "checkout.ci.download_job_log.request":
         return this.checkoutSession.handleCheckoutCiDownloadJobLogRequest(msg);
+      case "checkout.ci.get_job_log_tail.request":
+        return this.checkoutSession.handleCheckoutCiGetJobLogTailRequest(msg);
       case "checkout.ci.list_runs.request":
         return this.checkoutSession.handleCheckoutCiListRunsRequest(msg);
       case "checkout.streams.get_graph.request":

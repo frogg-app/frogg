@@ -2198,6 +2198,8 @@ export class VoiceAssistantWebSocketServer {
         directorySync: true,
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.
         ciJobLogs: true,
+        // COMPAT(ciJobLogTail): added in v1.6.14, remove gate after 2027-12-06.
+        ciJobLogTail: true,
         // COMPAT(directoryZip): added in v1.6.14, remove gate after 2027-10-15.
         directoryZip: true,
         // COMPAT(terminalStartCommand): added in v1.6.14, remove gate after 2027-12-05.

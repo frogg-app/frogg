@@ -3759,28 +3759,6 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "const": "daemon.storage.list_dir.request"
-                },
-                "requestId": {
-                  "type": "string"
-                },
-                "path": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4096
-                }
-              },
-              "required": [
-                "type",
-                "requestId",
-                "path"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "type": "string",
                   "const": "daemon.storage.preview_cleanup.request"
                 },
                 "requestId": {
@@ -3797,8 +3775,7 @@
                         "enum": [
                           "worktree",
                           "build_cache",
-                          "docker_build_cache",
-                          "path"
+                          "docker_build_cache"
                         ]
                       },
                       "path": {
@@ -3841,8 +3818,7 @@
                         "enum": [
                           "worktree",
                           "build_cache",
-                          "docker_build_cache",
-                          "path"
+                          "docker_build_cache"
                         ]
                       },
                       "path": {
@@ -7715,6 +7691,35 @@
                 },
                 "jobName": {
                   "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cwd",
+                "jobId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "checkout.ci.get_job_log_tail.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "jobId": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
                 },
                 "requestId": {
                   "type": "string"

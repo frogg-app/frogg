@@ -252,7 +252,9 @@ export const CleanCutProviderSettingsSchema = z.object({
   idleThresholdMinutes: CleanCutIdleThresholdMinutesSchema.optional(),
   summaryModel: CleanCutSummaryModelSchema.optional(),
 });
-export type CleanCutProviderSettings = z.infer<typeof CleanCutProviderSettingsSchema>;
+export type CleanCutProviderSettings = z.infer<
+  typeof CleanCutProviderSettingsSchema
+>;
 
 export const MutableCleanCutConfigSchema = z.object({
   auto: z.object({
@@ -275,21 +277,25 @@ export const MutableCleanCutConfigPatchSchema = z.object({
       daemonRestart: z.boolean().optional(),
     })
     .optional(),
-  idleThresholdMinutes: CleanCutIdleThresholdMinutesSchema.nullable().optional(),
+  idleThresholdMinutes:
+    CleanCutIdleThresholdMinutesSchema.nullable().optional(),
   summaryModel: CleanCutSummaryModelSchema.nullable().optional(),
   providers: z
     .record(
       z.string().min(1),
       z
         .object({
-          idleThresholdMinutes: CleanCutIdleThresholdMinutesSchema.nullable().optional(),
+          idleThresholdMinutes:
+            CleanCutIdleThresholdMinutesSchema.nullable().optional(),
           summaryModel: CleanCutSummaryModelSchema.nullable().optional(),
         })
-        .nullable(),
+        .nullable()
     )
     .optional(),
 });
-export type MutableCleanCutConfigPatch = z.infer<typeof MutableCleanCutConfigPatchSchema>;
+export type MutableCleanCutConfigPatch = z.infer<
+  typeof MutableCleanCutConfigPatchSchema
+>;
 
 /**
  * COMPAT(storageAlerts): added in v1.6.11, remove after 2028-10-04.
@@ -299,7 +305,10 @@ export type MutableCleanCutConfigPatch = z.infer<typeof MutableCleanCutConfigPat
  * round treats the higher of the two as critical.
  */
 export const STORAGE_ALERT_MIN_THRESHOLD_BYTES = 1024 ** 3;
-const StorageAlertThresholdSchema = z.number().int().min(STORAGE_ALERT_MIN_THRESHOLD_BYTES);
+const StorageAlertThresholdSchema = z
+  .number()
+  .int()
+  .min(STORAGE_ALERT_MIN_THRESHOLD_BYTES);
 
 export const StorageAlertLevelSchema = z.enum(["ok", "warn", "critical"]);
 export type StorageAlertLevel = z.infer<typeof StorageAlertLevelSchema>;
@@ -313,7 +322,9 @@ export const MutableStorageAlertsConfigSchema = z
     notifyAt: z.enum(["warn", "critical"]),
   })
   .passthrough();
-export type MutableStorageAlertsConfig = z.infer<typeof MutableStorageAlertsConfigSchema>;
+export type MutableStorageAlertsConfig = z.infer<
+  typeof MutableStorageAlertsConfigSchema
+>;
 
 /** Defaults a fresh daemon starts with: warn at 20 GiB, critical at 50 GiB. */
 export const DEFAULT_STORAGE_ALERTS: MutableStorageAlertsConfig = {
@@ -389,7 +400,9 @@ export const DaemonAutoUpdateConfigSchema = z.object({
     .nullable()
     .optional(),
 });
-export type DaemonAutoUpdateConfig = z.infer<typeof DaemonAutoUpdateConfigSchema>;
+export type DaemonAutoUpdateConfig = z.infer<
+  typeof DaemonAutoUpdateConfigSchema
+>;
 
 /**
  * Sections of a host's settings the app should not offer for this daemon. The
@@ -418,7 +431,9 @@ export type HostSettingsSection = z.infer<typeof HostSettingsSectionSchema>;
 export const MutableHostSettingsConfigSchema = z
   .object({ hiddenSections: z.array(HostSettingsSectionSchema).default([]) })
   .strict();
-export type MutableHostSettingsConfig = z.infer<typeof MutableHostSettingsConfigSchema>;
+export type MutableHostSettingsConfig = z.infer<
+  typeof MutableHostSettingsConfigSchema
+>;
 
 export const MutableDaemonConfigSchema = z
   .object({
@@ -447,7 +462,9 @@ export const MutableDaemonConfigSchema = z
     app: z.object({ baseUrl: z.string() }).optional(),
     catalogRefreshTimeoutMs: z.number().int().positive().optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
-    providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
+    providers: z
+      .record(z.string(), MutableDaemonProviderConfigSchema)
+      .default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({
       providers: [],
     }),
@@ -478,13 +495,20 @@ export const MutableDaemonConfigSchema = z
 export const MutableDaemonConfigPatchSchema = z
   .object({
     relay: MutableRelayConfigSchema.partial().optional(),
-    mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
+    mcp: z
+      .object({ injectIntoAgents: z.boolean().optional() })
+      .passthrough()
+      .optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
-      .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
+      .record(
+        z.string(),
+        MutableDaemonProviderConfigSchema.partial().passthrough()
+      )
       .optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
-    metadataGeneration: MutableMetadataGenerationConfigSchema.partial().optional(),
+    metadataGeneration:
+      MutableMetadataGenerationConfigSchema.partial().optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
     autoResumeOnUsageLimit: z.boolean().optional(),
     usageStats: z.boolean().optional(),
@@ -501,7 +525,9 @@ export const MutableDaemonConfigPatchSchema = z
   .passthrough();
 
 export type MutableDaemonConfig = z.infer<typeof MutableDaemonConfigSchema>;
-export type MutableDaemonConfigPatch = z.infer<typeof MutableDaemonConfigPatchSchema>;
+export type MutableDaemonConfigPatch = z.infer<
+  typeof MutableDaemonConfigPatchSchema
+>;
 import type {
   AgentCapabilityFlags,
   AgentModelDefinition,
@@ -548,11 +574,12 @@ const AgentSelectOptionSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
-const AgentProviderNoticeSchema: z.ZodType<AgentProviderNotice> = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("info"), message: z.string() }),
-  z.object({ type: z.literal("warning"), message: z.string() }),
-  z.object({ type: z.literal("error"), message: z.string() }),
-]);
+const AgentProviderNoticeSchema: z.ZodType<AgentProviderNotice> =
+  z.discriminatedUnion("type", [
+    z.object({ type: z.literal("info"), message: z.string() }),
+    z.object({ type: z.literal("warning"), message: z.string() }),
+    z.object({ type: z.literal("error"), message: z.string() }),
+  ]);
 
 export const AgentFeatureToggleSchema = z.object({
   type: z.literal("toggle"),
@@ -630,23 +657,25 @@ export const ProviderSnapshotEntrySchema = z.object({
   defaultAccountId: z.string().nullable().optional(),
 });
 
-export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
-  provider: true,
-  thinkingOptions: true,
-}).extend({
-  thinkingSet: z.number().int().nonnegative().optional(),
-});
+export const CompactProviderSnapshotModelSchema =
+  AgentModelDefinitionSchema.omit({
+    provider: true,
+    thinkingOptions: true,
+  }).extend({
+    thinkingSet: z.number().int().nonnegative().optional(),
+  });
 
 export const ProviderSnapshotThinkingSetSchema = z.object({
   options: z.array(AgentSelectOptionSchema),
   defaultOptionId: z.string().optional(),
 });
 
-export const CompactProviderSnapshotEntrySchema = ProviderSnapshotEntrySchema.omit({
-  models: true,
-}).extend({
-  models: z.array(CompactProviderSnapshotModelSchema).optional(),
-});
+export const CompactProviderSnapshotEntrySchema =
+  ProviderSnapshotEntrySchema.omit({
+    models: true,
+  }).extend({
+    models: z.array(CompactProviderSnapshotModelSchema).optional(),
+  });
 
 export const CompactProviderSnapshotSchema = z.object({
   entries: z.array(CompactProviderSnapshotEntrySchema),
@@ -739,7 +768,13 @@ const AgentSessionConfigSchema = z.object({
    */
   providerAccountId: z.string().nullable().optional(),
   featureValues: z.record(z.string(), z.unknown()).optional(),
-  title: z.string().trim().min(1).max(MAX_EXPLICIT_AGENT_TITLE_CHARS).optional().nullable(),
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_EXPLICIT_AGENT_TITLE_CHARS)
+    .optional()
+    .nullable(),
   providerOptions: ProviderOptionsSchema.optional(),
   toolPolicy: ToolPolicySchema.optional(),
   systemPrompt: z.string().optional(),
@@ -771,20 +806,22 @@ export const AgentPermissionResponseSchema: z.ZodType<AgentPermissionResponse> =
     }),
   ]);
 
-export const AgentPermissionRequestPayloadSchema: z.ZodType<AgentPermissionRequest, unknown> =
-  z.object({
-    id: z.string(),
-    provider: AgentProviderSchema,
-    name: z.string(),
-    kind: z.enum(["tool", "plan", "question", "mode", "other"]),
-    title: z.string().optional(),
-    description: z.string().optional(),
-    input: z.record(z.string(), z.unknown()).optional(),
-    detail: z.lazy(() => ToolCallDetailPayloadSchema).optional(),
-    suggestions: z.array(AgentPermissionUpdateSchema).optional(),
-    actions: z.array(AgentPermissionActionSchema).optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
-  });
+export const AgentPermissionRequestPayloadSchema: z.ZodType<
+  AgentPermissionRequest,
+  unknown
+> = z.object({
+  id: z.string(),
+  provider: AgentProviderSchema,
+  name: z.string(),
+  kind: z.enum(["tool", "plan", "question", "mode", "other"]),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  input: z.record(z.string(), z.unknown()).optional(),
+  detail: z.lazy(() => ToolCallDetailPayloadSchema).optional(),
+  suggestions: z.array(AgentPermissionUpdateSchema).optional(),
+  actions: z.array(AgentPermissionActionSchema).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
 
 const UnknownValueSchema = z.union([
   z.null(),
@@ -822,9 +859,8 @@ const WorktreeSetupDetailPayloadSchema = z.object({
   truncated: z.boolean().optional(),
 });
 
-const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discriminatedUnion(
-  "type",
-  [
+const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> =
+  z.discriminatedUnion("type", [
     WorktreeSetupDetailPayloadSchema,
     z.object({
       type: z.literal("shell"),
@@ -863,7 +899,7 @@ const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discri
           z.object({
             title: z.string(),
             url: z.string(),
-          }),
+          })
         )
         .optional(),
       annotations: z.array(z.string()).optional(),
@@ -898,7 +934,7 @@ const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discri
             index: z.number().int().positive(),
             toolName: z.string(),
             summary: z.string().optional(),
-          }),
+          })
         )
         .optional(),
     }),
@@ -917,8 +953,7 @@ const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discri
       input: UnknownValueSchema,
       output: UnknownValueSchema,
     }),
-  ],
-);
+  ]);
 
 const ToolCallBasePayloadSchema = z.object({
   type: z.literal("tool_call"),
@@ -948,13 +983,15 @@ const ToolCallCanceledPayloadSchema = ToolCallBasePayloadSchema.extend({
   error: z.null(),
 });
 
-const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown> =
-  z.discriminatedUnion("status", [
-    ToolCallRunningPayloadSchema,
-    ToolCallCompletedPayloadSchema,
-    ToolCallFailedPayloadSchema,
-    ToolCallCanceledPayloadSchema,
-  ]);
+const ToolCallTimelineItemPayloadSchema: z.ZodType<
+  ToolCallTimelineItem,
+  unknown
+> = z.discriminatedUnion("status", [
+  ToolCallRunningPayloadSchema,
+  ToolCallCompletedPayloadSchema,
+  ToolCallFailedPayloadSchema,
+  ToolCallCanceledPayloadSchema,
+]);
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
@@ -976,7 +1013,10 @@ export const MessageSenderSchema = z.object({
 });
 export type MessageSenderPayload = z.infer<typeof MessageSenderSchema>;
 
-export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
+export const AgentTimelineItemPayloadSchema: z.ZodType<
+  AgentTimelineItem,
+  unknown
+> = z.union([
   z.object({
     type: z.literal("user_message"),
     text: z.string(),
@@ -1003,7 +1043,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
         id: z.string().optional(),
         status: z.enum(["pending", "in_progress", "completed"]).optional(),
         activeForm: z.string().optional(),
-      }),
+      })
     ),
   }),
   z.object({
@@ -1189,7 +1229,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()).default({}),
   requiresAttention: z.boolean().optional(),
-  attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
+  attentionReason: z
+    .enum(["finished", "error", "permission"])
+    .nullable()
+    .optional(),
   attentionTimestamp: z.string().nullable().optional(),
   archivedAt: z.string().nullable().optional(),
   providerUnavailable: z.boolean().optional(),
@@ -1232,7 +1275,10 @@ export const AgentListItemPayloadSchema = z.object({
   lastUserMessageAt: z.string().nullable(),
   archivedAt: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
-  attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
+  attentionReason: z
+    .enum(["finished", "error", "permission"])
+    .nullable()
+    .optional(),
   attentionTimestamp: z.string().nullable().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   providerUnavailable: z.boolean().optional(),
@@ -1240,7 +1286,9 @@ export const AgentListItemPayloadSchema = z.object({
 
 export type AgentListItemPayload = z.infer<typeof AgentListItemPayloadSchema>;
 
-export type AgentStreamEventPayload = z.infer<typeof AgentStreamEventPayloadSchema>;
+export type AgentStreamEventPayload = z.infer<
+  typeof AgentStreamEventPayloadSchema
+>;
 
 export const RecentProviderSessionDescriptorPayloadSchema = z.object({
   providerId: z.string(),
@@ -1290,7 +1338,9 @@ export const CompanionConversationOptionsSchema = z.object({
   // keep their fixed 120ms. How long speech must last before it interrupts a reply.
   interruptDelayMs: z.number().int().min(80).max(1500).optional(),
 });
-export type CompanionConversationOptions = z.infer<typeof CompanionConversationOptionsSchema>;
+export type CompanionConversationOptions = z.infer<
+  typeof CompanionConversationOptionsSchema
+>;
 
 export const CompanionSessionStartRequestSchema = z.object({
   type: z.literal("companion.session.start.request"),
@@ -1629,7 +1679,10 @@ function normalizeAgentAttachments(input: unknown): AgentAttachment[] {
   return normalized;
 }
 
-const AgentAttachmentsSchema = z.unknown().transform(normalizeAgentAttachments).optional();
+const AgentAttachmentsSchema = z
+  .unknown()
+  .transform(normalizeAgentAttachments)
+  .optional();
 
 export const ChangeRequestCheckoutSourceSchema = z.object({
   kind: z.literal("change_request"),
@@ -1675,7 +1728,12 @@ const DirectorySyncMetadataSchema = z.object({
   headSeq: z.number().int().nonnegative(),
   mode: z.enum(["snapshot", "changes"]),
   reason: z
-    .enum(["no_cursor", "generation_changed", "cursor_expired", "changes_too_large"])
+    .enum([
+      "no_cursor",
+      "generation_changed",
+      "cursor_expired",
+      "changes_too_large",
+    ])
     .optional(),
   removals: z.array(DirectorySyncRemovalSchema),
 });
@@ -1690,7 +1748,7 @@ export const FetchAgentsRequestMessageSchema = z.object({
       z.object({
         key: z.enum(["status_priority", "created_at", "updated_at", "title"]),
         direction: z.enum(["asc", "desc"]),
-      }),
+      })
     )
     .optional(),
   page: z
@@ -1732,7 +1790,7 @@ export const FetchWorkspacesRequestMessageSchema = z.object({
       z.object({
         key: z.enum(["status_priority", "activity_at", "name", "project_id"]),
         direction: z.enum(["asc", "desc"]),
-      }),
+      })
     )
     .optional(),
   page: z
@@ -1770,7 +1828,7 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
       z.object({
         key: z.enum(["status_priority", "created_at", "updated_at", "title"]),
         direction: z.enum(["asc", "desc"]),
-      }),
+      })
     )
     .optional(),
   page: z
@@ -1841,7 +1899,9 @@ export const DaemonGetSecurityPostureRequestSchema = z.object({
   type: z.literal("daemon.get_security_posture.request"),
   requestId: z.string(),
 });
-export type DaemonGetSecurityPostureRequest = z.infer<typeof DaemonGetSecurityPostureRequestSchema>;
+export type DaemonGetSecurityPostureRequest = z.infer<
+  typeof DaemonGetSecurityPostureRequestSchema
+>;
 
 /**
  * Owner-only: mark a warning finding as intended (or undo that). The daemon
@@ -1862,7 +1922,9 @@ export const DaemonHostGetMetricsRequestSchema = z.object({
   type: z.literal("daemon.host.get_metrics.request"),
   requestId: z.string(),
 });
-export type DaemonHostGetMetricsRequest = z.infer<typeof DaemonHostGetMetricsRequestSchema>;
+export type DaemonHostGetMetricsRequest = z.infer<
+  typeof DaemonHostGetMetricsRequestSchema
+>;
 
 /** Sizes of the storage Frogg owns. Cached daemon-side; `refresh` forces a new walk. */
 export const DaemonStorageListRequestSchema = z.object({
@@ -1870,7 +1932,9 @@ export const DaemonStorageListRequestSchema = z.object({
   requestId: z.string(),
   refresh: z.boolean().optional(),
 });
-export type DaemonStorageListRequest = z.infer<typeof DaemonStorageListRequestSchema>;
+export type DaemonStorageListRequest = z.infer<
+  typeof DaemonStorageListRequestSchema
+>;
 
 /** Remove the reclaimable contents of one cleanable storage category. */
 export const DaemonStorageCleanRequestSchema = z.object({
@@ -1878,14 +1942,18 @@ export const DaemonStorageCleanRequestSchema = z.object({
   requestId: z.string(),
   categoryId: z.string().min(1).max(64),
 });
-export type DaemonStorageCleanRequest = z.infer<typeof DaemonStorageCleanRequestSchema>;
+export type DaemonStorageCleanRequest = z.infer<
+  typeof DaemonStorageCleanRequestSchema
+>;
 
 /** Disk free/total for the volume holding FROGG_HOME. Gated on `features.storageScan`. */
 export const DaemonStorageGetStatusRequestSchema = z.object({
   type: z.literal("daemon.storage.get_status.request"),
   requestId: z.string(),
 });
-export type DaemonStorageGetStatusRequest = z.infer<typeof DaemonStorageGetStatusRequestSchema>;
+export type DaemonStorageGetStatusRequest = z.infer<
+  typeof DaemonStorageGetStatusRequestSchema
+>;
 
 /**
  * Host-wide storage breakdown (projects, worktrees, build caches, sessions,
@@ -1898,7 +1966,9 @@ export const DaemonStorageScanRequestSchema = z.object({
   /** Bypass the daemon's size cache. */
   refresh: z.boolean().optional(),
 });
-export type DaemonStorageScanRequest = z.infer<typeof DaemonStorageScanRequestSchema>;
+export type DaemonStorageScanRequest = z.infer<
+  typeof DaemonStorageScanRequestSchema
+>;
 
 /**
  * One level of a directory for the storage map's drill-down: each child's size and the newest
@@ -1936,14 +2006,18 @@ export const DaemonStorageRunCleanupRequestSchema = z.object({
   requestId: z.string(),
   targets: z.array(StorageCleanupTargetSchema).min(1).max(500),
 });
-export type DaemonStorageRunCleanupRequest = z.infer<typeof DaemonStorageRunCleanupRequestSchema>;
+export type DaemonStorageRunCleanupRequest = z.infer<
+  typeof DaemonStorageRunCleanupRequestSchema
+>;
 
 /** The skills built into the product (not the user's or a project's), with whether each is on. */
 export const DaemonSkillsListRequestSchema = z.object({
   type: z.literal("daemon.skills.list.request"),
   requestId: z.string(),
 });
-export type DaemonSkillsListRequest = z.infer<typeof DaemonSkillsListRequestSchema>;
+export type DaemonSkillsListRequest = z.infer<
+  typeof DaemonSkillsListRequestSchema
+>;
 
 /** Switch a skill on or off for agents started from now on. */
 export const DaemonSkillsSetEnabledRequestSchema = z.object({
@@ -1952,7 +2026,9 @@ export const DaemonSkillsSetEnabledRequestSchema = z.object({
   skillId: z.string().min(1).max(256),
   enabled: z.boolean(),
 });
-export type DaemonSkillsSetEnabledRequest = z.infer<typeof DaemonSkillsSetEnabledRequestSchema>;
+export type DaemonSkillsSetEnabledRequest = z.infer<
+  typeof DaemonSkillsSetEnabledRequestSchema
+>;
 
 /** The full SKILL.md text of one listed skill. */
 export const DaemonSkillsGetContentRequestSchema = z.object({
@@ -1960,7 +2036,9 @@ export const DaemonSkillsGetContentRequestSchema = z.object({
   requestId: z.string(),
   skillId: z.string().min(1).max(256),
 });
-export type DaemonSkillsGetContentRequest = z.infer<typeof DaemonSkillsGetContentRequestSchema>;
+export type DaemonSkillsGetContentRequest = z.infer<
+  typeof DaemonSkillsGetContentRequestSchema
+>;
 
 export const DaemonGetPairingOfferRequestSchema = z.object({
   type: z.literal("daemon.get_pairing_offer.request"),
@@ -2017,9 +2095,15 @@ export const DaemonDevDaemonStopRequestSchema = z.object({
   /** The checkout whose dev build to stop; every one when omitted. */
   cwd: z.string().optional(),
 });
-export type DaemonDevDaemonGetStatusRequest = z.infer<typeof DaemonDevDaemonGetStatusRequestSchema>;
-export type DaemonDevDaemonStartRequest = z.infer<typeof DaemonDevDaemonStartRequestSchema>;
-export type DaemonDevDaemonStopRequest = z.infer<typeof DaemonDevDaemonStopRequestSchema>;
+export type DaemonDevDaemonGetStatusRequest = z.infer<
+  typeof DaemonDevDaemonGetStatusRequestSchema
+>;
+export type DaemonDevDaemonStartRequest = z.infer<
+  typeof DaemonDevDaemonStartRequestSchema
+>;
+export type DaemonDevDaemonStopRequest = z.infer<
+  typeof DaemonDevDaemonStopRequestSchema
+>;
 export const DaemonDevDaemonRebuildRequestSchema = z.object({
   type: z.literal("daemon.dev_daemon.rebuild.request"),
   requestId: z.string(),
@@ -2028,7 +2112,9 @@ export const DaemonDevDaemonRebuildRequestSchema = z.object({
   /** The checkout whose dev build to rebuild; the answering dev build's own when omitted. */
   cwd: z.string().optional(),
 });
-export type DaemonDevDaemonRebuildRequest = z.infer<typeof DaemonDevDaemonRebuildRequestSchema>;
+export type DaemonDevDaemonRebuildRequest = z.infer<
+  typeof DaemonDevDaemonRebuildRequestSchema
+>;
 
 // Web client: the daemon's own web server for the browser app, on its own port.
 export const DaemonWebUiGetStatusRequestSchema = z.object({
@@ -2051,10 +2137,18 @@ export const DaemonWebUiStopRequestSchema = z.object({
   type: z.literal("daemon.web_ui.stop.request"),
   requestId: z.string(),
 });
-export type DaemonWebUiGetStatusRequest = z.infer<typeof DaemonWebUiGetStatusRequestSchema>;
-export type DaemonWebUiUpdateRequest = z.infer<typeof DaemonWebUiUpdateRequestSchema>;
-export type DaemonWebUiStartRequest = z.infer<typeof DaemonWebUiStartRequestSchema>;
-export type DaemonWebUiStopRequest = z.infer<typeof DaemonWebUiStopRequestSchema>;
+export type DaemonWebUiGetStatusRequest = z.infer<
+  typeof DaemonWebUiGetStatusRequestSchema
+>;
+export type DaemonWebUiUpdateRequest = z.infer<
+  typeof DaemonWebUiUpdateRequestSchema
+>;
+export type DaemonWebUiStartRequest = z.infer<
+  typeof DaemonWebUiStartRequestSchema
+>;
+export type DaemonWebUiStopRequest = z.infer<
+  typeof DaemonWebUiStopRequestSchema
+>;
 
 export const HubManagementDaemonConnectRequestSchema = z.object({
   type: z.literal("hub.management.daemon.connect.request"),
@@ -2171,7 +2265,9 @@ export const CreateAgentWorktreeTargetSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
-export type CreateAgentWorktreeTarget = z.infer<typeof CreateAgentWorktreeTargetSchema>;
+export type CreateAgentWorktreeTarget = z.infer<
+  typeof CreateAgentWorktreeTargetSchema
+>;
 
 export const CreateAgentRequestMessageSchema = z.object({
   type: z.literal("create_agent_request"),
@@ -2843,7 +2939,11 @@ export const WorkspaceArchiveApplyResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     results: z.array(
-      z.object({ workspaceId: z.string(), ok: z.boolean(), error: z.string().nullable() }),
+      z.object({
+        workspaceId: z.string(),
+        ok: z.boolean(),
+        error: z.string().nullable(),
+      })
     ),
     error: z.string().nullable(),
   }),
@@ -2996,6 +3096,16 @@ export const CheckoutForgeSetAutoMergeRequestSchema = z.object({
  * agent can read, so a composer can attach it without pasting the whole log.
  * GitHub Actions jobs only; `jobId` is the id from checkout.ci.list_runs.
  */
+/** The last lines of a CI job's log, for the run view's inspector. */
+export const CheckoutCiGetJobLogTailRequestSchema = z.object({
+  type: z.literal("checkout.ci.get_job_log_tail.request"),
+  cwd: z.string(),
+  jobId: z.string(),
+  /** How many trailing lines; the daemon caps it. */
+  lines: z.number().int().positive().optional(),
+  requestId: z.string(),
+});
+
 export const CheckoutCiDownloadJobLogRequestSchema = z.object({
   type: z.literal("checkout.ci.download_job_log.request"),
   cwd: z.string(),
@@ -3896,7 +4006,9 @@ export const HubExecutionAgentCreateRequestSchema = z.object({
   worktree: CreateAgentWorktreeTargetSchema.optional(),
 });
 
-export type HubExecutionAgentCreateRequest = z.infer<typeof HubExecutionAgentCreateRequestSchema>;
+export type HubExecutionAgentCreateRequest = z.infer<
+  typeof HubExecutionAgentCreateRequestSchema
+>;
 
 export const HubExecutionAgentValidateRequestSchema = z.object({
   type: z.literal("hub.execution.agent.validate.request"),
@@ -3927,7 +4039,7 @@ const HubExecutionAgentCreateErrorSchema = z.discriminatedUnion("code", [
       z.object({
         path: z.array(z.union([z.string(), z.number()])),
         message: z.string(),
-      }),
+      })
     ),
     message: z.string(),
   }),
@@ -3942,10 +4054,14 @@ const HubExecutionAgentCreateErrorSchema = z.discriminatedUnion("code", [
   }),
 ]);
 
-export type HubExecutionAgentCreateError = z.infer<typeof HubExecutionAgentCreateErrorSchema>;
+export type HubExecutionAgentCreateError = z.infer<
+  typeof HubExecutionAgentCreateErrorSchema
+>;
 
 export const HubExecutionControlActionSchema = z.enum(["interrupt", "archive"]);
-export type HubExecutionControlAction = z.infer<typeof HubExecutionControlActionSchema>;
+export type HubExecutionControlAction = z.infer<
+  typeof HubExecutionControlActionSchema
+>;
 
 export const HubExecutionControlRequestSchema = z.object({
   type: z.literal("hub.execution.control.request"),
@@ -3954,7 +4070,9 @@ export const HubExecutionControlRequestSchema = z.object({
   action: HubExecutionControlActionSchema,
 });
 
-export type HubExecutionControlRequest = z.infer<typeof HubExecutionControlRequestSchema>;
+export type HubExecutionControlRequest = z.infer<
+  typeof HubExecutionControlRequestSchema
+>;
 
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   PluginsListRequestSchema,
@@ -4138,6 +4256,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutCiListRunsRequestSchema,
   CheckoutStreamsGetGraphRequestSchema,
   CheckoutCiDownloadJobLogRequestSchema,
+  CheckoutCiGetJobLogTailRequestSchema,
   CheckoutCiWatchRunsRequestSchema,
   CheckoutCiUnwatchRunsRequestSchema,
   CheckoutGithubSetAutoMergeRequestSchema,
@@ -4238,7 +4357,14 @@ export type SessionInboundMessage = z.infer<typeof SessionInboundMessageSchema>;
 export const ActivityLogPayloadSchema = z.object({
   id: z.string(),
   timestamp: z.coerce.date(),
-  type: z.enum(["transcript", "assistant", "tool_call", "tool_result", "error", "system"]),
+  type: z.enum([
+    "transcript",
+    "assistant",
+    "tool_call",
+    "tool_result",
+    "error",
+    "system",
+  ]),
   content: z.string(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
@@ -4368,7 +4494,11 @@ export const CompanionReplyMessageSchema = z.object({
 
 export const CompanionNotebookEntryKindSchema = z.enum(["topic", "task"]);
 
-export const CompanionNotebookEntryStatusSchema = z.enum(["open", "active", "done"]);
+export const CompanionNotebookEntryStatusSchema = z.enum([
+  "open",
+  "active",
+  "done",
+]);
 
 export const CompanionNotebookEntrySchema = z.object({
   id: z.string(),
@@ -4401,7 +4531,12 @@ export const CompanionNotebookUpdateMessageSchema = z.object({
   }),
 });
 
-export const CompanionJobStatusSchema = z.enum(["started", "running", "completed", "failed"]);
+export const CompanionJobStatusSchema = z.enum([
+  "started",
+  "running",
+  "completed",
+  "failed",
+]);
 
 export const CompanionJobUpdateMessageSchema = z.object({
   type: z.literal("companion.job.update"),
@@ -4490,21 +4625,25 @@ export const ServerCapabilitiesSchema = z
   })
   .passthrough();
 
-const ServerInfoHostnameSchema = z.unknown().transform((value): string | null => {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-});
+const ServerInfoHostnameSchema = z
+  .unknown()
+  .transform((value): string | null => {
+    if (typeof value !== "string") {
+      return null;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  });
 
-const ServerInfoVersionSchema = z.unknown().transform((value): string | null => {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-});
+const ServerInfoVersionSchema = z
+  .unknown()
+  .transform((value): string | null => {
+    if (typeof value !== "string") {
+      return null;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  });
 
 const ServerCapabilitiesFromUnknownSchema = z
   .unknown()
@@ -4535,7 +4674,8 @@ export const SECURITY_FINDING_IDS = [
 export type SecurityFindingId = (typeof SECURITY_FINDING_IDS)[number];
 /** Known severities; `critical` means any network client can take control. */
 export const SECURITY_FINDING_SEVERITIES = ["critical", "warning"] as const;
-export type SecurityFindingSeverity = (typeof SECURITY_FINDING_SEVERITIES)[number];
+export type SecurityFindingSeverity =
+  (typeof SECURITY_FINDING_SEVERITIES)[number];
 /**
  * Known fix actions. `claim` and `set_password` are doable from a client
  * (pairing / auth.password.set); `disable_trust_lan` and `enable_claim_mode`
@@ -4570,7 +4710,9 @@ export type SecurityPosture = z.infer<typeof SecurityPostureSchema>;
 export const ServerInfoStatusPayloadSchema = z
   .object({
     status: z.literal("server_info"),
-    brand: z.object({ id: z.string(), name: z.string(), applicationId: z.string() }).optional(),
+    brand: z
+      .object({ id: z.string(), name: z.string(), applicationId: z.string() })
+      .optional(),
     serverId: z.string().trim().min(1),
     hostname: ServerInfoHostnameSchema.optional(),
     version: ServerInfoVersionSchema.optional(),
@@ -4613,6 +4755,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(terminalStartCommand): added in v1.6.14, remove after 2027-12-05.
         // create_terminal_request honours startCommand, wrapped for the host shell.
         terminalStartCommand: z.boolean().optional(),
+        // COMPAT(ciJobLogTail): added in v1.6.14, remove gate after 2027-12-06.
+        // checkout.ci.get_job_log_tail is available.
+        ciJobLogTail: z.boolean().optional(),
         // COMPAT(ciRunWatch): added in v1.6.14, remove after 2027-11-25.
         // checkout.ci.watch_runs / unwatch_runs and the watched_runs.update push.
         ciRunWatch: z.boolean().optional(),
@@ -5121,22 +5266,36 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
         headRefName: z.string(),
         isMerged: z.boolean(),
         isDraft: z.boolean().optional(),
-        mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]).catch("UNKNOWN").optional(),
+        mergeable: z
+          .enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"])
+          .catch("UNKNOWN")
+          .optional(),
         checks: z
           .array(
             z.object({
               name: z.string(),
-              status: z.enum(["success", "failure", "pending", "skipped", "cancelled"]),
+              status: z.enum([
+                "success",
+                "failure",
+                "pending",
+                "skipped",
+                "cancelled",
+              ]),
               url: z.string().nullable(),
               workflow: z.string().optional(),
               duration: z.string().optional(),
               // Open so future forge-neutral refinements remain parse-compatible.
               traits: z.array(z.string()).optional(),
-            }),
+            })
           )
           .optional(),
-        checksStatus: z.enum(["none", "pending", "success", "failure"]).optional(),
-        reviewDecision: z.enum(["approved", "changes_requested", "pending"]).nullable().optional(),
+        checksStatus: z
+          .enum(["none", "pending", "success", "failure"])
+          .optional(),
+        reviewDecision: z
+          .enum(["approved", "changes_requested", "pending"])
+          .nullable()
+          .optional(),
         repoOwner: z.string().optional(),
         repoName: z.string().optional(),
         github: z.unknown().optional(),
@@ -5174,7 +5333,12 @@ export const WorkspaceDescriptorPayloadSchema = z
     worktreeSlug: z.string().optional(),
     projectKind: z.enum(["git", "non_git", "directory"]),
     // COMPAT(workspaces): keep legacy directory workspace kind parseable.
-    workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
+    workspaceKind: z.enum([
+      "directory",
+      "local_checkout",
+      "checkout",
+      "worktree",
+    ]),
     name: z.string(),
     // COMPAT(workspaceTitles): added in v0.1.97, drop the optional gate when floor >= v0.1.97.
     // When the user has titled a workspace, `name` carries the resolved value
@@ -5230,7 +5394,8 @@ export const WorkspaceDescriptorPayloadSchema = z
   })
   .transform((workspace) => ({
     ...workspace,
-    workspaceDirectory: workspace.workspaceDirectory ?? workspace.projectRootPath,
+    workspaceDirectory:
+      workspace.workspaceDirectory ?? workspace.projectRootPath,
   }));
 
 export const AgentUpdateMessageSchema = z.object({
@@ -5280,7 +5445,12 @@ export const AgentListMessageSchema = z.object({
   }),
 });
 
-export const AgentSearchMatchFieldSchema = z.enum(["workspace", "title", "branch", "project"]);
+export const AgentSearchMatchFieldSchema = z.enum([
+  "workspace",
+  "title",
+  "branch",
+  "project",
+]);
 
 export const AgentSearchMatchSchema = z.object({
   field: AgentSearchMatchFieldSchema,
@@ -5288,7 +5458,7 @@ export const AgentSearchMatchSchema = z.object({
     z.object({
       start: z.number().int().nonnegative(),
       length: z.number().int().positive(),
-    }),
+    })
   ),
 });
 
@@ -5385,7 +5555,10 @@ export const FetchWorkspacesResponseMessageSchema = z.object({
     // COMPAT(workspaceProjects): added in v0.1.97, drop the optional gate when floor >= v0.1.97.
     // Project parents with no active workspaces. Old daemons omit it; old clients
     // ignore it. Only populated on the first page (no cursor).
-    emptyProjects: z.array(WorkspaceProjectDescriptorPayloadSchema).optional().default([]),
+    emptyProjects: z
+      .array(WorkspaceProjectDescriptorPayloadSchema)
+      .optional()
+      .default([]),
     pageInfo: z.object({
       nextCursor: z.string().nullable(),
       prevCursor: z.string().nullable(),
@@ -5427,7 +5600,9 @@ const WorkspaceLabelSyncMetadataSchema = z.object({
   mode: z.enum(["snapshot", "changes"]),
   generation: z.string(),
   headSeq: z.number().int().nonnegative(),
-  removals: z.array(z.object({ name: z.string(), seq: z.number().int().positive() })),
+  removals: z.array(
+    z.object({ name: z.string(), seq: z.number().int().positive() })
+  ),
 });
 export const WorkspaceLabelListResponseSchema = z.object({
   type: z.literal("workspace.label.list.response"),
@@ -5679,7 +5854,7 @@ export const LegacyListAvailableEditorsResponseMessageSchema = z.object({
       z.object({
         id: z.string().trim().min(1),
         label: z.string(),
-      }),
+      })
     ),
     error: z.string().nullable(),
   }),
@@ -5726,7 +5901,9 @@ export const AgentTimelineEntryPayloadSchema = z.object({
   seqStart: z.number().int().nonnegative(),
   seqEnd: z.number().int().nonnegative(),
   sourceSeqRanges: z.array(AgentTimelineSeqRangeSchema),
-  collapsed: z.array(z.enum(["assistant_merge", "reasoning_merge", "tool_lifecycle", "identity"])),
+  collapsed: z.array(
+    z.enum(["assistant_merge", "reasoning_merge", "tool_lifecycle", "identity"])
+  ),
 });
 
 export const FetchAgentTimelineResponseMessageSchema = z.object({
@@ -5775,7 +5952,7 @@ export const AgentTimelineListPromptsResponseMessageSchema = z.object({
         seq: z.number().int().nonnegative(),
         timestamp: z.string(),
         preview: z.string(),
-      }),
+      })
     ),
     error: z.string().nullable(),
   }),
@@ -5840,7 +6017,7 @@ export const ProviderSubagentTimelineResponseMessageSchema = z.object({
         item: AgentTimelineItemPayloadSchema,
         timestamp: z.string(),
         seq: z.number().int().nonnegative(),
-      }),
+      })
     ),
     error: z.string().nullable(),
   }),
@@ -5945,7 +6122,7 @@ export const WorkspaceClearAttentionResponseSchema = z.object({
         clearedAgentIds: z.array(z.string()),
         success: z.boolean(),
         error: z.string().nullable(),
-      }),
+      })
     ),
     success: z.boolean(),
     error: z.string().nullable(),
@@ -6009,7 +6186,7 @@ export const DaemonGetStatusResponseSchema = z.object({
           provider: z.string(),
           available: z.boolean(),
           error: z.string().nullable().optional(),
-        }),
+        })
       ),
     })
     .passthrough(),
@@ -6205,7 +6382,7 @@ export const StorageReportSchema = z.object({
       worktreeBytes: z.number(),
       buildCacheBytes: z.number(),
       worktreeCount: z.number(),
-    }),
+    })
   ),
   worktrees: z.array(StorageWorktreeSchema),
   buildCaches: z.array(
@@ -6217,7 +6394,7 @@ export const StorageReportSchema = z.object({
       worktreePath: z.string().nullable(),
       projectRoot: z.string().nullable(),
       inUse: z.boolean(),
-    }),
+    })
   ),
   sessions: z.array(
     z.object({
@@ -6230,7 +6407,7 @@ export const StorageReportSchema = z.object({
       lastActivityAt: z.number().nullable(),
       recordBytes: z.number(),
       worktreeBytes: z.number(),
-    }),
+    })
   ),
   /** null when docker is absent or unreachable. */
   docker: z
@@ -6263,7 +6440,9 @@ export const StorageCleanupPreviewItemSchema = z.object({
   /** Set when !safe: uncommitted | in_use | locked | unmerged | unknown_state | not_found | not_a_cache. */
   reason: z.string().nullable(),
 });
-export type StorageCleanupPreviewItem = z.infer<typeof StorageCleanupPreviewItemSchema>;
+export type StorageCleanupPreviewItem = z.infer<
+  typeof StorageCleanupPreviewItemSchema
+>;
 
 export const StorageDirEntrySchema = z.object({
   name: z.string(),
@@ -6303,8 +6482,12 @@ export const DaemonStorageRunCleanupResponseSchema = z.object({
   type: z.literal("daemon.storage.run_cleanup.response"),
   payload: z.object({
     requestId: z.string(),
-    removed: z.array(z.object({ kind: z.string(), path: z.string(), bytes: z.number() })),
-    skipped: z.array(z.object({ kind: z.string(), path: z.string(), reason: z.string() })),
+    removed: z.array(
+      z.object({ kind: z.string(), path: z.string(), bytes: z.number() })
+    ),
+    skipped: z.array(
+      z.object({ kind: z.string(), path: z.string(), reason: z.string() })
+    ),
     bytesFreed: z.number(),
     error: z.string().nullable(),
   }),
@@ -6497,7 +6680,9 @@ export const DaemonUpdateLastResultSchema = z.object({
   reason: z.string().nullable(),
   at: z.string(),
 });
-export type DaemonUpdateLastResult = z.infer<typeof DaemonUpdateLastResultSchema>;
+export type DaemonUpdateLastResult = z.infer<
+  typeof DaemonUpdateLastResultSchema
+>;
 
 export const DaemonUpdateCheckResponseSchema = z.object({
   type: z.literal("daemon.update.check.response"),
@@ -6513,7 +6698,9 @@ export const DaemonUpdateCheckResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
-export type DaemonUpdateCheckResponse = z.infer<typeof DaemonUpdateCheckResponseSchema>;
+export type DaemonUpdateCheckResponse = z.infer<
+  typeof DaemonUpdateCheckResponseSchema
+>;
 
 export const DaemonUpdateStartResponseSchema = z.object({
   type: z.literal("daemon.update.start.response"),
@@ -6525,7 +6712,9 @@ export const DaemonUpdateStartResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
-export type DaemonUpdateStartResponse = z.infer<typeof DaemonUpdateStartResponseSchema>;
+export type DaemonUpdateStartResponse = z.infer<
+  typeof DaemonUpdateStartResponseSchema
+>;
 
 export const DaemonUpdateGetStatusResponseSchema = z.object({
   type: z.literal("daemon.update.get_status.response"),
@@ -6539,14 +6728,18 @@ export const DaemonUpdateGetStatusResponseSchema = z.object({
     lastResult: DaemonUpdateLastResultSchema.nullable(),
   }),
 });
-export type DaemonUpdateGetStatusResponse = z.infer<typeof DaemonUpdateGetStatusResponseSchema>;
+export type DaemonUpdateGetStatusResponse = z.infer<
+  typeof DaemonUpdateGetStatusResponseSchema
+>;
 
 // Broadcast to every session while a self-update run is in flight; not correlated.
 export const DaemonUpdateRunProgressMessageSchema = z.object({
   type: z.literal("daemon.update.run.progress"),
   payload: DaemonUpdateRunSchema,
 });
-export type DaemonUpdateRunProgressMessage = z.infer<typeof DaemonUpdateRunProgressMessageSchema>;
+export type DaemonUpdateRunProgressMessage = z.infer<
+  typeof DaemonUpdateRunProgressMessageSchema
+>;
 
 const DaemonControlResultPayloadSchema = z.object({
   requestId: z.string(),
@@ -6559,7 +6752,9 @@ export const DaemonDevDaemonCheckoutSchema = z.object({
   name: z.string(),
   branch: z.string().nullable(),
 });
-export type DaemonDevDaemonCheckout = z.infer<typeof DaemonDevDaemonCheckoutSchema>;
+export type DaemonDevDaemonCheckout = z.infer<
+  typeof DaemonDevDaemonCheckoutSchema
+>;
 
 /** One running dev build. Ports are null until its launcher reports them. */
 export const DaemonDevBuildSchema = z.object({
@@ -6642,19 +6837,25 @@ export const DaemonDevDaemonStartResponseSchema = z.object({
   type: z.literal("daemon.dev_daemon.start.response"),
   payload: DaemonControlResultPayloadSchema,
 });
-export type DaemonDevDaemonStartResponse = z.infer<typeof DaemonDevDaemonStartResponseSchema>;
+export type DaemonDevDaemonStartResponse = z.infer<
+  typeof DaemonDevDaemonStartResponseSchema
+>;
 
 export const DaemonDevDaemonStopResponseSchema = z.object({
   type: z.literal("daemon.dev_daemon.stop.response"),
   payload: DaemonControlResultPayloadSchema,
 });
-export type DaemonDevDaemonStopResponse = z.infer<typeof DaemonDevDaemonStopResponseSchema>;
+export type DaemonDevDaemonStopResponse = z.infer<
+  typeof DaemonDevDaemonStopResponseSchema
+>;
 
 export const DaemonDevDaemonRebuildResponseSchema = z.object({
   type: z.literal("daemon.dev_daemon.rebuild.response"),
   payload: DaemonControlResultPayloadSchema,
 });
-export type DaemonDevDaemonRebuildResponse = z.infer<typeof DaemonDevDaemonRebuildResponseSchema>;
+export type DaemonDevDaemonRebuildResponse = z.infer<
+  typeof DaemonDevDaemonRebuildResponseSchema
+>;
 
 export const DaemonWebUiInterfaceSchema = z.object({
   address: z.string(),
@@ -6688,26 +6889,34 @@ export const DaemonWebUiGetStatusResponseSchema = z.object({
   type: z.literal("daemon.web_ui.get_status.response"),
   payload: DaemonWebUiStatusPayloadSchema,
 });
-export type DaemonWebUiGetStatusResponse = z.infer<typeof DaemonWebUiGetStatusResponseSchema>;
+export type DaemonWebUiGetStatusResponse = z.infer<
+  typeof DaemonWebUiGetStatusResponseSchema
+>;
 
 // Every web client action answers with the resulting status, and the action's error if any.
 export const DaemonWebUiUpdateResponseSchema = z.object({
   type: z.literal("daemon.web_ui.update.response"),
   payload: DaemonWebUiStatusPayloadSchema,
 });
-export type DaemonWebUiUpdateResponse = z.infer<typeof DaemonWebUiUpdateResponseSchema>;
+export type DaemonWebUiUpdateResponse = z.infer<
+  typeof DaemonWebUiUpdateResponseSchema
+>;
 
 export const DaemonWebUiStartResponseSchema = z.object({
   type: z.literal("daemon.web_ui.start.response"),
   payload: DaemonWebUiStatusPayloadSchema,
 });
-export type DaemonWebUiStartResponse = z.infer<typeof DaemonWebUiStartResponseSchema>;
+export type DaemonWebUiStartResponse = z.infer<
+  typeof DaemonWebUiStartResponseSchema
+>;
 
 export const DaemonWebUiStopResponseSchema = z.object({
   type: z.literal("daemon.web_ui.stop.response"),
   payload: DaemonWebUiStatusPayloadSchema,
 });
-export type DaemonWebUiStopResponse = z.infer<typeof DaemonWebUiStopResponseSchema>;
+export type DaemonWebUiStopResponse = z.infer<
+  typeof DaemonWebUiStopResponseSchema
+>;
 
 export const DiagnosticsResponseSchema = z.object({
   type: z.literal("diagnostics.response"),
@@ -6936,7 +7145,8 @@ const CheckoutPrGithubStatusObjectSchema = z.object({
   isInMergeQueue: z.boolean().optional().default(false),
 });
 
-const CheckoutPrGithubStatusSchema = CheckoutPrGithubStatusObjectSchema.optional();
+const CheckoutPrGithubStatusSchema =
+  CheckoutPrGithubStatusObjectSchema.optional();
 
 // The open facts envelope for forge-specific PR facts. Permanent — non-GitHub
 // forges deliver their native facts through it. The transitional piece is the
@@ -6984,7 +7194,7 @@ export const CheckoutPrStatusSchema = z.object({
         workflowRunId: z.number().optional(),
         // Open so future forge-neutral refinements remain parse-compatible.
         traits: z.array(z.string()).optional(),
-      }),
+      })
     )
     .optional()
     .default([]),
@@ -7159,6 +7369,8 @@ export const CheckoutForgeSetAutoMergeResponseSchema = z.object({
 export const CiStepSchema = z.object({
   name: z.string(),
   status: z.string(),
+  startedAt: z.string().nullable().optional(),
+  completedAt: z.string().nullable().optional(),
 });
 
 export const CiRunnerSchema = z.object({
@@ -7178,6 +7390,20 @@ export const CiJobSchema = z.object({
   url: z.string().nullable(),
   runner: CiRunnerSchema.nullable(),
   steps: z.array(CiStepSchema),
+  /** When the job was queued; `startedAt` minus this is its wait for a runner. */
+  createdAt: z.string().nullable().optional(),
+  /**
+   * Ids of the jobs in the same run this one waits on, from the workflow's `needs`. Absent when
+   * the provider or workflow gives no dependency information.
+   */
+  needs: z.array(z.string()).optional(),
+});
+
+/** A finished earlier run of the same workflow on the same branch. */
+export const CiRunHistoryEntrySchema = z.object({
+  number: z.number().nullable(),
+  status: z.string(),
+  durationSec: z.number().nullable(),
 });
 
 export const CiRunSchema = z.object({
@@ -7200,11 +7426,24 @@ export const CiRunSchema = z.object({
   completedAt: z.string().nullable(),
   url: z.string().nullable(),
   jobs: z.array(CiJobSchema),
+  /** Earlier finished runs of this workflow on this branch, newest first. */
+  history: z.array(CiRunHistoryEntrySchema).optional(),
 });
 
 export const CiProviderErrorSchema = z.object({
   provider: z.string(),
   message: z.string(),
+});
+
+export const CheckoutCiGetJobLogTailResponseSchema = z.object({
+  type: z.literal("checkout.ci.get_job_log_tail.response"),
+  payload: z.object({
+    cwd: z.string(),
+    jobId: z.string(),
+    lines: z.array(z.string()),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
 });
 
 export const CheckoutCiDownloadJobLogResponseSchema = z.object({
@@ -7500,7 +7739,10 @@ export const CheckoutGithubCheckDetailsSchema = z.object({
     })
     .nullable()
     .optional(),
-  annotations: z.array(CheckoutGithubCheckAnnotationSchema).optional().default([]),
+  annotations: z
+    .array(CheckoutGithubCheckAnnotationSchema)
+    .optional()
+    .default([]),
   failedJobs: z.array(CheckoutGithubCheckJobSchema).optional().default([]),
   truncated: z.boolean().optional().default(false),
   // No default: server CheckDetails keeps this optional and GitHub leaves it absent.
@@ -7559,7 +7801,11 @@ const PullRequestTimelineErrorSchema = z.preprocess((value) => {
     return { kind: "unknown", message: "" };
   }
   const error = value as Record<string, unknown>;
-  if (error.kind === "not_found" || error.kind === "forbidden" || error.kind === "unknown") {
+  if (
+    error.kind === "not_found" ||
+    error.kind === "forbidden" ||
+    error.kind === "unknown"
+  ) {
     return error;
   }
   return { ...error, kind: "unknown" };
@@ -7615,22 +7861,16 @@ const PullRequestTimelineCommentItemSchema = z.object({
     .optional(),
 });
 
-export const PullRequestTimelineItemSchema = z.preprocess(
-  (value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return value;
-    }
-    const item = value as Record<string, unknown>;
-    if (item.kind === "review" || item.kind === "comment") {
-      return item;
-    }
-    return { ...item, kind: "comment" };
-  },
-  z.discriminatedUnion("kind", [
-    PullRequestTimelineReviewItemSchema,
-    PullRequestTimelineCommentItemSchema,
-  ]),
-);
+export const PullRequestTimelineItemSchema = z.preprocess((value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  const item = value as Record<string, unknown>;
+  if (item.kind === "review" || item.kind === "comment") {
+    return item;
+  }
+  return { ...item, kind: "comment" };
+}, z.discriminatedUnion("kind", [PullRequestTimelineReviewItemSchema, PullRequestTimelineCommentItemSchema]));
 
 export const PullRequestTimelineResponseSchema = z.object({
   type: z.literal("pull_request_timeline_response"),
@@ -7736,7 +7976,7 @@ export const BranchSuggestionsResponseSchema = z.object({
           hasRemote: z.boolean().optional(),
           localAhead: z.number().int().nonnegative().optional(),
           localBehind: z.number().int().nonnegative().optional(),
-        }),
+        })
       )
       .optional(),
     error: z.string().nullable(),
@@ -7782,7 +8022,7 @@ export const DirectorySuggestionsResponseSchema = z.object({
         z.object({
           path: z.string(),
           kind: z.enum(["file", "directory"]),
-        }),
+        })
       )
       .optional()
       .default([]),
@@ -8107,8 +8347,17 @@ export const ProviderDiagnosticResponseMessageSchema = z.object({
   }),
 });
 
-export const ProviderUsageToneSchema = z.enum(["default", "ok", "warning", "danger"]);
-export const ProviderUsageStatusSchema = z.enum(["available", "unavailable", "error"]);
+export const ProviderUsageToneSchema = z.enum([
+  "default",
+  "ok",
+  "warning",
+  "danger",
+]);
+export const ProviderUsageStatusSchema = z.enum([
+  "available",
+  "unavailable",
+  "error",
+]);
 
 export const ProviderUsageWindowSchema = z.object({
   id: z.string(),
@@ -8600,13 +8849,21 @@ export const HubExecutionAgentStreamSchema = z.object({
   }),
 });
 
-export type HubExecutionAgentCreateResponse = z.infer<typeof HubExecutionAgentCreateResponseSchema>;
+export type HubExecutionAgentCreateResponse = z.infer<
+  typeof HubExecutionAgentCreateResponseSchema
+>;
 export type HubExecutionAgentValidateResponse = z.infer<
   typeof HubExecutionAgentValidateResponseSchema
 >;
-export type HubExecutionControlResponse = z.infer<typeof HubExecutionControlResponseSchema>;
-export type HubExecutionAgentUpdate = z.infer<typeof HubExecutionAgentUpdateSchema>;
-export type HubExecutionAgentStream = z.infer<typeof HubExecutionAgentStreamSchema>;
+export type HubExecutionControlResponse = z.infer<
+  typeof HubExecutionControlResponseSchema
+>;
+export type HubExecutionAgentUpdate = z.infer<
+  typeof HubExecutionAgentUpdateSchema
+>;
+export type HubExecutionAgentStream = z.infer<
+  typeof HubExecutionAgentStreamSchema
+>;
 
 export const HubExecutionOutboundMessageSchema = z.discriminatedUnion("type", [
   HubExecutionAgentCreateResponseSchema,
@@ -8616,7 +8873,9 @@ export const HubExecutionOutboundMessageSchema = z.discriminatedUnion("type", [
   HubExecutionAgentStreamSchema,
 ]);
 
-export type HubExecutionOutboundMessage = z.infer<typeof HubExecutionOutboundMessageSchema>;
+export type HubExecutionOutboundMessage = z.infer<
+  typeof HubExecutionOutboundMessageSchema
+>;
 
 export class HubMessageCorrelationError extends Error {
   constructor(messageType: HubExecutionOutboundMessage["type"]) {
@@ -8625,7 +8884,9 @@ export class HubMessageCorrelationError extends Error {
   }
 }
 
-export function parseHubExecutionOutboundMessage(value: unknown): HubExecutionOutboundMessage {
+export function parseHubExecutionOutboundMessage(
+  value: unknown
+): HubExecutionOutboundMessage {
   const message = HubExecutionOutboundMessageSchema.parse(value);
   const payload = message.payload;
   if (
@@ -8640,7 +8901,9 @@ export function parseHubExecutionOutboundMessage(value: unknown): HubExecutionOu
   return message;
 }
 
-export type DaemonUpdateProgressMessage = z.infer<typeof DaemonUpdateProgressMessageSchema>;
+export type DaemonUpdateProgressMessage = z.infer<
+  typeof DaemonUpdateProgressMessageSchema
+>;
 
 export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PluginsListResponseSchema,
@@ -8833,6 +9096,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutCiListRunsResponseSchema,
   CheckoutStreamsGetGraphResponseSchema,
   CheckoutCiDownloadJobLogResponseSchema,
+  CheckoutCiGetJobLogTailResponseSchema,
   CheckoutCiWatchRunsResponseSchema,
   CheckoutCiUnwatchRunsResponseSchema,
   CheckoutCiWatchedRunsUpdateSchema,
@@ -8943,83 +9207,161 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonWebUiStopResponseSchema,
 ]);
 
-export type SessionOutboundMessage = z.infer<typeof SessionOutboundMessageSchema>;
+export type SessionOutboundMessage = z.infer<
+  typeof SessionOutboundMessageSchema
+>;
 
 // Type exports for individual message types
 export type ActivityLogMessage = z.infer<typeof ActivityLogMessageSchema>;
 export type AssistantChunkMessage = z.infer<typeof AssistantChunkMessageSchema>;
 export type AudioOutputMessage = z.infer<typeof AudioOutputMessageSchema>;
-export type CompanionSessionStartRequest = z.infer<typeof CompanionSessionStartRequestSchema>;
-export type CompanionSessionStopRequest = z.infer<typeof CompanionSessionStopRequestSchema>;
-export type CompanionAudioChunkMessage = z.infer<typeof CompanionAudioChunkMessageSchema>;
-export type CompanionAudioPlayedMessage = z.infer<typeof CompanionAudioPlayedMessageSchema>;
-export type CompanionMessageSendRequest = z.infer<typeof CompanionMessageSendRequestSchema>;
-export type CompanionNotebookFetchRequest = z.infer<typeof CompanionNotebookFetchRequestSchema>;
-export type CompanionSessionStartResponse = z.infer<typeof CompanionSessionStartResponseSchema>;
-export type CompanionSessionStopResponse = z.infer<typeof CompanionSessionStopResponseSchema>;
-export type CompanionMessageSendResponse = z.infer<typeof CompanionMessageSendResponseSchema>;
-export type CompanionAudioOutputMessage = z.infer<typeof CompanionAudioOutputMessageSchema>;
-export type CompanionInputStateMessage = z.infer<typeof CompanionInputStateMessageSchema>;
-export type CompanionTranscriptMessage = z.infer<typeof CompanionTranscriptMessageSchema>;
+export type CompanionSessionStartRequest = z.infer<
+  typeof CompanionSessionStartRequestSchema
+>;
+export type CompanionSessionStopRequest = z.infer<
+  typeof CompanionSessionStopRequestSchema
+>;
+export type CompanionAudioChunkMessage = z.infer<
+  typeof CompanionAudioChunkMessageSchema
+>;
+export type CompanionAudioPlayedMessage = z.infer<
+  typeof CompanionAudioPlayedMessageSchema
+>;
+export type CompanionMessageSendRequest = z.infer<
+  typeof CompanionMessageSendRequestSchema
+>;
+export type CompanionNotebookFetchRequest = z.infer<
+  typeof CompanionNotebookFetchRequestSchema
+>;
+export type CompanionSessionStartResponse = z.infer<
+  typeof CompanionSessionStartResponseSchema
+>;
+export type CompanionSessionStopResponse = z.infer<
+  typeof CompanionSessionStopResponseSchema
+>;
+export type CompanionMessageSendResponse = z.infer<
+  typeof CompanionMessageSendResponseSchema
+>;
+export type CompanionAudioOutputMessage = z.infer<
+  typeof CompanionAudioOutputMessageSchema
+>;
+export type CompanionInputStateMessage = z.infer<
+  typeof CompanionInputStateMessageSchema
+>;
+export type CompanionTranscriptMessage = z.infer<
+  typeof CompanionTranscriptMessageSchema
+>;
 export type CompanionReplyMessage = z.infer<typeof CompanionReplyMessageSchema>;
-export type CompanionNotebookEntryKind = z.infer<typeof CompanionNotebookEntryKindSchema>;
-export type CompanionNotebookEntryStatus = z.infer<typeof CompanionNotebookEntryStatusSchema>;
-export type CompanionNotebookEntry = z.infer<typeof CompanionNotebookEntrySchema>;
+export type CompanionNotebookEntryKind = z.infer<
+  typeof CompanionNotebookEntryKindSchema
+>;
+export type CompanionNotebookEntryStatus = z.infer<
+  typeof CompanionNotebookEntryStatusSchema
+>;
+export type CompanionNotebookEntry = z.infer<
+  typeof CompanionNotebookEntrySchema
+>;
 export type CompanionNotebook = z.infer<typeof CompanionNotebookSchema>;
-export type CompanionNotebookFetchResponse = z.infer<typeof CompanionNotebookFetchResponseSchema>;
-export type CompanionNotebookUpdateMessage = z.infer<typeof CompanionNotebookUpdateMessageSchema>;
+export type CompanionNotebookFetchResponse = z.infer<
+  typeof CompanionNotebookFetchResponseSchema
+>;
+export type CompanionNotebookUpdateMessage = z.infer<
+  typeof CompanionNotebookUpdateMessageSchema
+>;
 export type CompanionJobStatus = z.infer<typeof CompanionJobStatusSchema>;
-export type CompanionJobUpdateMessage = z.infer<typeof CompanionJobUpdateMessageSchema>;
-export type TranscriptionResultMessage = z.infer<typeof TranscriptionResultMessageSchema>;
+export type CompanionJobUpdateMessage = z.infer<
+  typeof CompanionJobUpdateMessageSchema
+>;
+export type TranscriptionResultMessage = z.infer<
+  typeof TranscriptionResultMessageSchema
+>;
 export type StatusMessage = z.infer<typeof StatusMessageSchema>;
 export type ServerCapabilityState = z.infer<typeof ServerCapabilityStateSchema>;
-export type ServerVoiceCapabilities = z.infer<typeof ServerVoiceCapabilitiesSchema>;
+export type ServerVoiceCapabilities = z.infer<
+  typeof ServerVoiceCapabilitiesSchema
+>;
 export type ServerCapabilities = z.infer<typeof ServerCapabilitiesSchema>;
-export type ServerInfoStatusPayload = z.infer<typeof ServerInfoStatusPayloadSchema>;
+export type ServerInfoStatusPayload = z.infer<
+  typeof ServerInfoStatusPayloadSchema
+>;
 export type RpcErrorMessage = z.infer<typeof RpcErrorMessageSchema>;
 export type ArtifactMessage = z.infer<typeof ArtifactMessageSchema>;
 export type AgentUpdateMessage = z.infer<typeof AgentUpdateMessageSchema>;
-export type WorkspaceSetupProgressMessage = z.infer<typeof WorkspaceSetupProgressMessageSchema>;
-export type WorkspaceSetupSnapshot = z.infer<typeof WorkspaceSetupSnapshotSchema>;
+export type WorkspaceSetupProgressMessage = z.infer<
+  typeof WorkspaceSetupProgressMessageSchema
+>;
+export type WorkspaceSetupSnapshot = z.infer<
+  typeof WorkspaceSetupSnapshotSchema
+>;
 export type WorkspaceSetupStatusResponseMessage = z.infer<
   typeof WorkspaceSetupStatusResponseMessageSchema
 >;
 export type AgentStreamMessage = z.infer<typeof AgentStreamMessageSchema>;
 export type AgentStatusMessage = z.infer<typeof AgentStatusMessageSchema>;
-export type ProjectCheckoutLitePayload = z.infer<typeof ProjectCheckoutLitePayloadSchema>;
-export type ProjectPlacementPayload = z.infer<typeof ProjectPlacementPayloadSchema>;
+export type ProjectCheckoutLitePayload = z.infer<
+  typeof ProjectCheckoutLitePayloadSchema
+>;
+export type ProjectPlacementPayload = z.infer<
+  typeof ProjectPlacementPayloadSchema
+>;
 export type WorkspaceStateBucket = z.infer<typeof WorkspaceStateBucketSchema>;
-export type WorkspaceDescriptorPayload = z.infer<typeof WorkspaceDescriptorPayloadSchema>;
+export type WorkspaceDescriptorPayload = z.infer<
+  typeof WorkspaceDescriptorPayloadSchema
+>;
 export type WorkspaceProjectDescriptorPayload = z.infer<
   typeof WorkspaceProjectDescriptorPayloadSchema
 >;
-export type ProjectListResponseMessage = z.infer<typeof ProjectListResponseMessageSchema>;
-export type WorkspaceScriptLifecycle = z.infer<typeof WorkspaceScriptLifecycleSchema>;
+export type ProjectListResponseMessage = z.infer<
+  typeof ProjectListResponseMessageSchema
+>;
+export type WorkspaceScriptLifecycle = z.infer<
+  typeof WorkspaceScriptLifecycleSchema
+>;
 export type WorkspaceScriptHealth = z.infer<typeof WorkspaceScriptHealthSchema>;
-export type WorkspaceScriptPayload = z.infer<typeof WorkspaceScriptPayloadSchema>;
-export type FetchAgentsResponseMessage = z.infer<typeof FetchAgentsResponseMessageSchema>;
+export type WorkspaceScriptPayload = z.infer<
+  typeof WorkspaceScriptPayloadSchema
+>;
+export type FetchAgentsResponseMessage = z.infer<
+  typeof FetchAgentsResponseMessageSchema
+>;
 export type FetchAgentHistoryResponseMessage = z.infer<
   typeof FetchAgentHistoryResponseMessageSchema
 >;
 export type FetchRecentProviderSessionsResponseMessage = z.infer<
   typeof FetchRecentProviderSessionsResponseMessageSchema
 >;
-export type FetchWorkspacesResponseMessage = z.infer<typeof FetchWorkspacesResponseMessageSchema>;
+export type FetchWorkspacesResponseMessage = z.infer<
+  typeof FetchWorkspacesResponseMessageSchema
+>;
 export type ProjectAddResponse = z.infer<typeof ProjectAddResponseSchema>;
-export type ProjectCreateDirectoryResponse = z.infer<typeof ProjectCreateDirectoryResponseSchema>;
-export type ScriptStatusUpdateMessage = z.infer<typeof ScriptStatusUpdateMessageSchema>;
-export type OpenProjectResponseMessage = z.infer<typeof OpenProjectResponseMessageSchema>;
+export type ProjectCreateDirectoryResponse = z.infer<
+  typeof ProjectCreateDirectoryResponseSchema
+>;
+export type ScriptStatusUpdateMessage = z.infer<
+  typeof ScriptStatusUpdateMessageSchema
+>;
+export type OpenProjectResponseMessage = z.infer<
+  typeof OpenProjectResponseMessageSchema
+>;
 export type WorkspaceGithubSearchRepositoriesResponse = z.infer<
   typeof WorkspaceGithubSearchRepositoriesResponseSchema
 >;
 export type GithubRepository = z.infer<typeof GithubRepositorySchema>;
-export type ProjectGithubCloneResponse = z.infer<typeof ProjectGithubCloneResponseSchema>;
+export type ProjectGithubCloneResponse = z.infer<
+  typeof ProjectGithubCloneResponseSchema
+>;
 export type StartWorkspaceScriptResponseMessage = z.infer<
   typeof StartWorkspaceScriptResponseMessageSchema
 >;
-export type WorkspaceScriptListRequest = z.infer<typeof WorkspaceScriptListRequestSchema>;
-export type WorkspaceScriptStartRequest = z.infer<typeof WorkspaceScriptStartRequestSchema>;
-export type WorkspaceScriptStopRequest = z.infer<typeof WorkspaceScriptStopRequestSchema>;
+export type WorkspaceScriptListRequest = z.infer<
+  typeof WorkspaceScriptListRequestSchema
+>;
+export type WorkspaceScriptStartRequest = z.infer<
+  typeof WorkspaceScriptStartRequestSchema
+>;
+export type WorkspaceScriptStopRequest = z.infer<
+  typeof WorkspaceScriptStopRequestSchema
+>;
 export type WorkspaceScriptListResponseMessage = z.infer<
   typeof WorkspaceScriptListResponseMessageSchema
 >;
@@ -9035,57 +9377,113 @@ export type LegacyListAvailableEditorsResponseMessage = z.infer<
 export type LegacyOpenInEditorResponseMessage = z.infer<
   typeof LegacyOpenInEditorResponseMessageSchema
 >;
-export type ArchiveWorkspaceResponseMessage = z.infer<typeof ArchiveWorkspaceResponseMessageSchema>;
-export type FetchAgentResponseMessage = z.infer<typeof FetchAgentResponseMessageSchema>;
+export type ArchiveWorkspaceResponseMessage = z.infer<
+  typeof ArchiveWorkspaceResponseMessageSchema
+>;
+export type FetchAgentResponseMessage = z.infer<
+  typeof FetchAgentResponseMessageSchema
+>;
 export type FetchAgentTimelineResponseMessage = z.infer<
   typeof FetchAgentTimelineResponseMessageSchema
 >;
 export type AgentTimelineListPromptsResponseMessage = z.infer<
   typeof AgentTimelineListPromptsResponseMessageSchema
 >;
-export type AgentForkContextResponseMessage = z.infer<typeof AgentForkContextResponseMessageSchema>;
-export type CancelAgentResponseMessage = z.infer<typeof CancelAgentResponseMessageSchema>;
-export type SendAgentMessageResponseMessage = z.infer<typeof SendAgentMessageResponseMessageSchema>;
-export type SetVoiceModeResponseMessage = z.infer<typeof SetVoiceModeResponseMessageSchema>;
-export type SetAgentModeResponseMessage = z.infer<typeof SetAgentModeResponseMessageSchema>;
-export type SetAgentModelResponseMessage = z.infer<typeof SetAgentModelResponseMessageSchema>;
-export type SetAgentThinkingResponseMessage = z.infer<typeof SetAgentThinkingResponseMessageSchema>;
-export type SetAgentFeatureResponseMessage = z.infer<typeof SetAgentFeatureResponseMessageSchema>;
-export type AgentConfigApplyResponseMessage = z.infer<typeof AgentConfigApplyResponseMessageSchema>;
+export type AgentForkContextResponseMessage = z.infer<
+  typeof AgentForkContextResponseMessageSchema
+>;
+export type CancelAgentResponseMessage = z.infer<
+  typeof CancelAgentResponseMessageSchema
+>;
+export type SendAgentMessageResponseMessage = z.infer<
+  typeof SendAgentMessageResponseMessageSchema
+>;
+export type SetVoiceModeResponseMessage = z.infer<
+  typeof SetVoiceModeResponseMessageSchema
+>;
+export type SetAgentModeResponseMessage = z.infer<
+  typeof SetAgentModeResponseMessageSchema
+>;
+export type SetAgentModelResponseMessage = z.infer<
+  typeof SetAgentModelResponseMessageSchema
+>;
+export type SetAgentThinkingResponseMessage = z.infer<
+  typeof SetAgentThinkingResponseMessageSchema
+>;
+export type SetAgentFeatureResponseMessage = z.infer<
+  typeof SetAgentFeatureResponseMessageSchema
+>;
+export type AgentConfigApplyResponseMessage = z.infer<
+  typeof AgentConfigApplyResponseMessageSchema
+>;
 export type AgentProviderAccountTransferResponseMessage = z.infer<
   typeof AgentProviderAccountTransferResponseMessageSchema
 >;
-export type AgentCleanCutResponseMessage = z.infer<typeof AgentCleanCutResponseMessageSchema>;
-export type AgentCleanCutSubagentResult = z.infer<typeof AgentCleanCutSubagentResultSchema>;
-export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
+export type AgentCleanCutResponseMessage = z.infer<
+  typeof AgentCleanCutResponseMessageSchema
+>;
+export type AgentCleanCutSubagentResult = z.infer<
+  typeof AgentCleanCutSubagentResultSchema
+>;
+export type AgentDetachResponseMessage = z.infer<
+  typeof AgentDetachResponseMessageSchema
+>;
 export type AgentCancelAutoResumeResponseMessage = z.infer<
   typeof AgentCancelAutoResumeResponseMessageSchema
 >;
-export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
-export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
+export type AgentRewindResponseMessage = z.infer<
+  typeof AgentRewindResponseMessageSchema
+>;
+export type UpdateAgentResponseMessage = z.infer<
+  typeof UpdateAgentResponseMessageSchema
+>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
-export type ProjectIconSetResponse = z.infer<typeof ProjectIconSetResponseSchema>;
+export type ProjectIconSetResponse = z.infer<
+  typeof ProjectIconSetResponseSchema
+>;
 export type ProjectRemoveResponse = z.infer<typeof ProjectRemoveResponseSchema>;
-export type WorkspaceTitleSetResponse = z.infer<typeof WorkspaceTitleSetResponseSchema>;
+export type WorkspaceTitleSetResponse = z.infer<
+  typeof WorkspaceTitleSetResponseSchema
+>;
 export type WorkspaceTitleSetResponsePayload = z.infer<
   typeof WorkspaceTitleSetResponsePayloadSchema
 >;
-export type WorkspacePinSetResponse = z.infer<typeof WorkspacePinSetResponseSchema>;
-export type WorkspacePinSetResponsePayload = z.infer<typeof WorkspacePinSetResponsePayloadSchema>;
-export type WorkspaceRecoveryState = z.infer<typeof WorkspaceRecoveryStateSchema>;
+export type WorkspacePinSetResponse = z.infer<
+  typeof WorkspacePinSetResponseSchema
+>;
+export type WorkspacePinSetResponsePayload = z.infer<
+  typeof WorkspacePinSetResponsePayloadSchema
+>;
+export type WorkspaceRecoveryState = z.infer<
+  typeof WorkspaceRecoveryStateSchema
+>;
 export type WorkspaceRecoveryInspectResponse = z.infer<
   typeof WorkspaceRecoveryInspectResponseSchema
 >;
 export type WorkspaceRecoveryRestoreResponse = z.infer<
   typeof WorkspaceRecoveryRestoreResponseSchema
 >;
-export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequestSchema>;
-export type WorkspaceCreateResponse = z.infer<typeof WorkspaceCreateResponseSchema>;
-export type ProjectRenameResponsePayload = z.infer<typeof ProjectRenameResponsePayloadSchema>;
-export type ProjectRemoveResponsePayload = z.infer<typeof ProjectRemoveResponsePayloadSchema>;
-export type WaitForFinishResponseMessage = z.infer<typeof WaitForFinishResponseMessageSchema>;
-export type AgentPermissionRequestMessage = z.infer<typeof AgentPermissionRequestMessageSchema>;
-export type AgentPermissionResolvedMessage = z.infer<typeof AgentPermissionResolvedMessageSchema>;
+export type WorkspaceCreateRequest = z.infer<
+  typeof WorkspaceCreateRequestSchema
+>;
+export type WorkspaceCreateResponse = z.infer<
+  typeof WorkspaceCreateResponseSchema
+>;
+export type ProjectRenameResponsePayload = z.infer<
+  typeof ProjectRenameResponsePayloadSchema
+>;
+export type ProjectRemoveResponsePayload = z.infer<
+  typeof ProjectRemoveResponsePayloadSchema
+>;
+export type WaitForFinishResponseMessage = z.infer<
+  typeof WaitForFinishResponseMessageSchema
+>;
+export type AgentPermissionRequestMessage = z.infer<
+  typeof AgentPermissionRequestMessageSchema
+>;
+export type AgentPermissionResolvedMessage = z.infer<
+  typeof AgentPermissionResolvedMessageSchema
+>;
 export type AgentDeletedMessage = z.infer<typeof AgentDeletedMessageSchema>;
 export type ListProviderModelsResponseMessage = z.infer<
   typeof ListProviderModelsResponseMessageSchema
@@ -9096,36 +9494,70 @@ export type ListProviderModesResponseMessage = z.infer<
 export type ListProviderFeaturesResponseMessage = z.infer<
   typeof ListProviderFeaturesResponseMessageSchema
 >;
-export type ListAvailableProvidersResponse = z.infer<typeof ListAvailableProvidersResponseSchema>;
-export type DaemonGetStatusResponse = z.infer<typeof DaemonGetStatusResponseSchema>;
-export type DaemonHostGetMetricsResponse = z.infer<typeof DaemonHostGetMetricsResponseSchema>;
-export type DaemonStorageListResponse = z.infer<typeof DaemonStorageListResponseSchema>;
-export type DaemonStorageCleanResponse = z.infer<typeof DaemonStorageCleanResponseSchema>;
-export type DaemonStorageGetStatusResponse = z.infer<typeof DaemonStorageGetStatusResponseSchema>;
-export type DaemonStorageScanProgress = z.infer<typeof DaemonStorageScanProgressSchema>;
-export type DaemonStorageScanResponse = z.infer<typeof DaemonStorageScanResponseSchema>;
+export type ListAvailableProvidersResponse = z.infer<
+  typeof ListAvailableProvidersResponseSchema
+>;
+export type DaemonGetStatusResponse = z.infer<
+  typeof DaemonGetStatusResponseSchema
+>;
+export type DaemonHostGetMetricsResponse = z.infer<
+  typeof DaemonHostGetMetricsResponseSchema
+>;
+export type DaemonStorageListResponse = z.infer<
+  typeof DaemonStorageListResponseSchema
+>;
+export type DaemonStorageCleanResponse = z.infer<
+  typeof DaemonStorageCleanResponseSchema
+>;
+export type DaemonStorageGetStatusResponse = z.infer<
+  typeof DaemonStorageGetStatusResponseSchema
+>;
+export type DaemonStorageScanProgress = z.infer<
+  typeof DaemonStorageScanProgressSchema
+>;
+export type DaemonStorageScanResponse = z.infer<
+  typeof DaemonStorageScanResponseSchema
+>;
 export type DaemonStoragePreviewCleanupResponse = z.infer<
   typeof DaemonStoragePreviewCleanupResponseSchema
 >;
-export type DaemonStorageRunCleanupResponse = z.infer<typeof DaemonStorageRunCleanupResponseSchema>;
-export type DaemonSkillsListResponse = z.infer<typeof DaemonSkillsListResponseSchema>;
-export type DaemonSkillsSetEnabledResponse = z.infer<typeof DaemonSkillsSetEnabledResponseSchema>;
-export type DaemonSkillsGetContentResponse = z.infer<typeof DaemonSkillsGetContentResponseSchema>;
-export type DaemonGetPairingOfferResponse = z.infer<typeof DaemonGetPairingOfferResponseSchema>;
+export type DaemonStorageRunCleanupResponse = z.infer<
+  typeof DaemonStorageRunCleanupResponseSchema
+>;
+export type DaemonSkillsListResponse = z.infer<
+  typeof DaemonSkillsListResponseSchema
+>;
+export type DaemonSkillsSetEnabledResponse = z.infer<
+  typeof DaemonSkillsSetEnabledResponseSchema
+>;
+export type DaemonSkillsGetContentResponse = z.infer<
+  typeof DaemonSkillsGetContentResponseSchema
+>;
+export type DaemonGetPairingOfferResponse = z.infer<
+  typeof DaemonGetPairingOfferResponseSchema
+>;
 export type DaemonGetSecurityPostureResponse = z.infer<
   typeof DaemonGetSecurityPostureResponseSchema
 >;
 export type DaemonSetSecurityFindingAcknowledgedResponse = z.infer<
   typeof DaemonSetSecurityFindingAcknowledgedResponseSchema
 >;
-export type AuthDeviceSetRoleRequest = z.infer<typeof AuthDeviceSetRoleRequestSchema>;
-export type AuthDeviceSetRoleResponse = z.infer<typeof AuthDeviceSetRoleResponseSchema>;
-export type DaemonConfigReloadResponse = z.infer<typeof DaemonConfigReloadResponseSchema>;
+export type AuthDeviceSetRoleRequest = z.infer<
+  typeof AuthDeviceSetRoleRequestSchema
+>;
+export type AuthDeviceSetRoleResponse = z.infer<
+  typeof AuthDeviceSetRoleResponseSchema
+>;
+export type DaemonConfigReloadResponse = z.infer<
+  typeof DaemonConfigReloadResponseSchema
+>;
 export type DiagnosticsResponse = z.infer<typeof DiagnosticsResponseSchema>;
 export type GetProvidersSnapshotResponseMessage = z.infer<
   typeof GetProvidersSnapshotResponseMessageSchema
 >;
-export type ProvidersSnapshotUpdateMessage = z.infer<typeof ProvidersSnapshotUpdateMessageSchema>;
+export type ProvidersSnapshotUpdateMessage = z.infer<
+  typeof ProvidersSnapshotUpdateMessageSchema
+>;
 export type RefreshProvidersSnapshotResponseMessage = z.infer<
   typeof RefreshProvidersSnapshotResponseMessageSchema
 >;
@@ -9144,7 +9576,9 @@ export type ProviderUsageListResponseMessage = z.infer<
 
 export type ProviderUpdateStatus = z.infer<typeof ProviderUpdateStatusSchema>;
 export type ProviderUpdateEntry = z.infer<typeof ProviderUpdateEntrySchema>;
-export type ProviderUpdatePreferences = z.infer<typeof ProviderUpdatePreferencesSchema>;
+export type ProviderUpdatePreferences = z.infer<
+  typeof ProviderUpdatePreferencesSchema
+>;
 export type ProviderUpdateCheckRequestMessage = z.infer<
   typeof ProviderUpdateCheckRequestMessageSchema
 >;
@@ -9236,7 +9670,9 @@ export type ProviderAccountSetPreferencesRequestMessage = z.infer<
 export type ProviderAccountSetPreferencesResponseMessage = z.infer<
   typeof ProviderAccountSetPreferencesResponseMessageSchema
 >;
-export type ProviderAccountResponsePayload = z.infer<typeof ProviderAccountResponsePayloadSchema>;
+export type ProviderAccountResponsePayload = z.infer<
+  typeof ProviderAccountResponsePayloadSchema
+>;
 export type ChatCreateResponse = z.infer<typeof ChatCreateResponseSchema>;
 export type ChatListResponse = z.infer<typeof ChatListResponseSchema>;
 export type ChatInspectResponse = z.infer<typeof ChatInspectResponseSchema>;
@@ -9254,33 +9690,65 @@ export type LoopStopResponse = z.infer<typeof LoopStopResponseSchema>;
 export type ActivityLogPayload = z.infer<typeof ActivityLogPayloadSchema>;
 
 // Type exports for inbound message types
-export type VoiceAudioChunkMessage = z.infer<typeof VoiceAudioChunkMessageSchema>;
-export type FetchAgentsRequestMessage = z.infer<typeof FetchAgentsRequestMessageSchema>;
-export type FetchAgentHistoryRequestMessage = z.infer<typeof FetchAgentHistoryRequestMessageSchema>;
+export type VoiceAudioChunkMessage = z.infer<
+  typeof VoiceAudioChunkMessageSchema
+>;
+export type FetchAgentsRequestMessage = z.infer<
+  typeof FetchAgentsRequestMessageSchema
+>;
+export type FetchAgentHistoryRequestMessage = z.infer<
+  typeof FetchAgentHistoryRequestMessageSchema
+>;
 export type FetchRecentProviderSessionsRequestMessage = z.infer<
   typeof FetchRecentProviderSessionsRequestMessageSchema
 >;
-export type FetchWorkspacesRequestMessage = z.infer<typeof FetchWorkspacesRequestMessageSchema>;
-export type ProjectListRequestMessage = z.infer<typeof ProjectListRequestMessageSchema>;
-export type FetchAgentRequestMessage = z.infer<typeof FetchAgentRequestMessageSchema>;
-export type AgentForkContextRequestMessage = z.infer<typeof AgentForkContextRequestMessageSchema>;
-export type SendAgentMessageRequest = z.infer<typeof SendAgentMessageRequestSchema>;
+export type FetchWorkspacesRequestMessage = z.infer<
+  typeof FetchWorkspacesRequestMessageSchema
+>;
+export type ProjectListRequestMessage = z.infer<
+  typeof ProjectListRequestMessageSchema
+>;
+export type FetchAgentRequestMessage = z.infer<
+  typeof FetchAgentRequestMessageSchema
+>;
+export type AgentForkContextRequestMessage = z.infer<
+  typeof AgentForkContextRequestMessageSchema
+>;
+export type SendAgentMessageRequest = z.infer<
+  typeof SendAgentMessageRequestSchema
+>;
 export type WaitForFinishRequest = z.infer<typeof WaitForFinishRequestSchema>;
-export type DictationStreamStartMessage = z.infer<typeof DictationStreamStartMessageSchema>;
-export type DictationStreamChunkMessage = z.infer<typeof DictationStreamChunkMessageSchema>;
-export type DictationStreamFinishMessage = z.infer<typeof DictationStreamFinishMessageSchema>;
-export type DictationStreamCancelMessage = z.infer<typeof DictationStreamCancelMessageSchema>;
-export type CreateAgentRequestMessage = z.infer<typeof CreateAgentRequestMessageSchema>;
+export type DictationStreamStartMessage = z.infer<
+  typeof DictationStreamStartMessageSchema
+>;
+export type DictationStreamChunkMessage = z.infer<
+  typeof DictationStreamChunkMessageSchema
+>;
+export type DictationStreamFinishMessage = z.infer<
+  typeof DictationStreamFinishMessageSchema
+>;
+export type DictationStreamCancelMessage = z.infer<
+  typeof DictationStreamCancelMessageSchema
+>;
+export type CreateAgentRequestMessage = z.infer<
+  typeof CreateAgentRequestMessageSchema
+>;
 export type AgentAttachment = z.infer<typeof AgentAttachmentSchema>;
-export type ForgeChangeRequestAttachment = z.infer<typeof ForgeChangeRequestAttachmentSchema>;
+export type ForgeChangeRequestAttachment = z.infer<
+  typeof ForgeChangeRequestAttachmentSchema
+>;
 export type ForgeIssueAttachment = z.infer<typeof ForgeIssueAttachmentSchema>;
-export type UploadedFileAttachment = z.infer<typeof UploadedFileAttachmentSchema>;
+export type UploadedFileAttachment = z.infer<
+  typeof UploadedFileAttachmentSchema
+>;
 export type FirstAgentContext = z.infer<typeof FirstAgentContextSchema>;
 export type ReviewAttachment = z.infer<typeof ReviewAttachmentSchema>;
 export type ListProviderModelsRequestMessage = z.infer<
   typeof ListProviderModelsRequestMessageSchema
 >;
-export type ListProviderModesRequestMessage = z.infer<typeof ListProviderModesRequestMessageSchema>;
+export type ListProviderModesRequestMessage = z.infer<
+  typeof ListProviderModesRequestMessageSchema
+>;
 export type ListProviderFeaturesRequestMessage = z.infer<
   typeof ListProviderFeaturesRequestMessageSchema
 >;
@@ -9308,68 +9776,146 @@ export type LoopListRequest = z.infer<typeof LoopListRequestSchema>;
 export type LoopInspectRequest = z.infer<typeof LoopInspectRequestSchema>;
 export type LoopLogsRequest = z.infer<typeof LoopLogsRequestSchema>;
 export type LoopStopRequest = z.infer<typeof LoopStopRequestSchema>;
-export type ResumeAgentRequestMessage = z.infer<typeof ResumeAgentRequestMessageSchema>;
-export type DeleteAgentRequestMessage = z.infer<typeof DeleteAgentRequestMessageSchema>;
-export type UpdateAgentRequestMessage = z.infer<typeof UpdateAgentRequestMessageSchema>;
+export type ResumeAgentRequestMessage = z.infer<
+  typeof ResumeAgentRequestMessageSchema
+>;
+export type DeleteAgentRequestMessage = z.infer<
+  typeof DeleteAgentRequestMessageSchema
+>;
+export type UpdateAgentRequestMessage = z.infer<
+  typeof UpdateAgentRequestMessageSchema
+>;
 export type ProjectIconSource = z.infer<typeof ProjectIconSourceSchema>;
 export type ProjectRenameRequest = z.infer<typeof ProjectRenameRequestSchema>;
 export type ProjectIconSetRequest = z.infer<typeof ProjectIconSetRequestSchema>;
 export type ProjectRemoveRequest = z.infer<typeof ProjectRemoveRequestSchema>;
-export type WorkspaceTitleSetRequest = z.infer<typeof WorkspaceTitleSetRequestSchema>;
-export type WorkspacePinSetRequest = z.infer<typeof WorkspacePinSetRequestSchema>;
-export type WorkspaceRecoveryInspectRequest = z.infer<typeof WorkspaceRecoveryInspectRequestSchema>;
-export type WorkspaceRecoveryRestoreRequest = z.infer<typeof WorkspaceRecoveryRestoreRequestSchema>;
-export type SetAgentModeRequestMessage = z.infer<typeof SetAgentModeRequestMessageSchema>;
-export type SetAgentModelRequestMessage = z.infer<typeof SetAgentModelRequestMessageSchema>;
-export type SetAgentThinkingRequestMessage = z.infer<typeof SetAgentThinkingRequestMessageSchema>;
-export type SetAgentFeatureRequestMessage = z.infer<typeof SetAgentFeatureRequestMessageSchema>;
-export type AgentConfigApplyRequestMessage = z.infer<typeof AgentConfigApplyRequestMessageSchema>;
+export type WorkspaceTitleSetRequest = z.infer<
+  typeof WorkspaceTitleSetRequestSchema
+>;
+export type WorkspacePinSetRequest = z.infer<
+  typeof WorkspacePinSetRequestSchema
+>;
+export type WorkspaceRecoveryInspectRequest = z.infer<
+  typeof WorkspaceRecoveryInspectRequestSchema
+>;
+export type WorkspaceRecoveryRestoreRequest = z.infer<
+  typeof WorkspaceRecoveryRestoreRequestSchema
+>;
+export type SetAgentModeRequestMessage = z.infer<
+  typeof SetAgentModeRequestMessageSchema
+>;
+export type SetAgentModelRequestMessage = z.infer<
+  typeof SetAgentModelRequestMessageSchema
+>;
+export type SetAgentThinkingRequestMessage = z.infer<
+  typeof SetAgentThinkingRequestMessageSchema
+>;
+export type SetAgentFeatureRequestMessage = z.infer<
+  typeof SetAgentFeatureRequestMessageSchema
+>;
+export type AgentConfigApplyRequestMessage = z.infer<
+  typeof AgentConfigApplyRequestMessageSchema
+>;
 export type AgentProviderAccountTransferRequestMessage = z.infer<
   typeof AgentProviderAccountTransferRequestMessageSchema
 >;
-export type AgentCleanCutRequestMessage = z.infer<typeof AgentCleanCutRequestMessageSchema>;
-export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
+export type AgentCleanCutRequestMessage = z.infer<
+  typeof AgentCleanCutRequestMessageSchema
+>;
+export type AgentDetachRequestMessage = z.infer<
+  typeof AgentDetachRequestMessageSchema
+>;
 export type AgentCancelAutoResumeRequestMessage = z.infer<
   typeof AgentCancelAutoResumeRequestMessageSchema
 >;
-export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;
+export type AgentPermissionResponseMessage = z.infer<
+  typeof AgentPermissionResponseMessageSchema
+>;
 export type CheckoutStatusRequest = z.infer<typeof CheckoutStatusRequestSchema>;
-export type CheckoutStatusResponse = z.infer<typeof CheckoutStatusResponseSchema>;
+export type CheckoutStatusResponse = z.infer<
+  typeof CheckoutStatusResponseSchema
+>;
 export type CheckoutStatusUpdate = z.infer<typeof CheckoutStatusUpdateSchema>;
-export type SubscribeCheckoutDiffRequest = z.infer<typeof SubscribeCheckoutDiffRequestSchema>;
-export type UnsubscribeCheckoutDiffRequest = z.infer<typeof UnsubscribeCheckoutDiffRequestSchema>;
-export type SubscribeCheckoutDiffResponse = z.infer<typeof SubscribeCheckoutDiffResponseSchema>;
+export type SubscribeCheckoutDiffRequest = z.infer<
+  typeof SubscribeCheckoutDiffRequestSchema
+>;
+export type UnsubscribeCheckoutDiffRequest = z.infer<
+  typeof UnsubscribeCheckoutDiffRequestSchema
+>;
+export type SubscribeCheckoutDiffResponse = z.infer<
+  typeof SubscribeCheckoutDiffResponseSchema
+>;
 export type CheckoutDiffUpdate = z.infer<typeof CheckoutDiffUpdateSchema>;
 export type CheckoutCommitRequest = z.infer<typeof CheckoutCommitRequestSchema>;
-export type CheckoutCommitResponse = z.infer<typeof CheckoutCommitResponseSchema>;
+export type CheckoutCommitResponse = z.infer<
+  typeof CheckoutCommitResponseSchema
+>;
 export type CheckoutMergeRequest = z.infer<typeof CheckoutMergeRequestSchema>;
 export type CheckoutMergeResponse = z.infer<typeof CheckoutMergeResponseSchema>;
-export type CheckoutMergeFromBaseRequest = z.infer<typeof CheckoutMergeFromBaseRequestSchema>;
-export type CheckoutMergeFromBaseResponse = z.infer<typeof CheckoutMergeFromBaseResponseSchema>;
+export type CheckoutMergeFromBaseRequest = z.infer<
+  typeof CheckoutMergeFromBaseRequestSchema
+>;
+export type CheckoutMergeFromBaseResponse = z.infer<
+  typeof CheckoutMergeFromBaseResponseSchema
+>;
 export type CheckoutPullRequest = z.infer<typeof CheckoutPullRequestSchema>;
 export type CheckoutPullResponse = z.infer<typeof CheckoutPullResponseSchema>;
 export type CheckoutPushRequest = z.infer<typeof CheckoutPushRequestSchema>;
 export type CheckoutPushResponse = z.infer<typeof CheckoutPushResponseSchema>;
-export type CheckoutRefreshRequest = z.infer<typeof CheckoutRefreshRequestSchema>;
-export type CheckoutRefreshResponse = z.infer<typeof CheckoutRefreshResponseSchema>;
-export type CheckoutDiscardChangesRequest = z.infer<typeof CheckoutDiscardChangesRequestSchema>;
-export type CheckoutDiscardChangesResponse = z.infer<typeof CheckoutDiscardChangesResponseSchema>;
+export type CheckoutRefreshRequest = z.infer<
+  typeof CheckoutRefreshRequestSchema
+>;
+export type CheckoutRefreshResponse = z.infer<
+  typeof CheckoutRefreshResponseSchema
+>;
+export type CheckoutDiscardChangesRequest = z.infer<
+  typeof CheckoutDiscardChangesRequestSchema
+>;
+export type CheckoutDiscardChangesResponse = z.infer<
+  typeof CheckoutDiscardChangesResponseSchema
+>;
 export type CheckoutCommitFile = z.infer<typeof CheckoutCommitFileSchema>;
 export type CheckoutCommit = z.infer<typeof CheckoutCommitSchema>;
-export type CheckoutCommitsListRequest = z.infer<typeof CheckoutCommitsListRequestSchema>;
-export type CheckoutCommitsListResponse = z.infer<typeof CheckoutCommitsListResponseSchema>;
-export type CheckoutCommitFileDiffRequest = z.infer<typeof CheckoutCommitFileDiffRequestSchema>;
-export type CheckoutCommitFileDiffResponse = z.infer<typeof CheckoutCommitFileDiffResponseSchema>;
+export type CheckoutCommitsListRequest = z.infer<
+  typeof CheckoutCommitsListRequestSchema
+>;
+export type CheckoutCommitsListResponse = z.infer<
+  typeof CheckoutCommitsListResponseSchema
+>;
+export type CheckoutCommitFileDiffRequest = z.infer<
+  typeof CheckoutCommitFileDiffRequestSchema
+>;
+export type CheckoutCommitFileDiffResponse = z.infer<
+  typeof CheckoutCommitFileDiffResponseSchema
+>;
 export type ParsedDiffFile = z.infer<typeof ParsedDiffFileSchema>;
-export type CheckoutPrCreateRequest = z.infer<typeof CheckoutPrCreateRequestSchema>;
-export type CheckoutPrCreateResponse = z.infer<typeof CheckoutPrCreateResponseSchema>;
-export type CheckoutPrMergeRequest = z.infer<typeof CheckoutPrMergeRequestSchema>;
-export type CheckoutPrMergeResponse = z.infer<typeof CheckoutPrMergeResponseSchema>;
-export type CheckoutPrMergeMethod = z.infer<typeof CheckoutPrMergeRequestSchema>["mergeMethod"];
-export type CheckoutCiListRunsRequest = z.infer<typeof CheckoutCiListRunsRequestSchema>;
-export type CheckoutCiListRunsResponse = z.infer<typeof CheckoutCiListRunsResponseSchema>;
-export type CheckoutStreamsGetGraphRequest = z.infer<typeof CheckoutStreamsGetGraphRequestSchema>;
-export type CheckoutStreamsGetGraphResponse = z.infer<typeof CheckoutStreamsGetGraphResponseSchema>;
+export type CheckoutPrCreateRequest = z.infer<
+  typeof CheckoutPrCreateRequestSchema
+>;
+export type CheckoutPrCreateResponse = z.infer<
+  typeof CheckoutPrCreateResponseSchema
+>;
+export type CheckoutPrMergeRequest = z.infer<
+  typeof CheckoutPrMergeRequestSchema
+>;
+export type CheckoutPrMergeResponse = z.infer<
+  typeof CheckoutPrMergeResponseSchema
+>;
+export type CheckoutPrMergeMethod = z.infer<
+  typeof CheckoutPrMergeRequestSchema
+>["mergeMethod"];
+export type CheckoutCiListRunsRequest = z.infer<
+  typeof CheckoutCiListRunsRequestSchema
+>;
+export type CheckoutCiListRunsResponse = z.infer<
+  typeof CheckoutCiListRunsResponseSchema
+>;
+export type CheckoutStreamsGetGraphRequest = z.infer<
+  typeof CheckoutStreamsGetGraphRequestSchema
+>;
+export type CheckoutStreamsGetGraphResponse = z.infer<
+  typeof CheckoutStreamsGetGraphResponseSchema
+>;
 export type ReleaseStream = z.infer<typeof ReleaseStreamSchema>;
 export type ReleaseStreamRelease = z.infer<typeof ReleaseStreamReleaseSchema>;
 export type ReleaseStreamPresence = z.infer<typeof ReleaseStreamPresenceSchema>;
@@ -9377,14 +9923,31 @@ export type ReleaseStreamChange = z.infer<typeof ReleaseStreamChangeSchema>;
 export type ReleaseStreamFlow = z.infer<typeof ReleaseStreamFlowSchema>;
 export type ReleaseStreamEvent = z.infer<typeof ReleaseStreamEventSchema>;
 export type ReleaseStreamsConfig = z.infer<typeof ReleaseStreamsConfigSchema>;
-export type CheckoutCiWatchRunsRequest = z.infer<typeof CheckoutCiWatchRunsRequestSchema>;
-export type CheckoutCiWatchRunsResponse = z.infer<typeof CheckoutCiWatchRunsResponseSchema>;
-export type CheckoutCiUnwatchRunsRequest = z.infer<typeof CheckoutCiUnwatchRunsRequestSchema>;
-export type CheckoutCiUnwatchRunsResponse = z.infer<typeof CheckoutCiUnwatchRunsResponseSchema>;
-export type CheckoutCiWatchedRunsUpdate = z.infer<typeof CheckoutCiWatchedRunsUpdateSchema>;
+export type CheckoutCiWatchRunsRequest = z.infer<
+  typeof CheckoutCiWatchRunsRequestSchema
+>;
+export type CheckoutCiWatchRunsResponse = z.infer<
+  typeof CheckoutCiWatchRunsResponseSchema
+>;
+export type CheckoutCiUnwatchRunsRequest = z.infer<
+  typeof CheckoutCiUnwatchRunsRequestSchema
+>;
+export type CheckoutCiUnwatchRunsResponse = z.infer<
+  typeof CheckoutCiUnwatchRunsResponseSchema
+>;
+export type CheckoutCiWatchedRunsUpdate = z.infer<
+  typeof CheckoutCiWatchedRunsUpdateSchema
+>;
 export type CheckoutCiDownloadJobLogResponse = z.infer<
   typeof CheckoutCiDownloadJobLogResponseSchema
 >;
+export type CheckoutCiGetJobLogTailRequest = z.infer<
+  typeof CheckoutCiGetJobLogTailRequestSchema
+>;
+export type CheckoutCiGetJobLogTailResponse = z.infer<
+  typeof CheckoutCiGetJobLogTailResponseSchema
+>;
+export type CiRunHistoryEntry = z.infer<typeof CiRunHistoryEntrySchema>;
 export type CiRun = z.infer<typeof CiRunSchema>;
 export type CiJob = z.infer<typeof CiJobSchema>;
 export type CiRunner = z.infer<typeof CiRunnerSchema>;
@@ -9408,7 +9971,9 @@ export type CheckoutGithubGetCheckDetailsRequest = z.infer<
   typeof CheckoutGithubGetCheckDetailsRequestSchema
 >;
 export type CheckoutCheckDetails = z.infer<typeof CheckoutCheckDetailsSchema>;
-export type CheckoutGithubCheckDetails = z.infer<typeof CheckoutGithubCheckDetailsSchema>;
+export type CheckoutGithubCheckDetails = z.infer<
+  typeof CheckoutGithubCheckDetailsSchema
+>;
 export type CheckoutPipeline = z.infer<typeof CheckoutPipelineSchema>;
 export type CheckoutPipelineStage = z.infer<typeof CheckoutPipelineStageSchema>;
 export type CheckoutPipelineJob = z.infer<typeof CheckoutPipelineJobSchema>;
@@ -9418,16 +9983,36 @@ export type CheckoutForgeGetCheckDetailsResponse = z.infer<
 export type CheckoutGithubGetCheckDetailsResponse = z.infer<
   typeof CheckoutGithubGetCheckDetailsResponseSchema
 >;
-export type PullRequestMergeable = z.infer<typeof CheckoutPrStatusSchema>["mergeable"];
-export type CheckoutPrStatusRequest = z.infer<typeof CheckoutPrStatusRequestSchema>;
-export type CheckoutPrStatusResponse = z.infer<typeof CheckoutPrStatusResponseSchema>;
-export type PullRequestTimelineRequest = z.infer<typeof PullRequestTimelineRequestSchema>;
-export type PullRequestTimelineItem = z.infer<typeof PullRequestTimelineItemSchema>;
-export type PullRequestTimelineResponse = z.infer<typeof PullRequestTimelineResponseSchema>;
-export type CheckoutSwitchBranchRequest = z.infer<typeof CheckoutSwitchBranchRequestSchema>;
-export type CheckoutSwitchBranchResponse = z.infer<typeof CheckoutSwitchBranchResponseSchema>;
-export type CheckoutRenameBranchRequest = z.infer<typeof CheckoutRenameBranchRequestSchema>;
-export type CheckoutRenameBranchResponse = z.infer<typeof CheckoutRenameBranchResponseSchema>;
+export type PullRequestMergeable = z.infer<
+  typeof CheckoutPrStatusSchema
+>["mergeable"];
+export type CheckoutPrStatusRequest = z.infer<
+  typeof CheckoutPrStatusRequestSchema
+>;
+export type CheckoutPrStatusResponse = z.infer<
+  typeof CheckoutPrStatusResponseSchema
+>;
+export type PullRequestTimelineRequest = z.infer<
+  typeof PullRequestTimelineRequestSchema
+>;
+export type PullRequestTimelineItem = z.infer<
+  typeof PullRequestTimelineItemSchema
+>;
+export type PullRequestTimelineResponse = z.infer<
+  typeof PullRequestTimelineResponseSchema
+>;
+export type CheckoutSwitchBranchRequest = z.infer<
+  typeof CheckoutSwitchBranchRequestSchema
+>;
+export type CheckoutSwitchBranchResponse = z.infer<
+  typeof CheckoutSwitchBranchResponseSchema
+>;
+export type CheckoutRenameBranchRequest = z.infer<
+  typeof CheckoutRenameBranchRequestSchema
+>;
+export type CheckoutRenameBranchResponse = z.infer<
+  typeof CheckoutRenameBranchResponseSchema
+>;
 export type StashSaveRequest = z.infer<typeof StashSaveRequestSchema>;
 export type StashSaveResponse = z.infer<typeof StashSaveResponseSchema>;
 export type StashPopRequest = z.infer<typeof StashPopRequestSchema>;
@@ -9436,9 +10021,15 @@ export type StashListRequest = z.infer<typeof StashListRequestSchema>;
 export type StashListResponse = z.infer<typeof StashListResponseSchema>;
 export type StashEntry = z.infer<typeof StashEntrySchema>;
 export type ValidateBranchRequest = z.infer<typeof ValidateBranchRequestSchema>;
-export type ValidateBranchResponse = z.infer<typeof ValidateBranchResponseSchema>;
-export type BranchSuggestionsRequest = z.infer<typeof BranchSuggestionsRequestSchema>;
-export type BranchSuggestionsResponse = z.infer<typeof BranchSuggestionsResponseSchema>;
+export type ValidateBranchResponse = z.infer<
+  typeof ValidateBranchResponseSchema
+>;
+export type BranchSuggestionsRequest = z.infer<
+  typeof BranchSuggestionsRequestSchema
+>;
+export type BranchSuggestionsResponse = z.infer<
+  typeof BranchSuggestionsResponseSchema
+>;
 export type ForgeSearchItem = z.infer<typeof ForgeSearchItemSchema>;
 export type ForgeSearchKind = "issue" | "change_request";
 export type ForgeSearchRequest = z.infer<typeof ForgeSearchRequestSchema>;
@@ -9447,56 +10038,112 @@ export type GitHubSearchItem = z.infer<typeof GitHubSearchItemSchema>;
 export type GitHubSearchKind = z.infer<typeof GitHubSearchKindSchema>;
 export type GitHubSearchRequest = z.infer<typeof GitHubSearchRequestSchema>;
 export type GitHubSearchResponse = z.infer<typeof GitHubSearchResponseSchema>;
-export type ChangeRequestCheckoutSource = z.infer<typeof ChangeRequestCheckoutSourceSchema>;
-export type CreateFroggWorktreeRequest = z.infer<typeof CreateFroggWorktreeRequestSchema>;
-export type DirectorySuggestionsRequest = z.infer<typeof DirectorySuggestionsRequestSchema>;
-export type DirectorySuggestionsResponse = z.infer<typeof DirectorySuggestionsResponseSchema>;
-export type FroggWorktreeListRequest = z.infer<typeof FroggWorktreeListRequestSchema>;
-export type FroggWorktreeListResponse = z.infer<typeof FroggWorktreeListResponseSchema>;
-export type FroggWorktreeArchiveRequest = z.infer<typeof FroggWorktreeArchiveRequestSchema>;
-export type FroggWorktreeArchiveResponse = z.infer<typeof FroggWorktreeArchiveResponseSchema>;
-export type WorkspaceSetupStatusRequest = z.infer<typeof WorkspaceSetupStatusRequestSchema>;
+export type ChangeRequestCheckoutSource = z.infer<
+  typeof ChangeRequestCheckoutSourceSchema
+>;
+export type CreateFroggWorktreeRequest = z.infer<
+  typeof CreateFroggWorktreeRequestSchema
+>;
+export type DirectorySuggestionsRequest = z.infer<
+  typeof DirectorySuggestionsRequestSchema
+>;
+export type DirectorySuggestionsResponse = z.infer<
+  typeof DirectorySuggestionsResponseSchema
+>;
+export type FroggWorktreeListRequest = z.infer<
+  typeof FroggWorktreeListRequestSchema
+>;
+export type FroggWorktreeListResponse = z.infer<
+  typeof FroggWorktreeListResponseSchema
+>;
+export type FroggWorktreeArchiveRequest = z.infer<
+  typeof FroggWorktreeArchiveRequestSchema
+>;
+export type FroggWorktreeArchiveResponse = z.infer<
+  typeof FroggWorktreeArchiveResponseSchema
+>;
+export type WorkspaceSetupStatusRequest = z.infer<
+  typeof WorkspaceSetupStatusRequestSchema
+>;
 export type LegacyListAvailableEditorsRequest = z.infer<
   typeof LegacyListAvailableEditorsRequestSchema
 >;
-export type LegacyOpenInEditorRequest = z.infer<typeof LegacyOpenInEditorRequestSchema>;
+export type LegacyOpenInEditorRequest = z.infer<
+  typeof LegacyOpenInEditorRequestSchema
+>;
 export type OpenProjectRequest = z.infer<typeof OpenProjectRequestSchema>;
 export type ProjectAddRequest = z.infer<typeof ProjectAddRequestSchema>;
-export type ProjectCreateDirectoryRequest = z.infer<typeof ProjectCreateDirectoryRequestSchema>;
-export type ProjectCreateDirectoryErrorCode = z.infer<typeof ProjectCreateDirectoryErrorCodeSchema>;
+export type ProjectCreateDirectoryRequest = z.infer<
+  typeof ProjectCreateDirectoryRequestSchema
+>;
+export type ProjectCreateDirectoryErrorCode = z.infer<
+  typeof ProjectCreateDirectoryErrorCodeSchema
+>;
 export type WorkspaceGithubSearchRepositoriesRequest = z.infer<
   typeof WorkspaceGithubSearchRepositoriesRequestSchema
 >;
-export type ProjectGithubCloneRequest = z.infer<typeof ProjectGithubCloneRequestSchema>;
-export type ProjectGithubCloneProtocol = z.infer<typeof ProjectGithubCloneProtocolSchema>;
-export type ArchiveWorkspaceRequest = z.infer<typeof ArchiveWorkspaceRequestSchema>;
-export type WorkspaceClearAttentionRequest = z.infer<typeof WorkspaceClearAttentionRequestSchema>;
+export type ProjectGithubCloneRequest = z.infer<
+  typeof ProjectGithubCloneRequestSchema
+>;
+export type ProjectGithubCloneProtocol = z.infer<
+  typeof ProjectGithubCloneProtocolSchema
+>;
+export type ArchiveWorkspaceRequest = z.infer<
+  typeof ArchiveWorkspaceRequestSchema
+>;
+export type WorkspaceClearAttentionRequest = z.infer<
+  typeof WorkspaceClearAttentionRequestSchema
+>;
 export type FileExplorerRequest = z.infer<typeof FileExplorerRequestSchema>;
 export type FileExplorerResponse = z.infer<typeof FileExplorerResponseSchema>;
 export type FileVersion = z.infer<typeof FileVersionSchema>;
 export type FileSubscribeRequest = z.infer<typeof FileSubscribeRequestSchema>;
 export type FileSubscribeResponse = z.infer<typeof FileSubscribeResponseSchema>;
-export type FileUnsubscribeRequest = z.infer<typeof FileUnsubscribeRequestSchema>;
-export type FileUnsubscribeResponse = z.infer<typeof FileUnsubscribeResponseSchema>;
+export type FileUnsubscribeRequest = z.infer<
+  typeof FileUnsubscribeRequestSchema
+>;
+export type FileUnsubscribeResponse = z.infer<
+  typeof FileUnsubscribeResponseSchema
+>;
 export type FileWriteRequest = z.infer<typeof FileWriteRequestSchema>;
 export type FileWriteResponse = z.infer<typeof FileWriteResponseSchema>;
 export type DirectoryZipRequest = z.infer<typeof DirectoryZipRequestSchema>;
 export type DirectoryZipResponse = z.infer<typeof DirectoryZipResponseSchema>;
-export type FileEntryCreateRequest = z.infer<typeof FileEntryCreateRequestSchema>;
-export type FileEntryCreateResponse = z.infer<typeof FileEntryCreateResponseSchema>;
-export type FileEntryRenameRequest = z.infer<typeof FileEntryRenameRequestSchema>;
-export type FileEntryRenameResponse = z.infer<typeof FileEntryRenameResponseSchema>;
-export type FileEntryDuplicateRequest = z.infer<typeof FileEntryDuplicateRequestSchema>;
-export type FileEntryDuplicateResponse = z.infer<typeof FileEntryDuplicateResponseSchema>;
-export type FileEntryDeleteRequest = z.infer<typeof FileEntryDeleteRequestSchema>;
-export type FileEntryDeleteResponse = z.infer<typeof FileEntryDeleteResponseSchema>;
+export type FileEntryCreateRequest = z.infer<
+  typeof FileEntryCreateRequestSchema
+>;
+export type FileEntryCreateResponse = z.infer<
+  typeof FileEntryCreateResponseSchema
+>;
+export type FileEntryRenameRequest = z.infer<
+  typeof FileEntryRenameRequestSchema
+>;
+export type FileEntryRenameResponse = z.infer<
+  typeof FileEntryRenameResponseSchema
+>;
+export type FileEntryDuplicateRequest = z.infer<
+  typeof FileEntryDuplicateRequestSchema
+>;
+export type FileEntryDuplicateResponse = z.infer<
+  typeof FileEntryDuplicateResponseSchema
+>;
+export type FileEntryDeleteRequest = z.infer<
+  typeof FileEntryDeleteRequestSchema
+>;
+export type FileEntryDeleteResponse = z.infer<
+  typeof FileEntryDeleteResponseSchema
+>;
 export type FileWriteResult = z.infer<typeof FileWriteResultSchema>;
 export type FileUpdate = z.infer<typeof FileUpdateSchema>;
 export type ProjectIconRequest = z.infer<typeof ProjectIconRequestSchema>;
 export type ProjectIconResponse = z.infer<typeof ProjectIconResponseSchema>;
 export type ProjectIconGetRequest = z.infer<typeof ProjectIconGetRequestSchema>;
-export type ProjectIconGetResponse = z.infer<typeof ProjectIconGetResponseSchema>;
-export type AgentProviderDefinition = z.infer<typeof AgentProviderDefinitionSchema>;
+export type ProjectIconGetResponse = z.infer<
+  typeof ProjectIconGetResponseSchema
+>;
+export type AgentProviderDefinition = z.infer<
+  typeof AgentProviderDefinitionSchema
+>;
 export type AgentProviderDefinitionsListRequest = z.infer<
   typeof AgentProviderDefinitionsListRequestSchema
 >;
@@ -9504,43 +10151,79 @@ export type AgentProviderDefinitionsListResponse = z.infer<
   typeof AgentProviderDefinitionsListResponseSchema
 >;
 export type ProjectIcon = z.infer<typeof ProjectIconSchema>;
-export type FileDownloadTokenRequest = z.infer<typeof FileDownloadTokenRequestSchema>;
-export type FileDownloadTokenResponse = z.infer<typeof FileDownloadTokenResponseSchema>;
+export type FileDownloadTokenRequest = z.infer<
+  typeof FileDownloadTokenRequestSchema
+>;
+export type FileDownloadTokenResponse = z.infer<
+  typeof FileDownloadTokenResponseSchema
+>;
 export type FileUploadRequest = z.infer<typeof FileUploadRequestSchema>;
 export type FileUploadResponse = z.infer<typeof FileUploadResponseSchema>;
-export type RestartServerRequestMessage = z.infer<typeof RestartServerRequestMessageSchema>;
-export type ShutdownServerRequestMessage = z.infer<typeof ShutdownServerRequestMessageSchema>;
-export type ClearAgentAttentionMessage = z.infer<typeof ClearAgentAttentionMessageSchema>;
+export type RestartServerRequestMessage = z.infer<
+  typeof RestartServerRequestMessageSchema
+>;
+export type ShutdownServerRequestMessage = z.infer<
+  typeof ShutdownServerRequestMessageSchema
+>;
+export type ClearAgentAttentionMessage = z.infer<
+  typeof ClearAgentAttentionMessageSchema
+>;
 export type ClearAgentAttentionResponseMessage = z.infer<
   typeof ClearAgentAttentionResponseMessageSchema
 >;
-export type ClientHeartbeatMessage = z.infer<typeof ClientHeartbeatMessageSchema>;
+export type ClientHeartbeatMessage = z.infer<
+  typeof ClientHeartbeatMessageSchema
+>;
 export type ListCommandsRequest = z.infer<typeof ListCommandsRequestSchema>;
 export type ListCommandsResponse = z.infer<typeof ListCommandsResponseSchema>;
-export type RegisterPushTokenMessage = z.infer<typeof RegisterPushTokenMessageSchema>;
+export type RegisterPushTokenMessage = z.infer<
+  typeof RegisterPushTokenMessageSchema
+>;
 export type PushUnregisterRequest = z.infer<typeof PushUnregisterRequestSchema>;
-export type PushUnregisterResponse = z.infer<typeof PushUnregisterResponseSchema>;
-export type NotificationAudioRequest = z.infer<typeof NotificationAudioRequestSchema>;
-export type NotificationAudioResponse = z.infer<typeof NotificationAudioResponseSchema>;
+export type PushUnregisterResponse = z.infer<
+  typeof PushUnregisterResponseSchema
+>;
+export type NotificationAudioRequest = z.infer<
+  typeof NotificationAudioRequestSchema
+>;
+export type NotificationAudioResponse = z.infer<
+  typeof NotificationAudioResponseSchema
+>;
 export type NotificationAudio = z.infer<typeof NotificationAudioSchema>;
 
 // Terminal message types
 export type ListTerminalsRequest = z.infer<typeof ListTerminalsRequestSchema>;
 export type ListTerminalsResponse = z.infer<typeof ListTerminalsResponseSchema>;
-export type SubscribeTerminalsRequest = z.infer<typeof SubscribeTerminalsRequestSchema>;
-export type UnsubscribeTerminalsRequest = z.infer<typeof UnsubscribeTerminalsRequestSchema>;
+export type SubscribeTerminalsRequest = z.infer<
+  typeof SubscribeTerminalsRequestSchema
+>;
+export type UnsubscribeTerminalsRequest = z.infer<
+  typeof UnsubscribeTerminalsRequestSchema
+>;
 export type TerminalsChanged = z.infer<typeof TerminalsChangedSchema>;
 export type CreateTerminalRequest = z.infer<typeof CreateTerminalRequestSchema>;
-export type CreateTerminalResponse = z.infer<typeof CreateTerminalResponseSchema>;
+export type CreateTerminalResponse = z.infer<
+  typeof CreateTerminalResponseSchema
+>;
 export type RenameTerminalRequest = z.infer<typeof RenameTerminalRequestSchema>;
-export type RenameTerminalResponse = z.infer<typeof RenameTerminalResponseSchema>;
-export type StartWorkspaceScriptRequest = z.infer<typeof StartWorkspaceScriptRequestSchema>;
+export type RenameTerminalResponse = z.infer<
+  typeof RenameTerminalResponseSchema
+>;
+export type StartWorkspaceScriptRequest = z.infer<
+  typeof StartWorkspaceScriptRequestSchema
+>;
 export type StartWorkspaceScriptResponse = z.infer<
   typeof StartWorkspaceScriptResponseMessageSchema
 >;
-export type SubscribeTerminalRequest = z.infer<typeof SubscribeTerminalRequestSchema>;
-export type SubscribeTerminalResponse = z.infer<typeof SubscribeTerminalResponseSchema>;
-export type UnsubscribeTerminalRequest = z.infer<typeof UnsubscribeTerminalRequestSchema>;
+export type SubscribeTerminalRequest = z.infer<
+  typeof SubscribeTerminalRequestSchema
+>;
+export type SubscribeTerminalResponse = z.infer<
+  typeof SubscribeTerminalResponseSchema
+>;
+export type UnsubscribeTerminalRequest = z.infer<
+  typeof UnsubscribeTerminalRequestSchema
+>;
 export type TerminalInput = z.infer<typeof TerminalInputSchema>;
 export type TerminalCell = z.infer<typeof TerminalCellSchema>;
 export type TerminalCursorStyle = z.infer<typeof TerminalCursorStyleSchema>;
@@ -9550,8 +10233,12 @@ export type CloseItemsRequest = z.infer<typeof CloseItemsRequestMessageSchema>;
 export type CloseItemsResponse = z.infer<typeof CloseItemsResponseSchema>;
 export type KillTerminalRequest = z.infer<typeof KillTerminalRequestSchema>;
 export type KillTerminalResponse = z.infer<typeof KillTerminalResponseSchema>;
-export type CaptureTerminalRequest = z.infer<typeof CaptureTerminalRequestSchema>;
-export type CaptureTerminalResponse = z.infer<typeof CaptureTerminalResponseSchema>;
+export type CaptureTerminalRequest = z.infer<
+  typeof CaptureTerminalRequestSchema
+>;
+export type CaptureTerminalResponse = z.infer<
+  typeof CaptureTerminalResponseSchema
+>;
 export type TerminalStreamExit = z.infer<typeof TerminalStreamExitSchema>;
 
 // ============================================================================
@@ -9596,7 +10283,8 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.projectUpdates]: z.boolean().optional(),
       [CLIENT_CAPS.compactProviderSnapshots]: z.boolean().optional(),
       [CLIENT_CAPS.timelineReplacementInvalidation]: z.boolean().optional(),
-      [CLIENT_CAPS.browserHost]: BrowserAutomationHostCapabilitySchema.optional(),
+      [CLIENT_CAPS.browserHost]:
+        BrowserAutomationHostCapabilitySchema.optional(),
     })
     .passthrough()
     .optional(),
@@ -9643,7 +10331,9 @@ export type WSHelloMessage = z.infer<typeof WSHelloMessageSchema>;
  * Extract session message from WebSocket message
  * Returns null if message should be handled at WS level only
  */
-export function extractSessionMessage(wsMsg: WSInboundMessage): SessionInboundMessage | null {
+export function extractSessionMessage(
+  wsMsg: WSInboundMessage
+): SessionInboundMessage | null {
   if (wsMsg.type === "session") {
     return wsMsg.message;
   }
@@ -9654,14 +10344,18 @@ export function extractSessionMessage(wsMsg: WSInboundMessage): SessionInboundMe
 /**
  * Wrap session message in WebSocket envelope
  */
-export function wrapSessionMessage(sessionMsg: SessionOutboundMessage): WSOutboundMessage {
+export function wrapSessionMessage(
+  sessionMsg: SessionOutboundMessage
+): WSOutboundMessage {
   return {
     type: "session",
     message: sessionMsg,
   };
 }
 
-export function parseServerInfoStatusPayload(payload: unknown): ServerInfoStatusPayload | null {
+export function parseServerInfoStatusPayload(
+  payload: unknown
+): ServerInfoStatusPayload | null {
   const parsed = ServerInfoStatusPayloadSchema.safeParse(payload);
   if (!parsed.success) {
     return null;
@@ -9674,7 +10368,15 @@ export * from "./plugins/rpc-schemas.js";
 export * from "./todos/rpc-schemas.js";
 
 export type WorkspaceArchiveEntry = z.infer<typeof WorkspaceArchiveEntrySchema>;
-export type WorkspaceArchiveListRequest = z.infer<typeof WorkspaceArchiveListRequestSchema>;
-export type WorkspaceArchiveListResponse = z.infer<typeof WorkspaceArchiveListResponseSchema>;
-export type WorkspaceArchiveApplyRequest = z.infer<typeof WorkspaceArchiveApplyRequestSchema>;
-export type WorkspaceArchiveApplyResponse = z.infer<typeof WorkspaceArchiveApplyResponseSchema>;
+export type WorkspaceArchiveListRequest = z.infer<
+  typeof WorkspaceArchiveListRequestSchema
+>;
+export type WorkspaceArchiveListResponse = z.infer<
+  typeof WorkspaceArchiveListResponseSchema
+>;
+export type WorkspaceArchiveApplyRequest = z.infer<
+  typeof WorkspaceArchiveApplyRequestSchema
+>;
+export type WorkspaceArchiveApplyResponse = z.infer<
+  typeof WorkspaceArchiveApplyResponseSchema
+>;

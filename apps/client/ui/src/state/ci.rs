@@ -15,6 +15,10 @@ use super::get;
 pub struct Step {
     pub name: String,
     pub status: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -37,6 +41,22 @@ pub struct Job {
     pub attempt: Option<f64>,
     #[serde(default)]
     pub runner: Option<Runner>,
+    /// When the job was queued; absent on daemons that do not report it.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// Ids of the jobs this one waits on; `None` when the workflow gave no dependencies.
+    #[serde(default)]
+    pub needs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    #[serde(default)]
+    pub number: Option<f64>,
+    pub status: String,
+    #[serde(default)]
+    pub duration_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -72,6 +92,9 @@ pub struct Run {
     pub url: Option<String>,
     #[serde(default)]
     pub jobs: Vec<Job>,
+    /// Earlier finished runs of this workflow on this branch, newest first.
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
     /// Commit title, actor, commit and re-run attempt, when the forge reports them.
     #[serde(default)]
     pub title: Option<String>,

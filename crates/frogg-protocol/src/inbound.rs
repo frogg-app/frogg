@@ -269,8 +269,6 @@ pub enum SessionMessage {
     DaemonStorageGetStatusRequest(DaemonStorageGetStatusRequest),
     #[serde(rename = "daemon.storage.scan.request")]
     DaemonStorageScanRequest(DaemonStorageScanRequest),
-    #[serde(rename = "daemon.storage.list_dir.request")]
-    DaemonStorageListDirRequest(DaemonStorageListDirRequest),
     #[serde(rename = "daemon.storage.preview_cleanup.request")]
     DaemonStoragePreviewCleanupRequest(DaemonStoragePreviewCleanupRequest),
     #[serde(rename = "daemon.storage.run_cleanup.request")]
@@ -467,6 +465,8 @@ pub enum SessionMessage {
     CheckoutStreamsGetGraphRequest(CheckoutStreamsGetGraphRequest),
     #[serde(rename = "checkout.ci.download_job_log.request")]
     CheckoutCiDownloadJobLogRequest(CheckoutCiDownloadJobLogRequest),
+    #[serde(rename = "checkout.ci.get_job_log_tail.request")]
+    CheckoutCiGetJobLogTailRequest(CheckoutCiGetJobLogTailRequest),
     #[serde(rename = "checkout.ci.watch_runs.request")]
     CheckoutCiWatchRunsRequest(CheckoutCiWatchRunsRequest),
     #[serde(rename = "checkout.ci.unwatch_runs.request")]
@@ -1853,13 +1853,6 @@ pub struct DaemonStorageScanRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DaemonStorageListDirRequest {
-    #[serde(rename = "requestId")]
-    pub request_id: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonStoragePreviewCleanupRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -1881,8 +1874,6 @@ pub enum DaemonStoragePreviewCleanupRequestTargetsItemKind {
     BuildCache,
     #[serde(rename = "docker_build_cache")]
     DockerBuildCache,
-    #[serde(rename = "path")]
-    Path,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1906,8 +1897,6 @@ pub enum DaemonStorageRunCleanupRequestTargetsItemKind {
     BuildCache,
     #[serde(rename = "docker_build_cache")]
     DockerBuildCache,
-    #[serde(rename = "path")]
-    Path,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3534,6 +3523,17 @@ pub struct CheckoutCiDownloadJobLogRequest {
     pub job_id: String,
     #[serde(rename = "jobName", skip_serializing_if = "Option::is_none")]
     pub job_name: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiGetJobLogTailRequest {
+    pub cwd: String,
+    #[serde(rename = "jobId")]
+    pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
