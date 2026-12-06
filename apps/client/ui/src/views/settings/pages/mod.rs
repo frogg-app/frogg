@@ -6,6 +6,7 @@ pub mod app;
 pub mod ci;
 pub mod context;
 pub mod design_previews;
+pub mod desktop;
 pub mod developer;
 pub mod host;
 pub mod labels;
@@ -53,6 +54,7 @@ pub fn body(page: &Page) -> AnyView {
         "onboarding" => view! { <app::GettingStarted /> }.into_any(),
         "privacy" => view! { <app::Privacy /> }.into_any(),
         "about" => view! { <app::About /> }.into_any(),
+        "desktop" => view! { <desktop::DesktopApp /> }.into_any(),
         "updates" => view! { <app::AppUpdates /> }.into_any(),
         "terminals" => host_page(|| view! { <terminals::TerminalProfiles /> }.into_any()),
         "resources" => host_page(|| view! { <resources::ResourcesStorage /> }.into_any()),

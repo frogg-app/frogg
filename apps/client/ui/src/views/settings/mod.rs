@@ -212,6 +212,7 @@ pub const PAGES: &[Page] = &[
         Scope::App,
         true,
     ),
+    page("desktop", "Desktop app", Ico::Activity, Scope::App, true),
     page(
         "developer",
         "Developer",
@@ -223,10 +224,22 @@ pub const PAGES: &[Page] = &[
     page("updates", "App updates", Ico::RefreshCw, Scope::App, true),
 ];
 
+/// Pages that exist only in the desktop shell (hidden on the web and Android).
+pub const DESKTOP_ONLY: &[&str] = &["desktop"];
+
+/// Whether a page is listed here: built, and on a target it applies to.
+pub fn visible(p: &Page) -> bool {
+    visible_on(p, crate::native::desktop::is_desktop())
+}
+
+pub fn visible_on(p: &Page, desktop: bool) -> bool {
+    p.built && (desktop || !DESKTOP_ONLY.contains(&p.id))
+}
+
 pub fn find(id: &str) -> &'static Page {
     PAGES
         .iter()
-        .find(|p| p.id == id && p.built)
+        .find(|p| p.id == id && visible(p))
         .unwrap_or(&PAGES[0])
 }
 
@@ -251,7 +264,7 @@ pub fn SettingsNav() -> impl IntoView {
                 let pages: Vec<&'static Page> = PAGES
                     .iter()
                     .filter(|p| {
-                        p.built && p.scope == *scope && p.label.to_lowercase().contains(&needle)
+                        visible(p) && p.scope == *scope && p.label.to_lowercase().contains(&needle)
                     })
                     .collect();
                 (!pages.is_empty()).then_some((*scope, pages))
@@ -377,5 +390,19 @@ pub fn SettingsPage(
                 </div>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod desktop_page_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_page_only_on_desktop() {
+        let p = PAGES.iter().find(|p| p.id == "desktop").unwrap();
+        assert!(visible_on(p, true));
+        assert!(!visible_on(p, false));
+        let about = PAGES.iter().find(|p| p.id == "about").unwrap();
+        assert!(visible_on(about, false));
     }
 }
