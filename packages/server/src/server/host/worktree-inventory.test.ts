@@ -13,7 +13,12 @@ import os from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { WorktreeInventory, parseWorktreeList } from "./worktree-inventory.js";
+import { deleteFroggWorktree } from "../../utils/worktree.js";
+import {
+  WorktreeInventory,
+  parseWorktreeList,
+  referencedWorktreePaths,
+} from "./worktree-inventory.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 let root: string;
@@ -200,5 +205,104 @@ describe("parseWorktreeList", () => {
         prunable: true,
       },
     ]);
+  });
+});
+
+describe("stale sweep blockers (#147)", () => {
+  const later = () => Date.now() + 2 * DAY_MS;
+
+  function flatFroggWorktree(slug: string, branch: string): string {
+    const dir = path.join(root, "frogg-worktrees", slug);
+    git(repo, "worktree", "add", "-q", "-b", branch, dir);
+    return dir;
+  }
+
+  it("does not let a workspace record with no live agents pin its worktree", async () => {
+    const dir = addWorktree("ghost", "ghost");
+    const ghost = referencedWorktreePaths({ projectRoots: [repo], agentCwds: [] });
+    const [ghostEntry] = await inventory({ now: later(), referenced: ghost }).list();
+    expect(ghostEntry?.referenced).toBe(false);
+    expect(ghostEntry?.stale).toBe(true);
+
+    const live = referencedWorktreePaths({
+      projectRoots: [repo],
+      agentCwds: [path.join(dir, "packages")],
+    });
+    const [liveEntry] = await inventory({ now: later(), referenced: live }).list();
+    expect(liveEntry?.referenced).toBe(true);
+    expect(liveEntry?.stale).toBe(false);
+  });
+
+  it("treats every worktree as in use when references can't be read", async () => {
+    addWorktree("unknown", "unknown");
+    const inv = new WorktreeInventory({
+      worktreesBaseRoot: path.join(root, "frogg-worktrees"),
+      listRepoRoots: async () => [repo],
+      listReferencedPaths: async () => {
+        throw new Error("registry unavailable");
+      },
+      now: later,
+      logger: pino({ level: "silent" }),
+    });
+    expect((await inv.list()).map((e) => e.stale)).toEqual([false]);
+    expect((await inv.removeStale()).removed).toEqual([]);
+  });
+
+  it("ignores untracked build output but not untracked source in the dirty check", async () => {
+    // Mirror the monorepo: packages/protocol is tracked, its dist/ is not ignored.
+    mkdirSync(path.join(repo, "packages", "protocol"), { recursive: true });
+    writeFileSync(path.join(repo, "packages", "protocol", "package.json"), "{}");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "protocol");
+    const built = flatFroggWorktree("built", "built");
+    mkdirSync(path.join(built, "packages", "protocol", "dist"), { recursive: true });
+    writeFileSync(path.join(built, "packages", "protocol", "dist", "index.js"), "x");
+    const wip = flatFroggWorktree("wip", "wip");
+    writeFileSync(path.join(wip, "notes.ts"), "unsaved work");
+
+    const byPath = new Map((await inventory({ now: later() }).list()).map((e) => [e.path, e]));
+    expect(byPath.get(built)).toMatchObject({ dirty: false, stale: true });
+    expect(byPath.get(wip)).toMatchObject({ dirty: true, stale: false });
+
+    const result = await inventory({ now: later() }).removeStale();
+    expect(result.removed).toEqual([built]);
+    expect(existsSync(path.join(wip, "notes.ts"))).toBe(true);
+  });
+
+  it("reaps a registered worktree in the flat worktrees/<slug> layout", async () => {
+    const dir = flatFroggWorktree("flat-slug", "flat");
+    const result = await inventory({ now: later() }).removeStale();
+    expect(result.removed).toEqual([dir]);
+    expect(existsSync(dir)).toBe(false);
+    expect(git(repo, "branch", "--list", "flat").trim()).toContain("flat");
+  });
+
+  it("refuses to delete a flat-layout directory git does not list as a worktree", async () => {
+    const stray = path.join(root, "frogg-worktrees", "stray");
+    mkdirSync(stray, { recursive: true });
+    writeFileSync(path.join(stray, "keep.txt"), "x");
+    await expect(
+      deleteFroggWorktree({
+        cwd: repo,
+        worktreePath: stray,
+        worktreesBaseRoot: path.join(root, "frogg-worktrees"),
+      }),
+    ).rejects.toThrow(/did not create/);
+    expect(existsSync(path.join(stray, "keep.txt"))).toBe(true);
+  });
+
+  it("re-checks references immediately before removing", async () => {
+    const dir = flatFroggWorktree("racy", "racy");
+    let calls = 0;
+    const inv = new WorktreeInventory({
+      worktreesBaseRoot: path.join(root, "frogg-worktrees"),
+      listRepoRoots: async () => [repo],
+      // Unreferenced at scan time; an agent starts in it before removal.
+      listReferencedPaths: async () => (calls++ === 0 ? [] : [dir]),
+      now: later,
+      logger: pino({ level: "silent" }),
+    });
+    expect((await inv.removeStale()).removed).toEqual([]);
+    expect(existsSync(dir)).toBe(true);
   });
 });

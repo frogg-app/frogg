@@ -281,7 +281,7 @@ import { DaemonUpdateService } from "./session/daemon/daemon-update-service.js";
 import { StorageScanner } from "./host/storage-scan.js";
 import { createHostResources } from "./host/host-resources.js";
 import { sweepFroggDebris } from "./host/debris-sweep.js";
-import { startStaleWorktreeSweep } from "./host/worktree-inventory.js";
+import { referencedWorktreePaths, startStaleWorktreeSweep } from "./host/worktree-inventory.js";
 import { StorageAlertMonitor } from "./host/storage-alerts.js";
 import { ProviderAccountStore } from "./provider-accounts/provider-account-store.js";
 import { resolveFroggWorktreesBaseRoot } from "../utils/worktree.js";
@@ -2441,12 +2441,11 @@ export async function createFroggDaemon(
                   (await projectRegistry.list()).map((project) => project.rootPath),
                 listAccountDirs: () => providerAccountDirs(config.froggHome),
                 // A project may itself be registered at a linked worktree.
-                listReferencedPaths: async () => [
-                  ...(await projectRegistry.list()).map((project) => project.rootPath),
-                  // Only live agents mark a workspace in use: an unarchived
-                  // workspace with nothing running in it must still be reapable.
-                  ...agentManager.listAgents().map((agent) => agent.cwd),
-                ],
+                listReferencedPaths: async () =>
+                  referencedWorktreePaths({
+                    projectRoots: (await projectRegistry.list()).map((p) => p.rootPath),
+                    agentCwds: agentManager.listAgents().map((agent) => agent.cwd),
+                  }),
               },
               logger,
             });
