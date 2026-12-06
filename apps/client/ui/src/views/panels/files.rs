@@ -456,6 +456,8 @@ fn Node(
         last.set_value(now);
     };
     let menu = RwSignal::new(false);
+    // Where a right-click opened the menu; `None` anchors it to the row ("…" button).
+    let menu_at = RwSignal::new(None::<(f64, f64)>);
     let entry = StoredValue::new(e.clone());
     let ico = Signal::derive(move || match (dir, open.get()) {
         (false, _) => Ico::File,
@@ -476,8 +478,9 @@ fn Node(
                 role="button"
                 tabindex="0"
                 on:click=press
-                on:contextmenu=move |ev| {
+                on:contextmenu=move |ev: web_sys::MouseEvent| {
                     ev.prevent_default();
+                    menu_at.set(Some((ev.client_x() as f64, ev.client_y() as f64)));
                     menu.set(true);
                 }
             >
@@ -499,6 +502,7 @@ fn Node(
                     aria-label=format!("{} actions", e.name)
                     on:click=move |ev| {
                         ev.stop_propagation();
+                        menu_at.set(None);
                         menu.set(true);
                     }
                 >
@@ -508,7 +512,7 @@ fn Node(
                 // Built on open, so "Discard changes" follows the live diff.
                 {move || menu.get().then(|| {
                     let items = entry.with_value(|e| entry_menu(e, mark.get_untracked().is_some(), ask, prompt));
-                    view! { <Menu open=menu on_close=Callback::new(move |_| menu.set(false)) items=items align_right=true /> }
+                    view! { <Menu open=menu on_close=Callback::new(move |_| menu.set(false)) items=items align_right=true point=menu_at /> }
                 })}
             </div>
             {move || (dir && open.get()).then(|| view! { <Dir path=path.get_value() depth=depth + 1 ask=ask prompt=prompt /> })}
@@ -731,20 +735,20 @@ fn FileTabs(
     let active = StoredValue::new(active);
     // One tab menu for the strip, outside its scroller so it isn't clipped.
     let bar = NodeRef::<leptos::html::Div>::new();
-    let tab_menu = RwSignal::new(None::<(Vec<MenuItem>, f64)>);
-    let open_menu = Callback::new(move |(items, x): (Vec<MenuItem>, f64)| {
+    let tab_menu = RwSignal::new(None::<(Vec<MenuItem>, f64, Option<(f64, f64)>)>);
+    let open_menu = Callback::new(move |(items, x, pt): (Vec<MenuItem>, f64, Option<(f64, f64)>)| {
         let left = bar
             .get_untracked()
             .map(|b| b.get_bounding_client_rect().left())
             .unwrap_or(0.0);
-        tab_menu.set(Some((items, (x - left).max(0.0))));
+        tab_menu.set(Some((items, (x - left).max(0.0), pt)));
     });
     let menu_open = Signal::derive(move || tab_menu.with(Option::is_some));
     view! {
         <div class="pn-tabs" node_ref=bar>
-            {move || tab_menu.get().map(|(items, x)| view! {
+            {move || tab_menu.get().map(|(items, x, pt)| view! {
                 <div class="pn-tab-menu" style=format!("left:{x}px")>
-                    <Menu open=menu_open on_close=Callback::new(move |_| tab_menu.set(None)) items=items />
+                    <Menu open=menu_open on_close=Callback::new(move |_| tab_menu.set(None)) items=items point=pt />
                 </div>
             })}
             <div class="pn-tabs-in">
@@ -776,7 +780,7 @@ fn FileTab(
     on: bool,
     preview: bool,
     dirty: Signal<bool>,
-    open_menu: Callback<(Vec<MenuItem>, f64)>,
+    open_menu: Callback<(Vec<MenuItem>, f64, Option<(f64, f64)>)>,
 ) -> impl IntoView {
     let app = state::get();
     let f = store();
@@ -835,12 +839,12 @@ fn FileTab(
         }
         items
     };
-    let show = move || {
+    let show = move |pt: Option<(f64, f64)>| {
         let x = el
             .get_untracked()
             .map(|e| e.get_bounding_client_rect().left())
             .unwrap_or(0.0);
-        open_menu.run((items(), x));
+        open_menu.run((items(), x, pt));
     };
     let name = path.with_value(|p| base_name(p));
     view! {
@@ -848,9 +852,9 @@ fn FileTab(
             class="pn-tab"
             class:on=on
             node_ref=el
-            on:contextmenu=move |ev| {
+            on:contextmenu=move |ev: web_sys::MouseEvent| {
                 ev.prevent_default();
-                show();
+                show(Some((ev.client_x() as f64, ev.client_y() as f64)));
             }
         >
             <button
@@ -866,7 +870,7 @@ fn FileTab(
             <button
                 class="icon-btn pn-tab-more"
                 aria-label=format!("{name} tab actions")
-                on:click=move |_| show()
+                on:click=move |_| show(None)
             >
                 <Icon ico=Ico::MoreHorizontal size=12.0 class="faint" />
             </button>

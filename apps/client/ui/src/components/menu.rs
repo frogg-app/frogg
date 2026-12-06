@@ -1,4 +1,4 @@
-//! A popover menu of actions, anchored inside a positioned parent.
+//! A popover menu of actions, anchored to its parent element or opened at a pointer.
 
 use leptos::prelude::*;
 
@@ -47,10 +47,13 @@ pub fn Menu(
     items: Vec<MenuItem>,
     #[prop(optional)] up: bool,
     #[prop(optional)] align_right: bool,
+    /// Open at this viewport point (right-click) rather than against the anchor.
+    #[prop(optional, into)]
+    point: MaybeProp<(f64, f64)>,
 ) -> impl IntoView {
     let items = StoredValue::new(items);
     view! {
-        <Floating open=open on_close=on_close up=up align_right=align_right class="menu">
+        <Floating open=open on_close=on_close up=up align_right=align_right point=point class="menu">
             {move || {
                 items
                     .get_value()

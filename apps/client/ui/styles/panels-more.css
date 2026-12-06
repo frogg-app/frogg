@@ -64,9 +64,6 @@
   width: 230px;
   z-index: 30;
 }
-.pn-tab-menu .floating {
-  top: 2px;
-}
 .pn-tab-more {
   opacity: 0;
   transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) ease;
@@ -90,9 +87,6 @@
   position: relative;
   display: flex;
   align-items: center;
-}
-.pn-rel .menu {
-  top: 100%;
 }
 
 /* Files: editor */
