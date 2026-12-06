@@ -529,6 +529,9 @@ try {
         if (!localStorage.getItem("frogg.next.theme")) localStorage.setItem("frogg.next.theme", c);
       }, choice);
     }
+    // The Daemon page lists releases from the GitHub API; unauthenticated CI runners share its
+    // rate limit and get 403s, so answer it locally.
+    await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
     const page = await ctx.newPage();
     watch(page);
     await desktop(page, url, pairUrl, userHome, title);
@@ -541,6 +544,7 @@ try {
       hasTouch: true,
       storageState: state,
     });
+    await phoneCtx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
     const phonePage = await phoneCtx.newPage();
     watch(phonePage);
     await phone(phonePage, url, title);
