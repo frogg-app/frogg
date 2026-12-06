@@ -151,7 +151,22 @@ fn AddHost() -> impl IntoView {
 fn PairForm() -> impl IntoView {
     let app = crate::state::get();
     let input = RwSignal::new(app.ui.pair_link.get_untracked().unwrap_or_default());
-    let address = RwSignal::new(crate::state::connection::known_endpoint().unwrap_or_default());
+    let address = RwSignal::new(
+        app.ui
+            .pair_address
+            .get_untracked()
+            .or_else(crate::state::connection::known_endpoint)
+            .unwrap_or_default(),
+    );
+    // A server picked from the network scan prefills the address; it's one-shot.
+    Effect::new(move |_| {
+        if let Some(a) = app.ui.pair_address.get() {
+            address.set(a);
+        }
+    });
+    on_cleanup(move || {
+        let _ = app.ui.pair_address.try_set(None);
+    });
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let verify = RwSignal::new(None::<Verify>);

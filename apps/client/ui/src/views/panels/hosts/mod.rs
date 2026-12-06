@@ -9,6 +9,7 @@ pub mod look;
 pub mod offline;
 pub mod pair;
 pub mod routes;
+pub mod scan;
 pub mod service_url;
 pub mod versions;
 
@@ -107,6 +108,7 @@ fn HostList() -> impl IntoView {
             <Show when=move || app.hosts.hosts.with(Vec::is_empty)>
                 <span class="hosts-empty">"No hosts yet."</span>
             </Show>
+            <scan::NetworkScan />
             <GroupHead label="Add" />
             <button class="hosts-add" on:click=move |_| open_add_host(false)>
                 <Icon ico=Ico::Plus size=14.0 class="cyan2" />

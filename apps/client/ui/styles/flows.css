@@ -1857,3 +1857,46 @@ body:has(.chat-composer) .ob-chip-place.phone {
   gap: 2px;
   min-width: 0;
 }
+/* Hosts: servers on your network (views/panels/hosts/scan.rs). */
+.scan-head {
+  position: relative;
+}
+.scan-btn {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  transform: translateY(-50%);
+}
+.scan-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.scan-row {
+  padding-right: 84px;
+}
+.scan-row:hover,
+.scan-item:hover .scan-row {
+  background: transparent;
+}
+.scan-act {
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  transform: translateY(-50%);
+}
+.scan-cta {
+  padding: 4px 10px;
+  color: var(--cyan2);
+  font-size: calc(12px * var(--text-scale));
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+  transition: background-color calc(var(--dur-short, 120ms) * var(--motion))
+    var(--ease-std, ease-out);
+}
+.scan-cta:hover {
+  background: color-mix(in srgb, var(--cyan) 18%, transparent);
+}
+.scan-spin {
+  color: var(--cyan2);
+  animation: spin calc(1s * var(--motion)) linear infinite;
+}
