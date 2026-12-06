@@ -907,3 +907,11 @@
   cursor: pointer;
   padding: 0;
 }
+.opt.active {
+  background: var(--cyan-wash);
+}
+.opt-more {
+  padding: 8px 12px;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--text-scale));
+}
