@@ -109,7 +109,11 @@ test("each release builds and requires only its own client", () => {
     publish,
     /client == 'classic-beta'\) &&\s+needs\.desktop\.result == 'success' && needs\.android\.result == 'success'/,
   );
-  assert.match(publish, /client == 'frogg-next' &&\s+needs\.next-rs\.result == 'success'/);
+  // A staged -next.N publishes on its core (next-core); next-late attaches the rest.
+  assert.match(
+    publish,
+    /client == 'frogg-next' &&\s+\(needs\.next-rs\.result == 'success' \|\| needs\.next-core\.result == 'success'\)/,
+  );
   assert.match(
     publish,
     /\(needs\.daemon\.result == 'success' \|\| needs\.daemon-reuse\.result == 'success'\)/,
@@ -134,10 +138,20 @@ test("a Frogg Next release reuses its CI run's bundles only when vetted", () => 
   assert.match(meta, /Require the run to start from the tag's stream branch/);
 });
 
-test("frogg-next CI gates the cut on every build and hands its run to the release", () => {
+test("frogg-next CI gates the cut on its core builds and hands its run to the release", () => {
   const cut = froggJobs.get("next");
-  for (const gate of ["ci", "rust-client", "rust-daemon", "daemon"])
+  // Node checks and daemon tests gate through needs; the Rust client and daemon bundles gate
+  // through wait-core, so the cut starts once the core passes and late platforms attach later.
+  for (const gate of ["ci", "rust-daemon"])
     assert.match(cut, new RegExp(`needs\\.${gate}\\.result == 'success'`), gate);
+  assert.match(cut, /next-run-jobs\.mjs wait-core/);
+  for (const job of [
+    "rust client / check",
+    "rust client / Browser smoke",
+    "rust client / desktop linux-x64",
+    "daemon / daemon bundle linux-x64",
+  ])
+    assert.ok(cut.includes(job), job);
   assert.match(
     cut,
     /github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/frogg-next'/,
