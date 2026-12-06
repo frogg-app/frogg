@@ -131,3 +131,43 @@ pub enum Received {
     /// (4401 "Password required" and the like, which clients show and classify).
     Closed(Option<(u16, String)>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Provider accounts (#148) live in the Node daemon: the account store, the
+    /// `accounts`/`defaultAccountId` snapshot fields and every `provider.account.*` RPC.
+    /// This front must relay them byte for byte in both directions, never reshape them.
+    #[tokio::test]
+    async fn relays_provider_account_traffic_verbatim() {
+        let request = r#"{"type":"session","message":{"type":"provider.account.set_active.request","requestId":"r1","provider":"claude","accountId":"work"}}"#;
+        let snapshot = r#"{"type":"session","message":{"type":"providers_snapshot_update","payload":{"entries":[{"provider":"claude","status":"ready","accounts":[{"id":"default:claude","name":"default","authenticated":true},{"id":"work","name":"Work","authenticated":true,"preferences":{"model":"opus"}}],"defaultAccountId":"work"}]}}}"#;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let node = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let got = match ws.next().await.unwrap().unwrap() {
+                WsMessage::Text(text) => text,
+                other => panic!("unexpected frame {other:?}"),
+            };
+            ws.send(WsMessage::Text(snapshot.to_owned())).await.unwrap();
+            got
+        });
+
+        let mut upstream = Upstream::connect(&format!("ws://{addr}/ws"), None, "127.0.0.1", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            upstream.send(Frame::Text(request.to_owned())).await,
+            SendOutcome::Delivered
+        );
+        match upstream.recv().await {
+            Received::Frame(Frame::Text(text)) => assert_eq!(text, snapshot),
+            _ => panic!("expected the snapshot text frame"),
+        }
+        assert_eq!(node.await.unwrap(), request);
+    }
+}
