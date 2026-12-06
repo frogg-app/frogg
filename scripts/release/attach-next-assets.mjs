@@ -75,8 +75,17 @@ function upload(tag, file, clobber) {
   );
 }
 
+// releases/tags/<tag> 404s on drafts, and a staged release attaches while it is still one.
 function releaseAssets(repo, tag) {
-  return JSON.parse(gh(["api", `repos/${repo}/releases/tags/${tag}`])).assets;
+  const found = gh([
+    "api",
+    `repos/${repo}/releases?per_page=100`,
+    "--paginate",
+    "--jq",
+    `.[] | select(.tag_name == ${JSON.stringify(tag)}) | .assets | tojson`,
+  ]).trim();
+  if (!found) throw new Error(`no release (draft or published) for ${tag}`);
+  return JSON.parse(found.split("\n")[0]);
 }
 
 function download(repo, tag, name, directory) {
