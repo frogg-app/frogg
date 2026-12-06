@@ -111,7 +111,11 @@ pub fn PermissionCard(
         let sent = answer(
             &a,
             &r,
-            json!({ "behavior": "allow", "selectedActionId": selected }),
+            // Omit the key when unset: the daemon rejects `null` (the field is `string | undefined`).
+            match selected {
+                Some(id) => json!({ "behavior": "allow", "selectedActionId": id }),
+                None => json!({ "behavior": "allow" }),
+            },
             ToastKind::Ok,
             done,
             w,
