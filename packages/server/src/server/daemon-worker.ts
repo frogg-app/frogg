@@ -18,8 +18,11 @@ import {
 import { loadPersistedConfig } from "./persisted-config.js";
 import { describePortHolder, findPortHolder, isAddressInUse } from "./port-holder.js";
 import { openSupervisorChannel } from "./supervisor-channel.js";
+import { installChildOomScore } from "./child-oom-score.js";
 
 process.title = `${brand.name} Daemon`;
+// Spawned builds should be OOM-killed before the daemon (#146).
+installChildOomScore();
 
 type SupervisorLifecycleMessage =
   | {
