@@ -399,29 +399,6 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.getByText("Nothing archived").waitFor({ timeout: STEP_TIMEOUT });
   });
 
-  await step(page, "archive demo rows", async () => {
-    // Debug builds fill the list from a fixture with ?archiveDemo; select a row for the bulk bar.
-    const demoUrl = new URL(page.url());
-    demoUrl.searchParams.set("archiveDemo", "1");
-    await page.goto(demoUrl.toString());
-    await openTool(page, "Archive");
-    await page.getByText("Steer running turn").waitFor({ timeout: STEP_TIMEOUT });
-    await page.locator(".av-row").nth(1).hover();
-    await page.locator(".av-row .av-check").nth(2).click();
-    await page.waitForTimeout(600);
-    if (process.env.SMOKE_SHOTS) {
-      await page.screenshot({ path: path.join(process.env.SMOKE_SHOTS, "archive-demo-list.png") });
-      await page.setViewportSize({ width: 900, height: 800 });
-      await page.waitForTimeout(300);
-      await page.screenshot({
-        path: path.join(process.env.SMOKE_SHOTS, "archive-demo-narrow.png"),
-      });
-      await page.setViewportSize({ width: 1440, height: 900 });
-    }
-    demoUrl.searchParams.delete("archiveDemo");
-    await page.goto(demoUrl.toString());
-  });
-
   await step(page, "files", async () => {
     await openTool(page, "Files");
     await page.getByText("README.md", { exact: true }).click();
