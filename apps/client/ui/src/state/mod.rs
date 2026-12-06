@@ -15,6 +15,7 @@ pub mod files;
 pub mod hosts;
 pub mod hostview;
 pub mod kbd;
+pub mod keymap;
 pub mod look;
 pub mod modes;
 pub mod onboarding;

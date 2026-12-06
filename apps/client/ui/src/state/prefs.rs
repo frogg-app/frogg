@@ -83,6 +83,7 @@ pub fn defaults() -> Map<String, Value> {
         "codeSize": "100",
         "syntaxTheme": "",
         "language": "en",
+        "keybindings": {},
     });
     match v {
         Value::Object(m) => m,

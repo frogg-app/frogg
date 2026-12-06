@@ -598,9 +598,10 @@ pub fn SessionList() -> impl IntoView {
     let menu_at = RwSignal::new(None::<At>);
     let menu_agent = RwSignal::new(None::<String>);
     let filter = NodeRef::<html::Input>::new();
-    // "/" focuses the filter.
+    // The filter-sessions shortcut ("/" by default) focuses the filter.
     let handle = window_event_listener(leptos::ev::keydown, move |ev| {
-        if ev.key() != "/" || ev.meta_key() || ev.ctrl_key() {
+        use crate::state::keymap;
+        if !keymap::matches_event(keymap::Action::FilterSessions, &ev) {
             return;
         }
         let typing = ev
@@ -705,7 +706,7 @@ pub fn SessionList() -> impl IntoView {
                                 }
                             }
                         />
-                        <span class="t-mono kbd">"/"</span>
+                        {move || crate::state::keymap::hint(crate::state::keymap::Action::FilterSessions).map(|k| view! { <span class="t-mono kbd">{k}</span> })}
                     </div>
                     <div class="panel-scroll">
                         {move || match m.with(|m| m.sections.clone()) {

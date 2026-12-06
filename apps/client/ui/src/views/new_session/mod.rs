@@ -1566,7 +1566,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                 <Show when=many_hosts>{host_select()}</Show>
                 {kind_seg()}
                 <span class="grow1"></span>
-                <span class="t-mono ns-kbd">{crate::state::kbd::kbd("⌘N")}</span>
+                {move || crate::state::keymap::hint(crate::state::keymap::Action::NewSession).map(|k| view! { <span class="t-mono ns-kbd">{k}</span> })}
                 <button class="icon-btn" aria-label="Close" on:click=move |_| on_close.run(())>
                     <Icon ico=Ico::X size=16.0 />
                 </button>
