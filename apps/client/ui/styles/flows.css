@@ -99,6 +99,20 @@
   color: var(--text);
   font-size: calc(13.5px * var(--text-scale));
 }
+.set-jump-t {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.set-jump-page {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+.set-nav-empty {
+  display: block;
+  padding: 16px;
+}
 .set-nav-item.muted .set-nav-t {
   color: var(--muted);
 }
@@ -200,6 +214,14 @@
   align-items: center;
   gap: 12px;
   padding: 13px 16px;
+  scroll-margin: 24px;
+  transition: background-color calc(var(--dur-long, 420ms) * var(--motion))
+    var(--ease-std, ease-out);
+}
+/* Search / palette jump target (#138): a cyan wash that fades back out. */
+.set-row.set-row-hit {
+  background: color-mix(in srgb, var(--cyan2) 12%, transparent);
+  box-shadow: inset 2px 0 0 var(--cyan2);
 }
 [data-density="compact"] .set-row {
   padding: 9px 14px;
