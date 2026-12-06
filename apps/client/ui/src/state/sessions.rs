@@ -681,6 +681,28 @@ pub mod subwork {
         running_subagents(session) + sc
     }
 
+    /// A session's workspace id and its workspace's scripts as the daemon last reported them
+    /// (reactive). Starts the watcher if nothing has yet.
+    pub fn workspace_scripts(session: &str) -> Option<(String, Vec<ScriptSrc>)> {
+        watch();
+        scripts().with(|s| {
+            let ws = s.ws_of.get(session)?;
+            Some((ws.clone(), s.by_ws.get(ws).cloned().unwrap_or_default()))
+        })
+    }
+
+    /// One workspace's scripts, without tracking.
+    pub fn workspace_scripts_untracked(workspace: &str) -> Vec<ScriptSrc> {
+        scripts().with_untracked(|s| s.by_ws.get(workspace).cloned().unwrap_or_default())
+    }
+
+    /// Applies a script list from a start/stop response straight away.
+    pub fn set_workspace_scripts(workspace: &str, list: Vec<ScriptSrc>) {
+        scripts().update(|s| {
+            s.by_ws.insert(workspace.to_owned(), list);
+        });
+    }
+
     /// Running sub-work across these sessions (reactive); a workspace's scripts count once.
     pub fn running_in(sessions: &[String]) -> usize {
         let subs: usize = sessions.iter().map(|s| running_subagents(s)).sum();

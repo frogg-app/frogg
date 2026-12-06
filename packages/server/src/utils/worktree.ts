@@ -4,6 +4,7 @@ import {
   constants as fsConstants,
   existsSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -119,6 +120,8 @@ export interface ServiceScriptConfig {
   type: "service";
   command: string;
   port?: number; // explicit port override, otherwise auto-assigned
+  /** Synthesised from package.json's `dev` script rather than configured in frogg.json. */
+  source?: "package.json";
 }
 
 export type ScriptConfig = PlainScriptConfig | ServiceScriptConfig;
@@ -318,7 +321,64 @@ export function getWorktreeTerminalSpecs(repoRoot: string): WorktreeTerminalConf
   return specs;
 }
 
-export function getScriptConfigs(config: FroggConfig | null): Map<string, ScriptConfig> {
+/** Name of the service synthesised from package.json when frogg.json defines no dev script. */
+export const PACKAGE_JSON_DEV_SCRIPT = "dev";
+
+function packageManagerRunCommand(repoRoot: string, script: string): string {
+  if (existsSync(join(repoRoot, "pnpm-lock.yaml"))) return `pnpm run ${script}`;
+  if (existsSync(join(repoRoot, "yarn.lock"))) return `yarn run ${script}`;
+  if (existsSync(join(repoRoot, "bun.lockb")) || existsSync(join(repoRoot, "bun.lock"))) {
+    return `bun run ${script}`;
+  }
+  return `npm run ${script}`;
+}
+
+/**
+ * A dev service backed by package.json's `dev` script, for workspaces whose frogg.json (if any)
+ * has no script whose name starts with `dev`. Runs as a service so it gets a port and proxy route.
+ */
+export function packageJsonDevScript(
+  repoRoot: string,
+  configured: Map<string, ScriptConfig>,
+): ServiceScriptConfig | null {
+  for (const name of configured.keys()) {
+    if (name === PACKAGE_JSON_DEV_SCRIPT || name.startsWith("dev:") || name.startsWith("dev-")) {
+      return null;
+    }
+  }
+  const path = join(repoRoot, "package.json");
+  if (!existsSync(path)) return null;
+  try {
+    const pkg = JSON.parse(readFileSync(path, "utf8")) as { scripts?: Record<string, unknown> };
+    const dev = pkg?.scripts?.[PACKAGE_JSON_DEV_SCRIPT];
+    if (typeof dev !== "string" || !dev.trim()) return null;
+  } catch {
+    return null;
+  }
+  return {
+    type: "service",
+    command: packageManagerRunCommand(repoRoot, PACKAGE_JSON_DEV_SCRIPT),
+    source: "package.json",
+  };
+}
+
+/**
+ * The workspace's scripts and services. With `repoRoot`, a package.json `dev` script is offered
+ * as a `dev` service when frogg.json configures no dev script of its own.
+ */
+export function getScriptConfigs(
+  config: FroggConfig | null,
+  options: { repoRoot?: string } = {},
+): Map<string, ScriptConfig> {
+  const result = getConfiguredScriptConfigs(config);
+  if (options.repoRoot) {
+    const dev = packageJsonDevScript(options.repoRoot, result);
+    if (dev) result.set(PACKAGE_JSON_DEV_SCRIPT, dev);
+  }
+  return result;
+}
+
+function getConfiguredScriptConfigs(config: FroggConfig | null): Map<string, ScriptConfig> {
   const scripts = config?.scripts;
   if (!scripts || typeof scripts !== "object") {
     return new Map();
