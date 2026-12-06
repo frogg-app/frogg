@@ -1985,6 +1985,18 @@ impl DaemonClient {
             .await
     }
 
+    /// `None` clears the restriction (every model); `Some(&[])` permits none.
+    pub async fn set_provider_account_allowed_models(
+        &self,
+        account_id: &str,
+        allowed_models: Option<&[String]>,
+    ) -> Result<outbound::ProviderAccountSetAllowedModelsResponsePayload> {
+        let mut fields = json!({ "accountId": account_id });
+        fields["allowedModels"] = json!(allowed_models);
+        self.ns_keep_nulls("provider.account.set_allowed_models.request", fields, None)
+            .await
+    }
+
     pub async fn export_provider_accounts(
         &self,
         provider: &str,
