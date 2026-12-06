@@ -18,6 +18,7 @@
 //!   later links arrive as the `frogg://open-url` event (payload: the url string)
 //! - `update_check` → `UpdateState`, `update_state` → the last one, `update_download`,
 //!   `update_install` (desktop only); changes arrive as the `frogg://update-state` event
+//! - `lan_scan { args?: { port?, hints? } }` → servers on the LAN, `lan_scan_cancel`; see lan_scan.rs
 //! - `desktop_*`: desktop settings and diagnostics, see desktop.rs
 
 use base64::Engine as _;
@@ -37,6 +38,7 @@ mod android_updates;
 mod apk;
 #[cfg(desktop)]
 mod desktop;
+mod lan_scan;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 #[cfg(desktop)]
@@ -460,6 +462,8 @@ pub fn run() {
             update_install,
             update_state,
             update_download,
+            lan_scan::lan_scan,
+            lan_scan::lan_scan_cancel,
             #[cfg(desktop)]
             desktop::desktop_settings,
             #[cfg(desktop)]
