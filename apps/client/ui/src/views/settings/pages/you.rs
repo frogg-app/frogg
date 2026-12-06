@@ -66,6 +66,122 @@ pub fn Appearance() -> impl IntoView {
                     on_change=Callback::new(move |v: String| prefs.set("fontMono", v))
                 />
             </Row>
+            <Row label="Text size" hint="Interface text">
+                <Seg
+                    options=opts(look::SIZES)
+                    value=Signal::derive(move || look::text_size(prefs))
+                    on_change=Callback::new(move |v: String| prefs.set("textSize", v))
+                />
+            </Row>
+            <Row label="Code size" hint="Code blocks, diffs and terminals">
+                <Seg
+                    options=opts(look::SIZES)
+                    value=Signal::derive(move || look::code_size(prefs))
+                    on_change=Callback::new(move |v: String| prefs.set("codeSize", v))
+                />
+            </Row>
+            <Row label="Syntax colours" hint="Highlighting in code and diffs">
+                <Select
+                    options=syntax_options(app.theme)
+                    value=Signal::derive(move || look::syntax_theme(prefs))
+                    on_change=Callback::new(move |v: String| prefs.set("syntaxTheme", v))
+                />
+            </Row>
+            <Row label="Language" hint="Translations are on the way; English is shown until then">
+                <Select
+                    options=look::LANGUAGES.iter().map(|(c, l)| SelectOption::new(*c, *l)).collect()
+                    value=Signal::derive(move || look::known_language(&look::language(prefs)).to_owned())
+                    on_change=Callback::new(move |v: String| prefs.set("language", v))
+                />
+            </Row>
+        </Section>
+        <RailItems />
+    }
+}
+
+fn syntax_options(theme: crate::theme::ThemeStore) -> Vec<SelectOption> {
+    let mut v = vec![SelectOption::new("", "Match theme")];
+    v.extend(
+        theme
+            .list()
+            .into_iter()
+            .filter(|t| !t.syntax.is_empty())
+            .map(|t| SelectOption::new(t.id, t.label)),
+    );
+    v
+}
+
+/// Rail items: show, hide and reorder within each group. Settings can't be hidden.
+#[component]
+fn RailItems() -> impl IntoView {
+    use crate::shell::tools::{arrange, hideable, move_in_order, GROUP_NAMES};
+    let prefs = crate::state::get().prefs;
+    let order = move || prefs.get::<Vec<String>>("railOrder");
+    let hidden = move || prefs.get::<Vec<String>>("railHidden");
+    let mv = move |id: crate::state::Tool, d: i32| {
+        prefs.set("railOrder", move_in_order(&order(), id, d));
+    };
+    let toggle = move |id: &'static str| {
+        let mut h = hidden();
+        if let Some(i) = h.iter().position(|x| x == id) {
+            h.remove(i);
+        } else {
+            h.push(id.to_owned());
+        }
+        prefs.set("railHidden", h);
+    };
+    let reset = move |()| {
+        prefs.set("railOrder", Vec::<String>::new());
+        prefs.set("railHidden", Vec::<String>::new());
+    };
+    view! {
+        <Section title="Rail">
+            {move || {
+                let groups = arrange(&order(), &[]);
+                let h = hidden();
+                groups.into_iter().enumerate().map(|(gi, g)| {
+                    let n = g.len();
+                    let rows = g.into_iter().enumerate().map(|(i, t)| {
+                        let id = t.id;
+                        let key = id.id();
+                        let off = h.iter().any(|x| x == key) && hideable(id);
+                        view! {
+                            <div class="set-row rail-item" class:off=off>
+                                <span class="rail-item-ico"><Icon ico=t.icon size=15.0 /></span>
+                                <span class="set-row-label rail-item-t">{t.label}</span>
+                                <div class="rail-item-acts">
+                                    <button class="icon-btn" aria-label=format!("Move {} up", t.label)
+                                        disabled=i == 0 on:click=move |_| mv(id, -1)>
+                                        <Icon ico=Ico::ArrowUp size=13.0 />
+                                    </button>
+                                    <button class="icon-btn" aria-label=format!("Move {} down", t.label)
+                                        disabled=i + 1 == n on:click=move |_| mv(id, 1)>
+                                        <Icon ico=Ico::ArrowDown size=13.0 />
+                                    </button>
+                                    {hideable(id).then(|| view! {
+                                        <button class="icon-btn"
+                                            aria-label=format!("{} {}", if off { "Show" } else { "Hide" }, t.label)
+                                            aria-pressed=(!off).to_string()
+                                            on:click=move |_| toggle(key)>
+                                            <Icon ico=if off { Ico::EyeOff } else { Ico::Eye } size=13.0 />
+                                        </button>
+                                    })}
+                                </div>
+                            </div>
+                        }
+                    }).collect_view();
+                    view! {
+                        <div class="rail-items-group">
+                            <span class="rail-items-g">{GROUP_NAMES[gi]}</span>
+                            {rows}
+                        </div>
+                    }
+                }).collect_view()
+            }}
+            <div class="set-row">
+                <span class="set-row-hint">"Hidden tools stay in the command palette."</span>
+                <Button label="Reset rail" kind=ButtonKind::Ghost on_press=Callback::new(reset) />
+            </div>
         </Section>
     }
 }

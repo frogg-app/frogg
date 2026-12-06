@@ -1,15 +1,41 @@
-//! Look-and-feel prefs from Settings → Appearance applied to the document: density, motion and
-//! fonts. Stored in the device prefs (`density`, `motion`, `fontBody`, `fontMono`); CSS reads
-//! `data-density` / `data-motion` on `<html>` (styles/flows.css) and the font custom properties.
+//! Look-and-feel prefs from Settings → Appearance applied to the document: density, motion,
+//! fonts, text sizes, syntax colours and language. Stored in the device prefs (`density`,
+//! `motion`, `fontBody`, `fontMono`, `textSize`, `codeSize`, `syntaxTheme`, `language`); CSS
+//! reads `data-density` / `data-motion` on `<html>` (styles/flows.css), the font custom
+//! properties, `--text-scale` and `--code-scale`.
 
 use leptos::prelude::*;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
 
 pub const DENSITY: &[(&str, &str)] = &[("compact", "Compact"), ("comfortable", "Comfortable")];
-pub const FONT_BODY: &[(&str, &str)] = &[("inter", "Inter"), ("system", "System")];
+pub const FONT_BODY: &[(&str, &str)] = &[
+    ("inter", "Inter"),
+    ("grotesk", "Space Grotesk"),
+    ("system", "System"),
+];
 pub const FONT_MONO: &[(&str, &str)] =
     &[("jetbrains", "JetBrains Mono"), ("system", "System mono")];
+/// Text size steps as percent of the theme's size.
+pub const SIZES: &[(&str, &str)] = &[
+    ("90", "90%"),
+    ("100", "100%"),
+    ("110", "110%"),
+    ("125", "125%"),
+];
+/// Interface languages offered. Only English has strings yet (translations come with #122); the
+/// choice is kept and set as the document language.
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("de", "Deutsch"),
+    ("es", "Español"),
+    ("fr", "Français"),
+    ("it", "Italiano"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("pt-BR", "Português (Brasil)"),
+    ("zh-CN", "简体中文"),
+];
 
 fn text(prefs: super::Prefs, key: &str, default: &str) -> String {
     prefs
@@ -38,13 +64,60 @@ pub fn font_mono(prefs: super::Prefs) -> String {
     text(prefs, "fontMono", "jetbrains")
 }
 
+pub fn text_size(prefs: super::Prefs) -> String {
+    text(prefs, "textSize", "100")
+}
+
+pub fn code_size(prefs: super::Prefs) -> String {
+    text(prefs, "codeSize", "100")
+}
+
+/// Theme id whose syntax colours to use; empty follows the theme.
+pub fn syntax_theme(prefs: super::Prefs) -> String {
+    text(prefs, "syntaxTheme", "")
+}
+
+pub fn language(prefs: super::Prefs) -> String {
+    text(prefs, "language", "en")
+}
+
+/// A size step as a scale factor; unknown or out-of-range values fall back to 1.
+pub fn scale(step: &str) -> f64 {
+    match step.parse::<f64>() {
+        Ok(p) if (50.0..=200.0).contains(&p) => p / 100.0,
+        _ => 1.0,
+    }
+}
+
+/// A stored language code, or English when it isn't one offered.
+pub fn known_language(code: &str) -> &'static str {
+    LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map(|(c, _)| *c)
+        .unwrap_or("en")
+}
+
+fn body_stack(id: &str) -> Option<&'static str> {
+    match id {
+        "system" => Some("system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif"),
+        "grotesk" => Some("\"Space Grotesk\", system-ui, sans-serif"),
+        _ => None,
+    }
+}
+
 pub fn init() {
-    let prefs = super::get().prefs;
+    let app = super::get();
+    let prefs = app.prefs;
+    let theme = app.theme;
     Effect::new(move |_| {
         let density = density(prefs);
         let motion = motion(prefs);
         let body = font_body(prefs);
         let mono = font_mono(prefs);
+        let text = scale(&text_size(prefs));
+        let code = scale(&code_size(prefs));
+        let lang = known_language(&language(prefs));
         let Some(el) = document()
             .document_element()
             .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
@@ -53,14 +126,15 @@ pub fn init() {
         };
         let _ = el.set_attribute("data-density", &density);
         let _ = el.set_attribute("data-motion", if motion { "on" } else { "off" });
+        let _ = el.set_attribute("lang", lang);
         let style = el.style();
-        if body == "system" {
-            let _ = style.set_property(
-                "--font-body",
-                "system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
-            );
-        } else {
-            let _ = style.remove_property("--font-body");
+        match body_stack(&body) {
+            Some(stack) => {
+                let _ = style.set_property("--font-body", stack);
+            }
+            None => {
+                let _ = style.remove_property("--font-body");
+            }
         }
         if mono == "system" {
             let _ = style.set_property(
@@ -70,5 +144,42 @@ pub fn init() {
         } else {
             let _ = style.remove_property("--font-mono");
         }
+        // 100% leaves the theme's own scale in place.
+        if text == 1.0 {
+            let _ = style.remove_property("--text-scale");
+        } else {
+            let _ = style.set_property("--text-scale", &text.to_string());
+        }
+        let _ = style.set_property("--code-scale", &code.to_string());
     });
+    // Syntax colours re-apply with the theme so a theme switch keeps the override.
+    Effect::new(move |_| {
+        let from = syntax_theme(prefs);
+        let choice = theme.choice.get();
+        crate::theme::set_syntax_theme(&from, &choice);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_steps() {
+        assert_eq!(scale("100"), 1.0);
+        assert_eq!(scale("125"), 1.25);
+        assert_eq!(scale("90"), 0.9);
+        assert_eq!(scale("junk"), 1.0);
+        assert_eq!(scale("900"), 1.0);
+        for (s, _) in SIZES {
+            assert!(scale(s) > 0.0);
+        }
+    }
+
+    #[test]
+    fn languages_fall_back_to_english() {
+        assert_eq!(known_language("ja"), "ja");
+        assert_eq!(known_language("xx"), "en");
+        assert_eq!(known_language(""), "en");
+    }
 }
