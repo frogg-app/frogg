@@ -77,6 +77,12 @@ pub fn defaults() -> Map<String, Value> {
         "scmBaseCommits": true,
         "scmStashes": true,
         "toastSeconds": 5,
+        "railOrder": [],
+        "railHidden": [],
+        "textSize": "100",
+        "codeSize": "100",
+        "syntaxTheme": "",
+        "language": "en",
     });
     match v {
         Value::Object(m) => m,

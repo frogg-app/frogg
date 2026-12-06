@@ -200,3 +200,47 @@
   border-color: var(--text);
   box-shadow: 0 0 0 1px var(--bg) inset;
 }
+
+/* Settings → Appearance → Rail (#133) */
+.rail-items-group + .rail-items-group {
+  border-top: 1px solid var(--line);
+}
+.rail-items-g {
+  display: block;
+  padding: 10px 14px 2px;
+  font: var(--label-weight) var(--label-size) var(--font-label);
+  letter-spacing: var(--label-tracking);
+  text-transform: var(--label-transform);
+  color: var(--faint);
+}
+.rail-item {
+  align-items: center;
+  gap: 10px;
+  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) ease;
+}
+.rail-item-ico {
+  display: inline-flex;
+  color: var(--muted);
+}
+.rail-item-t {
+  flex: 1;
+}
+.rail-item.off .rail-item-ico,
+.rail-item.off .rail-item-t {
+  opacity: 0.45;
+}
+.rail-item-acts {
+  display: flex;
+  gap: 2px;
+}
+.rail-item-acts .icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* Code size: scales rendered code, diffs and terminals. */
+.fr-code,
+.fr-diff,
+.fr-term {
+  zoom: var(--code-scale, 1);
+}

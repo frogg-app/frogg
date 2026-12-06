@@ -26,6 +26,38 @@ pub const TOAST_IN_MS: u32 = 200;
 pub const TOAST_OUT_MS: u32 = 150;
 pub const TOAST_LIFE_MS: u32 = 4200;
 
+thread_local! {
+    /// Settings → Appearance "Syntax colours": a theme id whose syntax palette replaces the
+    /// active theme's; empty follows the theme.
+    static SYNTAX_FROM: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Sets the syntax palette source (empty = the active theme's) and re-applies `choice`.
+pub fn set_syntax_theme(id: &str, choice: &ThemeChoice) {
+    let changed = SYNTAX_FROM.with(|s| {
+        let mut s = s.borrow_mut();
+        let changed = *s != id;
+        id.clone_into(&mut s);
+        changed
+    });
+    if changed {
+        apply(choice);
+    }
+}
+
+/// The syntax palette for a theme given the override id: the override's when it names a known
+/// theme with a palette, else the theme's own.
+pub fn syntax_for(def: &ThemeDef, from: &str) -> themes::Pairs {
+    if from.is_empty() {
+        return def.syntax;
+    }
+    themes::all()
+        .into_iter()
+        .find(|t| t.id == from && !t.syntax.is_empty())
+        .map(|t| t.syntax)
+        .unwrap_or(def.syntax)
+}
+
 pub fn read_stored() -> ThemeChoice {
     storage::get_json::<ThemeChoice>(KEY).unwrap_or_default()
 }
@@ -106,7 +138,8 @@ pub fn apply(choice: &ThemeChoice) {
     for (k, v) in &r.color {
         let _ = style.set_property(&format!("--{}", themes::kebab(k)), v);
     }
-    for (k, v) in r.def.syntax {
+    let syntax = SYNTAX_FROM.with(|s| syntax_for(r.def, &s.borrow()));
+    for (k, v) in syntax {
         let _ = style.set_property(&format!("--syn-{}", themes::kebab(k)), v);
     }
     for (k, v) in r.def.terminal {
