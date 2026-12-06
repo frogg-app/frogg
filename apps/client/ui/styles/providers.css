@@ -38,3 +38,12 @@
   overflow: auto;
   white-space: pre-wrap;
 }
+.set-link {
+  color: var(--cyan);
+  text-decoration: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.set-link:hover {
+  text-decoration: underline;
+}
