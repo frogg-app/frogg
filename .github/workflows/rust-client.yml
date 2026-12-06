@@ -101,7 +101,7 @@ env:
 jobs:
   check:
     if: inputs.ci-run == ''
-    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '["self-hosted","linux-fast"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '"xolotl"' || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -126,7 +126,7 @@ jobs:
   ui:
     name: WASM bundle
     if: inputs.ci-run == ''
-    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '["self-hosted","linux-fast"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '"xolotl"' || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -169,7 +169,7 @@ jobs:
   smoke:
     name: Browser smoke
     needs: ui
-    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '["self-hosted","linux-fast"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '"xolotl"' || '"ubuntu-latest"') }}
     timeout-minutes: 30
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -211,7 +211,7 @@ jobs:
             os: ubuntu-22.04
             bundles: deb,appimage
           - platform: windows-x64
-            os: windows-latest
+            os: ${{ vars.FROGG_NEXT_WINDOWS_RUNNER == 'self-hosted' && 'winpc' || 'windows-latest' }}
             bundles: nsis
           - platform: macos-arm64
             os: macos-latest
