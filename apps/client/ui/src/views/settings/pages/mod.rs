@@ -12,6 +12,7 @@ pub mod labels;
 pub mod metadata;
 pub mod plugins;
 pub mod project;
+pub mod providers;
 pub mod resources;
 pub mod scripts;
 pub mod security;
@@ -35,7 +36,7 @@ pub fn body(page: &Page) -> AnyView {
         "keys" => view! { <you::Shortcuts /> }.into_any(),
         "notify" => view! { <you::Notifications /> }.into_any(),
         "design" => view! { <you::DesignOptions /> }.into_any(),
-        "providers" => view! { <agents::Providers /> }.into_any(),
+        "providers" => view! { <providers::Providers /> }.into_any(),
         "accounts" => view! { <agents::Accounts /> }.into_any(),
         "modes" => view! { <agents::PermissionModes /> }.into_any(),
         "usage" => view! { <agents::UsageLimits /> }.into_any(),
