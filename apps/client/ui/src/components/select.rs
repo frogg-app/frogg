@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 
-use super::{Check, Floating, Ico, Icon, MenuHead, MenuKeys, MenuRow};
+use super::{Check, Floating, Ico, Icon, MenuHead, MenuKeys, MenuRow, MenuSep, Switch};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectOption {
@@ -64,8 +64,16 @@ pub fn Select(
     /// Extra class on the popover (e.g. `model-menu`).
     #[prop(optional, into)]
     menu_class: String,
+    /// Unfiltered, at most this many rows show (plus the selected one); the caller offers the
+    /// rest (the model picker's "More models").
+    #[prop(optional, into)]
+    limit: Option<Signal<usize>>,
+    /// Rows under the options (the model picker's thinking switch and "More models").
+    #[prop(optional_no_strip)]
+    footer: Option<ViewFn>,
 ) -> impl IntoView {
     let sections = StoredValue::new(sections);
+    let footer = StoredValue::new(footer);
     let nav = searchable || keys;
     let open = RwSignal::new(false);
     let query = RwSignal::new(String::new());
@@ -87,12 +95,25 @@ pub fn Select(
         let v = value.get();
         options.with_value(|o| o.iter().find(|x| x.value == v).map(|x| x.label.clone()))
     };
-    // The options currently shown (capped when searchable) and the total match count.
+    // The options currently shown (capped when searchable, or to `limit` unfiltered) and the
+    // count the "N more" line reports (none when `limit` hides them: the caller offers those).
     let shown = move || -> (Vec<SelectOption>, usize) {
         let q = query.get();
+        let lim = limit.map(|l| l.get()).filter(|_| q.trim().is_empty());
         options.with_value(|o| {
             let hits = filter_options(o, &q);
             let total = hits.len();
+            if let Some(n) = lim.filter(|n| *n < total) {
+                let cur = value.get_untracked();
+                let rows: Vec<SelectOption> = hits
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, x)| *i < n || x.value == cur)
+                    .map(|(_, x)| x.clone())
+                    .collect();
+                let len = rows.len();
+                return (rows, len);
+            }
             let cap = if searchable { MAX_ROWS } else { usize::MAX };
             (hits.into_iter().take(cap).cloned().collect(), total)
         })
@@ -232,6 +253,7 @@ pub fn Select(
                             {list}
                             {(searchable && total == 0).then(|| view! { <div class="opt-more">"No matches"</div> })}
                             {(more > 0).then(|| view! { <div class="opt-more">{format!("{more} more · type to filter")}</div> })}
+                            {footer.with_value(|f| f.as_ref().map(|f| f.run()))}
                             {keys.then(|| view! { <MenuKeys /> })}
                         }
                     }}
@@ -243,6 +265,68 @@ pub fn Select(
 
 /// Models above this count get a search box in the model picker.
 pub const MODEL_SEARCH_AT: usize = 12;
+
+/// The model picker lists this many models until "More models" shows the rest (only when at
+/// least two more would be hidden).
+pub const MODEL_VISIBLE: usize = 5;
+
+/// The model picker's "Extended thinking" switch: on when the session's thinking level is one
+/// other than off. `set` gets the level to apply.
+#[derive(Clone, Copy)]
+pub struct ThinkingSwitch {
+    pub on: Signal<bool>,
+    /// `(off level, on level)`.
+    pub levels: (StoredValue<String>, StoredValue<String>),
+    pub set: Callback<String>,
+}
+
+fn is_off_level(o: &SelectOption) -> bool {
+    let off = |s: &str| {
+        matches!(
+            s.trim().to_lowercase().as_str(),
+            "off" | "none" | "disabled" | "no thinking" | "no-thinking"
+        )
+    };
+    off(&o.value) || off(&o.label)
+}
+
+/// For a provider's thinking levels: `(the off level, the level switching on picks)`, or
+/// `None` when the levels have no off and on to switch between. On is the default level when it
+/// is not off, else the first level that is not off.
+pub fn thinking_levels(levels: &[SelectOption], default: Option<&str>) -> Option<(String, String)> {
+    let off = levels.iter().find(|o| is_off_level(o))?;
+    let on = default
+        .and_then(|d| levels.iter().find(|o| o.value == d && !is_off_level(o)))
+        .or_else(|| levels.iter().find(|o| !is_off_level(o)))?;
+    Some((off.value.clone(), on.value.clone()))
+}
+
+/// Whether `level` is a thinking level other than off.
+pub fn thinking_on(levels: &[SelectOption], level: &str) -> bool {
+    levels
+        .iter()
+        .find(|o| o.value == level)
+        .is_some_and(|o| !is_off_level(o))
+}
+
+impl ThinkingSwitch {
+    /// The switch for `levels` with the current level `current`; `None` when there is nothing to
+    /// switch.
+    pub fn new(
+        levels: &[SelectOption],
+        default: Option<&str>,
+        current: Signal<String>,
+        set: Callback<String>,
+    ) -> Option<Self> {
+        let (off, on) = thinking_levels(levels, default)?;
+        let all = StoredValue::new(levels.to_vec());
+        Some(Self {
+            on: Signal::derive(move || all.with_value(|l| thinking_on(l, &current.get()))),
+            levels: (StoredValue::new(off), StoredValue::new(on)),
+            set,
+        })
+    }
+}
 
 /// The one model picker (composer chip, clean-cut dialog, new session): models grouped under
 /// their provider, each with its description when the provider gives one. Every theme gets the
@@ -256,6 +340,9 @@ pub fn ModelPicker(
     on_change: Callback<String>,
     #[prop(optional, into)] placeholder: String,
     #[prop(optional)] chip: bool,
+    /// The "Extended thinking" row, when the session's provider has levels to switch.
+    #[prop(optional_no_strip)]
+    thinking: Option<ThinkingSwitch>,
 ) -> impl IntoView {
     let mut options = Vec::new();
     let mut sections = Vec::new();
@@ -264,6 +351,46 @@ pub fn ModelPicker(
         options.extend(ms);
     }
     let searchable = options.len() > MODEL_SEARCH_AT;
+    // A long list shows its first models; "More models" shows the rest.
+    let expanded = RwSignal::new(false);
+    let hides = options.len() > MODEL_VISIBLE + 1;
+    let limit = Signal::derive(move || {
+        if hides && !expanded.get() {
+            MODEL_VISIBLE
+        } else {
+            usize::MAX
+        }
+    });
+    let footer = (hides || thinking.is_some()).then(|| {
+        ViewFn::from(move || {
+            let think = thinking.map(|t| {
+                let toggle = Callback::new(move |v: bool| {
+                    let level = if v { t.levels.1 } else { t.levels.0 };
+                    t.set.run(level.get_value());
+                });
+                view! {
+                    <div class="model-extra model-think" on:click=move |_| toggle.run(!t.on.get_untracked())>
+                        <span class="model-extra-t">"Extended thinking"</span>
+                        <Switch value=t.on on_change=toggle aria_label="Extended thinking" />
+                    </div>
+                }
+            });
+            let more = move || {
+                (hides && !expanded.get()).then(|| view! {
+                    <button type="button" class="model-extra model-more" on:click=move |_| expanded.set(true)>
+                        <span class="model-extra-t">"More models"</span>
+                        <Icon ico=Ico::ChevronRight size=14.0 />
+                    </button>
+                })
+            };
+            view! {
+                <MenuSep class="model-extra-sep" />
+                {think}
+                {more}
+            }
+            .into_any()
+        })
+    });
     view! {
         <Select
             options=options
@@ -276,6 +403,8 @@ pub fn ModelPicker(
             sections=sections
             keys=true
             menu_class="model-menu"
+            limit=limit
+            footer=footer
         />
     }
 }
@@ -297,5 +426,32 @@ mod tests {
             .collect();
         assert_eq!(hits, ["a", "c"]);
         assert_eq!(filter_options(&o, "").len(), 3);
+    }
+
+    #[test]
+    fn thinking_levels_need_an_off_and_an_on() {
+        let l = |v: &[(&str, &str)]| -> Vec<SelectOption> {
+            v.iter().map(|(a, b)| SelectOption::new(*a, *b)).collect()
+        };
+        let lv = l(&[("off", "Off"), ("low", "Low"), ("high", "High")]);
+        assert_eq!(
+            thinking_levels(&lv, Some("high")),
+            Some(("off".into(), "high".into()))
+        );
+        assert_eq!(
+            thinking_levels(&lv, Some("off")),
+            Some(("off".into(), "low".into()))
+        );
+        assert_eq!(
+            thinking_levels(&lv, None),
+            Some(("off".into(), "low".into()))
+        );
+        assert!(thinking_on(&lv, "low"));
+        assert!(!thinking_on(&lv, "off"));
+        assert_eq!(
+            thinking_levels(&l(&[("low", "Low"), ("high", "High")]), None),
+            None
+        );
+        assert_eq!(thinking_levels(&l(&[("x", "None")]), None), None);
     }
 }

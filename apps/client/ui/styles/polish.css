@@ -1,0 +1,49 @@
+/* Contract v2 polish: the model picker's extra rows, reply actions and the Clean / Claude
+   session rows. Keyed on the variant and layout attributes on <html> (THEMING.md), never on a
+   theme id. Loaded after look.css and variants.css. */
+
+/* ================= Model picker: Extended thinking and More models ================= */
+.model-menu .model-extra-sep {
+  height: var(--bw);
+  margin: 4px 0;
+  background: var(--line);
+}
+.model-menu .model-extra {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--r-row);
+  font-size: calc(13px * var(--text-scale));
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.model-menu .model-more {
+  color: var(--muted);
+}
+.model-menu .model-extra:hover {
+  background: var(--cyan-wash);
+}
+:root[data-row-hover="wash"] .model-menu .model-extra:hover {
+  background: var(--wash2);
+}
+.model-menu .model-extra-t {
+  flex: 1;
+  min-width: 0;
+}
+/* cards (Claude): roomy rows under a hairline inset from the edges. */
+:root[data-select-menu="cards"] .model-menu .model-extra-sep {
+  margin: 5px 8px;
+}
+:root[data-select-menu="cards"] .model-menu .model-extra {
+  padding: 9px 12px;
+  font-size: calc(14px * var(--text-scale));
+}
+/* grouped (Clean): compact like its option rows. */
+:root[data-menu="grouped"] .model-menu .model-extra {
+  padding: 6px 8px;
+  font-size: calc(13px * var(--text-scale));
+}
