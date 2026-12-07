@@ -493,12 +493,304 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
     css: "",
 };
 
+/// Shape, type and depth shared by Clean and Claude: rounded, flat, no glow, no gradients,
+/// sentence-case labels. Radii and elevation differ per family.
+macro_rules! soft_tokens {
+    ($r:expr, $card:expr, $chip:expr, $container:expr, $on_container:expr, $e1:expr, $e2:expr, $e3:expr) => {
+        &[
+            ("corners", "round"),
+            ("ornaments", "off"),
+            ("r-sm", "4px"),
+            ("r-md", $r),
+            ("r-card", $card),
+            ("r-menu", $card),
+            ("r-button", $r),
+            ("r-field", $r),
+            ("r-chip", $chip),
+            ("r-row", $r),
+            ("r-cut", $r),
+            ("glow", "0"),
+            ("accent-container", $container),
+            ("on-accent-container", $on_container),
+            ("accent-fill", "var(--cyan)"),
+            ("accent-bar", "var(--cyan)"),
+            ("accent-soft", "var(--accent-container)"),
+            ("banner-wash", "linear-gradient(transparent, transparent)"),
+            ("elev-1", $e1),
+            ("elev-2", $e2),
+            ("elev-3", $e3),
+            (
+                "elev-drop-1",
+                "drop-shadow(0 1px 2px color-mix(in srgb, var(--shadow) 12%, transparent))",
+            ),
+            (
+                "elev-drop-2",
+                "drop-shadow(0 4px 12px color-mix(in srgb, var(--shadow) 14%, transparent))",
+            ),
+            (
+                "elev-drop-3",
+                "drop-shadow(0 8px 24px color-mix(in srgb, var(--shadow) 18%, transparent))",
+            ),
+            (
+                "font-body",
+                "\"Inter\", system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+            ),
+            ("font-display", "var(--font-body)"),
+            ("font-label", "var(--font-body)"),
+            ("fw-display", "600"),
+            ("fw-strong", "600"),
+            ("label-transform", "none"),
+            ("label-tracking", "0px"),
+            ("label-size", "12px"),
+            ("label-weight", "500"),
+            ("ease", "cubic-bezier(0.2, 0, 0, 1)"),
+            ("ease-std", "cubic-bezier(0.2, 0, 0, 1)"),
+            ("dur-short", "100ms"),
+            ("dur-medium", "180ms"),
+            ("dur-enter", "160ms"),
+            ("dur-exit", "120ms"),
+            ("dur-glide", "200ms"),
+        ]
+    };
+}
+
+const CLEAN_FLAT: &str = "none";
+const CLEAN_MENU: &str =
+    "0 4px 16px color-mix(in srgb, var(--shadow) 10%, transparent), 0 0 0 1px var(--line)";
+const CLEAN_TOKENS: Pairs =
+    soft_tokens!("6px", "8px", "4px", "#232323", "#ededed", CLEAN_FLAT, CLEAN_FLAT, CLEAN_MENU);
+const CLEAN_LIGHT_TOKENS: Pairs =
+    soft_tokens!("6px", "8px", "4px", "#f0f0f0", "#111111", CLEAN_FLAT, CLEAN_FLAT, CLEAN_MENU);
+
+/// Clean details: monochrome selection, hairlines only, no stripes.
+const CLEAN_CSS: &str = r#"
+:root[data-theme^="clean"] .btn-bar .btn-stripe { display: none; }
+:root[data-theme^="clean"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }
+:root[data-theme^="clean"] .btn-tint { --cut-bg: var(--accent-container); color: var(--on-accent-container); }
+:root[data-theme^="clean"] .seg-pill { box-shadow: 0 0 0 var(--bw) var(--line2); border-radius: var(--r-chip); background: var(--panel); }
+:root[data-theme^="clean"] .seg-opt.on { color: var(--text); }
+:root[data-theme^="clean"] .ri.on, :root[data-theme^="clean"] .ri.on .ri-label { color: var(--text); }
+:root[data-theme^="clean"] .rail-glide { width: 2px; border-radius: 0 2px 2px 0; }
+:root[data-theme^="clean"] .composer-box:focus-within { --cut-line: var(--faint); }
+:root[data-theme^="clean"] button:focus-visible,
+:root[data-theme^="clean"] .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--text); }
+"#;
+
+/// Paseo-style minimal: neutral greys, a monochrome accent, hairlines and small radii.
+pub const CLEAN: ThemeDef = ThemeDef {
+    id: "clean",
+    label: "Clean",
+    description: "Minimal and monochrome: near-black surfaces, hairline borders, no accent colour.",
+    scheme: "dark",
+    palette: &[
+        ("bg", "#0e0e0e"),
+        ("bg2", "#0e0e0e"),
+        ("panel", "#141414"),
+        ("raise", "#1a1a1a"),
+        ("text", "#ededed"),
+        ("muted", "#a3a3a3"),
+        ("faint", "#8a8a8a"),
+        ("cyan", "#ededed"),
+        ("cyan2", "#ffffff"),
+        ("deep", "#3a3a3a"),
+        ("mint", "#7cc59a"),
+        ("violet", "#b0a8d8"),
+        ("amber", "#d8b46a"),
+        ("coral", "#ec8f88"),
+        ("onAccent", "#0e0e0e"),
+        ("onWarn", "#1a1204"),
+        ("addText", "#b9e2c6"),
+        ("delText", "#f3c3bf"),
+        ("ink", "#ffffff"),
+        ("shadow", "#000000"),
+        ("line", "#1f1f1f"),
+        ("line2", "#2e2e2e"),
+        ("wash", "rgba(237,237,237,0.03)"),
+        ("wash2", "rgba(237,237,237,0.06)"),
+        ("wash3", "rgba(237,237,237,0.1)"),
+        ("scrim", "rgba(0,0,0,0.55)"),
+        ("cyanWash", "rgba(237,237,237,0.05)"),
+        ("cyanWash2", "rgba(237,237,237,0.08)"),
+        ("cyanWash3", "rgba(237,237,237,0.14)"),
+        ("cyanDim", "#bdbdbd"),
+    ],
+    label_tint: None,
+    syntax: MATERIAL.syntax,
+    terminal: MATERIAL.terminal,
+    tokens: CLEAN_TOKENS,
+    css: CLEAN_CSS,
+};
+
+pub const CLEAN_LIGHT: ThemeDef = ThemeDef {
+    id: "clean-light",
+    label: "Clean Light",
+    description: "Clean on white: near-black accent, hairline borders.",
+    scheme: "light",
+    palette: &[
+        ("bg", "#ffffff"),
+        ("bg2", "#fafafa"),
+        ("panel", "#ffffff"),
+        ("raise", "#ffffff"),
+        ("text", "#111111"),
+        ("muted", "#5c5c5c"),
+        ("faint", "#737373"),
+        ("cyan", "#111111"),
+        ("cyan2", "#000000"),
+        ("deep", "#d4d4d4"),
+        ("mint", "#2f7a4f"),
+        ("violet", "#5d5296"),
+        ("amber", "#8a5d00"),
+        ("coral", "#b3352d"),
+        ("onAccent", "#ffffff"),
+        ("onWarn", "#ffffff"),
+        ("addText", "#1f6037"),
+        ("delText", "#952c25"),
+        ("ink", "#111111"),
+        ("shadow", "#000000"),
+        ("line", "#ececec"),
+        ("line2", "#dcdcdc"),
+        ("wash", "rgba(17,17,17,0.03)"),
+        ("wash2", "rgba(17,17,17,0.05)"),
+        ("wash3", "rgba(17,17,17,0.09)"),
+        ("scrim", "rgba(0,0,0,0.25)"),
+        ("cyanWash", "rgba(17,17,17,0.04)"),
+        ("cyanWash2", "rgba(17,17,17,0.06)"),
+        ("cyanWash3", "rgba(17,17,17,0.1)"),
+        ("cyanDim", "#3a3a3a"),
+    ],
+    label_tint: GRAPHITE_LIGHT.label_tint,
+    syntax: GRAPHITE_LIGHT.syntax,
+    terminal: GRAPHITE_LIGHT.terminal,
+    tokens: CLEAN_LIGHT_TOKENS,
+    css: CLEAN_CSS,
+};
+
+const CLAUDE_E1: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 6%, transparent)";
+const CLAUDE_E2: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 5%, transparent), 0 4px 14px color-mix(in srgb, var(--shadow) 7%, transparent)";
+const CLAUDE_E3: &str = "0 2px 4px color-mix(in srgb, var(--shadow) 6%, transparent), 0 10px 30px color-mix(in srgb, var(--shadow) 12%, transparent)";
+const CLAUDE_TOKENS: Pairs =
+    soft_tokens!("8px", "12px", "6px", "#4a3329", "#f4d8cc", CLAUDE_E1, CLAUDE_E2, CLAUDE_E3);
+const CLAUDE_LIGHT_TOKENS: Pairs =
+    soft_tokens!("8px", "12px", "6px", "#f5e3da", "#7a3216", CLAUDE_E1, CLAUDE_E2, CLAUDE_E3);
+
+/// Claude details: a soft rounded composer, assistant prose in a serif, quiet selection.
+const CLAUDE_CSS: &str = r#"
+:root[data-theme^="claude"] .composer-box { --cut-r: 16px; border-radius: 16px; box-shadow: var(--elev-2); }
+/* Assistant prose in a serif; the markdown reads --font-body, code keeps --font-mono. */
+:root[data-theme^="claude"] .tl-reply-body {
+  --font-body: "Source Serif Pro", "Source Serif 4", Georgia, "Times New Roman", serif;
+  --font-display: var(--font-body);
+}
+:root[data-theme^="claude"] .tl-reply-body .fr-md { font-size: 1.06em; line-height: 1.6; }
+:root[data-theme^="claude"] .tl-user { border-radius: 12px; }
+:root[data-theme^="claude"] .btn-bar .btn-stripe { display: none; }
+:root[data-theme^="claude"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }
+:root[data-theme^="claude"] .btn-tint { --cut-bg: var(--accent-container); color: var(--on-accent-container); }
+:root[data-theme^="claude"] .seg-pill { box-shadow: var(--elev-1); border-radius: var(--r-chip); background: var(--panel); }
+:root[data-theme^="claude"] .seg-opt.on { color: var(--text); }
+:root[data-theme^="claude"] .ri.on, :root[data-theme^="claude"] .ri.on .ri-label { color: var(--text); }
+:root[data-theme^="claude"] .rail-glide { width: 3px; border-radius: 0 3px 3px 0; }
+:root[data-theme^="claude"] button:focus-visible,
+:root[data-theme^="claude"] .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--cyan); }
+"#;
+
+/// Claude desktop-style: warm paper neutrals, a terracotta accent, soft rounded surfaces.
+pub const CLAUDE: ThemeDef = ThemeDef {
+    id: "claude",
+    label: "Claude",
+    description: "Warm charcoal with a terracotta accent, soft corners and serif replies.",
+    scheme: "dark",
+    palette: &[
+        ("bg", "#262624"),
+        ("bg2", "#1f1e1d"),
+        ("panel", "#2b2b29"),
+        ("raise", "#30302e"),
+        ("text", "#ece9e1"),
+        ("muted", "#b8b4a9"),
+        ("faint", "#a09c91"),
+        ("cyan", "#d97757"),
+        ("cyan2", "#e8957a"),
+        ("deep", "#8a3f24"),
+        ("mint", "#8fbf8f"),
+        ("violet", "#b4a7d6"),
+        ("amber", "#e0b468"),
+        ("coral", "#ef8f86"),
+        ("onAccent", "#1f1e1d"),
+        ("onWarn", "#2a1d05"),
+        ("addText", "#c3dfc0"),
+        ("delText", "#f2c3bd"),
+        ("ink", "#ece9e1"),
+        ("shadow", "#000000"),
+        ("line", "#3a3936"),
+        ("line2", "#4a4844"),
+        ("wash", "rgba(236,233,225,0.04)"),
+        ("wash2", "rgba(236,233,225,0.07)"),
+        ("wash3", "rgba(236,233,225,0.11)"),
+        ("scrim", "rgba(0,0,0,0.5)"),
+        ("cyanWash", "rgba(217,119,87,0.1)"),
+        ("cyanWash2", "rgba(217,119,87,0.16)"),
+        ("cyanWash3", "rgba(217,119,87,0.24)"),
+    ],
+    label_tint: None,
+    syntax: MATERIAL.syntax,
+    terminal: MATERIAL.terminal,
+    tokens: CLAUDE_TOKENS,
+    css: CLAUDE_CSS,
+};
+
+pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
+    id: "claude-light",
+    label: "Claude Light",
+    description: "Claude on warm paper: cream surfaces and a terracotta accent.",
+    scheme: "light",
+    palette: &[
+        ("bg", "#faf9f5"),
+        ("bg2", "#f3f1ea"),
+        ("panel", "#ffffff"),
+        ("raise", "#ffffff"),
+        ("text", "#29261b"),
+        ("muted", "#6b665a"),
+        ("faint", "#6f6a5e"),
+        ("cyan", "#c96442"),
+        ("cyan2", "#a94f31"),
+        ("deep", "#7a3216"),
+        ("mint", "#3d7a4a"),
+        ("violet", "#5d5296"),
+        ("amber", "#8a5d00"),
+        ("coral", "#b3352d"),
+        ("onAccent", "#ffffff"),
+        ("onWarn", "#ffffff"),
+        ("addText", "#1f6037"),
+        ("delText", "#952c25"),
+        ("ink", "#29261b"),
+        ("shadow", "#3d3929"),
+        ("line", "#e8e5da"),
+        ("line2", "#d6d2c4"),
+        ("wash", "rgba(41,38,27,0.03)"),
+        ("wash2", "rgba(41,38,27,0.05)"),
+        ("wash3", "rgba(41,38,27,0.09)"),
+        ("scrim", "rgba(41,38,27,0.3)"),
+        ("cyanWash", "rgba(201,100,66,0.07)"),
+        ("cyanWash2", "rgba(201,100,66,0.12)"),
+        ("cyanWash3", "rgba(201,100,66,0.2)"),
+    ],
+    label_tint: GRAPHITE_LIGHT.label_tint,
+    syntax: GRAPHITE_LIGHT.syntax,
+    terminal: GRAPHITE_LIGHT.terminal,
+    tokens: CLAUDE_LIGHT_TOKENS,
+    css: CLAUDE_CSS,
+};
+
 pub const THEMES: &[&ThemeDef] = &[
     &MATERIAL,
     &MATERIAL_LIGHT,
     &GRAPHITE,
     &GRAPHITE_LIGHT,
     &BLUE_TECH,
+    &CLEAN,
+    &CLEAN_LIGHT,
+    &CLAUDE,
+    &CLAUDE_LIGHT,
 ];
 pub const DEFAULT_THEME_ID: &str = "material";
 
@@ -879,5 +1171,31 @@ mod tests {
         assert!(register("bad owner", &spec).is_none());
         retain_registered(&[]);
         assert_eq!(find_theme(&id).id, "material");
+    }
+
+    fn lum(hex: &str) -> f64 {
+        let c = |i: usize| {
+            let v = u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f64 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * c(1) + 0.7152 * c(3) + 0.0722 * c(5)
+    }
+
+    #[test]
+    fn new_themes_keep_text_contrast() {
+        for t in [&CLEAN, &CLEAN_LIGHT, &CLAUDE, &CLAUDE_LIGHT] {
+            let get = |k: &str| t.palette.iter().find(|(n, _)| *n == k).unwrap().1;
+            for fg in ["text", "muted", "faint"] {
+                for bg in ["bg", "bg2", "panel", "raise"] {
+                    let (a, b) = (lum(get(fg)), lum(get(bg)));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{} {fg} on {bg}: {ratio:.2}", t.id);
+                }
+            }
+        }
     }
 }
