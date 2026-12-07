@@ -15,6 +15,7 @@
 //   SMOKE_DAEMON_ROOT   checkout whose packages/server runs the daemon (default this repo)
 //   SMOKE_SHOTS         directory for screenshots of each step (optional)
 //   SMOKE_THEME         theme id to start in (seeds the stored theme choice; optional)
+//   SMOKE_LAYOUT        layout id for that theme (seeds the per-theme layout choice; optional)
 //   SMOKE_HEADED=1      watch it run
 //   SMOKE_WARN=1        print console warnings (debug builds: untracked reads, disposed signals)
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
@@ -252,7 +253,24 @@ async function step(page: Page, name: string, body: () => Promise<void>) {
 
 /** A rail tool, or the phone tab bar's equivalent. */
 async function openTool(page: Page, label: string) {
-  await page.locator(`[aria-label="${label}"]`).first().click();
+  const direct = page.locator(`[aria-label="${label}"]`);
+  if (await direct.count()) {
+    await direct.first().click();
+    return;
+  }
+  // Layouts without a rail (theme::layouts): the sidebar lists tools by name; else the palette.
+  const row = page.locator(".snav-row").filter({ hasText: new RegExp(`^${label}$`) });
+  if (await row.count()) {
+    await row.first().click();
+    return;
+  }
+  if (label === "Sessions" && (await page.locator(".snav-brand").count())) {
+    await page.locator(".snav-brand").first().click();
+    return;
+  }
+  await page.keyboard.press("Control+k");
+  await page.locator(".palette-input").fill(label);
+  await page.locator(".palette-row").filter({ hasText: label }).first().click();
 }
 
 async function desktop(page: Page, url: string, pairUrl: string, home: string, title: string) {
@@ -528,6 +546,13 @@ try {
       await ctx.addInitScript((c) => {
         if (!localStorage.getItem("frogg.next.theme")) localStorage.setItem("frogg.next.theme", c);
       }, choice);
+      if (process.env.SMOKE_LAYOUT) {
+        const layouts = JSON.stringify({ [process.env.SMOKE_THEME]: process.env.SMOKE_LAYOUT });
+        await ctx.addInitScript((l) => {
+          if (!localStorage.getItem("frogg.next.layouts"))
+            localStorage.setItem("frogg.next.layouts", l);
+        }, layouts);
+      }
     }
     // The Daemon page lists releases from the GitHub API; unauthenticated CI runners share its
     // rate limit and get 403s, so answer it locally.

@@ -215,3 +215,301 @@
 :root[data-composer="inline"] .chat:not(.phone) .composer-input {
   padding: 4px 0 10px;
 }
+
+/* ================= Shell layouts (data-layout / data-nav / data-sessions) ================= */
+/* `classic` is the base shell.css; every other layout sizes the column from --side-w. */
+:root:not([data-layout="classic"]) .side,
+:root:not([data-layout="classic"]) .side.tablet {
+  width: var(--side-w);
+}
+:root:not([data-layout="classic"]) .side-in,
+:root:not([data-layout="classic"]) .side.tablet .side-in {
+  width: calc(var(--side-w) - var(--bw));
+}
+:root:not([data-layout="classic"]) .side.drawer {
+  width: var(--side-w);
+}
+:root:not([data-layout="classic"]) .side.drawer > .fill,
+:root:not([data-layout="classic"]) .side.drawer > .side-in {
+  min-height: 0;
+}
+
+/* Slim icon rail (data-layout="rail"): narrower, square soft items, no glide bar. */
+:root[data-layout="rail"] .rail-slot,
+:root[data-layout="rail"] .rail:not(.open) {
+  width: var(--rail-w);
+}
+:root[data-layout="rail"] .rail {
+  padding: 14px 9px 10px;
+  background: var(--bg);
+}
+:root[data-layout="rail"] .rail-sep {
+  opacity: 0;
+}
+:root[data-layout="rail"] .rail-glide {
+  display: none;
+}
+:root[data-layout="rail"] .ri {
+  border-radius: var(--r-row, 8px);
+  --cut-bg: transparent;
+}
+:root[data-layout="rail"] .ri.on {
+  --cut-bg: var(--wash2);
+  background: var(--wash2);
+}
+:root[data-layout="rail"] .ri:not(.on) .ri-icon {
+  color: var(--faint);
+}
+
+/* Column search (palette). */
+.col-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 10px 4px;
+  padding: 7px 10px;
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-field, 7px);
+  color: var(--faint);
+  font-size: calc(13px * var(--text-scale));
+  flex: none;
+}
+.col-search:hover {
+  border-color: var(--line2);
+  color: var(--muted);
+}
+.col-search-t {
+  flex: 1;
+  text-align: left;
+}
+.col-search-k {
+  font-size: calc(11px * var(--text-scale));
+}
+
+/* Column foot: the shared status line restacked, then Settings. */
+.col-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 10px;
+  border-top: var(--bw) solid var(--line);
+}
+.col-foot .statusbar {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  background: none;
+  border: 0;
+}
+.col-foot .sb-brand,
+.col-foot .sb-dup,
+.col-foot .statusbar > .spacer {
+  display: none;
+}
+.col-foot .sb-seg {
+  padding: 3px 6px;
+  border-radius: var(--r-sm);
+  min-width: 0;
+}
+.col-foot .sb-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.col-foot-gear {
+  color: var(--muted);
+  align-self: flex-start;
+}
+
+/* Drawer toggle (no rail, column not docked). */
+.drawer-toggle {
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  left: 12px;
+  color: var(--muted);
+}
+.drawer-toggle + * .chat-head,
+.drawer-toggle ~ .chat .chat-head {
+  padding-left: 52px;
+}
+
+/* Sidebar head (data-nav="sidebar"). */
+.snav {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 12px 10px 0;
+}
+.snav-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 14px;
+}
+.snav-brand {
+  flex: 1;
+  text-align: left;
+  font-family: var(--font-brand, var(--font-display));
+  font-size: calc(17px * var(--text-scale));
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.snav-ib {
+  color: var(--muted);
+}
+.snav-new,
+.snav-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--r-row, 9px);
+  color: var(--muted);
+  font-size: calc(14px * var(--text-scale));
+  text-align: left;
+}
+.snav-new {
+  color: var(--text);
+  font-weight: 500;
+  padding: 8px 10px;
+  margin-bottom: 2px;
+}
+.snav-plus {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--cyan);
+  color: var(--on-accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.snav-new:hover,
+.snav-row:hover {
+  background: var(--wash2);
+  color: var(--text);
+}
+.snav-row.on {
+  background: var(--wash3);
+  color: var(--text);
+}
+.snav-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.snav-badge {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+.snav-more {
+  color: var(--faint);
+}
+.snav-h {
+  padding: 18px 10px 4px;
+  color: var(--faint);
+}
+
+/* ================= Session header (data-header) ================= */
+/* breadcrumb: one line, crumbs / title, status and actions at the right. */
+:root[data-header="breadcrumb"] .chat:not(.phone) .chat-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 var(--tl-gutter);
+  border-bottom: 0;
+}
+:root[data-header="breadcrumb"] .chat:not(.phone) .chat-crumbs,
+:root[data-header="breadcrumb"] .chat:not(.phone) .chat-title-row {
+  display: contents;
+}
+:root[data-header="breadcrumb"] .chat:not(.phone) .chat-crumb {
+  flex: 0 1 auto;
+  font-family: var(--font-body);
+  font-size: calc(13px * var(--text-scale));
+  color: var(--muted);
+}
+:root[data-header="breadcrumb"] .chat:not(.phone) .chat-crumb::after {
+  content: "/";
+  margin-left: 10px;
+  color: var(--faint);
+}
+:root[data-header="breadcrumb"] .chat:not(.phone) .chat-title {
+  flex: 0 1 auto;
+  font-family: var(--font-body);
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 500;
+  color: var(--text);
+}
+:root[data-header="breadcrumb"] .chat:not(.phone) .chat-sub {
+  order: 5;
+  margin: 0 0 0 auto;
+  font-size: calc(11.5px * var(--text-scale));
+}
+:root[data-header="breadcrumb"] .chat:not(.phone) .sm-anchor {
+  order: 6;
+}
+
+/* centered: the title in the middle; status at the left, actions at the right. */
+:root[data-header="centered"] .chat:not(.phone) .chat-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  padding: 0 16px;
+  border-bottom: 0;
+}
+:root[data-header="centered"] .chat:not(.phone) .chat-crumbs {
+  position: absolute;
+  right: 56px;
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: 30%;
+}
+:root[data-header="centered"] .chat:not(.phone) .chat-crumb {
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-chip, 8px);
+  padding: 3px 10px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+:root[data-header="centered"] .chat:not(.phone) .chat-title-row {
+  margin: 0;
+  max-width: 46%;
+  gap: 4px;
+}
+:root[data-header="centered"] .chat:not(.phone) .chat-title {
+  font-family: var(--font-body);
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 500;
+}
+:root[data-header="centered"] .chat:not(.phone) .sm-anchor {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+:root[data-header="centered"] .chat:not(.phone) .chat-sub {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
+  max-width: 22%;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: calc(11.5px * var(--text-scale));
+}
+:root[data-sessions="overlay"] .chat:not(.phone) .chat-sub {
+  left: 56px;
+}

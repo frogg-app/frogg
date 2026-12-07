@@ -14,6 +14,7 @@ pub mod panel_head;
 pub mod phone_tabs;
 pub mod popout;
 pub mod rail;
+pub mod side_nav;
 pub mod status_bar;
 pub mod title_bar;
 pub mod toast;
