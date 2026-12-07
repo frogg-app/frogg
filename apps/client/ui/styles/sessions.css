@@ -1604,26 +1604,3 @@
 .host-head .host-name {
   color: color-mix(in srgb, var(--hc, var(--text)) 70%, var(--text));
 }
-.ns-account-single {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  min-height: 32px;
-}
-.ns-account-name {
-  color: var(--text);
-  font-size: 13px;
-}
-.ns-account-add {
-  background: none;
-  border: 0;
-  padding: 0;
-  color: var(--cyan);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.ns-account-add:hover {
-  text-decoration: underline;
-}

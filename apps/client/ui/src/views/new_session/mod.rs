@@ -1242,6 +1242,9 @@ fn opts(list: Vec<(String, String, Option<String>)>) -> Vec<SelectOption> {
         .collect()
 }
 
+/// Sentinel value for the Account dropdown's "add" entry; never a real account id.
+const ADD_ACCOUNT: &str = "\u{0}add-account";
+
 fn opt_signal(s: RwSignal<Option<String>>) -> Signal<String> {
     Signal::derive(move || s.get().unwrap_or_default())
 }
@@ -1768,7 +1771,7 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
                 .unwrap_or_default(),
         )
     };
-    let add_account = move |_| {
+    let add_account = move |_: ()| {
         let ui = crate::state::get().ui;
         ui.new_session_open.set(false);
         ui.set_tool(Tool::Settings);
@@ -1825,23 +1828,18 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
         })}
         <Show when=move || account_choices_now.with(Option::is_some)>
             <Row label="Account" phone=phone>
-                <Show
-                    when=move || { account_options().len() > 1 }
-                    fallback=move || view! {
-                        <div class="ns-account-single">
-                            <span class="ns-account-name">
-                                {move || account_options().first().map(|o| o.label.clone()).unwrap_or_default()}
-                            </span>
-                            <button type="button" class="ns-account-add" on:click=add_account>
-                                "Add or sign in to another account"
-                            </button>
-                        </div>
-                    }
-                >
-                    <div class="ns-select" style=format!("width:{}", width(220))>
-                        {move || view! { <Select options=account_options() value=opt_signal(f.account) on_change=opt_set(f.account) /> }}
-                    </div>
-                </Show>
+                <div class="ns-select" style=format!("width:{}", width(220))>
+                    {move || {
+                        let mut o = account_options();
+                        let first = o.first().map(|x| x.value.clone()).unwrap_or_default();
+                        o.push(SelectOption::new(ADD_ACCOUNT, "Add or sign in to another account…"));
+                        let value = Signal::derive(move || f.account.get().unwrap_or_else(|| first.clone()));
+                        let on_change = Callback::new(move |v: String| {
+                            if v == ADD_ACCOUNT { add_account(()) } else { f.account.set(Some(v)) }
+                        });
+                        view! { <Select options=o value=value on_change=on_change /> }
+                    }}
+                </div>
             </Row>
         </Show>
         <Show when=move || f.flags_supported()>
