@@ -254,6 +254,13 @@ async function step(page: Page, name: string, body: () => Promise<void>) {
 /** A rail tool, or the phone tab bar's equivalent. */
 async function openTool(page: Page, label: string) {
   const direct = page.locator(`[aria-label="${label}"]`);
+  // Wait for the shell (after a reload nothing is mounted yet): a rail/tab item, the sidebar
+  // head or the column's palette search.
+  await page
+    .locator(`[aria-label="${label}"], .snav, .col-search`)
+    .filter({ visible: true })
+    .first()
+    .waitFor({ timeout: STEP_TIMEOUT });
   if (await direct.count()) {
     await direct.first().click();
     return;
@@ -330,11 +337,33 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.getByText(STREAM_END).waitFor({ timeout: 40_000 });
   });
 
+  await step(page, "model picker", async () => {
+    // The composer's model chip opens the shared ModelPicker menu (themed per data-select-menu).
+    const triggers = page.locator(".composer-ctl .select-wrap > button.select");
+    const n = await triggers.count();
+    for (let i = 0; i < n; i++) {
+      await triggers.nth(i).click();
+      if (await page.locator(".select-menu.model-menu").count()) break;
+      await page.keyboard.press("Escape");
+    }
+    await page.locator(".select-menu.model-menu").waitFor({ timeout: STEP_TIMEOUT });
+    await page.waitForTimeout(300);
+  });
+  await page.keyboard.press("Escape");
+
   await step(page, "session state and menu", async () => {
     // The header ⋯ lists the session actions; archive checks for unsaved work first.
     await page.locator('[aria-label="Session actions"]').first().click();
-    await page.getByRole("button", { name: "Copy session ID" }).waitFor({ timeout: STEP_TIMEOUT });
-    await page.getByRole("button", { name: /^Archive session/ }).click();
+    await page
+      .getByRole("menuitem", { name: "Copy session ID" })
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout: STEP_TIMEOUT });
+    await page
+      .getByRole("menuitem", { name: /^Archive session/ })
+      .filter({ visible: true })
+      .first()
+      .click();
     await page.getByText(/moves to Archive/).waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
   });
