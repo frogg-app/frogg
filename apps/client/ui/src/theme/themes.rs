@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use super::look::Look;
+use super::look::{
+    Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle,
+    MsgAssistant, MsgUser, Prose, RowHover, SelectMenu, SelectVariant, Shape, TabsVariant, ToolRow,
+};
 
 pub type Pairs = &'static [(&'static str, &'static str)];
 
@@ -585,6 +588,29 @@ const CLEAN_CSS: &str = r#"
 :root[data-theme^="clean"] .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--text); }
 "#;
 
+/// Clean structure: hairline controls, grouped menus, unboxed messages, tool calls as lines;
+/// an icon rail or a palette-only layout.
+const CLEAN_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        shape: Shape::Round,
+        select: SelectVariant::InlineText,
+        select_menu: SelectMenu::List,
+        menu: MenuStyle::Grouped,
+        card: CardVariant::Outlined,
+        tabs: TabsVariant::Underline,
+        chip: ChipVariant::Text,
+        row_hover: RowHover::Wash,
+        msg_user: MsgUser::Plain,
+        msg_assistant: MsgAssistant::Unboxed,
+        author: Author::None,
+        prose: Prose::Sans,
+        tool_row: ToolRow::Line,
+    },
+    density: Density::Comfortable,
+    layouts: &[super::layouts::RAIL.id, super::layouts::PALETTE.id],
+};
+
 /// Paseo-style minimal: neutral greys, a monochrome accent, hairlines and small radii.
 pub const CLEAN: ThemeDef = ThemeDef {
     id: "clean",
@@ -628,7 +654,7 @@ pub const CLEAN: ThemeDef = ThemeDef {
     terminal: MATERIAL.terminal,
     tokens: CLEAN_TOKENS,
     css: CLEAN_CSS,
-    look: Look::BRACKET,
+    look: CLEAN_LOOK,
 };
 
 pub const CLEAN_LIGHT: ThemeDef = ThemeDef {
@@ -673,7 +699,7 @@ pub const CLEAN_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: CLEAN_LIGHT_TOKENS,
     css: CLEAN_CSS,
-    look: Look::BRACKET,
+    look: CLEAN_LOOK,
 };
 
 const CLAUDE_E1: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 6%, transparent)";
@@ -687,13 +713,6 @@ const CLAUDE_LIGHT_TOKENS: Pairs =
 /// Claude details: a soft rounded composer, assistant prose in a serif, quiet selection.
 const CLAUDE_CSS: &str = r#"
 :root[data-theme^="claude"] .composer-box { --cut-r: 16px; border-radius: 16px; box-shadow: var(--elev-2); }
-/* Assistant prose in a serif; the markdown reads --font-body, code keeps --font-mono. */
-:root[data-theme^="claude"] .tl-reply-body {
-  --font-body: "Source Serif Pro", "Source Serif 4", Georgia, "Times New Roman", serif;
-  --font-display: var(--font-body);
-}
-:root[data-theme^="claude"] .tl-reply-body .fr-md { font-size: 1.06em; line-height: 1.6; }
-:root[data-theme^="claude"] .tl-user { border-radius: 12px; }
 :root[data-theme^="claude"] .btn-bar .btn-stripe { display: none; }
 :root[data-theme^="claude"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }
 :root[data-theme^="claude"] .btn-tint { --cut-bg: var(--accent-container); color: var(--on-accent-container); }
@@ -704,6 +723,29 @@ const CLAUDE_CSS: &str = r#"
 :root[data-theme^="claude"] button:focus-visible,
 :root[data-theme^="claude"] .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--cyan); }
 "#;
+
+/// Claude structure: soft hairline controls, card-style model menu, user bubbles, serif replies
+/// without a head, grouped tool cards; a sidebar or a focus layout.
+const CLAUDE_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        shape: Shape::Round,
+        select: SelectVariant::InlineText,
+        select_menu: SelectMenu::Cards,
+        menu: MenuStyle::Plain,
+        card: CardVariant::Outlined,
+        tabs: TabsVariant::Pill,
+        chip: ChipVariant::Outline,
+        row_hover: RowHover::Wash,
+        msg_user: MsgUser::Bubble,
+        msg_assistant: MsgAssistant::Unboxed,
+        author: Author::None,
+        prose: Prose::Serif,
+        tool_row: ToolRow::Compact,
+    },
+    density: Density::Comfortable,
+    layouts: &[super::layouts::SIDEBAR.id, super::layouts::FOCUS.id],
+};
 
 /// Claude desktop-style: warm paper neutrals, a terracotta accent, soft rounded surfaces.
 pub const CLAUDE: ThemeDef = ThemeDef {
@@ -747,7 +789,7 @@ pub const CLAUDE: ThemeDef = ThemeDef {
     terminal: MATERIAL.terminal,
     tokens: CLAUDE_TOKENS,
     css: CLAUDE_CSS,
-    look: Look::BRACKET,
+    look: CLAUDE_LOOK,
 };
 
 pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
@@ -791,7 +833,7 @@ pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: CLAUDE_LIGHT_TOKENS,
     css: CLAUDE_CSS,
-    look: Look::BRACKET,
+    look: CLAUDE_LOOK,
 };
 
 pub const THEMES: &[&ThemeDef] = &[

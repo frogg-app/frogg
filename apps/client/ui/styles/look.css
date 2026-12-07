@@ -1,0 +1,161 @@
+/* Contract v2 variants that reshape the timeline, composer and shell. Each block keys off a
+   data-* attribute `theme::apply` / `theme::apply_layout` write on <html>; the Bracket defaults
+   (msg-user bar, msg-assistant unboxed, author head, prose sans, tool-row boxed, composer docked,
+   header bar, nav rail) are the base styles elsewhere and need nothing here. */
+
+/* ================= Messages ================= */
+
+/* User turn as a rounded bubble at the right. */
+:root[data-msg-user="bubble"] .tl-user {
+  border-left: 0;
+  background: var(--bubble, var(--raise));
+  border-radius: var(--r-bubble, 18px);
+  padding: 11px 16px;
+  max-width: 78%;
+  margin-top: 6px;
+  margin-bottom: 10px;
+}
+/* User turn as unboxed text behind a hairline rule, full column width. */
+:root[data-msg-user="plain"] .tl-user {
+  align-self: stretch;
+  max-width: none;
+  background: none;
+  border-left: 2px solid var(--line2);
+  padding: 0 0 0 14px;
+  margin-top: 8px;
+  margin-bottom: 10px;
+  font-size: calc(14px * var(--text-scale));
+}
+/* Assistant reply in a card. */
+:root[data-msg-assistant="card"] .tl-reply {
+  background: var(--panel);
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-card);
+  padding: 12px 16px;
+}
+/* No author head over replies. */
+:root[data-author="none"] .tl-reply-head {
+  display: none;
+}
+/* Reply prose in the theme's prose face (code keeps --font-mono). */
+:root[data-prose="serif"] .tl-reply-body {
+  --font-body: var(
+    --font-prose,
+    "Tiempos Text",
+    "Source Serif 4",
+    "Source Serif Pro",
+    Georgia,
+    "Times New Roman",
+    serif
+  );
+  --font-display: var(--font-body);
+  font-family: var(--font-body);
+}
+:root[data-prose="serif"] .tl-reply-body .fr-md {
+  font-size: calc(16.5px * var(--text-scale));
+  line-height: 1.7;
+}
+
+/* ================= Tool rows ================= */
+/* Runs of consecutive tool calls read as one group: the first opens it, the last closes it. */
+
+/* line: no boxes; a hairline above and below each run, verb as a fixed-width label. */
+:root[data-tool-row="line"] .tool {
+  margin-top: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+:root[data-tool-row="line"] :not(.tool) + .tool {
+  margin-top: 6px;
+  border-top: var(--bw) solid var(--line);
+  padding-top: 6px;
+}
+:root[data-tool-row="line"] .tool:not(:has(+ .tool)) {
+  border-bottom: var(--bw) solid var(--line);
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+:root[data-tool-row="line"] .tool-row {
+  padding: 6px 0;
+  gap: 10px;
+}
+:root[data-tool-row="line"] .tool-row:hover {
+  background: none;
+}
+:root[data-tool-row="line"] .tool-row:hover .tool-arg {
+  color: var(--text);
+}
+:root[data-tool-row="line"] .tool-ico {
+  display: none;
+}
+:root[data-tool-row="line"] .tool-verb {
+  min-width: 44px;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: calc(13px * var(--text-scale));
+}
+:root[data-tool-row="line"] .tool-arg {
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+}
+:root[data-tool-row="line"] .tool-meta {
+  font-family: var(--font-body);
+  font-size: calc(12px * var(--text-scale));
+}
+:root[data-tool-row="line"] .tool-body {
+  margin: 2px 0 8px 54px;
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+:root[data-tool-row="line"] .tool.failed .tool-verb {
+  color: var(--coral);
+}
+
+/* compact: each run is one rounded card, rows split by hairlines. */
+:root[data-tool-row="compact"] .tool {
+  margin-top: 0;
+  border-width: 0 var(--bw);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--panel) 50%, transparent);
+}
+:root[data-tool-row="compact"] .tool + .tool {
+  border-top: var(--bw) solid var(--line);
+}
+:root[data-tool-row="compact"] :not(.tool) + .tool {
+  margin-top: 10px;
+  border-top-width: var(--bw);
+  border-top-style: solid;
+  border-radius: var(--r-card) var(--r-card) 0 0;
+}
+:root[data-tool-row="compact"] .tool:not(:has(+ .tool)) {
+  border-bottom: var(--bw) solid var(--line);
+  border-bottom-left-radius: var(--r-card);
+  border-bottom-right-radius: var(--r-card);
+  margin-bottom: 10px;
+}
+:root[data-tool-row="compact"] :not(.tool) + .tool:not(:has(+ .tool)) {
+  border-radius: var(--r-card);
+}
+:root[data-tool-row="compact"] .tool-row {
+  padding: 9px 14px;
+  gap: 10px;
+}
+:root[data-tool-row="compact"] .tool-verb {
+  color: var(--text);
+  font-family: var(--font-body);
+  font-weight: 500;
+  font-size: calc(13.5px * var(--text-scale));
+}
+:root[data-tool-row="compact"] .tool-arg {
+  color: var(--muted);
+}
+:root[data-tool-row="compact"] .tool-meta {
+  font-family: var(--font-body);
+  font-size: calc(12px * var(--text-scale));
+}
+:root[data-tool-row="compact"] .tool-body {
+  background: var(--raise);
+}

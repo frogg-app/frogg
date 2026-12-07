@@ -86,7 +86,7 @@ pub struct LayoutDef {
     pub column_w: u16,
     /// Icon rail width (px) when `nav` is `Rail`.
     pub rail_w: u16,
-    /// Timeline column width (px); 0 is fluid.
+    /// Timeline column max width including both gutters (px); 0 is fluid.
     pub timeline_w: u16,
     pub gutter: u16,
     pub header: Header,
@@ -124,7 +124,7 @@ pub const SIDEBAR: LayoutDef = LayoutDef {
     side: Side::Left,
     column_w: 288,
     rail_w: 0,
-    timeline_w: 720,
+    timeline_w: 768,
     gutter: 24,
     header: Header::Centered,
     composer: Composer::Floating,
@@ -151,7 +151,7 @@ pub const RAIL: LayoutDef = LayoutDef {
     side: Side::Left,
     column_w: 248,
     rail_w: 52,
-    timeline_w: 680,
+    timeline_w: 736,
     gutter: 28,
     header: Header::Breadcrumb,
     composer: Composer::Inline,
