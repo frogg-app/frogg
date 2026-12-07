@@ -62,6 +62,15 @@ A phone off your home network needs a route to the daemon: a VPN such as Tailsca
 relay you operate. Frogg does not provide a public relay. See
 [connect and pair](/docs/getting-started/connect-and-pair/).
 
+### Leaving the app
+
+In **Frogg Next**, host connections stay open for 15 minutes after you switch away from the
+app, so a quick trip to another app doesn't disconnect. While they are held, Android shows a
+low-priority *Staying connected* notification (a foreground service). After 15 minutes the app
+disconnects; when you come back it reconnects at once, and after a shorter absence it checks
+each connection and redials any that dropped. Swiping the app away from recents ends the grace
+straight away. The desktop and web clients never disconnect for being in the background.
+
 ### Voice and notifications
 
 - Dictation, voice alerts and Companion work on Android. Companion offers **Call** and

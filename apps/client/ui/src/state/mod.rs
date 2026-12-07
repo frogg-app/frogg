@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod archive;
+pub mod background;
 pub mod checkout;
 pub mod ci;
 pub mod ci_float;

@@ -744,6 +744,16 @@ pub fn on_update_state(callback: impl Fn(UpdateState) + 'static) {
     });
 }
 
+/// Whether leaving the app should keep host connections alive (Android: a foreground service
+/// while in the background; a no-op elsewhere). See `state::background`.
+pub async fn background_keepalive(enabled: bool) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct Args {
+        enabled: bool,
+    }
+    invoke::<()>("background_keepalive", Args { enabled }).await
+}
+
 pub async fn update_check() -> UpdateState {
     match invoke::<UpdateState>("update_check", ()).await {
         Ok(state) => state,
