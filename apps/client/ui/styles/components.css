@@ -1025,3 +1025,39 @@
   color: var(--faint);
   font-size: calc(11.5px * var(--text-scale));
 }
+
+/* ---- Select variants (contract v2). Defaults (data-select="chip", data-select-menu="list",
+   data-menu="with-hints") are the look above; the rest only apply under their attribute. ---- */
+.select-menu .opt-head {
+  display: none;
+}
+:root[data-menu="grouped"] .select-menu .opt-head {
+  display: block;
+  padding: 8px 12px 4px;
+  color: var(--faint);
+}
+:root[data-select="field"] .select.chip {
+  padding: 6px 10px;
+  background: var(--panel);
+  border: var(--bw) solid var(--line2);
+}
+:root[data-select="inline-text"] .select.chip {
+  padding: 2px 4px;
+  background: none;
+}
+:root[data-select="inline-text"] .select.chip:hover {
+  background: var(--wash2);
+}
+/* cards: title over description, roomier, UI font for the title. */
+:root[data-select-menu="cards"] .model-menu .opt {
+  align-items: flex-start;
+  padding: 9px 12px;
+}
+:root[data-select-menu="cards"] .model-menu .menu-label {
+  font-family: inherit;
+  font-weight: 600;
+}
+:root[data-select-menu="cards"] .model-menu .mrow-desc {
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.35;
+}

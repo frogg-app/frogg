@@ -31,7 +31,7 @@ pub use menu::{Menu, MenuItem};
 pub use menu_list::{Check, ListRow, MenuHead, MenuKeys, MenuList, MenuRow, MenuSep};
 pub use presence::{use_presence, Presence};
 pub use seg::Seg;
-pub use select::{Select, SelectOption};
+pub use select::{ModelPicker, Select, SelectOption};
 pub use shape::Cut;
 pub use sheet::{Floating, Sheet};
 pub use skeleton::SkeletonRows;

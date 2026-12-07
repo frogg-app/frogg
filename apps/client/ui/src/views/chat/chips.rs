@@ -11,8 +11,8 @@ use serde_json::{Map, Value};
 use super::provider_label;
 use super::session_state::{self as ops, ends_at_clean_cut, has_feature, OpText};
 use crate::components::{
-    Button, ButtonKind, Check, Floating, Ico, Icon, MenuHead, MenuList, MenuRow, MenuSep, Select,
-    SelectOption, Sheet as Dialog,
+    Button, ButtonKind, Check, Floating, Ico, Icon, MenuHead, MenuList, MenuRow, MenuSep,
+    ModelPicker, SelectOption, Sheet as Dialog,
 };
 use crate::state::timeline::Entry;
 use crate::state::Session;
@@ -296,7 +296,7 @@ fn SwitchDialog(
             <div class="chip-field">
                 <span class="t-label">"Model"</span>
                 {move || target.get().map(|t| view! {
-                    <Select options=t.models value=model on_change=Callback::new(move |v| model.set(v)) mono=true />
+                    <ModelPicker groups=vec![(t.label, t.models)] value=model on_change=Callback::new(move |v| model.set(v)) />
                 })}
             </div>
             <div class="sheet-actions">
