@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 
-use crate::i18n::t;
+use crate::i18n::{t, t_with};
 use crate::shell::toast::{Toast, ToastKind};
 use crate::state::{AppState, Conn};
 
@@ -42,6 +42,11 @@ pub fn parse(url: &str) -> Option<Target> {
     })
 }
 
+/// Locale values keep a multi-line detail on one line with `\\n`.
+fn lines(s: &str) -> String {
+    s.replace("\\n", "\n")
+}
+
 fn decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -59,20 +64,22 @@ fn decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok().map(|s| s.trim().to_owned())
 }
 
-/// Opens the linked session, or warns and stays put.
+/// Opens the linked session, or warns and stays put. A "Locating session…" toast shows from
+/// the moment the link arrives until the session opens or the attempt fails.
 pub fn open(app: AppState, target: Target) {
     let host = app.hosts.hosts.with_untracked(|hs| {
         hs.iter()
             .find(|h| h.server_id.as_deref() == Some(target.server_id.as_str()))
-            .map(|h| h.id.clone())
+            .map(|h| (h.id.clone(), h.name.clone()))
     });
-    let Some(host_id) = host else {
+    let Some((host_id, host_name)) = host else {
         app.toasts.push(
             Toast::new(ToastKind::Error, t("deeplink.unpaired.title"))
-                .detail(t("deeplink.unpaired.detail"))
+                .detail(lines(t("deeplink.unpaired.detail")))
                 .action(t("deeplink.pair"), move || {
                     app.ui.host_sheet_open.set(true);
-                }),
+                })
+                .sticky(),
         );
         return;
     };
@@ -81,12 +88,48 @@ pub fn open(app: AppState, target: Target) {
     }
     app.conn.ensure_dialed(&host_id);
     let tries = (WAIT.as_millis() / TICK.as_millis()) as u32;
-    wait(app, host_id, target, tries);
+    let toast = app.toasts.push(
+        Toast::new(ToastKind::Info, t("deeplink.locating.title"))
+            .detail(t_with(
+                "deeplink.locating.connecting",
+                &[("host", &host_name)],
+            ))
+            .sticky(),
+    );
+    let w = Wait {
+        host_id,
+        host_name,
+        toast,
+        online: false,
+    };
+    wait(app, w, target, tries);
 }
 
-fn wait(app: AppState, host_id: String, target: Target, tries: u32) {
-    let ready = app.conn.link_untracked(&host_id).conn == Conn::Online
-        && app.agents.loaded_untracked(&host_id);
+struct Wait {
+    host_id: String,
+    host_name: String,
+    toast: u64,
+    online: bool,
+}
+
+fn wait(app: AppState, mut w: Wait, target: Target, tries: u32) {
+    let host_id = w.host_id.clone();
+    let online = app.conn.link_untracked(&host_id).conn == Conn::Online;
+    if online && !w.online {
+        w.online = true;
+        app.toasts.update(
+            w.toast,
+            None,
+            Some(Some(t_with(
+                "deeplink.locating.searching",
+                &[("host", &w.host_name)],
+            ))),
+        );
+    }
+    let ready = online && app.agents.loaded_untracked(&host_id);
+    if ready || tries == 0 {
+        app.toasts.dismiss(w.toast);
+    }
     if ready {
         if app
             .agents
@@ -98,7 +141,11 @@ fn wait(app: AppState, host_id: String, target: Target, tries: u32) {
         } else {
             app.toasts.push(
                 Toast::new(ToastKind::Error, t("deeplink.missing.title"))
-                    .detail(t("deeplink.missing.detail")),
+                    .detail(lines(&t_with(
+                        "deeplink.missing.detail",
+                        &[("host", &w.host_name)],
+                    )))
+                    .sticky(),
             );
         }
         return;
@@ -106,14 +153,18 @@ fn wait(app: AppState, host_id: String, target: Target, tries: u32) {
     if tries == 0 {
         app.toasts.push(
             Toast::new(ToastKind::Error, t("deeplink.offline.title"))
-                .detail(t("deeplink.offline.detail"))
+                .detail(lines(&t_with(
+                    "deeplink.offline.detail",
+                    &[("host", &w.host_name)],
+                )))
                 .action(t("deeplink.retry"), move || {
                     open(app, target.clone());
-                }),
+                })
+                .sticky(),
         );
         return;
     }
-    set_timeout(move || wait(app, host_id, target, tries - 1), TICK);
+    set_timeout(move || wait(app, w, target, tries - 1), TICK);
 }
 
 #[cfg(test)]

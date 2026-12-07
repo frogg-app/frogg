@@ -27,10 +27,13 @@ palette.go_to = Go to
 
 # Session deep links
 deeplink.unpaired.title = Host not paired on this device
-deeplink.unpaired.detail = This session link is for a host this device hasn't paired. Pair it, then open the link again.
+deeplink.unpaired.detail = This link is for a host this device hasn't paired.\n• Pair the host (scan its QR or enter its address), then open the link again.\n• If you already paired it, it may have been reinstalled with a new identity: pair it again.
 deeplink.pair = Pair host
 deeplink.missing.title = Session not available
-deeplink.missing.detail = The session doesn't exist on that host, or this device has no access to it.
+deeplink.missing.detail = {host} is online but doesn't list this session. Common causes:\n• It was archived or deleted.\n• It belongs to another user or project you can't access from this device.\n• The link is for a different daemon on the same machine.
 deeplink.offline.title = Host not reachable
-deeplink.offline.detail = The session's host didn't connect. Check it's online, then retry.
+deeplink.offline.detail = {host} didn't connect. Common causes:\n• The daemon isn't running or the machine is asleep.\n• This device is offline, or not on the host's network/relay.\n• The host's address or credential changed: re-pair it.
 deeplink.retry = Retry
+deeplink.locating.title = Locating session…
+deeplink.locating.connecting = Connecting to {host}…
+deeplink.locating.searching = Looking for the session on {host}…
