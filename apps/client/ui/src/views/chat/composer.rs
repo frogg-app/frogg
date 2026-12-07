@@ -1,8 +1,8 @@
 //! The message box (ui-next `Composer.tsx`, `chat/Attach.tsx`, `chat/SlashMenu.tsx`,
-//! `chat/AgentControls.tsx`, `chat/ContextMeter.tsx`): Enter sends, Shift+Enter breaks the line,
-//! `/` opens the session's commands, files attach from the picker, a paste or a drop. While a
-//! turn runs an empty box offers Stop; a typed message is sent and the daemon queues it behind
-//! the running turn.
+//! `chat/AgentControls.tsx`; the context ring moved to `shell::usage_meter`): Enter sends,
+//! Shift+Enter breaks the line, `/` opens the session's commands, files attach from the picker,
+//! a paste or a drop. While a turn runs an empty box offers Stop; a typed message is sent and the
+//! daemon queues it behind the running turn.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1018,7 +1018,6 @@ pub fn Composer(
                             <ProviderChip session=session rows=rows compact=compact />
                             <AgentControls session=session />
                             <AccountChip session=session />
-                            <ContextMeter session=session />
                             <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
                         }
                         .into_any()
@@ -1324,69 +1323,6 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
     }
 }
 
-/// "12K" from a thousand tokens up.
-pub fn ktok(n: f64) -> String {
-    if n >= 1000.0 {
-        format!("{}K", (n / 1000.0).round())
-    } else {
-        format!("{}", n.round())
-    }
-}
-
-const RING: f64 = 14.0;
-const RING_STROKE: f64 = 2.0;
-
-/// Context window fill for the last turn: a ring plus percentage, token counts on hover.
-#[component]
-fn ContextMeter(session: Memo<Option<Session>>) -> impl IntoView {
-    let usage = Memo::new(move |_| {
-        let s = session.get()?;
-        let u = s.agent.raw.get("lastUsage")?;
-        let used = u.get("contextWindowUsedTokens")?.as_f64()?;
-        let max = u.get("contextWindowMaxTokens")?.as_f64()?;
-        (max > 0.0).then_some((used, max))
-    });
-    move || {
-        usage.get().map(|(used, max)| {
-            let p = (used / max * 100.0).clamp(0.0, 100.0);
-            let tone = if p >= 90.0 {
-                "var(--coral)"
-            } else if p >= 70.0 {
-                "var(--amber)"
-            } else {
-                "var(--cyan)"
-            };
-            let r = (RING - RING_STROKE) / 2.0;
-            let circ = 2.0 * std::f64::consts::PI * r;
-            let c = RING / 2.0;
-            let label = format!("Context {p:.0}% · {} of {} tokens", ktok(used), ktok(max));
-            view! {
-                <span class="ctx-meter" title=label.clone() aria-label=label>
-                    <svg width=RING height=RING viewBox=format!("0 0 {RING} {RING}")>
-                        <circle cx=c cy=c r=r fill="none" stroke="var(--line2)" stroke-width=RING_STROKE />
-                        <circle
-                            class="ctx-arc"
-                            cx=c
-                            cy=c
-                            r=r
-                            fill="none"
-                            stroke=tone
-                            stroke-width=RING_STROKE
-                            stroke-linecap="round"
-                            stroke-dasharray=circ
-                            stroke-dashoffset=circ * (1.0 - p / 100.0)
-                            transform=format!("rotate(-90 {c} {c})")
-                        />
-                    </svg>
-                    <span class="t-mono ctx-pct" style=(p >= 70.0).then(|| format!("color:{tone}"))>
-                        {format!("{p:.0}%")}
-                    </span>
-                </span>
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1469,11 +1405,5 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(12 * 1024 * 1024), "12 MB");
-    }
-
-    #[test]
-    fn token_counts() {
-        assert_eq!(ktok(950.0), "950");
-        assert_eq!(ktok(12_400.0), "12K");
     }
 }
