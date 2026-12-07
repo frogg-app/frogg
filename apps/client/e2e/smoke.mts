@@ -17,6 +17,8 @@
 //   SMOKE_THEME         theme id to start in (seeds the stored theme choice; optional)
 //   SMOKE_LAYOUT        layout id for that theme (seeds the per-theme layout choice; optional)
 //   SMOKE_GROUP         session list grouping: attention | project | labels (optional)
+//   SMOKE_USAGE_FIXTURE=1  answer provider-usage reads with fixed 5-hour and weekly limits for the
+//                       mock provider (it reports none), so shots show the usage meter filled
 //   SMOKE_HEADED=1      watch it run
 //   SMOKE_WARN=1        print console warnings (debug builds: untracked reads, disposed signals)
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
@@ -344,6 +346,29 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
       .waitFor({ state: "attached", timeout: STEP_TIMEOUT });
   });
 
+  await step(page, "usage meter", async () => {
+    // The usage slot: the layout's host (header or composer) shows the meter once the session
+    // has reported a turn; pressing it opens the detail.
+    const meter = page.locator(".usage-slot .um-btn").filter({ visible: true }).first();
+    await meter.waitFor({ timeout: STEP_TIMEOUT });
+    if (process.env.SMOKE_USAGE_FIXTURE === "1") {
+      await page
+        .locator(".usage-slot .um-gauge .um-label")
+        .filter({ hasText: "5h" })
+        .filter({ visible: true })
+        .first()
+        .waitFor({ timeout: STEP_TIMEOUT });
+    }
+    await page.waitForTimeout(500);
+  });
+
+  await step(page, "usage detail", async () => {
+    await page.locator(".usage-slot .um-btn").filter({ visible: true }).first().click();
+    await page.locator(".um-pop").first().waitFor({ timeout: STEP_TIMEOUT });
+    await page.waitForTimeout(300);
+  });
+  await page.keyboard.press("Escape");
+
   await step(page, "model picker", async () => {
     // The composer's model chip opens the shared ModelPicker menu (themed per data-select-menu).
     const triggers = page.locator(".composer-ctl .select-wrap > button.select");
@@ -554,12 +579,63 @@ async function phone(page: Page, url: string, title: string) {
   await step(page, "phone session", async () => {
     await page.locator(".srow2").filter({ hasText: title }).first().click();
     await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
+    if (shots) {
+      await page.locator(".usage-slot .um-btn").filter({ visible: true }).first().waitFor();
+      await page.screenshot({ path: path.join(shots, "phone-usage.png") });
+    }
     await page.getByRole("button", { name: "Back", exact: true }).first().click();
   });
   await step(page, "phone settings", async () => {
     await page.locator(".tab").filter({ hasText: "Settings" }).click();
     await page.locator(".set-nav-item").first().click();
     await page.getByRole("button", { name: "Back", exact: true }).first().waitFor();
+  });
+}
+
+/**
+ * SMOKE_USAGE_FIXTURE: rewrites `provider.usage.list.response` frames so the mock provider reports
+ * a 5-hour and a weekly window (the dev daemon has no real plan to read). Everything else passes
+ * through untouched.
+ */
+async function usageFixture(ctx: import("playwright").BrowserContext) {
+  const at = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+  const mock = {
+    providerId: "mock",
+    displayName: "Mock Load Test",
+    status: "available",
+    planLabel: "Max",
+    accountEmail: "smoke@frogg.test",
+    windows: [
+      { id: "five_hour", label: "Session", usedPct: 74, remainingPct: 26, resetsAt: at(2.3) },
+      { id: "weekly", label: "Weekly", usedPct: 38, remainingPct: 62, resetsAt: at(77) },
+      { id: "weekly_opus", label: "Weekly · Opus", usedPct: 93, remainingPct: 7, resetsAt: at(77) },
+    ],
+    balances: [],
+    details: [],
+    sourceLabel: "Smoke fixture",
+    fetchedAt: new Date().toISOString(),
+  };
+  const patch = (v: unknown): boolean => {
+    if (!v || typeof v !== "object") return false;
+    const o = v as Record<string, unknown>;
+    if (o.type === "provider.usage.list.response" && o.payload && typeof o.payload === "object") {
+      const pl = o.payload as { providers?: Array<{ providerId?: string }> };
+      pl.providers = [...(pl.providers ?? []).filter((p) => p.providerId !== "mock"), mock];
+      return true;
+    }
+    return Object.values(o).some(patch);
+  };
+  await ctx.routeWebSocket(/.*/, (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((m) => {
+      if (typeof m === "string" && m.includes("provider.usage.list.response")) {
+        try {
+          const v = JSON.parse(m);
+          if (patch(v)) return ws.send(JSON.stringify(v));
+        } catch {}
+      }
+      ws.send(m);
+    });
   });
 }
 
@@ -630,6 +706,7 @@ try {
     // The Daemon page lists releases from the GitHub API; unauthenticated CI runners share its
     // rate limit and get 403s, so answer it locally.
     await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(ctx);
     const page = await ctx.newPage();
     watch(page);
     await desktop(page, url, pairUrl, userHome, title);
@@ -643,6 +720,7 @@ try {
       storageState: state,
     });
     await phoneCtx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(phoneCtx);
     const phonePage = await phoneCtx.newPage();
     watch(phonePage);
     await phone(phonePage, url, title);
