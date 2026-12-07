@@ -119,6 +119,49 @@
   display: none;
 }
 
+/* Hairline on chamfered buttons: an inset box-shadow would square off the cut corners, so the
+   ring follows the outline instead (the `.cut-stroke` polygon, diagonals included). */
+:root[data-button="hairline"][data-shape="cut"]:not([data-corners="round"]) .btn.cut[data-intent] {
+  --cut-line: var(--line2);
+  box-shadow: none;
+}
+:root[data-button="hairline"][data-shape="cut"]:not([data-corners="round"])
+  .btn.cut[data-intent="primary"] {
+  --cut-line: var(--text);
+}
+:root[data-button="hairline"][data-shape="cut"]:not([data-corners="round"])
+  .btn.cut[data-intent="danger"] {
+  --cut-line: var(--coral);
+}
+:root[data-button="hairline"][data-shape="cut"]:not([data-corners="round"])
+  .btn.cut[data-intent]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--cut-line);
+  --n: calc(var(--cc) + 0.414px);
+  --f: calc(100% - var(--cc) - 0.414px);
+  clip-path: polygon(
+    evenodd,
+    var(--cc) 0,
+    100% 0,
+    100% calc(100% - var(--cc)),
+    calc(100% - var(--cc)) 100%,
+    0 100%,
+    0 var(--cc),
+    var(--cc) 0,
+    var(--n) 1px,
+    calc(100% - 1px) 1px,
+    calc(100% - 1px) var(--f),
+    var(--f) calc(100% - 1px),
+    1px calc(100% - 1px),
+    1px var(--n),
+    var(--n) 1px
+  );
+}
+
 /* ---- Chip: soft (default) / outline / text. ---- */
 :root[data-chip="outline"] :is(.chip-btn, .select.chip, .kchip) {
   background: none;
