@@ -87,7 +87,7 @@ pub fn Appearance() -> impl IntoView {
                     on_change=Callback::new(move |v: String| prefs.set("syntaxTheme", v))
                 />
             </Row>
-            <Row label="Language" hint="Translations are on the way; English is shown until then">
+            <Row label="Language" hint="The rail, tabs, menus and Go-to are translated so far; the rest is still English">
                 <Select
                     options=look::LANGUAGES.iter().map(|(c, l)| SelectOption::new(*c, *l)).collect()
                     value=Signal::derive(move || look::known_language(&look::language(prefs)).to_owned())
