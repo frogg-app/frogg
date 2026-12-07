@@ -12,6 +12,7 @@ mod item;
 mod lightbox;
 mod notices;
 mod permission;
+mod queued;
 mod relay;
 pub(crate) mod reveal;
 mod sender;
@@ -275,6 +276,11 @@ pub fn Chat(
     let hidden = move || rows.with(Vec::len).saturating_sub(window.get());
     let rows = tl.rows.clone();
     let last_key = Memo::new(move |_| rows.with(|r| r.last().map(|x| x.uid)));
+    let rows = tl.rows.clone();
+    provide_context(queued::QueuedRows(Memo::new(move |_| {
+        let run = running.get();
+        rows.with(|r| queued::queued_uids(r, run))
+    })));
     let viewer = sender::viewer_memo();
     let all_rows = tl.rows.clone();
     provide_context(sender::SenderCtx {
