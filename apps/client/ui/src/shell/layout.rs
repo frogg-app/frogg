@@ -10,7 +10,9 @@ use leptos::prelude::*;
 use super::home::Home;
 use super::phone_tabs::PhoneTabs;
 use super::rail::Rail;
-use super::side_nav::{Aside, ColumnFolded, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
+use super::side_nav::{
+    Aside, AsideReturn, ColumnFolded, ColumnFoot, ColumnSearch, DrawerToggle, SideNav,
+};
 use super::status_bar::StatusBar;
 use super::tools::meta;
 use crate::state::{AppState, Tool};
@@ -42,6 +44,8 @@ fn side_panel(tool: Tool) -> AnyView {
 #[derive(Clone, PartialEq)]
 enum Detail {
     Diff(String),
+    /// A diff the split layout's right pane opened over the conversation.
+    AsideDiff(String),
     Terminal(String),
     SessionTerminal(String),
     CiRun(String),
@@ -66,6 +70,11 @@ fn pick_detail(app: AppState, phone: bool) -> Detail {
     let tool = ui.tool.get();
     if let (Tool::Scm, Some(path)) = (tool, ui.diff_path.get()) {
         return Detail::Diff(path);
+    }
+    if let Some(path) = ui.aside_diff.get() {
+        if tool.is_chat_tool() && !phone {
+            return Detail::AsideDiff(path);
+        }
     }
     if let (Tool::Terminals, Some(id)) = (tool, ui.terminal_id.get()) {
         return Detail::Terminal(id);
@@ -118,6 +127,13 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
             let on_back = back(Box::new(move || ui.open_diff(None)));
             view! { <p::scm::DiffView path=path on_back=on_back /> }.into_any()
         }
+        Detail::AsideDiff(path) => view! {
+            <div class="aside-diff fill">
+                <AsideReturn />
+                <p::scm::DiffView path=path />
+            </div>
+        }
+        .into_any(),
         Detail::Terminal(id) => {
             let on_back = back(Box::new(move || ui.open_terminal(None)));
             view! { <p::terminals::TerminalDetail id=id docked=docked on_back=on_back /> }

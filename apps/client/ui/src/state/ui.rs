@@ -92,6 +92,9 @@ pub struct Ui {
     /// Tablet/phone: the side panel is a drawer over the main pane.
     pub list_open: RwSignal<bool>,
     pub diff_path: RwSignal<Option<String>>,
+    /// The split layout's right pane opened this changed file: the main pane shows its diff over
+    /// the conversation until closed or another session opens.
+    pub aside_diff: RwSignal<Option<String>>,
     pub terminal_id: RwSignal<Option<String>>,
     pub sessions_pane: RwSignal<SessionsPane>,
     pub inbox_id: RwSignal<Option<String>>,
@@ -118,6 +121,7 @@ impl Ui {
             reopened: RwSignal::new(0),
             list_open: RwSignal::new(false),
             diff_path: RwSignal::new(None),
+            aside_diff: RwSignal::new(None),
             terminal_id: RwSignal::new(None),
             sessions_pane: RwSignal::new(SessionsPane::Chat),
             inbox_id: RwSignal::new(None),
@@ -205,6 +209,7 @@ impl Ui {
     pub fn reset_for_host_switch(&self) {
         self.selected.set(None);
         self.diff_path.set(None);
+        self.aside_diff.set(None);
         self.terminal_id.set(None);
         self.sessions_pane.set(SessionsPane::Chat);
         self.inbox_id.set(None);
