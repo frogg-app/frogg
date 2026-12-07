@@ -1088,6 +1088,12 @@ pub struct PluginsGetContributionsResponsePayloadContributionsItemThemesItem {
     pub terminal: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub css: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub components: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layouts: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub density: Option<PluginsGetContributionsResponsePayloadContributionsItemThemesItemDensity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1096,6 +1102,16 @@ pub enum PluginsGetContributionsResponsePayloadContributionsItemThemesItemScheme
     Dark,
     #[serde(rename = "light")]
     Light,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PluginsGetContributionsResponsePayloadContributionsItemThemesItemDensity {
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(rename = "comfortable")]
+    Comfortable,
+    #[serde(rename = "airy")]
+    Airy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
