@@ -677,20 +677,28 @@ pub fn SessionList() -> impl IntoView {
                 if m.with(|m| m.total == 0) {
                     return view! { <Empty name=name() chats=chats() all=scope() == "all" /> }.into_any();
                 }
+                // Separate-by-host rebuilds only when the layout changes, not on every agent tick:
+                // rows read their live state from `m` themselves.
+                let shape = Memo::new(move |_| m.with(|m| m.sections.as_ref().map(|secs| secs.iter().map(section_key).collect::<Vec<_>>())));
                 view! {
                     <Show when=move || !chats()>
                         <summary::StatusSummary counts=Signal::derive(move || m.with(|m| m.counts.clone())) />
-                        {move || {
-                            let ids: Vec<String> = m.with(|m| m.groups.iter().flat_map(|g| g.list.iter()).filter(|x| x.host.is_none()).map(|x| x.s.agent.id.clone()).collect());
-                            let n = list::subwork::running_in(&ids);
-                            (n > 0).then(|| view! {
-                                <div class="sub-caption m-enter">
-                                    <span class="sub-chip-mark"></span>
-                                    <span class="t-mono sub-caption-n">{n}</span>
-                                    <span class="sub-caption-t">{if n == 1 { "sub-process running" } else { "sub-processes running" }}</span>
-                                </div>
-                            })
-                        }}
+                        // A memo so agent ticks that leave the count alone don't rebuild (and re-animate) the caption.
+                        {
+                            let running = Memo::new(move |_| {
+                                let ids: Vec<String> = m.with(|m| m.groups.iter().flat_map(|g| g.list.iter()).filter(|x| x.host.is_none()).map(|x| x.s.agent.id.clone()).collect());
+                                list::subwork::running_in(&ids)
+                            });
+                            view! {
+                                <Show when=move || running.get() != 0>
+                                    <div class="sub-caption m-enter">
+                                        <span class="sub-chip-mark"></span>
+                                        <span class="t-mono sub-caption-n">{move || running.get()}</span>
+                                        <span class="sub-caption-t">{move || if running.get() == 1 { "sub-process running" } else { "sub-processes running" }}</span>
+                                    </div>
+                                </Show>
+                            }
+                        }
                     </Show>
                     <div class="slist-filter cut" style="--c:5px">
                         <input
@@ -709,7 +717,7 @@ pub fn SessionList() -> impl IntoView {
                         {move || crate::state::keymap::hint(crate::state::keymap::Action::FilterSessions).map(|k| view! { <span class="t-mono kbd">{k}</span> })}
                     </div>
                     <div class="panel-scroll">
-                        {move || match m.with(|m| m.sections.clone()) {
+                        {move || match { shape.track(); m.with_untracked(|m| m.sections.clone()) } {
                             Some(secs) => view! {
                                 <AttentionView m=m on_menu=on_menu />
                                 {secs
@@ -743,6 +751,10 @@ pub fn SessionList() -> impl IntoView {
             <sheets::SessionSheets />
         </div>
     }
+}
+
+fn section_key(s: &Section) -> (String, String, usize, Vec<(String, String)>) {
+    (s.key.clone(), s.name.clone(), s.count, s.groups.iter().map(group_key).collect())
 }
 
 fn group_key(g: &Group) -> (String, String) {
