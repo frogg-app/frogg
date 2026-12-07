@@ -515,6 +515,7 @@ import type {
   AgentProviderNotice,
   ToolCallDetail,
   ToolCallTimelineItem,
+  AgentSessionUsage,
   AgentUsage,
   JsonValue,
 } from "./agent-types.js";
@@ -678,6 +679,14 @@ const AgentUsageSchema: z.ZodType<AgentUsage> = z.object({
   totalCostUsd: z.number().optional(),
   contextWindowMaxTokens: z.number().optional(),
   contextWindowUsedTokens: z.number().optional(),
+});
+
+const AgentSessionUsageSchema: z.ZodType<AgentSessionUsage> = z.object({
+  inputTokens: z.number(),
+  cachedInputTokens: z.number(),
+  outputTokens: z.number(),
+  totalCostUsd: z.number().optional(),
+  turns: z.number(),
 });
 
 const McpStdioServerConfigSchema = z.object({
@@ -1180,6 +1189,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   persistence: AgentPersistenceHandleSchema.nullable(),
   runtimeInfo: AgentRuntimeInfoSchema.optional(),
   lastUsage: AgentUsageSchema.optional(),
+  // COMPAT(agentSessionUsage): the session's running totals across turns.
+  sessionUsage: AgentSessionUsageSchema.optional(),
   // COMPAT(lastUsageAt): added in v1.5.44. When `lastUsage` was reported, i.e.
   // when the provider last sent this conversation's context to the model.
   // Unlike `updatedAt` it is not bumped by restarts, reloads or metadata edits,

@@ -2358,6 +2358,35 @@
                                 "css": {
                                   "type": "string",
                                   "maxLength": 65536
+                                },
+                                "components": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 48,
+                                    "pattern": "^[A-Za-z0-9_.-]+$"
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 32
+                                  }
+                                },
+                                "layouts": {
+                                  "maxItems": 8,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 32
+                                  }
+                                },
+                                "density": {
+                                  "type": "string",
+                                  "enum": [
+                                    "compact",
+                                    "comfortable",
+                                    "airy"
+                                  ]
                                 }
                               },
                               "required": [
@@ -5819,6 +5848,33 @@
                               },
                               "additionalProperties": false
                             },
+                            "sessionUsage": {
+                              "type": "object",
+                              "properties": {
+                                "inputTokens": {
+                                  "type": "number"
+                                },
+                                "cachedInputTokens": {
+                                  "type": "number"
+                                },
+                                "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
+                                },
+                                "turns": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "inputTokens",
+                                "cachedInputTokens",
+                                "outputTokens",
+                                "turns"
+                              ],
+                              "additionalProperties": false
+                            },
                             "lastUsageAt": {
                               "type": [
                                 "string",
@@ -7145,6 +7201,33 @@
                               "type": "number"
                             }
                           },
+                          "additionalProperties": false
+                        },
+                        "sessionUsage": {
+                          "type": "object",
+                          "properties": {
+                            "inputTokens": {
+                              "type": "number"
+                            },
+                            "cachedInputTokens": {
+                              "type": "number"
+                            },
+                            "outputTokens": {
+                              "type": "number"
+                            },
+                            "totalCostUsd": {
+                              "type": "number"
+                            },
+                            "turns": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "inputTokens",
+                            "cachedInputTokens",
+                            "outputTokens",
+                            "turns"
+                          ],
                           "additionalProperties": false
                         },
                         "lastUsageAt": {
@@ -13442,6 +13525,33 @@
                               },
                               "additionalProperties": false
                             },
+                            "sessionUsage": {
+                              "type": "object",
+                              "properties": {
+                                "inputTokens": {
+                                  "type": "number"
+                                },
+                                "cachedInputTokens": {
+                                  "type": "number"
+                                },
+                                "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
+                                },
+                                "turns": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "inputTokens",
+                                "cachedInputTokens",
+                                "outputTokens",
+                                "turns"
+                              ],
+                              "additionalProperties": false
+                            },
                             "lastUsageAt": {
                               "type": [
                                 "string",
@@ -19089,6 +19199,33 @@
                           },
                           "additionalProperties": false
                         },
+                        "sessionUsage": {
+                          "type": "object",
+                          "properties": {
+                            "inputTokens": {
+                              "type": "number"
+                            },
+                            "cachedInputTokens": {
+                              "type": "number"
+                            },
+                            "outputTokens": {
+                              "type": "number"
+                            },
+                            "totalCostUsd": {
+                              "type": "number"
+                            },
+                            "turns": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "inputTokens",
+                            "cachedInputTokens",
+                            "outputTokens",
+                            "turns"
+                          ],
+                          "additionalProperties": false
+                        },
                         "lastUsageAt": {
                           "type": [
                             "string",
@@ -20200,6 +20337,33 @@
                                     "type": "number"
                                   }
                                 },
+                                "additionalProperties": false
+                              },
+                              "sessionUsage": {
+                                "type": "object",
+                                "properties": {
+                                  "inputTokens": {
+                                    "type": "number"
+                                  },
+                                  "cachedInputTokens": {
+                                    "type": "number"
+                                  },
+                                  "outputTokens": {
+                                    "type": "number"
+                                  },
+                                  "totalCostUsd": {
+                                    "type": "number"
+                                  },
+                                  "turns": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "inputTokens",
+                                  "cachedInputTokens",
+                                  "outputTokens",
+                                  "turns"
+                                ],
                                 "additionalProperties": false
                               },
                               "lastUsageAt": {
@@ -21481,6 +21645,33 @@
                                     "type": "number"
                                   }
                                 },
+                                "additionalProperties": false
+                              },
+                              "sessionUsage": {
+                                "type": "object",
+                                "properties": {
+                                  "inputTokens": {
+                                    "type": "number"
+                                  },
+                                  "cachedInputTokens": {
+                                    "type": "number"
+                                  },
+                                  "outputTokens": {
+                                    "type": "number"
+                                  },
+                                  "totalCostUsd": {
+                                    "type": "number"
+                                  },
+                                  "turns": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "inputTokens",
+                                  "cachedInputTokens",
+                                  "outputTokens",
+                                  "turns"
+                                ],
                                 "additionalProperties": false
                               },
                               "lastUsageAt": {
@@ -24614,6 +24805,33 @@
                               },
                               "additionalProperties": false
                             },
+                            "sessionUsage": {
+                              "type": "object",
+                              "properties": {
+                                "inputTokens": {
+                                  "type": "number"
+                                },
+                                "cachedInputTokens": {
+                                  "type": "number"
+                                },
+                                "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
+                                },
+                                "turns": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "inputTokens",
+                                "cachedInputTokens",
+                                "outputTokens",
+                                "turns"
+                              ],
+                              "additionalProperties": false
+                            },
                             "lastUsageAt": {
                               "type": [
                                 "string",
@@ -25767,6 +25985,33 @@
                                   "type": "number"
                                 }
                               },
+                              "additionalProperties": false
+                            },
+                            "sessionUsage": {
+                              "type": "object",
+                              "properties": {
+                                "inputTokens": {
+                                  "type": "number"
+                                },
+                                "cachedInputTokens": {
+                                  "type": "number"
+                                },
+                                "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
+                                },
+                                "turns": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "inputTokens",
+                                "cachedInputTokens",
+                                "outputTokens",
+                                "turns"
+                              ],
                               "additionalProperties": false
                             },
                             "lastUsageAt": {
@@ -34786,6 +35031,33 @@
                               },
                               "additionalProperties": false
                             },
+                            "sessionUsage": {
+                              "type": "object",
+                              "properties": {
+                                "inputTokens": {
+                                  "type": "number"
+                                },
+                                "cachedInputTokens": {
+                                  "type": "number"
+                                },
+                                "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
+                                },
+                                "turns": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "inputTokens",
+                                "cachedInputTokens",
+                                "outputTokens",
+                                "turns"
+                              ],
+                              "additionalProperties": false
+                            },
                             "lastUsageAt": {
                               "type": [
                                 "string",
@@ -35912,6 +36184,33 @@
                                 "type": "number"
                               }
                             },
+                            "additionalProperties": false
+                          },
+                          "sessionUsage": {
+                            "type": "object",
+                            "properties": {
+                              "inputTokens": {
+                                "type": "number"
+                              },
+                              "cachedInputTokens": {
+                                "type": "number"
+                              },
+                              "outputTokens": {
+                                "type": "number"
+                              },
+                              "totalCostUsd": {
+                                "type": "number"
+                              },
+                              "turns": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "inputTokens",
+                              "cachedInputTokens",
+                              "outputTokens",
+                              "turns"
+                            ],
                             "additionalProperties": false
                           },
                           "lastUsageAt": {
@@ -43146,6 +43445,33 @@
                                   "type": "number"
                                 }
                               },
+                              "additionalProperties": false
+                            },
+                            "sessionUsage": {
+                              "type": "object",
+                              "properties": {
+                                "inputTokens": {
+                                  "type": "number"
+                                },
+                                "cachedInputTokens": {
+                                  "type": "number"
+                                },
+                                "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
+                                },
+                                "turns": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "inputTokens",
+                                "cachedInputTokens",
+                                "outputTokens",
+                                "turns"
+                              ],
                               "additionalProperties": false
                             },
                             "lastUsageAt": {
