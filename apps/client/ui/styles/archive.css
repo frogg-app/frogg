@@ -419,7 +419,7 @@
   padding: 8px 10px 8px 14px;
   background: var(--panel);
   border: var(--bw) solid var(--line2);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--elev-2);
   clip-path: polygon(
     0 0,
     calc(100% - 10px) 0,

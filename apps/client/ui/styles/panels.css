@@ -1242,7 +1242,7 @@
 }
 .ci-seg.proj,
 .ci-key.proj {
-  border: 1px dashed var(--line2);
+  border: 1px solid var(--line2);
   background: transparent;
 }
 .ci-seg.proj.gate {

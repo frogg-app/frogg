@@ -174,7 +174,7 @@
   padding: 0 8px 0 10px;
   background: var(--bg);
   border: var(--bw) solid var(--line);
-  transition: border-color var(--dur-fast, 120ms) ease;
+  transition: border-color calc(var(--dur-fast, 120ms) * var(--motion)) var(--ease);
 }
 .fb-filter.f,
 .fb-filter:focus-within {
@@ -266,7 +266,7 @@
   opacity: 0;
   padding: 2px;
   color: var(--faint);
-  transition: opacity var(--dur-fast, 120ms) ease;
+  transition: opacity calc(var(--dur-fast, 120ms) * var(--motion)) var(--ease);
 }
 .fb-row:hover .fb-go,
 .fb-row.on .fb-go,
