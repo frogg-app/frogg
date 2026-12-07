@@ -2138,6 +2138,8 @@ pub struct HubExecutionAgentUpdatePayloadAgent {
     pub runtime_info: Option<HubExecutionAgentUpdatePayloadAgentRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<HubExecutionAgentUpdatePayloadAgentLastUsage>,
+    #[serde(rename = "sessionUsage", skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<HubExecutionAgentUpdatePayloadAgentSessionUsage>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -2619,6 +2621,19 @@ pub struct HubExecutionAgentUpdatePayloadAgentLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HubExecutionAgentUpdatePayloadAgentSessionUsage {
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+    pub turns: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4612,6 +4627,8 @@ pub struct AgentStatusPayloadInfo {
     pub runtime_info: Option<AgentStatusPayloadInfoRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<AgentStatusPayloadInfoLastUsage>,
+    #[serde(rename = "sessionUsage", skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<AgentStatusPayloadInfoSessionUsage>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -5095,6 +5112,19 @@ pub struct AgentStatusPayloadInfoLastUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentStatusPayloadInfoSessionUsage {
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+    pub turns: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponse {
     pub payload: FetchAgentsResponsePayload,
 }
@@ -5163,6 +5193,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgent {
     pub runtime_info: Option<FetchAgentsResponsePayloadEntriesItemAgentRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<FetchAgentsResponsePayloadEntriesItemAgentLastUsage>,
+    #[serde(rename = "sessionUsage", skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<FetchAgentsResponsePayloadEntriesItemAgentSessionUsage>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -5650,6 +5682,19 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgentLastUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemAgentSessionUsage {
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+    pub turns: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FetchAgentsResponsePayloadEntriesItemProject {
     #[serde(rename = "projectKey")]
     pub project_key: String,
@@ -5799,6 +5844,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgent {
     pub runtime_info: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentLastUsage>,
+    #[serde(rename = "sessionUsage", skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentSessionUsage>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -6287,6 +6334,19 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentSessionUsage {
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+    pub turns: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7233,6 +7293,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItem {
     pub runtime_info: Option<ClearAgentAttentionResponsePayloadAgentsItemRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<ClearAgentAttentionResponsePayloadAgentsItemLastUsage>,
+    #[serde(rename = "sessionUsage", skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<ClearAgentAttentionResponsePayloadAgentsItemSessionUsage>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -7718,6 +7780,19 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItemLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClearAgentAttentionResponsePayloadAgentsItemSessionUsage {
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+    pub turns: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
