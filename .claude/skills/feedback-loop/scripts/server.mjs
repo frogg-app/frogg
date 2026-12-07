@@ -107,7 +107,7 @@ function postFeedback(req, res) {
     if (!text && !atts.length) return send(res, 400, { error: "Empty feedback." });
     if (text.length > MAX_TEXT) return send(res, 400, { error: `Keep it under ${MAX_TEXT} characters.` });
     let items; try { const d = JSON.parse(readJ("items.json")); items = Array.isArray(d) ? d : d.items } catch { items = [] }
-    if (!items.some(x => String(x.id) === itemId)) return send(res, 400, { error: "Unknown item." });
+    if (itemId !== "lead" && !items.some(x => String(x.id) === itemId)) return send(res, 400, { error: "Unknown item." });
     const p = execFile("python3", [path.join(TOOLS, "feedback.py"), "add"], { timeout: 10000, env: { ...process.env, FB_ATTACHMENTS: JSON.stringify(atts), FEEDBACK_JSON: path.join(ROOT, "feedback.json") } }, (err, out) => {
       if (err) { log("add failed", err.message); return send(res, 500, { error: "Could not save." }) }
       log("feedback", itemId, ip); send(res, 200, { ok: true, entry: JSON.parse(out) }); push("feedback.json");
@@ -142,6 +142,17 @@ http.createServer((req, res) => {
     execFile("python3", [path.join(TOOLS, "items.py"), "status", dn[1], "done", "marked done by reviewer"], { timeout: 10000, env: { ...process.env, FB_ACTOR: "reviewer", ITEMS_JSON: path.join(ROOT, "items.json") } }, err => {
       if (err) return send(res, 500, { error: "Could not save." });
       log("done", dn[1], ip); send(res, 200, { ok: true }); push("items.json");
+    });
+    return;
+  }
+  const la = u.match(/^\/api\/lead\/action\/(a[0-9a-f]{8})\/(confirm|cancel)$/);
+  if (la && req.method === "POST") {
+    const ip = clientIp(req);
+    if (limited("post:" + ip, 10, 60e3)) return send(res, 429, { error: "Too many requests." });
+    const env = { ...process.env, FB_ACTOR: "reviewer", FEEDBACK_JSON: path.join(ROOT, "feedback.json") };
+    execFile("python3", [path.join(TOOLS, "feedback.py"), "decide", la[1], la[2] === "confirm" ? "confirmed" : "cancelled"], { timeout: 10000, env }, (err, out, eo) => {
+      if (err) return send(res, /no action/.test(eo) ? 404 : 409, { error: String(eo || "").trim().slice(0, 120) || "Could not save." });
+      log("lead action", la[1], la[2], ip); send(res, 200, { ok: true }); push("feedback.json");
     });
     return;
   }

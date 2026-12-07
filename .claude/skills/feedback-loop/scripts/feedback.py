@@ -6,6 +6,8 @@
   feedback.py approve <fid> [note]     (reviewer only, via the page: In review -> addressed)
   feedback.py addressed ...            (agents: treated as review; only FB_ACTOR=reviewer may mark addressed)
   feedback.py msg <fid> <reviewer|agent> <author> <text>   (reviewer msg on addressed/failed reopens it)
+  feedback.py action <fid> <author> '<json {title,details,items}>'   (lead proposes an action card; prints action id)
+  feedback.py decide <actionId> <confirmed|cancelled>   (reviewer only, via the page)
   feedback.py forwarded <fid>          (mark reviewer messages as delivered to an agent)
   feedback.py list [itemId]
 """
@@ -90,6 +92,33 @@ with open(F + '.lock', 'a') as lk:
                 msgs.insert(len(msgs) - 1, {'role': 'reviewer', 'author': 'status', 'status': 'changes', 'text': 'Changes requested' if cr else 'Reopened', 'at': t})
         else: msgs.append(m)
         out = {'entry': out['id'], 'message': m}
+    elif cmd == 'action':
+        if len(a) < 3: die(__doc__)
+        out = next((x for x in fb if x['id'] == a[0]), None)
+        if not out: die(f'no feedback {a[0]}')
+        spec = json.loads(a[2]); t = now(); aid = 'a' + secrets.token_hex(4)
+        act = {'id': aid, 'title': str(spec.get('title', ''))[:200], 'details': str(spec.get('details', ''))[:4000],
+               'items': [str(i) for i in (spec.get('items') or [])][:100], 'state': 'proposed', 'proposedAt': t}
+        if not act['title']: die('action needs a title')
+        out.setdefault('messages', []).append({'role': 'agent', 'author': a[1][:60] or 'Lead', 'text': '', 'at': t, 'action': act})
+        out = {'entry': out['id'], 'action': act}
+    elif cmd == 'decide':
+        if not REVIEWER: die('decide is reviewer-only')
+        if len(a) < 2 or a[1] not in ('confirmed', 'cancelled'): die(__doc__)
+        hit = None
+        for x in fb:
+            for m in x.get('messages', []):
+                if (m.get('action') or {}).get('id') == a[0]: hit = (x, m)
+        if not hit: die(f'no action {a[0]}')
+        x, m = hit; act = m['action']
+        if act['state'] != 'proposed': die(f'action already {act["state"]}')
+        t = now(); act['state'] = a[1]; act['decidedAt'] = t
+        x['messages'].append({'role': 'reviewer', 'author': 'reviewer', 'text': f'{"Confirmed" if a[1] == "confirmed" else "Cancelled"} action {act["id"]}: {act["title"]}', 'at': t, 'forwarded': False, 'decision': {'id': act['id'], 'state': a[1]}})
+        out = {'entry': x['id'], 'action': act}
+    elif cmd == 'action-state':
+        hit = [m['action'] for x in fb for m in x.get('messages', []) if (m.get('action') or {}).get('id') == a[0]]
+        if not hit: die(f'no action {a[0]}')
+        print(json.dumps(hit[0])); sys.exit(0)
     elif cmd == 'forwarded':
         out = next((x for x in fb if x['id'] == a[0]), None)
         if not out: die(f'no feedback {a[0]}')
