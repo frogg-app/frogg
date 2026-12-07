@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::components::{
     use_presence, Button, ButtonKind, Ico, Icon, ModelPicker, Seg, Select, SelectOption,
+    ThinkingSwitch,
 };
 use crate::native::{self, PickedFile};
 use crate::state::projects::{self, build, conv, err, Project};
@@ -1938,7 +1939,12 @@ fn AgentChips(f: Form) -> impl IntoView {
         </div>
         <Show when=move || !models().is_empty()>
             <div class="ns-chip-sel model" title="Model">
-                {move || view! { <ModelPicker groups=vec![(f.entry().map(|e| e.name()).unwrap_or_default(), models())] value=opt_signal(f.model) on_change=opt_set(f.model) chip=true /> }}
+                {move || {
+                    // "Extended thinking" sets the same level as the Thinking chip.
+                    let default = f.model_info().and_then(|m| m.default_thinking_option_id);
+                    let think = ThinkingSwitch::new(&thinking(), default.as_deref(), opt_signal(f.thinking), thinking_set(f));
+                    view! { <ModelPicker groups=vec![(f.entry().map(|e| e.name()).unwrap_or_default(), models())] value=opt_signal(f.model) on_change=opt_set(f.model) chip=true thinking=think /> }
+                }}
             </div>
         </Show>
         <Show when=move || !modes().is_empty()>

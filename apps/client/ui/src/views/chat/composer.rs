@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 
 use super::chips::{AccountChip, ProviderChip};
 use super::{client_or_toast, composer_size, session_menu, session_state, toast_err};
-use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption};
+use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption, ThinkingSwitch};
 use crate::native::PickedFile;
 use crate::shell::toast::ToastKind;
 use crate::state::timeline::{sent, Entry};
@@ -1199,6 +1199,28 @@ fn info_toast(title: &str, detail: String) {
         .push(crate::shell::toast::Toast::new(ToastKind::Info, title.to_owned()).detail(detail));
 }
 
+/// Applies a thinking level to the session `id`, telling the user what the provider made of it.
+fn set_thinking(id: String) -> Callback<String> {
+    Callback::new(move |v: String| {
+        let Some(c) = client_or_toast() else { return };
+        let id = id.clone();
+        spawn_local(async move {
+            match c.set_agent_thinking_option(&id, Some(&v)).await {
+                Ok(notice) => {
+                    if let Some(m) = notice
+                        .as_ref()
+                        .and_then(|n| n.get("message"))
+                        .and_then(Value::as_str)
+                    {
+                        info_toast("Thinking level", m.to_owned());
+                    }
+                }
+                Err(e) => toast_err("Could not change thinking level", e),
+            }
+        });
+    })
+}
+
 /// Model, thinking and mode pickers for the live session, fed by the host's provider snapshot.
 #[component]
 fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
@@ -1248,12 +1270,26 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
         }
         let id = a.id.clone();
         let group = crate::state::config::provider_label(&a.provider);
+        // "Extended thinking": the same setting as the Thinking chip, when the model's levels
+        // include an off to switch with.
+        let def = model_def(&defs, model.get().as_deref());
+        let thinking = def.and_then(|d| {
+            let levels = options_of(d.get("thinkingOptions")?.as_array()?);
+            let current = thinking_id(&a.raw, Some(d)).unwrap_or_default();
+            ThinkingSwitch::new(
+                &levels,
+                opt_str(d, "defaultThinkingOptionId").as_deref(),
+                Signal::stored(current),
+                set_thinking(id.clone()),
+            )
+        });
         Some(view! {
             <ModelPicker
                 groups=vec![(group, options)]
                 value=shown
                 placeholder="default model"
                 chip=true
+                thinking=thinking
                 on_change=Callback::new(move |v: String| {
                     let Some(c) = client_or_toast() else { return };
                     let id = id.clone();
@@ -1282,24 +1318,7 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
                 value=current
                 placeholder="thinking"
                 chip=true
-                on_change=Callback::new(move |v: String| {
-                    let Some(c) = client_or_toast() else { return };
-                    let id = id.clone();
-                    spawn_local(async move {
-                        match c.set_agent_thinking_option(&id, Some(&v)).await {
-                            Ok(notice) => {
-                                if let Some(m) = notice
-                                    .as_ref()
-                                    .and_then(|n| n.get("message"))
-                                    .and_then(Value::as_str)
-                                {
-                                    info_toast("Thinking level", m.to_owned());
-                                }
-                            }
-                            Err(e) => toast_err("Could not change thinking level", e),
-                        }
-                    });
-                })
+                on_change=set_thinking(id)
             />
         })
     };

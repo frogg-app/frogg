@@ -530,6 +530,12 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
 // Desktop new-session pickers are chips under the prompt, each titled by what it picks.
 async function chip(page: Page, title: string, option: string) {
   await page.locator(`.ns-chip-sel[title="${title}"] [aria-haspopup="listbox"]`).first().click();
+  // The model picker lists its first models; "More models" shows the rest.
+  await page.getByRole("option").first().waitFor({ timeout: STEP_TIMEOUT });
+  const more = page.locator(".model-menu .model-more");
+  if (!(await page.getByRole("option", { name: option }).count()) && (await more.count())) {
+    await more.first().click();
+  }
   await page.getByRole("option", { name: option }).first().click();
 }
 
