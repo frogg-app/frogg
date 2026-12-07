@@ -263,16 +263,37 @@ async function sessionRow(page: Page, title: string) {
   return row.first();
 }
 
+/** Opens a focus layout's drawer when the column is not on screen. */
+async function showColumn(page: Page) {
+  await page.waitForTimeout(250); // let a closing drawer finish
+  if (await page.locator(".snav, .col-search, .side").filter({ visible: true }).count()) return;
+  const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
+  if (await toggle.count()) await toggle.first().click();
+}
+
 /** A rail tool, or the phone tab bar's equivalent. */
 async function openTool(page: Page, label: string) {
-  const direct = page.locator(`[aria-label="${label}"]`);
+  const direct = page.locator(`[aria-label="${label}"]`).filter({ visible: true });
   // Wait for the shell (after a reload nothing is mounted yet): a rail/tab item, the sidebar
-  // head or the column's palette search.
+  // head, the column's palette search, or the toggle of a focus layout's drawer.
+  const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
   await page
-    .locator(`[aria-label="${label}"], .snav, .col-search`)
+    .locator(`[aria-label="${label}"], .snav, .col-search, [aria-label="Show sidebar"]`)
     .filter({ visible: true })
     .first()
     .waitFor({ timeout: STEP_TIMEOUT });
+  if (
+    !(await page.locator(".snav, .col-search").filter({ visible: true }).count()) &&
+    !(await direct.count()) &&
+    (await toggle.count())
+  ) {
+    await toggle.first().click();
+    await page
+      .locator(".snav, .col-search")
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout: STEP_TIMEOUT });
+  }
   if (await direct.count()) {
     await direct.first().click();
     return;
@@ -423,10 +444,19 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
 
   await step(page, "settings", async () => {
     await openTool(page, "Settings");
-    const items = page.locator(".set-nav-item");
+    const items = page.locator(".set-nav-item").filter({ visible: true });
+    // Focus layouts keep the settings nav in the drawer, which closes when a page opens.
+    const showNav = async () => {
+      await page.waitForTimeout(250); // let a closing drawer finish
+      if (await items.count()) return;
+      const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
+      if (await toggle.count()) await toggle.first().click();
+    };
+    await showNav();
     await items.first().waitFor({ timeout: STEP_TIMEOUT });
     const n = await items.count();
     for (let i = 0; i < n; i++) {
+      await showNav();
       const item = items.nth(i);
       stepName = `settings: ${(await item.innerText()).trim()}`;
       await item.click();
@@ -509,6 +539,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
   });
 
   await step(page, "files search", async () => {
+    await showColumn(page);
     await page.getByRole("button", { name: "Search files", exact: true }).click();
     await page.getByRole("textbox", { name: "Search files" }).fill("READ");
     await page.locator(".pn-search-count").waitFor({ timeout: STEP_TIMEOUT });
