@@ -903,6 +903,49 @@ pub struct ThemeSpec {
     pub terminal: BTreeMap<String, String>,
     #[serde(default)]
     pub css: String,
+    /// Contract v2: component variants by attribute (`"button": "hairline"`, `"toolRow": "line"`).
+    /// Unknown names or values are ignored; the `extends` theme's value stands.
+    #[serde(default)]
+    pub components: BTreeMap<String, String>,
+    /// Registered layout ids the theme offers, its default first. Unknown ids are dropped; none
+    /// left means the `extends` theme's layouts.
+    #[serde(default)]
+    pub layouts: Vec<String>,
+    /// Base density (`compact` | `comfortable` | `airy`); the user's pref still wins.
+    #[serde(default)]
+    pub density: Option<String>,
+}
+
+/// The look for a contributed theme: `base`'s, with the spec's valid choices over it.
+pub fn spec_look(base: Look, spec: &ThemeSpec) -> Look {
+    let mut components = base.components;
+    for (k, v) in &spec.components {
+        components.set(k, v);
+    }
+    let layouts: Vec<&'static str> = spec
+        .layouts
+        .iter()
+        .filter_map(|l| super::layouts::find_layout(l))
+        .map(|l| l.id)
+        .fold(Vec::new(), |mut acc, id| {
+            if !acc.contains(&id) {
+                acc.push(id);
+            }
+            acc
+        });
+    Look {
+        components,
+        density: spec
+            .density
+            .as_deref()
+            .and_then(Density::parse)
+            .unwrap_or(base.density),
+        layouts: if layouts.is_empty() {
+            base.layouts
+        } else {
+            Box::leak(layouts.into_boxed_slice())
+        },
+    }
 }
 
 /// Max raw CSS a contributed theme may carry.
@@ -984,7 +1027,7 @@ pub fn register(owner: &str, spec: &ThemeSpec) -> Option<String> {
         } else {
             css
         },
-        look: base.look,
+        look: spec_look(base.look, spec),
     }));
     EXTRA.with(|e| {
         let mut e = e.borrow_mut();
@@ -1203,6 +1246,9 @@ mod tests {
             syntax: BTreeMap::new(),
             terminal: BTreeMap::new(),
             css: ":root[data-theme=\"acme.paper\"] .tool { border-width: 2px; }".into(),
+            components: BTreeMap::new(),
+            layouts: Vec::new(),
+            density: None,
         };
         let id = register("acme", &spec).unwrap();
         assert_eq!(id, "acme.paper");
@@ -1227,6 +1273,45 @@ mod tests {
         assert!(register("bad owner", &spec).is_none());
         retain_registered(&[]);
         assert_eq!(find_theme(&id).id, "material");
+    }
+
+    #[test]
+    fn contributed_look_validates_against_the_enums() {
+        let spec: ThemeSpec = serde_json::from_value(serde_json::json!({
+            "id": "slate",
+            "label": "Slate",
+            "extends": "claude",
+            "components": { "button": "ghost", "toolRow": "neon", "bogus": "x" },
+            "layouts": ["focus", "nope", "focus", "rail"],
+            "density": "airy"
+        }))
+        .unwrap();
+        let look = spec_look(CLAUDE.look, &spec);
+        assert_eq!(look.components.button, ButtonVariant::Ghost);
+        // Invalid values fall back to the extended theme's.
+        assert_eq!(look.components.tool_row, ToolRow::Compact);
+        assert_eq!(look.layouts, &["focus", "rail"]);
+        assert_eq!(look.density, Density::Airy);
+        let bare: ThemeSpec =
+            serde_json::from_value(serde_json::json!({ "id": "x", "label": "X" })).unwrap();
+        assert_eq!(spec_look(MATERIAL.look, &bare), MATERIAL.look);
+    }
+
+    #[test]
+    fn builtin_layouts_are_registered() {
+        for t in THEMES {
+            assert!(!t.look.layouts.is_empty(), "{}", t.id);
+            for l in t.look.layouts {
+                assert!(
+                    super::super::layouts::find_layout(l).is_some(),
+                    "{} offers {l}",
+                    t.id
+                );
+            }
+        }
+        assert_eq!(CLEAN.look.layouts, &["rail", "palette"]);
+        assert_eq!(CLAUDE.look.layouts, &["sidebar", "focus"]);
+        assert_eq!(MATERIAL.look.layouts, &["classic"]);
     }
 
     fn lum(hex: &str) -> f64 {
