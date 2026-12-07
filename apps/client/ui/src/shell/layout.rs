@@ -295,7 +295,23 @@ pub fn Shell() -> impl IntoView {
                         {move || {
                             let f = frame.get();
                             if full.get() {
-                                view! { <div class="fill full">{side}</div> }.into_any()
+                                // A full-window tool keeps the layout's way out: the rail, else
+                                // the column's nav (with no panel), else the drawer toggle.
+                                let nav_only = move || view! { <div class="fill"></div> }.into_any();
+                                view! {
+                                    {(!f.rail && f.column).then(|| view! {
+                                        <div class="side" class:tablet=tablet>{parts(f, nav_only())}</div>
+                                    })}
+                                    <div class="fill full rel">
+                                        {(!f.rail && !f.column).then(|| view! { <DrawerToggle /> })}
+                                        {side}
+                                        {move || (!f.rail && !f.column && ui.list_open.get()).then(|| view! {
+                                            <div class="scrim m-fade-in" on:click=move |_| ui.list_open.set(false)></div>
+                                            <div class="side drawer">{parts(f, nav_only())}</div>
+                                        })}
+                                    </div>
+                                }
+                                .into_any()
                             } else if f.column {
                                 view! {
                                     <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>

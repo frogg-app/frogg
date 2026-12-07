@@ -513,3 +513,70 @@
 :root[data-sessions="overlay"] .chat:not(.phone) .chat-sub {
   left: 56px;
 }
+
+/* ================= Model picker menu sizing ================= */
+.select-menu.model-menu {
+  width: max-content;
+  min-width: 240px;
+  max-width: min(var(--model-menu-w, 340px), 92vw);
+}
+.select-menu.model-menu .mrow-desc {
+  white-space: normal;
+}
+:root[data-select-menu="cards"] .select-menu.model-menu {
+  width: var(--model-menu-w, 320px);
+}
+
+/* ================= Menus under rounded shapes ================= */
+:root:is([data-shape="round"], [data-shape="pill"]) .floating:not(.as-sheet) {
+  border-radius: var(--r-menu);
+  padding: 5px;
+  border-color: var(--line2);
+}
+:root:is([data-shape="round"], [data-shape="pill"]) .floating:not(.as-sheet) :is(.opt, .menu-item) {
+  border-radius: var(--r-row);
+}
+:root[data-row-hover="wash"] .floating :is(.opt, .menu-item):hover {
+  background: var(--wash2);
+}
+/* cards: the title over a quiet description, the check at the right in the accent. */
+:root[data-select-menu="cards"] .model-menu {
+  padding: 6px;
+}
+:root[data-select-menu="cards"] .model-menu .opt {
+  padding: 10px 12px;
+  gap: 12px;
+}
+:root[data-select-menu="cards"] .model-menu .menu-label {
+  font-weight: 500;
+  font-size: calc(14px * var(--text-scale));
+}
+:root[data-select-menu="cards"] .model-menu .mrow-desc {
+  color: var(--faint);
+  font-size: calc(12.5px * var(--text-scale));
+  margin-top: 1px;
+}
+:root[data-select-menu="cards"] .model-menu .ico {
+  color: var(--cyan);
+}
+/* grouped: small group headings, a search line and the keys footer. */
+:root[data-menu="grouped"] .select-menu .opt-head {
+  font-size: calc(11px * var(--text-scale));
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 8px 8px 4px;
+}
+:root[data-menu="grouped"] .model-menu .opt {
+  padding: 6px 8px;
+  font-size: calc(13px * var(--text-scale));
+}
+/* Text-style selects read in the UI face, not mono. */
+:root[data-select="inline-text"] :is(.select.chip, .model-menu .menu-label) {
+  font-family: var(--font-body);
+}
+/* A grouped one-line list keeps descriptions to a single quiet line. */
+:root[data-menu="grouped"][data-select-menu="list"] .model-menu .mrow-desc {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

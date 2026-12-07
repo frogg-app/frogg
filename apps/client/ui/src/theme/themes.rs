@@ -576,6 +576,7 @@ const CLEAN_LIGHT_TOKENS: Pairs =
 
 /// Clean details: monochrome selection, hairlines only, no stripes.
 const CLEAN_CSS: &str = r#"
+:root[data-theme^="clean"] { --r-menu: 9px; --r-row: 6px; --r-field: 7px; --model-menu-w: 280px; }
 :root[data-theme^="clean"] .btn-bar .btn-stripe { display: none; }
 :root[data-theme^="clean"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }
 :root[data-theme^="clean"] .btn-tint { --cut-bg: var(--accent-container); color: var(--on-accent-container); }
@@ -712,6 +713,11 @@ const CLAUDE_LIGHT_TOKENS: Pairs =
 
 /// Claude details: a soft rounded composer, assistant prose in a serif, quiet selection.
 const CLAUDE_CSS: &str = r#"
+:root[data-theme^="claude"] {
+  --r-menu: 16px; --r-row: 10px; --r-bubble: 18px; --r-composer: 22px; --model-menu-w: 320px;
+  --font-brand: "Tiempos Headline", Georgia, "Times New Roman", serif;
+  --bubble: color-mix(in srgb, var(--text) 7%, var(--bg));
+}
 :root[data-theme^="claude"] .composer-box { --cut-r: 16px; border-radius: 16px; box-shadow: var(--elev-2); }
 :root[data-theme^="claude"] .btn-bar .btn-stripe { display: none; }
 :root[data-theme^="claude"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }

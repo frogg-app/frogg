@@ -320,6 +320,13 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
         Some(list)
     };
     let close = Callback::new(move |_| open.set(None));
+    let sig = Memo::new(move |_| {
+        items().map(|l| {
+            l.iter()
+                .map(|i| (i.label.clone(), i.hint.clone(), i.danger))
+                .collect::<Vec<_>>()
+        })
+    });
     view! {
         <div class="sm-anchor">
             <button
@@ -330,8 +337,10 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                 <Icon ico=Ico::MoreHorizontal size=18.0 />
             </button>
             {move || {
-                // Rebuilt when the session, its operation or the rewind target changes.
-                items().map(|items| view! {
+                // Rebuilt only when what the menu shows changes: an agent update that leaves the
+                // rows alone must not remount an open menu (two would overlap while one exits).
+                sig.track();
+                untrack(items).map(|items| view! {
                     <Menu open=menu on_close=Callback::new(move |_| menu.set(false)) items=items align_right=true />
                 })
             }}
