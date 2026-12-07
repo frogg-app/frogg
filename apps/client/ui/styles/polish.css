@@ -84,3 +84,160 @@
     opacity: 1;
   }
 }
+
+/* ================= Session rows: Clean (rail / palette) and Claude (sidebar) ================= */
+/* Same DOM as every theme (`.srow2`, `.proj-head`, `.sgroup-head`); only the look changes. Rows
+   go to one line inside a project group (the heading names the project); in other groupings
+   the meta line stays. Bracket layouts (classic, split) are untouched. */
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2 {
+  width: calc(100% - 12px);
+  margin: 1px 6px;
+  padding: 6px 8px;
+  border-bottom: 0;
+  border-radius: var(--r-row, 6px);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2.nested {
+  width: calc(100% - 30px);
+  margin-left: 24px;
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2-top {
+  align-items: center;
+  gap: 8px;
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2-glyph {
+  width: 6px;
+  padding-top: 0;
+  align-items: center;
+  justify-content: center;
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2-title {
+  font-weight: 400;
+  font-size: calc(13.5px * var(--text-scale));
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2-meta {
+  margin-left: 14px;
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"])
+  .sgroup:has(> .proj-head)
+  .srow2-meta {
+  display: none;
+}
+/* The status glyph becomes a small dot: grey when idle, the accent with a soft ring while
+   running, amber / coral / mint for needs you / failed / ready. */
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2-glyph .glyph {
+  width: 6px;
+  height: 6px;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  transform: none;
+  animation: none;
+  background: var(--faint);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"])
+  .srow2-glyph
+  .glyph-working {
+  background: var(--cyan);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 22%, transparent);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"])
+  .srow2-glyph
+  .glyph-needs {
+  background: var(--amber);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"])
+  .srow2-glyph
+  .glyph-failed {
+  background: var(--coral);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"])
+  .srow2-glyph
+  .glyph-review {
+  background: var(--mint);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2:hover {
+  background: var(--wash);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"]) .srow2.on {
+  background: var(--wash2);
+}
+:root:is([data-layout="rail"], [data-layout="palette"], [data-nav="sidebar"])
+  .srow2.on
+  .srow2-title {
+  color: var(--text);
+}
+
+/* Clean: dot, title, relative time at the right; projects as small quiet headings. */
+:root:is([data-layout="rail"], [data-layout="palette"]) .srow2-title {
+  color: var(--muted);
+}
+:root:is([data-layout="rail"], [data-layout="palette"]) :is(.proj-head, .sgroup-head) {
+  padding: 12px 14px 4px;
+  gap: 6px;
+}
+:root:is([data-layout="rail"], [data-layout="palette"]) .proj-head .proj-av {
+  display: none;
+}
+:root:is([data-layout="rail"], [data-layout="palette"]) .proj-head .proj-name {
+  font-family: var(--font-body);
+  font-weight: 400;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+:root:is([data-layout="rail"], [data-layout="palette"]) .proj-head .group-count {
+  display: none;
+}
+
+/* Claude: project folder rows, indented titles, a small accent dot at the right while
+   running, the selected row a soft wash. */
+:root[data-nav="sidebar"] .srow2 {
+  padding: 6px 10px;
+  border-radius: 9px;
+}
+:root[data-nav="sidebar"] .sgroup:has(> .proj-head) .srow2 {
+  padding-left: 30px;
+}
+:root[data-nav="sidebar"] .srow2-title {
+  opacity: 0.86;
+}
+:root[data-nav="sidebar"] .srow2.on .srow2-title {
+  opacity: 1;
+}
+:root[data-nav="sidebar"] .srow2-glyph {
+  order: 9;
+}
+:root[data-nav="sidebar"] .srow2-glyph .glyph:is(.glyph-idle, .glyph-review) {
+  visibility: hidden;
+}
+:root[data-nav="sidebar"] .srow2-glyph .glyph-working {
+  box-shadow: none;
+}
+:root[data-nav="sidebar"] .srow2-time {
+  display: none;
+}
+:root[data-nav="sidebar"] .proj-head {
+  padding: 6px 10px 6px 16px;
+  gap: 8px;
+}
+:root[data-nav="sidebar"] .proj-head .proj-av {
+  /* The folder glyph (lucide folder) in place of the letter tile. */
+  width: 14px;
+  height: 14px;
+  color: transparent;
+  --cut-bg: var(--muted);
+  background: var(--muted);
+  clip-path: none;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+:root[data-nav="sidebar"] .proj-head .proj-name {
+  font-family: var(--font-body);
+  font-weight: 400;
+  font-size: calc(13px * var(--text-scale));
+  color: var(--muted);
+}
+:root[data-nav="sidebar"] .proj-head .group-count {
+  display: none;
+}
