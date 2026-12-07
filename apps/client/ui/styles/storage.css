@@ -607,3 +607,113 @@
 .sto-nav .icon-btn:disabled {
   opacity: 0.3;
 }
+
+/* Clean up tab (views/panels/storage_clean.rs): Analyse results as tickable categories. */
+.sto-an {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sto-an-head {
+  gap: 10px;
+}
+.sto-an-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 48px 16px;
+  text-align: center;
+  font-size: calc(13px * var(--text-scale));
+  border: var(--bw) solid var(--line);
+  background: color-mix(in oklch, var(--bg) 80%, var(--shadow));
+}
+.sto-an-empty .faint {
+  max-width: 420px;
+  font-size: calc(12px * var(--text-scale));
+}
+.sto-an-list {
+  display: flex;
+  flex-direction: column;
+  border-top: var(--bw) solid var(--line);
+  transition: opacity calc(0.2s * var(--motion)) var(--ease);
+}
+.sto-an-list.busy {
+  opacity: 0.6;
+}
+.sto-an-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: var(--bw) solid var(--line);
+  cursor: pointer;
+  transition: background calc(0.15s * var(--motion)) var(--ease);
+}
+.sto-an-row:hover {
+  background: var(--wash);
+}
+.sto-an-row input[type="checkbox"] {
+  accent-color: var(--cyan);
+  flex: none;
+}
+.sto-an-row.off .sto-an-name,
+.sto-an-row.off .sto-an-size {
+  color: var(--muted);
+}
+.sto-an-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sto-an-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-weight: var(--fw-strong);
+}
+.sto-an-size {
+  flex: none;
+  min-width: 64px;
+  text-align: right;
+  color: var(--text);
+}
+.sto-an-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+}
+.sto-an-done .sto-skipped {
+  flex-basis: 100%;
+}
+.sto-an-more summary {
+  cursor: pointer;
+  color: var(--amber);
+  padding: 4px 0 8px;
+}
+.sto-an-more .sto-item-path {
+  flex: 1;
+}
+.sto-an-owned {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+}
+.sto-an-owned .sto-row {
+  gap: 10px;
+  padding-bottom: 4px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.sto-an-orow {
+  display: flex;
+  align-items: center;
+  padding: 5px 4px;
+  font-size: calc(12px * var(--text-scale));
+}
+.sto-an-orow .sp {
+  flex: 1;
+}

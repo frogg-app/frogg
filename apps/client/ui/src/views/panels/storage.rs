@@ -1,7 +1,9 @@
-//! Storage (design M, "Merged storage view"): the host gauge and category bar beside three
-//! overview cards, a nested map that grows block by block as the daemon's scan streams in, and
-//! tables by project, worktree and session. Cleanup is a dry-run preview in a sheet, then an
-//! explicit confirm that executes. Full width; stacks into one column when narrow.
+//! Storage (design M, "Merged storage view"): the host gauge and category bar beside a Clean up
+//! tab (Analyse → tick categories → Clean selected) and the disk map: a nested map that grows
+//! block by block as the daemon's scan streams in, plus tables by project, worktree and session.
+//! The disk map runs only on request; its last result is cached per host and shown on open.
+//! Map cleanup is a dry-run preview in a sheet, then an explicit confirm that executes. Full
+//! width; stacks into one column when narrow.
 
 use std::collections::HashMap;
 
@@ -209,8 +211,9 @@ fn age(ms: f64) -> String {
 pub fn StoragePanel() -> impl IntoView {
     let app = state::get();
     let s = store();
-    let view_tab = RwSignal::new("map".to_string());
-    // Open: status now (one statfs), then a scan unless one already ran for this host.
+    let view_tab = RwSignal::new("clean".to_string());
+    // Open: status now (one statfs) and the last disk map cached for this host. The disk map
+    // itself (a full walk) runs only on request.
     Effect::new(move |_| {
         let _host = app.hosts.active_id.get();
         let ready = s.mock || crate::state::checkout::online();
@@ -219,8 +222,8 @@ pub fn StoragePanel() -> impl IntoView {
         }
         untrack(|| {
             s.load_status();
-            if s.report.get().is_none() && !s.scanning.get() && (s.mock || !s.load_cached()) {
-                s.scan(false);
+            if s.report.get().is_none() && !s.scanning.get() && !s.mock {
+                s.load_cached();
             }
         });
     });
@@ -230,17 +233,29 @@ pub fn StoragePanel() -> impl IntoView {
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "this host".into())
     };
-    let free_up = Callback::new(move |_| s.preview(None));
+    let cleaner = crate::state::disk_clean::store();
+    let free_up = Callback::new(move |_| {
+        view_tab.set("clean".into());
+        if cleaner.analysis.with_untracked(Option::is_none) {
+            cleaner.analyse();
+        }
+    });
     view! {
         <div class="panel sto">
             <PanelHead title=Signal::derive(move || format!("Storage · {}", host()))>
                 <ScanState />
                 <Button
-                    label="Rescan"
+                    label=Signal::derive(move || if s.report.with(Option::is_some) { "Rescan".to_string() } else { "Run disk map".to_string() })
                     kind=ButtonKind::Ghost
                     icon=Ico::RefreshCw
                     disabled=Signal::derive(move || s.scanning.get())
-                    on_press=Callback::new(move |_| s.scan(true))
+                    on_press=Callback::new(move |_| {
+                        let fresh = s.report.with_untracked(Option::is_some);
+                        if view_tab.get_untracked() == "clean" {
+                            view_tab.set("map".into());
+                        }
+                        s.scan(fresh);
+                    })
                 />
                 <Button label="Free up space" kind=ButtonKind::Primary on_press=free_up />
             </PanelHead>
@@ -248,16 +263,19 @@ pub fn StoragePanel() -> impl IntoView {
                 <aside class="sto-side">
                     <Gauge />
                     <Breakdown />
-                    <p class="sto-foot faint">"Free space is instant; the breakdown fills in as the host walks the tree."</p>
+                    <p class="sto-foot faint">"Free space is instant; the breakdown fills in when you run the disk map."</p>
                 </aside>
                 <main class="sto-main">
                     <LowSpace on_free=free_up />
                     {move || s.error.get().map(|e| view! { <div class="pn-error-inline t-mono">{e}</div> })}
-                    <Cards />
+                    <Show when=move || s.scanning.get() || s.report.with(Option::is_some)>
+                        <Cards />
+                    </Show>
                     <div class="sto-tabs">
                         <Seg
                             options=vec![
-                                ("map".into(), "Map".into()),
+                                ("clean".into(), "Clean up".into()),
+                                ("map".into(), "Disk map".into()),
                                 ("projects".into(), "Projects".into()),
                                 ("worktrees".into(), "Worktrees".into()),
                                 ("sessions".into(), "Sessions".into()),
@@ -269,6 +287,8 @@ pub fn StoragePanel() -> impl IntoView {
                         <Picked />
                     </div>
                     {move || match view_tab.get().as_str() {
+                        "clean" => view! { <super::storage_clean::CleanUp /> }.into_any(),
+                        _ if !s.scanning.get() && s.report.with(Option::is_none) => view! { <NoDiskMap /> }.into_any(),
                         "projects" => view! { <ProjectsTable /> }.into_any(),
                         "worktrees" => view! { <WorktreeTable /> }.into_any(),
                         "sessions" => view! { <SessionsTable /> }.into_any(),
@@ -277,6 +297,19 @@ pub fn StoragePanel() -> impl IntoView {
                 </main>
             </div>
             <CleanupSheet />
+        </div>
+    }
+}
+
+/// The map and tables before any disk map has run on this host.
+#[component]
+fn NoDiskMap() -> impl IntoView {
+    let s = store();
+    view! {
+        <div class="sto-an-empty">
+            <b>"No disk map yet"</b>
+            <span class="faint">"The disk map walks every project, worktree, build cache and session on the host and shows where the space goes. It can take a while on a big host; the result is kept for next time."</span>
+            <Button label="Run disk map" kind=ButtonKind::Primary icon=Ico::HardDrive on_press=Callback::new(move |_| s.scan(false)) />
         </div>
     }
 }
@@ -1239,7 +1272,7 @@ fn CleanupSheet() -> impl IntoView {
                                     {r.skipped.iter().map(|k| view! { <li><span class="sto-trunc">{k.path.clone()}</span><span class="faint">{disk::reason_text(&k.reason)}</span></li> }).collect_view()}
                                 </ul>
                             })}
-                            <div class="faint sto-small">"Branches are kept. A fresh scan is running."</div>
+                            <div class="faint sto-small">"Branches are kept. The disk map refreshes."</div>
                         </div>
                         <div class="sto-clean-foot"><span class="sp"></span><Button label="Done" kind=ButtonKind::Primary on_press=close /></div>
                     }.into_any(),

@@ -477,3 +477,24 @@ pub fn run(s: Storage, targets: &[Target]) -> RunResult {
         error: None,
     }
 }
+
+/// `daemon.storage.list` for the Clean up tab.
+pub fn owned_list() -> serde_json::Value {
+    let c = |id: &str, bytes: f64, cleanable: bool, reclaim: f64| {
+        serde_json::json!({
+            "id": id, "exists": true, "bytes": bytes, "entryCount": 1, "truncated": false,
+            "cleanable": cleanable, "reclaimableBytes": if cleanable { Some(reclaim) } else { None },
+        })
+    };
+    serde_json::json!({ "categories": [
+        c("logs", 1.4 * G, true, 1.1 * G),
+        c("tts_cache", 0.31 * G, true, 0.31 * G),
+        c("temp", 2.6 * G, true, 2.2 * G),
+        c("worktrees", 96.0 * G, true, 40.0 * G),
+        c("agents", 3.9 * G, false, 0.0),
+        c("daemon_versions", 1.7 * G, false, 0.0),
+        c("models", 0.9 * G, false, 0.0),
+        c("uploads", 0.2 * G, false, 0.0),
+        c("provider_accounts", 0.6 * G, false, 0.0),
+    ]})
+}

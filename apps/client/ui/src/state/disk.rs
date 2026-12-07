@@ -20,7 +20,7 @@ pub const FEATURE: &str = "storageScan";
 pub const FEATURE_LIST_DIR: &str = "storageListDir";
 pub const PROGRESS: &str = "daemon.storage.scan_progress";
 const SCAN_TIMEOUT_MS: u64 = 15 * 60_000;
-const CLEAN_TIMEOUT_MS: u64 = 10 * 60_000;
+pub const CLEAN_TIMEOUT_MS: u64 = 10 * 60_000;
 
 // ---- wire types ---------------------------------------------------------------------------------
 
@@ -1229,7 +1229,10 @@ impl Storage {
                     if ok {
                         self.picked.try_set(vec![]);
                         self.load_status();
-                        self.scan(true);
+                        // The disk map runs only on request: refresh it if one is showing.
+                        if self.report.get_untracked().is_some() {
+                            self.scan(true);
+                        }
                     }
                 }
                 Err(e) => {
