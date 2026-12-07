@@ -15,6 +15,7 @@ mod notices;
 mod permission;
 mod relay;
 pub(crate) mod reveal;
+mod scroll_lock;
 mod sender;
 pub mod session_menu;
 pub mod session_state;
@@ -43,48 +44,6 @@ pub use permission::PermissionCard;
 /// Rows rendered at first; "Show earlier" widens the window before asking the host for more.
 const WINDOW: usize = 120;
 const WINDOW_STEP: usize = 100;
-/// Within this distance of the bottom the view follows new content.
-const PIN_PX: i32 = 48;
-/// Within this many px of the end a resize keeps the view at the end.
-const SLACK_PX: i32 = 24;
-
-/// How deep the scroll-lock anchor descends from a row towards the element at the top edge.
-const ANCHOR_DEPTH: usize = 24;
-
-/// Whole-pixel scrollTop correction that puts an anchor drifted from `saved` to `now` (both
-/// offsets from the scroller's top edge) back where it was.
-fn anchor_drift(saved: f64, now: f64) -> i32 {
-    (now - saved).round() as i32
-}
-
-/// Layout top in document coordinates: the offsetTop chain, which ignores transforms (a row's
-/// enter animation slides it a few px without moving anything else) and scroll positions.
-fn layout_top(el: &web_sys::HtmlElement) -> f64 {
-    use wasm_bindgen::JsCast;
-    let mut y = 0.0;
-    let mut cur = Some(el.clone());
-    while let Some(c) = cur {
-        y += f64::from(c.offset_top());
-        cur = c
-            .offset_parent()
-            .and_then(|p| p.dyn_into::<web_sys::HtmlElement>().ok());
-    }
-    y
-}
-
-/// False for absolutely positioned, fixed and sticky elements (beams, sweeps, overlays): they
-/// do not move with the content around them, so they make poor anchors.
-fn in_flow(el: &web_sys::HtmlElement) -> bool {
-    let Some(style) = web_sys::window().and_then(|w| w.get_computed_style(el).ok().flatten())
-    else {
-        return true;
-    };
-    !matches!(
-        style.get_property_value("position").as_deref(),
-        Ok("absolute" | "fixed" | "sticky")
-    )
-}
-
 const PARENT_LABEL: &str = "frogg.parent-agent-id";
 
 pub(crate) fn toast_err(title: &str, e: impl std::fmt::Display) {
@@ -287,96 +246,12 @@ pub fn Chat(
         }),
     });
 
-    // Bottom anchoring: follow new content while pinned; keep the view still when rows are
-    // added above.
-    let scroller = NodeRef::<leptos::html::Div>::new();
-    let pinned = StoredValue::new(true);
-    let restore_from_bottom = StoredValue::new(None::<i32>);
-    let last_top = StoredValue::new(0i32);
-    // Scrolled off the end, an element crossing the top edge and its offset from it. Any
-    // layout change (rows above growing, streaming text, images) shifts scrollTop by the
-    // anchor's drift so what is on screen stays put. Done by hand rather than with
-    // `overflow-anchor` (unsupported in WebKit, and it fights the pin to the end).
-    // The anchor is a path from the top-level row down to the deepest in-flow element crossing
-    // the top edge, so growth inside a tall row above the fold moves it; it is held by the
-    // deepest entry still in the document. Offsets are layout positions (offsetTop), so enter
-    // animations' transforms are not read as drift, and out-of-flow decorations are skipped.
-    let anchor = StoredValue::new_local(Vec::<(web_sys::HtmlElement, f64)>::new());
-    let capture_anchor = move |el: &web_sys::HtmlElement| {
-        use wasm_bindgen::JsCast;
-        let base = layout_top(el) + f64::from(el.scroll_top());
-        let mut path = Vec::new();
-        let mut row = el
-            .first_element_child()
-            .and_then(|b| b.first_element_child());
-        while let Some(r) = row {
-            let next = r.next_element_sibling();
-            let Ok(h) = r.dyn_into::<web_sys::HtmlElement>() else {
-                row = next;
-                continue;
-            };
-            let off = layout_top(&h) - base;
-            if h.offset_height() > 0 && off + f64::from(h.offset_height()) > 0.0 && in_flow(&h) {
-                row = h.first_element_child();
-                path.push((h, off));
-                if path.len() >= ANCHOR_DEPTH {
-                    break;
-                }
-            } else {
-                row = next;
-            }
-        }
-        let _ = anchor.try_set_value(path);
-    };
-    // Applies the anchor's drift; true when it moved the view.
-    let hold_anchor = move |el: &web_sys::HtmlElement| -> bool {
-        let Some((r, off)) = anchor
-            .try_with_value(|p| p.iter().rev().find(|(r, _)| r.is_connected()).cloned())
-            .flatten()
-        else {
-            capture_anchor(el);
-            return false;
-        };
-        let now = layout_top(&r) - layout_top(el) - f64::from(el.scroll_top());
-        let drift = anchor_drift(off, now);
-        if drift != 0 {
-            el.set_scroll_top(el.scroll_top() + drift);
-            last_top.set_value(el.scroll_top());
-        }
-        capture_anchor(el);
-        drift != 0
-    };
-    // Only a move up unpins. The scroll event from our own jump to the end lands a frame later,
-    // after streamed content has grown again, so its gap can exceed PIN_PX without the user
-    // having moved; reading that as "scrolled away" stopped the view following.
-    let on_scroll = move |_| {
-        if let Some(el) = scroller.get_untracked() {
-            let top = el.scroll_top();
-            let gap = el.scroll_height() - top - el.client_height();
-            let prev = last_top.try_get_value().unwrap_or(top);
-            if gap < PIN_PX {
-                pinned.set_value(true);
-            } else if top < prev {
-                pinned.set_value(false);
-            }
-            last_top.set_value(top);
-            if pinned.get_value() {
-                anchor.set_value(Vec::new());
-            } else if top == prev && anchor.with_value(|a| !a.is_empty()) {
-                // The event from our own correction lands a frame later, possibly after more
-                // layout change (a clamp settling, a streamed delta). Re-baselining here would
-                // swallow that change; hold it instead.
-                hold_anchor(&el);
-            } else {
-                capture_anchor(&el);
-            }
-        }
-    };
-    let keep_place = move || {
-        if let Some(el) = scroller.get_untracked() {
-            restore_from_bottom.set_value(Some(el.scroll_height() - el.scroll_top()));
-        }
-    };
+    // Bottom anchoring: follow new content while pinned; scrolled up, keep what is on screen
+    // still while content changes (rows added above, streaming, images).
+    let lock = scroll_lock::ScrollLock::new();
+    let scroller = lock.scroller;
+    let on_scroll = move |_| lock.on_scroll();
+    let keep_place = move || lock.keep_place();
     {
         let tick = tl.tick.clone();
         Effect::new(move |_| {
@@ -384,69 +259,7 @@ pub fn Chat(
             window.track();
             perms.track();
             running.track();
-            request_animation_frame(move || {
-                let Some(el) = scroller.try_get_untracked().flatten() else {
-                    return;
-                };
-                if let Some(from_bottom) =
-                    restore_from_bottom.try_update_value(Option::take).flatten()
-                {
-                    el.set_scroll_top(el.scroll_height() - from_bottom);
-                    capture_anchor(&el);
-                } else if pinned.try_get_value().unwrap_or(false) {
-                    el.set_scroll_top(el.scroll_height());
-                } else {
-                    hold_anchor(&el);
-                }
-            });
-        });
-    }
-    // Content that grows after layout (images loading, clamps opening) and a viewport that
-    // shrinks (composer growing, keyboard up) keep the distance from the end; within SLACK of
-    // the end the view stays pinned (ui-next `useBottomAnchor`).
-    {
-        use wasm_bindgen::closure::Closure;
-        use wasm_bindgen::JsCast;
-        let last = StoredValue::new((0i32, 0i32));
-        let observer =
-            StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
-        Effect::new(move |_| {
-            let Some(el) = scroller.get() else { return };
-            // A new scroller replaces the observer; the old one must stop calling a dropped closure.
-            if let Some((ro, _)) = observer.try_update_value(Option::take).flatten() {
-                ro.disconnect();
-            }
-            let body = el.first_element_child();
-            let el2 = el.clone();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                let (h, content) = (el2.client_height(), el2.scroll_height());
-                // Delivered after a frame: the view may be gone by then.
-                let Some((ph, pc)) = last.try_get_value() else {
-                    return;
-                };
-                if ph != 0 && (h != ph || content != pc) {
-                    let gap = (pc - ph - el2.scroll_top()).max(0);
-                    if gap <= SLACK_PX || pinned.try_get_value().unwrap_or(false) {
-                        el2.set_scroll_top(content);
-                    } else {
-                        // Locked: what is on screen stays where it is; growth only adds height.
-                        hold_anchor(&el2);
-                    }
-                }
-                let _ = last.try_set_value((el2.client_height(), el2.scroll_height()));
-            });
-            if let Ok(ro) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-                ro.observe(&el);
-                if let Some(b) = body {
-                    ro.observe(&b);
-                }
-                observer.set_value(Some((ro, cb)));
-            }
-        });
-        on_cleanup(move || {
-            if let Some((ro, _)) = observer.try_update_value(Option::take).flatten() {
-                ro.disconnect();
-            }
+            lock.settle();
         });
     }
     let show_earlier = {
@@ -717,18 +530,5 @@ fn ChatHead(
                 })}
             </div>
         </div>
-    }
-}
-
-#[cfg(test)]
-mod scroll_lock_tests {
-    use super::anchor_drift;
-
-    #[test]
-    fn drift_compensates_growth_above() {
-        // A row above grew by 40px: the anchor sits 40px lower, scroll down by 40.
-        assert_eq!(anchor_drift(-12.0, 28.0), 40);
-        assert_eq!(anchor_drift(10.0, 4.4), -6);
-        assert_eq!(anchor_drift(5.0, 5.2), 0);
     }
 }

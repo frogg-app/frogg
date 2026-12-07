@@ -285,6 +285,18 @@ impl Hosts {
         self.find(&id)
     }
 
+    /// The active saved host, else the first saved one.
+    pub fn active_or_first(&self) -> Option<Host> {
+        let active = self.active_id.get_untracked();
+        self.hosts.with_untracked(|hs| {
+            active
+                .as_ref()
+                .and_then(|id| hs.iter().find(|h| &h.id == id))
+                .or_else(|| hs.first())
+                .cloned()
+        })
+    }
+
     /// The host to connect to: the saved active one, else the first, else a new entry for
     /// `fallback_endpoint`.
     pub fn active_or_default(&self, fallback_endpoint: &str) -> Host {

@@ -96,9 +96,6 @@ pub struct Connections {
     ui: Ui,
 }
 
-/// The local Frogg Next daemon, dialled when nothing else names a host.
-pub const LOCAL_DAEMON: &str = "127.0.0.1:9969";
-
 /// A saved host that won't answer is retried more gently than core's default (1.5 s to 30 s),
 /// so a gone host doesn't fill the console with failed handshakes.
 const RECONNECT_BASE_MS: u64 = 4_000;
@@ -205,13 +202,29 @@ async fn origin_is_daemon() -> bool {
     false
 }
 
-/// `?daemon=host:port` names where to look (desktop shell, dev); a page served by a daemon
-/// dials its own origin; otherwise the local Frogg Next daemon. A synchronous best guess: the
-/// startup path (`Connections::start`) probes the origin before saving it as a host.
-pub fn default_endpoint() -> String {
-    query_endpoint()
-        .or_else(same_origin_candidate)
-        .unwrap_or_else(|| LOCAL_DAEMON.to_owned())
+/// What `Connections::start` dials at startup.
+#[derive(Debug, PartialEq, Eq)]
+enum StartPlan {
+    /// Nothing known: dial nothing.
+    Idle,
+    /// The saved active host (or first saved host).
+    Saved,
+    /// An explicitly named endpoint (`?daemon=`, set by the desktop shell or a dev URL).
+    Dial(String),
+    /// The page's origin, dialled only if `/api/health` shows a daemon served the page.
+    ProbeOrigin(String),
+}
+
+fn start_plan(saved: bool, named: Option<String>, origin: Option<String>) -> StartPlan {
+    if saved {
+        StartPlan::Saved
+    } else if let Some(n) = named {
+        StartPlan::Dial(n)
+    } else if let Some(o) = origin {
+        StartPlan::ProbeOrigin(o)
+    } else {
+        StartPlan::Idle
+    }
 }
 
 pub fn client_id() -> String {
@@ -310,27 +323,33 @@ impl Connections {
         this
     }
 
-    /// Connects the saved active host (or the default endpoint) once hosts are loaded.
+    /// Connects the saved active host, the explicitly named `?daemon=` host, or the page's origin
+    /// when a daemon served it. Nothing else is dialled: a plain web page on 127.0.0.1 must not
+    /// probe this machine's daemon (#149); the user pairs or adds a host instead.
     pub fn start(&self) {
         let saved = self.hosts.hosts.with_untracked(|h| !h.is_empty());
-        let named = query_endpoint();
-        let origin = same_origin_candidate();
-        if saved || named.is_some() || origin.is_none() {
-            let endpoint = named.unwrap_or_else(|| LOCAL_DAEMON.to_owned());
-            let host = self.hosts.active_or_default(&endpoint);
-            self.activate(&host.id);
-            return;
+        match start_plan(saved, query_endpoint(), same_origin_candidate()) {
+            StartPlan::Idle => {}
+            StartPlan::Saved => {
+                if let Some(host) = self.hosts.active_or_first() {
+                    self.activate(&host.id);
+                }
+            }
+            StartPlan::Dial(endpoint) => {
+                let host = self.hosts.active_or_default(&endpoint);
+                self.activate(&host.id);
+            }
+            StartPlan::ProbeOrigin(origin) => {
+                // Only save the page's origin as a host when a daemon actually served the bundle.
+                let this = *self;
+                spawn_local(async move {
+                    if origin_is_daemon().await {
+                        let host = this.hosts.active_or_default(&origin);
+                        this.activate(&host.id);
+                    }
+                });
+            }
         }
-        // Only save the page's origin as a host when a daemon actually served the bundle.
-        let this = *self;
-        spawn_local(async move {
-            let endpoint = match origin {
-                Some(o) if origin_is_daemon().await => o,
-                _ => LOCAL_DAEMON.to_owned(),
-            };
-            let host = this.hosts.active_or_default(&endpoint);
-            this.activate(&host.id);
-        });
     }
 
     /// The active host's client, when it has one.
@@ -789,6 +808,45 @@ impl Connections {
             }
             this.agents.replace_host(&host_id, sessions);
         });
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::{start_plan, StartPlan};
+
+    #[test]
+    fn nothing_known_dials_nothing() {
+        // A page served on 127.0.0.1 by a plain file server must not probe 127.0.0.1:9969 (#149).
+        assert_eq!(start_plan(false, None, None), StartPlan::Idle);
+    }
+
+    #[test]
+    fn saved_hosts_win() {
+        assert_eq!(
+            start_plan(true, Some("a:1".into()), Some("b:2".into())),
+            StartPlan::Saved
+        );
+    }
+
+    #[test]
+    fn named_host_is_dialled() {
+        assert_eq!(
+            start_plan(
+                false,
+                Some("127.0.0.1:6791".into()),
+                Some("127.0.0.1:8080".into())
+            ),
+            StartPlan::Dial("127.0.0.1:6791".into())
+        );
+    }
+
+    #[test]
+    fn origin_is_only_probed() {
+        assert_eq!(
+            start_plan(false, None, Some("127.0.0.1:8080".into())),
+            StartPlan::ProbeOrigin("127.0.0.1:8080".into())
+        );
     }
 }
 

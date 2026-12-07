@@ -1515,7 +1515,7 @@ pub fn SubWorkDetail(
 }
 
 /// A subagent's own timeline, loaded on open (and again after a reconnect), kept live by the
-/// subagent update stream, and pinned to the bottom while it grows unless scrolled up.
+/// subagent update stream, and following the end while it grows; scrolled up, the view holds still (`scroll_lock`).
 #[component]
 fn Activity(
     host: String,
@@ -1525,8 +1525,6 @@ fn Activity(
     running: Signal<bool>,
     work: SubWork,
 ) -> impl IntoView {
-    use wasm_bindgen::closure::Closure;
-    use wasm_bindgen::JsCast;
     let app = crate::state::get();
     let tl = sub_timeline(&host, &parent, &sub);
     // This log's calls belong to the subagent, not the parent: settle them on its status.
@@ -1578,37 +1576,18 @@ fn Activity(
             });
         });
     }
-    // Bottom anchor: follow new rows while within reach of the end.
-    let scroller = NodeRef::<leptos::html::Div>::new();
-    let pinned = StoredValue::new(true);
-    let observer = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
-    Effect::new(move |_| {
-        let Some(el) = scroller.get() else { return };
-        let Some(body) = el.first_element_child() else {
-            return;
-        };
-        let el2 = el.clone();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if pinned.try_get_value().unwrap_or(false) {
-                el2.set_scroll_top(el2.scroll_height());
-            }
+    // The main thread's follow/lock: pinned near the end, held in place when scrolled up.
+    let lock = super::scroll_lock::ScrollLock::new();
+    let scroller = lock.scroller;
+    let on_scroll = move |_| lock.on_scroll();
+    {
+        let tick = tl.tick.clone();
+        Effect::new(move |_| {
+            tick.track();
+            running.track();
+            lock.settle();
         });
-        if let Ok(ro) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-            ro.observe(&body);
-            observer.set_value(Some((ro, cb)));
-        }
-    });
-    on_cleanup(move || {
-        if let Some((ro, _)) = observer.try_update_value(Option::take).flatten() {
-            ro.disconnect();
-        }
-    });
-    let on_scroll = move |_| {
-        if let Some(el) = scroller.get_untracked() {
-            let gap = el.scroll_height() - el.scroll_top() - el.client_height();
-            pinned.set_value(gap <= 48);
-        }
-    };
+    }
     let rows = tl.rows.clone();
     let rows2 = tl.rows.clone();
     let loaded = tl.loaded.clone();
