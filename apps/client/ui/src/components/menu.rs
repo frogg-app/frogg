@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 
-use super::{Floating, Ico, Icon};
+use super::{Floating, Ico, MenuList, MenuRow};
 
 #[derive(Clone)]
 pub struct MenuItem {
@@ -55,29 +55,29 @@ pub fn Menu(
     let items = StoredValue::new(items);
     view! {
         <Floating open=open on_close=on_close up=up align_right=align_right point=point min_width=min_width.unwrap_or(180.0) class="menu">
-            {move || {
-                items
-                    .get_value()
-                    .into_iter()
-                    .map(|i| {
-                        let run = i.run;
-                        view! {
-                            <button
-                                class="menu-item"
-                                class:danger=i.danger
-                                on:click=move |_| {
-                                    on_close.run(());
-                                    run.run(());
-                                }
-                            >
-                                {i.icon.map(|ic| view! { <Icon ico=ic size=14.0 /> })}
-                                <span class="menu-label">{i.label.clone()}</span>
-                                {i.hint.clone().map(|h| view! { <span class="t-mono menu-hint">{h}</span> })}
-                            </button>
-                        }
-                    })
-                    .collect_view()
-            }}
+            <MenuList>
+                {move || {
+                    items
+                        .get_value()
+                        .into_iter()
+                        .map(|i| {
+                            let run = i.run;
+                            view! {
+                                <MenuRow
+                                    title=i.label
+                                    icon=i.icon
+                                    hint=i.hint
+                                    danger=i.danger
+                                    on_press=Callback::new(move |_| {
+                                        on_close.run(());
+                                        run.run(());
+                                    })
+                                />
+                            }
+                        })
+                        .collect_view()
+                }}
+            </MenuList>
         </Floating>
     }
 }

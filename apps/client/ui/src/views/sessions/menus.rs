@@ -5,7 +5,9 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::{Floating, Ico, Icon, Seg, Select, SelectOption};
+use crate::components::{
+    Check, Floating, Ico, MenuHead, MenuList, MenuRow, MenuSep, Seg, Select, SelectOption,
+};
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, SessionExt, Sheet};
 use crate::state::Session;
@@ -131,39 +133,37 @@ pub fn PopMenu(
 ) -> impl IntoView {
     view! {
         <AtFloating at=at width=width class="menu pop">
-            {move || {
-                entries
-                    .get()
-                    .into_iter()
-                    .map(|e| match e {
-                        Entry::Head(h) => view! { <div class="t-label pop-head">{h}</div> }.into_any(),
-                        Entry::Sep => view! { <div class="pop-sep"></div> }.into_any(),
-                        Entry::Item { label, hint, icon, on, danger, run } => {
-                            view! {
-                                <button
-                                    class="menu-item pop-item"
-                                    class:danger=danger
-                                    class:on=on
-                                    on:click=move |_| {
-                                        at.set(None);
-                                        run.run(());
-                                    }
-                                >
-                                    <span class="pop-ico">
-                                        {icon.map(|ic| view! { <Icon ico=ic size=14.0 /> })}
-                                    </span>
-                                    <span class="pop-body">
-                                        <span class="menu-label">{label}</span>
-                                        {hint.map(|h| view! { <span class="pop-hint">{h}</span> })}
-                                    </span>
-                                    {on.then(|| view! { <Icon ico=Ico::Check size=13.0 class="opt-check" /> })}
-                                </button>
+            <MenuList>
+                {move || {
+                    entries
+                        .get()
+                        .into_iter()
+                        .map(|e| match e {
+                            Entry::Head(h) => view! { <MenuHead text=h class="pop-head" /> }.into_any(),
+                            Entry::Sep => view! { <MenuSep class="pop-sep" /> }.into_any(),
+                            Entry::Item { label, hint, icon, on, danger, run } => {
+                                view! {
+                                    <MenuRow
+                                        title=label
+                                        icon=icon
+                                        icon_slot=true
+                                        desc=hint
+                                        check=Check::Trail
+                                        selected=on
+                                        danger=danger
+                                        class="pop-item"
+                                        on_press=Callback::new(move |_| {
+                                            at.set(None);
+                                            run.run(());
+                                        })
+                                    />
+                                }
+                                .into_any()
                             }
-                            .into_any()
-                        }
-                    })
-                    .collect_view()
-            }}
+                        })
+                        .collect_view()
+                }}
+            </MenuList>
         </AtFloating>
     }
 }
@@ -409,7 +409,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
     };
     view! {
         <AtFloating at=at width=330.0 class="pop display-pop">
-            <span class="t-label pop-head">"Display"</span>
+            <MenuHead text="Display" class="pop-head" />
             <div class="pop-line">
                 <span>"Group"</span>
                 <Seg
@@ -443,7 +443,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.by_host = v))
                 />
             </div>
-            <span class="t-label pop-head">"Show"</span>
+            <MenuHead text="Show" class="pop-head" />
             <div class="show-chips">
                 {shows
                     .into_iter()
@@ -461,7 +461,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     })
                     .collect_view()}
             </div>
-            <span class="t-label pop-head">"Filter"</span>
+            <MenuHead text="Filter" class="pop-head" />
             <div class="pop-line">
                 <span>"Label"</span>
                 <div class="pop-select">
