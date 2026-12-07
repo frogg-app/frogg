@@ -37,6 +37,7 @@ pub mod terminals;
 pub mod timeline;
 pub mod ui;
 pub mod usage;
+pub mod usage_meter;
 
 use std::cell::Cell;
 

@@ -1,0 +1,276 @@
+/* The usage meter (shell/usage_meter.rs): context, the 5-hour and weekly limits, session cost.
+   Gauges carry data-tone="ok|warn|crit|none"; colours come from --um-ok/--um-warn/--um-crit,
+   which default to the palette's accent, amber and coral. The theme's `meter` variant picks
+   rings (default) or bars: :root[data-meter="bars"]. Placement follows the layout's
+   data-usage (header | composer). */
+
+:root {
+  --um-ok: var(--cyan);
+  --um-warn: var(--amber);
+  --um-crit: var(--coral);
+  --um-none: var(--faint);
+  --um-track: var(--line2);
+}
+
+.usage-meter {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.usage-meter [data-tone="ok"] {
+  --um-c: var(--um-ok);
+}
+.usage-meter [data-tone="warn"],
+.um-pop [data-tone="warn"] {
+  --um-c: var(--um-warn);
+}
+.usage-meter [data-tone="crit"],
+.um-pop [data-tone="crit"] {
+  --um-c: var(--um-crit);
+}
+.usage-meter [data-tone="none"],
+.um-pop [data-tone="none"] {
+  --um-c: var(--um-none);
+}
+.um-pop [data-tone="ok"] {
+  --um-c: var(--um-ok);
+}
+
+.um-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 8px;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-chip);
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std),
+    border-color calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std);
+}
+.um-btn:hover,
+.um-btn[aria-expanded="true"] {
+  background: var(--wash);
+  border-color: var(--line);
+}
+.um-btn:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
+}
+/* Something is at its warning or critical level: the whole meter says so. */
+.um-btn[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--um-warn) 45%, transparent);
+}
+.um-btn[data-tone="crit"] {
+  border-color: color-mix(in srgb, var(--um-crit) 60%, transparent);
+  background: color-mix(in srgb, var(--um-crit) 10%, transparent);
+}
+
+.um-gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1;
+  white-space: nowrap;
+}
+.um-label {
+  color: var(--faint);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  font-size: calc(9.5px * var(--text-scale));
+}
+.um-pct {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.um-gauge:is([data-tone="warn"], [data-tone="crit"]) .um-pct {
+  color: var(--um-c);
+}
+
+/* Rings (default). */
+.um-ring {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  order: -1;
+}
+.um-ring circle {
+  fill: none;
+  stroke-width: 2.2;
+}
+.um-track {
+  stroke: var(--um-track);
+}
+.um-arc {
+  stroke: var(--um-c);
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: calc(100 - var(--p));
+  transition:
+    stroke-dashoffset calc(var(--dur-long, 420ms) * var(--motion)) var(--ease),
+    stroke calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std);
+}
+.um-gauge[data-tone="none"] .um-arc {
+  stroke-dashoffset: 100;
+}
+.um-bar {
+  display: none;
+}
+
+/* Bars. */
+:root[data-meter="bars"] .um-ring {
+  display: none;
+}
+:root[data-meter="bars"] .um-bar,
+.um-row-bar {
+  display: block;
+  position: relative;
+  height: 4px;
+  background: var(--um-track);
+  border-radius: 2px;
+  overflow: hidden;
+}
+:root[data-meter="bars"] .um-bar {
+  width: 28px;
+}
+:root[data-meter="bars"] .um-bar > i,
+.um-row-bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--p) * 1%);
+  background: var(--um-c);
+  border-radius: inherit;
+  transition: width calc(var(--dur-long, 420ms) * var(--motion)) var(--ease);
+}
+
+.um-cost {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--muted);
+  padding-left: 8px;
+  border-left: var(--bw) solid var(--line);
+}
+
+/* Placement (the `usage` slot hosts, views/chat/usage_slot.rs). Header: at the right of the
+   title row, after the status in a breadcrumb header. */
+.usage-slot {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.usage-slot[data-host="header"] {
+  margin-left: auto;
+}
+:root[data-header="breadcrumb"] .chat:not(.phone) .usage-slot[data-host="header"] {
+  order: 7;
+  margin-left: 0;
+}
+/* Composer: in the control bar, beside the account chip. */
+.composer-bar .um-composer .um-btn {
+  height: 26px;
+  gap: 8px;
+  padding: 0 6px;
+}
+.chat.phone .um-btn {
+  gap: 6px;
+}
+.chat.phone .um-label {
+  display: none;
+}
+
+/* The detail popover. */
+.um-floating {
+  max-width: min(360px, calc(100vw - 24px));
+}
+.um-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 12px 10px;
+}
+.um-pop .menu-head {
+  padding: 8px 0 2px;
+}
+.um-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.um-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: calc(12.5px * var(--text-scale));
+  color: var(--text);
+}
+.um-row-pct {
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.um-row:is([data-tone="warn"], [data-tone="crit"]) .um-row-pct {
+  color: var(--um-c);
+}
+.um-row-bar {
+  height: 5px;
+}
+.um-row-note {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+.um-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 6px 12px;
+}
+.um-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.um-stat-label {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+.um-stat-v {
+  font-size: calc(13px * var(--text-scale));
+  color: var(--text);
+}
+.um-empty {
+  font-size: calc(12px * var(--text-scale));
+  color: var(--faint);
+}
+.um-acct {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: calc(12px * var(--text-scale));
+}
+.um-acct-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.um-acct [data-tone] {
+  color: var(--um-c);
+}
+.um-acct [data-tone="ok"] {
+  color: var(--muted);
+}
+.um-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  align-self: flex-start;
+  margin-top: 6px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--cyan2);
+}
+.um-link:hover {
+  color: var(--text);
+}
