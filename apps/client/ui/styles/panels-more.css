@@ -66,7 +66,7 @@
 }
 .pn-tab-more {
   opacity: 0;
-  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) ease;
+  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease);
 }
 .pn-tab:hover .pn-tab-more,
 .pn-tab.on .pn-tab-more {
@@ -593,7 +593,7 @@
   background: var(--cyan2);
   transition:
     width calc(var(--dur-long, 600ms) * var(--motion)) var(--ease),
-    background-color calc(var(--dur-long, 300ms) * var(--motion)) ease;
+    background-color calc(var(--dur-long, 300ms) * var(--motion)) var(--ease);
 }
 .pn-ci-track.fail .pn-ci-fill {
   background: var(--coral);

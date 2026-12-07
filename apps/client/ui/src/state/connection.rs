@@ -83,6 +83,8 @@ struct Pooled {
 
 thread_local! {
     static POOL: RefCell<HashMap<String, Pooled>> = RefCell::new(HashMap::new());
+    /// SSH host id -> the local tunnel endpoint the shell opened for it this run.
+    static SSH_TUNNELS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
 #[derive(Clone, Copy)]
@@ -435,7 +437,12 @@ impl Connections {
         let open: Vec<String> = POOL.with(|p| p.borrow().keys().cloned().collect());
         for id in open {
             match hosts.iter().find(|h| h.id == id) {
-                None => self.close(&id),
+                None => {
+                    self.close(&id);
+                    if SSH_TUNNELS.with(|t| t.borrow_mut().remove(&id)).is_some() {
+                        spawn_local(async move { crate::native::ssh::tunnel_close(&id).await });
+                    }
+                }
                 Some(h) => {
                     let stale = POOL.with(|p| {
                         p.borrow()
@@ -517,12 +524,51 @@ impl Connections {
         let Some(client) = self.client_of(host_id) else {
             return;
         };
+        if host.ssh.is_some() && !self.ssh_ready(&host) {
+            return;
+        }
         if let Err(e) = dial(&client, &host) {
             self.set_link(host_id, |l| {
                 l.conn = Conn::Offline;
                 l.error = Some(e);
             });
         }
+    }
+
+    /// SSH hosts (#126) dial the local tunnel the shell opens for them. True when this run's
+    /// tunnel is the saved endpoint; otherwise opens it, saves its endpoint (the route change
+    /// reconnects) and returns false.
+    fn ssh_ready(&self, host: &Host) -> bool {
+        let Some(target) = host.ssh.clone() else {
+            return true;
+        };
+        let id = host.id.clone();
+        if SSH_TUNNELS.with(|t| t.borrow().get(&id) == Some(&host.endpoint)) {
+            return true;
+        }
+        self.set_link(&id, |l| {
+            l.conn = Conn::Connecting;
+            l.error = None;
+        });
+        let this = *self;
+        spawn_local(async move {
+            match crate::native::ssh::tunnel_open(&id, &target).await {
+                Ok(endpoint) => {
+                    SSH_TUNNELS.with(|t| t.borrow_mut().insert(id.clone(), endpoint.clone()));
+                    let saved = this.hosts.find_untracked(&id).map(|h| h.endpoint);
+                    if saved.as_deref() == Some(endpoint.as_str()) {
+                        this.redial(&id);
+                    } else {
+                        this.hosts.update(&id, |h| h.endpoint = endpoint);
+                    }
+                }
+                Err(e) => this.set_link(&id, |l| {
+                    l.conn = Conn::Offline;
+                    l.error = Some(format!("SSH tunnel: {e}"));
+                }),
+            }
+        });
+        false
     }
 
     fn pooled(&self) -> Vec<(String, DaemonClient)> {

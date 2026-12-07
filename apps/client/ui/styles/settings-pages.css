@@ -191,7 +191,7 @@
   cursor: pointer;
   transition:
     border-color calc(var(--dur-short, 120ms) * var(--motion)) ease,
-    transform calc(var(--dur-short, 120ms) * var(--motion)) ease;
+    transform calc(var(--dur-short, 120ms) * var(--motion)) var(--ease);
 }
 .set-swatch:hover {
   transform: scale(1.1);
@@ -216,7 +216,7 @@
 .rail-item {
   align-items: center;
   gap: 10px;
-  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) ease;
+  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease);
 }
 .rail-item-ico {
   display: inline-flex;

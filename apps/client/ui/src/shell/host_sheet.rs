@@ -123,13 +123,23 @@ fn AddHost() -> impl IntoView {
         <div class="add-host">
             <span class="t-label">"Add a host"</span>
             <Seg
-                options=vec![("direct".into(), "Address".into()), ("pair".into(), "Pair with code".into())]
+                options={
+                    let mut o = vec![("direct".into(), "Address".into()), ("pair".into(), "Pair with code".into())];
+                    if crate::native::ssh::available() {
+                        o.push(("ssh".into(), "SSH".into()));
+                    }
+                    o
+                }
                 value=method
                 on_change=Callback::new(move |v| method.set(v))
             />
             <Show
                 when=move || method.get() == "direct"
-                fallback=|| view! { <PairForm /> }
+                fallback=move || if method.get() == "ssh" {
+                    view! { <SshForm /> }.into_any()
+                } else {
+                    view! { <PairForm /> }.into_any()
+                }
             >
                 <div class="add-form">
                     <Field label="Address" error=Signal::derive(move || error.get())>
@@ -143,6 +153,172 @@ fn AddHost() -> impl IntoView {
                     </div>
                 </div>
             </Show>
+        </div>
+    }
+}
+
+/// Add a host over SSH (#126, desktop): log in with a key or ssh-agent, probe for an installed
+/// Frogg and a running daemon, then tunnel the daemon's loopback port and connect (pairing with
+/// a code or a password when the daemon asks for one).
+#[component]
+fn SshForm() -> impl IntoView {
+    use crate::native::ssh::{self, SshTarget};
+    let app = crate::state::get();
+    let host = RwSignal::new(String::new());
+    let user = RwSignal::new(String::new());
+    let port = RwSignal::new(String::new());
+    let key = RwSignal::new(String::new());
+    let daemon_port = RwSignal::new(String::new());
+    let secret = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let status = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let target = move || -> Result<SshTarget, String> {
+        let opt = |s: RwSignal<String>| {
+            Some(s.get_untracked().trim().to_owned()).filter(|v| !v.is_empty())
+        };
+        let num = |s: RwSignal<String>, what: &str| -> Result<Option<u16>, String> {
+            opt(s)
+                .map(|v| {
+                    v.parse::<u16>()
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or(format!("{what} must be 1-65535"))
+                })
+                .transpose()
+        };
+        let host = opt(host).ok_or("Enter the SSH host or ~/.ssh/config alias")?;
+        Ok(SshTarget {
+            host,
+            user: opt(user),
+            ssh_port: num(port, "SSH port")?,
+            identity_file: opt(key),
+            daemon_port: num(daemon_port, "Daemon port")?,
+        })
+    };
+    let test = Callback::new(move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        let t = match target() {
+            Ok(t) => t,
+            Err(e) => return error.set(Some(e)),
+        };
+        error.set(None);
+        status.set(Some(format!("Logging in to {}…", t.label())));
+        busy.set(true);
+        spawn_local(async move {
+            let r = ssh::probe(&t).await;
+            busy.set(false);
+            match r {
+                Ok(p) if p.reachable => status.set(Some(p.summary())),
+                Ok(p) => {
+                    status.set(None);
+                    error.set(Some(p.summary()));
+                }
+                Err(e) => {
+                    status.set(None);
+                    error.set(Some(e));
+                }
+            }
+        });
+    });
+    let connect = Callback::new(move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        let t = match target() {
+            Ok(t) => t,
+            Err(e) => return error.set(Some(e)),
+        };
+        error.set(None);
+        busy.set(true);
+        status.set(Some(format!("Checking {}…", t.label())));
+        let given = secret.get_untracked().trim().to_owned();
+        spawn_local(async move {
+            let result: Result<Host, String> = async {
+                let p = ssh::probe(&t).await?;
+                if !p.reachable {
+                    return Err(p.summary());
+                }
+                if p.daemon_running == Some(false) {
+                    return Err(format!(
+                        "{} Start the daemon on the host, then connect.",
+                        p.summary()
+                    ));
+                }
+                // A setup tunnel for pairing; the saved host opens its own under its id.
+                let setup = format!("setup-{}", crate::state::hosts::new_host_id());
+                let endpoint = ssh::tunnel_open(&setup, &t).await?;
+                let paired = match pairing::parse(&given, Some(&endpoint), false) {
+                    Some(code @ frogg_client_core::pairing::PairTarget::Code { .. })
+                        if !given.is_empty() =>
+                    {
+                        pairing::pair(app.hosts, &code, false, None).await
+                    }
+                    _ => {
+                        let mut h = Host::new(t.short_name(), endpoint.clone());
+                        if !given.is_empty() {
+                            h.password = Some(given);
+                        }
+                        Ok(app.hosts.add(h))
+                    }
+                };
+                ssh::tunnel_close(&setup).await;
+                let h = paired?;
+                let name = t.short_name();
+                app.hosts
+                    .update(&h.id, |x| {
+                        x.ssh = Some(t.clone());
+                        if x.name.starts_with("127.0.0.1") {
+                            x.name = name;
+                        }
+                    })
+                    .ok_or_else(|| "The host vanished while saving".to_owned())
+            }
+            .await;
+            busy.set(false);
+            status.set(None);
+            match result {
+                Ok(h) => {
+                    app.conn.activate(&h.id);
+                    app.ui.host_sheet_open.set(false);
+                    app.toasts.push(
+                        Toast::new(
+                            ToastKind::Info,
+                            format!("Connecting to {} over SSH", h.name),
+                        )
+                        .detail(t.label()),
+                    );
+                }
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    });
+    view! {
+        <div class="add-form">
+            <Field label="Host" error=Signal::derive(move || error.get()) hint=Signal::derive(move || status.get())>
+                <TextInput value=host placeholder="server.lan, user@server or an ssh config alias" mono=true autofocus=true on_enter=test />
+            </Field>
+            <Field label="User" hint=Signal::derive(|| Some("Optional; ~/.ssh/config applies".to_string()))>
+                <TextInput value=user placeholder="optional" mono=true on_enter=test />
+            </Field>
+            <Field label="SSH port">
+                <TextInput value=port placeholder="22" mono=true on_enter=test />
+            </Field>
+            <Field label="Key file" hint=Signal::derive(|| Some("Leave empty to use ssh-agent and ~/.ssh/config".to_string()))>
+                <TextInput value=key placeholder="~/.ssh/id_ed25519" mono=true on_enter=test />
+            </Field>
+            <Field label="Daemon port" hint=Signal::derive(|| Some("On the host's loopback".to_string()))>
+                <TextInput value=daemon_port placeholder=ssh::DEFAULT_DAEMON_PORT.to_string() mono=true on_enter=test />
+            </Field>
+            <Field label="Pairing code or password" hint=Signal::derive(|| Some("Only if the daemon asks for one".to_string()))>
+                <TextInput value=secret placeholder="optional" password=true mono=true on_enter=connect />
+            </Field>
+            <div class="add-actions">
+                <Button label="Test connection" on_press=test />
+                <Button label="Connect" kind=ButtonKind::Primary icon=Ico::Plus on_press=connect />
+            </div>
         </div>
     }
 }
