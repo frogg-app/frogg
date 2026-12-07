@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Atomic edits to @VFL_ROOT@/site/feedback.json (shares flock with nothing else; own lock).
+  feedback.py add                      (JSON {itemId,text,author} on stdin; prints new entry)
+  feedback.py state <fid> <new|queued|in-progress|addressed|failed> [note] [--agent ID] [--agent-name NAME] [--renders]
+  feedback.py addressed <fid> "<one-line note>" [--renders]     (shorthand; --renders stamps rendersRefreshedAt)
+  feedback.py msg <fid> <reviewer|agent> <author> <text>   (reviewer msg on addressed/failed reopens it)
+  feedback.py forwarded <fid>          (mark reviewer messages as delivered to an agent)
+  feedback.py list [itemId]
+"""
+import json, os, sys, fcntl, datetime, tempfile, secrets
+F = os.environ.get('FEEDBACK_JSON', '@VFL_ROOT@/site/feedback.json')
+STATES = {'new', 'queued', 'in-progress', 'addressed', 'failed'}
+def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+def die(m): print(m, file=sys.stderr); sys.exit(2)
+def opt(a, k):
+    if k in a:
+        i = a.index(k); v = a[i+1] if i+1 < len(a) else ''; del a[i:i+2]; return v
+    return None
+def flag(a, k):
+    if k in a: a.remove(k); return True
+    return False
+a = sys.argv[1:]
+if not a: die(__doc__)
+cmd = a.pop(0)
+with open(F + '.lock', 'a') as lk:
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    d = json.load(open(F)) if os.path.exists(F) else {'feedback': []}
+    fb = d.setdefault('feedback', [])
+    out = None
+    if cmd == 'list':
+        print(json.dumps([x for x in fb if not a or x['itemId'] == a[0]], indent=1)); sys.exit(0)
+    if cmd == 'add':
+        e = json.load(sys.stdin)
+        out = {'id': 'f' + secrets.token_hex(4), 'itemId': str(e['itemId']), 'text': str(e['text']),
+               'author': str(e.get('author') or '')[:60], 'createdAt': now(), 'state': 'new', 'history': []}
+        out['messages'] = [{'role': 'reviewer', 'author': out['author'] or 'reviewer', 'text': out['text'], 'at': out['createdAt'], 'forwarded': False}]
+        fb.append(out)
+    elif cmd in ('state', 'addressed'):
+        agent = opt(a, '--agent'); aname = opt(a, '--agent-name'); renders = flag(a, '--renders')
+        if cmd == 'addressed': a.insert(1, 'addressed')
+        if len(a) < 2 or a[1] not in STATES: die(__doc__)
+        out = next((x for x in fb if x['id'] == a[0]), None)
+        if not out: die(f'no feedback {a[0]}')
+        out['state'] = a[1]; t = now()
+        if len(a) > 2: out['note'] = a[2]
+        if agent: out['agentId'] = agent
+        if aname: out['agentName'] = aname
+        if a[1] == 'in-progress': out.setdefault('startedAt', t)
+        if a[1] == 'addressed': out['addressedAt'] = t
+        if renders: out['rendersRefreshedAt'] = t
+        msgs = out.setdefault('messages', [])
+        if a[1] == 'in-progress' and agent and not any(m.get('status') == 'in-progress' and m.get('agentId') == agent for m in msgs):
+            msgs.append({'role': 'agent', 'author': 'status', 'status': 'in-progress', 'agentId': agent, 'text': f'In progress, agent {agent[:8]}', 'at': t})
+        elif a[1] in ('addressed', 'failed') and msgs and msgs[-1].get('author') == 'status' and msgs[-1].get('status') == a[1] and msgs[-1].get('text', '').endswith(a[2] if len(a) > 2 else ''):
+            pass
+        elif a[1] == 'addressed':
+            msgs.append({'role': 'agent', 'author': 'status', 'status': 'addressed', 'text': 'Addressed' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
+        elif a[1] == 'failed':
+            msgs.append({'role': 'agent', 'author': 'status', 'status': 'failed', 'text': 'Failed' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
+        out.setdefault('history', []).append({'state': a[1], 'at': t, **({'note': a[2]} if len(a) > 2 else {}), **({'agentId': agent} if agent else {})})
+    elif cmd == 'msg':
+        if len(a) < 4 or a[1] not in ('reviewer', 'agent'): die(__doc__)
+        out = next((x for x in fb if x['id'] == a[0]), None)
+        if not out: die(f'no feedback {a[0]}')
+        text = a[3].strip()[:4000]
+        if not text: die('empty')
+        t = now(); m = {'role': a[1], 'author': a[2][:60] or a[1], 'text': text, 'at': t}
+        msgs = out.setdefault('messages', [])
+        if a[1] == 'reviewer':
+            m['forwarded'] = False
+            msgs.append(m)
+            if out['state'] in ('addressed', 'failed'):
+                out['state'] = 'new'; out['history'].append({'state': 'new', 'at': t, 'note': 'reopened by reviewer reply'})
+                msgs.append({'role': 'agent', 'author': 'status', 'status': 'new', 'text': 'Reopened', 'at': t})
+        else: msgs.append(m)
+        out = {'entry': out['id'], 'message': m}
+    elif cmd == 'forwarded':
+        out = next((x for x in fb if x['id'] == a[0]), None)
+        if not out: die(f'no feedback {a[0]}')
+        for m in out.get('messages', []):
+            if m.get('role') == 'reviewer': m['forwarded'] = True
+    else: die(__doc__)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(F), prefix='.feedback.', suffix='.tmp')
+    with os.fdopen(fd, 'w') as f: json.dump(d, f, indent=1, ensure_ascii=False); f.write('\n')
+    os.chmod(tmp, 0o644); os.replace(tmp, F)
+print(json.dumps(out, ensure_ascii=False))
