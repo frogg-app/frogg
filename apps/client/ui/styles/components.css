@@ -664,6 +664,19 @@
 .floating.up {
   transform-origin: bottom;
 }
+/* `Floating sheet_on_phone`: docks to the bottom edge on phones. */
+.floating-catch.sheet-scrim {
+  background: var(--scrim);
+}
+.floating.as-sheet {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: none;
+  max-height: 70vh;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-radius: var(--r-menu) var(--r-menu) 0 0;
+}
 .menu-item,
 .opt {
   width: 100%;
