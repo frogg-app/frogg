@@ -93,6 +93,8 @@ pub struct LayoutDef {
     pub composer: Composer,
     /// Where the status line goes: its own bar under everything, or the foot of the column.
     pub status_in_column: bool,
+    /// A search box (the command palette) heads the column.
+    pub column_search: bool,
     pub breakpoints: Breakpoints,
 }
 
@@ -111,6 +113,7 @@ pub const CLASSIC: LayoutDef = LayoutDef {
     header: Header::Bar,
     composer: Composer::Docked,
     status_in_column: false,
+    column_search: false,
     breakpoints: Breakpoints::DEFAULT,
 };
 
@@ -129,6 +132,7 @@ pub const SIDEBAR: LayoutDef = LayoutDef {
     header: Header::Centered,
     composer: Composer::Floating,
     status_in_column: true,
+    column_search: false,
     breakpoints: Breakpoints::DEFAULT,
 };
 
@@ -156,6 +160,7 @@ pub const RAIL: LayoutDef = LayoutDef {
     header: Header::Breadcrumb,
     composer: Composer::Inline,
     status_in_column: true,
+    column_search: true,
     breakpoints: Breakpoints::DEFAULT,
 };
 
@@ -199,6 +204,8 @@ pub struct Frame {
     pub status_bar: bool,
     /// Status in the column's (or drawer's) foot.
     pub status_in_column: bool,
+    /// A palette search box heads the column.
+    pub column_search: bool,
     /// The command palette lists the tools (always mounted, Ctrl+K).
     pub palette_nav: bool,
 }
@@ -215,6 +222,7 @@ impl Frame {
             drawer: !column,
             status_bar: !l.status_in_column,
             status_in_column: l.status_in_column,
+            column_search: l.column_search,
             palette_nav: true,
         }
     }
