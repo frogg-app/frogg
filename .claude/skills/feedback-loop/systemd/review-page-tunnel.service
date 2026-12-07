@@ -1,5 +1,5 @@
 [Unit]
-Description=Visual feedback loop: Cloudflare quick tunnel (URL changes on restart)
+Description=Feedback loop: Cloudflare quick tunnel (URL changes on restart)
 After=review-page.service
 [Service]
 ExecStart=/bin/sh -c '@HOME@/.local/bin/cloudflared tunnel --url http://127.0.0.1:@VFL_PORT@ --protocol http2 --no-autoupdate 2>&1 | tee @VFL_ROOT@/tunnel.log'
