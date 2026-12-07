@@ -76,6 +76,18 @@ pub struct ThemeStore {
     pub layout: RwSignal<&'static layouts::LayoutDef>,
 }
 
+/// `?theme=` and `?layout=` from the page address.
+fn url_choice() -> (Option<String>, Option<String>) {
+    let Some(params) = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+    else {
+        return (None, None);
+    };
+    let get = |k: &str| params.get(k).filter(|v| !v.is_empty());
+    (get("theme"), get("layout"))
+}
+
 fn stored_layouts() -> std::collections::BTreeMap<String, String> {
     storage::get_json(LAYOUT_KEY).unwrap_or_default()
 }
@@ -89,7 +101,24 @@ pub fn layout_for(theme_id: &str) -> &'static layouts::LayoutDef {
 
 impl ThemeStore {
     pub fn init() -> Self {
-        let choice = read_stored();
+        let mut choice = read_stored();
+        // `?theme=<id>` and `?layout=<id>` (demos, links): switch and remember, as Settings would.
+        let (q_theme, q_layout) = url_choice();
+        if let Some(id) = q_theme.filter(|id| themes::THEMES.iter().any(|t| t.id == id)) {
+            choice = ThemeChoice {
+                id,
+                ..Default::default()
+            };
+            storage::set_json(KEY, &choice);
+        }
+        if let Some(l) = q_layout {
+            let theme = themes::find_theme(&choice.id);
+            if theme.look.layouts.contains(&l.as_str()) {
+                let mut stored = stored_layouts();
+                stored.insert(theme.id.to_owned(), l);
+                storage::set_json(LAYOUT_KEY, &stored);
+            }
+        }
         apply(&choice);
         let layout = layout_for(&choice.id);
         Self {
