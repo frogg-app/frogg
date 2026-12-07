@@ -11,15 +11,9 @@ use super::tools::{badge, meta, shown_groups};
 use crate::components::{Ico, Icon};
 use crate::state::Tool;
 
-/// Shell-wide "the column is folded away" flag (the sidebar's collapse button); a folded
-/// column opens as a drawer like a focus layout's.
-#[derive(Clone, Copy)]
-pub struct ColumnFolded(pub RwSignal<bool>);
-
+/// The sidebar's collapse flag; a folded column opens as a drawer like a focus layout's.
 pub fn folded() -> RwSignal<bool> {
-    use_context::<ColumnFolded>()
-        .map(|c| c.0)
-        .unwrap_or_else(|| RwSignal::new(false))
+    crate::state::get().ui.column_folded
 }
 
 /// Opens the command palette.

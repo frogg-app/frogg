@@ -10,9 +10,7 @@ use leptos::prelude::*;
 use super::home::Home;
 use super::phone_tabs::PhoneTabs;
 use super::rail::Rail;
-use super::side_nav::{
-    Aside, AsideReturn, ColumnFolded, ColumnFoot, ColumnSearch, DrawerToggle, SideNav,
-};
+use super::side_nav::{Aside, AsideReturn, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
 use super::status_bar::StatusBar;
 use super::tools::meta;
 use crate::state::{AppState, Tool};
@@ -262,8 +260,7 @@ pub fn Shell() -> impl IntoView {
         }
     });
     let phone = Memo::new(move |_| ff.get() == FormFactor::Phone);
-    let fold = RwSignal::new(false);
-    provide_context(ColumnFolded(fold));
+    let fold = ui.column_folded;
     let frame = Memo::new(move |_| Frame::of(app.theme.layout.get(), docked.get() && !fold.get()));
     // A tool this host or device stops offering (Companion gated off, terminals merged into
     // Sessions) falls back to Sessions rather than leaving a dead pane.
