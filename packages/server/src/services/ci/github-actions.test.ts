@@ -18,9 +18,7 @@ function fakeApi(responses: Record<string, unknown>) {
     calls,
     api: async (path: string) => {
       calls.push(path);
-      const key = Object.keys(responses).find((prefix) =>
-        path.startsWith(prefix)
-      );
+      const key = Object.keys(responses).find((prefix) => path.startsWith(prefix));
       if (!key) throw new Error(`unexpected ${path}`);
       return responses[key];
     },
@@ -172,11 +170,7 @@ describe("listGitHubActionsRuns across branches", () => {
 });
 
 describe("GitHub Actions request volume", () => {
-  const run = (
-    id: number,
-    status: string,
-    updatedAt = "2026-01-01T00:00:00Z"
-  ) => ({
+  const run = (id: number, status: string, updatedAt = "2026-01-01T00:00:00Z") => ({
     id,
     name: "CI",
     workflow_id: id,
@@ -207,16 +201,10 @@ describe("GitHub Actions request volume", () => {
     let fail = false;
     const githubApi = async (path: string) => {
       calls++;
-      if (fail)
-        throw new Error(
-          "gh: HTTP 429: You have exceeded a secondary rate limit"
-        );
-      return path.includes("/jobs")
-        ? { jobs: [] }
-        : { workflow_runs: [run(1, "completed")] };
+      if (fail) throw new Error("gh: HTTP 429: You have exceeded a secondary rate limit");
+      return path.includes("/jobs") ? { jobs: [] } : { workflow_runs: [run(1, "completed")] };
     };
-    const list = () =>
-      listCiRuns({ branch: "main", repoRoot: "/repo", githubApi });
+    const list = () => listCiRuns({ branch: "main", repoRoot: "/repo", githubApi });
     await Promise.all([list(), list(), list()]);
     expect(calls).toBe(2);
 
@@ -244,7 +232,7 @@ describe("workflow dependencies", () => {
       url: null,
       runner: null,
       steps: [],
-    } as const);
+    }) as const;
 
   it("maps needs onto jobs, through reusable workflows and matrices", () => {
     const graph = buildWorkflowGraph(
@@ -255,11 +243,8 @@ describe("workflow dependencies", () => {
         cut: { name: "cut beta", needs: ["ci", "bundle"] },
       },
       new Map([
-        [
-          "./.github/workflows/ci.yml",
-          { setup: { name: "plan" }, tests: { needs: "setup" } },
-        ],
-      ])
+        ["./.github/workflows/ci.yml", { setup: { name: "plan" }, tests: { needs: "setup" } }],
+      ]),
     );
     const jobs = applyNeeds(
       [
@@ -269,7 +254,7 @@ describe("workflow dependencies", () => {
         job("4", "daemon bundle linux"),
         job("5", "cut beta"),
       ],
-      graph
+      graph,
     );
     const needs = Object.fromEntries(jobs.map((j) => [j.id, j.needs]));
     expect(needs["1"]).toEqual([]);

@@ -294,7 +294,9 @@ async function lanPairingLink(localToken: string): Promise<string | undefined> {
     req.end("{}");
   }).catch((error: unknown) => ({ status: 0, text: String(error) }));
   if (body.status !== 200) {
-    log(`no pairing link (offer refused: ${body.status}); add the daemon endpoint by address instead`);
+    log(
+      `no pairing link (offer refused: ${body.status}); add the daemon endpoint by address instead`,
+    );
     return undefined;
   }
   return (JSON.parse(body.text) as { url: string }).url;

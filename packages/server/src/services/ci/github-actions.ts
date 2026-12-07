@@ -58,10 +58,7 @@ const MAX_RUNS = 20;
  * GitHub reports `status` and, once completed, `conclusion`. The pane speaks one vocabulary for
  * every provider, so both collapse into it here.
  */
-export function mapGitHubStatus(
-  status: string | null | undefined,
-  conclusion?: string | null
-) {
+export function mapGitHubStatus(status: string | null | undefined, conclusion?: string | null) {
   switch (status) {
     case "completed":
       switch (conclusion) {
@@ -96,9 +93,8 @@ function toJob(job: z.infer<typeof JobSchema>): CiJob {
   else if (steps.length === 0) progress = null;
   else
     progress =
-      steps.filter(
-        (step) => step.status !== "queued" && step.status !== "running"
-      ).length / steps.length;
+      steps.filter((step) => step.status !== "queued" && step.status !== "running").length /
+      steps.length;
   const hosted = job.runner_group_name === "GitHub Actions";
   return {
     id: `githubActions:job:${job.id}`,
@@ -108,22 +104,15 @@ function toJob(job: z.infer<typeof JobSchema>): CiJob {
     startedAt: job.started_at ?? null,
     completedAt: job.completed_at ?? null,
     url: job.html_url ?? null,
-    runner: job.runner_name
-      ? { name: job.runner_name, hosted, labels: job.labels ?? [] }
-      : null,
+    runner: job.runner_name ? { name: job.runner_name, hosted, labels: job.labels ?? [] } : null,
     steps,
     createdAt: job.created_at ?? null,
   };
 }
 
-export function summarizeRunProgress(
-  status: string,
-  jobs: CiJob[]
-): number | null {
+export function summarizeRunProgress(status: string, jobs: CiJob[]): number | null {
   if (status !== "running" && status !== "queued") return 1;
-  const known = jobs
-    .map((job) => job.progress)
-    .filter((value): value is number => value !== null);
+  const known = jobs.map((job) => job.progress).filter((value): value is number => value !== null);
   if (known.length === 0) return status === "queued" ? 0 : null;
   return known.reduce((sum, value) => sum + value, 0) / jobs.length;
 }
@@ -133,10 +122,7 @@ export function summarizeRunProgress(
  * across polls. Without this every poll fanned out one jobs request per run (up to 20 at once),
  * which tripped GitHub's secondary rate limit for everything else on the machine using `gh`.
  */
-const completedJobsCache = new Map<
-  number,
-  { updatedAt: string | null; jobs: CiJob[] }
->();
+const completedJobsCache = new Map<number, { updatedAt: string | null; jobs: CiJob[] }>();
 const COMPLETED_JOBS_CACHE_LIMIT = 500;
 /** Jobs requests in flight at once; GitHub's secondary limit punishes concurrency. */
 const JOBS_CONCURRENCY = 4;
@@ -148,19 +134,16 @@ export function clearGitHubActionsJobsCache(): void {
 async function mapWithConcurrency<T, R>(
   items: T[],
   limit: number,
-  fn: (item: T) => Promise<R>
+  fn: (item: T) => Promise<R>,
 ): Promise<R[]> {
   const results: R[] = [];
   let next = 0;
-  const workers = Array.from(
-    { length: Math.min(limit, items.length) },
-    async () => {
-      while (next < items.length) {
-        const index = next++;
-        results[index] = await fn(items[index] as T);
-      }
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index] as T);
     }
-  );
+  });
   await Promise.all(workers);
   return results;
 }
@@ -178,7 +161,7 @@ export async function listGitHubActionsRuns(input: {
   if (input.filter?.headSha) params.set("head_sha", input.filter.headSha);
   if (input.filter?.branch) params.set("branch", input.filter.branch);
   const runsResponse = RunsResponseSchema.parse(
-    await input.api(`repos/{owner}/{repo}/actions/runs?${params.toString()}`)
+    await input.api(`repos/{owner}/{repo}/actions/runs?${params.toString()}`),
   );
   const latestPerWorkflow = new Map<string, z.infer<typeof RunSchema>>();
   for (const run of runsResponse.workflow_runs) {
@@ -211,8 +194,8 @@ export async function listGitHubActionsRuns(input: {
     } else {
       const jobsResponse = JobsResponseSchema.parse(
         await input.api(
-          `repos/{owner}/{repo}/actions/runs/${run.id}/jobs?per_page=100&filter=latest`
-        )
+          `repos/{owner}/{repo}/actions/runs/${run.id}/jobs?per_page=100&filter=latest`,
+        ),
       );
       jobs = jobsResponse.jobs.map(toJob);
       if (finished) {
@@ -229,9 +212,7 @@ export async function listGitHubActionsRuns(input: {
     const graph = await loadWorkflowGraph(input.api, run.path, run.head_sha);
     if (graph) jobs = applyNeeds(jobs, graph);
     const key = `${run.workflow_id}:${run.head_branch ?? ""}`;
-    const history = (historyByKey.get(key) ?? []).filter(
-      (h) => h.number !== run.run_number
-    );
+    const history = (historyByKey.get(key) ?? []).filter((h) => h.number !== run.run_number);
     return {
       id: `githubActions:run:${run.id}`,
       provider: "githubActions",
@@ -243,10 +224,7 @@ export async function listGitHubActionsRuns(input: {
       status,
       progress: summarizeRunProgress(status, jobs),
       startedAt: run.run_started_at ?? null,
-      completedAt:
-        status === "running" || status === "queued"
-          ? null
-          : run.updated_at ?? null,
+      completedAt: status === "running" || status === "queued" ? null : (run.updated_at ?? null),
       url: run.html_url ?? null,
       jobs,
       history,
@@ -287,9 +265,7 @@ export async function fetchGitHubActionsJobLog(input: {
   apiText: GitHubApiGetText;
   jobId: number;
 }): Promise<string> {
-  const raw = await input.apiText(
-    `repos/{owner}/{repo}/actions/jobs/${input.jobId}/logs`
-  );
+  const raw = await input.apiText(`repos/{owner}/{repo}/actions/jobs/${input.jobId}/logs`);
   return cleanGitHubActionsLog(raw);
 }
 
@@ -299,10 +275,7 @@ const HISTORY_LIMIT = 20;
 const LOG_TAIL_DEFAULT = 60;
 const LOG_TAIL_MAX = 500;
 
-function secondsBetween(
-  a: string | null | undefined,
-  b: string | null | undefined
-): number | null {
+function secondsBetween(a: string | null | undefined, b: string | null | undefined): number | null {
   if (!a || !b) return null;
   const d = (Date.parse(b) - Date.parse(a)) / 1000;
   return Number.isFinite(d) && d >= 0 ? d : null;
@@ -312,8 +285,7 @@ function secondsBetween(
 export function tailLines(text: string, count?: number): string[] {
   const n = Math.min(Math.max(1, count ?? LOG_TAIL_DEFAULT), LOG_TAIL_MAX);
   const lines = text.split("\n");
-  while (lines.length > 0 && lines[lines.length - 1]?.trim() === "")
-    lines.pop();
+  while (lines.length > 0 && lines[lines.length - 1]?.trim() === "") lines.pop();
   return lines.slice(-n);
 }
 
@@ -334,7 +306,7 @@ const workflowYamlCache = new Map<string, unknown | null>();
 async function fetchWorkflowYaml(
   api: GitHubApiGet,
   path: string,
-  ref: string
+  ref: string,
 ): Promise<unknown | null> {
   const key = `${path}@${ref}`;
   if (workflowYamlCache.has(key)) return workflowYamlCache.get(key) ?? null;
@@ -344,7 +316,7 @@ async function fetchWorkflowYaml(
       `repos/{owner}/{repo}/contents/${path
         .split("/")
         .map(encodeURIComponent)
-        .join("/")}?ref=${encodeURIComponent(ref)}`
+        .join("/")}?ref=${encodeURIComponent(ref)}`,
     )) as { content?: string; encoding?: string } | null;
     if (res?.content && res.encoding === "base64") {
       parsed = parseYaml(Buffer.from(res.content, "base64").toString("utf8"));
@@ -370,10 +342,7 @@ function namePattern(template: string): RegExp {
   return new RegExp(`^${parts.join(".*")}(?: \\(.*\\))?$`);
 }
 
-type JobsMap = Record<
-  string,
-  { name?: unknown; needs?: unknown; uses?: unknown }
->;
+type JobsMap = Record<string, { name?: unknown; needs?: unknown; uses?: unknown }>;
 
 function jobsOf(doc: unknown): JobsMap | null {
   const jobs = (doc as { jobs?: unknown } | null)?.jobs;
@@ -394,7 +363,7 @@ function needsOf(job: { needs?: unknown }): string[] {
 export async function loadWorkflowGraph(
   api: GitHubApiGet,
   path: string | null | undefined,
-  ref: string | null | undefined
+  ref: string | null | undefined,
 ): Promise<WorkflowNode[] | null> {
   if (!path || !ref) return null;
   const jobs = jobsOf(await fetchWorkflowYaml(api, path, ref));
@@ -405,9 +374,7 @@ export async function loadWorkflowGraph(
     if (uses?.startsWith("./") && !callees.has(uses)) {
       callees.set(
         uses,
-        jobsOf(
-          await fetchWorkflowYaml(api, uses.slice(2).split("@")[0] ?? "", ref)
-        )
+        jobsOf(await fetchWorkflowYaml(api, uses.slice(2).split("@")[0] ?? "", ref)),
       );
     }
   }
@@ -417,7 +384,7 @@ export async function loadWorkflowGraph(
 /** The pure half of `loadWorkflowGraph`, for tests. */
 export function buildWorkflowGraph(
   jobs: JobsMap,
-  callees: Map<string, JobsMap | null>
+  callees: Map<string, JobsMap | null>,
 ): WorkflowNode[] {
   const nodes: WorkflowNode[] = [];
   // Every outer job key → the node indices it stands for (one, or a callee's whole set).
@@ -429,8 +396,7 @@ export function buildWorkflowGraph(
   }> = [];
   for (const [key, job] of Object.entries(jobs)) {
     const display = typeof job.name === "string" ? job.name : key;
-    const callee =
-      typeof job.uses === "string" ? callees.get(job.uses) : undefined;
+    const callee = typeof job.uses === "string" ? callees.get(job.uses) : undefined;
     if (callee) {
       const innerKeys = new Map<string, number[]>();
       const created: number[] = [];
@@ -452,8 +418,7 @@ export function buildWorkflowGraph(
       }
       byKey.set(key, created);
     } else {
-      const index =
-        nodes.push({ pattern: namePattern(display), needs: [] }) - 1;
+      const index = nodes.push({ pattern: namePattern(display), needs: [] }) - 1;
       byKey.set(key, [index]);
       pending.push({ index, outer: needsOf(job), inner: [] });
     }
@@ -461,8 +426,7 @@ export function buildWorkflowGraph(
   for (const p of pending) {
     const deps = new Set<number>();
     for (const k of p.outer) for (const i of byKey.get(k) ?? []) deps.add(i);
-    for (const { map, key } of p.inner)
-      for (const i of map.get(key) ?? []) deps.add(i);
+    for (const { map, key } of p.inner) for (const i of map.get(key) ?? []) deps.add(i);
     deps.delete(p.index);
     nodes[p.index]!.needs = [...deps];
   }
@@ -471,9 +435,7 @@ export function buildWorkflowGraph(
 
 /** Fill each job's `needs` with the ids of the run's jobs its workflow node waits on. */
 export function applyNeeds(jobs: CiJob[], graph: WorkflowNode[]): CiJob[] {
-  const nodeOf = jobs.map((job) =>
-    graph.findIndex((n) => n.pattern.test(job.name))
-  );
+  const nodeOf = jobs.map((job) => graph.findIndex((n) => n.pattern.test(job.name)));
   const jobsOfNode = new Map<number, string[]>();
   nodeOf.forEach((n, i) => {
     if (n < 0) return;

@@ -1,156 +1,384 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Frogg Discord sidecar</title>
-<style>
-  :root { color-scheme: light dark; --fg: #e6e6e6; --muted: #9a9a9a; --bg: #121314; --card: #1b1c1e; --line: #2a2b2e; --accent: #4fb36b; --err: #ed4245; }
-  @media (prefers-color-scheme: light) { :root { --fg: #1b1c1e; --muted: #666; --bg: #f6f6f4; --card: #fff; --line: #e3e3e0; } }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--fg); }
-  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
-  h1 { font-size: 18px; margin: 0 0 4px; }
-  h2 { font-size: 14px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; }
-  label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 12px; }
-  input, select { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; }
-  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  button { margin-top: 12px; padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
-  button.secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
-  .muted { color: var(--muted); }
-  .err { color: var(--err); }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
-  dt { color: var(--muted); }
-  dd { margin: 0; word-break: break-all; }
-  pre { white-space: pre-wrap; margin: 8px 0 0; font-size: 12px; }
-  .code { font: 600 20px/1 ui-monospace, monospace; letter-spacing: .1em; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Frogg Discord sidecar</h1>
-  <div class="muted" id="sub">Routes #frogg-app posts to triage agents.</div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Frogg Discord sidecar</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #e6e6e6;
+        --muted: #9a9a9a;
+        --bg: #121314;
+        --card: #1b1c1e;
+        --line: #2a2b2e;
+        --accent: #4fb36b;
+        --err: #ed4245;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --fg: #1b1c1e;
+          --muted: #666;
+          --bg: #f6f6f4;
+          --card: #fff;
+          --line: #e3e3e0;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          14px/1.45 system-ui,
+          -apple-system,
+          Segoe UI,
+          sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 24px 16px 48px;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0 0 4px;
+      }
+      h2 {
+        font-size: 14px;
+        margin: 0 0 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+      }
+      section {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+        margin-top: 16px;
+      }
+      label {
+        display: block;
+        margin: 10px 0 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      input,
+      select {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      button {
+        margin-top: 12px;
+        padding: 8px 14px;
+        border: 0;
+        border-radius: 6px;
+        background: var(--accent);
+        color: #fff;
+        font: inherit;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--fg);
+        border: 1px solid var(--line);
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .err {
+        color: var(--err);
+      }
+      dl {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 4px 16px;
+        margin: 0;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        margin: 0;
+        word-break: break-all;
+      }
+      pre {
+        white-space: pre-wrap;
+        margin: 8px 0 0;
+        font-size: 12px;
+      }
+      .code {
+        font:
+          600 20px/1 ui-monospace,
+          monospace;
+        letter-spacing: 0.1em;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Frogg Discord sidecar</h1>
+      <div class="muted" id="sub">Routes #frogg-app posts to triage agents.</div>
 
-  <section>
-    <h2>Status</h2>
-    <dl id="status"></dl>
-    <pre id="report"></pre>
-    <button class="secondary" onclick="post('/api/dispatch', {}).then(() => setTimeout(load, 1500))">Dispatch now</button>
-  </section>
+      <section>
+        <h2>Status</h2>
+        <dl id="status"></dl>
+        <pre id="report"></pre>
+        <button
+          class="secondary"
+          onclick="post('/api/dispatch', {}).then(() => setTimeout(load, 1500))"
+        >
+          Dispatch now
+        </button>
+      </section>
 
-  <section>
-    <h2>Discord</h2>
-    <label>Bot token <span class="muted" id="tokenState"></span></label>
-    <input id="botToken" type="password" placeholder="Leave empty to keep the current token" autocomplete="off">
-    <label>Channel id</label>
-    <input id="channelId" placeholder="Falls back to the frogg.discord plugin">
-    <label>Allowed user ids (comma separated; empty means nobody)</label>
-    <input id="allowedUserIds" placeholder="Falls back to the frogg.discord plugin">
-    <div class="row">
-      <div><label>Repo agents run in</label><input id="repo"></div>
-      <div><label>Poll every (seconds)</label><input id="pollSeconds" inputmode="numeric"></div>
-    </div>
-    <button onclick="saveDiscord()">Save</button>
-    <span id="savedDiscord" class="muted"></span>
-  </section>
+      <section>
+        <h2>Discord</h2>
+        <label>Bot token <span class="muted" id="tokenState"></span></label>
+        <input
+          id="botToken"
+          type="password"
+          placeholder="Leave empty to keep the current token"
+          autocomplete="off"
+        />
+        <label>Channel id</label>
+        <input id="channelId" placeholder="Falls back to the frogg.discord plugin" />
+        <label>Allowed user ids (comma separated; empty means nobody)</label>
+        <input id="allowedUserIds" placeholder="Falls back to the frogg.discord plugin" />
+        <div class="row">
+          <div><label>Repo agents run in</label><input id="repo" /></div>
+          <div>
+            <label>Poll every (seconds)</label><input id="pollSeconds" inputmode="numeric" />
+          </div>
+        </div>
+        <button onclick="saveDiscord()">Save</button>
+        <span id="savedDiscord" class="muted"></span>
+      </section>
 
-  <section>
-    <h2>Agents</h2>
-    <div class="row">
-      <div><label>Provider</label><input id="a_provider" placeholder="claude"></div>
-      <div><label>Model</label><input id="a_model" placeholder="opus"></div>
-      <div><label>Thinking</label><input id="a_thinkingOptionId" placeholder="low"></div>
-      <div><label>Mode</label><input id="a_modeId" placeholder="bypassPermissions"></div>
-      <div><label>Provider account name</label><input id="a_providerAccountName" placeholder="paz"></div>
-      <div><label>Provider account id (overrides the name)</label><input id="a_providerAccountId"></div>
-    </div>
-    <button onclick="saveAgents()">Save</button>
-    <span id="savedAgents" class="muted"></span>
-  </section>
+      <section>
+        <h2>Agents</h2>
+        <div class="row">
+          <div><label>Provider</label><input id="a_provider" placeholder="claude" /></div>
+          <div><label>Model</label><input id="a_model" placeholder="opus" /></div>
+          <div><label>Thinking</label><input id="a_thinkingOptionId" placeholder="low" /></div>
+          <div><label>Mode</label><input id="a_modeId" placeholder="bypassPermissions" /></div>
+          <div>
+            <label>Provider account name</label
+            ><input id="a_providerAccountName" placeholder="paz" />
+          </div>
+          <div>
+            <label>Provider account id (overrides the name)</label
+            ><input id="a_providerAccountId" />
+          </div>
+        </div>
+        <button onclick="saveAgents()">Save</button>
+        <span id="savedAgents" class="muted"></span>
+      </section>
 
-  <section>
-    <h2>Daemon</h2>
-    <dl id="daemon"></dl>
-    <div class="row">
-      <div><label>Daemon address</label><input id="daemonUrl" placeholder="127.0.0.1:9999"></div>
-      <div><label>Device name</label><input id="deviceName"></div>
-    </div>
-    <button onclick="saveDaemon()">Save</button>
-    <button class="secondary" onclick="testDaemon()">Test connection</button>
-    <span id="daemonResult" class="muted"></span>
+      <section>
+        <h2>Daemon</h2>
+        <dl id="daemon"></dl>
+        <div class="row">
+          <div>
+            <label>Daemon address</label><input id="daemonUrl" placeholder="127.0.0.1:9999" />
+          </div>
+          <div><label>Device name</label><input id="deviceName" /></div>
+        </div>
+        <button onclick="saveDaemon()">Save</button>
+        <button class="secondary" onclick="testDaemon()">Test connection</button>
+        <span id="daemonResult" class="muted"></span>
 
-    <label>Pair with a pairing code</label>
-    <div class="row"><input id="pairingCode" placeholder="XXXX-XXXX"><button class="secondary" style="margin:0" onclick="pair({method:'code', pairingCode: v('pairingCode')})">Pair</button></div>
-    <label>Or log in once with the daemon password (only a device credential is kept)</label>
-    <div class="row"><input id="password" type="password" autocomplete="off"><button class="secondary" style="margin:0" onclick="pair({method:'password', password: v('password')})">Log in</button></div>
-    <button class="secondary" onclick="pair({method:'request'})">Ask the owner to approve</button>
-    <button class="secondary" onclick="pair({method:'local'})">Use the local token</button>
-    <div id="pairing"></div>
-  </section>
-</main>
-<script>
-const key = new URLSearchParams(location.search).get('key');
-const q = key ? `?key=${encodeURIComponent(key)}` : '';
-const v = (id) => document.getElementById(id).value;
-const set = (id, val) => { document.getElementById(id).value = val ?? ''; };
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const dl = (rows) => rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('');
-async function post(path, body) {
-  const r = await fetch(path + q, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j;
-}
-function flash(id, text, bad) { const e = document.getElementById(id); e.textContent = text; e.className = bad ? 'err' : 'muted'; }
-let loaded = false;
-async function load() {
-  const s = await (await fetch('/api/state' + q)).json();
-  const e = s.effective, st = s.status, c = s.config;
-  document.getElementById('status').innerHTML = dl([
-    ['Last run', st.lastRun || 'not yet'], ['Runs', st.runs], ['Error', st.lastError || 'none'],
-    ['Channel', e.channelId || 'missing'], ['Bot token', e.botToken], ['Allowed', (e.allowedUserIds || []).join(', ') || 'nobody'],
-    ['State dir', e.stateDir], ['Plugin settings', e.pluginSettings || 'none'],
-  ]);
-  document.getElementById('report').textContent = (st.lastReport || []).join('\n');
-  document.getElementById('daemon').innerHTML = dl([
-    ['Address', e.daemonUrl], ['Credential', e.credential], ['Server id', e.serverId || 'unknown'], ['Provider account', e.providerAccountId || 'daemon default'],
-  ]);
-  document.getElementById('tokenState').textContent = c.botTokenSet ? '(set here)' : e.botToken === 'set' ? '(from env or the plugin)' : '(missing)';
-  const p = st.pairing || {};
-  document.getElementById('pairing').innerHTML = p.state === 'pending'
-    ? `<p>Approve <b>${esc(c.deviceName || 'this sidecar')}</b> in Frogg. Match code: <span class="code">${esc(p.matchCode)}</span></p>`
-    : p.state ? `<p class="muted">Pairing: ${esc(p.state)} ${esc(p.error || '')}</p>` : '';
-  if (!loaded) {
-    loaded = true;
-    set('channelId', c.channelId); set('allowedUserIds', Array.isArray(c.allowedUserIds) ? c.allowedUserIds.join(', ') : c.allowedUserIds);
-    set('repo', c.repo); set('pollSeconds', c.pollSeconds); set('daemonUrl', c.daemonUrl); set('deviceName', c.deviceName);
-    for (const k of ['provider', 'model', 'thinkingOptionId', 'modeId', 'providerAccountName', 'providerAccountId']) set('a_' + k, (c.agent || {})[k]);
-  }
-}
-async function saveDiscord() {
-  const body = { channelId: v('channelId'), allowedUserIds: v('allowedUserIds'), repo: v('repo'), pollSeconds: v('pollSeconds') };
-  if (v('botToken')) body.botToken = v('botToken');
-  try { await post('/api/config', body); set('botToken', ''); flash('savedDiscord', 'Saved'); load(); } catch (e) { flash('savedDiscord', e.message, true); }
-}
-async function saveAgents() {
-  const agent = {};
-  for (const k of ['provider', 'model', 'thinkingOptionId', 'modeId', 'providerAccountName', 'providerAccountId']) agent[k] = v('a_' + k);
-  try { await post('/api/config', { agent }); flash('savedAgents', 'Saved'); load(); } catch (e) { flash('savedAgents', e.message, true); }
-}
-async function saveDaemon() {
-  try { await post('/api/config', { daemonUrl: v('daemonUrl'), deviceName: v('deviceName') }); flash('daemonResult', 'Saved'); load(); } catch (e) { flash('daemonResult', e.message, true); }
-}
-async function testDaemon() {
-  flash('daemonResult', 'Connecting…');
-  const r = await post('/api/daemon/test', {}).catch((e) => ({ ok: false, error: e.message }));
-  flash('daemonResult', r.ok ? `Connected to ${r.serverId || 'the daemon'}` : r.error, !r.ok);
-}
-async function pair(body) {
-  try { await post('/api/pair', body); set('password', ''); set('pairingCode', ''); flash('daemonResult', body.method === 'request' ? 'Waiting for approval' : 'Paired'); load(); }
-  catch (e) { flash('daemonResult', e.message, true); }
-}
-load(); setInterval(load, 5000);
-</script>
-</body>
+        <label>Pair with a pairing code</label>
+        <div class="row">
+          <input id="pairingCode" placeholder="XXXX-XXXX" /><button
+            class="secondary"
+            style="margin: 0"
+            onclick="pair({ method: 'code', pairingCode: v('pairingCode') })"
+          >
+            Pair
+          </button>
+        </div>
+        <label>Or log in once with the daemon password (only a device credential is kept)</label>
+        <div class="row">
+          <input id="password" type="password" autocomplete="off" /><button
+            class="secondary"
+            style="margin: 0"
+            onclick="pair({ method: 'password', password: v('password') })"
+          >
+            Log in
+          </button>
+        </div>
+        <button class="secondary" onclick="pair({ method: 'request' })">
+          Ask the owner to approve
+        </button>
+        <button class="secondary" onclick="pair({ method: 'local' })">Use the local token</button>
+        <div id="pairing"></div>
+      </section>
+    </main>
+    <script>
+      const key = new URLSearchParams(location.search).get("key");
+      const q = key ? `?key=${encodeURIComponent(key)}` : "";
+      const v = (id) => document.getElementById(id).value;
+      const set = (id, val) => {
+        document.getElementById(id).value = val ?? "";
+      };
+      const esc = (s) =>
+        String(s ?? "").replace(
+          /[&<>"]/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
+        );
+      const dl = (rows) => rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
+      async function post(path, body) {
+        const r = await fetch(path + q, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || r.statusText);
+        return j;
+      }
+      function flash(id, text, bad) {
+        const e = document.getElementById(id);
+        e.textContent = text;
+        e.className = bad ? "err" : "muted";
+      }
+      let loaded = false;
+      async function load() {
+        const s = await (await fetch("/api/state" + q)).json();
+        const e = s.effective,
+          st = s.status,
+          c = s.config;
+        document.getElementById("status").innerHTML = dl([
+          ["Last run", st.lastRun || "not yet"],
+          ["Runs", st.runs],
+          ["Error", st.lastError || "none"],
+          ["Channel", e.channelId || "missing"],
+          ["Bot token", e.botToken],
+          ["Allowed", (e.allowedUserIds || []).join(", ") || "nobody"],
+          ["State dir", e.stateDir],
+          ["Plugin settings", e.pluginSettings || "none"],
+        ]);
+        document.getElementById("report").textContent = (st.lastReport || []).join("\n");
+        document.getElementById("daemon").innerHTML = dl([
+          ["Address", e.daemonUrl],
+          ["Credential", e.credential],
+          ["Server id", e.serverId || "unknown"],
+          ["Provider account", e.providerAccountId || "daemon default"],
+        ]);
+        document.getElementById("tokenState").textContent = c.botTokenSet
+          ? "(set here)"
+          : e.botToken === "set"
+            ? "(from env or the plugin)"
+            : "(missing)";
+        const p = st.pairing || {};
+        document.getElementById("pairing").innerHTML =
+          p.state === "pending"
+            ? `<p>Approve <b>${esc(c.deviceName || "this sidecar")}</b> in Frogg. Match code: <span class="code">${esc(p.matchCode)}</span></p>`
+            : p.state
+              ? `<p class="muted">Pairing: ${esc(p.state)} ${esc(p.error || "")}</p>`
+              : "";
+        if (!loaded) {
+          loaded = true;
+          set("channelId", c.channelId);
+          set(
+            "allowedUserIds",
+            Array.isArray(c.allowedUserIds) ? c.allowedUserIds.join(", ") : c.allowedUserIds,
+          );
+          set("repo", c.repo);
+          set("pollSeconds", c.pollSeconds);
+          set("daemonUrl", c.daemonUrl);
+          set("deviceName", c.deviceName);
+          for (const k of [
+            "provider",
+            "model",
+            "thinkingOptionId",
+            "modeId",
+            "providerAccountName",
+            "providerAccountId",
+          ])
+            set("a_" + k, (c.agent || {})[k]);
+        }
+      }
+      async function saveDiscord() {
+        const body = {
+          channelId: v("channelId"),
+          allowedUserIds: v("allowedUserIds"),
+          repo: v("repo"),
+          pollSeconds: v("pollSeconds"),
+        };
+        if (v("botToken")) body.botToken = v("botToken");
+        try {
+          await post("/api/config", body);
+          set("botToken", "");
+          flash("savedDiscord", "Saved");
+          load();
+        } catch (e) {
+          flash("savedDiscord", e.message, true);
+        }
+      }
+      async function saveAgents() {
+        const agent = {};
+        for (const k of [
+          "provider",
+          "model",
+          "thinkingOptionId",
+          "modeId",
+          "providerAccountName",
+          "providerAccountId",
+        ])
+          agent[k] = v("a_" + k);
+        try {
+          await post("/api/config", { agent });
+          flash("savedAgents", "Saved");
+          load();
+        } catch (e) {
+          flash("savedAgents", e.message, true);
+        }
+      }
+      async function saveDaemon() {
+        try {
+          await post("/api/config", { daemonUrl: v("daemonUrl"), deviceName: v("deviceName") });
+          flash("daemonResult", "Saved");
+          load();
+        } catch (e) {
+          flash("daemonResult", e.message, true);
+        }
+      }
+      async function testDaemon() {
+        flash("daemonResult", "Connecting…");
+        const r = await post("/api/daemon/test", {}).catch((e) => ({
+          ok: false,
+          error: e.message,
+        }));
+        flash("daemonResult", r.ok ? `Connected to ${r.serverId || "the daemon"}` : r.error, !r.ok);
+      }
+      async function pair(body) {
+        try {
+          await post("/api/pair", body);
+          set("password", "");
+          set("pairingCode", "");
+          flash("daemonResult", body.method === "request" ? "Waiting for approval" : "Paired");
+          load();
+        } catch (e) {
+          flash("daemonResult", e.message, true);
+        }
+      }
+      load();
+      setInterval(load, 5000);
+    </script>
+  </body>
 </html>

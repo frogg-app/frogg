@@ -1,161 +1,968 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CI timeline + inspector</title>
-<style>
-:root{--bg:#131416;--bg2:#17181b;--panel:#1c1d21;--raise:#25272b;--muted:#aaadb3;--dim:#6f727a;--cyan:#94b4e8;--mint:#86c59a;--amber:#dfb866;--coral:#e8918c;--ink:#fff;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);
---fb:"Inter",system-ui,sans-serif;--fm:"JetBrains Mono",ui-monospace,monospace;--fd:"Space Grotesk",var(--fb);--ease:cubic-bezier(.2,.8,.2,1)}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:13px var(--fb)}
-.lab{font:10px var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
-.mono{font-family:var(--fm);font-size:11px}
-.ok{color:var(--mint)}.run{color:var(--amber)}.fail{color:var(--coral)}.skip{color:var(--dim)}.q{color:var(--muted)}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
-.run>.dot,.dot.run,.run .dot.live{animation:p 1.2s infinite}@keyframes p{50%{opacity:.35}}
-.app{margin:20px;background:var(--bg2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.top{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line)}
-.top h2{font:600 15px var(--fd);margin:0;flex:1}
-.hdr{display:flex;gap:28px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
-.hdr b{display:block;font:600 15px var(--fd)}
-.chip{border:1px solid var(--line2);border-radius:5px;padding:3px 8px;color:var(--muted);font:11px var(--fm);cursor:pointer;user-select:none}
-.chip.on{border-color:var(--cyan);color:var(--cyan);background:rgba(148,180,232,.08)}
-.body{display:grid;grid-template-columns:1fr 0px;transition:grid-template-columns .22s var(--ease)}
-.body.open{grid-template-columns:1fr 400px}
-.gantt{display:grid;grid-template-columns:250px 1fr;font-size:12px;min-width:0}
-.row{display:contents;cursor:pointer}
-.nm{padding:5px 18px;border-bottom:1px solid var(--line);display:flex;gap:7px;align-items:center;white-space:nowrap;overflow:hidden}
-.nm .n{overflow:hidden;text-overflow:ellipsis;color:var(--ink)}.nm.skip .n,.nm.q .n{color:var(--muted)}
-.nm .d{margin-left:auto;color:var(--dim)}
-.tl{position:relative;border-bottom:1px solid var(--line);border-left:1px solid var(--line);height:26px}
-.row:hover .nm,.row:hover .tl{background:rgba(255,255,255,.025)}
-.row.sel .nm,.row.sel .tl{background:rgba(148,180,232,.08)}.row.sel .nm{box-shadow:inset 2px 0 var(--cyan)}
-.row.dimmed .nm,.row.dimmed .tl{opacity:.35}
-.seg{position:absolute;top:7px;height:12px;border-radius:3px}
-.seg.wait{background:repeating-linear-gradient(45deg,var(--raise) 0 3px,transparent 3px 6px)}
-.seg.ok{background:var(--mint)}.seg.run{background:var(--amber)}.seg.skip{background:var(--raise)}.seg.fail{background:var(--coral)}
-.seg.proj{border:1px dashed var(--line2)}.seg.proj.c{border-color:var(--amber)}
-.seg.c:not(.proj){outline:1px solid var(--amber);outline-offset:1px}
-.crit-off .seg.c:not(.proj){outline:none}.crit-off .seg.proj.c{border-color:var(--line2)}
-.seg.shard{height:4px}
-.note{position:absolute;top:6px;font:10px var(--fm);color:var(--amber);white-space:nowrap}
-.now{position:absolute;top:0;bottom:0;width:1px;background:var(--coral);z-index:2}
-.axis{display:flex;justify-content:space-between;padding:4px 8px;color:var(--dim);border-left:1px solid var(--line);position:relative}
-.grp{grid-column:1/3;padding:6px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
-.sub .nm{padding-left:36px;font-size:11px}
-.caret{width:10px;color:var(--dim);font-size:9px}
-.tip{position:fixed;pointer-events:none;background:var(--raise);border:1px solid var(--line2);border-radius:6px;padding:6px 8px;font:11px var(--fm);color:var(--muted);display:none;z-index:10;white-space:nowrap}
-.tip b{color:var(--ink);font-weight:500}
-.legend{display:flex;gap:16px;padding:10px 18px;border-top:1px solid var(--line);color:var(--muted);flex-wrap:wrap}
-.drawer{overflow:hidden;border-left:1px solid var(--line);background:var(--bg2)}
-.dw{width:400px;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
-.dh{display:flex;align-items:center;gap:8px}.dh h3{font:600 15px var(--fd);margin:0;flex:1;color:var(--ink)}
-.x{cursor:pointer;color:var(--dim);font-size:16px;padding:0 4px}.x:hover{color:var(--ink)}
-.steps div{display:flex;gap:8px;align-items:center;padding:3px 0}.steps div span:nth-child(2){flex:1}
-.steps .sb{width:60px;height:3px;background:var(--line);border-radius:2px;overflow:hidden}.steps .sb i{display:block;height:100%;background:currentColor}
-.log{background:#0d0e10;border:1px solid var(--line);border-radius:6px;padding:8px;font:11px/1.5 var(--fm);color:var(--muted);height:120px;overflow:auto}
-.spark{display:flex;align-items:flex-end;gap:2px;height:34px}.spark i{flex:1;background:var(--mint);opacity:.6;border-radius:1px}.spark i.f{background:var(--coral)}.spark i.n{background:var(--amber);opacity:1}
-.btns{display:flex;gap:6px;flex-wrap:wrap}.btn{border:1px solid var(--line2);border-radius:5px;padding:4px 9px;color:var(--muted);font-size:12px;cursor:pointer}.btn:hover{color:var(--ink);border-color:var(--cyan)}
-.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font:11px var(--fm);color:var(--muted)}.kv span:nth-child(odd){color:var(--dim)}
-.mx{display:flex;gap:4px;flex-wrap:wrap}.mx span{border:1px solid var(--line2);border-radius:4px;padding:2px 6px;font:10px var(--fm);cursor:pointer;display:flex;gap:5px;align-items:center}
-.hint{padding:6px 18px;color:var(--dim);font:11px var(--fm)}
-</style></head><body>
-<div class="app">
- <div class="top"><h2>frogg-next.yml <span class="mono" style="color:var(--dim);font-weight:400">#482 · push · frogg-next · 1563ab0</span></h2>
-  <span class="chip on" id="tCrit">critical path</span><span class="chip on" id="tProj">projection</span><span class="chip" id="tLive">live</span></div>
- <div class="hdr">
-  <div><span class="lab">Elapsed</span><b id="elapsed">14m 02s</b></div>
-  <div><span class="lab">ETA</span><b class="run">~6m <span class="mono" style="color:var(--dim)">p50 last 20</span></b></div>
-  <div><span class="lab">Jobs</span><b>17/29 <span class="mono ok">✓17</span> <span class="mono run">●5</span> <span class="mono q">○5</span> <span class="mono skip">⊘2</span></b></div>
-  <div><span class="lab">Queue time</span><b class="run">15m 10s</b></div>
-  <div><span class="lab">Runner time</span><b>1h 41m</b></div>
- </div>
- <div class="body" id="body">
-  <div style="min-width:0">
-   <div class="gantt" id="gantt"></div>
-   <div class="legend mono"><span><span style="display:inline-block;width:18px;height:8px;background:repeating-linear-gradient(45deg,var(--raise) 0 3px,transparent 3px 6px)"></span> queued</span><span>▭ dashed = projected</span><span style="color:var(--coral)">│ now</span><span style="color:var(--amber)">outlined = critical path</span><span>click a job to inspect · Esc closes · ▸ expands matrices</span></div>
-  </div>
-  <div class="drawer"><div class="dw" id="dw"></div></div>
- </div>
-</div>
-<div class="tip" id="tip"></div>
-<script>
-// times in minutes from run start; span = 20m
-const SPAN=20; let NOW=14;
-const J=[
- {g:'plan',id:'plan',n:'plan',s:'ok',q:[0,0],r:[0,.28],c:1,runner:'ubuntu-latest',steps:[['checkout',.05],['detect changes',.2]],hist:[.3,.25,.3,.28,.27]},
- {g:'plan',id:'ciplan',n:'ci / plan',s:'ok',q:[.28,.4],r:[.4,.58],needs:['plan'],runner:'ubuntu-latest',steps:[['checkout',.05],['matrix',.1]]},
- {g:'build',id:'check',n:'rust client / check',s:'ok',q:[.4,.5],r:[.5,4.5],needs:['plan'],runner:'ubuntu-latest-8c',steps:[['checkout',.05],['restore cache',.3],['cargo clippy',2.4],['cargo test',1.2]]},
- {g:'build',id:'wasm',n:'rust client / WASM bundle',s:'ok',q:[.4,.45],r:[.45,8.5],c:1,needs:['plan'],runner:'ubuntu-latest-8c',note:'+34% vs avg',steps:[['checkout',.05],['restore cache',.4],['trunk build --release',6.6],['wasm-opt',.8],['upload artifact',.2]]},
- {g:'build',id:'daemon',n:'shared daemon build',s:'ok',q:[.4,1.2],r:[1.2,6.6],needs:['plan'],runner:'ubuntu-latest-8c',steps:[['checkout',.05],['restore cache',.3],['cargo build --release',4.8],['upload',.2]]},
- {g:'build',id:'webui',n:'daemon web ui export',s:'skip',q:[.4,.4],r:[.4,.5],needs:['plan'],skipWhy:"if: needs.plan.outputs.ui == 'true'  → false"},
- {g:'test',id:'srv',n:'ci / server-tests',s:'ok',q:[.6,.7],r:[.7,4.9],needs:['ciplan'],runner:'ubuntu-latest',mx:[['shard 1','ok',3.1],['shard 2','ok',3.4],['shard 3','ok',4.2],['shard 4','ok',2.9],['shard 5','ok',3.3]],steps:[['checkout',.05],['npm ci',.6],['vitest --shard',3.4]]},
- {g:'test',id:'ui',n:'ci / ui-tests',s:'ok',q:[.6,.7],r:[.7,3.7],needs:['ciplan'],runner:'ubuntu-latest',mx:[['shard 1','ok',3],['shard 2','ok',2.6],['shard 3','ok',2.8]],steps:[['checkout',.05],['npm ci',.6],['vitest',2.2]]},
- {g:'test',id:'lint',n:'ci / format, lint, typecheck',s:'run',q:[.6,12.3],r:[12.3,NOW],eta:15,needs:['ciplan'],runner:'ubuntu-latest',note:'queued 11m — runner pool full',steps:[['checkout',.05,'ok'],['npm ci',.6,'ok'],['prettier --check',.2,'ok'],['tsc -b',null,'run',.62],['eslint',null],['cargo fmt --check',null]]},
- {g:'test',id:'btest',n:'ci / browser tests (ui)',s:'ok',q:[.6,.6],r:[.6,2.1],needs:['ciplan'],runner:'ubuntu-latest',steps:[['checkout',.05],['playwright install',.5],['playwright test',.9]]},
- {g:'test',id:'smoke',n:'rust client / browser smoke',s:'run',q:[8.5,12.8],r:[12.8,NOW],eta:16,needs:['wasm'],runner:'ubuntu-latest',steps:[['checkout',.05,'ok'],['download wasm',.1,'ok'],['serve + playwright',null,'run',.2]]},
- {g:'package',id:'android',n:'rust client / android',s:'run',q:[8.5,8.6],r:[8.6,NOW],eta:17,c:1,needs:['wasm'],runner:'ubuntu-latest-8c',steps:[['checkout',.05,'ok'],['setup java + ndk',.7,'ok'],['restore cargo cache',.4,'ok'],['download wasm artifact',.15,'ok'],['cargo build aarch64',1.6,'ok'],['cargo build x86_64',1.5,'ok'],['gradle assembleRelease',null,'run',.7],['sign apk',null],['upload artifact',null]]},
- {g:'package',id:'dbundle',n:'daemon / daemon-bundle',s:'run',q:[6.6,6.8],r:[6.8,NOW],eta:15.5,needs:['daemon'],runner:'matrix',mx:[['linux-x64','ok',4],['linux-arm64','ok',4.4],['darwin-x64','run',null],['darwin-arm64','run',null],['win-x64','q',null],['win-arm64','q',null]],steps:[['checkout',.05,'ok'],['download daemon',.1,'ok'],['package',null,'run',.5]]},
- {g:'package',id:'desktop',n:'rust client / desktop',s:'q',q:[8.5,NOW],eta:18,needs:['wasm'],runner:'matrix',note:'waiting on macOS runner',mx:[['linux','q'],['macos','q'],['windows','q']],steps:[]},
- {g:'package',id:'proto',n:'generated protocol check',s:'ok',q:[.4,.6],r:[.6,2.4],needs:['plan'],runner:'ubuntu-latest',steps:[['checkout',.05],['generate',1.1],['git diff --exit-code',.1]]},
- {g:'release',id:'cut',n:'ci / cut beta',s:'q',eta:19,c:1,needs:['android','desktop','dbundle','lint','smoke'],steps:[]},
- {g:'release',id:'attach',n:'attach to GitHub release',s:'q',eta:19.3,needs:['cut'],steps:[]},
- {g:'release',id:'cfn',n:'cut frogg next',s:'q',eta:19.6,c:1,needs:['cut'],steps:[]},
-];
-const byId=Object.fromEntries(J.map(j=>[j.id,j]));
-const fmt=m=>{if(m==null)return'';const s=Math.round(m*60);return s<60?s+'s':Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s'};
-const pct=m=>(m/SPAN*100)+'%';
-let sel=null, open=new Set(), crit=true, proj=true;
-const icon={ok:'✓',run:'●',q:'○',skip:'⊘',fail:'✕'};
-function dur(j){if(j.s==='skip')return'skipped';if(j.mx){const d=j.mx.filter(m=>m[1]==='ok').length;return d+'/'+j.mx.length}if(j.r)return fmt(j.r[1]-j.r[0]);return'waiting'}
-function render(){
- const g=document.getElementById('gantt');let h=`<div class="nm"></div><div class="axis mono">${[0,5,10,15,20].map(t=>`<span>${t}m</span>`).join('')}</div>`;
- let grp=null; const up=sel?ancestors(sel):null;
- for(const j of J){
-  if(j.g!==grp){grp=j.g;h+=`<div class="grp lab">${grp}</div>`}
-  const dim=up&&!up.has(j.id)?' dimmed':'';
-  h+=`<div class="row${sel===j.id?' sel':''}${dim}" data-id="${j.id}"><div class="nm ${j.s}">${j.mx?`<span class="caret" data-exp="${j.id}">${open.has(j.id)?'▾':'▸'}</span>`:'<span class="caret"></span>'}<span class="dot"></span><span class="n">${j.n}</span><span class="d mono">${dur(j)}</span></div><div class="tl">${bars(j)}${j.id===J[J.length-1].id||true?`<div class="now" style="left:${pct(NOW)}"></div>`:''}</div></div>`;
-  if(j.mx&&open.has(j.id))for(const m of j.mx){const st=m[1];const s=j.r?j.r[0]:NOW;
-   h+=`<div class="row sub${dim}" data-id="${j.id}"><div class="nm ${st}"><span class="caret"></span><span class="dot"></span><span class="n">${m[0]}</span><span class="d mono">${m[2]?fmt(m[2]):st==='run'?'running':'queued'}</span></div><div class="tl">${st==='ok'?`<div class="seg ok" style="left:${pct(s)};width:${pct(m[2])}"></div>`:st==='run'?`<div class="seg run" style="left:${pct(s)};width:${pct(NOW-s)}"></div>`:`<div class="seg wait" style="left:${pct(s)};width:${pct(NOW-s)}"></div>`}<div class="now" style="left:${pct(NOW)}"></div></div></div>`}
- }
- g.innerHTML=h; g.classList.toggle('crit-off',!crit);
- document.getElementById('body').classList.toggle('open',!!sel);
- if(sel)drawer(byId[sel]);
-}
-function bars(j){let b='';const c=j.c?' c':'';
- if(j.q&&j.q[1]>j.q[0])b+=`<div class="seg wait" style="left:${pct(j.q[0])};width:${pct(j.q[1]-j.q[0])}"></div>`;
- if(j.r)b+=`<div class="seg ${j.s}${c}" style="left:${pct(j.r[0])};width:${pct(Math.max(.1,j.r[1]-j.r[0]))}"></div>`;
- if(proj&&j.eta){const s=j.r?j.r[1]:j.q?j.q[1]:NOW;const st=j.s==='q'&&!j.q?Math.max(NOW,j.eta-1):s;b+=`<div class="seg proj${c}" style="left:${pct(st)};width:${pct(j.eta-st)}"></div>`}
- if(j.note&&j.q&&j.q[1]-j.q[0]>3)b+=`<span class="note" style="left:${pct(j.q[0]+1)}">${j.note}</span>`;
- return b}
-function ancestors(id){const s=new Set();const walk=i=>{if(s.has(i))return;s.add(i);(byId[i].needs||[]).forEach(walk)};walk(id);
- J.forEach(j=>{if((j.needs||[]).includes(id))s.add(j.id)});return s}
-function drawer(j){
- const hist=j.hist||Array.from({length:19},(_,i)=>.5+Math.sin(i*1.7+j.n.length)*.15);
- const steps=j.steps.map(st=>{const [n,d,s='ok',p]=st;return `<div class="${s==='ok'&&j.s==='ok'?'ok':s}"><span class="dot"></span><span style="color:${s==='run'?'var(--ink)':'inherit'}">${n}</span>${s==='run'?`<span class="sb"><i style="width:${(p||.3)*100}%"></i></span>`:''}<span>${d!=null?fmt(d):''}</span></div>`}).join('')||`<div class="q"><span class="dot"></span><span>${j.s==='skip'?'skipped':'not started'}</span><span></span></div>`;
- const needs=(j.needs||[]).map(n=>`<span data-go="${n}" class="${byId[n].s}"><span class="dot"></span>${byId[n].n.split(' / ').pop()}</span>`).join('');
- const blocks=J.filter(x=>(x.needs||[]).includes(j.id)).map(x=>`<span data-go="${x.id}" class="${x.s}"><span class="dot"></span>${x.n.split(' / ').pop()}</span>`).join('');
- const log=j.s==='run'?`&gt; ${j.steps.find(s=>s[2]==='run')?.[0]}<br>&gt; Task :app:mergeReleaseNativeLibs<br>&gt; Task :app:stripReleaseDebugSymbols<br><span style="color:var(--amber)">warning: unused import \`tauri::Manager\`</span><br>&gt; Task :app:packageRelease ▍`:j.s==='ok'?`✓ ${j.steps.at(-1)?.[0]||''} finished<br><span style="color:var(--dim)">Post job cleanup.</span><br>Cleaning up orphan processes`:j.s==='skip'?`<span style="color:var(--dim)">${j.skipWhy}</span>`:`<span style="color:var(--dim)">Waiting for: ${(j.needs||[]).filter(n=>byId[n].s!=='ok').map(n=>byId[n].n).join(', ')||'a runner'}</span>`;
- document.getElementById('dw').innerHTML=`
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>CI timeline + inspector</title>
+    <style>
+      :root {
+        --bg: #131416;
+        --bg2: #17181b;
+        --panel: #1c1d21;
+        --raise: #25272b;
+        --muted: #aaadb3;
+        --dim: #6f727a;
+        --cyan: #94b4e8;
+        --mint: #86c59a;
+        --amber: #dfb866;
+        --coral: #e8918c;
+        --ink: #fff;
+        --line: rgba(255, 255, 255, 0.08);
+        --line2: rgba(255, 255, 255, 0.14);
+        --fb: "Inter", system-ui, sans-serif;
+        --fm: "JetBrains Mono", ui-monospace, monospace;
+        --fd: "Space Grotesk", var(--fb);
+        --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 13px var(--fb);
+      }
+      .lab {
+        font: 10px var(--fm);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--dim);
+      }
+      .mono {
+        font-family: var(--fm);
+        font-size: 11px;
+      }
+      .ok {
+        color: var(--mint);
+      }
+      .run {
+        color: var(--amber);
+      }
+      .fail {
+        color: var(--coral);
+      }
+      .skip {
+        color: var(--dim);
+      }
+      .q {
+        color: var(--muted);
+      }
+      .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: currentColor;
+        flex: none;
+      }
+      .run > .dot,
+      .dot.run,
+      .run .dot.live {
+        animation: p 1.2s infinite;
+      }
+      @keyframes p {
+        50% {
+          opacity: 0.35;
+        }
+      }
+      .app {
+        margin: 20px;
+        background: var(--bg2);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 18px;
+        border-bottom: 1px solid var(--line);
+      }
+      .top h2 {
+        font: 600 15px var(--fd);
+        margin: 0;
+        flex: 1;
+      }
+      .hdr {
+        display: flex;
+        gap: 28px;
+        padding: 10px 18px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+        flex-wrap: wrap;
+      }
+      .hdr b {
+        display: block;
+        font: 600 15px var(--fd);
+      }
+      .chip {
+        border: 1px solid var(--line2);
+        border-radius: 5px;
+        padding: 3px 8px;
+        color: var(--muted);
+        font: 11px var(--fm);
+        cursor: pointer;
+        user-select: none;
+      }
+      .chip.on {
+        border-color: var(--cyan);
+        color: var(--cyan);
+        background: rgba(148, 180, 232, 0.08);
+      }
+      .body {
+        display: grid;
+        grid-template-columns: 1fr 0px;
+        transition: grid-template-columns 0.22s var(--ease);
+      }
+      .body.open {
+        grid-template-columns: 1fr 400px;
+      }
+      .gantt {
+        display: grid;
+        grid-template-columns: 250px 1fr;
+        font-size: 12px;
+        min-width: 0;
+      }
+      .row {
+        display: contents;
+        cursor: pointer;
+      }
+      .nm {
+        padding: 5px 18px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .nm .n {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--ink);
+      }
+      .nm.skip .n,
+      .nm.q .n {
+        color: var(--muted);
+      }
+      .nm .d {
+        margin-left: auto;
+        color: var(--dim);
+      }
+      .tl {
+        position: relative;
+        border-bottom: 1px solid var(--line);
+        border-left: 1px solid var(--line);
+        height: 26px;
+      }
+      .row:hover .nm,
+      .row:hover .tl {
+        background: rgba(255, 255, 255, 0.025);
+      }
+      .row.sel .nm,
+      .row.sel .tl {
+        background: rgba(148, 180, 232, 0.08);
+      }
+      .row.sel .nm {
+        box-shadow: inset 2px 0 var(--cyan);
+      }
+      .row.dimmed .nm,
+      .row.dimmed .tl {
+        opacity: 0.35;
+      }
+      .seg {
+        position: absolute;
+        top: 7px;
+        height: 12px;
+        border-radius: 3px;
+      }
+      .seg.wait {
+        background: repeating-linear-gradient(45deg, var(--raise) 0 3px, transparent 3px 6px);
+      }
+      .seg.ok {
+        background: var(--mint);
+      }
+      .seg.run {
+        background: var(--amber);
+      }
+      .seg.skip {
+        background: var(--raise);
+      }
+      .seg.fail {
+        background: var(--coral);
+      }
+      .seg.proj {
+        border: 1px dashed var(--line2);
+      }
+      .seg.proj.c {
+        border-color: var(--amber);
+      }
+      .seg.c:not(.proj) {
+        outline: 1px solid var(--amber);
+        outline-offset: 1px;
+      }
+      .crit-off .seg.c:not(.proj) {
+        outline: none;
+      }
+      .crit-off .seg.proj.c {
+        border-color: var(--line2);
+      }
+      .seg.shard {
+        height: 4px;
+      }
+      .note {
+        position: absolute;
+        top: 6px;
+        font: 10px var(--fm);
+        color: var(--amber);
+        white-space: nowrap;
+      }
+      .now {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 1px;
+        background: var(--coral);
+        z-index: 2;
+      }
+      .axis {
+        display: flex;
+        justify-content: space-between;
+        padding: 4px 8px;
+        color: var(--dim);
+        border-left: 1px solid var(--line);
+        position: relative;
+      }
+      .grp {
+        grid-column: 1/3;
+        padding: 6px 18px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+      }
+      .sub .nm {
+        padding-left: 36px;
+        font-size: 11px;
+      }
+      .caret {
+        width: 10px;
+        color: var(--dim);
+        font-size: 9px;
+      }
+      .tip {
+        position: fixed;
+        pointer-events: none;
+        background: var(--raise);
+        border: 1px solid var(--line2);
+        border-radius: 6px;
+        padding: 6px 8px;
+        font: 11px var(--fm);
+        color: var(--muted);
+        display: none;
+        z-index: 10;
+        white-space: nowrap;
+      }
+      .tip b {
+        color: var(--ink);
+        font-weight: 500;
+      }
+      .legend {
+        display: flex;
+        gap: 16px;
+        padding: 10px 18px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        flex-wrap: wrap;
+      }
+      .drawer {
+        overflow: hidden;
+        border-left: 1px solid var(--line);
+        background: var(--bg2);
+      }
+      .dw {
+        width: 400px;
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .dh {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .dh h3 {
+        font: 600 15px var(--fd);
+        margin: 0;
+        flex: 1;
+        color: var(--ink);
+      }
+      .x {
+        cursor: pointer;
+        color: var(--dim);
+        font-size: 16px;
+        padding: 0 4px;
+      }
+      .x:hover {
+        color: var(--ink);
+      }
+      .steps div {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        padding: 3px 0;
+      }
+      .steps div span:nth-child(2) {
+        flex: 1;
+      }
+      .steps .sb {
+        width: 60px;
+        height: 3px;
+        background: var(--line);
+        border-radius: 2px;
+        overflow: hidden;
+      }
+      .steps .sb i {
+        display: block;
+        height: 100%;
+        background: currentColor;
+      }
+      .log {
+        background: #0d0e10;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px;
+        font: 11px/1.5 var(--fm);
+        color: var(--muted);
+        height: 120px;
+        overflow: auto;
+      }
+      .spark {
+        display: flex;
+        align-items: flex-end;
+        gap: 2px;
+        height: 34px;
+      }
+      .spark i {
+        flex: 1;
+        background: var(--mint);
+        opacity: 0.6;
+        border-radius: 1px;
+      }
+      .spark i.f {
+        background: var(--coral);
+      }
+      .spark i.n {
+        background: var(--amber);
+        opacity: 1;
+      }
+      .btns {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .btn {
+        border: 1px solid var(--line2);
+        border-radius: 5px;
+        padding: 4px 9px;
+        color: var(--muted);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .btn:hover {
+        color: var(--ink);
+        border-color: var(--cyan);
+      }
+      .kv {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 3px 12px;
+        font: 11px var(--fm);
+        color: var(--muted);
+      }
+      .kv span:nth-child(odd) {
+        color: var(--dim);
+      }
+      .mx {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+      .mx span {
+        border: 1px solid var(--line2);
+        border-radius: 4px;
+        padding: 2px 6px;
+        font: 10px var(--fm);
+        cursor: pointer;
+        display: flex;
+        gap: 5px;
+        align-items: center;
+      }
+      .hint {
+        padding: 6px 18px;
+        color: var(--dim);
+        font: 11px var(--fm);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="top">
+        <h2>
+          frogg-next.yml
+          <span class="mono" style="color: var(--dim); font-weight: 400"
+            >#482 · push · frogg-next · 1563ab0</span
+          >
+        </h2>
+        <span class="chip on" id="tCrit">critical path</span
+        ><span class="chip on" id="tProj">projection</span><span class="chip" id="tLive">live</span>
+      </div>
+      <div class="hdr">
+        <div><span class="lab">Elapsed</span><b id="elapsed">14m 02s</b></div>
+        <div>
+          <span class="lab">ETA</span
+          ><b class="run">~6m <span class="mono" style="color: var(--dim)">p50 last 20</span></b>
+        </div>
+        <div>
+          <span class="lab">Jobs</span
+          ><b
+            >17/29 <span class="mono ok">✓17</span> <span class="mono run">●5</span>
+            <span class="mono q">○5</span> <span class="mono skip">⊘2</span></b
+          >
+        </div>
+        <div><span class="lab">Queue time</span><b class="run">15m 10s</b></div>
+        <div><span class="lab">Runner time</span><b>1h 41m</b></div>
+      </div>
+      <div class="body" id="body">
+        <div style="min-width: 0">
+          <div class="gantt" id="gantt"></div>
+          <div class="legend mono">
+            <span
+              ><span
+                style="
+                  display: inline-block;
+                  width: 18px;
+                  height: 8px;
+                  background: repeating-linear-gradient(
+                    45deg,
+                    var(--raise) 0 3px,
+                    transparent 3px 6px
+                  );
+                "
+              ></span>
+              queued</span
+            ><span>▭ dashed = projected</span><span style="color: var(--coral)">│ now</span
+            ><span style="color: var(--amber)">outlined = critical path</span
+            ><span>click a job to inspect · Esc closes · ▸ expands matrices</span>
+          </div>
+        </div>
+        <div class="drawer"><div class="dw" id="dw"></div></div>
+      </div>
+    </div>
+    <div class="tip" id="tip"></div>
+    <script>
+      // times in minutes from run start; span = 20m
+      const SPAN = 20;
+      let NOW = 14;
+      const J = [
+        {
+          g: "plan",
+          id: "plan",
+          n: "plan",
+          s: "ok",
+          q: [0, 0],
+          r: [0, 0.28],
+          c: 1,
+          runner: "ubuntu-latest",
+          steps: [
+            ["checkout", 0.05],
+            ["detect changes", 0.2],
+          ],
+          hist: [0.3, 0.25, 0.3, 0.28, 0.27],
+        },
+        {
+          g: "plan",
+          id: "ciplan",
+          n: "ci / plan",
+          s: "ok",
+          q: [0.28, 0.4],
+          r: [0.4, 0.58],
+          needs: ["plan"],
+          runner: "ubuntu-latest",
+          steps: [
+            ["checkout", 0.05],
+            ["matrix", 0.1],
+          ],
+        },
+        {
+          g: "build",
+          id: "check",
+          n: "rust client / check",
+          s: "ok",
+          q: [0.4, 0.5],
+          r: [0.5, 4.5],
+          needs: ["plan"],
+          runner: "ubuntu-latest-8c",
+          steps: [
+            ["checkout", 0.05],
+            ["restore cache", 0.3],
+            ["cargo clippy", 2.4],
+            ["cargo test", 1.2],
+          ],
+        },
+        {
+          g: "build",
+          id: "wasm",
+          n: "rust client / WASM bundle",
+          s: "ok",
+          q: [0.4, 0.45],
+          r: [0.45, 8.5],
+          c: 1,
+          needs: ["plan"],
+          runner: "ubuntu-latest-8c",
+          note: "+34% vs avg",
+          steps: [
+            ["checkout", 0.05],
+            ["restore cache", 0.4],
+            ["trunk build --release", 6.6],
+            ["wasm-opt", 0.8],
+            ["upload artifact", 0.2],
+          ],
+        },
+        {
+          g: "build",
+          id: "daemon",
+          n: "shared daemon build",
+          s: "ok",
+          q: [0.4, 1.2],
+          r: [1.2, 6.6],
+          needs: ["plan"],
+          runner: "ubuntu-latest-8c",
+          steps: [
+            ["checkout", 0.05],
+            ["restore cache", 0.3],
+            ["cargo build --release", 4.8],
+            ["upload", 0.2],
+          ],
+        },
+        {
+          g: "build",
+          id: "webui",
+          n: "daemon web ui export",
+          s: "skip",
+          q: [0.4, 0.4],
+          r: [0.4, 0.5],
+          needs: ["plan"],
+          skipWhy: "if: needs.plan.outputs.ui == 'true'  → false",
+        },
+        {
+          g: "test",
+          id: "srv",
+          n: "ci / server-tests",
+          s: "ok",
+          q: [0.6, 0.7],
+          r: [0.7, 4.9],
+          needs: ["ciplan"],
+          runner: "ubuntu-latest",
+          mx: [
+            ["shard 1", "ok", 3.1],
+            ["shard 2", "ok", 3.4],
+            ["shard 3", "ok", 4.2],
+            ["shard 4", "ok", 2.9],
+            ["shard 5", "ok", 3.3],
+          ],
+          steps: [
+            ["checkout", 0.05],
+            ["npm ci", 0.6],
+            ["vitest --shard", 3.4],
+          ],
+        },
+        {
+          g: "test",
+          id: "ui",
+          n: "ci / ui-tests",
+          s: "ok",
+          q: [0.6, 0.7],
+          r: [0.7, 3.7],
+          needs: ["ciplan"],
+          runner: "ubuntu-latest",
+          mx: [
+            ["shard 1", "ok", 3],
+            ["shard 2", "ok", 2.6],
+            ["shard 3", "ok", 2.8],
+          ],
+          steps: [
+            ["checkout", 0.05],
+            ["npm ci", 0.6],
+            ["vitest", 2.2],
+          ],
+        },
+        {
+          g: "test",
+          id: "lint",
+          n: "ci / format, lint, typecheck",
+          s: "run",
+          q: [0.6, 12.3],
+          r: [12.3, NOW],
+          eta: 15,
+          needs: ["ciplan"],
+          runner: "ubuntu-latest",
+          note: "queued 11m — runner pool full",
+          steps: [
+            ["checkout", 0.05, "ok"],
+            ["npm ci", 0.6, "ok"],
+            ["prettier --check", 0.2, "ok"],
+            ["tsc -b", null, "run", 0.62],
+            ["eslint", null],
+            ["cargo fmt --check", null],
+          ],
+        },
+        {
+          g: "test",
+          id: "btest",
+          n: "ci / browser tests (ui)",
+          s: "ok",
+          q: [0.6, 0.6],
+          r: [0.6, 2.1],
+          needs: ["ciplan"],
+          runner: "ubuntu-latest",
+          steps: [
+            ["checkout", 0.05],
+            ["playwright install", 0.5],
+            ["playwright test", 0.9],
+          ],
+        },
+        {
+          g: "test",
+          id: "smoke",
+          n: "rust client / browser smoke",
+          s: "run",
+          q: [8.5, 12.8],
+          r: [12.8, NOW],
+          eta: 16,
+          needs: ["wasm"],
+          runner: "ubuntu-latest",
+          steps: [
+            ["checkout", 0.05, "ok"],
+            ["download wasm", 0.1, "ok"],
+            ["serve + playwright", null, "run", 0.2],
+          ],
+        },
+        {
+          g: "package",
+          id: "android",
+          n: "rust client / android",
+          s: "run",
+          q: [8.5, 8.6],
+          r: [8.6, NOW],
+          eta: 17,
+          c: 1,
+          needs: ["wasm"],
+          runner: "ubuntu-latest-8c",
+          steps: [
+            ["checkout", 0.05, "ok"],
+            ["setup java + ndk", 0.7, "ok"],
+            ["restore cargo cache", 0.4, "ok"],
+            ["download wasm artifact", 0.15, "ok"],
+            ["cargo build aarch64", 1.6, "ok"],
+            ["cargo build x86_64", 1.5, "ok"],
+            ["gradle assembleRelease", null, "run", 0.7],
+            ["sign apk", null],
+            ["upload artifact", null],
+          ],
+        },
+        {
+          g: "package",
+          id: "dbundle",
+          n: "daemon / daemon-bundle",
+          s: "run",
+          q: [6.6, 6.8],
+          r: [6.8, NOW],
+          eta: 15.5,
+          needs: ["daemon"],
+          runner: "matrix",
+          mx: [
+            ["linux-x64", "ok", 4],
+            ["linux-arm64", "ok", 4.4],
+            ["darwin-x64", "run", null],
+            ["darwin-arm64", "run", null],
+            ["win-x64", "q", null],
+            ["win-arm64", "q", null],
+          ],
+          steps: [
+            ["checkout", 0.05, "ok"],
+            ["download daemon", 0.1, "ok"],
+            ["package", null, "run", 0.5],
+          ],
+        },
+        {
+          g: "package",
+          id: "desktop",
+          n: "rust client / desktop",
+          s: "q",
+          q: [8.5, NOW],
+          eta: 18,
+          needs: ["wasm"],
+          runner: "matrix",
+          note: "waiting on macOS runner",
+          mx: [
+            ["linux", "q"],
+            ["macos", "q"],
+            ["windows", "q"],
+          ],
+          steps: [],
+        },
+        {
+          g: "package",
+          id: "proto",
+          n: "generated protocol check",
+          s: "ok",
+          q: [0.4, 0.6],
+          r: [0.6, 2.4],
+          needs: ["plan"],
+          runner: "ubuntu-latest",
+          steps: [
+            ["checkout", 0.05],
+            ["generate", 1.1],
+            ["git diff --exit-code", 0.1],
+          ],
+        },
+        {
+          g: "release",
+          id: "cut",
+          n: "ci / cut beta",
+          s: "q",
+          eta: 19,
+          c: 1,
+          needs: ["android", "desktop", "dbundle", "lint", "smoke"],
+          steps: [],
+        },
+        {
+          g: "release",
+          id: "attach",
+          n: "attach to GitHub release",
+          s: "q",
+          eta: 19.3,
+          needs: ["cut"],
+          steps: [],
+        },
+        {
+          g: "release",
+          id: "cfn",
+          n: "cut frogg next",
+          s: "q",
+          eta: 19.6,
+          c: 1,
+          needs: ["cut"],
+          steps: [],
+        },
+      ];
+      const byId = Object.fromEntries(J.map((j) => [j.id, j]));
+      const fmt = (m) => {
+        if (m == null) return "";
+        const s = Math.round(m * 60);
+        return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+      };
+      const pct = (m) => (m / SPAN) * 100 + "%";
+      let sel = null,
+        open = new Set(),
+        crit = true,
+        proj = true;
+      const icon = { ok: "✓", run: "●", q: "○", skip: "⊘", fail: "✕" };
+      function dur(j) {
+        if (j.s === "skip") return "skipped";
+        if (j.mx) {
+          const d = j.mx.filter((m) => m[1] === "ok").length;
+          return d + "/" + j.mx.length;
+        }
+        if (j.r) return fmt(j.r[1] - j.r[0]);
+        return "waiting";
+      }
+      function render() {
+        const g = document.getElementById("gantt");
+        let h = `<div class="nm"></div><div class="axis mono">${[0, 5, 10, 15, 20].map((t) => `<span>${t}m</span>`).join("")}</div>`;
+        let grp = null;
+        const up = sel ? ancestors(sel) : null;
+        for (const j of J) {
+          if (j.g !== grp) {
+            grp = j.g;
+            h += `<div class="grp lab">${grp}</div>`;
+          }
+          const dim = up && !up.has(j.id) ? " dimmed" : "";
+          h += `<div class="row${sel === j.id ? " sel" : ""}${dim}" data-id="${j.id}"><div class="nm ${j.s}">${j.mx ? `<span class="caret" data-exp="${j.id}">${open.has(j.id) ? "▾" : "▸"}</span>` : '<span class="caret"></span>'}<span class="dot"></span><span class="n">${j.n}</span><span class="d mono">${dur(j)}</span></div><div class="tl">${bars(j)}${j.id === J[J.length - 1].id || true ? `<div class="now" style="left:${pct(NOW)}"></div>` : ""}</div></div>`;
+          if (j.mx && open.has(j.id))
+            for (const m of j.mx) {
+              const st = m[1];
+              const s = j.r ? j.r[0] : NOW;
+              h += `<div class="row sub${dim}" data-id="${j.id}"><div class="nm ${st}"><span class="caret"></span><span class="dot"></span><span class="n">${m[0]}</span><span class="d mono">${m[2] ? fmt(m[2]) : st === "run" ? "running" : "queued"}</span></div><div class="tl">${st === "ok" ? `<div class="seg ok" style="left:${pct(s)};width:${pct(m[2])}"></div>` : st === "run" ? `<div class="seg run" style="left:${pct(s)};width:${pct(NOW - s)}"></div>` : `<div class="seg wait" style="left:${pct(s)};width:${pct(NOW - s)}"></div>`}<div class="now" style="left:${pct(NOW)}"></div></div></div>`;
+            }
+        }
+        g.innerHTML = h;
+        g.classList.toggle("crit-off", !crit);
+        document.getElementById("body").classList.toggle("open", !!sel);
+        if (sel) drawer(byId[sel]);
+      }
+      function bars(j) {
+        let b = "";
+        const c = j.c ? " c" : "";
+        if (j.q && j.q[1] > j.q[0])
+          b += `<div class="seg wait" style="left:${pct(j.q[0])};width:${pct(j.q[1] - j.q[0])}"></div>`;
+        if (j.r)
+          b += `<div class="seg ${j.s}${c}" style="left:${pct(j.r[0])};width:${pct(Math.max(0.1, j.r[1] - j.r[0]))}"></div>`;
+        if (proj && j.eta) {
+          const s = j.r ? j.r[1] : j.q ? j.q[1] : NOW;
+          const st = j.s === "q" && !j.q ? Math.max(NOW, j.eta - 1) : s;
+          b += `<div class="seg proj${c}" style="left:${pct(st)};width:${pct(j.eta - st)}"></div>`;
+        }
+        if (j.note && j.q && j.q[1] - j.q[0] > 3)
+          b += `<span class="note" style="left:${pct(j.q[0] + 1)}">${j.note}</span>`;
+        return b;
+      }
+      function ancestors(id) {
+        const s = new Set();
+        const walk = (i) => {
+          if (s.has(i)) return;
+          s.add(i);
+          (byId[i].needs || []).forEach(walk);
+        };
+        walk(id);
+        J.forEach((j) => {
+          if ((j.needs || []).includes(id)) s.add(j.id);
+        });
+        return s;
+      }
+      function drawer(j) {
+        const hist =
+          j.hist ||
+          Array.from({ length: 19 }, (_, i) => 0.5 + Math.sin(i * 1.7 + j.n.length) * 0.15);
+        const steps =
+          j.steps
+            .map((st) => {
+              const [n, d, s = "ok", p] = st;
+              return `<div class="${s === "ok" && j.s === "ok" ? "ok" : s}"><span class="dot"></span><span style="color:${s === "run" ? "var(--ink)" : "inherit"}">${n}</span>${s === "run" ? `<span class="sb"><i style="width:${(p || 0.3) * 100}%"></i></span>` : ""}<span>${d != null ? fmt(d) : ""}</span></div>`;
+            })
+            .join("") ||
+          `<div class="q"><span class="dot"></span><span>${j.s === "skip" ? "skipped" : "not started"}</span><span></span></div>`;
+        const needs = (j.needs || [])
+          .map(
+            (n) =>
+              `<span data-go="${n}" class="${byId[n].s}"><span class="dot"></span>${byId[n].n.split(" / ").pop()}</span>`,
+          )
+          .join("");
+        const blocks = J.filter((x) => (x.needs || []).includes(j.id))
+          .map(
+            (x) =>
+              `<span data-go="${x.id}" class="${x.s}"><span class="dot"></span>${x.n.split(" / ").pop()}</span>`,
+          )
+          .join("");
+        const log =
+          j.s === "run"
+            ? `&gt; ${j.steps.find((s) => s[2] === "run")?.[0]}<br>&gt; Task :app:mergeReleaseNativeLibs<br>&gt; Task :app:stripReleaseDebugSymbols<br><span style="color:var(--amber)">warning: unused import \`tauri::Manager\`</span><br>&gt; Task :app:packageRelease ▍`
+            : j.s === "ok"
+              ? `✓ ${j.steps.at(-1)?.[0] || ""} finished<br><span style="color:var(--dim)">Post job cleanup.</span><br>Cleaning up orphan processes`
+              : j.s === "skip"
+                ? `<span style="color:var(--dim)">${j.skipWhy}</span>`
+                : `<span style="color:var(--dim)">Waiting for: ${
+                    (j.needs || [])
+                      .filter((n) => byId[n].s !== "ok")
+                      .map((n) => byId[n].n)
+                      .join(", ") || "a runner"
+                  }</span>`;
+        document.getElementById("dw").innerHTML = `
  <div class="dh ${j.s}"><span class="dot"></span><h3>${j.n}</h3><span class="mono">${dur(j)}</span><span class="x" id="close">×</span></div>
- <div class="kv"><span>runner</span><span>${j.runner||'—'}</span><span>queued</span><span>${j.q?fmt(j.q[1]-j.q[0]):'—'}${j.note?` <span class="run">· ${j.note}</span>`:''}</span><span>started</span><span>${j.r?'+'+fmt(j.r[0]):'—'}</span><span>eta</span><span>${j.eta?'+'+fmt(j.eta)+` (${fmt(j.eta-NOW)} left)`:j.s==='ok'?'done':'—'}</span><span>attempt</span><span>1</span>${j.c?'<span>path</span><span class="run">on critical path</span>':''}</div>
- ${needs?`<div><div class="lab" style="margin-bottom:5px">needs</div><div class="mx">${needs}</div></div>`:''}
- ${blocks?`<div><div class="lab" style="margin-bottom:5px">blocks</div><div class="mx">${blocks}</div></div>`:''}
- ${j.mx?`<div><div class="lab" style="margin-bottom:5px">matrix</div><div class="mx">${j.mx.map(m=>`<span class="${m[1]}"><span class="dot"></span>${m[0]}${m[2]?' '+fmt(m[2]):''}</span>`).join('')}</div></div>`:''}
+ <div class="kv"><span>runner</span><span>${j.runner || "—"}</span><span>queued</span><span>${j.q ? fmt(j.q[1] - j.q[0]) : "—"}${j.note ? ` <span class="run">· ${j.note}</span>` : ""}</span><span>started</span><span>${j.r ? "+" + fmt(j.r[0]) : "—"}</span><span>eta</span><span>${j.eta ? "+" + fmt(j.eta) + ` (${fmt(j.eta - NOW)} left)` : j.s === "ok" ? "done" : "—"}</span><span>attempt</span><span>1</span>${j.c ? '<span>path</span><span class="run">on critical path</span>' : ""}</div>
+ ${needs ? `<div><div class="lab" style="margin-bottom:5px">needs</div><div class="mx">${needs}</div></div>` : ""}
+ ${blocks ? `<div><div class="lab" style="margin-bottom:5px">blocks</div><div class="mx">${blocks}</div></div>` : ""}
+ ${j.mx ? `<div><div class="lab" style="margin-bottom:5px">matrix</div><div class="mx">${j.mx.map((m) => `<span class="${m[1]}"><span class="dot"></span>${m[0]}${m[2] ? " " + fmt(m[2]) : ""}</span>`).join("")}</div></div>` : ""}
  <div><div class="lab" style="margin-bottom:4px">steps</div><div class="steps mono">${steps}</div></div>
  <div><div class="lab" style="margin-bottom:4px">log</div><div class="log">${log}</div></div>
- <div><div class="lab" style="margin-bottom:4px">last 20 runs · p50 ${fmt(hist.reduce((a,b)=>a+b)/hist.length*16)} · 2 failed</div><div class="spark">${hist.map((v,i)=>`<i class="${i===4||i===11?'f':''}" style="height:${v*100}%"></i>`).join('')}<i class="n" style="height:${j.s==='q'?5:55}%"></i></div></div>
- <div class="btns"><span class="btn">Re-run job</span><span class="btn">${j.s==='run'||j.s==='q'?'Cancel':'Re-run failed'}</span><span class="btn">Full log</span><span class="btn">Open on GitHub</span><span class="btn">Hand to agent</span></div>`;
- document.getElementById('close').onclick=()=>{sel=null;render()};
- document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>{sel=e.dataset.go;render()});
-}
-document.getElementById('gantt').addEventListener('click',e=>{
- const ex=e.target.closest('[data-exp]');if(ex){const id=ex.dataset.exp;open.has(id)?open.delete(id):open.add(id);render();return}
- const r=e.target.closest('.row');if(!r||!r.dataset.id)return;sel=sel===r.dataset.id?null:r.dataset.id;render()});
-const tip=document.getElementById('tip');
-document.getElementById('gantt').addEventListener('mousemove',e=>{const r=e.target.closest('.row');if(!r||!r.dataset.id||!e.target.closest('.tl')){tip.style.display='none';return}
- const j=byId[r.dataset.id];tip.innerHTML=`<b>${j.n}</b><br>queued ${j.q?fmt(j.q[1]-j.q[0]):'—'} · ran ${j.r?fmt(j.r[1]-j.r[0]):'—'}${j.eta?` · eta +${fmt(j.eta)}`:''}`;tip.style.display='block';tip.style.left=e.clientX+12+'px';tip.style.top=e.clientY+12+'px'});
-document.getElementById('gantt').addEventListener('mouseleave',()=>tip.style.display='none');
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sel){sel=null;render()}});
-const tg=(id,f)=>{const el=document.getElementById(id);el.onclick=()=>{el.classList.toggle('on');f(el.classList.contains('on'));render()}};
-tg('tCrit',v=>crit=v);tg('tProj',v=>proj=v);
-let timer=null;tg('tLive',v=>{clearInterval(timer);if(v)timer=setInterval(()=>{NOW=Math.min(19.6,NOW+.05);J.forEach(j=>{if(j.s==='run'&&j.r)j.r[1]=NOW;if(j.s==='q'&&j.q&&!j.r)j.q[1]=NOW});const s=Math.round(NOW*60);document.getElementById('elapsed').textContent=Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s';render()},300)});
-render();
-</script>
-</body></html>
+ <div><div class="lab" style="margin-bottom:4px">last 20 runs · p50 ${fmt((hist.reduce((a, b) => a + b) / hist.length) * 16)} · 2 failed</div><div class="spark">${hist.map((v, i) => `<i class="${i === 4 || i === 11 ? "f" : ""}" style="height:${v * 100}%"></i>`).join("")}<i class="n" style="height:${j.s === "q" ? 5 : 55}%"></i></div></div>
+ <div class="btns"><span class="btn">Re-run job</span><span class="btn">${j.s === "run" || j.s === "q" ? "Cancel" : "Re-run failed"}</span><span class="btn">Full log</span><span class="btn">Open on GitHub</span><span class="btn">Hand to agent</span></div>`;
+        document.getElementById("close").onclick = () => {
+          sel = null;
+          render();
+        };
+        document.querySelectorAll("[data-go]").forEach(
+          (e) =>
+            (e.onclick = () => {
+              sel = e.dataset.go;
+              render();
+            }),
+        );
+      }
+      document.getElementById("gantt").addEventListener("click", (e) => {
+        const ex = e.target.closest("[data-exp]");
+        if (ex) {
+          const id = ex.dataset.exp;
+          open.has(id) ? open.delete(id) : open.add(id);
+          render();
+          return;
+        }
+        const r = e.target.closest(".row");
+        if (!r || !r.dataset.id) return;
+        sel = sel === r.dataset.id ? null : r.dataset.id;
+        render();
+      });
+      const tip = document.getElementById("tip");
+      document.getElementById("gantt").addEventListener("mousemove", (e) => {
+        const r = e.target.closest(".row");
+        if (!r || !r.dataset.id || !e.target.closest(".tl")) {
+          tip.style.display = "none";
+          return;
+        }
+        const j = byId[r.dataset.id];
+        tip.innerHTML = `<b>${j.n}</b><br>queued ${j.q ? fmt(j.q[1] - j.q[0]) : "—"} · ran ${j.r ? fmt(j.r[1] - j.r[0]) : "—"}${j.eta ? ` · eta +${fmt(j.eta)}` : ""}`;
+        tip.style.display = "block";
+        tip.style.left = e.clientX + 12 + "px";
+        tip.style.top = e.clientY + 12 + "px";
+      });
+      document
+        .getElementById("gantt")
+        .addEventListener("mouseleave", () => (tip.style.display = "none"));
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && sel) {
+          sel = null;
+          render();
+        }
+      });
+      const tg = (id, f) => {
+        const el = document.getElementById(id);
+        el.onclick = () => {
+          el.classList.toggle("on");
+          f(el.classList.contains("on"));
+          render();
+        };
+      };
+      tg("tCrit", (v) => (crit = v));
+      tg("tProj", (v) => (proj = v));
+      let timer = null;
+      tg("tLive", (v) => {
+        clearInterval(timer);
+        if (v)
+          timer = setInterval(() => {
+            NOW = Math.min(19.6, NOW + 0.05);
+            J.forEach((j) => {
+              if (j.s === "run" && j.r) j.r[1] = NOW;
+              if (j.s === "q" && j.q && !j.r) j.q[1] = NOW;
+            });
+            const s = Math.round(NOW * 60);
+            document.getElementById("elapsed").textContent =
+              Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+            render();
+          }, 300);
+      });
+      render();
+    </script>
+  </body>
+</html>

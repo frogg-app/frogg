@@ -330,8 +330,9 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                 <Icon ico=Ico::MoreHorizontal size=18.0 />
             </button>
             {move || {
-                // Rebuilt when the session, its operation or the rewind target changes.
-                items().map(|items| view! {
+                // Built each time the menu opens. Rebuilding it while open (a stream ending, a
+                // clean cut landing) left the old popover in the portal beside the new one.
+                menu.get().then(|| untrack(items)).flatten().map(|items| view! {
                     <Menu open=menu on_close=Callback::new(move |_| menu.set(false)) items=items align_right=true />
                 })
             }}
