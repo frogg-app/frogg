@@ -1,4 +1,4 @@
-//! `serve`: the long-lived sidecar. A poll loop runs `dispatch` every `pollSeconds` (and on demand),
+//! `serve`: the long-lived plugin. A poll loop runs `dispatch` every `pollSeconds` (and on demand),
 //! replacing the hourly systemd timer, and a small local web UI edits the bot token, channel,
 //! allowlist, agent settings and the daemon pairing.
 //!
@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use crate::config::{http_origin, plugin_settings_path, Settings, SidecarConfig};
+use crate::config::{http_origin, plugin_settings_path, PluginConfig, Settings};
 use crate::ctx::Ctx;
 use crate::state::Store;
 
@@ -52,10 +52,10 @@ impl App {
         }
     }
 
-    pub fn config(&self) -> SidecarConfig {
-        SidecarConfig::load(&self.config_path).unwrap_or_else(|e| {
+    pub fn config(&self) -> PluginConfig {
+        PluginConfig::load(&self.config_path).unwrap_or_else(|e| {
             eprintln!("config: {e}");
-            SidecarConfig::default()
+            PluginConfig::default()
         })
     }
 
@@ -197,7 +197,7 @@ async fn page(
     Html(include_str!("ui.html")).into_response()
 }
 
-fn credential_source(cfg: &SidecarConfig, s: &Settings) -> &'static str {
+fn credential_source(cfg: &PluginConfig, s: &Settings) -> &'static str {
     if cfg
         .daemon
         .credential
@@ -273,7 +273,7 @@ fn opt_str(v: &Value) -> Option<Option<String>> {
 
 /// Applies a partial update. Absent keys are left alone; `""`/`null` clears. The bot token is
 /// write-only: it is never sent back.
-pub fn apply_config(cfg: &mut SidecarConfig, p: &Value) -> Result<(), String> {
+pub fn apply_config(cfg: &mut PluginConfig, p: &Value) -> Result<(), String> {
     let o = p.as_object().ok_or("expected a JSON object")?;
     for (k, v) in o {
         match k.as_str() {
@@ -393,7 +393,7 @@ async fn post_json(app: &App, url: &str, body: &Value) -> Result<Value, String> 
     Ok(v)
 }
 
-/// Pairs the sidecar with the daemon as its own device:
+/// Pairs the plugin with the daemon as its own device:
 /// - `local`: forget any stored credential and use the loopback daemon's local token
 /// - `code`: redeem a pairing code (`POST /api/setup/claim`)
 /// - `password`: log in once with the daemon password (`POST /api/auth/login`); only the minted

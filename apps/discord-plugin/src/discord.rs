@@ -23,7 +23,7 @@ pub struct Upload {
 
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent("DiscordBot (https://frogg.app, 1) frogg-discord-sidecar")
+        .user_agent("DiscordBot (https://frogg.app, 1) frogg-discord-plugin")
         .timeout(Duration::from_secs(60))
         .build()
         .expect("http client")

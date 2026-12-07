@@ -580,7 +580,7 @@ pub async fn env() -> Env {
         repo: "/repo/triage".into(),
         daemon_url: url,
         daemon_credential: None,
-        device_name: "test sidecar".into(),
+        device_name: "test plugin".into(),
         server_id: Some("srv-test".into()),
         frogg_home: dir.path().join("frogg-home"),
         agent: AgentSettings {
@@ -666,7 +666,7 @@ pub async fn pairing_server(approve_after: usize) -> (Arc<Mutex<Vec<Value>>>, St
     let cred = |via: &str| {
         json!({
             "serverId": "srv-remote", "principalId": "p1", "credentialId": "c1",
-            "credential": format!("cred-{via}"), "role": "operator", "deviceName": "test sidecar",
+            "credential": format!("cred-{via}"), "role": "operator", "deviceName": "test plugin",
             "permissions": [],
         })
     };

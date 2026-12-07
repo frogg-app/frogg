@@ -143,7 +143,7 @@ impl Daemon {
             });
         }
 
-        let client_id = format!("discord-sidecar-{}", uuid::Uuid::new_v4().simple());
+        let client_id = format!("discord-plugin-{}", uuid::Uuid::new_v4().simple());
         let hello = json!({
             "type": "hello",
             "clientId": client_id,

@@ -10,7 +10,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use frogg_discord::config::SidecarConfig;
+use frogg_discord::config::PluginConfig;
 use frogg_discord::serve::{router, App};
 
 /// Nothing in these tests may reach the real Discord or read the real plugin settings.
@@ -38,7 +38,7 @@ fn app() -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let app = App::new(
         dir.path().join("state"),
-        dir.path().join("state/sidecar.json"),
+        dir.path().join("state/plugin.json"),
     );
     (dir, app)
 }
@@ -78,14 +78,14 @@ async fn call(
 #[tokio::test(flavor = "multi_thread")]
 async fn loopback_is_trusted_and_others_need_the_key() {
     let (_d, app) = app();
-    let cfg = SidecarConfig {
+    let cfg = PluginConfig {
         ui_key: Some("k123".into()),
         ..Default::default()
     };
     cfg.save(&app.config_path).unwrap();
     let (s, _, html) = call(&app, "127.0.0.1", "GET", "/", None).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(html.contains("Frogg Discord sidecar"));
+    assert!(html.contains("Frogg frogg-discord plugin"));
     assert_eq!(
         call(&app, "10.0.0.5", "GET", "/api/state", None).await.0,
         StatusCode::UNAUTHORIZED
@@ -141,7 +141,7 @@ async fn config_edits_are_saved_and_the_token_never_comes_back() {
     assert_eq!(v["effective"]["channelId"], "100");
     assert_eq!(v["effective"]["allowedUserIds"], json!(["501", "502"]));
     assert_eq!(v["effective"]["pollSeconds"], 90);
-    let saved = SidecarConfig::load(&app.config_path).unwrap();
+    let saved = PluginConfig::load(&app.config_path).unwrap();
     assert_eq!(saved.bot_token.as_deref(), Some("secret-token"));
     assert_eq!(saved.agent.model.as_deref(), Some("sonnet"));
     assert_eq!(saved.agent.provider_account_name, None);
@@ -164,7 +164,7 @@ async fn config_edits_are_saved_and_the_token_never_comes_back() {
     )
     .await;
     assert_eq!(
-        SidecarConfig::load(&app.config_path)
+        PluginConfig::load(&app.config_path)
             .unwrap()
             .bot_token
             .as_deref(),
@@ -187,7 +187,7 @@ async fn daemon_test_uses_the_stored_credential() {
     let (_d, app) = app();
     let (daemon, url) = common::daemon().await;
     daemon.lock().unwrap().credential = Some("good".into());
-    let mut cfg = SidecarConfig::default();
+    let mut cfg = PluginConfig::default();
     cfg.daemon.url = Some(url);
     cfg.daemon.credential = Some("bad".into());
     cfg.save(&app.config_path).unwrap();
@@ -221,9 +221,9 @@ async fn daemon_test_uses_the_stored_credential() {
 async fn pairing_by_code_password_and_owner_approval() {
     let (_d, app) = app();
     let (seen, host) = common::pairing_server(1).await;
-    let mut cfg = SidecarConfig::default();
+    let mut cfg = PluginConfig::default();
     cfg.daemon.url = Some(host);
-    cfg.daemon.device_name = Some("test sidecar".into());
+    cfg.daemon.device_name = Some("test plugin".into());
     cfg.save(&app.config_path).unwrap();
 
     let (s, v, _) = call(
@@ -246,10 +246,10 @@ async fn pairing_by_code_password_and_owner_approval() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    let c = SidecarConfig::load(&app.config_path).unwrap();
+    let c = PluginConfig::load(&app.config_path).unwrap();
     assert_eq!(c.daemon.credential.as_deref(), Some("cred-code"));
     assert_eq!(c.daemon.server_id.as_deref(), Some("srv-remote"));
-    assert_eq!(seen.lock().unwrap()[1]["deviceName"], "test sidecar");
+    assert_eq!(seen.lock().unwrap()[1]["deviceName"], "test plugin");
 
     call(
         &app,
@@ -260,7 +260,7 @@ async fn pairing_by_code_password_and_owner_approval() {
     )
     .await;
     assert_eq!(
-        SidecarConfig::load(&app.config_path)
+        PluginConfig::load(&app.config_path)
             .unwrap()
             .daemon
             .credential
@@ -292,7 +292,7 @@ async fn pairing_by_code_password_and_owner_approval() {
     }
     assert_eq!(app.status.lock().unwrap().pairing["state"], "approved");
     assert_eq!(
-        SidecarConfig::load(&app.config_path)
+        PluginConfig::load(&app.config_path)
             .unwrap()
             .daemon
             .credential
@@ -309,7 +309,7 @@ async fn pairing_by_code_password_and_owner_approval() {
     )
     .await;
     assert_eq!(
-        SidecarConfig::load(&app.config_path)
+        PluginConfig::load(&app.config_path)
             .unwrap()
             .daemon
             .credential,

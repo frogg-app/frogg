@@ -1,8 +1,8 @@
 [package]
-name = "frogg-discord-sidecar"
+name = "frogg-discord-plugin"
 version = "0.1.0"
 publish = false
-description = "Discord triage sidecar: a Frogg client that routes #frogg-app posts to triage agents and serves the triage CLI"
+description = "frogg-discord plugin: a Frogg client that routes #frogg-app posts to triage agents and serves the triage CLI"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.80"

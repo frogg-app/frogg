@@ -29,7 +29,7 @@ impl Cli {
             "agent": { "providerAccountId": "acct-paz" },
         });
         std::fs::create_dir_all(e.state_dir()).unwrap();
-        std::fs::write(e.state_dir().join("sidecar.json"), cfg.to_string()).unwrap();
+        std::fs::write(e.state_dir().join("plugin.json"), cfg.to_string()).unwrap();
         Cli { e, home }
     }
 
@@ -242,7 +242,7 @@ async fn serve_polls_and_serves_the_ui() {
     assert_eq!(state["effective"]["channelId"], CHANNEL);
     // The service remembers the daemon's server id; the UI key was generated.
     let cfg: Value = serde_json::from_str(
-        &std::fs::read_to_string(c.e.state_dir().join("sidecar.json")).unwrap(),
+        &std::fs::read_to_string(c.e.state_dir().join("plugin.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(cfg["daemon"]["serverId"], "srv-test");

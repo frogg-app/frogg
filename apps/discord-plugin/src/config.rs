@@ -1,14 +1,14 @@
-//! Settings: the sidecar's own `sidecar.json` (written by the web UI), environment overrides, and
-//! the frogg.discord plugin's `settings.json` as the fallback, so the sidecar can take over from
+//! Settings: the plugin's own `plugin.json` (written by the web UI), environment overrides, and
+//! the frogg.discord plugin's `settings.json` as the fallback, so the plugin can take over from
 //! `discord.mjs` without any new configuration.
 //!
 //! Precedence per key:
-//! - bot token: `DISCORD_BOT_TOKEN`, `sidecar.json` `botToken`, plugin `botToken`
-//! - channel: `DISCORD_CHANNEL_ID`, `sidecar.json` `channelId`, plugin `channelId`
-//! - allowlist: `sidecar.json` `allowedUserIds`, plugin `allowedUserIds`
-//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `sidecar.json` `repo`, the current directory
-//! - daemon: `sidecar.json` `daemon.url`, `FROGG_LISTEN`, `127.0.0.1:9999`
-//! - daemon credential: `sidecar.json` `daemon.credential`, `FROGG_PASSWORD`, then a loopback
+//! - bot token: `DISCORD_BOT_TOKEN`, `plugin.json` `botToken`, plugin `botToken`
+//! - channel: `DISCORD_CHANNEL_ID`, `plugin.json` `channelId`, plugin `channelId`
+//! - allowlist: `plugin.json` `allowedUserIds`, plugin `allowedUserIds`
+//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `plugin.json` `repo`, the current directory
+//! - daemon: `plugin.json` `daemon.url`, `FROGG_LISTEN`, `127.0.0.1:9999`
+//! - daemon credential: `plugin.json` `daemon.credential`, `FROGG_PASSWORD`, then a loopback
 //!   daemon's `$FROGG_HOME/local-token`
 
 use std::path::{Path, PathBuf};
@@ -46,11 +46,19 @@ pub fn default_state_dir() -> PathBuf {
         .unwrap_or_else(|| home().join(".frogg/discord-triage"))
 }
 
-/// `FROGG_DISCORD_CONFIG`, else `<state dir>/sidecar.json`.
+/// `FROGG_DISCORD_CONFIG`, else `<state dir>/plugin.json`. A `sidecar.json` left by the
+/// earlier "Discord sidecar" build is moved to `plugin.json`; if the move fails it is used
+/// in place.
 pub fn config_path(state_dir: &Path) -> PathBuf {
-    env("FROGG_DISCORD_CONFIG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| state_dir.join("sidecar.json"))
+    if let Some(p) = env("FROGG_DISCORD_CONFIG") {
+        return PathBuf::from(p);
+    }
+    let current = state_dir.join("plugin.json");
+    let legacy = state_dir.join("sidecar.json");
+    if !current.exists() && legacy.is_file() && std::fs::rename(&legacy, &current).is_err() {
+        return legacy;
+    }
+    current
 }
 
 /// The plugin's settings file: `FROGG_DISCORD_SETTINGS`, else the first that exists of
@@ -73,7 +81,7 @@ pub fn plugin_settings_path() -> Option<PathBuf> {
 /// What the web UI edits. Every key is optional; unset keys fall through to env and the plugin.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SidecarConfig {
+pub struct PluginConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,7 +136,7 @@ pub struct AgentConfig {
     pub provider_account_name: Option<String>,
 }
 
-impl SidecarConfig {
+impl PluginConfig {
     pub fn load(path: &Path) -> Result<Self, String> {
         match std::fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display())),
@@ -212,8 +220,8 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Resolves from the environment, `sidecar.json` and the plugin settings.
-    pub fn resolve(cfg: &SidecarConfig) -> Self {
+    /// Resolves from the environment, `plugin.json` and the plugin settings.
+    pub fn resolve(cfg: &PluginConfig) -> Self {
         let plugin: Value = plugin_settings_path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -363,7 +371,7 @@ pub fn default_device_name() -> String {
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "host".into());
-    format!("{host} Discord sidecar")
+    format!("{host} frogg-discord plugin")
 }
 
 /// `host:port` → `ws://host:port/ws`; `http(s)://` → `ws(s)://`; a bare origin gets `/ws`.
@@ -433,6 +441,19 @@ mod tests {
         assert!(is_loopback_url("ws://127.0.0.1:9999/ws"));
         assert!(is_loopback_url("ws://[::1]:9999/ws"));
         assert!(!is_loopback_url("ws://10.0.0.2:9999/ws"));
+    }
+
+    #[test]
+    fn legacy_sidecar_config_moves_to_plugin_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sidecar.json"), r#"{"repo":"/r"}"#).unwrap();
+        let p = config_path(dir.path());
+        assert_eq!(p, dir.path().join("plugin.json"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"repo":"/r"}"#);
+        assert!(!dir.path().join("sidecar.json").exists());
+        std::fs::write(dir.path().join("sidecar.json"), "{}").unwrap();
+        assert_eq!(config_path(dir.path()), dir.path().join("plugin.json"));
+        assert!(dir.path().join("sidecar.json").exists());
     }
 
     #[test]

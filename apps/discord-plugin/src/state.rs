@@ -1,5 +1,5 @@
-//! `state.json`, in discord.mjs's format so the sidecar takes over an existing state dir in place.
-//! Keys the sidecar does not model (older bookkeeping such as `agent`, `reacts`, `pulledThreads`)
+//! `state.json`, in discord.mjs's format so the plugin takes over an existing state dir in place.
+//! Keys the plugin does not model (older bookkeeping such as `agent`, `reacts`, `pulledThreads`)
 //! are kept through `extra`. Writers share discord.mjs's lock: a `state.lock` directory, taken
 //! with mkdir and broken after 5 seconds.
 

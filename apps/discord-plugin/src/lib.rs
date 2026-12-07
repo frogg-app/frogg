@@ -1,4 +1,4 @@
-//! Discord triage sidecar: a Frogg client that routes #frogg-app posts to triage agents (the
+//! frogg-discord plugin: a Frogg client that routes #frogg-app posts to triage agents (the
 //! dispatch pass), serves the triage CLI agents call through `scripts/discord/triage`, and runs as
 //! a long-lived service with a local web UI. A port of `scripts/discord/discord.mjs`; it keeps
 //! that script's `state.json` format so it can take over a state dir in place.

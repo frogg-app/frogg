@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Frogg Discord sidecar</title>
+    <title>Frogg frogg-discord plugin</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -130,7 +130,7 @@
   </head>
   <body>
     <main>
-      <h1>Frogg Discord sidecar</h1>
+      <h1>Frogg frogg-discord plugin</h1>
       <div class="muted" id="sub">Routes #frogg-app posts to triage agents.</div>
 
       <section>
@@ -287,7 +287,7 @@
         const p = st.pairing || {};
         document.getElementById("pairing").innerHTML =
           p.state === "pending"
-            ? `<p>Approve <b>${esc(c.deviceName || "this sidecar")}</b> in Frogg. Match code: <span class="code">${esc(p.matchCode)}</span></p>`
+            ? `<p>Approve <b>${esc(c.deviceName || "this plugin")}</b> in Frogg. Match code: <span class="code">${esc(p.matchCode)}</span></p>`
             : p.state
               ? `<p class="muted">Pairing: ${esc(p.state)} ${esc(p.error || "")}</p>`
               : "";

@@ -1,4 +1,4 @@
-# frogg-discord (Discord triage sidecar)
+# frogg-discord (frogg-discord plugin)
 
 One binary that replaces `scripts/discord/discord.mjs`, its hourly systemd timer, and the backend
 behind `scripts/discord/triage`. It is a Frogg client: it talks to the daemon over the WebSocket
@@ -27,19 +27,19 @@ Run `frogg-discord` with no arguments for the full usage.
 
 - **State dir:** `FROGG_DISCORD_STATE_DIR`, else `~/.frogg/discord-triage` (discord.mjs's default).
   `state.json` keeps discord.mjs's format and lock (`state.lock`, mkdir-based, broken after 5 s), and
-  carries keys it does not model through untouched, so the sidecar takes over an existing state dir
+  carries keys it does not model through untouched, so the plugin takes over an existing state dir
   in place. Attachments and `typing-<agent>.json` live there too, as before. `dispatch.lock` keeps the
   service's loop and a listener-run `dispatch` from delivering the same messages twice.
-- **Settings:** `<state dir>/sidecar.json` (or `FROGG_DISCORD_CONFIG`), written by the web UI with
+- **Settings:** `<state dir>/plugin.json` (or `FROGG_DISCORD_CONFIG`), written by the web UI with
   mode 0600. Every key falls back to the environment and then the frogg.discord plugin's
   `settings.json` (`FROGG_DISCORD_SETTINGS`, else `$FROGG_HOME`, `~/.frogg`, `~/.frogg-beta`
   `/plugins/data/frogg.discord/settings.json`). `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` win, as
   they did for discord.mjs.
-- **Daemon:** `sidecar.json` `daemon.url`, else `FROGG_LISTEN`, else `127.0.0.1:9999`. Credential: a
+- **Daemon:** `plugin.json` `daemon.url`, else `FROGG_LISTEN`, else `127.0.0.1:9999`. Credential: a
   paired device credential, else `FROGG_PASSWORD`, else the loopback daemon's `$FROGG_HOME/local-token`.
 - **Agents:** provider `claude`, model `opus`, thinking `low`, mode `bypassPermissions`, on the provider
   account named `paz` in `$FROGG_HOME/config.json` (or a configured account id). Their cwd is
-  `FROGG_DISCORD_REPO`, else `sidecar.json` `repo`, else the current directory.
+  `FROGG_DISCORD_REPO`, else `plugin.json` `repo`, else the current directory.
 - **Session links:** server id from `FROGG_SERVER_ID`, `$FROGG_HOME/server-id`, or the one the service
   remembers from the daemon's `server_info`.
 
@@ -49,7 +49,7 @@ Loopback requests are trusted. Anything else needs the UI key (`?key=…`, gener
 and printed in the log), so binding `uiListen` to `0.0.0.0:7464` is safe on a shared host. The bot
 token and the daemon credential are write-only: the UI never sends them back.
 
-Pairing makes the sidecar its own device on the daemon:
+Pairing makes the plugin its own device on the daemon:
 
 - **Use the local token:** a daemon on this machine (the default).
 - **Pairing code:** `POST /api/setup/claim` with the code from Frogg's "Add device".
@@ -79,8 +79,8 @@ The live triage runs `node scripts/discord/discord.mjs` from the detached `origi
 listener. Cutting over stops that; do it when nobody is mid-thread.
 
 1. Build and install the binary: `cargo build --release --locked --manifest-path
-apps/discord-sidecar/Cargo.toml` from a `frogg-next` checkout that has this crate, then
-   `install -m 0755 apps/discord-sidecar/target/release/frogg-discord ~/.local/bin/`.
+apps/discord-plugin/Cargo.toml` from a `frogg-next` checkout that has this crate, then
+   `install -m 0755 apps/discord-plugin/target/release/frogg-discord ~/.local/bin/`.
 2. Check it reads the live setup without writing: `frogg-discord config` and `frogg-discord dispatch
 --dry-run` (prints the routing, changes nothing).
 3. Point the agents' wrapper at the binary. The triage checkout tracks `origin/main`, which has no
@@ -91,15 +91,17 @@ apps/discord-sidecar/Cargo.toml` from a `frogg-next` checkout that has this crat
 ~/.frogg/discord-triage/repo fetch origin main && git -C ~/.frogg/discord-triage/repo checkout
 --detach origin/main`.
 4. Stop the old timer and start the service: `systemctl --user disable --now
-frogg-discord-triage.timer`, copy `scripts/discord/systemd/frogg-discord-sidecar.service` to
+frogg-discord-triage.timer`, copy `scripts/discord/systemd/frogg-discord-plugin.service` to
    `~/.config/systemd/user/`, `systemctl --user daemon-reload && systemctl --user enable --now
-frogg-discord-sidecar.service` (`scripts/discord/install-sidecar.sh` does steps 1 and 4).
+frogg-discord-plugin.service` (`scripts/discord/install-plugin.sh` does steps 1 and 4, and
+   replaces a `frogg-discord-sidecar.service` from the earlier sidecar build; an existing
+   `sidecar.json` is moved to `plugin.json` on first run).
 5. Repoint the listener: in the frogg.discord plugin settings set `listenerCommand` to
    `frogg-discord dispatch` (it ran `node scripts/discord/discord.mjs dispatch`).
 6. Open `http://127.0.0.1:7464/`: status shows the channel, the token source and the last run; use
    "Test connection" for the daemon.
 
-Rollback: `systemctl --user disable --now frogg-discord-sidecar.service`, `systemctl --user enable
+Rollback: `systemctl --user disable --now frogg-discord-plugin.service`, `systemctl --user enable
 --now frogg-discord-triage.timer`, restore the old `listenerCommand` and wrapper. The state dir is
 shared and compatible both ways.
 

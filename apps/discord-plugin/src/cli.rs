@@ -1,14 +1,14 @@
 //! Command line: discord.mjs's verbs plus `serve`.
 
 use crate::args::take_flag;
-use crate::config::{config_path, default_state_dir, Settings, SidecarConfig};
+use crate::config::{config_path, default_state_dir, PluginConfig, Settings};
 use crate::ctx::Ctx;
 use crate::state::Store;
 
 pub const USAGE: &str = "\
 frogg-discord: Discord triage for #frogg-app. Read posts, reply in per-message threads, track what's handled.
 
-  serve [--listen ADDR] [--no-poll]       the long-lived sidecar: dispatch every pollSeconds, plus a local
+  serve [--listen ADDR] [--no-poll]       the long-lived plugin: dispatch every pollSeconds, plus a local
                                           web UI (default 127.0.0.1:7464) for the token, channel, allowlist,
                                           agent settings and daemon pairing
   dispatch [--dry-run]                    route new messages: a thread reply or answer click goes to the agent
@@ -34,14 +34,14 @@ frogg-discord: Discord triage for #frogg-app. Read posts, reply in per-message t
   config                                  the resolved settings (token redacted)
 
 Env: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, FROGG_DISCORD_STATE_DIR (default ~/.frogg/discord-triage),
-FROGG_DISCORD_CONFIG (default <state dir>/sidecar.json), FROGG_DISCORD_SETTINGS (plugin settings),
+FROGG_DISCORD_CONFIG (default <state dir>/plugin.json), FROGG_DISCORD_SETTINGS (plugin settings),
 FROGG_DISCORD_REPO, FROGG_LISTEN, FROGG_PASSWORD, FROGG_HOME, FROGG_SERVER_ID, FROGG_AGENT_ID.";
 
 pub fn context() -> Ctx {
     let dir = default_state_dir();
-    let cfg = SidecarConfig::load(&config_path(&dir)).unwrap_or_else(|e| {
+    let cfg = PluginConfig::load(&config_path(&dir)).unwrap_or_else(|e| {
         eprintln!("config: {e}");
-        SidecarConfig::default()
+        PluginConfig::default()
     });
     Ctx::new(
         Settings::resolve(&cfg),
