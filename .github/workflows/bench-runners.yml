@@ -1,0 +1,107 @@
+# Throwaway benchmark: real Frogg Next build jobs on xolotl vs hosted (and paz-desktop for the
+# Windows client). First run is cold; re-run the workflow for warm.
+name: Bench runners
+
+on:
+  push:
+    branches: ["bench/**"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  bench:
+    name: ${{ matrix.job }} on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { job: daemon-linux, runner: xolotl }
+          - { job: daemon-linux, runner: ubuntu-latest }
+          - { job: win-client, runner: xolotl }
+          - { job: win-client, runner: ubuntu-latest }
+          - { job: win-client, runner: paz-desktop }
+          - { job: android, runner: xolotl }
+          - { job: android, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Target dir
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            if [ "$RUNNER_OS" = "Windows" ]; then base="D:/frogg-ci-cache/bench"; else base="$HOME/.cache/frogg-ci/bench"; fi
+            dir="$base/${{ matrix.job }}"
+            [ -d "$dir" ] && echo "WARM target dir" || echo "COLD target dir"
+            mkdir -p "$dir"; echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          fi
+          nproc 2>/dev/null || echo "$NUMBER_OF_PROCESSORS"
+          free -g 2>/dev/null | head -2 || true
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      # Hosted runners install what xolotl has pre-installed (same steps as the real jobs).
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment != 'self-hosted'
+        with:
+          targets: ${{ matrix.job == 'android' && 'aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android' || matrix.job == 'win-client' && 'x86_64-pc-windows-msvc' || '' }}
+      - uses: mlugg/setup-zig@v2
+        if: runner.environment != 'self-hosted' && matrix.job == 'daemon-linux'
+      - uses: actions/setup-java@v6
+        if: runner.environment != 'self-hosted' && matrix.job == 'android'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+        if: runner.environment != 'self-hosted' && matrix.job == 'android'
+        with:
+          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.2.12479018
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v6
+        if: runner.environment != 'self-hosted' && matrix.job == 'android'
+      - name: Cross tools
+        if: runner.environment != 'self-hosted' && matrix.job == 'win-client'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis lld llvm clang
+      - uses: taiki-e/install-action@v2
+        if: runner.environment != 'self-hosted'
+        with:
+          tool: ${{ matrix.job == 'daemon-linux' && 'cargo-zigbuild' || matrix.job == 'win-client' && runner.os != 'Windows' && 'tauri-cli,cargo-xwin' || 'tauri-cli' }}
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
+        with:
+          workspaces: ${{ matrix.job == 'daemon-linux' && 'apps/daemon-rs' || 'apps/client' }}
+          key: bench-${{ matrix.job }}
+
+      - name: Placeholder UI dist
+        if: matrix.job != 'daemon-linux'
+        run: mkdir -p apps/client/ui/dist && echo '<!doctype html><title>bench</title>' > apps/client/ui/dist/index.html
+
+      - name: Build
+        run: |
+          echo "SETUP_SECONDS=$(( $(date +%s) - JOB_START ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          start=$(date +%s)
+          case "${{ matrix.job }}" in
+            daemon-linux)
+              cd apps/daemon-rs && cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.28 ;;
+            win-client)
+              cd apps/client/src-tauri
+              cfg='{"build":{"beforeBuildCommand":null}}'
+              if [ "$RUNNER_OS" = "Windows" ]; then
+                cargo tauri build --bundles nsis --ci --config "$cfg"
+              else
+                cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis --ci --config "$cfg"
+              fi ;;
+            android)
+              cd apps/client/src-tauri
+              export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+              cargo tauri android build --apk --ci --config '{"build":{"beforeBuildCommand":null}}' ;;
+          esac
+          echo "BUILD_SECONDS=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
