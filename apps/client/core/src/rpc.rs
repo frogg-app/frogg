@@ -1792,6 +1792,34 @@ impl DaemonClient {
         self.send_session(obj(json!({ "type": "subscribe_terminals_request", "cwd": cwd, "workspaceId": workspace_id })))
     }
 
+    // ---- dictation ----------------------------------------------------------------------------
+
+    /// Opens a dictation stream (`dictation_stream_start`); results arrive as
+    /// `dictation_stream_{ack,partial,final,error}` session events keyed by `dictationId`.
+    pub fn dictation_start(&self, dictation_id: &str, format: &str) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_start", "dictationId": dictation_id, "format": format }))
+    }
+
+    /// One base64 audio chunk; `seq` counts up from 0.
+    pub fn dictation_chunk(
+        &self,
+        dictation_id: &str,
+        seq: u64,
+        audio: &str,
+        format: &str,
+    ) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_chunk", "dictationId": dictation_id, "seq": seq, "audio": audio, "format": format }))
+    }
+
+    /// Ends the stream; `final_seq` is the last chunk's seq.
+    pub fn dictation_finish(&self, dictation_id: &str, final_seq: u64) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_finish", "dictationId": dictation_id, "finalSeq": final_seq }))
+    }
+
+    pub fn dictation_cancel(&self, dictation_id: &str) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_cancel", "dictationId": dictation_id }))
+    }
+
     // ---- providers ----------------------------------------------------------------------------
 
     pub async fn get_providers_snapshot(

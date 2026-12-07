@@ -398,3 +398,56 @@
     animation: none !important;
   }
 }
+
+/* ----- dictation ----------------------------------------------------------------------- */
+.dict-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 50%;
+  height: 30px;
+  padding: 0 2px 0 4px;
+  border: var(--bw) solid var(--line);
+  background: var(--wash);
+  animation: dict-in 160ms ease-out;
+}
+.dict-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.dict-live.rec .dict-dot {
+  background: var(--coral);
+  animation: dict-pulse 1.2s ease-in-out infinite;
+}
+.dict-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--muted);
+}
+.composer-bar .dict-ok:not(:disabled) {
+  color: var(--mint);
+}
+@keyframes dict-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes dict-in {
+  from {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dict-live,
+  .dict-live.rec .dict-dot {
+    animation: none;
+  }
+}

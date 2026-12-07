@@ -8,6 +8,7 @@ mod ci_cards;
 pub mod composer;
 mod composer_size;
 mod devserver;
+mod dictation;
 mod item;
 mod lightbox;
 mod notices;
