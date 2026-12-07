@@ -177,7 +177,7 @@ pub fn Rail() -> impl IntoView {
             <div class="ri-wrap" data-tool=id.id()>
                 <button
                     class="ri-press"
-                    aria-label=t.label
+                    aria-label=move || super::tools::name(id)
                     aria-selected=move || on.get().to_string()
                     on:click=move |_| pick(id)
                     on:pointerenter=move |_| ctl.item_hover(id)
@@ -196,7 +196,7 @@ pub fn Rail() -> impl IntoView {
                             {move || archive_tick(&app, id).then(|| view! { <span class="ri-tick"></span> })}
                         </span>
                         <span class="ri-label" class:shown=move || open.get()>
-                            {t.label}
+                            {move || super::tools::name(id)}
                             {move || archive_fig(&app, id).map(|f| view! { <span class="t-mono ri-fig">{f}</span> })}
                         </span>
                     </div>
@@ -243,7 +243,7 @@ pub fn Rail() -> impl IntoView {
                 {group(2)}
                 <button
                     class="ri-press rail-pin"
-                    aria-label=move || if pinned.get() { "Collapse rail" } else { "Keep rail open" }
+                    aria-label=move || crate::i18n::t(if pinned.get() { "rail.collapse" } else { "rail.keep_open" })
                     on:click=toggle_pin
                 >
                     <span class="ri-icon">
@@ -253,7 +253,7 @@ pub fn Rail() -> impl IntoView {
                         />
                     </span>
                     <span class="rail-pin-t" class:shown=move || open.get()>
-                        {move || if pinned.get() { "Collapse rail" } else { "Keep rail open" }}
+                        {move || crate::i18n::t(if pinned.get() { "rail.collapse" } else { "rail.keep_open" })}
                     </span>
                 </button>
             </div>

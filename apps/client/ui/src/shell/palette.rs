@@ -105,8 +105,8 @@ fn items(q: &str) -> Vec<Item> {
         let id = t.id;
         list.push(Item {
             id: format!("go-{}", id.id()),
-            group: "Go to",
-            label: t.label.into(),
+            group: crate::i18n::t("palette.go_to"),
+            label: super::tools::name(id).into(),
             hint: None,
             kbd: None,
             glyph: None,

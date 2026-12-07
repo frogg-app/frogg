@@ -105,6 +105,38 @@ pub const TOOLS: [ToolMeta; 15] = [
 ];
 
 pub const GROUP_NAMES: [&str; 3] = ["Work", "Host", "App"];
+const GROUP_KEYS: [&str; 3] = ["group.work", "group.host", "group.app"];
+
+/// A tool's string key (`tool.<id>`); its English value is `label`.
+pub fn key(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Sessions => "tool.sessions",
+        Tool::Search => "tool.search",
+        Tool::Files => "tool.files",
+        Tool::Scm => "tool.scm",
+        Tool::Prs => "tool.prs",
+        Tool::Terminals => "tool.terminals",
+        Tool::Tasks => "tool.tasks",
+        Tool::Archive => "tool.archive",
+        Tool::Hosts => "tool.hosts",
+        Tool::Usage => "tool.usage",
+        Tool::Storage => "tool.storage",
+        Tool::Plugins => "tool.plugins",
+        Tool::Inbox => "tool.inbox",
+        Tool::Companion => "tool.companion",
+        Tool::Settings => "tool.settings",
+    }
+}
+
+/// A tool's name in the interface language (reactive).
+pub fn name(tool: Tool) -> &'static str {
+    crate::i18n::t(key(tool))
+}
+
+/// A rail group's name in the interface language (reactive).
+pub fn group_name(g: usize) -> &'static str {
+    crate::i18n::t(GROUP_KEYS[g.min(2)])
+}
 
 pub fn meta(tool: Tool) -> ToolMeta {
     TOOLS
