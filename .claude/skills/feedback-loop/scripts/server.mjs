@@ -82,6 +82,12 @@ http.createServer((req, res) => {
     res.write(":" + " ".repeat(4096) + "\nretry: 3000\n\n"); res.flushHeaders?.(); clients.add(res); push("items.json", [res]); push("feedback.json", [res]);
     req.on("close", () => clients.delete(res)); return;
   }
+  if (u === "/api/config" && req.method === "GET") {
+    let serverId = ""; try { serverId = fs.readFileSync(path.join(process.env.HOME || "@HOME@", ".frogg/server-id"), "utf8").trim() } catch {}
+    let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "items.json"), "utf8")) } catch {}
+    const appName = process.env.APP_NAME || cfg.appName || "@VFL_APP_NAME@", subtitle = process.env.APP_SUBTITLE || cfg.subtitle || "";
+    return send(res, 200, { appName, subtitle, serverId, agentLinkBase: serverId ? `https://frogg.app/open/h/${serverId}/agent/` : "" });
+  }
   const rm = u.match(/^\/api\/feedback\/([a-z0-9]{4,20})\/reply$/);
   if (rm && req.method === "POST") {
     const ip = clientIp(req);
