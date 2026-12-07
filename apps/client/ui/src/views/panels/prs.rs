@@ -315,7 +315,7 @@ fn PullRequest(on_changed: Callback<()>) -> impl IntoView {
         let status = st.clone();
         view! {
             <GroupHead label="This session" />
-            <div class="pn-pr cut flip" style="--c:10px">
+            <div class="pn-pr cut flip">
                 <div class="pn-pr-head">
                     <span class=format!("pn-badge t-mono {cls}")>{badge}</span>
                     <span class="pn-pr-title">{st["title"].as_str().unwrap_or_default().to_owned()}</span>
@@ -535,7 +535,6 @@ fn MergeButton(pr: Value, on_done: Callback<()>) -> impl IntoView {
                 <button
                     class="pn-merge-main cut"
                     class:off=blocked
-                    style="--c:6px"
                     disabled=move || blocked || busy.get()
                     title=blocker.clone().unwrap_or_default()
                     on:click=move |_| run(true, false)

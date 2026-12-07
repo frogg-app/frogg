@@ -113,7 +113,7 @@ pub fn SearchPanel() -> impl IntoView {
     view! {
         <div class="panel pn">
             <PanelHead title="Search" />
-            <div class="pn-search-box cut" style="--c:6px">
+            <div class="pn-search-box cut">
                 <input
                     node_ref=input
                     class="pn-search-input"

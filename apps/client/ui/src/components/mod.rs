@@ -2,6 +2,7 @@
 
 pub mod brackets;
 pub mod button;
+pub mod chip;
 pub mod count_up;
 pub mod field;
 pub mod fit;
@@ -22,6 +23,7 @@ pub mod text;
 
 pub use brackets::Brackets;
 pub use button::{Button, ButtonKind};
+pub use chip::{Card, Chip};
 pub use count_up::CountUp;
 pub use field::{Field, TextInput};
 pub use icon::Icon;

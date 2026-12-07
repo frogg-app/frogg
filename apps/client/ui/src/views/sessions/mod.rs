@@ -745,7 +745,7 @@ pub fn SessionList() -> impl IntoView {
                             }
                         }
                     </Show>
-                    <div class="slist-filter cut" style="--c:5px">
+                    <div class="slist-filter cut">
                         <input
                             node_ref=filter
                             class="slist-filter-in"
@@ -1304,7 +1304,7 @@ fn Row(
                                 view! { <span class="t-mono perm-text">{fallback}</span> }.into_any()
                             }}
                         </span>
-                        <button class="approve cut" style="--c:6px" on:click=act>
+                        <button class="approve cut" on:click=act>
                             <span class="approve-t">{label}</span>
                             {(!question).then(|| view! { <span class="t-mono approve-k">"A"</span> })}
                         </button>

@@ -1,0 +1,189 @@
+/* Theme contract v2: component variants. Each block applies only under its `data-*` value on
+   <html> (src/theme/look.rs); the Bracket defaults (filled, cut, outlined, pill, soft) add no
+   rules here, so the existing themes look as before. Loaded last. */
+
+/* ---- Chamfer sizes, per surface (contract v2: shape is the theme's, not Rust's). The base
+   `.cut` is 8px; these were inline `--c` styles. ---- */
+.inbox-box.cut,
+.perm.cut,
+.pn-pr.cut,
+.pn-ucard.cut,
+.ns-card.cut,
+.ob-chip,
+.ob-concept.cut,
+.toast.cut {
+  --c: 10px;
+}
+.slist-filter.cut {
+  --c: 5px;
+}
+.pn-branch.cut,
+.pn-card.cut,
+.host-row.cut,
+.pn-bubble.cut,
+.ob-choice.cut,
+.tab-pill.cut,
+.btn.cut {
+  --c: 8px;
+}
+.approve.cut,
+.pn-merge-main.cut,
+.pn-search-box.cut,
+.toast-act.cut {
+  --c: 6px;
+}
+.vw-avatar.cut {
+  --c: 4px;
+}
+.home-card.cut {
+  --c: 12px;
+}
+.palette.cut,
+.sheet.cut {
+  --c: 14px;
+}
+.ns-box.cut,
+.ob-card.cut {
+  --c: 16px;
+}
+
+/* ---- Shape: round / pill corners for controls (buttons, chips, fields, menus). ---- */
+:root[data-shape="round"]
+  :is(
+    .btn,
+    .chip,
+    .chip-btn,
+    .select,
+    .seg,
+    .seg-pill,
+    .seg-opt,
+    .floating,
+    .menu-item,
+    .opt,
+    .send,
+    .approve
+  ) {
+  --cut-k: 0;
+}
+:root[data-shape="round"] :is(.btn, .chip, .chip-btn, .select, .seg, .seg-pill, .seg-opt) {
+  border-radius: 8px;
+  --cut-r: 8px;
+}
+:root[data-shape="pill"]
+  :is(.btn, .chip, .chip-btn, .select.chip, .seg, .seg-pill, .seg-opt, .send, .approve) {
+  --cut-k: 0;
+  border-radius: 999px;
+  --cut-r: 999px;
+}
+:root:is([data-shape="round"], [data-shape="pill"])
+  :is(.btn, .chip-btn, .send, .approve).cut::before {
+  border-radius: var(--cut-r);
+}
+
+/* ---- Button: filled (default) / tonal / hairline / ghost, per intent. ---- */
+:root[data-button="tonal"] .btn[data-intent="primary"] {
+  --cut-bg: var(--cyan-wash2);
+  color: var(--cyan2);
+  box-shadow: none;
+}
+:root[data-button="tonal"] .btn[data-intent="primary"]:hover {
+  --cut-bg: var(--cyan-wash3);
+}
+:root[data-button="hairline"] .btn[data-intent] {
+  --cut-bg: transparent;
+  box-shadow: inset 0 0 0 var(--bw, 1px) var(--line2);
+}
+:root[data-button="hairline"] .btn[data-intent="primary"] {
+  color: var(--text);
+  box-shadow: inset 0 0 0 var(--bw, 1px) var(--text);
+}
+:root[data-button="hairline"] .btn[data-intent="danger"] {
+  box-shadow: inset 0 0 0 var(--bw, 1px) var(--coral);
+}
+:root[data-button="hairline"] .btn[data-intent]:hover {
+  --cut-bg: var(--wash2);
+}
+:root[data-button="ghost"] .btn[data-intent] {
+  --cut-bg: transparent;
+  box-shadow: none;
+}
+:root[data-button="ghost"] .btn[data-intent="primary"] {
+  color: var(--cyan2);
+}
+:root[data-button="ghost"] .btn[data-intent]:hover {
+  --cut-bg: var(--wash2);
+}
+:root:is([data-button="tonal"], [data-button="hairline"], [data-button="ghost"])
+  .btn[data-intent]
+  .btn-stripe {
+  display: none;
+}
+
+/* ---- Chip: soft (default) / outline / text. ---- */
+:root[data-chip="outline"] :is(.chip-btn, .select.chip, .kchip) {
+  background: none;
+  box-shadow: inset 0 0 0 var(--bw, 1px) var(--line2);
+}
+:root[data-chip="text"] :is(.chip-btn, .select.chip, .kchip) {
+  background: none;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+:root[data-chip="text"] :is(.chip-btn, .select.chip, .kchip):hover,
+:root[data-chip="outline"] :is(.chip-btn, .select.chip, .kchip):hover {
+  background: var(--wash2);
+}
+.kchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: var(--wash2);
+  color: var(--muted);
+  font-size: calc(11.5px * var(--text-scale));
+  border-radius: var(--r-chip);
+}
+
+/* ---- Card: outlined (default) / raised / flat. ---- */
+.kcard {
+  padding: 12px;
+  background: var(--panel);
+  border: var(--bw) solid var(--line);
+  border-radius: var(--r-card);
+}
+:root[data-card="raised"] :is(.kcard, .set-card, .pn-card, .pn-ucard) {
+  border-color: transparent;
+  box-shadow: var(--elev-1, 0 1px 3px rgb(0 0 0 / 18%));
+}
+:root[data-card="flat"] :is(.kcard, .set-card, .pn-card, .pn-ucard) {
+  border-color: transparent;
+  box-shadow: none;
+  background: var(--wash);
+}
+
+/* ---- Tabs / Seg: pill (default) / underline / segmented. ---- */
+:root[data-tabs="underline"] .seg {
+  padding: 0;
+  gap: 4px;
+  background: none;
+  border: 0;
+  border-bottom: var(--bw) solid var(--line);
+  border-radius: 0;
+}
+:root[data-tabs="underline"] .seg-pill {
+  background: none;
+  border-radius: 0;
+  box-shadow: inset 0 -2px 0 var(--cyan);
+}
+:root[data-tabs="segmented"] .seg {
+  padding: 2px;
+  background: var(--wash);
+  border-color: transparent;
+}
+:root[data-tabs="segmented"] .seg-pill {
+  background: var(--panel);
+  box-shadow: var(--elev-1, 0 1px 2px rgb(0 0 0 / 20%));
+}
+:root[data-tabs="segmented"] .seg-opt.on {
+  color: var(--text);
+}

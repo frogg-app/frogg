@@ -99,7 +99,6 @@ fn Choice(
         <button
             class="ob-choice cut"
             class:on=move || on.get()
-            style="--c:8px"
             role=if multi { "checkbox" } else { "radio" }
             aria-checked=move || on.get().to_string()
             on:click=move |_| on_pick.run(())
@@ -455,7 +454,7 @@ fn ConceptsStep() -> impl IntoView {
             {concepts_for(level, &work).into_iter().map(|c| {
                 let (tool, page) = (c.tool, c.page);
                 view! {
-                    <div class="ob-concept cut" style="--c:10px">
+                    <div class="ob-concept cut">
                         <span class="t-display ob-concept-t">{c.title}</span>
                         <span class="ob-concept-b">{c.body}</span>
                         {c.deep.filter(|_| deep).map(|d| view! { <span class="ob-concept-d">{d}</span> })}
