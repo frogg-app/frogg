@@ -50,10 +50,11 @@ pub fn Menu(
     /// Open at this viewport point (right-click) rather than against the anchor.
     #[prop(optional, into)]
     point: MaybeProp<(f64, f64)>,
+    #[prop(optional)] min_width: Option<f64>,
 ) -> impl IntoView {
     let items = StoredValue::new(items);
     view! {
-        <Floating open=open on_close=on_close up=up align_right=align_right point=point class="menu">
+        <Floating open=open on_close=on_close up=up align_right=align_right point=point min_width=min_width.unwrap_or(180.0) class="menu">
             {move || {
                 items
                     .get_value()

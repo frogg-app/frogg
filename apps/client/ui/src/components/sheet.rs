@@ -87,8 +87,17 @@ pub fn Floating(
     /// Opens at this viewport point (a right-click) instead of against the anchor.
     #[prop(optional, into)]
     point: MaybeProp<(f64, f64)>,
+    /// Narrowest the popover gets (it is never narrower than its anchor). Default 180px.
+    #[prop(optional)]
+    min_width: Option<f64>,
+    /// On phones, dock to the bottom edge as a sheet instead of hanging off the anchor.
+    #[prop(optional)]
+    sheet_on_phone: bool,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let vp = crate::state::get().viewport;
+    let as_sheet = move || sheet_on_phone && vp.phone();
+    let min_w = min_width.unwrap_or(180.0);
     let p = use_presence(open, OVERLAY_OUT_MS);
     // One Escape (or system back) closes only the top layer.
     crate::shell::modal_stack::use_modal_layer(open, on_close);
@@ -104,16 +113,25 @@ pub fn Floating(
             return;
         }
         let pt = point.get();
-        request_animation_frame(move || place(node, marker, pt, up, align_right, side_up));
+        if as_sheet() {
+            request_animation_frame(move || {
+                if let Some(el) = node.get_untracked() {
+                    let _ = web_sys::HtmlElement::style(&el).remove_property("visibility");
+                }
+            });
+            return;
+        }
+        request_animation_frame(move || place(node, marker, pt, up, align_right, min_w, side_up));
     });
     let resize = window_event_listener(leptos::ev::resize, move |_| {
-        if p.mounted.get_untracked() {
+        if p.mounted.get_untracked() && !as_sheet() {
             place(
                 node,
                 marker,
                 point.get_untracked(),
                 up,
                 align_right,
+                min_w,
                 side_up,
             );
         }
@@ -123,11 +141,23 @@ pub fn Floating(
         <span node_ref=marker class="floating-anchor" aria-hidden="true"></span>
         <leptos::portal::Portal>
             <Show when=move || p.mounted.get()>
-                <div class="floating-catch" on:click=move |_| on_close.run(())></div>
+                <div
+                    class="floating-catch"
+                    class:sheet-scrim=as_sheet
+                    on:click=move |_| on_close.run(())
+                    on:contextmenu=move |ev| {
+                        ev.prevent_default();
+                        on_close.run(());
+                    }
+                ></div>
                 <div
                     node_ref=node
                     class=move || {
                         let up = side_up.get();
+                        if as_sheet() {
+                            let motion = if p.closing.get() { "m-sheet-out" } else { "m-sheet-in" };
+                            return format!("floating as-sheet {motion} {}", class.get_value());
+                        }
                         let motion = match (up, p.closing.get()) {
                             (_, true) => "m-pop-out",
                             (true, false) => "m-pop-up",
@@ -156,6 +186,7 @@ fn place(
     point: Option<(f64, f64)>,
     prefer_up: bool,
     align_right: bool,
+    min_width: f64,
     side_up: RwSignal<bool>,
 ) {
     use super::fit;
@@ -175,7 +206,7 @@ fn place(
     };
     let align_right = align_right && point.is_none();
     let style = web_sys::HtmlElement::style(&el);
-    let _ = style.set_property("min-width", &format!("{}px", a_width.max(180.0)));
+    let _ = style.set_property("min-width", &format!("{}px", a_width.max(min_width)));
     let _ = style.remove_property("max-height");
     let need = el.scroll_height() as f64 + 2.0;
     let (above, below) = fit::room_around(a_top, a_bottom, 4.0);

@@ -58,12 +58,6 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
-.pn-tab-menu {
-  position: absolute;
-  top: 100%;
-  width: 230px;
-  z-index: 30;
-}
 .pn-tab-more {
   opacity: 0;
   transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease);
