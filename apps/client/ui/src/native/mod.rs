@@ -48,9 +48,10 @@
 
 pub mod alerts;
 pub mod desktop;
-pub mod scan;
 pub mod mic;
+pub mod scan;
 pub mod sniff;
+pub mod ssh;
 
 use leptos::task::spawn_local;
 use serde::de::DeserializeOwned;

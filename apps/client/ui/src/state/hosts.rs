@@ -57,6 +57,9 @@ pub struct Host {
     /// Per-device look in the sidebar (colour, badge). Absent means the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<HostAppearance>,
+    /// Reached over SSH (desktop): `endpoint` is then this run's local tunnel, reopened at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<crate::native::ssh::SshTarget>,
 }
 
 /// Theme colours a host can be pinned to; anything else falls back to the hashed palette.
@@ -131,6 +134,7 @@ impl Host {
             last_online_at: None,
             routes: None,
             appearance: None,
+            ssh: None,
         }
     }
 
@@ -340,7 +344,8 @@ impl Hosts {
             .into_iter()
             .filter(|r| !same_route(r, &next_route))
             .collect();
-        if !same_route(&prev, &next_route) {
+        // An SSH host's endpoint is a per-run tunnel port, not a route worth keeping.
+        if existing.ssh.is_none() && !same_route(&prev, &next_route) {
             routes.insert(
                 0,
                 HostRoute {
@@ -367,6 +372,7 @@ impl Hosts {
             last_online_at: existing.last_online_at,
             routes: (!routes.is_empty()).then_some(routes),
             appearance: input.appearance.or(existing.appearance),
+            ssh: input.ssh,
         };
         self.replace(host.clone());
         host
