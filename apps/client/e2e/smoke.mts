@@ -16,6 +16,7 @@
 //   SMOKE_SHOTS         directory for screenshots of each step (optional)
 //   SMOKE_THEME         theme id to start in (seeds the stored theme choice; optional)
 //   SMOKE_LAYOUT        layout id for that theme (seeds the per-theme layout choice; optional)
+//   SMOKE_GROUP         session list grouping: attention | project | labels (optional)
 //   SMOKE_HEADED=1      watch it run
 //   SMOKE_WARN=1        print console warnings (debug builds: untracked reads, disposed signals)
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
@@ -618,6 +619,13 @@ try {
             localStorage.setItem("frogg.next.layouts", l);
         }, layouts);
       }
+    }
+    if (process.env.SMOKE_GROUP) {
+      const prefs = JSON.stringify({ prefs: { group: process.env.SMOKE_GROUP } });
+      await ctx.addInitScript((p) => {
+        if (!localStorage.getItem("frogg-next:session-list"))
+          localStorage.setItem("frogg-next:session-list", p);
+      }, prefs);
     }
     // The Daemon page lists releases from the GitHub API; unauthenticated CI runners share its
     // rate limit and get 403s, so answer it locally.
