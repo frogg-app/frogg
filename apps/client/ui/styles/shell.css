@@ -655,6 +655,7 @@ button.sb-seg:hover {
   color: var(--faint);
   margin-top: 3px;
   line-height: 16px;
+  white-space: pre-line;
 }
 .toast-act {
   margin-top: 8px;
