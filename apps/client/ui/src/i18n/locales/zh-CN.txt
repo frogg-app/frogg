@@ -24,3 +24,13 @@ rail.keep_open = 保持侧栏展开
 menu.all_tools = 所有工具
 menu.close = 关闭菜单
 palette.go_to = 前往
+
+# Session deep links
+deeplink.unpaired.title = 此设备未配对该主机
+deeplink.unpaired.detail = 此会话链接指向本设备尚未配对的主机。请先配对，然后重新打开链接。
+deeplink.pair = 配对主机
+deeplink.missing.title = 会话不可用
+deeplink.missing.detail = 该主机上不存在此会话，或此设备无权访问。
+deeplink.offline.title = 无法连接主机
+deeplink.offline.detail = 会话所在主机未能连接。请确认其在线后重试。
+deeplink.retry = 重试

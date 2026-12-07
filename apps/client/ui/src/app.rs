@@ -85,6 +85,8 @@ fn pair_links(app: state::AppState) {
     let route = move |url: String| {
         if let Some(text) = native::share_text(&url) {
             app.ui.set_new_session(true, Some(text));
+        } else if let Some(target) = crate::shell::agent_link::parse(&url) {
+            crate::shell::agent_link::open(app, target);
         } else if frogg_client_core::pairing::is_pair_url(&url) {
             app.ui.pair_link.set(Some(url));
             app.ui.host_sheet_open.set(true);
@@ -106,7 +108,9 @@ fn pair_links(app: state::AppState) {
                 })
             });
         if known {
-        } else if native::share_text(&url).is_some() {
+        } else if native::share_text(&url).is_some()
+            || crate::shell::agent_link::parse(&url).is_some()
+        {
             route(url);
         } else {
             app.ui.pair_link.set(Some(url));

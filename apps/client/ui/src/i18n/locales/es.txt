@@ -24,3 +24,13 @@ rail.keep_open = Mantener barra abierta
 menu.all_tools = Todas las herramientas
 menu.close = Cerrar menú
 palette.go_to = Ir a
+
+# Session deep links
+deeplink.unpaired.title = Host no emparejado en este dispositivo
+deeplink.unpaired.detail = Este enlace es de un host que este dispositivo no ha emparejado. Emparéjalo y vuelve a abrir el enlace.
+deeplink.pair = Emparejar host
+deeplink.missing.title = Sesión no disponible
+deeplink.missing.detail = La sesión no existe en ese host o este dispositivo no tiene acceso.
+deeplink.offline.title = Host no accesible
+deeplink.offline.detail = El host de la sesión no se conectó. Comprueba que esté en línea y reintenta.
+deeplink.retry = Reintentar
