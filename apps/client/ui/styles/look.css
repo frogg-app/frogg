@@ -159,3 +159,59 @@
 :root[data-tool-row="compact"] .tool-body {
   background: var(--raise);
 }
+
+/* ================= Composer docking (layout `composer`) ================= */
+/* The phone layout keeps the docked composer whatever the layout says. */
+
+/* floating: a rounded card over the bottom of the timeline. */
+:root[data-composer="floating"] .chat:not(.phone) .chat-main {
+  position: relative;
+}
+:root[data-composer="floating"] .chat:not(.phone) .chat-body {
+  padding-bottom: 170px;
+}
+:root[data-composer="floating"] .chat:not(.phone) .chat-composer {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: calc(var(--tl-w) + 40px);
+  padding: 0 var(--tl-gutter) 26px;
+  pointer-events: none;
+}
+:root[data-composer="floating"] .chat:not(.phone) .chat-composer > * {
+  pointer-events: auto;
+}
+:root[data-composer="floating"] .composer-box {
+  --cut-bg: var(--panel);
+  --cut-r: var(--r-composer, 22px);
+  border-radius: var(--r-composer, 22px);
+  padding: 14px 14px 10px 18px;
+  box-shadow: var(--elev-composer, 0 8px 30px color-mix(in srgb, var(--shadow) 25%, transparent));
+}
+:root[data-composer="floating"] .composer-input {
+  font-size: calc(15px * var(--text-scale));
+}
+:root[data-composer="floating"] .composer-bar {
+  margin-top: 12px;
+}
+
+/* inline: flush with the timeline column under a hairline; no box. */
+:root[data-composer="inline"] .chat:not(.phone) .chat-composer {
+  max-width: var(--tl-w);
+  padding: 0 var(--tl-gutter) 22px;
+}
+:root[data-composer="inline"] .chat:not(.phone) .composer-box {
+  --cut-bg: transparent;
+  --cut-line: transparent;
+  border-top: var(--bw) solid var(--line);
+  border-radius: 0;
+  padding: 14px 0 0;
+}
+:root[data-composer="inline"] .chat:not(.phone) .composer-box:focus-within {
+  border-top-color: var(--line2);
+}
+:root[data-composer="inline"] .chat:not(.phone) .composer-input {
+  padding: 4px 0 10px;
+}
