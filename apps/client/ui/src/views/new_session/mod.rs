@@ -1274,6 +1274,12 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
         ("local".to_string(), "Local checkout".to_string()),
     ]);
     let host_signal = Signal::derive(move || f.host_id.get().unwrap_or_default());
+    // Picking an offline host dials it once (a network change left it offline), so nobody has to
+    // open Hosts first. The select shows "connecting…" meanwhile and "offline" if it fails again.
+    let pick_host = Callback::new(move |id: String| {
+        f.host_id.set(Some(id.clone()));
+        app.conn.retry_once(&id);
+    });
     let project_paths = Signal::derive(move || {
         f.projects
             .get()
@@ -1356,7 +1362,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
         view! {
             <div class="ns-select ns-host" style=format!("width:{}", width(240))>
                 {move || view! {
-                    <Select options=opts(host_options()) value=host_signal on_change=opt_set(f.host_id) />
+                    <Select options=opts(host_options()) value=host_signal on_change=pick_host />
                 }}
             </div>
         }
@@ -1383,7 +1389,9 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                         .map(|p| (p.project_id.clone(), p.name(), Some(p.project_root_path.clone())))
                         .collect(),
                 );
-                let placeholder = if f.host_conn() != Conn::Online {
+                let placeholder = if f.host_conn() == Conn::Connecting {
+                    "Connecting to host…"
+                } else if f.host_conn() != Conn::Online {
                     "Host offline"
                 } else if f.projects.with(Option::is_some) {
                     "No projects yet"

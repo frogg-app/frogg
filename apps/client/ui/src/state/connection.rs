@@ -237,6 +237,11 @@ fn new_client() -> DaemonClient {
     )
 }
 
+/// Picking a host redials it only when it is offline; a connecting or online host is left be.
+pub fn retry_on_pick(link: &Link) -> bool {
+    link.conn == Conn::Offline
+}
+
 fn client_config() -> ClientConfig {
     ClientConfig {
         client_id: client_id(),
@@ -398,6 +403,21 @@ impl Connections {
             self.close(host_id);
             self.open(&host);
         }
+    }
+
+    /// One immediate dial of an offline host, for a user picking it (New Agent's host select)
+    /// rather than opening Hosts. Adds no loop: a host that stopped retrying stays stopped when
+    /// this dial fails too, and one still backing off keeps the core's schedule. Returns whether
+    /// a dial went out.
+    pub fn retry_once(&self, host_id: &str) -> bool {
+        if !retry_on_pick(&self.link_untracked(host_id)) {
+            return false;
+        }
+        let Some(client) = self.client_of(host_id) else {
+            return false;
+        };
+        client.connect();
+        true
     }
 
     fn link_untracked(&self, host_id: &str) -> Link {
@@ -665,5 +685,28 @@ impl Connections {
             }
             this.agents.replace_host(&host_id, sessions);
         });
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn picking_redials_only_an_offline_host() {
+        let offline = Link {
+            conn: Conn::Offline,
+            ..Link::default()
+        };
+        assert!(retry_on_pick(&offline));
+        assert!(retry_on_pick(&Link {
+            paused: true,
+            ..offline.clone()
+        }));
+        assert!(!retry_on_pick(&Link::default()), "already connecting");
+        assert!(!retry_on_pick(&Link {
+            conn: Conn::Online,
+            ..Link::default()
+        }));
     }
 }
