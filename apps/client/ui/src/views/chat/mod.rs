@@ -21,6 +21,7 @@ pub mod session_menu;
 pub mod session_state;
 pub(crate) mod subwork;
 mod tool;
+pub mod usage_slot;
 
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
@@ -517,6 +518,7 @@ fn ChatHead(
                     view! { <span class="t-display chat-title chat-title-reveal" title=tip>{full}</span> }
                 }}
                 <devserver::DevServerChip session=session />
+                <usage_slot::UsageSlot session=session host=usage_slot::UsageHost::Header />
                 <session_menu::SessionMenu session=session rows=rows />
             </div>
             <div class="chat-sub">

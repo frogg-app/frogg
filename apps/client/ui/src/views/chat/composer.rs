@@ -1019,6 +1019,7 @@ pub fn Composer(
                             <AgentControls session=session />
                             <AccountChip session=session />
                             <ContextMeter session=session />
+                            <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
                         }
                         .into_any()
                     }}

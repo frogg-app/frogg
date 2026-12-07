@@ -286,6 +286,8 @@ pub fn apply_layout(l: &layouts::LayoutDef) {
         ("side", l.side.as_str()),
         ("header", l.header.as_str()),
         ("composer", l.composer.as_str()),
+        ("usage", l.usage.as_str()),
+        ("aside", if l.aside { "on" } else { "off" }),
     ] {
         let _ = el.set_attribute(&format!("data-{k}"), v);
     }
@@ -300,6 +302,7 @@ pub fn apply_layout(l: &layouts::LayoutDef) {
     };
     let _ = style.set_property("--tl-w", &tl);
     let _ = style.set_property("--tl-gutter", &px(l.gutter));
+    let _ = style.set_property("--aside-w", &px(l.aside_w));
 }
 
 /// Writes the theme's non-colour tokens and raw CSS into one `<style>` at the end of `<head>`, so
