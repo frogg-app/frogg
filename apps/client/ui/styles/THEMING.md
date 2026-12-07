@@ -123,6 +123,7 @@ not as a square inset shadow.
 | `author`        | `head`, `none`                         | `.tl-reply-head` (provider name and mark over replies)     |
 | `prose`         | `sans`, `serif`                        | `.tl-reply-body` face (`--font-prose` overrides the serif) |
 | `tool-row`      | `boxed`, `line`, `compact`             | `.tool`; runs of tool calls group as one block             |
+| `meter`         | `rings`, `bars`                        | the usage meter's gauges (`.um-gauge`)                     |
 
 ## Layouts
 
@@ -132,7 +133,7 @@ the user switches between them in Settings → Appearance → Layout and the cho
 theme (`frogg.next.layouts`).
 
 Slots are the shared panels: `nav` (tool switcher), `sessions` (sessions list), `panels` (the
-other tools' panels), `header`, `timeline`, `composer` and `status`. A layout only arranges them;
+other tools' panels), `header`, `timeline`, `composer`, `status` and `usage` (the usage meter). A layout only arranges them;
 it never reimplements one. The shell builds its tree from `layouts::Frame` and a test checks that
 every registered layout mounts every slot (`every_layout_mounts_every_required_slot`).
 
@@ -146,7 +147,7 @@ every registered layout mounts every slot (`every_layout_mounts_every_required_s
 
 On `<html>`: `data-layout`, `data-nav` (`rail` | `sidebar` | `palette`), `data-sessions`
 (`column` | `overlay`), `data-side`, `data-header` (`bar` | `breadcrumb` | `centered`) and
-`data-composer` (`docked` | `floating` | `inline`); widths as `--rail-w`, `--side-w`, `--tl-w`
+`data-composer` (`docked` | `floating` | `inline`), `data-usage` (`header` | `composer`); widths as `--rail-w`, `--side-w`, `--tl-w`
 (timeline column, gutters included) and `--tl-gutter`. A layout may also move the phone, docked
 and desktop breakpoints (default 700, 900, 1100 px). Phones always use the tab layout.
 
@@ -158,6 +159,12 @@ What each value mounts:
 - `sessions: column`: the tool's panel beside the main pane. `overlay`: a drawer over it, opened
   from the top-left button. Narrow windows use the drawer whatever the layout.
 - Status: the bottom bar, or the column's foot (the same `StatusBar`, restacked).
+- `usage: header | composer`: the usage meter (context window, session tokens and cost, the
+  provider account's 5-hour and weekly limits, with a detail popover) at the right of the
+  header or in the composer's control bar. Both hosts mount; only the layout's place renders.
+  Gauges carry `data-tone` (`ok` | `warn` | `crit` | `none`, from the Settings → Usage
+  thresholds); theme them through `--um-ok`, `--um-warn`, `--um-crit`, `--um-none` and
+  `--um-track`.
 
 ## Class contract
 
@@ -167,6 +174,7 @@ These class names are stable; theme CSS may target them. Behaviour never depends
 - Timeline: `.chat-head`, `.chat-body`, `.tl-user`, `.tl-reply`, `.tl-reply-head`, `.tl-reply-body`, `.chat-composer`
 - Surfaces: `.tool`, `.composer-box`, `.set-card`, `.set-section-t`, `.pn`, `.pn-card`, `.sheet`, `.floating`, `.menu`, `.menu-item`
 - Controls: `.btn` with `.btn-solid`, `.btn-ghost`, `.btn-gradient`, `.btn-outline`, `.btn-tint`, `.btn-danger`, `.btn-bar`; `.input`, `.field-box`, `.seg`, `.seg-opt`, `.seg-pill`, `.chip`, `.chip-btn`, `.select`
+- Usage: `.usage-slot` (`data-host`), `.usage-meter`, `.um-btn`, `.um-gauge`, `.um-ring`, `.um-bar`, `.um-cost`, `.um-pop`, `.um-row`
 - Lists: `.srow`, `.srow2`, `.set-nav-item`, `.pn-row`, `.opt`
 - Menus (`MenuList` / `MenuRow`, every menu and popover): `.mlist`, `.mrow` (`.mrow-ico`, `.mrow-body`, `.mrow-desc`, `.mrow-check`), `.menu-sep`, `.menu-keys`; selects: `.select`, `.select-menu`, `.opt-head`, and `.model-menu` on the shared model picker
 - Checkbox and Switch: `.kcheck`, `.toggle`, `.toggle-knob`

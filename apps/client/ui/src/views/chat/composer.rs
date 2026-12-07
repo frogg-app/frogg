@@ -1,8 +1,8 @@
 //! The message box (ui-next `Composer.tsx`, `chat/Attach.tsx`, `chat/SlashMenu.tsx`,
-//! `chat/AgentControls.tsx`, `chat/ContextMeter.tsx`): Enter sends, Shift+Enter breaks the line,
-//! `/` opens the session's commands, files attach from the picker, a paste or a drop. While a
-//! turn runs an empty box offers Stop; a typed message is sent and the daemon queues it behind
-//! the running turn.
+//! `chat/AgentControls.tsx`; the context ring moved to `shell::usage_meter`): Enter sends,
+//! Shift+Enter breaks the line, `/` opens the session's commands, files attach from the picker,
+//! a paste or a drop. While a turn runs an empty box offers Stop; a typed message is sent and the
+//! daemon queues it behind the running turn.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1021,7 +1021,6 @@ pub fn Composer(
                             <ProviderChip session=session rows=rows compact=compact />
                             <AgentControls session=session />
                             <AccountChip session=session />
-                            <super::meters::UsageMeters session=session />
                             <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
                         }
                         .into_any()
@@ -1455,11 +1454,5 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(12 * 1024 * 1024), "12 MB");
-    }
-
-    #[test]
-    fn token_counts() {
-        assert_eq!(ktok(950.0), "950");
-        assert_eq!(ktok(12_400.0), "12K");
     }
 }
