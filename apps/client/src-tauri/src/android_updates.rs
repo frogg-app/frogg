@@ -109,7 +109,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 
 /// reqwest over rustls with the Mozilla roots: the platform verifier needs JNI set-up that a
 /// Tauri app doesn't do, and GitHub's chain is in webpki-roots.
-fn http() -> Result<reqwest::Client, String> {
+pub(crate) fn http() -> Result<reqwest::Client, String> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };

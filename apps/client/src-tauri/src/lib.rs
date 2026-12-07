@@ -13,6 +13,7 @@
 //! - `notify { title, body?, sound? }`, `notify_permission` → bool (asks when undecided)
 //! - `pick_files { multiple }` → `[{ name, mime, size, base64 }]`
 //! - `save_text { name, text }` → false when the save dialog was cancelled
+//! - `save_image { name, mime?, data?, url? }` → gallery URI (Android only; see android_media.rs)
 //! - `clipboard_write { text }`, `clipboard_read` → string
 //! - `take_pending_link` → the `frogg-next://` link that launched or reached the app, if any;
 //!   later links arrive as the `frogg://open-url` event (payload: the url string)
@@ -32,6 +33,8 @@ use tauri_plugin_fs::FsExt;
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 use tauri_plugin_opener::OpenerExt;
 
+#[cfg(target_os = "android")]
+mod android_media;
 #[cfg(target_os = "android")]
 mod android_updates;
 // Pure APK-update logic: built on Android and for host tests.
@@ -257,6 +260,41 @@ async fn save_text<R: Runtime>(
     Ok(true)
 }
 
+/// Saves an image to the gallery (Pictures/Frogg). `data` is the image base64-encoded, read by
+/// the WebView; without it, the http(s) `url` is downloaded here. Desktop and the web use
+/// `<a download>` instead.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn save_image<R: Runtime>(
+    app: AppHandle<R>,
+    name: String,
+    mime: Option<String>,
+    data: Option<String>,
+    url: Option<String>,
+) -> Result<String, String> {
+    let (bytes, fetched_mime) = match (data, url) {
+        (Some(data), _) => (
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|e| e.to_string())?,
+            None,
+        ),
+        (None, Some(url)) => android_media::download(&url).await?,
+        (None, None) => return Err("no image to save".into()),
+    };
+    let mime = mime
+        .filter(|m| m.starts_with("image/"))
+        .or(fetched_mime.filter(|m| m.starts_with("image/")))
+        .unwrap_or_else(|| "image/png".into());
+    android_media::save(&app, &name, &mime, &bytes)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn save_image() -> Result<String, String> {
+    Err("saving to the gallery is Android-only".into())
+}
+
 #[tauri::command]
 async fn pick_files<R: Runtime>(
     app: AppHandle<R>,
@@ -434,7 +472,8 @@ pub fn run() {
     {
         builder = builder
             .plugin(android_updates::plugin())
-            .plugin(keepalive::plugin());
+            .plugin(keepalive::plugin())
+            .plugin(android_media::plugin());
     }
 
     // Scan to pair (#125): the UI calls `plugin:barcode-scanner|scan` (capabilities/mobile.json).
@@ -467,6 +506,7 @@ pub fn run() {
             notify_permission,
             pick_files,
             save_text,
+            save_image,
             clipboard_write,
             clipboard_read,
             take_pending_link,

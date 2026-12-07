@@ -49,9 +49,12 @@
 pub mod alerts;
 pub mod desktop;
 pub mod mic;
+pub mod save_image;
 pub mod scan;
 pub mod sniff;
 pub mod ssh;
+
+pub use save_image::{save_image, Saved};
 
 use leptos::task::spawn_local;
 use serde::de::DeserializeOwned;

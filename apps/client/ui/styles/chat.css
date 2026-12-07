@@ -1587,10 +1587,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lightbox-x {
+.lightbox-actions {
   position: absolute;
   top: 18px;
   right: 18px;
+  display: flex;
+  gap: 8px;
+}
+.lightbox-x {
   padding: 6px;
   display: flex;
   background: var(--panel);
@@ -1600,6 +1604,10 @@
 }
 .lightbox-x:hover {
   color: var(--text);
+}
+.lightbox-x:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* ---- Floating CI job cards (ui-next ci/FloatingCiCards.tsx) ---- */

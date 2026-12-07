@@ -1,13 +1,17 @@
 //! One image at the largest size the window allows, on the dialog scrim (ui-next
-//! `markdown/Lightbox.tsx`). The backdrop, the close button and Esc close it. Any `<img>` in the
-//! chat (sent attachments, markdown, tool output) opens it on click.
+//! `markdown/Lightbox.tsx`). The backdrop, the close button and Esc close it; Save downloads the
+//! image (Android: into the gallery). Any `<img>` in the chat (sent attachments, markdown, tool
+//! output) opens it on click.
 
 use std::cell::Cell;
 
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
 use crate::components::{Ico, Icon};
+use crate::native;
+use crate::shell::toast::{Toast, ToastKind};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
@@ -55,6 +59,26 @@ pub fn on_image_click(ev: leptos::ev::MouseEvent) {
     }
     ev.prevent_default();
     open(src, img.alt());
+}
+
+/// Saves the shown image; `busy` blocks a second tap while one runs.
+fn save(src: String, alt: String, busy: RwSignal<bool>) {
+    if busy.get_untracked() {
+        return;
+    }
+    busy.set(true);
+    spawn_local(async move {
+        let result = native::save_image(&src, &alt).await;
+        busy.set(false);
+        let toast = match result {
+            Ok(native::Saved::Gallery) => {
+                Toast::new(ToastKind::Ok, "Saved").detail("Pictures/Frogg")
+            }
+            Ok(_) => return,
+            Err(e) => Toast::new(ToastKind::Error, "Couldn't save the image").detail(e),
+        };
+        crate::state::get().toasts.push(toast);
+    });
 }
 
 /// Pinch-zoom and pan state for the shown image: scale and offset, plus the gesture's start.
@@ -122,6 +146,8 @@ pub fn Lightbox() -> impl IntoView {
                 let caption = (!alt.is_empty() && alt != "Image").then(|| view! {
                     <span class="lightbox-alt t-mono">{alt.clone()}</span>
                 });
+                let busy = RwSignal::new(false);
+                let (save_src, save_alt) = (s.src.clone(), s.alt.clone());
                 let g = RwSignal::new(Gesture { scale: 1.0, ..Default::default() });
                 let transform = move || {
                     let g = g.get();
@@ -191,9 +217,20 @@ pub fn Lightbox() -> impl IntoView {
                             />
                             {caption}
                         </div>
-                        <button class="lightbox-x" aria-label="Close" on:click=move |_| shown.set(None)>
-                            <Icon ico=Ico::X size=18.0 />
-                        </button>
+                        <div class="lightbox-actions">
+                            <button
+                                class="lightbox-x"
+                                aria-label="Save image"
+                                title="Save"
+                                disabled=move || busy.get()
+                                on:click=move |_| save(save_src.clone(), save_alt.clone(), busy)
+                            >
+                                <Icon ico=Ico::Download size=18.0 />
+                            </button>
+                            <button class="lightbox-x" aria-label="Close" on:click=move |_| shown.set(None)>
+                                <Icon ico=Ico::X size=18.0 />
+                            </button>
+                        </div>
                     </div>
                 }
             })}
