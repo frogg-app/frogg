@@ -8,8 +8,9 @@
   feedback.py list [itemId]
 """
 import json, os, sys, fcntl, datetime, tempfile, secrets
+ATT = json.loads(os.environ.get('FB_ATTACHMENTS') or '[]')[:10]
 F = os.environ.get('FEEDBACK_JSON', '@VFL_ROOT@/site/feedback.json')
-STATES = {'new', 'queued', 'in-progress', 'addressed', 'failed'}
+STATES = {'new', 'queued', 'in-progress', 'waiting', 'addressed', 'failed'}
 def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 def die(m): print(m, file=sys.stderr); sys.exit(2)
 def opt(a, k):
@@ -33,7 +34,7 @@ with open(F + '.lock', 'a') as lk:
         e = json.load(sys.stdin)
         out = {'id': 'f' + secrets.token_hex(4), 'itemId': str(e['itemId']), 'text': str(e['text']),
                'author': str(e.get('author') or '')[:60], 'createdAt': now(), 'state': 'new', 'history': []}
-        out['messages'] = [{'role': 'reviewer', 'author': out['author'] or 'reviewer', 'text': out['text'], 'at': out['createdAt'], 'forwarded': False}]
+        out['messages'] = [{'role': 'reviewer', 'author': out['author'] or 'reviewer', 'text': out['text'], 'at': out['createdAt'], 'forwarded': False, **({'attachments': ATT} if ATT else {})}]
         fb.append(out)
     elif cmd in ('state', 'addressed'):
         agent = opt(a, '--agent'); aname = opt(a, '--agent-name'); renders = flag(a, '--renders')
@@ -53,6 +54,9 @@ with open(F + '.lock', 'a') as lk:
             msgs.append({'role': 'agent', 'author': 'status', 'status': 'in-progress', 'agentId': agent, 'text': f'In progress, agent {agent[:8]}', 'at': t})
         elif a[1] in ('addressed', 'failed') and msgs and msgs[-1].get('author') == 'status' and msgs[-1].get('status') == a[1] and msgs[-1].get('text', '').endswith(a[2] if len(a) > 2 else ''):
             pass
+        elif a[1] == 'waiting':
+            if not (msgs and msgs[-1].get('status') == 'waiting'):
+                msgs.append({'role': 'agent', 'author': 'status', 'status': 'waiting', 'text': 'Waiting on reviewer', 'at': t})
         elif a[1] == 'addressed':
             msgs.append({'role': 'agent', 'author': 'status', 'status': 'addressed', 'text': 'Addressed' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
         elif a[1] == 'failed':
@@ -63,8 +67,9 @@ with open(F + '.lock', 'a') as lk:
         out = next((x for x in fb if x['id'] == a[0]), None)
         if not out: die(f'no feedback {a[0]}')
         text = a[3].strip()[:4000]
-        if not text: die('empty')
+        if not text and not ATT: die('empty')
         t = now(); m = {'role': a[1], 'author': a[2][:60] or a[1], 'text': text, 'at': t}
+        if ATT: m['attachments'] = ATT
         msgs = out.setdefault('messages', [])
         if a[1] == 'reviewer':
             m['forwarded'] = False

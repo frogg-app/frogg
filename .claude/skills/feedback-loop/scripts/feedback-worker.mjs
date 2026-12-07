@@ -32,10 +32,13 @@ async function agentStatus(id) {
 
 const fence = s => "```text\n" + String(s).replace(/```/g, "``​`") + "\n```";
 const pendingReplies = f => (f.messages || []).filter(m => m.role === "reviewer" && m.forwarded === false);
+// Attachments: absolute local paths so the agent can Read images/files directly.
+const attList = m => (m.attachments || []).length ? "\nAttachments from the reviewer (local files; open images with your Read tool):\n" +
+  m.attachments.map(a => `- ${a.path} (${a.type || "file"}, ${a.size || "?"} bytes, "${String(a.name || "").replace(/"/g, "'")}")`).join("\n") : "";
 function conversation(f) {
   const msgs = (f.messages && f.messages.length ? f.messages : [{ role: "reviewer", text: f.text, at: f.createdAt }]).filter(m => m.author !== "status");
   return `Feedback ${f.id} (state ${f.state}) conversation:\n` + msgs.map(m => m.role === "reviewer"
-    ? `Reviewer${m.forwarded === false ? " [NEW]" : ""} at ${m.at}:\n${fence(m.text)}`
+    ? `Reviewer${m.forwarded === false ? " [NEW]" : ""} at ${m.at}:\n${fence(m.text)}${attList(m)}`
     : `You/agent (${m.author}) at ${m.at}: ${m.text}`).join("\n");
 }
 // Rules and conventions live in the base rundown; these prompts carry only the item.
@@ -71,7 +74,12 @@ async function tick() {
       // a thread's agent went idle while still owning in-progress feedback
       if (th && f.state === "in-progress" && !pendingReplies(f).length && Date.now() - (th.promptedAt || 0) >= GRACE_MS) {
         const s = await agentStatus(th.agentId);
-        if (!["running", "initializing", "unknown"].includes(s)) { await fbSet(f.id, "failed", `Agent ${short(th.agentId)} stopped (${s}) without marking this addressed`); log("agent", th.agentId, "stopped on", f.id) }
+        if (!["running", "initializing", "unknown"].includes(s)) {
+          // Idle after replying (question, plan, partial result) means it is waiting on the reviewer, not failed.
+          const last = [...(f.messages || [])].reverse().find(m => m.author !== "status");
+          if (s === "idle" && last && last.role === "agent") { await fbSet(f.id, "waiting", "Waiting on reviewer"); log("agent", th.agentId, "waiting on reviewer", f.id) }
+          else { await fbSet(f.id, "failed", `Agent ${short(th.agentId)} stopped (${s}) without marking this addressed`); log("agent", th.agentId, "stopped on", f.id) }
+        }
         continue;
       }
       const needsWork = f.state === "new" || f.state === "queued" || pendingReplies(f).length;
