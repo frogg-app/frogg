@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use super::look::Look;
+
 pub type Pairs = &'static [(&'static str, &'static str)];
 
 pub struct ThemeDef {
@@ -25,6 +27,8 @@ pub struct ThemeDef {
     /// Raw CSS injected after the base styles while this theme is active. Scope rules to
     /// `:root[data-theme="<id>"]`.
     pub css: &'static str,
+    /// Component variants, base density and the layouts the theme offers (contract v2).
+    pub look: Look,
 }
 
 const LABEL_TINT: Pairs = &[
@@ -106,6 +110,7 @@ pub const GRAPHITE: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    look: Look::BRACKET,
 };
 
 pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
@@ -188,6 +193,7 @@ pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    look: Look::BRACKET,
 };
 
 /// Shape, type and depth of the Material themes: rounded, flat, no glow or gradients.
@@ -371,6 +377,7 @@ pub const MATERIAL: ThemeDef = ThemeDef {
     ],
     tokens: MATERIAL_TOKENS,
     css: MATERIAL_CSS,
+    look: Look::BRACKET,
 };
 
 pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
@@ -414,6 +421,7 @@ pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: MATERIAL_LIGHT_TOKENS,
     css: MATERIAL_CSS,
+    look: Look::BRACKET,
 };
 
 pub const BLUE_TECH: ThemeDef = ThemeDef {
@@ -491,6 +499,7 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    look: Look::BRACKET,
 };
 
 /// Shape, type and depth shared by Clean and Claude: rounded, flat, no glow, no gradients,
@@ -619,6 +628,7 @@ pub const CLEAN: ThemeDef = ThemeDef {
     terminal: MATERIAL.terminal,
     tokens: CLEAN_TOKENS,
     css: CLEAN_CSS,
+    look: Look::BRACKET,
 };
 
 pub const CLEAN_LIGHT: ThemeDef = ThemeDef {
@@ -663,6 +673,7 @@ pub const CLEAN_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: CLEAN_LIGHT_TOKENS,
     css: CLEAN_CSS,
+    look: Look::BRACKET,
 };
 
 const CLAUDE_E1: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 6%, transparent)";
@@ -736,6 +747,7 @@ pub const CLAUDE: ThemeDef = ThemeDef {
     terminal: MATERIAL.terminal,
     tokens: CLAUDE_TOKENS,
     css: CLAUDE_CSS,
+    look: Look::BRACKET,
 };
 
 pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
@@ -779,6 +791,7 @@ pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: CLAUDE_LIGHT_TOKENS,
     css: CLAUDE_CSS,
+    look: Look::BRACKET,
 };
 
 pub const THEMES: &[&ThemeDef] = &[
@@ -929,6 +942,7 @@ pub fn register(owner: &str, spec: &ThemeSpec) -> Option<String> {
         } else {
             css
         },
+        look: base.look,
     }));
     EXTRA.with(|e| {
         let mut e = e.borrow_mut();
