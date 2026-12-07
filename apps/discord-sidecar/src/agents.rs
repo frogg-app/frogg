@@ -65,6 +65,7 @@ impl Ctx {
             env: None,
             workspace_id: workspace,
             caller_agent_id: None,
+            on_behalf_of: None,
             worktree_name: None,
             initial_prompt: Some(prompt.to_owned()),
             client_message_id: None,
