@@ -78,7 +78,7 @@ async function tick() {
           // Idle after replying (question, plan, partial result) means it is waiting on the reviewer, not failed.
           const last = [...(f.messages || [])].reverse().find(m => m.author !== "status");
           if (s === "idle" && last && last.role === "agent") { await fbSet(f.id, "waiting", "Waiting on reviewer"); log("agent", th.agentId, "waiting on reviewer", f.id) }
-          else { await fbSet(f.id, "failed", `Agent ${short(th.agentId)} stopped (${s}) without marking this addressed`); log("agent", th.agentId, "stopped on", f.id) }
+          else { await fbSet(f.id, "failed", `Agent ${short(th.agentId)} stopped (${s}) without handing it to review`); log("agent", th.agentId, "stopped on", f.id) }
         }
         continue;
       }

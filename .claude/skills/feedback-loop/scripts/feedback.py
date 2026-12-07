@@ -2,7 +2,9 @@
 """Atomic edits to @VFL_ROOT@/site/feedback.json (shares flock with nothing else; own lock).
   feedback.py add                      (JSON {itemId,text,author} on stdin; prints new entry)
   feedback.py state <fid> <new|queued|in-progress|addressed|failed> [note] [--agent ID] [--agent-name NAME] [--renders]
-  feedback.py addressed <fid> "<one-line note>" [--renders]     (shorthand; --renders stamps rendersRefreshedAt)
+  feedback.py review <fid> "<summary>" [--renders]   (agent finished: thread goes to In review; --renders stamps rendersRefreshedAt)
+  feedback.py approve <fid> [note]     (reviewer only, via the page: In review -> addressed)
+  feedback.py addressed ...            (agents: treated as review; only FB_ACTOR=reviewer may mark addressed)
   feedback.py msg <fid> <reviewer|agent> <author> <text>   (reviewer msg on addressed/failed reopens it)
   feedback.py forwarded <fid>          (mark reviewer messages as delivered to an agent)
   feedback.py list [itemId]
@@ -10,7 +12,8 @@
 import json, os, sys, fcntl, datetime, tempfile, secrets
 ATT = json.loads(os.environ.get('FB_ATTACHMENTS') or '[]')[:10]
 F = os.environ.get('FEEDBACK_JSON', '@VFL_ROOT@/site/feedback.json')
-STATES = {'new', 'queued', 'in-progress', 'waiting', 'addressed', 'failed'}
+STATES = {'new', 'queued', 'in-progress', 'waiting', 'in-review', 'addressed', 'failed'}
+REVIEWER = os.environ.get('FB_ACTOR') == 'reviewer'
 def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 def die(m): print(m, file=sys.stderr); sys.exit(2)
 def opt(a, k):
@@ -36,9 +39,13 @@ with open(F + '.lock', 'a') as lk:
                'author': str(e.get('author') or '')[:60], 'createdAt': now(), 'state': 'new', 'history': []}
         out['messages'] = [{'role': 'reviewer', 'author': out['author'] or 'reviewer', 'text': out['text'], 'at': out['createdAt'], 'forwarded': False, **({'attachments': ATT} if ATT else {})}]
         fb.append(out)
-    elif cmd in ('state', 'addressed'):
+    elif cmd in ('state', 'addressed', 'review', 'approve'):
         agent = opt(a, '--agent'); aname = opt(a, '--agent-name'); renders = flag(a, '--renders')
-        if cmd == 'addressed': a.insert(1, 'addressed')
+        if cmd == 'approve':
+            if not REVIEWER: die('approve is reviewer-only')
+            a.insert(1, 'addressed')
+        elif cmd in ('addressed', 'review'): a.insert(1, 'in-review')
+        if len(a) > 1 and a[1] == 'addressed' and not REVIEWER: a[1] = 'in-review'  # agents never close threads
         if len(a) < 2 or a[1] not in STATES: die(__doc__)
         out = next((x for x in fb if x['id'] == a[0]), None)
         if not out: die(f'no feedback {a[0]}')
@@ -48,17 +55,20 @@ with open(F + '.lock', 'a') as lk:
         if aname: out['agentName'] = aname
         if a[1] == 'in-progress': out.setdefault('startedAt', t)
         if a[1] == 'addressed': out['addressedAt'] = t
+        if a[1] == 'in-review': out['reviewAt'] = t
         if renders: out['rendersRefreshedAt'] = t
         msgs = out.setdefault('messages', [])
         if a[1] == 'in-progress' and agent and not any(m.get('status') == 'in-progress' and m.get('agentId') == agent for m in msgs):
             msgs.append({'role': 'agent', 'author': 'status', 'status': 'in-progress', 'agentId': agent, 'text': f'In progress, agent {agent[:8]}', 'at': t})
-        elif a[1] in ('addressed', 'failed') and msgs and msgs[-1].get('author') == 'status' and msgs[-1].get('status') == a[1] and msgs[-1].get('text', '').endswith(a[2] if len(a) > 2 else ''):
+        elif a[1] in ('addressed', 'failed', 'in-review') and msgs and msgs[-1].get('author') == 'status' and msgs[-1].get('status') == a[1] and msgs[-1].get('text', '').endswith(a[2] if len(a) > 2 else ''):
             pass
         elif a[1] == 'waiting':
             if not (msgs and msgs[-1].get('status') == 'waiting'):
                 msgs.append({'role': 'agent', 'author': 'status', 'status': 'waiting', 'text': 'Waiting on reviewer', 'at': t})
+        elif a[1] == 'in-review':
+            msgs.append({'role': 'agent', 'author': 'status', 'status': 'in-review', 'text': 'In review' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
         elif a[1] == 'addressed':
-            msgs.append({'role': 'agent', 'author': 'status', 'status': 'addressed', 'text': 'Addressed' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
+            msgs.append({'role': 'reviewer' if REVIEWER else 'agent', 'author': 'status', 'status': 'addressed', 'text': ('Approved' if cmd == 'approve' else 'Addressed') + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
         elif a[1] == 'failed':
             msgs.append({'role': 'agent', 'author': 'status', 'status': 'failed', 'text': 'Failed' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
         out.setdefault('history', []).append({'state': a[1], 'at': t, **({'note': a[2]} if len(a) > 2 else {}), **({'agentId': agent} if agent else {})})
@@ -74,9 +84,10 @@ with open(F + '.lock', 'a') as lk:
         if a[1] == 'reviewer':
             m['forwarded'] = False
             msgs.append(m)
-            if out['state'] in ('addressed', 'failed'):
-                out['state'] = 'new'; out['history'].append({'state': 'new', 'at': t, 'note': 'reopened by reviewer reply'})
-                msgs.append({'role': 'agent', 'author': 'status', 'status': 'new', 'text': 'Reopened', 'at': t})
+            if out['state'] in ('addressed', 'failed', 'in-review'):
+                cr = out['state'] == 'in-review'
+                out['state'] = 'new'; out.setdefault('history', []).append({'state': 'new', 'at': t, 'note': 'changes requested' if cr else 'reopened by reviewer reply'})
+                msgs.insert(len(msgs) - 1, {'role': 'reviewer', 'author': 'status', 'status': 'changes', 'text': 'Changes requested' if cr else 'Reopened', 'at': t})
         else: msgs.append(m)
         out = {'entry': out['id'], 'message': m}
     elif cmd == 'forwarded':

@@ -6,12 +6,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 : "${VFL_ROOT:=@VFL_ROOT@}" "${VFL_STATE_DIR:=$VFL_ROOT/state}" "${VFL_CWD:=@VFL_CWD@}"
 : "${VFL_BRANCH:=@VFL_BRANCH@}" "${VFL_DISCORD_THREAD:=@VFL_DISCORD_THREAD@}"
 : "${VFL_DISCORD_REPO:=@VFL_DISCORD_REPO@}"
-export VFL_ROOT VFL_CWD VFL_BRANCH VFL_DISCORD_THREAD VFL_DISCORD_REPO
+: "${VFL_GH_REPO:=@VFL_GH_REPO@}"
+export VFL_ROOT VFL_CWD VFL_BRANCH VFL_DISCORD_THREAD VFL_DISCORD_REPO VFL_GH_REPO
 mkdir -p "$VFL_STATE_DIR"
 git -C "$VFL_CWD" fetch -q origin "$VFL_BRANCH" || true
 {
   echo "# Project rundown (read once; a specific feedback item follows later)"
-  echo; echo "## Conventions for this review loop"; envsubst '$VFL_ROOT $VFL_CWD $VFL_BRANCH $VFL_DISCORD_THREAD $VFL_DISCORD_REPO' < "$HERE/conventions.md"
+  echo; echo "## Conventions for this review loop"; envsubst '$VFL_ROOT $VFL_CWD $VFL_BRANCH $VFL_DISCORD_THREAD $VFL_DISCORD_REPO $VFL_GH_REPO' < "$HERE/conventions.md"
   echo; echo "## Repo layout ($VFL_BRANCH, top two levels of apps/ and packages/)"
   git -C "$VFL_CWD" ls-tree -d --name-only "origin/$VFL_BRANCH" apps/ packages/ | sed 's/^/- /'
   for f in CLAUDE.md AGENTS.md; do echo; echo "## $f (origin/$VFL_BRANCH)"; git -C "$VFL_CWD" show "origin/$VFL_BRANCH:$f"; done

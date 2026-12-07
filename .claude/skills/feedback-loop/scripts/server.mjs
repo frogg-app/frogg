@@ -131,7 +131,32 @@ http.createServer((req, res) => {
     let serverId = ""; try { serverId = fs.readFileSync(path.join(process.env.HOME || "@HOME@", ".frogg/server-id"), "utf8").trim() } catch {}
     let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "items.json"), "utf8")) } catch {}
     const appName = process.env.APP_NAME || cfg.appName || "@VFL_APP_NAME@", subtitle = process.env.APP_SUBTITLE || cfg.subtitle || "";
-    return send(res, 200, { appName, subtitle, serverId, agentLinkBase: serverId ? `https://frogg.app/open/h/${serverId}/agent/` : "" });
+    return send(res, 200, { appName, subtitle, ghRepo: process.env.VFL_GH_REPO || cfg.ghRepo || "@VFL_GH_REPO@", serverId, agentLinkBase: serverId ? `https://frogg.app/open/h/${serverId}/agent/` : "" });
+  }
+  const dn = u.match(/^\/api\/items\/([A-Za-z0-9_-]{1,20})\/done$/);
+  if (dn && req.method === "POST") {
+    const ip = clientIp(req);
+    if (limited("post:" + ip, 20, 60e3)) return send(res, 429, { error: "Too many requests." });
+    let items = []; try { const d = JSON.parse(fs.readFileSync(path.join(ROOT, "items.json"), "utf8")); items = Array.isArray(d) ? d : d.items } catch {}
+    if (!items.some(x => String(x.id) === dn[1])) return send(res, 404, { error: "Unknown item." });
+    execFile("python3", [path.join(TOOLS, "items.py"), "status", dn[1], "done", "marked done by reviewer"], { timeout: 10000, env: { ...process.env, FB_ACTOR: "reviewer", ITEMS_JSON: path.join(ROOT, "items.json") } }, err => {
+      if (err) return send(res, 500, { error: "Could not save." });
+      log("done", dn[1], ip); send(res, 200, { ok: true }); push("items.json");
+    });
+    return;
+  }
+  const ap = u.match(/^\/api\/feedback\/([a-z0-9]{4,20})\/approve$/);
+  if (ap && req.method === "POST") {
+    const ip = clientIp(req);
+    if (limited("post:" + ip, 10, 60e3)) return send(res, 429, { error: "Too many requests, try again in a minute." });
+    const env = { ...process.env, FB_ACTOR: "reviewer", FEEDBACK_JSON: path.join(ROOT, "feedback.json"), ITEMS_JSON: path.join(ROOT, "items.json") };
+    execFile("python3", [path.join(TOOLS, "feedback.py"), "approve", ap[1]], { timeout: 10000, env }, (err, out, eo) => {
+      if (err) return send(res, /no feedback/.test(eo) ? 404 : 500, { error: /no feedback/.test(eo) ? "Unknown feedback." : "Could not save." });
+      let e = {}; try { e = JSON.parse(out) } catch {}
+      if (e.itemId) execFile("python3", [path.join(TOOLS, "items.py"), "status", String(e.itemId), "done", "approved by reviewer"], { timeout: 10000, env }, () => push("items.json"));
+      log("approve", ap[1], ip); send(res, 200, { ok: true }); push("feedback.json");
+    });
+    return;
   }
   const rm = u.match(/^\/api\/feedback\/([a-z0-9]{4,20})\/reply$/);
   if (rm && req.method === "POST") {
@@ -168,3 +193,12 @@ http.createServer((req, res) => {
   serveStatic(req, res);
 }).listen(PORT, HOST, () => log(`renders server on ${HOST}:${PORT}`));
 if (process.env.VFL_ACTIVITY !== "0") startActivity({ root: ROOT, onChange: () => push("activity.json"), log });
+// GitHub issue sync (gh CLI, no agent tokens): new open issues become items, existing ones get title/state.
+const GH_EVERY = +(process.env.VFL_GH_EVERY_MS || 300e3);
+function ghSync() {
+  execFile("python3", [path.join(TOOLS, "gh_sync.py")], { timeout: 120e3, env: { ...process.env, ITEMS_JSON: path.join(ROOT, "items.json") } }, (err, out, eo) => {
+    if (err) return log("gh sync failed", String(eo || err.message).slice(0, 200));
+    try { const r = JSON.parse(out); if (r.added.length || r.updated.length) { log("gh sync", out.trim()); push("items.json") } } catch {}
+  });
+}
+if (process.env.VFL_GH_SYNC !== "0") { setTimeout(ghSync, 5000).unref(); setInterval(ghSync, GH_EVERY).unref() }

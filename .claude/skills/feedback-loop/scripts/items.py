@@ -7,7 +7,7 @@
 """
 import json, os, sys, fcntl, datetime, tempfile
 F = os.environ.get('ITEMS_JSON', '@VFL_ROOT@/site/items.json')
-ST = {'pending', 'rendering', 'done', 'no-ui', 'failed', 'iterating'}
+ST = {'pending', 'rendering', 'done', 'no-ui', 'failed', 'iterating', 'in-review', 'open', 'closed'}
 def die(m): print(m, file=sys.stderr); sys.exit(2)
 a = sys.argv[1:]
 if len(a) < 2: die(__doc__)
@@ -25,6 +25,8 @@ with open(F + '.lock', 'a') as lk:
         if len(a) < 3: die(__doc__)
         s = a[2].lower()
         if s == 'no-ui' or s == 'noui': s = 'no-ui'
+        if s in ('review', 'inreview'): s = 'in-review'
+        if s == 'done' and os.environ.get('FB_ACTOR') != 'reviewer': s = 'in-review'  # only the reviewer marks items done
         if s not in ST: die(f'bad status {a[2]!r}; one of {sorted(ST)}')
         it['status'] = s
         it['statusNote'] = a[3] if len(a) > 3 else ''
