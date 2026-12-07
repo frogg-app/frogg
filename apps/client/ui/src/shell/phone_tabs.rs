@@ -48,7 +48,7 @@ pub fn PhoneTabs() -> impl IntoView {
             <ToolMenu on_pick=Callback::new(move |t: Tool| pick(Some(t))) on_close=Callback::new(move |_| more.set(false)) />
         </Show>
         <div class="tabs" node_ref=bar>
-            <div class="tab-pill cut" style=move || format!("--c:8px;{}", glide_style(rect.get(), animate.get()))></div>
+            <div class="tab-pill cut" style=move || glide_style(rect.get(), animate.get())></div>
             {TABS
                 .iter()
                 .map(|(id, ico, label)| {

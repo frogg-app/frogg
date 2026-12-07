@@ -1138,7 +1138,7 @@ pub fn NewSession() -> impl IntoView {
                                 class=move || format!("scrim blur {}", if closing { "m-fade-out" } else { "m-fade-in" })
                                 on:click=move |_| close()
                             ></div>
-                            <div class=format!("ns-box ns-n3 cut flip {}", if closing { "m-pop-out" } else { "m-rise" }) style="--c:16px" role="dialog" aria-modal="true">
+                            <div class=format!("ns-box ns-n3 cut flip {}", if closing { "m-pop-out" } else { "m-rise" }) role="dialog" aria-modal="true">
                                 <Fields f=f phone=false on_close=Callback::new(move |_| close()) />
                                 <div class="ns-foot">
                                     <span class="t-mono ns-foot-text">{foot}</span>
@@ -1601,7 +1601,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                     {error_box()}
                 </div>
                 <div class="ns-side">
-                    <div class="ns-card cut" style="--c:10px">
+                    <div class="ns-card cut">
                         <span class="t-label">"Workspace"</span>
                         <Row label="Project" phone=false>
                             <div class="ns-project-row">

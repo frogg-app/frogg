@@ -365,7 +365,7 @@ fn BranchCard(git: Status) -> impl IntoView {
     let current = git.current_branch.clone();
     let base = git.base_ref.clone();
     view! {
-        <div class="pn-branch cut" style="--c:8px">
+        <div class="pn-branch cut">
             <div class="rel">
                 <button
                     class="pn-branch-head"

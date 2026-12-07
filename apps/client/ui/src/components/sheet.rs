@@ -47,7 +47,7 @@ pub fn Sheet(
                         };
                         format!("sheet cut flip cut-stroke {} {motion}", if phone { "phone" } else { "wide" })
                     }
-                    style=format!("--c:14px;--w:{width}px")
+                    style=format!("--w:{width}px")
                     role="dialog"
                     aria-modal="true"
                 >

@@ -415,7 +415,7 @@ fn InstalledRow(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView
     };
     let pid = id.clone();
     view! {
-        <div class="pn-ucard pn-plugin cut flip" style="--c:10px">
+        <div class="pn-ucard pn-plugin cut flip">
             <div class="pn-ucard-head">
                 <Icon ico=Ico::Puzzle size=15.0 class=if enabled { "violet" } else { "faint" } />
                 <span class="pn-ucard-name pn-grow">{name.clone()}</span>

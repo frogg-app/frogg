@@ -234,7 +234,7 @@ fn ProviderCard(p: ProviderUsage) -> impl IntoView {
         let p = p.get_value();
         if list.is_empty() {
             return view! {
-                <div class="pn-ucard cut flip" style="--c:10px">
+                <div class="pn-ucard cut flip">
                     <div class="pn-ucard-head">
                         <div class="pn-ucard-titles">
                             <span class="pn-ucard-name">{p.name()}</span>
@@ -250,7 +250,7 @@ fn ProviderCard(p: ProviderUsage) -> impl IntoView {
         let n = list.len();
         let name = p.name();
         view! {
-            <div class="pn-ucard pn-ucard-multi cut flip" style="--c:10px">
+            <div class="pn-ucard pn-ucard-multi cut flip">
                 <button
                     class="pn-ucard-head pn-ucard-toggle"
                     aria-label=move || format!("{} {}", if open.get() { "Collapse" } else { "Expand" }, name)

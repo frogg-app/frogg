@@ -372,7 +372,7 @@ fn device_icon(v: &Viewer) -> Ico {
 
 fn avatar(v: &Viewer, first: bool) -> impl IntoView {
     view! {
-        <span class="vw-avatar cut" class:overlap=!first style=format!("--c:4px;background:{}", tint_of(&v.key))>
+        <span class="vw-avatar cut" class:overlap=!first style=format!("background:{}", tint_of(&v.key))>
             {initials(&v.name)}
         </span>
     }
@@ -523,7 +523,7 @@ pub fn Viewers(
                 <button class="vw-row" aria-label=label on:click=move |_| pop.update(|p| *p = !*p)>
                     <span class="vw-stack">
                         {list.iter().take(STACK).enumerate().map(|(i, v)| avatar(v, i == 0)).collect_view()}
-                        {(extra > 0).then(|| view! { <span class="vw-avatar vw-more cut overlap" style="--c:4px">{format!("+{extra}")}</span> })}
+                        {(extra > 0).then(|| view! { <span class="vw-avatar vw-more cut overlap">{format!("+{extra}")}</span> })}
                     </span>
                     {active.then(|| view! { <span class="vw-live"></span> })}
                     <span class="vw-lead" class:active=active>{lead}</span>
