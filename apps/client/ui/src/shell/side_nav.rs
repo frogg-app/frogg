@@ -143,11 +143,62 @@ pub fn DrawerToggle() -> impl IntoView {
 }
 
 /// The split layout's right pane: the session checkout's changes or the terminals, the same
-/// panels the Source control and Terminals tools show.
+/// panels the Source control and Terminals tools show. A changed file opens its diff in the main
+/// pane (with a way back to the conversation); a terminal opens in the pane itself.
 #[component]
 pub fn Aside() -> impl IntoView {
     use crate::views::panels as p;
+    let ui = crate::state::get().ui;
     let tab = RwSignal::new("changes".to_owned());
+    let diff = ui.aside_diff;
+    // The pane's ScmPanel opens a file through the shared `diff_path` (its row's own click runs
+    // first); the shell then shows that diff in the main pane over the conversation.
+    let on_body_click = move |e: web_sys::MouseEvent| {
+        use wasm_bindgen::JsCast;
+        let in_file_row = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|el| el.closest(".pn-row.tight").ok().flatten())
+            .is_some();
+        if in_file_row {
+            diff.set(ui.diff_path.get_untracked());
+        }
+    };
+    // Terminals open inside the pane: the list, or the open terminal with a way back to it.
+    let term = RwSignal::new(None::<String>);
+    // A terminal row (not its kill button) opens through the shared `terminal_id`, which may
+    // already hold that id; a new terminal sets it once created (the effect below).
+    let on_terms_click = move |e: web_sys::MouseEvent| {
+        use wasm_bindgen::JsCast;
+        let el = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+        let row = el.as_ref().is_some_and(|el| {
+            el.closest(".pn-row").ok().flatten().is_some()
+                && el.closest("button").ok().flatten().is_none()
+        });
+        if row && tab.get_untracked() == "terminals" {
+            if let Some(id) = ui.terminal_id.get_untracked() {
+                term.set(Some(id));
+            }
+        }
+    };
+    // Opening a session (another one, or its row again) returns to its conversation.
+    Effect::new(move |prev: Option<(Option<String>, u64)>| {
+        let now = (ui.selected.get(), ui.reopened.get());
+        if prev.is_some() && prev.as_ref() != Some(&now) {
+            diff.set(None);
+        }
+        now
+    });
+    on_cleanup(move || diff.set(None));
+    Effect::new(move |prev: Option<Option<String>>| {
+        let id = ui.terminal_id.get();
+        if prev.is_some() && prev.as_ref() != Some(&id) && tab.get_untracked() == "terminals" {
+            term.set(id.clone());
+        }
+        id
+    });
     view! {
         <div class="aside">
             <div class="aside-head">
@@ -160,15 +211,46 @@ pub fn Aside() -> impl IntoView {
                     on_change=Callback::new(move |v: String| tab.set(v))
                 />
             </div>
-            <div class="aside-body">
+            <div class="aside-body" on:click=move |e: web_sys::MouseEvent| { on_body_click(e.clone()); on_terms_click(e); }>
                 {move || {
-                    if tab.get() == "terminals" {
-                        view! { <p::terminals::TerminalsPanel /> }.into_any()
-                    } else {
-                        view! { <p::scm::ScmPanel /> }.into_any()
+                    if tab.get() != "terminals" {
+                        return view! { <p::scm::ScmPanel /> }.into_any();
+                    }
+                    match term.get() {
+                        Some(id) => {
+                            let back = Callback::new(move |_| {
+                                term.set(None);
+                                ui.terminal_id.set(None);
+                            });
+                            view! {
+                                <div class="aside-term">
+                                    <p::terminals::TerminalDetail id=id on_back=Some(back) />
+                                </div>
+                            }
+                            .into_any()
+                        }
+                        None => view! { <p::terminals::TerminalsPanel /> }.into_any(),
                     }
                 }}
             </div>
         </div>
+    }
+}
+
+/// Over a diff the split pane opened: back to the session's conversation.
+#[component]
+pub fn AsideReturn() -> impl IntoView {
+    let ui = crate::state::get().ui;
+    view! {
+        <button
+            class="aside-return"
+            on:click=move |_| {
+                ui.aside_diff.set(None);
+                ui.open_diff(None);
+            }
+        >
+            <Icon ico=Ico::ArrowLeft size=14.0 />
+            <span>"Back to conversation"</span>
+        </button>
     }
 }

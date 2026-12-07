@@ -463,10 +463,12 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
 
   await step(page, "scm quick settings", async () => {
     await openTool(page, "Source control");
-    await page.getByRole("button", { name: "Source control view settings" }).click();
+    // The tool's own column (the split layout's right pane shows the same panel too).
+    const col = page.locator(".side").filter({ visible: true });
+    await col.getByRole("button", { name: "Source control view settings" }).click();
     await page.locator(".pn-quick").getByText("Branch graph").waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Switch branch" }).click();
+    await col.getByRole("button", { name: "Switch branch" }).click();
     await page.locator(".pn-branch-row.on").waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
   });
@@ -500,6 +502,28 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.getByRole("button", { name: "New terminal", exact: true }).click();
     await page.locator(".fr-term-row").first().waitFor({ timeout: STEP_TIMEOUT });
   });
+
+  // The split layout's right pane: a changed file's diff opens over the conversation and goes
+  // back to it; a terminal opens in the pane.
+  if (await page.locator(".aside").count()) {
+    await step(page, "split pane", async () => {
+      await openTool(page, "Sessions");
+      const aside = page.locator(".aside");
+      await aside.getByRole("tab", { name: "Changes" }).click();
+      await aside.locator(".pn-row").filter({ hasText: "README.md" }).first().click();
+      await page.locator(".main .pn-diff").waitFor({ timeout: STEP_TIMEOUT });
+      await page.getByRole("button", { name: "Back to conversation" }).click();
+      await page.locator(".main .tl-reply-body").first().waitFor({ timeout: STEP_TIMEOUT });
+      await aside.getByRole("tab", { name: "Terminals" }).click();
+      await aside
+        .locator(".pn-row")
+        .filter({ has: page.getByRole("button", { name: "Kill terminal" }) })
+        .first()
+        .click();
+      await aside.locator(".pn-terminal").waitFor({ timeout: STEP_TIMEOUT });
+      await aside.getByText("← terminals").click();
+    });
+  }
 }
 
 /** Picks `option` in the `index`th select of the new-session row labelled `label`. */
