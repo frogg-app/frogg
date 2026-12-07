@@ -221,15 +221,19 @@ fn RequestLine(r: Value, done: Callback<()>) -> impl IntoView {
         .unwrap_or_default();
     view! {
         <div class="hn-request">
+            <div class="hn-request-head">
             <span class="hn-diamond"></span>
             <span class="grow">
                 <span class="hd-strong">{format!("{} wants access", s(&r, "deviceName"))}</span>
                 <span class="muted">"Match code "<span class="t-mono cyan2">{s(&r, "matchCode")}</span>{format!(" on that device{addr}")}</span>
                 {move || err.get().map(|e| view! { <span class="hn-err">{e}</span> })}
             </span>
+            </div>
+            <div class="hn-request-actions">
             <Seg options=opts(APPROVE_ROLES) value=role on_change=Callback::new(move |v| role.set(v)) />
             <Button label="Deny" on_press=Callback::new(move |_| decide("deny")) />
             <Button kind=ButtonKind::Primary label="Approve" on_press=Callback::new(move |_| decide("approve")) />
+            </div>
         </div>
     }
 }
