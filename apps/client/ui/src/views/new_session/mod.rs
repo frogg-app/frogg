@@ -645,6 +645,21 @@ impl Form {
             .find(|x| Some(&x.id) == m.as_ref())
     }
 
+    /// A string preference stored on the picked account, e.g. `defaultThinkingOptionId`.
+    fn account_pref(&self, key: &str) -> Option<String> {
+        let pick = self.account.get();
+        self.entry()?
+            .accounts?
+            .into_iter()
+            .find(|a| Some(&a.id) == pick.as_ref())?
+            .preferences?
+            .get(key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    }
+
     fn agent(&self) -> bool {
         self.kind.get() == "agent"
     }
@@ -791,6 +806,15 @@ fn keep_choices_valid(f: Form) {
             .and_then(|m| m.thinking_options.clone().map(|o| (m, o)));
         match opts {
             Some((m, o)) if !o.is_empty() => {
+                // The account's default thinking (Settings > Accounts) wins over the last pick and
+                // the model default; it is re-applied when the account or model changes.
+                let account_default = f
+                    .account_pref("defaultThinkingOptionId")
+                    .filter(|id| o.iter().any(|x| &x.id == id));
+                if let Some(id) = account_default {
+                    f.thinking.set(Some(id));
+                    return;
+                }
                 let t = f.thinking.get_untracked();
                 if !o.iter().any(|x| Some(&x.id) == t.as_ref()) {
                     // The entry, not `f.provider`: the provider signal may not be set yet on open.
