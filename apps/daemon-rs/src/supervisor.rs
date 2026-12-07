@@ -328,12 +328,9 @@ impl Supervisor {
                 self.say(&format!("Worker exited ({exit}). Restarting worker..."));
                 continue;
             }
-            let crashed =
-                matches!(code, Some(c) if c != 0) || matches!(signal, Some(s) if s != SIGTERM);
-            if !crashed {
-                self.say(&format!("Worker exited ({exit}). Supervisor exiting."));
-                return Exit::WorkerExited(code.unwrap_or(1));
-            }
+            // Any exit we did not ask for (including a clean exit or a stray SIGTERM
+            // sent straight to the worker) is treated as a crash and restarted:
+            // shutdowns always go through the supervisor and set `stop_reason`.
             if running.started.elapsed() >= BACKOFF_RESET_AFTER {
                 consecutive_crashes = 0;
             }
@@ -488,11 +485,6 @@ fn describe(status: &std::io::Result<std::process::ExitStatus>) -> (Option<i32>,
         Err(_) => (None, None),
     }
 }
-
-#[cfg(unix)]
-const SIGTERM: i32 = libc::SIGTERM;
-#[cfg(not(unix))]
-const SIGTERM: i32 = 15;
 
 /// The supervisor channel. Both kinds carry newline-delimited JSON:
 ///
