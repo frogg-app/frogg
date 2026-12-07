@@ -98,7 +98,7 @@
   stop-color: var(--deep);
 }
 .logo-face {
-  fill: #ffffff;
+  fill: var(--ink);
   opacity: 0;
   pointer-events: none;
 }
@@ -118,7 +118,7 @@
   pointer-events: none;
 }
 .logo-band {
-  fill: #ffffff;
+  fill: var(--ink);
   opacity: 0;
   pointer-events: none;
 }

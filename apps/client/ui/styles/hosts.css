@@ -148,7 +148,7 @@
 .upd-bar > div {
   height: 100%;
   background: var(--cyan);
-  transition: width calc(0.3s * var(--motion)) ease;
+  transition: width calc(0.3s * var(--motion)) var(--ease);
 }
 
 /* Offline banner (ui-next hosts/Offline.tsx). */
@@ -638,7 +638,7 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  transition: opacity 180ms ease;
+  transition: opacity calc(180ms * var(--motion)) var(--ease);
 }
 .pair-card.expired {
   opacity: 0.45;
@@ -668,14 +668,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: color calc(0.2s * var(--motion)) ease;
+  transition: color calc(0.2s * var(--motion)) var(--ease);
 }
 .upd-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--line);
-  transition: background calc(0.2s * var(--motion)) ease;
+  transition: background calc(0.2s * var(--motion)) var(--ease);
 }
 .upd-step.done {
   color: var(--muted);
