@@ -1281,7 +1281,7 @@
 
 /* ---- New session, wide layout (N3d agent / N3e terminal) ---- */
 .ns-box.ns-n3 {
-  max-width: 880px;
+  max-width: 1040px;
 }
 .ns-strip {
   flex: none;
@@ -1318,7 +1318,7 @@
 }
 .ns-side {
   flex: none;
-  width: 290px;
+  width: 380px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1359,6 +1359,19 @@
   flex: 1;
   min-width: 0;
   width: auto !important;
+}
+/* The side pane is too narrow for the start choice and the branch picker on one line:
+   the choice takes its own line and the picker gets the full width under it. */
+.ns-side .ns-branch-row {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.ns-side .ns-branch-row .seg {
+  flex: 1 1 100%;
+}
+.ns-side .ns-branch-row .ns-branch-note {
+  flex: 1 1 100%;
+  min-width: 0;
 }
 .ns-side .seg {
   display: flex;
@@ -1432,7 +1445,7 @@
   max-height: 260px;
 }
 /* Narrow windows that still use the dialog: stack the workspace under the prompt. */
-@media (max-width: 760px) {
+@media (max-width: 860px) {
   .ns-split {
     flex-direction: column;
   }
