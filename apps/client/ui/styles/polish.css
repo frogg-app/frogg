@@ -47,3 +47,40 @@
   padding: 6px 8px;
   font-size: calc(13px * var(--text-scale));
 }
+
+/* ================= Reply actions: Copy and Retry under a turn's reply ================= */
+.tl-reply-acts {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  /* Bracket themes (author head on): shown while the reply is hovered or focused. */
+  opacity: 0;
+  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
+}
+.tl-reply:hover .tl-reply-acts,
+.tl-reply-acts:focus-within {
+  opacity: 1;
+}
+.tl-reply-acts .tl-act {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-button);
+  color: var(--faint);
+}
+.tl-reply-acts .tl-act:hover {
+  color: var(--text);
+  background: var(--wash2);
+}
+.tl-reply-acts .tl-act:disabled {
+  opacity: 0.4;
+}
+/* No author head (Clean, Claude): always shown, quiet. */
+:root[data-author="none"] .tl-reply-acts {
+  opacity: 1;
+  margin-left: -6px;
+}
+@media (hover: none) {
+  .tl-reply-acts {
+    opacity: 1;
+  }
+}

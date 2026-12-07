@@ -335,6 +335,12 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.locator(".tl-reply-body").first().waitFor({ timeout: STEP_TIMEOUT });
     // The mock stream runs about ten seconds and ends with a fixed line.
     await page.getByText(STREAM_END).waitFor({ timeout: 40_000 });
+    // The turn's reply carries Copy, and Retry once the session is idle.
+    const acts = page.locator(".tl-reply-acts").last();
+    await acts.locator('[aria-label="Copy reply"]').waitFor({ state: "attached" });
+    await acts
+      .locator('[aria-label="Retry"]')
+      .waitFor({ state: "attached", timeout: STEP_TIMEOUT });
   });
 
   await step(page, "model picker", async () => {
