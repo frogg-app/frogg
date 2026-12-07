@@ -244,7 +244,7 @@ async fn load_branches(
     cwd: &str,
 ) -> Result<(Vec<SelectOption>, Option<String>, HashMap<String, String>), String> {
     let r = c
-        .get_branch_suggestions(cwd, None, Some(500))
+        .get_branch_suggestions(cwd, None, Some(200))
         .await
         .map_err(err)?;
     let v: Value = conv(&r)?;
