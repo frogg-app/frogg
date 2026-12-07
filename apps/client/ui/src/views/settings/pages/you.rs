@@ -37,6 +37,7 @@ pub fn Appearance() -> impl IntoView {
     let prefs = app.prefs;
     view! {
         <ThemeSettings />
+        <LayoutSettings />
         <Section title="Look and feel">
             <Row label="Density" hint="Row height and padding in lists and panels">
                 <Seg
@@ -96,6 +97,37 @@ pub fn Appearance() -> impl IntoView {
             </Row>
         </Section>
         <RailItems />
+    }
+}
+
+/// The active theme's layouts (contract v2). The choice is kept per theme.
+#[component]
+fn LayoutSettings() -> impl IntoView {
+    let theme = crate::state::get().theme;
+    view! {
+        {move || {
+            let layouts = theme.layouts();
+            (layouts.len() > 1).then(|| {
+                let options = layouts
+                    .iter()
+                    .map(|l| (l.id.to_owned(), l.label.to_owned()))
+                    .collect::<Vec<_>>();
+                view! {
+                    <Section title="Layout">
+                        <Row
+                            label="Arrangement"
+                            hint=Signal::derive(move || theme.layout.get().description.to_owned())
+                        >
+                            <Seg
+                                options=options
+                                value=Signal::derive(move || theme.layout.get().id.to_owned())
+                                on_change=Callback::new(move |v: String| theme.set_layout(&v))
+                            />
+                        </Row>
+                    </Section>
+                }
+            })
+        }}
     }
 }
 
