@@ -17,11 +17,28 @@ path = "src/lib.rs"
 
 [dependencies]
 frogg-protocol = { path = "../../crates/frogg-protocol" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-std", "io-util", "fs"] }
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "macros",
+  "net",
+  "time",
+  "sync",
+  "signal",
+  "io-std",
+  "io-util",
+  "fs",
+] }
 # rustls + bundled webpki roots everywhere: no OpenSSL or system cert store, so one build runs on
 # Windows, macOS and Linux (same choice as crates/frogg-discord-listener).
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls-webpki-roots"] }
-tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "json",
+  "multipart",
+  "rustls-tls-webpki-roots",
+] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = [
+  "connect",
+  "rustls-tls-webpki-roots",
+] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio", "query"] }
 serde = { version = "1", features = ["derive"] }
@@ -38,7 +55,13 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
-axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio", "query", "multipart"] }
+axum = { version = "0.7", default-features = false, features = [
+  "http1",
+  "json",
+  "tokio",
+  "query",
+  "multipart",
+] }
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

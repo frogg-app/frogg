@@ -1,164 +1,840 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>CI graph mockups</title>
-<style>
-:root{--bg:#131416;--bg2:#17181b;--panel:#1c1d21;--raise:#25272b;--muted:#aaadb3;--dim:#6f727a;--cyan:#94b4e8;--mint:#86c59a;--amber:#dfb866;--coral:#e8918c;--ink:#fff;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);
---fb:"Inter",system-ui,sans-serif;--fm:"JetBrains Mono",ui-monospace,monospace;--fd:"Space Grotesk",var(--fb)}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:13px var(--fb)}
-h1{font:600 20px var(--fd);margin:24px 32px 4px}h2{font:600 15px var(--fd);margin:0}
-.lab{font:10px var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
-section{margin:20px 32px 40px;background:var(--bg2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.sh{display:flex;align-items:baseline;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
-.sh p{margin:0;color:var(--muted)}
-.ok{color:var(--mint)}.run{color:var(--amber)}.fail{color:var(--coral)}.skip{color:var(--dim)}.q{color:var(--muted)}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
-.run .dot,.dot.run{animation:p 1.2s infinite}@keyframes p{50%{opacity:.35}}
-.mono{font-family:var(--fm);font-size:11px}
-/* header strip shared */
-.hdr{display:flex;gap:28px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-.hdr div b{display:block;font:600 15px var(--fd)}
-/* A graph */
-.graph{position:relative;height:430px;padding:16px}
-.col{position:absolute;top:16px;display:flex;flex-direction:column;gap:10px}
-.node{width:200px;background:var(--panel);border:1px solid var(--line2);border-radius:7px;padding:7px 9px;position:relative}
-.node .t{display:flex;align-items:center;gap:7px}.node .t span:nth-child(2){flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bar{height:3px;background:var(--line);border-radius:2px;margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:currentColor}
-.meta{display:flex;justify-content:space-between;margin-top:4px;color:var(--dim)}
-.crit{border-color:var(--amber);box-shadow:0 0 0 1px rgba(223,184,102,.25)}
-.mx{display:flex;gap:3px;margin-top:6px}.mx i{flex:1;height:14px;border-radius:2px;background:currentColor;opacity:.85}
-.mx i.q{background:var(--raise)}
-svg.wires{position:absolute;inset:0;pointer-events:none}
-.legend{display:flex;gap:16px;padding:10px 18px;border-top:1px solid var(--line);color:var(--muted)}
-/* B gantt */
-.gantt{display:grid;grid-template-columns:240px 1fr;font-size:12px}
-.gantt .row{display:contents}.gantt .nm{padding:5px 18px;border-bottom:1px solid var(--line);display:flex;gap:7px;align-items:center;white-space:nowrap;overflow:hidden}
-.gantt .tl{position:relative;border-bottom:1px solid var(--line);border-left:1px solid var(--line)}
-.seg{position:absolute;top:6px;height:12px;border-radius:3px}
-.seg.wait{background:repeating-linear-gradient(45deg,var(--raise) 0 3px,transparent 3px 6px)}
-.seg.ok{background:var(--mint)}.seg.run{background:var(--amber)}.seg.skip{background:var(--raise)}
-.seg.c{outline:1px solid var(--amber);outline-offset:1px}
-.now{position:absolute;top:0;bottom:0;width:1px;background:var(--coral)}
-.axis{display:flex;justify-content:space-between;padding:4px 8px;color:var(--dim)}
-.grp{grid-column:1/3;padding:6px 18px;background:var(--panel)}
-/* C split */
-.split{display:grid;grid-template-columns:1fr 380px;min-height:420px}
-.stages{display:flex;gap:14px;padding:16px;overflow:auto;border-right:1px solid var(--line)}
-.stage{min-width:170px;display:flex;flex-direction:column;gap:6px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 8px;display:flex;gap:7px;align-items:center}
-.card.sel{border-color:var(--cyan);background:rgba(148,180,232,.08)}
-.card span:nth-child(2){flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.drawer{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
-.steps div{display:flex;gap:8px;align-items:center;padding:3px 0}.steps div span:nth-child(2){flex:1}
-.log{background:#0d0e10;border:1px solid var(--line);border-radius:6px;padding:8px;font:11px/1.5 var(--fm);color:var(--muted);height:96px;overflow:hidden}
-.spark{display:flex;align-items:flex-end;gap:2px;height:34px}.spark i{flex:1;background:var(--mint);opacity:.7;border-radius:1px}.spark i.f{background:var(--coral)}.spark i.n{background:var(--amber);opacity:1}
-.btns{display:flex;gap:6px}.btn{border:1px solid var(--line2);border-radius:5px;padding:4px 9px;color:var(--muted);font-size:12px}
-</style></head><body>
-<h1>CI graph — three directions</h1>
-<p style="margin:0 32px;color:var(--muted)">Data: frogg-next.yml run on push, mid-flight. All three share the header strip.</p>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>CI graph mockups</title>
+    <style>
+      :root {
+        --bg: #131416;
+        --bg2: #17181b;
+        --panel: #1c1d21;
+        --raise: #25272b;
+        --muted: #aaadb3;
+        --dim: #6f727a;
+        --cyan: #94b4e8;
+        --mint: #86c59a;
+        --amber: #dfb866;
+        --coral: #e8918c;
+        --ink: #fff;
+        --line: rgba(255, 255, 255, 0.08);
+        --line2: rgba(255, 255, 255, 0.14);
+        --fb: "Inter", system-ui, sans-serif;
+        --fm: "JetBrains Mono", ui-monospace, monospace;
+        --fd: "Space Grotesk", var(--fb);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 13px var(--fb);
+      }
+      h1 {
+        font: 600 20px var(--fd);
+        margin: 24px 32px 4px;
+      }
+      h2 {
+        font: 600 15px var(--fd);
+        margin: 0;
+      }
+      .lab {
+        font: 10px var(--fm);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--dim);
+      }
+      section {
+        margin: 20px 32px 40px;
+        background: var(--bg2);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      .sh {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--line);
+      }
+      .sh p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .ok {
+        color: var(--mint);
+      }
+      .run {
+        color: var(--amber);
+      }
+      .fail {
+        color: var(--coral);
+      }
+      .skip {
+        color: var(--dim);
+      }
+      .q {
+        color: var(--muted);
+      }
+      .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: currentColor;
+        flex: none;
+      }
+      .run .dot,
+      .dot.run {
+        animation: p 1.2s infinite;
+      }
+      @keyframes p {
+        50% {
+          opacity: 0.35;
+        }
+      }
+      .mono {
+        font-family: var(--fm);
+        font-size: 11px;
+      }
+      /* header strip shared */
+      .hdr {
+        display: flex;
+        gap: 28px;
+        padding: 12px 18px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      .hdr div b {
+        display: block;
+        font: 600 15px var(--fd);
+      }
+      /* A graph */
+      .graph {
+        position: relative;
+        height: 430px;
+        padding: 16px;
+      }
+      .col {
+        position: absolute;
+        top: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .node {
+        width: 200px;
+        background: var(--panel);
+        border: 1px solid var(--line2);
+        border-radius: 7px;
+        padding: 7px 9px;
+        position: relative;
+      }
+      .node .t {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .node .t span:nth-child(2) {
+        flex: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .bar {
+        height: 3px;
+        background: var(--line);
+        border-radius: 2px;
+        margin-top: 6px;
+        overflow: hidden;
+      }
+      .bar i {
+        display: block;
+        height: 100%;
+        background: currentColor;
+      }
+      .meta {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 4px;
+        color: var(--dim);
+      }
+      .crit {
+        border-color: var(--amber);
+        box-shadow: 0 0 0 1px rgba(223, 184, 102, 0.25);
+      }
+      .mx {
+        display: flex;
+        gap: 3px;
+        margin-top: 6px;
+      }
+      .mx i {
+        flex: 1;
+        height: 14px;
+        border-radius: 2px;
+        background: currentColor;
+        opacity: 0.85;
+      }
+      .mx i.q {
+        background: var(--raise);
+      }
+      svg.wires {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .legend {
+        display: flex;
+        gap: 16px;
+        padding: 10px 18px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+      }
+      /* B gantt */
+      .gantt {
+        display: grid;
+        grid-template-columns: 240px 1fr;
+        font-size: 12px;
+      }
+      .gantt .row {
+        display: contents;
+      }
+      .gantt .nm {
+        padding: 5px 18px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .gantt .tl {
+        position: relative;
+        border-bottom: 1px solid var(--line);
+        border-left: 1px solid var(--line);
+      }
+      .seg {
+        position: absolute;
+        top: 6px;
+        height: 12px;
+        border-radius: 3px;
+      }
+      .seg.wait {
+        background: repeating-linear-gradient(45deg, var(--raise) 0 3px, transparent 3px 6px);
+      }
+      .seg.ok {
+        background: var(--mint);
+      }
+      .seg.run {
+        background: var(--amber);
+      }
+      .seg.skip {
+        background: var(--raise);
+      }
+      .seg.c {
+        outline: 1px solid var(--amber);
+        outline-offset: 1px;
+      }
+      .now {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 1px;
+        background: var(--coral);
+      }
+      .axis {
+        display: flex;
+        justify-content: space-between;
+        padding: 4px 8px;
+        color: var(--dim);
+      }
+      .grp {
+        grid-column: 1/3;
+        padding: 6px 18px;
+        background: var(--panel);
+      }
+      /* C split */
+      .split {
+        display: grid;
+        grid-template-columns: 1fr 380px;
+        min-height: 420px;
+      }
+      .stages {
+        display: flex;
+        gap: 14px;
+        padding: 16px;
+        overflow: auto;
+        border-right: 1px solid var(--line);
+      }
+      .stage {
+        min-width: 170px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 8px;
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .card.sel {
+        border-color: var(--cyan);
+        background: rgba(148, 180, 232, 0.08);
+      }
+      .card span:nth-child(2) {
+        flex: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .drawer {
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .steps div {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        padding: 3px 0;
+      }
+      .steps div span:nth-child(2) {
+        flex: 1;
+      }
+      .log {
+        background: #0d0e10;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px;
+        font: 11px/1.5 var(--fm);
+        color: var(--muted);
+        height: 96px;
+        overflow: hidden;
+      }
+      .spark {
+        display: flex;
+        align-items: flex-end;
+        gap: 2px;
+        height: 34px;
+      }
+      .spark i {
+        flex: 1;
+        background: var(--mint);
+        opacity: 0.7;
+        border-radius: 1px;
+      }
+      .spark i.f {
+        background: var(--coral);
+      }
+      .spark i.n {
+        background: var(--amber);
+        opacity: 1;
+      }
+      .btns {
+        display: flex;
+        gap: 6px;
+      }
+      .btn {
+        border: 1px solid var(--line2);
+        border-radius: 5px;
+        padding: 4px 9px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>CI graph — three directions</h1>
+    <p style="margin: 0 32px; color: var(--muted)">
+      Data: frogg-next.yml run on push, mid-flight. All three share the header strip.
+    </p>
 
-<!-- ============ A ============ -->
-<section>
-<div class="sh"><span class="lab">A</span><h2>Graph+</h2><p>GitHub's DAG, but every node carries timing, matrices unfold inline, critical path is lit.</p></div>
-<div class="hdr">
- <div><span class="lab">Elapsed</span><b>14m 02s</b></div>
- <div><span class="lab">ETA</span><b class="run">~6m <span class="mono" style="color:var(--dim)">p50 of last 20</span></b></div>
- <div><span class="lab">Jobs</span><b>17/29 <span class="mono ok">✓17</span> <span class="mono run">●5</span> <span class="mono q">○5</span> <span class="mono skip">⊘2</span></b></div>
- <div><span class="lab">Runner time</span><b>1h 41m</b></div>
- <div><span class="lab">Critical path</span><b class="run">android → cut beta</b></div>
-</div>
-<div class="graph">
-<svg class="wires" viewBox="0 0 1260 430" preserveAspectRatio="none" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="1.2">
- <path d="M216 40 C240 40 240 40 260 40"/><path d="M216 40 C240 40 240 100 260 100"/><path d="M216 40 C240 40 240 160 260 160"/><path d="M216 40 C240 40 240 220 260 220"/>
- <path d="M476 40 C500 40 500 40 520 40"/><path d="M476 40 C500 40 500 130 520 130"/><path d="M476 40 C500 40 500 230 520 230"/><path d="M476 160 C500 160 500 300 520 300" stroke="#dfb866" stroke-width="2"/>
- <path d="M736 300 C770 300 770 50 800 50" stroke="#dfb866" stroke-width="2"/><path d="M736 40 C770 40 770 50 800 50"/><path d="M736 130 C770 130 770 50 800 50"/><path d="M736 230 C770 230 770 150 800 150"/>
- <path d="M1016 50 C1040 50 1040 50 1060 50" stroke="#dfb866" stroke-width="2"/><path d="M1016 150 C1040 150 1040 50 1060 50"/>
-</svg>
-<div class="col" style="left:16px"><div class="node ok"><div class="t"><span class="dot"></span><span style="color:var(--ink)">plan</span><span class="mono">17s</span></div></div></div>
+    <!-- ============ A ============ -->
+    <section>
+      <div class="sh">
+        <span class="lab">A</span>
+        <h2>Graph+</h2>
+        <p>
+          GitHub's DAG, but every node carries timing, matrices unfold inline, critical path is lit.
+        </p>
+      </div>
+      <div class="hdr">
+        <div><span class="lab">Elapsed</span><b>14m 02s</b></div>
+        <div>
+          <span class="lab">ETA</span
+          ><b class="run">~6m <span class="mono" style="color: var(--dim)">p50 of last 20</span></b>
+        </div>
+        <div>
+          <span class="lab">Jobs</span
+          ><b
+            >17/29 <span class="mono ok">✓17</span> <span class="mono run">●5</span>
+            <span class="mono q">○5</span> <span class="mono skip">⊘2</span></b
+          >
+        </div>
+        <div><span class="lab">Runner time</span><b>1h 41m</b></div>
+        <div><span class="lab">Critical path</span><b class="run">android → cut beta</b></div>
+      </div>
+      <div class="graph">
+        <svg
+          class="wires"
+          viewBox="0 0 1260 430"
+          preserveAspectRatio="none"
+          fill="none"
+          stroke="rgba(255,255,255,.18)"
+          stroke-width="1.2"
+        >
+          <path d="M216 40 C240 40 240 40 260 40" />
+          <path d="M216 40 C240 40 240 100 260 100" />
+          <path d="M216 40 C240 40 240 160 260 160" />
+          <path d="M216 40 C240 40 240 220 260 220" />
+          <path d="M476 40 C500 40 500 40 520 40" />
+          <path d="M476 40 C500 40 500 130 520 130" />
+          <path d="M476 40 C500 40 500 230 520 230" />
+          <path d="M476 160 C500 160 500 300 520 300" stroke="#dfb866" stroke-width="2" />
+          <path d="M736 300 C770 300 770 50 800 50" stroke="#dfb866" stroke-width="2" />
+          <path d="M736 40 C770 40 770 50 800 50" />
+          <path d="M736 130 C770 130 770 50 800 50" />
+          <path d="M736 230 C770 230 770 150 800 150" />
+          <path d="M1016 50 C1040 50 1040 50 1060 50" stroke="#dfb866" stroke-width="2" />
+          <path d="M1016 150 C1040 150 1040 50 1060 50" />
+        </svg>
+        <div class="col" style="left: 16px">
+          <div class="node ok">
+            <div class="t">
+              <span class="dot"></span><span style="color: var(--ink)">plan</span
+              ><span class="mono">17s</span>
+            </div>
+          </div>
+        </div>
 
-<div class="col" style="left:276px">
- <div class="node ok"><div class="t"><span class="dot"></span><span style="color:var(--ink)">ci / plan</span><span class="mono">11s</span></div></div>
- <div class="node ok" style="margin-top:28px"><div class="t"><span class="dot"></span><span style="color:var(--ink)">rust client / check</span><span class="mono">4m 0s</span></div><div class="meta mono"><span>queued 6s</span><span>-12% vs avg</span></div></div>
- <div class="node ok crit"><div class="t"><span class="dot"></span><span style="color:var(--ink)">rust client / WASM bundle</span><span class="mono">8m 1s</span></div><div class="meta mono"><span>cache hit · 412MB</span><span class="run">+34% vs avg</span></div></div>
- <div class="node skip"><div class="t"><span class="dot"></span><span>daemon web ui export</span><span class="mono">skipped</span></div><div class="meta mono"><span>if: needs.plan.outputs.ui</span></div></div>
-</div>
+        <div class="col" style="left: 276px">
+          <div class="node ok">
+            <div class="t">
+              <span class="dot"></span><span style="color: var(--ink)">ci / plan</span
+              ><span class="mono">11s</span>
+            </div>
+          </div>
+          <div class="node ok" style="margin-top: 28px">
+            <div class="t">
+              <span class="dot"></span><span style="color: var(--ink)">rust client / check</span
+              ><span class="mono">4m 0s</span>
+            </div>
+            <div class="meta mono"><span>queued 6s</span><span>-12% vs avg</span></div>
+          </div>
+          <div class="node ok crit">
+            <div class="t">
+              <span class="dot"></span
+              ><span style="color: var(--ink)">rust client / WASM bundle</span
+              ><span class="mono">8m 1s</span>
+            </div>
+            <div class="meta mono">
+              <span>cache hit · 412MB</span><span class="run">+34% vs avg</span>
+            </div>
+          </div>
+          <div class="node skip">
+            <div class="t">
+              <span class="dot"></span><span>daemon web ui export</span
+              ><span class="mono">skipped</span>
+            </div>
+            <div class="meta mono"><span>if: needs.plan.outputs.ui</span></div>
+          </div>
+        </div>
 
-<div class="col" style="left:536px">
- <div class="node ok"><div class="t"><span class="dot"></span><span style="color:var(--ink)">ci / server-tests</span><span class="mono">5/5</span></div><div class="mx ok"><i></i><i></i><i></i><i></i><i></i></div><div class="meta mono"><span>slowest shard 3 · 4m12</span></div></div>
- <div class="node run"><div class="t"><span class="dot"></span><span style="color:var(--ink)">ci / format, lint, typecheck</span><span class="mono">1m 40s</span></div><div class="bar"><i style="width:62%"></i></div><div class="meta mono"><span>step 4/6 · tsc</span><span>~1m left</span></div></div>
- <div class="node run"><div class="t"><span class="dot"></span><span style="color:var(--ink)">daemon-bundle</span><span class="mono">2/6</span></div><div class="mx"><i class="ok" style="color:var(--mint)"></i><i style="color:var(--mint)"></i><i style="color:var(--amber)"></i><i style="color:var(--amber)"></i><i class="q"></i><i class="q"></i></div><div class="meta mono"><span>linux-x64 ✓ linux-arm ✓ mac ● win ●</span></div></div>
- <div class="node run crit"><div class="t"><span class="dot"></span><span style="color:var(--ink)">rust client / android</span><span class="mono">7m 48s</span></div><div class="bar"><i style="width:70%"></i></div><div class="meta mono"><span>step 7/9 · gradle assemble</span><span>~3m left</span></div></div>
- <div class="node q"><div class="t"><span class="dot"></span><span>rust client / desktop</span><span class="mono">0/3</span></div><div class="mx"><i class="q"></i><i class="q"></i><i class="q"></i></div><div class="meta mono"><span>waiting on runner · 2m in queue</span></div></div>
-</div>
+        <div class="col" style="left: 536px">
+          <div class="node ok">
+            <div class="t">
+              <span class="dot"></span><span style="color: var(--ink)">ci / server-tests</span
+              ><span class="mono">5/5</span>
+            </div>
+            <div class="mx ok"><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="meta mono"><span>slowest shard 3 · 4m12</span></div>
+          </div>
+          <div class="node run">
+            <div class="t">
+              <span class="dot"></span
+              ><span style="color: var(--ink)">ci / format, lint, typecheck</span
+              ><span class="mono">1m 40s</span>
+            </div>
+            <div class="bar"><i style="width: 62%"></i></div>
+            <div class="meta mono"><span>step 4/6 · tsc</span><span>~1m left</span></div>
+          </div>
+          <div class="node run">
+            <div class="t">
+              <span class="dot"></span><span style="color: var(--ink)">daemon-bundle</span
+              ><span class="mono">2/6</span>
+            </div>
+            <div class="mx">
+              <i class="ok" style="color: var(--mint)"></i><i style="color: var(--mint)"></i
+              ><i style="color: var(--amber)"></i><i style="color: var(--amber)"></i
+              ><i class="q"></i><i class="q"></i>
+            </div>
+            <div class="meta mono"><span>linux-x64 ✓ linux-arm ✓ mac ● win ●</span></div>
+          </div>
+          <div class="node run crit">
+            <div class="t">
+              <span class="dot"></span><span style="color: var(--ink)">rust client / android</span
+              ><span class="mono">7m 48s</span>
+            </div>
+            <div class="bar"><i style="width: 70%"></i></div>
+            <div class="meta mono">
+              <span>step 7/9 · gradle assemble</span><span>~3m left</span>
+            </div>
+          </div>
+          <div class="node q">
+            <div class="t">
+              <span class="dot"></span><span>rust client / desktop</span
+              ><span class="mono">0/3</span>
+            </div>
+            <div class="mx"><i class="q"></i><i class="q"></i><i class="q"></i></div>
+            <div class="meta mono"><span>waiting on runner · 2m in queue</span></div>
+          </div>
+        </div>
 
-<div class="col" style="left:816px">
- <div class="node q crit"><div class="t"><span class="dot"></span><span>ci / cut beta</span><span class="mono">waiting</span></div><div class="meta mono"><span>blocked by android, desktop</span></div></div>
- <div class="node q" style="margin-top:40px"><div class="t"><span class="dot"></span><span>attach to GitHub release</span></div></div>
-</div>
-<div class="col" style="left:1076px"><div class="node q crit"><div class="t"><span class="dot"></span><span>cut frogg next</span></div><div class="meta mono"><span>ETA 14:32</span></div></div></div>
-</div>
-<div class="legend mono"><span><span class="dot ok"></span> done</span><span><span class="dot run"></span> running</span><span><span class="dot q"></span> queued</span><span style="color:var(--amber)">━ critical path</span><span>click node → steps & log tail</span></div>
-</section>
+        <div class="col" style="left: 816px">
+          <div class="node q crit">
+            <div class="t">
+              <span class="dot"></span><span>ci / cut beta</span><span class="mono">waiting</span>
+            </div>
+            <div class="meta mono"><span>blocked by android, desktop</span></div>
+          </div>
+          <div class="node q" style="margin-top: 40px">
+            <div class="t"><span class="dot"></span><span>attach to GitHub release</span></div>
+          </div>
+        </div>
+        <div class="col" style="left: 1076px">
+          <div class="node q crit">
+            <div class="t"><span class="dot"></span><span>cut frogg next</span></div>
+            <div class="meta mono"><span>ETA 14:32</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="legend mono">
+        <span><span class="dot ok"></span> done</span
+        ><span><span class="dot run"></span> running</span
+        ><span><span class="dot q"></span> queued</span
+        ><span style="color: var(--amber)">━ critical path</span
+        ><span>click node → steps & log tail</span>
+      </div>
+    </section>
 
-<!-- ============ B ============ -->
-<section>
-<div class="sh"><span class="lab">B</span><h2>Timeline</h2><p>Waterfall against wall-clock. Shows queue time, parallelism gaps and what's actually holding the release.</p></div>
-<div class="hdr">
- <div><span class="lab">Elapsed</span><b>14m 02s</b></div><div><span class="lab">ETA</span><b class="run">~6m</b></div>
- <div><span class="lab">Queue time</span><b class="run">3m 50s <span class="mono" style="color:var(--dim)">total</span></b></div>
- <div><span class="lab">Parallelism</span><b>avg 6.2 runners</b></div>
-</div>
-<div class="gantt">
- <div class="nm"></div><div class="axis mono" style="border-left:1px solid var(--line)"><span>0</span><span>5m</span><span>10m</span><span>15m</span><span>20m</span></div>
- <div class="grp lab">plan</div>
- <div class="row"><div class="nm ok"><span class="dot"></span>plan <span class="mono" style="margin-left:auto">17s</span></div><div class="tl"><div class="seg ok c" style="left:0;width:1.4%"></div></div></div>
- <div class="row"><div class="nm ok"><span class="dot"></span>ci / plan <span class="mono" style="margin-left:auto">11s</span></div><div class="tl"><div class="seg wait" style="left:1.4%;width:.6%"></div><div class="seg ok" style="left:2%;width:1%"></div></div></div>
- <div class="grp lab">build</div>
- <div class="row"><div class="nm ok"><span class="dot"></span>rust client / check <span class="mono" style="margin-left:auto">4m 0s</span></div><div class="tl"><div class="seg ok" style="left:2%;width:20%"></div></div></div>
- <div class="row"><div class="nm ok"><span class="dot"></span>WASM bundle <span class="mono" style="margin-left:auto">8m 1s</span></div><div class="tl"><div class="seg ok c" style="left:2%;width:40%"></div></div></div>
- <div class="row"><div class="nm ok"><span class="dot"></span>shared daemon build <span class="mono" style="margin-left:auto">5m 23s</span></div><div class="tl"><div class="seg wait" style="left:2%;width:4%"></div><div class="seg ok" style="left:6%;width:27%"></div></div></div>
- <div class="row"><div class="nm skip"><span class="dot"></span>daemon web ui export</div><div class="tl"><div class="seg skip" style="left:2%;width:.5%"></div></div></div>
- <div class="grp lab">test</div>
- <div class="row"><div class="nm ok"><span class="dot"></span>server-tests ×5 <span class="mono" style="margin-left:auto">4m 12s</span></div><div class="tl"><div class="seg ok" style="left:3%;width:21%;opacity:.5"></div><div class="seg ok" style="left:3%;width:17%"></div></div></div>
- <div class="row"><div class="nm ok"><span class="dot"></span>ui-tests ×3 <span class="mono" style="margin-left:auto">3m 02s</span></div><div class="tl"><div class="seg ok" style="left:3%;width:15%"></div></div></div>
- <div class="row"><div class="nm run"><span class="dot"></span>format, lint, typecheck <span class="mono" style="margin-left:auto">1m 40s</span></div><div class="tl"><div class="seg wait" style="left:3%;width:58%"></div><div class="seg run" style="left:61%;width:9%"></div><span class="mono" style="position:absolute;left:30%;top:4px;color:var(--amber)">queued 11m — runner pool full</span></div></div>
- <div class="row"><div class="nm ok"><span class="dot"></span>browser tests (ui) <span class="mono" style="margin-left:auto">1m 32s</span></div><div class="tl"><div class="seg ok" style="left:3%;width:8%"></div></div></div>
- <div class="grp lab">package</div>
- <div class="row"><div class="nm run"><span class="dot"></span>android <span class="mono" style="margin-left:auto">7m 48s</span></div><div class="tl"><div class="seg ok c" style="left:42%;width:28%;background:var(--amber)"></div><div class="seg" style="left:70%;width:15%;border:1px dashed var(--amber)"></div></div></div>
- <div class="row"><div class="nm run"><span class="dot"></span>daemon-bundle ×6 <span class="mono" style="margin-left:auto">2/6</span></div><div class="tl"><div class="seg ok" style="left:33%;width:20%"></div><div class="seg run" style="left:33%;width:37%;opacity:.6;top:10px;height:8px"></div></div></div>
- <div class="row"><div class="nm q"><span class="dot"></span>desktop ×3</div><div class="tl"><div class="seg wait" style="left:42%;width:28%"></div><div class="seg" style="left:70%;width:20%;border:1px dashed var(--line2)"></div></div></div>
- <div class="row"><div class="nm q"><span class="dot"></span>cut beta → cut frogg next</div><div class="tl"><div class="seg" style="left:90%;width:6%;border:1px dashed var(--amber)"></div><div class="now" style="left:70%"></div></div></div>
-</div>
-<div class="legend mono"><span><span style="display:inline-block;width:18px;height:8px;background:repeating-linear-gradient(45deg,var(--raise) 0 3px,transparent 3px 6px)"></span> queued</span><span>▭ dashed = projected (p50)</span><span style="color:var(--coral)">│ now</span><span style="color:var(--amber)">outlined = critical path</span></div>
-</section>
+    <!-- ============ B ============ -->
+    <section>
+      <div class="sh">
+        <span class="lab">B</span>
+        <h2>Timeline</h2>
+        <p>
+          Waterfall against wall-clock. Shows queue time, parallelism gaps and what's actually
+          holding the release.
+        </p>
+      </div>
+      <div class="hdr">
+        <div><span class="lab">Elapsed</span><b>14m 02s</b></div>
+        <div><span class="lab">ETA</span><b class="run">~6m</b></div>
+        <div>
+          <span class="lab">Queue time</span
+          ><b class="run">3m 50s <span class="mono" style="color: var(--dim)">total</span></b>
+        </div>
+        <div><span class="lab">Parallelism</span><b>avg 6.2 runners</b></div>
+      </div>
+      <div class="gantt">
+        <div class="nm"></div>
+        <div class="axis mono" style="border-left: 1px solid var(--line)">
+          <span>0</span><span>5m</span><span>10m</span><span>15m</span><span>20m</span>
+        </div>
+        <div class="grp lab">plan</div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>plan <span class="mono" style="margin-left: auto">17s</span>
+          </div>
+          <div class="tl"><div class="seg ok c" style="left: 0; width: 1.4%"></div></div>
+        </div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>ci / plan
+            <span class="mono" style="margin-left: auto">11s</span>
+          </div>
+          <div class="tl">
+            <div class="seg wait" style="left: 1.4%; width: 0.6%"></div>
+            <div class="seg ok" style="left: 2%; width: 1%"></div>
+          </div>
+        </div>
+        <div class="grp lab">build</div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>rust client / check
+            <span class="mono" style="margin-left: auto">4m 0s</span>
+          </div>
+          <div class="tl"><div class="seg ok" style="left: 2%; width: 20%"></div></div>
+        </div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>WASM bundle
+            <span class="mono" style="margin-left: auto">8m 1s</span>
+          </div>
+          <div class="tl"><div class="seg ok c" style="left: 2%; width: 40%"></div></div>
+        </div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>shared daemon build
+            <span class="mono" style="margin-left: auto">5m 23s</span>
+          </div>
+          <div class="tl">
+            <div class="seg wait" style="left: 2%; width: 4%"></div>
+            <div class="seg ok" style="left: 6%; width: 27%"></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="nm skip"><span class="dot"></span>daemon web ui export</div>
+          <div class="tl"><div class="seg skip" style="left: 2%; width: 0.5%"></div></div>
+        </div>
+        <div class="grp lab">test</div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>server-tests ×5
+            <span class="mono" style="margin-left: auto">4m 12s</span>
+          </div>
+          <div class="tl">
+            <div class="seg ok" style="left: 3%; width: 21%; opacity: 0.5"></div>
+            <div class="seg ok" style="left: 3%; width: 17%"></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>ui-tests ×3
+            <span class="mono" style="margin-left: auto">3m 02s</span>
+          </div>
+          <div class="tl"><div class="seg ok" style="left: 3%; width: 15%"></div></div>
+        </div>
+        <div class="row">
+          <div class="nm run">
+            <span class="dot"></span>format, lint, typecheck
+            <span class="mono" style="margin-left: auto">1m 40s</span>
+          </div>
+          <div class="tl">
+            <div class="seg wait" style="left: 3%; width: 58%"></div>
+            <div class="seg run" style="left: 61%; width: 9%"></div>
+            <span class="mono" style="position: absolute; left: 30%; top: 4px; color: var(--amber)"
+              >queued 11m — runner pool full</span
+            >
+          </div>
+        </div>
+        <div class="row">
+          <div class="nm ok">
+            <span class="dot"></span>browser tests (ui)
+            <span class="mono" style="margin-left: auto">1m 32s</span>
+          </div>
+          <div class="tl"><div class="seg ok" style="left: 3%; width: 8%"></div></div>
+        </div>
+        <div class="grp lab">package</div>
+        <div class="row">
+          <div class="nm run">
+            <span class="dot"></span>android
+            <span class="mono" style="margin-left: auto">7m 48s</span>
+          </div>
+          <div class="tl">
+            <div class="seg ok c" style="left: 42%; width: 28%; background: var(--amber)"></div>
+            <div class="seg" style="left: 70%; width: 15%; border: 1px dashed var(--amber)"></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="nm run">
+            <span class="dot"></span>daemon-bundle ×6
+            <span class="mono" style="margin-left: auto">2/6</span>
+          </div>
+          <div class="tl">
+            <div class="seg ok" style="left: 33%; width: 20%"></div>
+            <div
+              class="seg run"
+              style="left: 33%; width: 37%; opacity: 0.6; top: 10px; height: 8px"
+            ></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="nm q"><span class="dot"></span>desktop ×3</div>
+          <div class="tl">
+            <div class="seg wait" style="left: 42%; width: 28%"></div>
+            <div class="seg" style="left: 70%; width: 20%; border: 1px dashed var(--line2)"></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="nm q"><span class="dot"></span>cut beta → cut frogg next</div>
+          <div class="tl">
+            <div class="seg" style="left: 90%; width: 6%; border: 1px dashed var(--amber)"></div>
+            <div class="now" style="left: 70%"></div>
+          </div>
+        </div>
+      </div>
+      <div class="legend mono">
+        <span
+          ><span
+            style="
+              display: inline-block;
+              width: 18px;
+              height: 8px;
+              background: repeating-linear-gradient(45deg, var(--raise) 0 3px, transparent 3px 6px);
+            "
+          ></span>
+          queued</span
+        ><span>▭ dashed = projected (p50)</span><span style="color: var(--coral)">│ now</span
+        ><span style="color: var(--amber)">outlined = critical path</span>
+      </div>
+    </section>
 
-<!-- ============ C ============ -->
-<section>
-<div class="sh"><span class="lab">C</span><h2>Stages + inspector</h2><p>Dense stage columns (fits the side panel), selected job opens an inspector with steps, live log, history and actions.</p></div>
-<div class="split">
-<div class="stages">
- <div class="stage"><span class="lab">plan · 28s</span><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">plan</span><span class="mono">17s</span></div><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">ci / plan</span><span class="mono">11s</span></div></div>
- <div class="stage"><span class="lab">build · 8m</span><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">client check</span><span class="mono">4m</span></div><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">WASM bundle</span><span class="mono">8m</span></div><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">daemon build</span><span class="mono">5m</span></div><div class="card skip"><span class="dot"></span><span>web ui export</span><span class="mono">—</span></div></div>
- <div class="stage"><span class="lab">test · 2 running</span><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">server-tests</span><span class="mono">5/5</span></div><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">ui-tests</span><span class="mono">3/3</span></div><div class="card run"><span class="dot"></span><span style="color:var(--ink)">lint, typecheck</span><span class="mono">62%</span></div><div class="card ok"><span class="dot"></span><span style="color:var(--ink)">browser tests</span><span class="mono">1m</span></div><div class="card run"><span class="dot"></span><span style="color:var(--ink)">browser smoke</span><span class="mono">20%</span></div></div>
- <div class="stage"><span class="lab">package · 3 running</span><div class="card run sel"><span class="dot"></span><span style="color:var(--ink)">android</span><span class="mono">70%</span></div><div class="card run"><span class="dot"></span><span style="color:var(--ink)">daemon-bundle</span><span class="mono">2/6</span></div><div class="card q"><span class="dot"></span><span>desktop</span><span class="mono">0/3</span></div><div class="card q"><span class="dot"></span><span>protocol gen</span><span class="mono">—</span></div></div>
- <div class="stage"><span class="lab">release</span><div class="card q"><span class="dot"></span><span>cut beta</span></div><div class="card q"><span class="dot"></span><span>attach release</span></div><div class="card q"><span class="dot"></span><span>cut frogg next</span></div></div>
-</div>
-<div class="drawer">
- <div style="display:flex;align-items:center;gap:8px" class="run"><span class="dot"></span><h2 style="color:var(--ink);flex:1">rust client / android</h2><span class="mono">7m 48s</span></div>
- <div class="mono" style="color:var(--dim)">ubuntu-latest-8c · attempt 1 · needs WASM bundle · ~3m left</div>
- <div class="steps mono">
-  <div class="ok"><span class="dot"></span><span>checkout</span><span>3s</span></div>
-  <div class="ok"><span class="dot"></span><span>setup java + ndk</span><span>41s</span></div>
-  <div class="ok"><span class="dot"></span><span>restore cargo cache <span style="color:var(--dim)">hit</span></span><span>22s</span></div>
-  <div class="ok"><span class="dot"></span><span>download wasm artifact</span><span>9s</span></div>
-  <div class="ok"><span class="dot"></span><span>cargo build aarch64</span><span>3m 10s</span></div>
-  <div class="ok"><span class="dot"></span><span>cargo build x86_64</span><span>2m 58s</span></div>
-  <div class="run"><span class="dot"></span><span style="color:var(--ink)">gradle assembleRelease</span><span>25s</span></div>
-  <div class="q"><span class="dot"></span><span>sign apk</span><span></span></div>
-  <div class="q"><span class="dot"></span><span>upload artifact</span><span></span></div>
- </div>
- <div class="log">&gt; Task :app:mergeReleaseNativeLibs<br>&gt; Task :app:stripReleaseDebugSymbols<br>&gt; Task :app:packageRelease<br><span style="color:var(--amber)">warning: unused import `tauri::Manager`</span><br>&gt; Task :app:assembleRelease ▍</div>
- <div><div class="lab" style="margin-bottom:4px">last 20 runs · p50 10m 40s · 2 failed</div><div class="spark"><i style="height:60%"></i><i style="height:64%"></i><i class="f" style="height:30%"></i><i style="height:58%"></i><i style="height:62%"></i><i style="height:70%"></i><i style="height:66%"></i><i style="height:60%"></i><i class="f" style="height:90%"></i><i style="height:61%"></i><i style="height:63%"></i><i style="height:59%"></i><i style="height:65%"></i><i style="height:72%"></i><i style="height:68%"></i><i style="height:64%"></i><i style="height:60%"></i><i style="height:62%"></i><i style="height:66%"></i><i class="n" style="height:52%"></i></div></div>
- <div class="btns"><span class="btn">Re-run job</span><span class="btn">Cancel</span><span class="btn">Full log</span><span class="btn">Hand to agent</span></div>
-</div>
-</div>
-</section>
-</body></html>
+    <!-- ============ C ============ -->
+    <section>
+      <div class="sh">
+        <span class="lab">C</span>
+        <h2>Stages + inspector</h2>
+        <p>
+          Dense stage columns (fits the side panel), selected job opens an inspector with steps,
+          live log, history and actions.
+        </p>
+      </div>
+      <div class="split">
+        <div class="stages">
+          <div class="stage">
+            <span class="lab">plan · 28s</span>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">plan</span
+              ><span class="mono">17s</span>
+            </div>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">ci / plan</span
+              ><span class="mono">11s</span>
+            </div>
+          </div>
+          <div class="stage">
+            <span class="lab">build · 8m</span>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">client check</span
+              ><span class="mono">4m</span>
+            </div>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">WASM bundle</span
+              ><span class="mono">8m</span>
+            </div>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">daemon build</span
+              ><span class="mono">5m</span>
+            </div>
+            <div class="card skip">
+              <span class="dot"></span><span>web ui export</span><span class="mono">—</span>
+            </div>
+          </div>
+          <div class="stage">
+            <span class="lab">test · 2 running</span>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">server-tests</span
+              ><span class="mono">5/5</span>
+            </div>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">ui-tests</span
+              ><span class="mono">3/3</span>
+            </div>
+            <div class="card run">
+              <span class="dot"></span><span style="color: var(--ink)">lint, typecheck</span
+              ><span class="mono">62%</span>
+            </div>
+            <div class="card ok">
+              <span class="dot"></span><span style="color: var(--ink)">browser tests</span
+              ><span class="mono">1m</span>
+            </div>
+            <div class="card run">
+              <span class="dot"></span><span style="color: var(--ink)">browser smoke</span
+              ><span class="mono">20%</span>
+            </div>
+          </div>
+          <div class="stage">
+            <span class="lab">package · 3 running</span>
+            <div class="card run sel">
+              <span class="dot"></span><span style="color: var(--ink)">android</span
+              ><span class="mono">70%</span>
+            </div>
+            <div class="card run">
+              <span class="dot"></span><span style="color: var(--ink)">daemon-bundle</span
+              ><span class="mono">2/6</span>
+            </div>
+            <div class="card q">
+              <span class="dot"></span><span>desktop</span><span class="mono">0/3</span>
+            </div>
+            <div class="card q">
+              <span class="dot"></span><span>protocol gen</span><span class="mono">—</span>
+            </div>
+          </div>
+          <div class="stage">
+            <span class="lab">release</span>
+            <div class="card q"><span class="dot"></span><span>cut beta</span></div>
+            <div class="card q"><span class="dot"></span><span>attach release</span></div>
+            <div class="card q"><span class="dot"></span><span>cut frogg next</span></div>
+          </div>
+        </div>
+        <div class="drawer">
+          <div style="display: flex; align-items: center; gap: 8px" class="run">
+            <span class="dot"></span>
+            <h2 style="color: var(--ink); flex: 1">rust client / android</h2>
+            <span class="mono">7m 48s</span>
+          </div>
+          <div class="mono" style="color: var(--dim)">
+            ubuntu-latest-8c · attempt 1 · needs WASM bundle · ~3m left
+          </div>
+          <div class="steps mono">
+            <div class="ok"><span class="dot"></span><span>checkout</span><span>3s</span></div>
+            <div class="ok">
+              <span class="dot"></span><span>setup java + ndk</span><span>41s</span>
+            </div>
+            <div class="ok">
+              <span class="dot"></span
+              ><span>restore cargo cache <span style="color: var(--dim)">hit</span></span
+              ><span>22s</span>
+            </div>
+            <div class="ok">
+              <span class="dot"></span><span>download wasm artifact</span><span>9s</span>
+            </div>
+            <div class="ok">
+              <span class="dot"></span><span>cargo build aarch64</span><span>3m 10s</span>
+            </div>
+            <div class="ok">
+              <span class="dot"></span><span>cargo build x86_64</span><span>2m 58s</span>
+            </div>
+            <div class="run">
+              <span class="dot"></span><span style="color: var(--ink)">gradle assembleRelease</span
+              ><span>25s</span>
+            </div>
+            <div class="q"><span class="dot"></span><span>sign apk</span><span></span></div>
+            <div class="q"><span class="dot"></span><span>upload artifact</span><span></span></div>
+          </div>
+          <div class="log">
+            &gt; Task :app:mergeReleaseNativeLibs<br />&gt; Task :app:stripReleaseDebugSymbols<br />&gt;
+            Task :app:packageRelease<br /><span style="color: var(--amber)"
+              >warning: unused import `tauri::Manager`</span
+            ><br />&gt; Task :app:assembleRelease ▍
+          </div>
+          <div>
+            <div class="lab" style="margin-bottom: 4px">last 20 runs · p50 10m 40s · 2 failed</div>
+            <div class="spark">
+              <i style="height: 60%"></i><i style="height: 64%"></i
+              ><i class="f" style="height: 30%"></i><i style="height: 58%"></i
+              ><i style="height: 62%"></i><i style="height: 70%"></i><i style="height: 66%"></i
+              ><i style="height: 60%"></i><i class="f" style="height: 90%"></i
+              ><i style="height: 61%"></i><i style="height: 63%"></i><i style="height: 59%"></i
+              ><i style="height: 65%"></i><i style="height: 72%"></i><i style="height: 68%"></i
+              ><i style="height: 64%"></i><i style="height: 60%"></i><i style="height: 62%"></i
+              ><i style="height: 66%"></i><i class="n" style="height: 52%"></i>
+            </div>
+          </div>
+          <div class="btns">
+            <span class="btn">Re-run job</span><span class="btn">Cancel</span
+            ><span class="btn">Full log</span><span class="btn">Hand to agent</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </body>
+</html>
