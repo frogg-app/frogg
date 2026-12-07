@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use leptos::ev::KeyboardEvent;
 use leptos::prelude::*;
 
-use crate::components::{Button, ButtonKind, Ico, Icon, Sheet as Dialog};
+use crate::components::{Button, ButtonKind, Checkbox, Ico, Icon, Sheet as Dialog};
 use crate::shell::panel_head::PanelHead;
 use crate::state::archive::{online, store, Action, Entry, RowOp};
 use crate::state::config::{ago, fmt_bytes};
@@ -855,17 +855,16 @@ fn GuardSheet(
                         let k2 = k.clone();
                         view! {
                             <label class="av-guard-row">
-                                <input
-                                    type="checkbox"
-                                    prop:checked=move || ticked.with(|t| t.contains(&k))
-                                    on:change=move |_| {
+                                <Checkbox
+                                    checked=Signal::derive(move || ticked.with(|t| t.contains(&k)))
+                                    on_change=Callback::new(move |_| {
                                         let k = k2.clone();
                                         ticked.update(|t| {
                                             if !t.remove(&k) {
                                                 t.insert(k);
                                             }
                                         })
-                                    }
+                                    })
                                 />
                                 <span class="av-title">{r.entry.title.clone()}</span>
                                 <span class="av-guard-why">{r.entry.guard_reasons().join(" · ")}</span>

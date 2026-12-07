@@ -187,3 +187,49 @@
 :root[data-tabs="segmented"] .seg-opt.on {
   color: var(--text);
 }
+
+/* ---- Checkbox / Switch (check.rs). ---- */
+.kcheck {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  border: var(--bw, 1px) solid var(--line2);
+  border-radius: var(--r-chip);
+  color: var(--on-accent);
+  cursor: pointer;
+  transition: background-color calc(var(--dur-short, 120ms) * var(--motion)) var(--ease);
+}
+.kcheck svg {
+  visibility: hidden;
+}
+.kcheck.on {
+  background: var(--accent-fill);
+  border-color: transparent;
+}
+.kcheck.on svg {
+  visibility: visible;
+}
+.kcheck:hover:not(.on) {
+  border-color: var(--muted);
+}
+.kcheck:focus-visible,
+.switch:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+.kcheck:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+:root[data-shape="pill"] .kcheck {
+  border-radius: 4px;
+}
+:root:is([data-shape="round"], [data-shape="pill"]) .switch,
+:root:is([data-shape="round"], [data-shape="pill"]) .switch .toggle-knob {
+  border-radius: 999px;
+}

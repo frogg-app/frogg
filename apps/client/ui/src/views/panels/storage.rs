@@ -9,7 +9,9 @@ use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::{Button, ButtonKind, CountUp, Ico, Seg, Select, SelectOption, Sheet};
+use crate::components::{
+    Button, ButtonKind, Checkbox, CountUp, Ico, Seg, Select, SelectOption, Sheet,
+};
 use crate::shell::panel_head::PanelHead;
 use crate::state::disk::{self, short, store, Block, Clean, Node, Report, Target, Worktree};
 use crate::state::{self};
@@ -1144,7 +1146,7 @@ fn WorktreeTable() -> impl IntoView {
                                     <tr class:picked=picked class:kept=!w.cleanable>
                                         <td class="cb">
                                             {w.cleanable.then(|| view! {
-                                                <input type="checkbox" aria-label="Pick for cleanup" prop:checked=picked on:change=move |_| s.toggle_pick(t2.clone()) />
+                                                <Checkbox aria_label="Pick for cleanup" checked=picked on_change=Callback::new(move |_| s.toggle_pick(t2.clone())) />
                                             })}
                                         </td>
                                         <td>
@@ -1270,7 +1272,7 @@ fn CleanupSheet() -> impl IntoView {
                                         let on = move || off.with(|o| !o.contains(&t));
                                         view! {
                                             <label class="sto-item">
-                                                <input type="checkbox" prop:checked=on on:change=move |_| off.update(|o| match o.iter().position(|x| *x == t2) { Some(n) => { o.remove(n); } None => o.push(t2.clone()) }) />
+                                                <Checkbox checked=Signal::derive(on) on_change=Callback::new(move |_| off.update(|o| match o.iter().position(|x| *x == t2) { Some(n) => { o.remove(n); } None => o.push(t2.clone()) })) />
                                                 <span class="sto-item-kind t-label">{kind_label(&i.kind)}</span>
                                                 <span class="t-mono sto-trunc sto-item-path" title=i.path.clone()>{if i.kind == "docker_build_cache" { "docker builder prune".to_string() } else { i.path.clone() }}</span>
                                                 <span class="t-mono n">{short(i.bytes)}</span>

@@ -494,18 +494,5 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
 /// A small on/off switch (ui-next `settings/controls` Toggle).
 #[component]
 pub fn Toggle(#[prop(into)] value: Signal<bool>, on_change: Callback<bool>) -> impl IntoView {
-    view! {
-        <button
-            class="toggle"
-            class:on=move || value.get()
-            role="switch"
-            aria-checked=move || value.get().to_string()
-            on:click=move |ev| {
-                ev.stop_propagation();
-                on_change.run(!value.get_untracked());
-            }
-        >
-            <span class="toggle-knob"></span>
-        </button>
-    }
+    view! { <crate::components::Switch value=value on_change=on_change /> }
 }
