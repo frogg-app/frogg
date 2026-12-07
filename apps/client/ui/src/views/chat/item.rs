@@ -5,6 +5,7 @@ use frogg_render::Markdown;
 use leptos::prelude::*;
 use serde_json::Value;
 
+use super::queued::QueuedRows;
 use super::relay::{parse_relay, resolve_sender, split_images, Piece, Relay};
 use super::reveal::RevealReply;
 use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
@@ -108,12 +109,17 @@ pub fn TimelineItem(
     match kind.as_str() {
         "user_message" => {
             let message_id = entry.with_untracked(|e| e.str("messageId").map(str::to_owned));
+            let rows = use_context::<QueuedRows>();
+            let queued = Signal::derive(move || {
+                uid.zip(rows)
+                    .is_some_and(|(uid, QueuedRows(q))| q.with(|q| q.contains(&uid)))
+            });
             match (use_context::<SenderCtx>(), uid) {
                 (Some(ctx), Some(uid)) => {
-                    view! { <SentUserMessage entry=entry text=text message_id=message_id ctx=ctx uid=uid /> }
+                    view! { <SentUserMessage entry=entry text=text message_id=message_id ctx=ctx uid=uid queued=queued /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text message_id=message_id /> }.into_any(),
+                _ => view! { <UserMessage text=text message_id=message_id queued=queued /> }.into_any(),
             }
         }
         "assistant_message" => view! {
@@ -205,6 +211,7 @@ fn SentUserMessage(
     message_id: Option<String>,
     ctx: SenderCtx,
     uid: u64,
+    queued: Signal<bool>,
 ) -> impl IntoView {
     let e = entry.clone();
     let sender = Memo::new(move |_| e.with(|e| Sender::of(&e.item)));
@@ -232,30 +239,43 @@ fn SentUserMessage(
     move || match placed.get() {
         Some((side, s)) => view! {
             <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                <UserMessage text=text message_id=message_id.get_value() />
+                <UserMessage text=text message_id=message_id.get_value() queued=queued />
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text message_id=message_id.get_value() /> }.into_any(),
+        None => view! { <UserMessage text=text message_id=message_id.get_value() queued=queued /> }
+            .into_any(),
     }
 }
 
 /// A user turn: the user's own bubble, or a message relayed from another agent.
 #[component]
-fn UserMessage(#[prop(into)] text: Signal<String>, message_id: Option<String>) -> impl IntoView {
+fn UserMessage(
+    #[prop(into)] text: Signal<String>,
+    message_id: Option<String>,
+    /// Steered into the running turn and not picked up yet (see `queued`).
+    #[prop(into)]
+    queued: Signal<bool>,
+) -> impl IntoView {
     let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
     let message_id = StoredValue::new(message_id);
     move || match relay.get() {
         Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
-        None => view! { <UserBubble text=text message_id=message_id.get_value() /> }.into_any(),
+        None => view! { <UserBubble text=text message_id=message_id.get_value() queued=queued /> }
+            .into_any(),
     }
 }
 
-/// The user's own turn: plain text (line breaks kept), right-aligned, cyan edge. Images written
+/// The user's own turn: plain text (line breaks kept), right-aligned, cyan edge (a dashed outline with a
+/// "Queued" tag, while it waits for the agent to pick it up). Images written
 /// into the text as markdown render inline (host files through `HostImage`); what this device attached shows under the text,
 /// pictures first, the rest (and pictures after a reload) as name chips.
 #[component]
-fn UserBubble(#[prop(into)] text: Signal<String>, message_id: Option<String>) -> impl IntoView {
+fn UserBubble(
+    #[prop(into)] text: Signal<String>,
+    message_id: Option<String>,
+    queued: Signal<bool>,
+) -> impl IntoView {
     let message_id = StoredValue::new(message_id);
     let sent = Memo::new(move |_| {
         message_id
@@ -269,7 +289,12 @@ fn UserBubble(#[prop(into)] text: Signal<String>, message_id: Option<String>) ->
             || sent.with(|s| s.iter().any(|x| x.uri.is_some()))
     };
     view! {
-        <div class="tl-user m-enter" class:wide=wide>
+        <div class="tl-user m-enter" class:wide=wide class:queued=move || queued.get()>
+            {move || queued.get().then(|| view! {
+                <span class="tl-user-queued t-mono" title="Sent while the agent works; it reads this at its next step">
+                    "Queued"
+                </span>
+            })}
             {move || {
                 let wide = wide();
                 pieces
