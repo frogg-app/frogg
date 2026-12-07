@@ -718,7 +718,9 @@
   color: var(--faint);
 }
 .select-menu {
-  width: 100%;
+  /* Portalled and fixed: size to the field (min-width set on placement), not the viewport. */
+  width: max-content;
+  max-width: min(420px, calc(100vw - 16px));
 }
 .opt-body {
   flex: 1;
