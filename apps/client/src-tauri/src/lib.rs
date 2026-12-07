@@ -19,6 +19,7 @@
 //! - `update_check` → `UpdateState`, `update_state` → the last one, `update_download`,
 //!   `update_install` (desktop only); changes arrive as the `frogg://update-state` event
 //! - `lan_scan { args?: { port?, hints? } }` → servers on the LAN, `lan_scan_cancel`; see lan_scan.rs
+//! - `ssh_probe`, `ssh_tunnel_open`, `ssh_tunnel_close` (desktop only): SSH hosts, see ssh.rs
 //! - `desktop_*`: desktop settings and diagnostics, see desktop.rs
 
 use base64::Engine as _;
@@ -39,6 +40,8 @@ mod apk;
 #[cfg(desktop)]
 mod desktop;
 mod lan_scan;
+#[cfg(desktop)]
+mod ssh;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 #[cfg(desktop)]
@@ -470,6 +473,12 @@ pub fn run() {
             update_download,
             lan_scan::lan_scan,
             lan_scan::lan_scan_cancel,
+            #[cfg(desktop)]
+            ssh::ssh_probe,
+            #[cfg(desktop)]
+            ssh::ssh_tunnel_open,
+            #[cfg(desktop)]
+            ssh::ssh_tunnel_close,
             #[cfg(desktop)]
             desktop::desktop_settings,
             #[cfg(desktop)]
