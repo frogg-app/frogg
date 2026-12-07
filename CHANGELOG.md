@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Frogg Next on Android and iOS keeps hosts connected in the background.** Switching away
+  holds host connections for 15 minutes (on Android through a foreground service with a
+  low-priority notification), then disconnects; coming back reconnects at once and checks
+  connections that may have died while away. iOS has no native keep-alive yet, so there the
+  return path does the work. Not yet validated on a physical device.
+
 - **Rust daemon front (Frogg Next, experimental, off by default).** Frogg Next daemon bundles
   for Linux and macOS carry `bin/frogg-daemond`, the Rust front from `apps/daemon-rs`. With
   `FROGG_RS_FRONT=1`, `daemon start` runs it in place of the Node supervisor: it listens

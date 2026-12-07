@@ -169,7 +169,25 @@ pub fn VoiceCompanion() -> impl IntoView {
                 .unwrap_or_else(|| "host".to_owned())
         )
     });
+    let dictation = Signal::derive(move || prefs.flag("dictation"));
+    let set_dictation = Callback::new(move |v: bool| prefs.set("dictation", v));
+    let dictation_hint = Signal::derive(move || {
+        let info = app.conn.client().and_then(|c| c.server_info());
+        match info.map(|i| crate::state::dictation::host_capability(&i.raw)) {
+            Some(Ok(())) => "A mic in the composer; the host transcribes what you say".to_owned(),
+            Some(Err(why)) => format!("A mic in the composer. {why}"),
+            None => "A mic in the composer; the host transcribes what you say".to_owned(),
+        }
+    });
     view! {
+        <div class="set-eyebrow-row">
+            <span class="set-eyebrow">"DICTATION"</span>
+        </div>
+        <Section title="">
+            <Row label="Dictation" hint=dictation_hint>
+                <Toggle value=dictation on_change=set_dictation label="Dictation" />
+            </Row>
+        </Section>
         <div class="set-eyebrow-row">
             <span class="set-eyebrow">"COMPANION"</span>
             <Pill text="preview" tint="amber" />

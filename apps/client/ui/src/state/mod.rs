@@ -3,12 +3,14 @@
 
 pub mod agents;
 pub mod archive;
+pub mod background;
 pub mod checkout;
 pub mod ci;
 pub mod ci_float;
 pub mod config;
 pub mod connection;
 pub mod devserver;
+pub mod dictation;
 pub mod disk;
 pub mod disk_mock;
 pub mod files;

@@ -1023,6 +1023,7 @@ pub fn Composer(
                         .into_any()
                     }}
                     <span class="spacer"></span>
+                    <super::dictation::Dictation text=text />
                     <button
                         class="icon-btn composer-expand"
                         aria-label=move || if expanded() { "Shrink the message box" } else { "Expand the message box" }
