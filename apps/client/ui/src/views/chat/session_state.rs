@@ -420,7 +420,10 @@ fn frame(card: Card, variant: String) -> AnyView {
 #[component]
 pub fn SessionState(
     session: Memo<Option<Session>>,
-    #[prop(into)] online: Signal<bool>,
+    // A Memo from the chat view, not `Signal` via `into`: the conversion's wrapper would belong to
+    // the `<Show>` around this card and be disposed while its effects still run when a send hides
+    // it (#157).
+    online: Memo<bool>,
     rows: Signal<Vec<Entry>>,
     work: SubWork,
 ) -> impl IntoView {
