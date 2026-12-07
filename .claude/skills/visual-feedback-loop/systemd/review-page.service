@@ -1,0 +1,10 @@
+[Unit]
+Description=Visual feedback loop: review page server (:@VFL_PORT@)
+[Service]
+WorkingDirectory=@VFL_ROOT@
+ExecStart=/usr/bin/node tools/server.mjs
+Restart=always
+RestartSec=3
+Environment=PORT=@VFL_PORT@
+[Install]
+WantedBy=default.target

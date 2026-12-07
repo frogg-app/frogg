@@ -1,0 +1,10 @@
+[Unit]
+Description=Visual feedback loop: Cloudflare quick tunnel (URL changes on restart)
+After=review-page.service
+[Service]
+ExecStart=/bin/sh -c '@HOME@/.local/bin/cloudflared tunnel --url http://127.0.0.1:@VFL_PORT@ --protocol http2 --no-autoupdate 2>&1 | tee @VFL_ROOT@/tunnel.log'
+ExecStartPost=/bin/sh -c 'for i in $(seq 30); do u=$(grep -oE "https://[a-z0-9-]+\.trycloudflare\.com" @VFL_ROOT@/tunnel.log | head -1); [ -n "$u" ] && echo $u > @VFL_ROOT@/tunnel-url && exit 0; sleep 1; done'
+Restart=always
+RestartSec=30
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Visual feedback loop: feedback listener (forks one agent per thread)
+After=review-page.service
+[Service]
+WorkingDirectory=@VFL_ROOT@
+ExecStart=/usr/bin/node tools/feedback-worker.mjs
+Restart=always
+RestartSec=5
+Environment=PATH=@HOME@/.local/bin:/usr/bin:/bin
+Environment=HOME=@HOME@
+[Install]
+WantedBy=default.target
