@@ -19,7 +19,6 @@ use serde_json::Value;
 pub const DISCORD_API: &str = "https://discord.com/api/v10";
 pub const DEFAULT_DAEMON: &str = "127.0.0.1:9999";
 pub const DEFAULT_UI_LISTEN: &str = "127.0.0.1:7464";
-pub const DEFAULT_POLL_SECONDS: u64 = 120;
 
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
@@ -90,8 +89,6 @@ pub struct PluginConfig {
     pub allowed_user_ids: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub poll_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_listen: Option<String>,
     /// Required by the web UI for requests that don't come from loopback.
@@ -214,7 +211,6 @@ pub struct Settings {
     pub server_id: Option<String>,
     pub frogg_home: PathBuf,
     pub agent: AgentSettings,
-    pub poll_seconds: u64,
     pub ui_listen: String,
     pub ui_key: Option<String>,
 }
@@ -313,7 +309,6 @@ impl Settings {
                     None => Some("paz".into()),
                 },
             },
-            poll_seconds: cfg.poll_seconds.unwrap_or(DEFAULT_POLL_SECONDS).max(10),
             ui_listen: env("FROGG_DISCORD_UI_LISTEN")
                 .or_else(|| cfg.ui_listen.clone())
                 .unwrap_or_else(|| DEFAULT_UI_LISTEN.into()),

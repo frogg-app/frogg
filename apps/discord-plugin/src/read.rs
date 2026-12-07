@@ -7,7 +7,7 @@ use crate::args::{take_flag, take_switch};
 use crate::cards::{self};
 use crate::ctx::Ctx;
 use crate::discord::{self, enc, id_of};
-use crate::state::{now_ms, parse_ms, snowflake, Ledger, State};
+use crate::state::{now_ms, parse_ms, snowflake, Ask, Ledger, State};
 
 /// A click on an open ask.
 #[derive(Debug, Clone)]
@@ -31,6 +31,37 @@ pub fn tracked(state: &State) -> Vec<(String, Ledger)> {
 
 fn allowed_by(allowed: &[String], m: &Value) -> bool {
     allowed.is_empty() || allowed.iter().any(|a| a == discord::author_id(m))
+}
+
+/// The answer a recorded pick (`ask:<i>:<user>` / `askm:<i,j>:<user>`) gives an ask.
+pub fn button_answer(ask_id: &str, a: &Ask, p: cards::Picked) -> Answer {
+    let label = match &p.picks {
+        Some(picks) => picks
+            .iter()
+            .map(|i| {
+                a.options
+                    .get(*i)
+                    .map(|o| o.label.clone())
+                    .unwrap_or_else(|| format!("#{}", i + 1))
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => {
+            let n = p.choice.as_u64().unwrap_or(0) as usize;
+            n.checked_sub(1)
+                .and_then(|i| a.options.get(i))
+                .map(|o| o.label.clone())
+                .or(p.label.clone())
+                .unwrap_or_default()
+        }
+    };
+    Answer {
+        ask_id: ask_id.to_owned(),
+        root_id: a.root_id.clone(),
+        author: p.author,
+        choice: p.choice,
+        label,
+    }
 }
 
 impl Ctx {
@@ -112,33 +143,7 @@ impl Ctx {
                     .as_ref()
                     .and_then(|m| cards::picked_button(&m["components"]))
                 {
-                    let label = match &p.picks {
-                        Some(picks) => picks
-                            .iter()
-                            .map(|i| {
-                                a.options
-                                    .get(*i)
-                                    .map(|o| o.label.clone())
-                                    .unwrap_or_else(|| format!("#{}", i + 1))
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        None => {
-                            let n = p.choice.as_u64().unwrap_or(0) as usize;
-                            n.checked_sub(1)
-                                .and_then(|i| a.options.get(i))
-                                .map(|o| o.label.clone())
-                                .or(p.label.clone())
-                                .unwrap_or_default()
-                        }
-                    };
-                    out.push(Answer {
-                        ask_id: ask_id.clone(),
-                        root_id: a.root_id.clone(),
-                        author: p.author,
-                        choice: p.choice,
-                        label,
-                    });
+                    out.push(button_answer(ask_id, a, p));
                 }
                 continue;
             }

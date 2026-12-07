@@ -154,6 +154,14 @@ impl State {
     pub fn status_of(&self, id: &str) -> Option<String> {
         self.ledger.get(id).and_then(|l| l.status.clone())
     }
+
+    /// The root post a thread hangs off: the ledger entry whose `threadId` it is.
+    pub fn root_of_thread(&self, thread_id: &str) -> Option<String> {
+        self.ledger
+            .iter()
+            .find(|(_, v)| v.thread_id.as_deref() == Some(thread_id))
+            .map(|(k, _)| k.clone())
+    }
 }
 
 /// The state directory and its files.

@@ -1,4 +1,5 @@
-//! Test doubles: a mocked Discord REST API and a mocked Frogg daemon, both in-process on loopback.
+//! Test doubles: a mocked Discord REST API and gateway, and a mocked Frogg daemon, all in-process
+//! on loopback.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -20,6 +21,10 @@ use tokio_tungstenite::tungstenite::Message;
 use frogg_discord::config::{AgentSettings, Settings};
 use frogg_discord::ctx::{Ctx, Out, Typing};
 use frogg_discord::state::Store;
+
+mod gateway;
+#[allow(unused_imports)]
+pub use gateway::*;
 
 pub const BOT: &str = "999";
 pub const CHANNEL: &str = "100";
@@ -193,6 +198,9 @@ async fn discord_handler(State(d): State<Shared>, req: Request) -> Response {
     let seg: Vec<&str> = seg.iter().map(String::as_str).collect();
     let nf = || (StatusCode::NOT_FOUND, Json(json!({ "message": "Unknown" }))).into_response();
     match (method.clone(), seg.as_slice()) {
+        (Method::POST, ["interactions", _id, _token, "callback"]) => {
+            StatusCode::NO_CONTENT.into_response()
+        }
         (Method::GET, ["files", name]) => match d.files.get(*name) {
             Some(b) => Bytes::from(b.clone()).into_response(),
             None => nf(),
@@ -358,6 +366,7 @@ pub struct Daemon {
     pub requests: Vec<Value>,
     pub hellos: Vec<Value>,
     pub fail_steer: bool,
+    pub fail_create: bool,
     pub fail_workspace: Option<String>,
     pub credential: Option<String>,
     pub connections: usize,
@@ -412,6 +421,12 @@ fn reply(d: &mut Daemon, m: &Value) -> Vec<Value> {
             json!({ "entries": d.workspaces, "pageInfo": { "hasMore": false } }),
         )],
         "create_agent_request" => {
+            if d.fail_create {
+                return vec![resp(
+                    "status",
+                    json!({ "status": "agent_create_failed", "error": "provider unavailable" }),
+                )];
+            }
             if let (Some(w), Some(bad)) = (m["workspaceId"].as_str(), &d.fail_workspace) {
                 if w == bad {
                     return vec![resp(
@@ -591,7 +606,6 @@ pub async fn env() -> Env {
             provider_account_id: Some("acct-paz".into()),
             provider_account_name: None,
         },
-        poll_seconds: 60,
         ui_listen: "127.0.0.1:0".into(),
         ui_key: None,
     };

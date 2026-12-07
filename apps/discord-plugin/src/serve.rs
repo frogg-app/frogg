@@ -1,6 +1,6 @@
-//! `serve`: the long-lived plugin. A poll loop runs `dispatch` every `pollSeconds` (and on demand),
-//! replacing the hourly systemd timer, and a small local web UI edits the bot token, channel,
-//! allowlist, agent settings and the daemon pairing.
+//! `serve`: the long-lived plugin. It holds a Discord gateway session and dispatches each event as
+//! it arrives (see `live`), replacing the systemd timer, and a small local web UI edits the bot
+//! token, channel, allowlist, agent settings and the daemon pairing.
 //!
 //! The web UI answers loopback requests directly; anything else must carry the UI key
 //! (`?key=` or `X-Frogg-Key`), which is generated on first start and printed in the log.
@@ -30,6 +30,10 @@ pub struct Status {
     pub last_error: Option<String>,
     pub runs: u64,
     pub pairing: Value,
+    /// The gateway session, for the UI.
+    pub gateway: String,
+    /// The session stopped for good (bad token, refused intents) until settings change.
+    pub gateway_failed: bool,
 }
 
 #[derive(Clone)]
@@ -37,7 +41,10 @@ pub struct App {
     pub state_dir: PathBuf,
     pub config_path: PathBuf,
     pub status: Arc<Mutex<Status>>,
+    /// "Dispatch now": a catch-up run.
     pub kick: Arc<Notify>,
+    /// Reconnects the gateway (the token or channel changed).
+    pub reconnect: Arc<Notify>,
     pub http: reqwest::Client,
 }
 
@@ -48,6 +55,7 @@ impl App {
             config_path,
             status: Arc::default(),
             kick: Arc::new(Notify::new()),
+            reconnect: Arc::new(Notify::new()),
             http: crate::discord::client(),
         }
     }
@@ -63,47 +71,6 @@ impl App {
     pub fn ctx(&self) -> Ctx {
         let settings = Settings::resolve(&self.config());
         Ctx::new(settings, Store::new(&self.state_dir), None)
-    }
-
-    /// One dispatch pass, recorded for the UI.
-    pub async fn run_once(&self) {
-        let ctx = self.ctx();
-        let r = ctx.dispatch(false).await;
-        // Remember the daemon's server id for session links on remote daemons.
-        if let Ok(d) = ctx.daemon().await {
-            if let Some(id) = &d.server_id {
-                let mut cfg = self.config();
-                if cfg.daemon.server_id.as_deref() != Some(id) {
-                    cfg.daemon.server_id = Some(id.clone());
-                    let _ = cfg.save(&self.config_path);
-                }
-            }
-        }
-        let mut s = self.status.lock().unwrap();
-        s.runs += 1;
-        s.last_run = Some(crate::state::now_iso());
-        match r {
-            Ok(rep) => {
-                s.last_report = rep;
-                s.last_error = None;
-            }
-            Err(e) => {
-                eprintln!("dispatch: {e}");
-                s.last_error = Some(e);
-            }
-        }
-    }
-
-    /// Runs dispatch every `pollSeconds`, or at once when kicked.
-    pub async fn poll_loop(self) {
-        loop {
-            self.run_once().await;
-            let secs = Settings::resolve(&self.config()).poll_seconds;
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
-                _ = self.kick.notified() => {}
-            }
-        }
     }
 }
 
@@ -136,7 +103,8 @@ pub async fn exit_on_stdin_eof() {
     std::process::exit(0);
 }
 
-pub async fn serve(app: App, listen: Option<String>, no_poll: bool) -> Result<(), ServeError> {
+/// Runs the web UI and, unless `offline`, the gateway session and its dispatch worker.
+pub async fn serve(app: App, listen: Option<String>, offline: bool) -> Result<(), ServeError> {
     let mut cfg = app.config();
     if cfg.ui_key.is_none() {
         cfg.ui_key = Some(uuid::Uuid::new_v4().simple().to_string());
@@ -153,13 +121,9 @@ pub async fn serve(app: App, listen: Option<String>, no_poll: bool) -> Result<()
         local.port(),
         cfg.ui_key.as_deref().unwrap_or("")
     );
-    eprintln!(
-        "frogg-discord: state {}, polling every {}s",
-        app.state_dir.display(),
-        settings.poll_seconds
-    );
-    if !no_poll {
-        tokio::spawn(app.clone().poll_loop());
+    eprintln!("frogg-discord: state {}", app.state_dir.display());
+    if !offline {
+        app.start_live();
     }
     axum::serve(
         listener,
@@ -253,7 +217,6 @@ pub fn view(app: &App) -> Value {
             "channelId": cfg.channel_id,
             "allowedUserIds": cfg.allowed_user_ids,
             "repo": cfg.repo,
-            "pollSeconds": cfg.poll_seconds,
             "daemonUrl": cfg.daemon.url,
             "deviceName": cfg.daemon.device_name,
             "agent": cfg.agent,
@@ -263,7 +226,6 @@ pub fn view(app: &App) -> Value {
             "channelId": s.channel_id,
             "allowedUserIds": s.allowed,
             "repo": s.repo,
-            "pollSeconds": s.poll_seconds,
             "daemonUrl": s.daemon_url,
             "credential": credential_source(&cfg, &s),
             "serverId": s.server_id,
@@ -277,6 +239,7 @@ pub fn view(app: &App) -> Value {
             "lastError": st.last_error,
             "runs": st.runs,
             "pairing": st.pairing,
+            "gateway": st.gateway,
         },
     })
 }
@@ -317,15 +280,6 @@ pub fn apply_config(cfg: &mut PluginConfig, p: &Value) -> Result<(), String> {
                 }
             }
             "repo" => cfg.repo = opt_str(v).ok_or("repo: string")?,
-            "pollSeconds" => {
-                cfg.poll_seconds = match v {
-                    Value::Null => None,
-                    Value::Number(n) => n.as_u64(),
-                    Value::String(s) if s.trim().is_empty() => None,
-                    Value::String(s) => Some(s.trim().parse().map_err(|_| "pollSeconds: number")?),
-                    _ => return Err("pollSeconds: number".into()),
-                }
-            }
             "daemonUrl" => cfg.daemon.url = opt_str(v).ok_or("daemonUrl: string")?,
             "deviceName" => cfg.daemon.device_name = opt_str(v).ok_or("deviceName: string")?,
             "agent" => {
@@ -358,8 +312,13 @@ async fn set_config(
 ) -> Response {
     guard!(app, peer, headers, q);
     let mut cfg = app.config();
+    let before = Settings::resolve(&cfg);
     if let Err(e) = apply_config(&mut cfg, &p).and_then(|_| cfg.save(&app.config_path)) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+    }
+    let after = Settings::resolve(&cfg);
+    if before.token != after.token || before.channel_id != after.channel_id {
+        app.reconnect.notify_one();
     }
     Json(view(&app)).into_response()
 }
@@ -372,6 +331,9 @@ async fn kick(
 ) -> Response {
     guard!(app, peer, headers, q);
     app.kick.notify_one();
+    if app.status.lock().unwrap().gateway_failed {
+        app.reconnect.notify_one();
+    }
     Json(json!({ "ok": true })).into_response()
 }
 

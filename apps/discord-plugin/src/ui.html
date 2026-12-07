@@ -140,8 +140,9 @@
         <button
           class="secondary"
           onclick="post('/api/dispatch', {}).then(() => setTimeout(load, 1500))"
+          title="Read from the cursor and route anything missed; reconnects a stopped gateway"
         >
-          Dispatch now
+          Catch up now
         </button>
       </section>
 
@@ -160,9 +161,6 @@
         <input id="allowedUserIds" placeholder="Falls back to the frogg.discord plugin" />
         <div class="row">
           <div><label>Repo agents run in</label><input id="repo" /></div>
-          <div>
-            <label>Poll every (seconds)</label><input id="pollSeconds" inputmode="numeric" />
-          </div>
         </div>
         <button onclick="saveDiscord()">Save</button>
         <span id="savedDiscord" class="muted"></span>
@@ -263,6 +261,7 @@
           st = s.status,
           c = s.config;
         document.getElementById("status").innerHTML = dl([
+          ["Gateway", st.gateway || "off"],
           ["Last run", st.lastRun || "not yet"],
           ["Runs", st.runs],
           ["Error", st.lastError || "none"],
@@ -299,7 +298,6 @@
             Array.isArray(c.allowedUserIds) ? c.allowedUserIds.join(", ") : c.allowedUserIds,
           );
           set("repo", c.repo);
-          set("pollSeconds", c.pollSeconds);
           set("daemonUrl", c.daemonUrl);
           set("deviceName", c.deviceName);
           for (const k of [
@@ -318,7 +316,6 @@
           channelId: v("channelId"),
           allowedUserIds: v("allowedUserIds"),
           repo: v("repo"),
-          pollSeconds: v("pollSeconds"),
         };
         if (v("botToken")) body.botToken = v("botToken");
         try {

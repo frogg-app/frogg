@@ -1,5 +1,5 @@
 //! The real binary, as agents and the service run it: env-only configuration, the
-//! `scripts/discord/triage` wrapper, the detached typing child and `serve`'s poll loop.
+//! `scripts/discord/triage` wrapper, the detached typing child and `serve` on a mock gateway.
 
 mod common;
 
@@ -209,71 +209,164 @@ async fn writing_keeps_a_typing_child_until_the_next_react() {
     assert_eq!(c.e.d().my_reacts(CHANNEL, &post), vec!["✅"]);
 }
 
+/// The service's `/api/state` once it has recorded `runs` runs.
+async fn after_runs(http: &reqwest::Client, url: &str, runs: u64) -> Value {
+    let mut state = Value::Null;
+    for _ in 0..150 {
+        if let Ok(r) = http.get(format!("{url}/api/state")).send().await {
+            state = r.json().await.unwrap();
+            if state["status"]["runs"].as_u64().unwrap_or(0) >= runs {
+                return state;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never reached {runs} runs: {state}");
+}
+
+/// GETs of the channel's message list: only the catch-up reads it.
+fn channel_reads(e: &Env) -> usize {
+    let list = format!("/channels/{CHANNEL}/messages");
+    e.d()
+        .calls_to("GET", &list)
+        .iter()
+        .filter(|(p, _)| *p == list)
+        .count()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn serve_polls_and_serves_the_ui() {
+async fn serve_dispatches_gateway_events_and_serves_the_ui() {
     let c = Cli::new().await;
-    c.e.d().say(CHANNEL, PAZ, "for the service");
+    let mut gw = gateway().await;
+    let first =
+        c.e.d()
+            .say(CHANNEL, PAZ, "posted while the service was down");
     c.e.write_state(&json!({ "cursor": "1", "ledger": {}, "agent": null }));
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
     let mut cmd = c.cmd(Path::new(BIN), None);
+    cmd.env("FROGG_DISCORD_GATEWAY", &gw.url);
     cmd.args(["serve", "--listen", &format!("127.0.0.1:{port}")]);
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd.spawn().unwrap();
     let http = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{port}");
-    let mut state = Value::Null;
-    for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Ok(r) = http.get(format!("{url}/api/state")).send().await {
-            state = r.json().await.unwrap();
-            if state["status"]["runs"].as_u64().unwrap_or(0) >= 1 {
-                break;
-            }
-        }
-    }
+
+    // Connect: identify with the three intents; READY runs the one catch-up.
+    let mut conn = gw.accept().await;
+    conn.hello(30_000);
+    let id = conn.next().await;
+    assert_eq!(id["op"], 2);
+    assert_eq!(id["d"]["token"], "test-token");
+    assert_eq!(id["d"]["intents"], 33281);
+    conn.ready(1, "sess-1", &gw.url);
+    let state = after_runs(&http, &url, 1).await;
     assert_eq!(
         state["status"]["lastReport"],
         json!(["spawned agent-1 (post:501)", "nothing new"]),
         "{state}"
     );
+    assert_eq!(state["status"]["gateway"], "connected as FroggBot");
     assert_eq!(state["effective"]["channelId"], CHANNEL);
-    // The service remembers the daemon's server id; the UI key was generated.
+    assert!(state["effective"].get("pollSeconds").is_none());
     let cfg: Value = serde_json::from_str(
         &std::fs::read_to_string(c.e.state_dir().join("plugin.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(cfg["daemon"]["serverId"], "srv-test");
     assert!(cfg["uiKey"].as_str().is_some_and(|k| k.len() >= 16));
+    let reads = channel_reads(&c.e);
+    assert!(reads >= 1);
 
-    // "Dispatch now" runs another pass without waiting for the poll interval.
-    c.e.d().say(CHANNEL, PAZ, "second");
+    // A new post is delivered as it arrives, with no REST read: it joins the busy agent-1.
+    let second = c.e.d().say(CHANNEL, PAZ, "And another thing");
+    let m = c.e.d().get(CHANNEL, &second);
+    conn.dispatch(2, "MESSAGE_CREATE", m);
+    let state = after_runs(&http, &url, 2).await;
+    assert_eq!(
+        state["status"]["lastReport"],
+        json!([format!("steered agent-1 (thread:{first})")])
+    );
+    assert_eq!(c.e.state()["ledger"][&second]["agentId"], "agent-1");
+
+    // The agent replies and asks; paz clicks an answer.
+    for a in [
+        &["triage", "say", "--item", &first, "Looking"][..],
+        &["triage", "ask", "--item", &first, "Ship|Hold", "Which?"],
+    ] {
+        let (code, _, err) = c.run(Path::new(BIN), Some("agent-1"), a, "").await;
+        assert_eq!(code, 0, "{err}");
+    }
+    let s = c.e.state();
+    let ask_id = s["asks"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let card = c.e.d().get(&first, &ask_id);
+    conn.dispatch(
+        3,
+        "INTERACTION_CREATE",
+        json!({
+            "id": "int-1", "token": "int-token", "type": 3, "channel_id": first,
+            "data": { "custom_id": "ask:0", "component_type": 2 },
+            "member": { "user": { "id": PAZ, "username": "paz" } },
+            "message": card,
+        }),
+    );
+    let state = after_runs(&http, &url, 3).await;
+    assert_eq!(
+        c.e.d()
+            .calls_to("POST", "/interactions/int-1/int-token/callback")[0]
+            .1,
+        json!({ "type": 6 })
+    );
+    assert_eq!(
+        state["status"]["lastReport"],
+        json!([format!("steered agent-1 (thread:{first})")])
+    );
+    assert_eq!(c.e.state()["asks"][&ask_id]["answered"], true);
+
+    // Someone archives the thread in Discord.
+    c.e.d().channel(&first).archived = true;
+    conn.dispatch(
+        4,
+        "THREAD_UPDATE",
+        json!({ "id": first, "parent_id": CHANNEL, "type": 11, "thread_metadata": { "archived": true } }),
+    );
+    let state = after_runs(&http, &url, 4).await;
+    assert_eq!(
+        state["status"]["lastReport"],
+        json!([format!("closed {first}")])
+    );
+    assert_eq!(c.e.state()["ledger"][&first]["closed"], true);
+    assert_eq!(channel_reads(&c.e), reads, "events needed no channel read");
+
+    // Discord asks for a reconnect: the session resumes and catches up once.
+    conn.send(json!({ "op": 7, "d": null }));
+    let mut conn2 = gw.accept().await;
+    conn2.hello(30_000);
+    let resume = conn2.next().await;
+    assert_eq!(resume["op"], 6);
+    assert_eq!(resume["d"]["session_id"], "sess-1");
+    assert_eq!(resume["d"]["seq"], 4);
+    conn2.dispatch(5, "RESUMED", json!({}));
+    let state = after_runs(&http, &url, 5).await;
+    assert_eq!(state["status"]["lastReport"], json!(["nothing new"]));
+    assert_eq!(channel_reads(&c.e), reads + 1);
+
+    // "Catch up now" runs another catch-up.
     http.post(format!("{url}/api/dispatch"))
         .send()
         .await
         .unwrap();
-    for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        state = http
-            .get(format!("{url}/api/state"))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        if state["status"]["runs"].as_u64().unwrap_or(0) >= 2 {
-            break;
-        }
-    }
-    assert_eq!(state["status"]["runs"], 2);
-    assert_eq!(
-        c.e.dm().of_type("send_agent_message_request").len(),
-        1,
-        "the follow-up steered agent-1"
-    );
+    after_runs(&http, &url, 6).await;
+    assert_eq!(channel_reads(&c.e), reads + 2);
+    assert_eq!(c.e.dm().of_type("create_agent_request").len(), 1);
     let _ = child.kill();
     let _ = child.wait();
 }

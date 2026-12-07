@@ -1,5 +1,5 @@
 [Unit]
-Description=Frogg frogg-discord plugin (routes #frogg-app messages to triage agents; web UI on 127.0.0.1:7464)
+Description=Frogg frogg-discord plugin (Discord gateway session that routes #frogg-app messages to triage agents; web UI on 127.0.0.1:7464)
 After=network-online.target
 
 [Service]

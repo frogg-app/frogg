@@ -2,7 +2,7 @@
 //! reply goes to that agent (steered into its turn if it is working, a new turn if idle or
 //! archived). Only a new post, or a thread with no live owner, boots a new agent. The messages go
 //! into the agent's conversation, and state commits only once delivery succeeded, so a failure is
-//! retried next run.
+//! retried (the service's backoff, or the next catch-up).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -14,24 +14,32 @@ use serde_json::Value;
 use crate::ctx::Ctx;
 use crate::discord::{self, id_of};
 use crate::prompt::{first_prompt, wake};
+use crate::read::Answer;
 use crate::route::Job;
 use crate::state::{snowflake, Current, DirLock, ItemRef, State};
 
-/// Holds `dispatch.lock` for a run, so the service's loop and a listener-run `dispatch` never
-/// deliver the same messages twice. Refreshed while held; broken if a holder died.
-struct RunLock {
+/// Holds `dispatch.lock` for a run, so the service's event runs, its catch-up and a hand-run
+/// `dispatch` never deliver the same messages twice. Refreshed while held; broken if a holder
+/// died.
+pub(crate) struct RunLock {
     _lock: DirLock,
     stop: tokio::sync::oneshot::Sender<()>,
 }
 
 const RUN_LOCK_STALE: Duration = Duration::from_secs(120);
 
+impl RunLock {
+    pub(crate) fn release(self) {
+        let _ = self.stop.send(());
+    }
+}
+
 impl Ctx {
     fn run_lock_path(&self) -> std::path::PathBuf {
         self.store.dir.join("dispatch.lock")
     }
 
-    async fn run_lock(&self) -> Result<RunLock, String> {
+    pub(crate) async fn run_lock(&self) -> Result<RunLock, String> {
         std::fs::create_dir_all(&self.store.dir).map_err(|e| e.to_string())?;
         let path = self.run_lock_path();
         let lock = loop {
@@ -54,6 +62,13 @@ impl Ctx {
 
     /// `dispatch [--dry-run]`. Returns the pass reports.
     pub async fn dispatch(&self, dry: bool) -> Result<Vec<String>, String> {
+        self.catch_up(dry).await.map(|(reports, _)| reports)
+    }
+
+    /// The full read-route-deliver run (`dispatch`, and the service's catch-up when the gateway
+    /// connects). Returns the pass reports and the posts held for later (context replies with
+    /// nothing to ride with yet).
+    pub async fn catch_up(&self, dry: bool) -> Result<(Vec<String>, Vec<Value>), String> {
         let lock = if dry {
             None
         } else {
@@ -61,21 +76,23 @@ impl Ctx {
         };
         let r = self.dispatch_locked(dry).await;
         if let Some(l) = lock {
-            let _ = l.stop.send(());
+            l.release();
         }
         r
     }
 
-    async fn dispatch_locked(&self, dry: bool) -> Result<Vec<String>, String> {
+    async fn dispatch_locked(&self, dry: bool) -> Result<(Vec<String>, Vec<Value>), String> {
         if !dry {
             self.migrate_sent().await?;
         }
         let mut reports = Vec::new();
-        // A run's trigger is coalesced while it is active, so keep going until a pass finds
-        // nothing.
+        let mut held = Vec::new();
+        // Delivering can surface more (a reopened thread's replies), so keep going until a pass
+        // finds nothing.
         for pass in 0..5 {
-            let (found, report) = self.dispatch_pass(dry, pass == 0).await?;
+            let (found, report, h) = self.dispatch_pass(dry, pass == 0).await?;
             reports.extend(report);
+            held = h;
             if !found || dry {
                 break;
             }
@@ -88,7 +105,7 @@ impl Ctx {
             }
             self.reap_idle().await;
         }
-        Ok(reports)
+        Ok((reports, held))
     }
 
     /// Older dispatch tracked delivery in a "sent" list. Commit what it delivered into the
@@ -132,8 +149,13 @@ impl Ctx {
         })
     }
 
-    /// One read-route-deliver pass: whether it found anything, and what it did.
-    async fn dispatch_pass(&self, dry: bool, sweep: bool) -> Result<(bool, Vec<String>), String> {
+    /// One read-route-deliver pass: whether it found anything, and what it did. The REST read
+    /// here is the catch-up; while the gateway is up, events feed `deliver` directly.
+    async fn dispatch_pass(
+        &self,
+        dry: bool,
+        sweep: bool,
+    ) -> Result<(bool, Vec<String>, Vec<Value>), String> {
         let channel_id = self.channel()?;
         let allowed = self.settings.allowed.clone();
         let state = self.store.load()?;
@@ -153,8 +175,28 @@ impl Ctx {
             }
         );
         let channel = channel?;
+        let (found, report, held) = self
+            .deliver(&state, &channel, &replies, &picked, dry)
+            .await?;
+        // A thread reopened this pass was still read as closed: go again so its replies route.
+        Ok((found || reopened > 0, report, held))
+    }
+
+    /// Routes and delivers one batch (channel posts, thread replies, ask answers), commits what
+    /// was delivered and moves the channel cursor up to the first post that wasn't. Whether it
+    /// delivered anything, what it did, and the posts it held back.
+    pub(crate) async fn deliver(
+        &self,
+        state: &State,
+        channel: &[Value],
+        replies: &[(String, Value)],
+        picked: &[Answer],
+        dry: bool,
+    ) -> Result<(bool, Vec<String>, Vec<Value>), String> {
+        let channel_id = self.channel()?;
+        let allowed = self.settings.allowed.clone();
         let (mut jobs, held) =
-            crate::route::route(&state, &channel_id, &channel, &replies, &picked, &allowed);
+            crate::route::route(state, &channel_id, channel, replies, picked, &allowed);
         if dry {
             let mut out = Vec::new();
             for (k, j) in &jobs {
@@ -166,7 +208,7 @@ impl Ctx {
                 self.println(line.clone());
                 out.push(line);
             }
-            return Ok((!jobs.is_empty(), out));
+            return Ok((!jobs.is_empty(), out, Vec::new()));
         }
         // Render every job first, then send one message per live owner.
         for j in jobs.values_mut() {
@@ -313,8 +355,12 @@ impl Ctx {
             done.clone()
         };
         self.println(report.join("\n"));
-        // A thread reopened this pass was still read as closed: go again so its replies route.
-        Ok((!done.is_empty() || reopened > 0, report))
+        let held: Vec<Value> = channel
+            .iter()
+            .filter(|m| held.iter().any(|h| h == id_of(m)))
+            .cloned()
+            .collect();
+        Ok((!done.is_empty(), report, held))
     }
 
     /// The job's status messages plus the ask cards it answers.

@@ -1,4 +1,5 @@
-//! The ledger: marks, acks, closing threads and the sweep of threads closed in Discord.
+//! The ledger: marks, acks, closing threads, and threads closed or reopened in Discord (a
+//! THREAD_UPDATE while the gateway is up; the catch-up sweep after it was down).
 
 use futures_util::future::join_all;
 use serde_json::{json, Value};
@@ -148,6 +149,42 @@ impl Ctx {
         })?;
         join_all(closed.iter().map(|(_, a)| self.archive_owner(a.as_deref()))).await;
         Ok(reopened.len())
+    }
+
+    /// A THREAD_UPDATE from the gateway: a tracked thread someone archived stops being tracked
+    /// and its agent is archived; a closed one someone reopened is tracked again. What changed,
+    /// if anything.
+    pub async fn on_thread_update(&self, t: &Value) -> Result<Option<String>, String> {
+        let Some(tid) = t["id"].as_str() else {
+            return Ok(None);
+        };
+        let Some(archived) = t["thread_metadata"]["archived"].as_bool() else {
+            return Ok(None);
+        };
+        let tid = tid.to_owned();
+        let change = self.store.mutate(move |s| {
+            let root = s.root_of_thread(&tid)?;
+            let e = s.entry(&root);
+            let closed = e.closed == Some(true);
+            if archived && !closed {
+                e.closed = Some(true);
+                Some((root, true, e.agent_id.clone()))
+            } else if !archived && closed {
+                e.closed = Some(false);
+                Some((root, false, None))
+            } else {
+                None
+            }
+        })?;
+        let Some((root, closed, agent)) = change else {
+            return Ok(None);
+        };
+        if closed {
+            self.archive_owner(agent.as_deref()).await;
+            Ok(Some(format!("closed {root}")))
+        } else {
+            Ok(Some(format!("reopened {root}")))
+        }
     }
 
     pub fn status(&self) -> Result<(), String> {

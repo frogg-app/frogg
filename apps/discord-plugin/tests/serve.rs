@@ -129,7 +129,6 @@ async fn config_edits_are_saved_and_the_token_never_comes_back() {
             "channelId": " 100 ",
             "allowedUserIds": "501, 502",
             "repo": "/repo",
-            "pollSeconds": "90",
             "agent": { "model": "sonnet", "providerAccountName": "" },
         })),
     )
@@ -140,7 +139,7 @@ async fn config_edits_are_saved_and_the_token_never_comes_back() {
     assert_eq!(v["effective"]["botToken"], "set");
     assert_eq!(v["effective"]["channelId"], "100");
     assert_eq!(v["effective"]["allowedUserIds"], json!(["501", "502"]));
-    assert_eq!(v["effective"]["pollSeconds"], 90);
+    assert!(v["effective"].get("pollSeconds").is_none());
     let saved = PluginConfig::load(&app.config_path).unwrap();
     assert_eq!(saved.bot_token.as_deref(), Some("secret-token"));
     assert_eq!(saved.agent.model.as_deref(), Some("sonnet"));
@@ -180,6 +179,16 @@ async fn config_edits_are_saved_and_the_token_never_comes_back() {
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(v["error"], "unknown key nope");
+    // There is no poll interval any more.
+    let (s, _, _) = call(
+        &app,
+        "127.0.0.1",
+        "POST",
+        "/api/config",
+        Some(json!({ "pollSeconds": 60 })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test(flavor = "multi_thread")]
