@@ -165,7 +165,12 @@ impl Look {
     pub const BRACKET: Self = Self {
         components: Components::BRACKET,
         density: Density::Comfortable,
-        layouts: &[super::layouts::CLASSIC.id],
+        layouts: &[
+            super::layouts::CLASSIC.id,
+            super::layouts::SPLIT.id,
+            super::layouts::RAIL.id,
+            super::layouts::FOCUS.id,
+        ],
     };
 
     pub fn default_layout(&self) -> &'static str {

@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use super::home::Home;
 use super::phone_tabs::PhoneTabs;
 use super::rail::Rail;
-use super::side_nav::{ColumnFolded, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
+use super::side_nav::{Aside, ColumnFolded, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
 use super::status_bar::StatusBar;
 use super::tools::meta;
 use crate::state::{AppState, Tool};
@@ -318,6 +318,7 @@ pub fn Shell() -> impl IntoView {
                                         {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
                                     </div>
                                     <div class="fill main">{detail}</div>
+                                    {f.aside.then(|| view! { <Aside /> })}
                                 }
                                 .into_any()
                             } else {

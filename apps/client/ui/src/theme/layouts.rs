@@ -30,6 +30,11 @@ variant!(
     Composer { Docked = "docked", Floating = "floating", Inline = "inline" } default Docked
 );
 variant!(
+    /// Where the usage meters (context, session usage, provider limits) sit: in the session
+    /// header or in the composer's bar. Both hosts exist in every layout; this picks the one shown.
+    UsagePlace { Composer = "composer", Header = "header" } default Composer
+);
+variant!(
     /// The shared panels a layout places. Every layout must mount all of `REQUIRED`.
     Slot {
         Nav = "nav",
@@ -39,6 +44,8 @@ variant!(
         Timeline = "timeline",
         Composer = "composer",
         Status = "status",
+        Usage = "usage",
+        Aside = "aside",
     } default Timeline
 );
 
@@ -52,6 +59,7 @@ impl Slot {
         Slot::Timeline,
         Slot::Composer,
         Slot::Status,
+        Slot::Usage,
     ];
 }
 
@@ -95,6 +103,11 @@ pub struct LayoutDef {
     pub status_in_column: bool,
     /// A search box (the command palette) heads the column.
     pub column_search: bool,
+    /// A second pane at the right with the session's changes or terminals.
+    pub aside: bool,
+    /// Right pane width (px) when `aside`.
+    pub aside_w: u16,
+    pub usage: UsagePlace,
     pub breakpoints: Breakpoints,
 }
 
@@ -114,6 +127,9 @@ pub const CLASSIC: LayoutDef = LayoutDef {
     composer: Composer::Docked,
     status_in_column: false,
     column_search: false,
+    aside: false,
+    aside_w: 0,
+    usage: UsagePlace::Composer,
     breakpoints: Breakpoints::DEFAULT,
 };
 
@@ -133,6 +149,9 @@ pub const SIDEBAR: LayoutDef = LayoutDef {
     composer: Composer::Floating,
     status_in_column: true,
     column_search: false,
+    aside: false,
+    aside_w: 0,
+    usage: UsagePlace::Composer,
     breakpoints: Breakpoints::DEFAULT,
 };
 
@@ -161,6 +180,9 @@ pub const RAIL: LayoutDef = LayoutDef {
     composer: Composer::Inline,
     status_in_column: true,
     column_search: true,
+    aside: false,
+    aside_w: 0,
+    usage: UsagePlace::Header,
     breakpoints: Breakpoints::DEFAULT,
 };
 
@@ -173,7 +195,36 @@ pub const PALETTE: LayoutDef = LayoutDef {
     ..RAIL
 };
 
-pub const LAYOUTS: &[&LayoutDef] = &[&CLASSIC, &SIDEBAR, &FOCUS, &RAIL, &PALETTE];
+/// Two panes: the conversation and, at the right, the session's changes or terminals; rail and
+/// session list at the left.
+pub const SPLIT: LayoutDef = LayoutDef {
+    id: "split",
+    label: "Split",
+    description:
+        "The conversation beside the session's changes or terminals; rail and list at the left.",
+    nav: Nav::Rail,
+    sessions: SessionsPlace::Column,
+    side: Side::Left,
+    column_w: 280,
+    rail_w: 58,
+    timeline_w: 0,
+    gutter: 24,
+    header: Header::Breadcrumb,
+    composer: Composer::Docked,
+    status_in_column: false,
+    column_search: false,
+    aside: true,
+    aside_w: 420,
+    usage: UsagePlace::Header,
+    // The right pane needs room: below this the window keeps one pane and a drawer.
+    breakpoints: Breakpoints {
+        tablet: 700.0,
+        docked: 1180.0,
+        desktop: 1100.0,
+    },
+};
+
+pub const LAYOUTS: &[&LayoutDef] = &[&CLASSIC, &SIDEBAR, &FOCUS, &RAIL, &PALETTE, &SPLIT];
 
 pub fn find_layout(id: &str) -> Option<&'static LayoutDef> {
     LAYOUTS.iter().copied().find(|l| l.id == id)
@@ -208,6 +259,10 @@ pub struct Frame {
     pub column_search: bool,
     /// The command palette lists the tools (always mounted, Ctrl+K).
     pub palette_nav: bool,
+    /// Right pane with the session's changes / terminals (docked windows only).
+    pub aside: bool,
+    /// Which host shows the usage meters; the main pane mounts both.
+    pub usage: UsagePlace,
 }
 
 impl Frame {
@@ -224,13 +279,19 @@ impl Frame {
             status_in_column: l.status_in_column,
             column_search: l.column_search,
             palette_nav: true,
+            aside: docked && l.aside,
+            usage: l.usage,
         }
     }
 
     /// The slots this frame mounts. The main pane always hosts the header, timeline and composer
     /// (the chat view).
     pub fn slots(&self) -> Vec<Slot> {
-        let mut out = vec![Slot::Header, Slot::Timeline, Slot::Composer];
+        // The chat view: header, timeline, composer, and the usage host in header or composer.
+        let mut out = vec![Slot::Header, Slot::Timeline, Slot::Composer, Slot::Usage];
+        if self.aside {
+            out.push(Slot::Aside);
+        }
         if self.column || self.drawer {
             out.extend([Slot::Sessions, Slot::Panels]);
         }
@@ -263,6 +324,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn split_adds_the_right_pane_only_when_docked() {
+        assert!(Frame::of(&SPLIT, true).slots().contains(&Slot::Aside));
+        assert!(!Frame::of(&SPLIT, false).aside);
+        assert!(!Frame::of(&CLASSIC, true).aside);
     }
 
     #[test]

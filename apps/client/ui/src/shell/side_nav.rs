@@ -141,3 +141,34 @@ pub fn DrawerToggle() -> impl IntoView {
         </button>
     }
 }
+
+/// The split layout's right pane: the session checkout's changes or the terminals, the same
+/// panels the Source control and Terminals tools show.
+#[component]
+pub fn Aside() -> impl IntoView {
+    use crate::views::panels as p;
+    let tab = RwSignal::new("changes".to_owned());
+    view! {
+        <div class="aside">
+            <div class="aside-head">
+                <crate::components::Seg
+                    options=vec![
+                        ("changes".to_owned(), "Changes".to_owned()),
+                        ("terminals".to_owned(), "Terminals".to_owned()),
+                    ]
+                    value=Signal::derive(move || tab.get())
+                    on_change=Callback::new(move |v: String| tab.set(v))
+                />
+            </div>
+            <div class="aside-body">
+                {move || {
+                    if tab.get() == "terminals" {
+                        view! { <p::terminals::TerminalsPanel /> }.into_any()
+                    } else {
+                        view! { <p::scm::ScmPanel /> }.into_any()
+                    }
+                }}
+            </div>
+        </div>
+    }
+}

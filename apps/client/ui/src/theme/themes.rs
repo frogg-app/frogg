@@ -609,7 +609,12 @@ const CLEAN_LOOK: Look = Look {
         tool_row: ToolRow::Line,
     },
     density: Density::Comfortable,
-    layouts: &[super::layouts::RAIL.id, super::layouts::PALETTE.id],
+    layouts: &[
+        super::layouts::RAIL.id,
+        super::layouts::PALETTE.id,
+        super::layouts::SPLIT.id,
+        super::layouts::FOCUS.id,
+    ],
 };
 
 /// Paseo-style minimal: neutral greys, a monochrome accent, hairlines and small radii.
@@ -750,7 +755,12 @@ const CLAUDE_LOOK: Look = Look {
         tool_row: ToolRow::Compact,
     },
     density: Density::Comfortable,
-    layouts: &[super::layouts::SIDEBAR.id, super::layouts::FOCUS.id],
+    layouts: &[
+        super::layouts::SIDEBAR.id,
+        super::layouts::FOCUS.id,
+        super::layouts::SPLIT.id,
+        super::layouts::PALETTE.id,
+    ],
 };
 
 /// Claude desktop-style: warm paper neutrals, a terracotta accent, soft rounded surfaces.
@@ -1315,9 +1325,18 @@ mod tests {
                 );
             }
         }
-        assert_eq!(CLEAN.look.layouts, &["rail", "palette"]);
-        assert_eq!(CLAUDE.look.layouts, &["sidebar", "focus"]);
-        assert_eq!(MATERIAL.look.layouts, &["classic"]);
+        // Every theme offers at least four genuinely different layouts, its own look first.
+        for t in THEMES {
+            assert!(
+                t.look.layouts.len() >= 4,
+                "{} offers {}",
+                t.id,
+                t.look.layouts.len()
+            );
+        }
+        assert_eq!(CLEAN.look.layouts[0], "rail");
+        assert_eq!(CLAUDE.look.layouts[0], "sidebar");
+        assert_eq!(MATERIAL.look.layouts[0], "classic");
     }
 
     fn lum(hex: &str) -> f64 {
