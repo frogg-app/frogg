@@ -1348,6 +1348,41 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Steered into a running turn and not read yet: an outline instead of the filled, cyan-edged
+   bubble, until the agent's next output settles it. */
+.tl-user {
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+.tl-user.queued,
+.tl-msg.mine .tl-user.queued,
+.tl-msg.theirs .tl-user.queued {
+  background: transparent;
+  border: 1px dashed var(--line2);
+  padding-left: 15px;
+  color: var(--muted);
+}
+.tl-user.queued .tl-user-img,
+.tl-user.queued .tl-user-img-wrap {
+  opacity: 0.6;
+}
+.tl-user-queued {
+  display: block;
+  margin-bottom: 2px;
+  font-size: calc(var(--label-size) * var(--text-scale));
+  letter-spacing: var(--label-tracking);
+  text-transform: var(--label-transform);
+  line-height: 16px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-user {
+    transition: none;
+  }
+}
 .chat-body .fr-md-img {
   cursor: zoom-in;
 }
