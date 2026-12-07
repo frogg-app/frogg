@@ -5,6 +5,7 @@ mod app;
 // Primitives, stores and theme are the API wave 2 builds on; not all of it has a caller yet.
 #[allow(dead_code, unused_imports)]
 mod components;
+mod i18n;
 mod native;
 mod shell;
 #[allow(dead_code, unused_imports)]

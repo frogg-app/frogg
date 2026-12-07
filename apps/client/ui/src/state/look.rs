@@ -23,8 +23,8 @@ pub const SIZES: &[(&str, &str)] = &[
     ("110", "110%"),
     ("125", "125%"),
 ];
-/// Interface languages offered. Only English has strings yet (translations come with #122); the
-/// choice is kept and set as the document language.
+/// Interface languages offered; each has a strings file in `i18n/locales`. The choice also sets
+/// the document language.
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("de", "Deutsch"),

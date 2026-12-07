@@ -4,18 +4,19 @@
 use leptos::html;
 use leptos::prelude::*;
 
-use super::tools::{badge, shown_groups, GROUP_NAMES};
+use super::tools::{badge, group_name, name, shown_groups};
 use crate::components::glide::{glide_style, use_glide};
 use crate::components::{Ico, Icon};
 use crate::state::Tool;
 
+/// (tool, icon, string key)
 const TABS: [(Option<Tool>, Ico, &str); 6] = [
-    (Some(Tool::Sessions), Ico::Layers, "Sessions"),
-    (Some(Tool::Search), Ico::Search, "Search"),
-    (Some(Tool::Scm), Ico::FolderGit2, "Source"),
-    (Some(Tool::Inbox), Ico::Bell, "Inbox"),
-    (Some(Tool::Settings), Ico::Settings, "Settings"),
-    (None, Ico::Menu, "More"),
+    (Some(Tool::Sessions), Ico::Layers, "tool.sessions"),
+    (Some(Tool::Search), Ico::Search, "tool.search"),
+    (Some(Tool::Scm), Ico::FolderGit2, "tabs.source"),
+    (Some(Tool::Inbox), Ico::Bell, "tool.inbox"),
+    (Some(Tool::Settings), Ico::Settings, "tool.settings"),
+    (None, Ico::Menu, "tabs.more"),
 ];
 
 #[component]
@@ -52,12 +53,13 @@ pub fn PhoneTabs() -> impl IntoView {
                 .iter()
                 .map(|(id, ico, label)| {
                     let id = *id;
+                    let label: &'static str = label;
                     let key = id.map(|t| t.id()).unwrap_or("more");
                     let on = move || active.get() == key;
                     view! {
                         <button class="tab" class:on=on data-glide=key on:click=move |_| pick(id)>
                             <Icon ico=*ico size=18.0 />
-                            <span class="tab-l">{*label}</span>
+                            <span class="tab-l">{move || crate::i18n::t(label)}</span>
                             {move || id.and_then(|t| badge(&app, t)).map(|n| view! { <span class="badge tab-badge">{n}</span> })}
                         </button>
                     }
@@ -73,8 +75,8 @@ fn ToolMenu(on_pick: Callback<Tool>, on_close: Callback<()>) -> impl IntoView {
     view! {
         <div class="tool-menu">
             <div class="tool-menu-head">
-                <span class="t-display tool-menu-title">"All tools"</span>
-                <button class="icon-btn" aria-label="Close menu" on:click=move |_| on_close.run(())>
+                <span class="t-display tool-menu-title">{move || crate::i18n::t("menu.all_tools")}</span>
+                <button class="icon-btn" aria-label=move || crate::i18n::t("menu.close") on:click=move |_| on_close.run(())>
                     <Icon ico=Ico::X size=20.0 />
                 </button>
             </div>
@@ -86,7 +88,7 @@ fn ToolMenu(on_pick: Callback<Tool>, on_close: Callback<()>) -> impl IntoView {
                         .map(|(i, g)| {
                             view! {
                                 <div class="tm-group">
-                                    <span class="t-label tm-group-t">{GROUP_NAMES[i]}</span>
+                                    <span class="t-label tm-group-t">{move || group_name(i)}</span>
                                     {g
                                         .into_iter()
                                         .map(|m| {
@@ -97,7 +99,7 @@ fn ToolMenu(on_pick: Callback<Tool>, on_close: Callback<()>) -> impl IntoView {
                                                     <span class="tm-icon cut" style="--c:6px">
                                                         <Icon ico=m.icon size=18.0 />
                                                     </span>
-                                                    <span class="tm-label">{m.label}</span>
+                                                    <span class="tm-label">{move || name(id)}</span>
                                                     {move || badge(&app, id).map(|n| view! { <span class="badge">{n}</span> })}
                                                     <Icon ico=Ico::ChevronRight size=16.0 class="tm-chev" />
                                                 </button>
