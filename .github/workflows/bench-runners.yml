@@ -69,7 +69,7 @@ jobs:
         if: runner.environment != 'self-hosted' && matrix.job == 'android'
       - name: Cross tools
         if: runner.environment != 'self-hosted' && matrix.job == 'win-client'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis lld llvm clang
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis lld llvm clang libayatana-appindicator3-dev
       - uses: taiki-e/install-action@v2
         if: runner.environment != 'self-hosted'
         with:
@@ -79,6 +79,18 @@ jobs:
         with:
           workspaces: ${{ matrix.job == 'daemon-linux' && 'apps/daemon-rs' || 'apps/client' }}
           key: bench-${{ matrix.job }}
+
+      # The daemon's build.rs runs a Node branding script that needs the workspace deps.
+      - uses: actions/setup-node@v7
+        if: matrix.job == 'daemon-linux'
+        with:
+          node-version: "22"
+      - name: npm ci
+        if: matrix.job == 'daemon-linux'
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+          LEFTHOOK: "0"
+        run: node scripts/ci/npm-retry.mjs ci
 
       - name: Placeholder UI dist
         if: matrix.job != 'daemon-linux'
