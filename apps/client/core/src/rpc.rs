@@ -2237,17 +2237,20 @@ impl DaemonClient {
     }
 
     /// `daemon.storage.run_cleanup` (`workspace.write`). Targets are re-validated daemon-side.
+    /// `request_id`, when given, matches the `daemon.storage.cleanup_progress` pushes
+    /// (`payload.cleanupId`) the caller subscribes to first.
     pub async fn storage_run_cleanup(
         &self,
+        request_id: Option<&str>,
         targets: Value,
         timeout_ms: Option<u64>,
     ) -> Result<Value> {
-        self.storage_payload(
-            "daemon.storage.run_cleanup",
-            json!({ "targets": targets }),
-            timeout_ms,
-        )
-        .await
+        let mut fields = json!({ "targets": targets });
+        if let Some(r) = request_id {
+            fields["requestId"] = r.into();
+        }
+        self.storage_payload("daemon.storage.run_cleanup", fields, timeout_ms)
+            .await
     }
 
     async fn storage_payload(

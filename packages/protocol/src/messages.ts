@@ -6322,6 +6322,26 @@ export const DaemonStoragePreviewCleanupResponseSchema = z.object({
   }),
 });
 
+/**
+ * Server push to the client that sent the run_cleanup request, once before each item and once
+ * when all are done (`current` null); precedes its response. Absent from older daemons.
+ */
+export const DaemonStorageCleanupProgressSchema = z.object({
+  type: z.literal("daemon.storage.cleanup_progress"),
+  payload: z.object({
+    /** The run_cleanup request's requestId. */
+    cleanupId: z.string(),
+    /** Items finished (removed or skipped). */
+    completed: z.number(),
+    total: z.number(),
+    bytesFreed: z.number(),
+    removedCount: z.number(),
+    skippedCount: z.number(),
+    /** The item being removed now; null once every item is done. */
+    current: StorageCleanupTargetSchema.nullable(),
+  }),
+});
+
 export const DaemonStorageRunCleanupResponseSchema = z.object({
   type: z.literal("daemon.storage.run_cleanup.response"),
   payload: z.object({
@@ -8824,6 +8844,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonStorageScanResponseSchema,
   DaemonStoragePreviewCleanupResponseSchema,
   DaemonStorageListDirResponseSchema,
+  DaemonStorageCleanupProgressSchema,
   DaemonStorageRunCleanupResponseSchema,
   DaemonSkillsListResponseSchema,
   DaemonSkillsSetEnabledResponseSchema,
@@ -9160,6 +9181,7 @@ export type DaemonStorageScanResponse = z.infer<typeof DaemonStorageScanResponse
 export type DaemonStoragePreviewCleanupResponse = z.infer<
   typeof DaemonStoragePreviewCleanupResponseSchema
 >;
+export type DaemonStorageCleanupProgress = z.infer<typeof DaemonStorageCleanupProgressSchema>;
 export type DaemonStorageRunCleanupResponse = z.infer<typeof DaemonStorageRunCleanupResponseSchema>;
 export type DaemonSkillsListResponse = z.infer<typeof DaemonSkillsListResponseSchema>;
 export type DaemonSkillsSetEnabledResponse = z.infer<typeof DaemonSkillsSetEnabledResponseSchema>;

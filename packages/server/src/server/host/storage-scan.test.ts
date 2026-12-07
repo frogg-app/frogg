@@ -221,8 +221,28 @@ describe("StorageScanner", () => {
     });
     expect(existsSync(merged)).toBe(true);
 
-    const result = await s.runCleanup(targets);
+    const progress: unknown[] = [];
+    const result = await s.runCleanup(targets, {
+      onProgress: (p) => progress.push(p),
+    });
     expect(result.removed.map((r) => r.path)).toEqual([merged]);
+    expect(progress).toEqual([
+      expect.objectContaining({ completed: 0, total: 2, current: targets[0] }),
+      expect.objectContaining({
+        completed: 1,
+        total: 2,
+        removedCount: 1,
+        current: targets[1],
+      }),
+      {
+        completed: 2,
+        total: 2,
+        bytesFreed: result.bytesFreed,
+        removedCount: 1,
+        skippedCount: 1,
+        current: null,
+      },
+    ]);
     expect(result.skipped).toEqual([{ kind: "worktree", path: dirty, reason: "uncommitted" }]);
     expect(existsSync(merged)).toBe(false);
     expect(existsSync(dirty)).toBe(true);

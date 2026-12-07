@@ -112,6 +112,9 @@ pub fn CleanUp() -> impl IntoView {
                         }).collect_view().into_any()
                     }}
                 </div>
+                <Show when=move || c.phase.get() == Phase::Cleaning>
+                    <JobBar />
+                </Show>
                 <Show
                     when=move || confirming.get()
                     fallback=move || view! {
@@ -151,6 +154,30 @@ pub fn CleanUp() -> impl IntoView {
                 <Owned />
             </Show>
         </div>
+    }
+}
+
+/// The background cleanup's progress: bar, items and space freed so far, current item.
+#[component]
+pub fn JobBar(#[prop(optional)] hint: bool) -> impl IntoView {
+    let job = crate::state::disk_job::job();
+    move || {
+        let j = job.get()?;
+        Some(view! {
+            <div class="sto-job">
+                <div class="sto-row">
+                    <span class="sto-wait-dot"></span>
+                    <span class="t-mono sto-small">{format!("{} of {} items", j.completed, j.total)}</span>
+                    <span class="sp"></span>
+                    <span class="t-mono sto-small" style="color:var(--mint)">{format!("{} freed", short(j.bytes_freed))}</span>
+                </div>
+                <div class="sto-prog"><i style=format!("width:{:.1}%", j.fraction() * 100.0)></i></div>
+                <div class="faint sto-small sto-trunc t-mono">
+                    {j.current.map(|c| format!("Removing {c}")).unwrap_or_else(|| "Re-checking on the host…".into())}
+                </div>
+                {hint.then(|| view! { <div class="faint sto-small">"Runs in the background. Close this and keep working; a notification says when it is done."</div> })}
+            </div>
+        })
     }
 }
 

@@ -267,6 +267,31 @@
   transition: width calc(0.2s * var(--motion)) var(--ease);
 }
 
+.sto-job {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+}
+.sto-job-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--wash);
+  border: var(--bw) solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.sto-job-chip:hover {
+  border-color: var(--cyan);
+}
+.sto-job-chip .sto-prog {
+  width: 48px;
+}
+
 .sto-map {
   position: relative;
   flex: 1;

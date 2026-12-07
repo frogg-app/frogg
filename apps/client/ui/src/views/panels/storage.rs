@@ -257,6 +257,12 @@ pub fn StoragePanel() -> impl IntoView {
                         s.scan(fresh);
                     })
                 />
+                {move || crate::state::disk_job::job().get().map(|j| view! {
+                    <button class="sto-job-chip t-mono" title="Cleanup running in the background" on:click=move |_| s.clean.set(Clean::Running)>
+                        <span class="sto-prog"><i style=format!("width:{:.1}%", j.fraction() * 100.0)></i></span>
+                        {format!("Freeing · {}/{} · {}", j.completed, j.total, short(j.bytes_freed))}
+                    </button>
+                })}
                 <Button label="Free up space" kind=ButtonKind::Primary on_press=free_up />
             </PanelHead>
             <div class="sto-body">
@@ -1214,11 +1220,8 @@ fn kind_label(k: &str) -> &'static str {
 fn CleanupSheet() -> impl IntoView {
     let s = store();
     let open = Signal::derive(move || s.clean.with(|c| *c != Clean::Closed));
-    let close = Callback::new(move |_| {
-        if s.clean.get_untracked() != Clean::Running {
-            s.clean.set(Clean::Closed);
-        }
-    });
+    // Always closable: a running cleanup carries on in the background.
+    let close = Callback::new(move |_| s.clean.set(Clean::Closed));
     // Unticked safe items in the preview.
     let off = RwSignal::new(Vec::<Target>::new());
     let confirming = RwSignal::new(false);
@@ -1262,7 +1265,10 @@ fn CleanupSheet() -> impl IntoView {
                         <div class="pn-error-inline t-mono">{e}</div>
                         <div class="sto-clean-foot"><span class="sp"></span><Button label="Close" kind=ButtonKind::Ghost on_press=close /></div>
                     }.into_any(),
-                    Clean::Running => view! { <div class="sto-clean-msg"><span class="cyan2">"Removing…"</span><span class="faint">" each item is re-checked on the host first."</span></div> }.into_any(),
+                    Clean::Running => view! {
+                        <super::storage_clean::JobBar hint=true />
+                        <div class="sto-clean-foot"><span class="sp"></span><Button label="Run in background" kind=ButtonKind::Ghost on_press=close /></div>
+                    }.into_any(),
                     Clean::Done(r) => view! {
                         <div class="sto-clean-done">
                             <div class="sto-card-value" style="color:var(--mint)">{short(r.bytes_freed)}<span class="sto-card-unit">" freed"</span></div>

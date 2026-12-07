@@ -433,7 +433,13 @@ export class DaemonSession {
     msg: Extract<SessionInboundMessage, { type: "daemon.storage.run_cleanup.request" }>,
   ): Promise<void> {
     try {
-      const result = await this.storageScanner().runCleanup(msg.targets);
+      const result = await this.storageScanner().runCleanup(msg.targets, {
+        onProgress: (progress) =>
+          this.host.emit({
+            type: "daemon.storage.cleanup_progress",
+            payload: { cleanupId: msg.requestId, ...progress },
+          }),
+      });
       this.host.emit({
         type: "daemon.storage.run_cleanup.response",
         payload: { requestId: msg.requestId, ...result, error: null },

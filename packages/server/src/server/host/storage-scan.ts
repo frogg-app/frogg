@@ -12,6 +12,9 @@ import type {
   StorageReport,
   StorageWorktree,
 } from "@frogg/protocol/messages";
+import type { DaemonStorageCleanupProgress } from "@frogg/protocol/messages";
+
+export type StorageCleanupProgress = Omit<DaemonStorageCleanupProgress["payload"], "cleanupId">;
 import { runGitCommand } from "../../utils/run-git-command.js";
 import { isPathInsideRoot } from "../../utils/path.js";
 import { measureDirectory } from "./measure.js";
@@ -264,7 +267,12 @@ export class StorageScanner {
     };
     // First pass is sizes-only: list worktrees (one `git worktree list` per repo) without
     // reading their git state, so blocks start arriving at once. Git state streams in last.
-    const listed = await this.listWorktrees({ workspaces, agents, referenced, signal });
+    const listed = await this.listWorktrees({
+      workspaces,
+      agents,
+      referenced,
+      signal,
+    });
     const worktrees = listed.map((entry) => entry.worktree);
     step(worktrees.filter((w) => !w.missing).length);
     check();
@@ -441,7 +449,14 @@ export class StorageScanner {
       Object.assign(entry.worktree, this.applyGitState(entry.worktree, entry.raw, state));
       completed += 1;
       const { head: _head, ...worktree } = entry.worktree;
-      options.onProgress?.({ phase: "git", node: null, worktree, scannedBytes, completed, total });
+      options.onProgress?.({
+        phase: "git",
+        node: null,
+        worktree,
+        scannedBytes,
+        completed,
+        total,
+      });
     });
     // Caches inherit their worktree's final in-use state (recent activity is known only now).
     const byPath = new Map(worktrees.map((w) => [w.path, w]));
@@ -505,15 +520,29 @@ export class StorageScanner {
     return mapLimit(resolved, DESCRIBE_CONCURRENCY, (target) => this.validate(target));
   }
 
-  async runCleanup(targets: StorageCleanupTarget[]): Promise<{
+  async runCleanup(
+    targets: StorageCleanupTarget[],
+    options: { onProgress?: (progress: StorageCleanupProgress) => void } = {},
+  ): Promise<{
     removed: Array<{ kind: string; path: string; bytes: number }>;
     skipped: Array<{ kind: string; path: string; reason: string }>;
     bytesFreed: number;
   }> {
     const removed: Array<{ kind: string; path: string; bytes: number }> = [];
     const skipped: Array<{ kind: string; path: string; reason: string }> = [];
+    let bytesFreed = 0;
+    const report = (current: StorageCleanupTarget | null) =>
+      options.onProgress?.({
+        completed: removed.length + skipped.length,
+        total: targets.length,
+        bytesFreed,
+        removedCount: removed.length,
+        skippedCount: skipped.length,
+        current: current ? { kind: current.kind, path: current.path } : null,
+      });
     // Sequential: removals contend for the same disk and git locks.
     for (const target of targets) {
+      report(target);
       const item = await this.validate(target, { forRemoval: true });
       if (!item.safe || !item.removal) {
         skipped.push({
@@ -526,6 +555,7 @@ export class StorageScanner {
       try {
         const bytes = await item.removal();
         removed.push({ kind: target.kind, path: target.path, bytes });
+        bytesFreed += bytes;
         this.forgetSize(target.path);
       } catch (error) {
         this.options.logger.warn({ err: error, target }, "Storage cleanup target failed");
@@ -536,12 +566,9 @@ export class StorageScanner {
         });
       }
     }
+    report(null);
     if (removed.length > 0) this.lastReport = null;
-    return {
-      removed,
-      skipped,
-      bytesFreed: removed.reduce((sum, r) => sum + r.bytes, 0),
-    };
+    return { removed, skipped, bytesFreed };
   }
 
   private async defaultTargets(): Promise<StorageCleanupTarget[]> {
@@ -860,7 +887,9 @@ export class StorageScanner {
   ): Promise<DescribedWorktree> {
     const worktree = await this.lite(repoRoot, raw, input);
     if (worktree.missing) return worktree;
-    const state = await this.gitState(repoRoot, raw, input.bases, { refresh: true });
+    const state = await this.gitState(repoRoot, raw, input.bases, {
+      refresh: true,
+    });
     return { ...worktree, ...this.applyGitState(worktree, raw, state) };
   }
 
@@ -907,7 +936,11 @@ export class StorageScanner {
         [referenced, "in_use"],
         [raw.locked, "locked"],
       ]);
-      return { ...base, cleanable: blocked === null, cleanBlockedReason: blocked };
+      return {
+        ...base,
+        cleanable: blocked === null,
+        cleanBlockedReason: blocked,
+      };
     }
     return {
       ...base,

@@ -280,6 +280,8 @@ pub enum SessionMessage {
     DaemonStoragePreviewCleanupResponse(DaemonStoragePreviewCleanupResponse),
     #[serde(rename = "daemon.storage.list_dir.response")]
     DaemonStorageListDirResponse(DaemonStorageListDirResponse),
+    #[serde(rename = "daemon.storage.cleanup_progress")]
+    DaemonStorageCleanupProgress(DaemonStorageCleanupProgress),
     #[serde(rename = "daemon.storage.run_cleanup.response")]
     DaemonStorageRunCleanupResponse(DaemonStorageRunCleanupResponse),
     #[serde(rename = "daemon.skills.list.response")]
@@ -7992,6 +7994,26 @@ pub struct DaemonStorageListDirResponsePayloadEntriesItem {
     #[serde(rename = "isDir")]
     pub is_dir: bool,
     pub ignored: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageCleanupProgress {
+    pub payload: DaemonStorageCleanupProgressPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageCleanupProgressPayload {
+    #[serde(rename = "cleanupId")]
+    pub cleanup_id: String,
+    pub completed: f64,
+    pub total: f64,
+    #[serde(rename = "bytesFreed")]
+    pub bytes_freed: f64,
+    #[serde(rename = "removedCount")]
+    pub removed_count: f64,
+    #[serde(rename = "skippedCount")]
+    pub skipped_count: f64,
+    pub current: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

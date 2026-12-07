@@ -396,6 +396,7 @@ const OUTBOUND_PERMISSION = {
   "daemon.storage.list_dir.response": "daemon.read",
   "daemon.storage.preview_cleanup.response": "daemon.read",
   "daemon.storage.run_cleanup.response": "workspace.write",
+  "daemon.storage.cleanup_progress": "workspace.write",
   "daemon.storage.scan.response": "daemon.read",
   "daemon.storage.scan_progress": "daemon.read",
   "daemon.update.progress": "daemon.manage",

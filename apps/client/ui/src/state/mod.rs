@@ -13,6 +13,7 @@ pub mod devserver;
 pub mod dictation;
 pub mod disk;
 pub mod disk_clean;
+pub mod disk_job;
 pub mod disk_mock;
 pub mod files;
 pub mod hosts;

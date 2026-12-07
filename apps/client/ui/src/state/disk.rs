@@ -1191,55 +1191,79 @@ impl Storage {
         });
     }
 
-    /// Executes the cleanup for `targets`, then rescans with fresh sizes.
+    /// Starts the cleanup of `targets` as a background job, then rescans with fresh sizes. The
+    /// sheet shows its progress and can be closed; the result lands in the sheet if it is still
+    /// open, otherwise in a toast.
     pub fn run(self, targets: Vec<Target>) {
-        if targets.is_empty() {
+        if targets.is_empty() || super::disk_job::running() {
             return;
         }
         self.clean.set(Clean::Running);
+        super::disk_job::start(targets.len());
         if self.mock {
             let r = super::disk_mock::run(self, &targets);
-            self.clean.set(Clean::Done(r));
-            self.picked.set(vec![]);
+            let steps = targets
+                .iter()
+                .map(|t| {
+                    let b = r
+                        .removed
+                        .iter()
+                        .find(|x| x.path == t.path)
+                        .map_or(0.0, |x| x.bytes);
+                    (super::disk_job::label(t), b)
+                })
+                .collect();
+            super::disk_job::simulate(steps, move || self.ran(Ok(r)));
             return;
         }
         let c = match super::config::need() {
             Ok(c) => c,
             Err(e) => {
+                super::disk_job::finish(0.0, 0, 0, None, false);
                 self.clean.set(Clean::Failed(e));
                 return;
             }
         };
         spawn_local(async move {
-            let res = c
-                .storage_run_cleanup(
-                    serde_json::to_value(&targets).unwrap_or(Value::Null),
-                    Some(CLEAN_TIMEOUT_MS),
-                )
-                .await
-                .map_err(err_text)
-                .and_then(decode::<RunResult>);
-            match res {
-                Ok(r) => {
-                    let ok = r.error.is_none();
-                    self.clean.try_set(match r.error.clone() {
-                        Some(e) => Clean::Failed(e),
-                        None => Clean::Done(r),
-                    });
-                    if ok {
-                        self.picked.try_set(vec![]);
-                        self.load_status();
-                        // The disk map runs only on request: refresh it if one is showing.
-                        if self.report.get_untracked().is_some() {
-                            self.scan(true);
-                        }
-                    }
-                }
-                Err(e) => {
-                    self.clean.try_set(Clean::Failed(e));
-                }
-            }
+            let res = super::disk_job::run_targets(&c, &targets).await;
+            self.ran(res);
         });
+    }
+
+    fn ran(self, res: Result<RunResult, String>) {
+        let res = res.and_then(|r| match r.error.clone() {
+            Some(e) => Err(e),
+            None => Ok(r),
+        });
+        // A toast only when the sheet was closed while the job ran.
+        let toast = self.clean.get_untracked() != Clean::Running;
+        match &res {
+            Ok(r) => super::disk_job::finish(
+                r.bytes_freed,
+                r.removed.len(),
+                r.skipped.len(),
+                None,
+                toast,
+            ),
+            Err(e) => super::disk_job::finish(0.0, 0, 0, Some(e.clone()), toast),
+        }
+        if !toast {
+            self.clean.try_set(match &res {
+                Ok(r) => Clean::Done(r.clone()),
+                Err(e) => Clean::Failed(e.clone()),
+            });
+        }
+        if res.is_ok() {
+            self.picked.try_set(vec![]);
+            if self.mock {
+                return;
+            }
+            self.load_status();
+            // The disk map runs only on request: refresh it if one is showing.
+            if self.report.get_untracked().is_some() {
+                self.scan(true);
+            }
+        }
     }
 
     /// Lists one level under a node's path and folds the children in as `dir`/`file` nodes,

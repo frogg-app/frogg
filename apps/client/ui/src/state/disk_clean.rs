@@ -389,65 +389,75 @@ impl Cleaner {
             .unwrap_or_default()
     }
 
-    /// Removes the ticked groups (each item re-checked on the host), then analyses again.
+    /// Removes the ticked groups (each item re-checked on the host) as a background job, then
+    /// analyses again. The tab can be left; a toast reports the result.
     pub fn clean(self) {
         let groups = self.chosen();
-        if groups.is_empty() || self.phase.get_untracked() != Phase::Ready {
+        if groups.is_empty()
+            || self.phase.get_untracked() != Phase::Ready
+            || super::disk_job::running()
+        {
             return;
         }
         self.phase.set(Phase::Cleaning);
         self.outcome.set(None);
+        let targets: Vec<Target> = groups
+            .iter()
+            .filter_map(|g| match &g.how {
+                How::Targets(t) => Some(t.clone()),
+                How::Category(_) => None,
+            })
+            .flatten()
+            .collect();
+        let cats: Vec<&Group> = groups
+            .iter()
+            .filter(|g| matches!(g.how, How::Category(_)))
+            .collect();
+        super::disk_job::start(targets.len() + cats.len());
         if mock() {
             let o = Outcome {
                 freed: groups.iter().map(|g| g.bytes).sum(),
                 removed: groups.iter().map(|g| g.count.max(1)).sum(),
                 failed: vec![],
             };
-            set_timeout(
-                move || {
-                    self.outcome.set(Some(o));
-                    self.analysis.update(|a| {
-                        if let Some(a) = a {
-                            a.groups.retain(|g| !groups.iter().any(|x| x.id == g.id));
-                        }
-                    });
-                    self.picked.set(vec![]);
-                    self.phase.set(Phase::Ready);
-                },
-                std::time::Duration::from_millis(900),
-            );
+            let steps = groups
+                .iter()
+                .flat_map(|g| {
+                    let n = g.count.max(1);
+                    (0..n).map(move |i| (format!("{} {}/{n}", g.label, i + 1), g.bytes / n as f64))
+                })
+                .collect();
+            super::disk_job::simulate(steps, move || {
+                self.analysis.update(|a| {
+                    if let Some(a) = a {
+                        a.groups.retain(|g| !groups.iter().any(|x| x.id == g.id));
+                    }
+                });
+                self.picked.set(vec![]);
+                self.cleaned(o);
+            });
             return;
         }
         let c = match super::config::need() {
             Ok(c) => c,
             Err(e) => {
+                super::disk_job::finish(0.0, 0, 0, None, false);
                 self.phase.set(Phase::Ready);
                 self.error.set(Some(e));
                 return;
             }
         };
+        let cats: Vec<(String, &'static str)> = cats
+            .iter()
+            .filter_map(|g| match &g.how {
+                How::Category(id) => Some((id.clone(), g.label)),
+                How::Targets(_) => None,
+            })
+            .collect();
         spawn_local(async move {
             let mut o = Outcome::default();
-            let targets: Vec<Target> = groups
-                .iter()
-                .filter_map(|g| match &g.how {
-                    How::Targets(t) => Some(t.clone()),
-                    How::Category(_) => None,
-                })
-                .flatten()
-                .collect();
             if !targets.is_empty() {
-                let res = c
-                    .storage_run_cleanup(
-                        serde_json::to_value(&targets).unwrap_or(Value::Null),
-                        Some(CLEAN_TIMEOUT_MS),
-                    )
-                    .await
-                    .map_err(err_text)
-                    .and_then(|v| {
-                        serde_json::from_value::<super::disk::RunResult>(v).map_err(err_text)
-                    });
-                match res {
+                match super::disk_job::run_targets(&c, &targets).await {
                     Ok(r) if r.error.is_none() => {
                         o.freed += r.bytes_freed;
                         o.removed += r.removed.len();
@@ -463,8 +473,8 @@ impl Cleaner {
                     Err(e) => o.failed.push(e),
                 }
             }
-            for g in &groups {
-                let How::Category(id) = &g.how else { continue };
+            for (id, label) in cats {
+                super::disk_job::set_current(Some(label.to_owned()));
                 let res = super::config::call(
                     &c,
                     "daemon.storage.clean.request",
@@ -475,18 +485,34 @@ impl Cleaner {
                 .await;
                 match res {
                     Ok(v) => {
-                        o.freed += v["bytesFreed"].as_f64().unwrap_or(0.0);
+                        let freed = v["bytesFreed"].as_f64().unwrap_or(0.0);
+                        o.freed += freed;
                         o.removed += v["removedCount"].as_f64().unwrap_or(0.0) as usize;
+                        super::disk_job::step(freed, true, None);
                     }
-                    Err(e) => o.failed.push(format!("{}: {e}", g.label)),
+                    Err(e) => {
+                        o.failed.push(format!("{label}: {e}"));
+                        super::disk_job::step(0.0, false, None);
+                    }
                 }
             }
-            self.outcome.try_set(Some(o));
-            self.phase.try_set(Phase::Ready);
-            let s = super::disk::store();
-            s.load_status();
+            self.cleaned(o);
+            super::disk::store().load_status();
             self.analyse();
         });
+    }
+
+    fn cleaned(self, o: Outcome) {
+        let all_failed = o.removed == 0 && !o.failed.is_empty();
+        super::disk_job::finish(
+            o.freed,
+            o.removed,
+            o.failed.len(),
+            all_failed.then(|| o.failed.join(" · ")),
+            true,
+        );
+        self.outcome.try_set(Some(o));
+        self.phase.try_set(Phase::Ready);
     }
 }
 
