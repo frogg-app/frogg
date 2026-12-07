@@ -1,9 +1,9 @@
 ---
-name: visual-feedback-loop
+name: feedback-loop
 description: Run a before/after visual review loop for UI work. Render before/after screenshots, publish them on a review page with a per-item feedback chat, and give each reviewer feedback thread its own cache-efficient agent, a native fork of a warm templated base session. Use when asked to "set up a review page", "render before/after", "let the reviewer comment on renders", "spawn an agent per feedback item", or when changing the review-page server, page, worker or base/fork lifecycle.
 ---
 
-# Visual feedback loop
+# Feedback loop
 
 Reviewers comment on before/after renders on a public page. Each comment thread gets its own agent, which makes the fix, re-renders and replies in the thread.
 
@@ -23,8 +23,8 @@ Reviewers comment on before/after renders on a public page. Each comment thread 
 ## Install
 
 ```bash
-cp .claude/skills/visual-feedback-loop/vfl.env.example ~/vfl.env   # fill in the values
-.claude/skills/visual-feedback-loop/scripts/install.sh ~/vfl.env --page --units
+cp .claude/skills/feedback-loop/vfl.env.example ~/vfl.env   # fill in the values
+.claude/skills/feedback-loop/scripts/install.sh ~/vfl.env --page --units
 install -m600 /dev/stdin $VFL_ROOT/feedback-pass <<< "<passphrase>"  # never commit it
 systemctl --user enable --now review-page review-page-feedback review-page-tunnel
 ```

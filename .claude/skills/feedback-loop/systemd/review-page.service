@@ -1,5 +1,5 @@
 [Unit]
-Description=Visual feedback loop: review page server (:@VFL_PORT@)
+Description=Feedback loop: review page server (:@VFL_PORT@)
 [Service]
 WorkingDirectory=@VFL_ROOT@
 ExecStart=/usr/bin/node tools/server.mjs

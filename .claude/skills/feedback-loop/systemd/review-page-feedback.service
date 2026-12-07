@@ -1,5 +1,5 @@
 [Unit]
-Description=Visual feedback loop: feedback listener (forks one agent per thread)
+Description=Feedback loop: feedback listener (forks one agent per thread)
 After=review-page.service
 [Service]
 WorkingDirectory=@VFL_ROOT@

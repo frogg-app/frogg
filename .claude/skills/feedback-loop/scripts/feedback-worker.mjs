@@ -21,6 +21,8 @@ const fbSet = (...a) => run("python3", [`${TOOLS}/feedback.py`, "state", ...a], 
 const fwd = id => run("python3", [`${TOOLS}/feedback.py`, "forwarded", id], { env: ENV });
 const short = id => String(id).slice(0, 8);
 let lastActivity = 0;
+const SERVER_ID = E.VFL_SERVER_ID || (() => { try { return fs.readFileSync(path.join(os.homedir(), ".frogg/server-id"), "utf8").trim() } catch { return "" } })();
+const sessionLink = id => SERVER_ID ? `https://frogg.app/open/h/${SERVER_ID}/agent/${id}` : `agent ${id}`;
 
 async function agentStatus(id) {
   const r = await run("frogg", ["agent", "inspect", id, "--json", ...HOSTARG], { timeout: 30e3 });
@@ -39,7 +41,7 @@ function conversation(f) {
 // Rules and conventions live in the base rundown; these prompts carry only the item.
 function firstPrompt(item, f) {
   const renders = (item.renders || []).map(r => `- ${r.caption || "(no caption)"}: before=${r.before || "-"} after=${r.after || "-"}`).join("\n") || "- none yet";
-  return `Your item: #${item.id} "${item.title}" (area: ${item.area || "n/a"}), feedback id ${f.id} (branch feedback/${item.id}-${f.id}). Your agent id: {{AGENT_ID}} (for your Discord link, rule 7).
+  return `Your item: #${item.id} "${item.title}" (area: ${item.area || "n/a"}), feedback id ${f.id} (branch feedback/${item.id}-${f.id}). Your session link (for your Discord line, rule 7): ${sessionLink("{{AGENT_ID}}")}
 
 Item notes: ${item.notes || "(none)"}
 Current renders:
@@ -53,7 +55,7 @@ const followPrompt = (item, f, agentId) => `[NEW] reviewer reply on your thread 
 
 ${conversation(f)}
 
-Same rules as before. Your agent id for the Discord link: ${agentId}.`;
+Same rules as before. Your session link for the Discord line: ${sessionLink(agentId)}.`;
 
 let busy = false, again = false;
 async function tick() {
