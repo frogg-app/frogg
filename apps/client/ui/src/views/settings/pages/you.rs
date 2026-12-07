@@ -353,7 +353,8 @@ pub fn ChatComposer() -> impl IntoView {
         </Section>
         <Section title="Transcript">
             <Row label="Tool calls"><PrefSeg key="toolCalls" options=&[("full", "Full detail"), ("summary", "Summary")] /></Row>
-            <Row label="Expand reasoning"><PrefToggle key="expandReasoning" /></Row>
+            <Row label="Expand reasoning" hint="Thinking starts open; off clamps it to 3 lines"><PrefToggle key="expandReasoning" /></Row>
+            <ReasoningOverrides />
             <Row label="Sender in solo chats" hint="Show the device each message came from, even when only you are in the chat"><PrefToggle key="senderInSolo" /></Row>
         </Section>
         <Section title="Links and files from chat">
@@ -892,4 +893,24 @@ pub fn DesignOptions() -> impl IntoView {
             </Block>
         </Section>
     }
+}
+
+/// Per-provider override of "Expand reasoning" (#145).
+#[component]
+fn ReasoningOverrides() -> impl IntoView {
+    let prefs = crate::state::get().prefs;
+    crate::state::prefs::REASONING_PROVIDERS
+        .iter()
+        .map(|&p| {
+            view! {
+                <Row label=format!("Reasoning · {}", crate::views::chat::provider_label(p))>
+                    <Seg
+                        options=opts(&[("", "Default"), ("open", "Expanded"), ("closed", "Collapsed")])
+                        value=Signal::derive(move || prefs.reasoning_override(p))
+                        on_change=Callback::new(move |v: String| prefs.set_reasoning_override(p, &v))
+                    />
+                </Row>
+            }
+        })
+        .collect_view()
 }
