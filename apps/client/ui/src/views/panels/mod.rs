@@ -11,6 +11,7 @@ pub mod prs;
 pub mod scm;
 pub mod search;
 pub mod storage;
+pub mod storage_clean;
 pub mod tasks;
 pub mod terminals;
 pub mod usage;
