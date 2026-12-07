@@ -52,6 +52,11 @@ op 7 (reconnect) and op 9 (invalid session), re-identifies on 4007/4009, and bac
 minute between attempts. A bad token (4004) is fatal until the settings change. Saving a new token
 or channel in the UI reconnects.
 
+Only the configured channel and its threads count. Messages and clicks anywhere else are neither
+delivered nor acked, so another client sharing the bot (the plugin listener, a test sidecar) keeps
+its own channel. Threads are matched by the parents the session sees (GUILD_CREATE, THREAD_CREATE,
+THREAD_UPDATE, THREAD_LIST_SYNC), an interaction's own `channel.parent_id`, or the ledger.
+
 Every connect or resume runs one catch-up, so nothing posted while the service was down is lost.
 Ask clicks (INTERACTION_CREATE) are acked at once with a deferred update. The pick is then written
 onto the card (the picked button turns green with `ask:<i>:<username>`, the others are disabled,

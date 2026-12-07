@@ -23,6 +23,7 @@ pub mod prompt;
 pub mod read;
 pub mod reply;
 pub mod route;
+pub mod scope;
 pub mod serve;
 pub mod state;
 pub mod status;

@@ -181,6 +181,12 @@ impl Ctx {
     /// returns the answer for dispatch (`None` for anything else, or an ask it doesn't track).
     pub async fn on_interaction(&self, d: &Value) -> Option<Answer> {
         let c = parse(d)?;
+        // Not our channel: another client's click, left for it to answer.
+        let channel = self.channel().ok()?;
+        let state = self.store.load().ok();
+        if !crate::scope::interaction_in(&channel, d, state.as_ref()) {
+            return None;
+        }
         let allowed = &self.settings.allowed;
         if !allowed.is_empty() && !allowed.contains(&c.user_id) {
             let note = json!({ "type": CHANNEL_MESSAGE, "data": {

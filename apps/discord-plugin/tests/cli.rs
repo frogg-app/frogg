@@ -331,10 +331,48 @@ async fn serve_dispatches_gateway_events_and_serves_the_ui() {
     );
     assert_eq!(c.e.state()["asks"][&ask_id]["answered"], true);
 
+    // Another channel's click and message (the live listener's #frogg-app, say) are left alone:
+    // no ack, no run. A thread of the channel the ledger doesn't know yet still counts.
+    conn.dispatch(
+        5,
+        "INTERACTION_CREATE",
+        json!({
+            "id": "int-other", "token": "int-other-token", "type": 3, "channel_id": "777",
+            "channel": { "id": "777", "parent_id": "42" },
+            "data": { "custom_id": "ask:0", "component_type": 2 },
+            "member": { "user": { "id": PAZ, "username": "paz" } },
+            "message": c.e.d().get(&first, &ask_id),
+        }),
+    );
+    let mut other = msg("880", "777", PAZ, "not for triage");
+    other["guild_id"] = json!("42");
+    conn.dispatch(6, "MESSAGE_CREATE", other);
+    conn.dispatch(
+        7,
+        "THREAD_CREATE",
+        json!({ "id": "881", "parent_id": "777", "type": 11 }),
+    );
+    conn.dispatch(
+        8,
+        "MESSAGE_CREATE",
+        msg("882", "881", PAZ, "in a foreign thread"),
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(c
+        .e
+        .d()
+        .calls_to("POST", "/interactions/int-other/")
+        .is_empty());
+    assert_eq!(
+        after_runs(&http, &url, 3).await["status"]["runs"],
+        3,
+        "nothing ran"
+    );
+
     // Someone archives the thread in Discord.
     c.e.d().channel(&first).archived = true;
     conn.dispatch(
-        4,
+        9,
         "THREAD_UPDATE",
         json!({ "id": first, "parent_id": CHANNEL, "type": 11, "thread_metadata": { "archived": true } }),
     );
@@ -353,8 +391,8 @@ async fn serve_dispatches_gateway_events_and_serves_the_ui() {
     let resume = conn2.next().await;
     assert_eq!(resume["op"], 6);
     assert_eq!(resume["d"]["session_id"], "sess-1");
-    assert_eq!(resume["d"]["seq"], 4);
-    conn2.dispatch(5, "RESUMED", json!({}));
+    assert_eq!(resume["d"]["seq"], 9);
+    conn2.dispatch(10, "RESUMED", json!({}));
     let state = after_runs(&http, &url, 5).await;
     assert_eq!(state["status"]["lastReport"], json!(["nothing new"]));
     assert_eq!(channel_reads(&c.e), reads + 1);

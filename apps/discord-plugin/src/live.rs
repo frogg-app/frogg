@@ -21,7 +21,9 @@ use crate::ctx::Ctx;
 use crate::events::Carry;
 use crate::gateway::{self, Event};
 use crate::read::Answer;
+use crate::scope::Scope;
 use crate::serve::App;
+use crate::state::Store;
 
 const RETRY_MIN: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
@@ -61,9 +63,10 @@ impl App {
             self.set_gateway("connecting", false);
             let (etx, mut erx) = unbounded_channel();
             let mut gw = tokio::spawn(gateway::run(gateway::default_url(), token, etx));
+            let mut scope = Scope::new(s.channel_id.clone().unwrap_or_default());
             let pump = async {
                 while let Some(ev) = erx.recv().await {
-                    self.on_event(ev, &tx);
+                    self.on_event(ev, &tx, &mut scope);
                 }
             };
             tokio::select! {
@@ -82,7 +85,7 @@ impl App {
         }
     }
 
-    fn on_event(&self, ev: Event, tx: &UnboundedSender<Work>) {
+    fn on_event(&self, ev: Event, tx: &UnboundedSender<Work>, scope: &mut Scope) {
         match ev {
             Event::Ready { resumed, user } => {
                 self.set_gateway(
@@ -96,25 +99,38 @@ impl App {
                 let _ = tx.send(Work::CatchUp);
             }
             Event::Down(why) => self.set_gateway(format!("reconnecting: {why}"), false),
-            Event::Dispatch { t, d } => match t.as_str() {
-                "MESSAGE_CREATE" => {
-                    let _ = tx.send(Work::Message(d));
-                }
-                "THREAD_UPDATE" => {
-                    let _ = tx.send(Work::Thread(d));
-                }
-                // Acked off the worker: Discord wants the callback within 3 s.
-                "INTERACTION_CREATE" => {
-                    let ctx = self.ctx();
-                    let tx = tx.clone();
-                    tokio::spawn(async move {
-                        if let Some(a) = ctx.on_interaction(&d).await {
-                            let _ = tx.send(Work::Answer(a));
-                        }
-                    });
-                }
-                _ => {}
-            },
+            Event::Dispatch { t, d } => {
+                scope.observe(&t, &d);
+                self.on_dispatch(&t, d, tx, scope);
+            }
+        }
+    }
+
+    /// Hands a dispatch in the channel or its threads to the worker. Other channels' messages and
+    /// clicks are not ours: they are neither delivered nor acked.
+    fn on_dispatch(&self, t: &str, d: Value, tx: &UnboundedSender<Work>, scope: &Scope) {
+        let relevant = matches!(t, "MESSAGE_CREATE" | "THREAD_UPDATE" | "INTERACTION_CREATE");
+        if !relevant || !scope.admits(&d, || Store::new(&self.state_dir).load().ok()) {
+            return;
+        }
+        match t {
+            "MESSAGE_CREATE" => {
+                let _ = tx.send(Work::Message(d));
+            }
+            "THREAD_UPDATE" => {
+                let _ = tx.send(Work::Thread(d));
+            }
+            // Acked off the worker: Discord wants the callback within 3 s.
+            "INTERACTION_CREATE" => {
+                let ctx = self.ctx();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    if let Some(a) = ctx.on_interaction(&d).await {
+                        let _ = tx.send(Work::Answer(a));
+                    }
+                });
+            }
+            _ => {}
         }
     }
 

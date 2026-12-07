@@ -165,8 +165,18 @@ async fn an_ask_click_is_acked_recorded_on_the_card_and_routed_back() {
         .unwrap()
         .clone();
 
-    // Someone off the allowlist: a private note, the ask stays open.
+    // A click in another channel is another client's: not acked, not recorded.
     let card = e.d().get(&root, &ask_id);
+    let mut elsewhere = click("777", card.clone(), PAZ, "ask:1");
+    elsewhere["channel"] = json!({ "id": "777", "parent_id": "42" });
+    assert!(r.ctx.on_interaction(&elsewhere).await.is_none());
+    let mut foreign_thread = click("778", card.clone(), PAZ, "ask:1");
+    foreign_thread["channel"] = json!({ "id": "778", "parent_id": "999" });
+    assert!(r.ctx.on_interaction(&foreign_thread).await.is_none());
+    assert!(e.d().calls_to("POST", "/interactions/").is_empty());
+    assert_eq!(e.d().get(&root, &ask_id)["components"], card["components"]);
+
+    // Someone off the allowlist: a private note, the ask stays open.
     assert!(r
         .ctx
         .on_interaction(&click(&root, card.clone(), STRANGER, "ask:1"))
