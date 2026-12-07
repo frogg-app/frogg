@@ -1,0 +1,6 @@
+<resources>
+    <!-- KeepAliveService: the notification shown while host connections are held in the background. -->
+    <string name="keepalive_channel">Background connection</string>
+    <string name="keepalive_title">Staying connected</string>
+    <string name="keepalive_text">Your hosts stay connected for a short while after you leave the app.</string>
+</resources>

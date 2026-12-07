@@ -525,6 +525,64 @@ impl Connections {
         }
     }
 
+    fn pooled(&self) -> Vec<(String, DaemonClient)> {
+        POOL.with(|p| {
+            p.borrow()
+                .iter()
+                .map(|(id, x)| (id.clone(), x.client.clone()))
+                .collect()
+        })
+    }
+
+    /// Background grace ran out (`state::background`): closes every host's socket. Not a failure:
+    /// the links read as plainly offline, and [`Self::resume_all`] dials them again.
+    pub fn suspend_all(&self) {
+        for (id, client) in self.pooled() {
+            client.disconnect();
+            self.set_link(&id, |l| {
+                l.conn = Conn::Offline;
+                l.attempt = 0;
+                l.quick = 0;
+                l.paused = false;
+                l.error = None;
+            });
+        }
+    }
+
+    /// Back in the foreground: dials every host that isn't online now, skipping any backoff or
+    /// give-up. With `probe`, also pings the online ones and redials those that don't answer
+    /// (a socket the OS froze can still read as connected).
+    pub fn resume_all(&self, probe: bool) {
+        for (id, client) in self.pooled() {
+            if client.state() != ConnectionState::Connected {
+                self.redial_now(&id, &client);
+            } else if probe {
+                let this = *self;
+                spawn_local(async move {
+                    let probe_ms = Some(super::background::PROBE_TIMEOUT_MS);
+                    if client.measure_latency(probe_ms).await.is_err()
+                        && this.client_of(&id).is_some_and(|c| c.same_as(&client))
+                    {
+                        this.redial_now(&id, &client);
+                    }
+                });
+            }
+        }
+    }
+
+    fn redial_now(&self, host_id: &str, client: &DaemonClient) {
+        client.disconnect();
+        // Reset after the disconnect's own state event, so the dial isn't counted as a retry.
+        self.set_link(host_id, |l| {
+            l.conn = Conn::Connecting;
+            l.attempt = 0;
+            l.quick = 0;
+            l.paused = false;
+            l.error = None;
+        });
+        self.redial(host_id);
+    }
+
     fn on_event(&self, host_id: &str, event: &Event) {
         match event {
             Event::State(ConnectionState::Connecting) => self.set_link(host_id, |l| {
