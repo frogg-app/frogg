@@ -39,6 +39,7 @@ mod android_updates;
 mod apk;
 #[cfg(desktop)]
 mod desktop;
+mod keepalive;
 mod lan_scan;
 #[cfg(desktop)]
 mod ssh;
@@ -431,7 +432,9 @@ pub fn run() {
 
     #[cfg(target_os = "android")]
     {
-        builder = builder.plugin(android_updates::plugin());
+        builder = builder
+            .plugin(android_updates::plugin())
+            .plugin(keepalive::plugin());
     }
 
     // Scan to pair (#125): the UI calls `plugin:barcode-scanner|scan` (capabilities/mobile.json).
@@ -471,6 +474,7 @@ pub fn run() {
             update_install,
             update_state,
             update_download,
+            keepalive::background_keepalive,
             lan_scan::lan_scan,
             lan_scan::lan_scan_cancel,
             #[cfg(desktop)]

@@ -34,6 +34,7 @@ pub fn App() -> impl IntoView {
     crate::shell::back::install();
     crate::shell::keyboard::install();
     app.conn.start();
+    state::background::install(app.conn);
     crate::shell::toast::host_toasts(app);
     if let Some(route) = popout {
         return view! {
