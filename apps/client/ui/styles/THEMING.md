@@ -157,6 +157,8 @@ These class names are stable; theme CSS may target them. Behaviour never depends
 - Surfaces: `.tool`, `.composer-box`, `.set-card`, `.set-section-t`, `.pn`, `.pn-card`, `.sheet`, `.floating`, `.menu`, `.menu-item`
 - Controls: `.btn` with `.btn-solid`, `.btn-ghost`, `.btn-gradient`, `.btn-outline`, `.btn-tint`, `.btn-danger`, `.btn-bar`; `.input`, `.field-box`, `.seg`, `.seg-opt`, `.seg-pill`, `.chip`, `.chip-btn`, `.select`
 - Lists: `.srow`, `.srow2`, `.set-nav-item`, `.pn-row`, `.opt`
+- Menus (`MenuList` / `MenuRow`, every menu and popover): `.mlist`, `.mrow` (`.mrow-ico`, `.mrow-body`, `.mrow-desc`, `.mrow-check`), `.menu-sep`, `.menu-keys`; selects: `.select`, `.select-menu`, `.opt-head`, and `.model-menu` on the shared model picker
+- Checkbox and Switch: `.kcheck`, `.toggle`, `.toggle-knob`
 - Text: `.t-body`, `.t-display`, `.t-mono`, `.t-label`
 - Shapes: `.cut` (+ `.flip`, `.cut-stroke`) paints its fill from `--cut-bg` and stroke from `--cut-line`; the chamfer size is `--c`, the rounded radius `--cut-r`
 - Decoration: `.brackets`, `.ornament`
