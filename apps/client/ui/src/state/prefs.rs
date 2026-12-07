@@ -10,6 +10,12 @@ use super::storage;
 
 const KEY: &str = "frogg.next.prefs";
 const METER_DEFAULTS_V: u64 = 2;
+/// Bumped when reasoning started open by default (#145): drops the old saved `false`.
+const REASONING_DEFAULTS_V: u64 = 1;
+/// Providers with a per-provider reasoning override in Settings.
+pub const REASONING_PROVIDERS: &[&str] = &[
+    "claude", "codex", "gemini", "opencode", "copilot", "cursor", "amp",
+];
 
 fn ch(inbox: bool, desktop: bool, push: bool, _spoken: bool, sound: bool) -> Value {
     json!({ "inbox": inbox, "desktop": desktop, "push": push, "sound": sound })
@@ -28,7 +34,8 @@ pub fn defaults() -> Map<String, Value> {
         "headingReveal": "stagger",
         "busyEnter": "steer",
         "toolCalls": "full",
-        "expandReasoning": false,
+        "expandReasoning": true,
+        "reasoningByProvider": {},
         "senderInSolo": true,
         "serviceUrls": "ask",
         "prLinks": "tool",
@@ -108,6 +115,14 @@ fn load() -> Map<String, Value> {
             saved.remove(k);
         }
     }
+    if saved
+        .get("reasoningDefaultsV")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        < REASONING_DEFAULTS_V
+    {
+        saved.remove("expandReasoning");
+    }
     if let (Some(Value::Object(d)), Some(Value::Object(s))) =
         (prefs.get("deliver").cloned(), saved.remove("deliver"))
     {
@@ -130,6 +145,7 @@ impl Prefs {
         Effect::new(move |_| {
             let mut out = all.get();
             out.insert("meterDefaultsV".into(), json!(METER_DEFAULTS_V));
+            out.insert("reasoningDefaultsV".into(), json!(REASONING_DEFAULTS_V));
             storage::set_json(KEY, &out);
         });
         Self { all }
@@ -170,6 +186,42 @@ impl Prefs {
         self.all
             .with(|m| m.get(key).and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_default()
+    }
+
+    /// A provider's reasoning override: "open", "closed", or "" to follow the global toggle.
+    pub fn reasoning_override(&self, provider: &str) -> String {
+        self.all.with(|m| {
+            m.get("reasoningByProvider")
+                .and_then(|o| o.get(provider))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
+    pub fn set_reasoning_override(&self, provider: &str, v: &str) {
+        self.all.update(|m| {
+            let mut o = m
+                .get("reasoningByProvider")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if v.is_empty() {
+                o.remove(provider);
+            } else {
+                o.insert(provider.to_owned(), json!(v));
+            }
+            m.insert("reasoningByProvider".into(), Value::Object(o));
+        });
+    }
+
+    /// Whether reasoning starts expanded for this provider id.
+    pub fn reasoning_open(&self, provider: &str) -> bool {
+        match self.reasoning_override(provider).as_str() {
+            "open" => true,
+            "closed" => false,
+            _ => self.get::<bool>("expandReasoning"),
+        }
     }
 
     pub fn rail_pinned(&self) -> bool {

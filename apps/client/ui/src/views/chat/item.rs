@@ -127,11 +127,15 @@ pub fn TimelineItem(
         }
         .into_any(),
         "reasoning" => {
-            let open = RwSignal::new(
-                crate::state::get()
-                    .prefs
-                    .get_untracked::<bool>("expandReasoning"),
-            );
+            // The row gets the provider's display label; map it back to its id for the override.
+            let label = provider.get_untracked();
+            let id = crate::state::prefs::REASONING_PROVIDERS
+                .iter()
+                .find(|p| super::provider_label(p) == label)
+                .copied()
+                .unwrap_or("");
+            let prefs = crate::state::get().prefs;
+            let open = RwSignal::new(untrack(|| prefs.reasoning_open(id)));
             view! {
                 <button
                     class="tl-reasoning"
