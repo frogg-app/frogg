@@ -215,7 +215,18 @@ pub fn UsageMeter(session: Memo<Option<Session>>, place: UsagePlace) -> impl Int
             Tone::of(sp, warn, crit),
             Tone::of(wp, warn, crit),
         );
-        let worst = tones.0.worst(tones.1).worst(tones.2);
+        // Any window near its limit (a per-model weekly, say) alerts the whole meter, even when
+        // only the 5-hour and weekly gauges are drawn.
+        let others = lim
+            .as_ref()
+            .and_then(|l| l.usage.as_ref())
+            .map(|p| {
+                p.windows
+                    .iter()
+                    .fold(Tone::None, |t, w| t.worst(Tone::of(w.used(), warn, crit)))
+            })
+            .unwrap_or(Tone::None);
+        let worst = tones.0.worst(tones.1).worst(tones.2).worst(others);
         let mut aria = vec![ctx.map_or("context unknown".to_owned(), |p| {
             format!("context {}%", p.round())
         })];
@@ -366,7 +377,7 @@ pub fn UsageMeter(session: Memo<Option<Session>>, place: UsagePlace) -> impl Int
                         on_close=Callback::new(move |_| open.set(false))
                         up=place == UsagePlace::Composer
                         align_right=place == UsagePlace::Header
-                        min_width=280.0
+                        min_width=320.0
                         sheet_on_phone=true
                         class="menu um-floating"
                     >

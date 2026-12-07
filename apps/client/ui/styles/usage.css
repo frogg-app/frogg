@@ -176,9 +176,6 @@
 .chat.phone .um-btn {
   gap: 6px;
 }
-.chat.phone .um-label {
-  display: none;
-}
 
 /* The detail popover. */
 .um-floating {
@@ -222,8 +219,9 @@
 }
 .um-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
-  gap: 6px 12px;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px 10px;
 }
 .um-stat {
   display: flex;
