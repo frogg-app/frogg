@@ -252,6 +252,17 @@ async function step(page: Page, name: string, body: () => Promise<void>) {
   if (problems.length) throw new Error(`errors during "${name}"`);
 }
 
+/** A session row, opening the drawer first when the layout keeps the list in one (focus). */
+async function sessionRow(page: Page, title: string) {
+  const row = page.locator(".srow2").filter({ hasText: title }).filter({ visible: true });
+  if (!(await row.count())) {
+    const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
+    if (await toggle.count()) await toggle.first().click();
+  }
+  await row.first().waitFor({ timeout: STEP_TIMEOUT });
+  return row.first();
+}
+
 /** A rail tool, or the phone tab bar's equivalent. */
 async function openTool(page: Page, label: string) {
   const direct = page.locator(`[aria-label="${label}"]`);
@@ -379,13 +390,13 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     // A cold start, so the session opens from the list rather than staying mounted.
     await page.reload();
     await openTool(page, "Sessions");
-    await page.locator(".srow2").filter({ hasText: title }).first().click();
+    await (await sessionRow(page, title)).click();
     await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
   });
 
   await step(page, "popout window", async () => {
     // The row menu pops the session into its own window, which shows only its chat.
-    await page.locator(".srow2").filter({ hasText: title }).first().click({ button: "right" });
+    await (await sessionRow(page, title)).click({ button: "right" });
     const [win] = await Promise.all([
       page.context().waitForEvent("page"),
       page.getByText("Open in new window", { exact: true }).click(),
@@ -552,7 +563,7 @@ async function phone(page: Page, url: string, title: string) {
     await page.getByText(title, { exact: true }).first().waitFor({ timeout: STEP_TIMEOUT });
   });
   await step(page, "phone session", async () => {
-    await page.locator(".srow2").filter({ hasText: title }).first().click();
+    await (await sessionRow(page, title)).click();
     await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
     await page.getByRole("button", { name: "Back", exact: true }).first().click();
   });
