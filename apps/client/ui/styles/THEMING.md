@@ -94,7 +94,18 @@ picked one in Settings → Appearance. It sets the spacing scale `--sp-1` … `-
 ## Component variants (`look.components`)
 
 Each becomes `data-<attribute>` on `<html>`. Target them as `:root[data-button="ghost"] .btn`.
-The first value is the Bracket default (Material, Graphite, Blue Tech).
+The first value is the Bracket default (`Components::BRACKET`). Every built-in theme departs from
+it somewhere (a test checks this):
+
+- Material (both schemes): `shape: pill`, `card: raised`, `tabs: segmented`, `chip: outline`,
+  `row-hover: wash`; buttons stay `filled`.
+- Graphite (both schemes): `button: hairline`, `tabs: underline`, `chip: outline`,
+  `tool-row: compact`, density `compact`; shapes stay `cut`.
+- Blue Tech: the Bracket HUD as is, plus `select-menu: cards`.
+- Clean and Claude: see `CLEAN_LOOK` / `CLAUDE_LOOK` in `src/theme/themes.rs`.
+
+`button: hairline` under `shape: cut` draws its ring along the chamfer (`.cut-stroke` polygon),
+not as a square inset shadow.
 
 | Attribute       | Values                                 | Styles                                                     |
 | --------------- | -------------------------------------- | ---------------------------------------------------------- |

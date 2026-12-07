@@ -47,6 +47,44 @@ const LABEL_TINT: Pairs = &[
     ("blue", "#7ba1d5"),
 ];
 
+/// Material 3 structure over the Bracket defaults: pill controls, segmented tabs, raised cards,
+/// outlined assist chips and a wash state layer on rows. Primary actions stay filled.
+const MATERIAL_LOOK: Look = Look {
+    components: Components {
+        shape: Shape::Pill,
+        card: CardVariant::Raised,
+        tabs: TabsVariant::Segmented,
+        chip: ChipVariant::Outline,
+        row_hover: RowHover::Wash,
+        ..Components::BRACKET
+    },
+    ..Look::BRACKET
+};
+
+/// Graphite is the quiet Bracket: cut shapes kept, but hairline buttons and outline chips,
+/// underline tabs, compact tool rows and a compact rhythm.
+const GRAPHITE_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        tabs: TabsVariant::Underline,
+        chip: ChipVariant::Outline,
+        tool_row: ToolRow::Compact,
+        ..Components::BRACKET
+    },
+    density: Density::Compact,
+    ..Look::BRACKET
+};
+
+/// Blue Tech is the Bracket HUD itself: cut shapes, filled gradient buttons, boxed tools and
+/// author heads stay; model options read as titled cards, like a HUD readout.
+const BLUE_TECH_LOOK: Look = Look {
+    components: Components {
+        select_menu: SelectMenu::Cards,
+        ..Components::BRACKET
+    },
+    ..Look::BRACKET
+};
+
 pub const GRAPHITE: ThemeDef = ThemeDef {
     id: "graphite",
     label: "High Tech",
@@ -113,7 +151,7 @@ pub const GRAPHITE: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
-    look: Look::BRACKET,
+    look: GRAPHITE_LOOK,
 };
 
 pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
@@ -196,7 +234,7 @@ pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
-    look: Look::BRACKET,
+    look: GRAPHITE_LOOK,
 };
 
 /// Shape, type and depth of the Material themes: rounded, flat, no glow or gradients.
@@ -380,7 +418,7 @@ pub const MATERIAL: ThemeDef = ThemeDef {
     ],
     tokens: MATERIAL_TOKENS,
     css: MATERIAL_CSS,
-    look: Look::BRACKET,
+    look: MATERIAL_LOOK,
 };
 
 pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
@@ -424,7 +462,7 @@ pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: MATERIAL_LIGHT_TOKENS,
     css: MATERIAL_CSS,
-    look: Look::BRACKET,
+    look: MATERIAL_LOOK,
 };
 
 pub const BLUE_TECH: ThemeDef = ThemeDef {
@@ -502,7 +540,7 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
-    look: Look::BRACKET,
+    look: BLUE_TECH_LOOK,
 };
 
 /// Shape, type and depth shared by Clean and Claude: rounded, flat, no glow, no gradients,
@@ -1337,6 +1375,9 @@ mod tests {
         assert_eq!(CLEAN.look.layouts[0], "rail");
         assert_eq!(CLAUDE.look.layouts[0], "sidebar");
         assert_eq!(MATERIAL.look.layouts[0], "classic");
+        for t in [GRAPHITE, GRAPHITE_LIGHT, MATERIAL_LIGHT, BLUE_TECH] {
+            assert_eq!(t.look.layouts[0], "classic", "{}", t.id);
+        }
     }
 
     fn lum(hex: &str) -> f64 {
@@ -1362,6 +1403,18 @@ mod tests {
                     assert!(ratio >= 4.5, "{} {fg} on {bg}: {ratio:.2}", t.id);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn builtin_looks_differ_from_bracket() {
+        for t in THEMES {
+            assert_ne!(
+                t.look.components,
+                Components::BRACKET,
+                "{} uses the Bracket defaults unchanged",
+                t.id
+            );
         }
     }
 }
