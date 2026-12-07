@@ -21,6 +21,11 @@ Everything else lives in [AGENTS.md](AGENTS.md).
   reimplement `apps/ui` changes in `apps/ui-next`. Never `release:sync-main` or merge one line
   into the other. See `docs/plans/split-main-and-main-next.md`.
 
+## Subagents
+
+Every subagent or spawned Frogg agent runs Opus 5.5 at **low** effort (`thinkingOptionId: "low"`), always, unless the user asks for another
+level for that agent. Brief subagents with the same rule.
+
 ## Replies
 
 Be terse. Use a few short bullets: the outcome first, then any action the user must take. No
