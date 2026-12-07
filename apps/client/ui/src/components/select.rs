@@ -1,9 +1,11 @@
 //! A dropdown select (ui-next `Select.tsx`): a field showing the current option and a
-//! popover list; options can carry a hint line.
+//! popover list; options can carry a hint line. Themes pick the trigger look with
+//! `data-select` (field / chip / inline-text) and the menu look with `data-select-menu`
+//! (list / cards) and `data-menu` (group headings and key footer when `grouped`).
 
 use leptos::prelude::*;
 
-use super::{Floating, Ico, Icon};
+use super::{Check, Floating, Ico, Icon, MenuHead, MenuKeys, MenuRow};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectOption {
@@ -52,7 +54,19 @@ pub fn Select(
     /// highlight, Enter picks it, Escape closes; at most [`MAX_ROWS`] rows render.
     #[prop(optional)]
     searchable: bool,
+    /// Group headings: `(index of the first option in the group, heading)`.
+    #[prop(optional)]
+    sections: Vec<(usize, String)>,
+    /// Arrow keys and Enter work without a search box, and a key hint footer is rendered
+    /// (themes show it with `data-menu="grouped"`).
+    #[prop(optional)]
+    keys: bool,
+    /// Extra class on the popover (e.g. `model-menu`).
+    #[prop(optional, into)]
+    menu_class: String,
 ) -> impl IntoView {
+    let sections = StoredValue::new(sections);
+    let nav = searchable || keys;
     let open = RwSignal::new(false);
     let query = RwSignal::new(String::new());
     let active = RwSignal::new(0usize);
@@ -87,6 +101,35 @@ pub fn Select(
         open.set(false);
         on_change.run(v);
     };
+    // Without a search box to type in, the list takes the arrow keys while open.
+    let keys_handle = window_event_listener(leptos::ev::keydown, move |e| {
+        if !keys || searchable || !open.get_untracked() {
+            return;
+        }
+        let n = untrack(shown).0.len();
+        match e.key().as_str() {
+            "ArrowDown" if n > 0 => {
+                e.prevent_default();
+                active.update(|a| *a = (*a + 1) % n);
+            }
+            "ArrowUp" if n > 0 => {
+                e.prevent_default();
+                active.update(|a| *a = (*a + n - 1) % n);
+            }
+            "Enter" => {
+                e.prevent_default();
+                let hit = untrack(shown)
+                    .0
+                    .get(active.get_untracked())
+                    .map(|o| o.value.clone());
+                if let Some(v) = hit {
+                    pick(v);
+                }
+            }
+            _ => {}
+        }
+    });
+    on_cleanup(move || keys_handle.remove());
     view! {
         <div class="select-wrap">
             <button
@@ -103,7 +146,7 @@ pub fn Select(
                 </span>
                 <Icon ico=Ico::ChevronDown size=14.0 />
             </button>
-            <Floating open=open on_close=Callback::new(move |_| open.set(false)) class="select-menu">
+            <Floating open=open on_close=Callback::new(move |_| open.set(false)) class=format!("select-menu {menu_class}")>
                 {searchable.then(|| view! {
                     <input
                         class="select-search field-box"
@@ -151,30 +194,37 @@ pub fn Select(
                         let (rows, total) = shown();
                         let more = total.saturating_sub(rows.len());
                         let cur = value.get_untracked();
+                        // Headings only for the unfiltered list.
+                        let heads = if query.with(|q| q.trim().is_empty()) {
+                            sections.get_value()
+                        } else {
+                            Vec::new()
+                        };
                         let list = rows
                             .into_iter()
                             .enumerate()
                             .map(|(i, o)| {
                                 let v = o.value.clone();
                                 let on = o.value == cur;
+                                let head = heads
+                                    .iter()
+                                    .find(|(at, _)| *at == i)
+                                    .map(|(_, h)| view! { <MenuHead text=h.clone() class="opt-head" /> });
                                 view! {
-                                    <button
+                                    {head}
+                                    <MenuRow
+                                        title=o.label.clone()
+                                        desc=o.hint.clone()
+                                        mono=mono
+                                        check=Check::Trail
+                                        check_size=14.0
+                                        selected=on
+                                        active=Signal::derive(move || nav && active.get() == i)
                                         class="opt"
-                                        class:on=on
-                                        class:active=move || searchable && active.get() == i
                                         role="option"
-                                        aria-selected=if on { "true" } else { "false" }
-                                        on:mouseenter=move |_| active.set(i)
-                                        on:click=move |_| pick(v.clone())
-                                    >
-                                        <span class="opt-body">
-                                            <span class=if mono { "opt-label t-mono" } else { "opt-label" }>
-                                                {o.label.clone()}
-                                            </span>
-                                            {o.hint.clone().map(|h| view! { <span class="opt-hint">{h}</span> })}
-                                        </span>
-                                        {on.then(|| view! { <Icon ico=Ico::Check size=14.0 class="opt-check" /> })}
-                                    </button>
+                                        on_hover=Callback::new(move |_| active.set(i))
+                                        on_press=Callback::new(move |_| pick(v.clone()))
+                                    />
                                 }
                             })
                             .collect_view();
@@ -182,11 +232,51 @@ pub fn Select(
                             {list}
                             {(searchable && total == 0).then(|| view! { <div class="opt-more">"No matches"</div> })}
                             {(more > 0).then(|| view! { <div class="opt-more">{format!("{more} more · type to filter")}</div> })}
+                            {keys.then(|| view! { <MenuKeys /> })}
                         }
                     }}
                 </div>
             </Floating>
         </div>
+    }
+}
+
+/// Models above this count get a search box in the model picker.
+pub const MODEL_SEARCH_AT: usize = 12;
+
+/// The one model picker (composer chip, clean-cut dialog, new session): models grouped under
+/// their provider, each with its description when the provider gives one. Every theme gets the
+/// same DOM; `data-menu` / `data-select-menu` decide whether headings, descriptions as cards and
+/// the key footer show.
+#[component]
+pub fn ModelPicker(
+    /// `(provider label, its models)`; option `hint` is the model's description.
+    groups: Vec<(String, Vec<SelectOption>)>,
+    #[prop(into)] value: Signal<String>,
+    on_change: Callback<String>,
+    #[prop(optional, into)] placeholder: String,
+    #[prop(optional)] chip: bool,
+) -> impl IntoView {
+    let mut options = Vec::new();
+    let mut sections = Vec::new();
+    for (g, ms) in groups {
+        sections.push((options.len(), g));
+        options.extend(ms);
+    }
+    let searchable = options.len() > MODEL_SEARCH_AT;
+    view! {
+        <Select
+            options=options
+            value=value
+            on_change=on_change
+            placeholder=placeholder
+            mono=true
+            chip=chip
+            searchable=searchable
+            sections=sections
+            keys=true
+            menu_class="model-menu"
+        />
     }
 }
 

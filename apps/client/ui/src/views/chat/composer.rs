@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 
 use super::chips::{AccountChip, ProviderChip};
 use super::{client_or_toast, composer_size, session_menu, session_state, toast_err};
-use crate::components::{Ico, Icon, Select, SelectOption};
+use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption};
 use crate::native::PickedFile;
 use crate::shell::toast::ToastKind;
 use crate::state::timeline::{sent, Entry};
@@ -1206,13 +1206,13 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
             options.insert(0, SelectOption::new(shown.clone(), shown.clone()));
         }
         let id = a.id.clone();
+        let group = crate::state::config::provider_label(&a.provider);
         Some(view! {
-            <Select
-                options=options
+            <ModelPicker
+                groups=vec![(group, options)]
                 value=shown
                 placeholder="default model"
                 chip=true
-                mono=true
                 on_change=Callback::new(move |v: String| {
                     let Some(c) = client_or_toast() else { return };
                     let id = id.clone();

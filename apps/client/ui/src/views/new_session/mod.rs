@@ -14,7 +14,9 @@ use leptos::task::spawn_local;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::components::{use_presence, Button, ButtonKind, Ico, Icon, Seg, Select, SelectOption};
+use crate::components::{
+    use_presence, Button, ButtonKind, Ico, Icon, ModelPicker, Seg, Select, SelectOption,
+};
 use crate::native::{self, PickedFile};
 use crate::state::projects::{self, build, conv, err, Project};
 use crate::state::sessions::provider_label;
@@ -1768,7 +1770,7 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
         view! {
             <Show when=move || !model_options().is_empty()>
                 <div class="ns-select" style=format!("width:{}", width(170))>
-                    {move || view! { <Select options=model_options() value=opt_signal(f.model) on_change=opt_set(f.model) mono=true /> }}
+                    {move || view! { <ModelPicker groups=vec![(f.entry().map(|e| e.name()).unwrap_or_default(), model_options())] value=opt_signal(f.model) on_change=opt_set(f.model) /> }}
                 </div>
             </Show>
         }
@@ -1911,7 +1913,7 @@ fn AgentChips(f: Form) -> impl IntoView {
         </div>
         <Show when=move || !models().is_empty()>
             <div class="ns-chip-sel model" title="Model">
-                {move || view! { <Select options=models() value=opt_signal(f.model) on_change=opt_set(f.model) mono=true chip=true /> }}
+                {move || view! { <ModelPicker groups=vec![(f.entry().map(|e| e.name()).unwrap_or_default(), models())] value=opt_signal(f.model) on_change=opt_set(f.model) chip=true /> }}
             </div>
         </Show>
         <Show when=move || !modes().is_empty()>

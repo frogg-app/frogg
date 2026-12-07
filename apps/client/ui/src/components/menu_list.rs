@@ -75,6 +75,7 @@ pub fn MenuRow(
     #[prop(optional_no_strip)] desc: Option<String>,
     #[prop(optional_no_strip)] hint: Option<String>,
     #[prop(optional)] check: Check,
+    #[prop(default = 13.0)] check_size: f64,
     #[prop(optional)] selected: bool,
     #[prop(optional, into)] active: Signal<bool>,
     #[prop(optional)] danger: bool,
@@ -84,7 +85,6 @@ pub fn MenuRow(
     #[prop(optional, into)] role: Option<&'static str>,
     #[prop(optional)] on_hover: Option<Callback<()>>,
 ) -> impl IntoView {
-    let check_size = 13.0;
     view! {
         <button
             class=format!("menu-item mrow {class}")
