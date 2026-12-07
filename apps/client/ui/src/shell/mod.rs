@@ -19,5 +19,6 @@ pub mod status_bar;
 pub mod title_bar;
 pub mod toast;
 pub mod tools;
+pub mod usage_meter;
 
 pub use layout::Shell;

@@ -53,6 +53,10 @@ variant!(
 );
 variant!(Prose { Sans = "sans", Serif = "serif" } default Sans);
 variant!(ToolRow { Boxed = "boxed", Line = "line", Compact = "compact" } default Boxed);
+variant!(
+    /// The usage meter's gauges: rings or short bars.
+    Meter { Rings = "rings", Bars = "bars" } default Rings
+);
 
 /// One choice per component; each becomes `data-<attr>` on `<html>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +75,7 @@ pub struct Components {
     pub author: Author,
     pub prose: Prose,
     pub tool_row: ToolRow,
+    pub meter: Meter,
 }
 
 impl Components {
@@ -90,10 +95,11 @@ impl Components {
         author: Author::Head,
         prose: Prose::Sans,
         tool_row: ToolRow::Boxed,
+        meter: Meter::Rings,
     };
 
     /// `(attribute, value)` for every component, attribute without the `data-` prefix.
-    pub fn attrs(&self) -> [(&'static str, &'static str); 14] {
+    pub fn attrs(&self) -> [(&'static str, &'static str); 15] {
         [
             ("button", self.button.as_str()),
             ("shape", self.shape.as_str()),
@@ -109,6 +115,7 @@ impl Components {
             ("author", self.author.as_str()),
             ("prose", self.prose.as_str()),
             ("tool-row", self.tool_row.as_str()),
+            ("meter", self.meter.as_str()),
         ]
     }
 
@@ -141,6 +148,7 @@ impl Components {
             "author" => put!(author, Author),
             "prose" => put!(prose, Prose),
             "tool-row" | "toolRow" => put!(tool_row, ToolRow),
+            "meter" => put!(meter, Meter),
             _ => false,
         }
     }

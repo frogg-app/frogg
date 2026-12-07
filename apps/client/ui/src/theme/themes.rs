@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::look::{
-    Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle,
+    Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle, Meter,
     MsgAssistant, MsgUser, Prose, RowHover, SelectMenu, SelectVariant, Shape, TabsVariant, ToolRow,
 };
 
@@ -645,6 +645,7 @@ const CLEAN_LOOK: Look = Look {
         author: Author::None,
         prose: Prose::Sans,
         tool_row: ToolRow::Line,
+        meter: Meter::Bars,
     },
     density: Density::Comfortable,
     layouts: &[
@@ -791,6 +792,7 @@ const CLAUDE_LOOK: Look = Look {
         author: Author::None,
         prose: Prose::Serif,
         tool_row: ToolRow::Compact,
+        meter: Meter::Rings,
     },
     density: Density::Comfortable,
     layouts: &[
