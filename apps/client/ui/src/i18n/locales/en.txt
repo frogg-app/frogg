@@ -24,3 +24,13 @@ rail.keep_open = Keep rail open
 menu.all_tools = All tools
 menu.close = Close menu
 palette.go_to = Go to
+
+# Session deep links
+deeplink.unpaired.title = Host not paired on this device
+deeplink.unpaired.detail = This session link is for a host this device hasn't paired. Pair it, then open the link again.
+deeplink.pair = Pair host
+deeplink.missing.title = Session not available
+deeplink.missing.detail = The session doesn't exist on that host, or this device has no access to it.
+deeplink.offline.title = Host not reachable
+deeplink.offline.detail = The session's host didn't connect. Check it's online, then retry.
+deeplink.retry = Retry

@@ -24,3 +24,13 @@ rail.keep_open = レールを開いたままにする
 menu.all_tools = すべてのツール
 menu.close = メニューを閉じる
 palette.go_to = 移動
+
+# Session deep links
+deeplink.unpaired.title = このデバイスでペアリングされていないホスト
+deeplink.unpaired.detail = このセッションリンクは、このデバイスでペアリングしていないホストのものです。ペアリングしてからリンクを開き直してください。
+deeplink.pair = ホストをペアリング
+deeplink.missing.title = セッションを利用できません
+deeplink.missing.detail = そのホストにセッションが存在しないか、このデバイスにアクセス権がありません。
+deeplink.offline.title = ホストに接続できません
+deeplink.offline.detail = セッションのホストに接続できませんでした。オンラインか確認して再試行してください。
+deeplink.retry = 再試行

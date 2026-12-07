@@ -754,7 +754,12 @@ pub fn SessionList() -> impl IntoView {
 }
 
 fn section_key(s: &Section) -> (String, String, usize, Vec<(String, String)>) {
-    (s.key.clone(), s.name.clone(), s.count, s.groups.iter().map(group_key).collect())
+    (
+        s.key.clone(),
+        s.name.clone(),
+        s.count,
+        s.groups.iter().map(group_key).collect(),
+    )
 }
 
 fn group_key(g: &Group) -> (String, String) {

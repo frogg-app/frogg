@@ -196,6 +196,11 @@ impl Agents {
             .with(|m| m.get(host_id).and_then(|s| s.get(agent_id)).cloned())
     }
 
+    /// Whether a session list arrived for `host_id` on its current connection (untracked).
+    pub fn loaded_untracked(&self, host_id: &str) -> bool {
+        self.by_host.with_untracked(|m| m.contains_key(host_id))
+    }
+
     /// `get` for event handlers, component setup and tasks (no tracking context).
     pub fn get_untracked(&self, host_id: &str, agent_id: &str) -> Option<Session> {
         self.by_host

@@ -426,6 +426,17 @@ impl Connections {
         }
     }
 
+    /// Opens a connection to a saved host without making it active (a deep link checking it
+    /// first); a host already pooled keeps its connection.
+    pub fn ensure_dialed(&self, host_id: &str) {
+        if self.client_of(host_id).is_some() {
+            return;
+        }
+        if let Some(host) = self.hosts.find_untracked(host_id) {
+            self.open(&host);
+        }
+    }
+
     /// One immediate dial of an offline host, for a user picking it (New Agent's host select)
     /// rather than opening Hosts. Adds no loop: a host that stopped retrying stays stopped when
     /// this dial fails too, and one still backing off keeps the core's schedule. Returns whether
@@ -441,7 +452,7 @@ impl Connections {
         true
     }
 
-    fn link_untracked(&self, host_id: &str) -> Link {
+    pub fn link_untracked(&self, host_id: &str) -> Link {
         self.links
             .with_untracked(|l| l.get(host_id).cloned())
             .unwrap_or_default()

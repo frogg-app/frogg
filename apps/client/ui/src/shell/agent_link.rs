@@ -1,0 +1,147 @@
+//! Session deep links (`frogg://h/<serverId>/agent/<agentId>`, or the site's
+//! `https://frogg.app/open/h/…` form). The session opens only once its host answers with it; a
+//! host this device hasn't paired, an agent it can't see, or a host that never connects leaves
+//! the user where they were with a toast saying which.
+
+use std::time::Duration;
+
+use leptos::prelude::*;
+
+use crate::i18n::t;
+use crate::shell::toast::{Toast, ToastKind};
+use crate::state::{AppState, Conn};
+
+/// How long a saved host may take to connect and list its sessions.
+const WAIT: Duration = Duration::from_secs(15);
+const TICK: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub server_id: String,
+    pub agent_id: String,
+}
+
+/// The target of a session link; None for any other url.
+pub fn parse(url: &str) -> Option<Target> {
+    let url = url.trim();
+    let rest = ["frogg://h/", "frogg-next://h/", "https://frogg.app/open/h/"]
+        .iter()
+        .find_map(|p| url.strip_prefix(p))?;
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let [server, "agent", agent] = parts.as_slice() else {
+        return None;
+    };
+    let server_id = decode(server)?;
+    let agent_id = decode(agent)?;
+    (!server_id.is_empty() && !agent_id.is_empty()).then_some(Target {
+        server_id,
+        agent_id,
+    })
+}
+
+fn decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().map(|s| s.trim().to_owned())
+}
+
+/// Opens the linked session, or warns and stays put.
+pub fn open(app: AppState, target: Target) {
+    let host = app.hosts.hosts.with_untracked(|hs| {
+        hs.iter()
+            .find(|h| h.server_id.as_deref() == Some(target.server_id.as_str()))
+            .map(|h| h.id.clone())
+    });
+    let Some(host_id) = host else {
+        app.toasts.push(
+            Toast::new(ToastKind::Error, t("deeplink.unpaired.title"))
+                .detail(t("deeplink.unpaired.detail"))
+                .action(t("deeplink.pair"), move || {
+                    app.ui.host_sheet_open.set(true);
+                }),
+        );
+        return;
+    };
+    if app.conn.link_untracked(&host_id).paused {
+        app.conn.retry_once(&host_id);
+    }
+    app.conn.ensure_dialed(&host_id);
+    let tries = (WAIT.as_millis() / TICK.as_millis()) as u32;
+    wait(app, host_id, target, tries);
+}
+
+fn wait(app: AppState, host_id: String, target: Target, tries: u32) {
+    let ready = app.conn.link_untracked(&host_id).conn == Conn::Online
+        && app.agents.loaded_untracked(&host_id);
+    if ready {
+        if app
+            .agents
+            .get_untracked(&host_id, &target.agent_id)
+            .is_some()
+        {
+            app.conn.activate(&host_id);
+            app.ui.open_chat(target.agent_id);
+        } else {
+            app.toasts.push(
+                Toast::new(ToastKind::Error, t("deeplink.missing.title"))
+                    .detail(t("deeplink.missing.detail")),
+            );
+        }
+        return;
+    }
+    if tries == 0 {
+        app.toasts.push(
+            Toast::new(ToastKind::Error, t("deeplink.offline.title"))
+                .detail(t("deeplink.offline.detail"))
+                .action(t("deeplink.retry"), move || {
+                    open(app, target.clone());
+                }),
+        );
+        return;
+    }
+    set_timeout(move || wait(app, host_id, target, tries - 1), TICK);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tg(s: &str, a: &str) -> Option<Target> {
+        Some(Target {
+            server_id: s.into(),
+            agent_id: a.into(),
+        })
+    }
+
+    #[test]
+    fn parses_session_links() {
+        assert_eq!(parse("frogg://h/srv/agent/ag1"), tg("srv", "ag1"));
+        assert_eq!(
+            parse("https://frogg.app/open/h/srv/agent/ag1"),
+            tg("srv", "ag1")
+        );
+        assert_eq!(parse("frogg://h/s%20v/agent/a"), tg("s v", "a"));
+    }
+
+    #[test]
+    fn rejects_other_links() {
+        assert_eq!(parse("frogg://pair#offer=x"), None);
+        assert_eq!(parse("frogg://h/srv/agent/"), None);
+        assert_eq!(parse("frogg://h/srv/x/ag"), None);
+        assert_eq!(parse("frogg://h/srv/agent/a?x=1"), None);
+    }
+}

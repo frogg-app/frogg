@@ -1,6 +1,7 @@
 //! The app shell (ui-next `app/index.tsx`, Rail, StatusBar, PhoneTabs, Palette, toasts):
 //! layouts per form factor, navigation chrome and the overlays every screen shares.
 
+pub mod agent_link;
 pub mod back;
 pub mod crash;
 pub mod home;
