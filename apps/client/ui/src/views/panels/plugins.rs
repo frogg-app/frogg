@@ -12,7 +12,7 @@ use crate::shell::panel_head::PanelHead;
 use crate::state::checkout::online;
 use crate::state::{self};
 
-fn val<T: Serialize>(r: frogg_client_core::Result<T>) -> Result<Value, String> {
+pub(crate) fn val<T: Serialize>(r: frogg_client_core::Result<T>) -> Result<Value, String> {
     let v = r
         .map_err(|e| e.to_string())
         .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))?;
@@ -1073,6 +1073,7 @@ pub fn init_plugin_themes() {
                 return;
             };
             app.theme.set_contributed(&contributed_themes(&v));
+            crate::state::plugin_contrib::store().set(crate::state::plugin_contrib::parse(&v));
         });
     };
     Effect::new(
@@ -1093,7 +1094,10 @@ pub fn init_plugin_themes() {
                     }
                     reload();
                 }
-                None if had.is_some() => app.theme.set_contributed(&[]),
+                None if had.is_some() => {
+                    app.theme.set_contributed(&[]);
+                    crate::state::plugin_contrib::store().set(Default::default());
+                }
                 None => {}
             }
             client

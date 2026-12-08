@@ -1023,6 +1023,7 @@ pub fn Composer(
                         .into_any()
                     }}
                     <span class="spacer"></span>
+                    <PluginComposerActions session=session />
                     <super::dictation::Dictation text=text />
                     <button
                         class="icon-btn composer-expand"
@@ -1087,6 +1088,42 @@ pub fn Composer(
                 </div>
             </div>
         </div>
+    }
+}
+
+/// Plugin composer buttons (`contributes.composerActions`, #187): each calls its plugin RPC
+/// with `{ agentId, cwd }` (null when the composer has no agent, e.g. Home).
+#[component]
+fn PluginComposerActions(session: Memo<Option<Session>>) -> impl IntoView {
+    use crate::state::plugin_contrib as pc;
+    move || {
+        pc::store()
+            .get()
+            .composer_actions
+            .into_iter()
+            .map(|c| {
+                let title = format!("{} ({})", c.title, c.plugin_id);
+                let label = c.title.clone();
+                view! {
+                    <button
+                        class="chip-btn composer-plugin-action"
+                        title=title
+                        aria-label=c.title.clone()
+                        on:click=move |_| {
+                            let s = session.get_untracked();
+                            let p = pc::params(
+                                s.as_ref().map(|s| s.agent.id.as_str()),
+                                s.as_ref().map(|s| s.agent.cwd.as_str()),
+                            );
+                            pc::invoke(&c, p)
+                        }
+                    >
+                        <Icon ico=Ico::Puzzle size=12.0 />
+                        <span class="chip-t">{label}</span>
+                    </button>
+                }
+            })
+            .collect_view()
     }
 }
 
