@@ -8,8 +8,12 @@ import { isPlatform } from "../src/test-utils/platform.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
 import { crashRestartDelayMs } from "./supervisor.js";
 
-const repoRoot = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
-const supervisorPath = fileURLToPath(new URL("./supervisor.ts", import.meta.url));
+const repoRoot = path.resolve(
+  fileURLToPath(new URL("../../..", import.meta.url))
+);
+const supervisorPath = fileURLToPath(
+  new URL("./supervisor.ts", import.meta.url)
+);
 
 function isProcessRunning(pid: number): boolean {
   try {
@@ -42,7 +46,9 @@ async function runSupervisorFixture(options: {
   await writeFile(
     runnerPath,
     `
-      import { runSupervisor } from ${JSON.stringify(pathToFileURL(supervisorPath).href)};
+      import { runSupervisor } from ${JSON.stringify(
+        pathToFileURL(supervisorPath).href
+      )};
 
       runSupervisor({
         name: "TestSupervisor",
@@ -52,13 +58,17 @@ async function runSupervisorFixture(options: {
         workerEnv: process.env,
         workerExecArgv: [],
         restartOnCrash: ${JSON.stringify(options.restartOnCrash ?? false)},
-        ${options.crashBackoff ? `crashBackoff: ${JSON.stringify(options.crashBackoff)},` : ""}
+        ${
+          options.crashBackoff
+            ? `crashBackoff: ${JSON.stringify(options.crashBackoff)},`
+            : ""
+        }
         logFile: {
           path: ${JSON.stringify(logPath)},
           rotate: { maxSize: "1m", maxFiles: 2 },
         },
       });
-    `,
+    `
   );
 
   const startedAt = Date.now();
@@ -99,7 +109,14 @@ async function runSupervisorFixture(options: {
   });
 
   const log = await readFile(logPath, "utf8");
-  return { code, signal, elapsedMs: Date.now() - startedAt, log, stdout, stderr };
+  return {
+    code,
+    signal,
+    elapsedMs: Date.now() - startedAt,
+    log,
+    stdout,
+    stderr,
+  };
 }
 
 describe("supervisor durable logging", () => {
@@ -128,7 +145,7 @@ describe("supervisor durable logging", () => {
       {
         FROGG_LOG_ROTATE_SIZE: "200m",
         FROGG_LOG_ROTATE_COUNT: "12",
-      },
+      }
     );
 
     expect(logFile).toEqual({
@@ -145,7 +162,7 @@ describe("supervisor durable logging", () => {
       {
         FROGG_LOG_ROTATE_SIZE: "50m",
         FROGG_LOG_ROTATE_COUNT: "8",
-      },
+      }
     );
 
     expect(logFile).toEqual({
@@ -199,7 +216,9 @@ describe("supervisor durable logging", () => {
     expect(result.signal).toBeNull();
     expect(result.log).toContain('"msg":"Worker requested shutdown"');
     expect(result.log).toContain('"reason":"client_shutdown_rpc"');
-    expect(result.log).toContain('"msg":"Supervisor requesting graceful worker shutdown"');
+    expect(result.log).toContain(
+      '"msg":"Supervisor requesting graceful worker shutdown"'
+    );
     expect(result.log).toContain('"workerPid":');
   });
 
@@ -232,7 +251,7 @@ describe("supervisor durable logging", () => {
 
     const descendantPid = Number.parseInt(
       result.stdout.match(/DESCENDANT_PID=(\d+)/)?.[1] ?? "",
-      10,
+      10
     );
     expect(Number.isInteger(descendantPid)).toBe(true);
 
@@ -271,8 +290,12 @@ describe("supervisor durable logging", () => {
     expect(result.code).toBe(0);
     expect(result.signal).toBeNull();
     expect(result.log).toContain('"reason":"silent_worker_test_complete"');
-    expect(result.log).not.toContain('"reason":"unexpected_silent_worker_restart"');
-    expect(result.log).not.toContain('"msg":"Worker heartbeat timed out; restarting worker"');
+    expect(result.log).not.toContain(
+      '"reason":"unexpected_silent_worker_restart"'
+    );
+    expect(result.log).not.toContain(
+      '"msg":"Worker heartbeat timed out; restarting worker"'
+    );
   }, 25_000);
 
   test("forces shutdown when a worker ignores the graceful shutdown request", async () => {
@@ -288,7 +311,7 @@ describe("supervisor durable logging", () => {
     expect(result.signal).toBeNull();
     expect(result.log).toContain('"reason":"stalled_worker_shutdown"');
     expect(result.log).toContain(
-      '"msg":"Worker did not exit after graceful shutdown request; forcing process tree kill"',
+      '"msg":"Worker did not exit after graceful shutdown request; forcing process tree kill"'
     );
   }, 20_000);
 
@@ -328,7 +351,7 @@ describe("supervisor durable logging", () => {
       expect(result.log).toContain('"reason":"stdio_descendant"');
       expect(result.log).toContain("Restarting worker");
     },
-    7_000,
+    7_000
   );
 
   // POSIX-only: Windows reports the worker self-kill as an exit code, not SIGKILL.
@@ -346,20 +369,22 @@ describe("supervisor durable logging", () => {
       expect(result.log).toContain('"msg":"Worker exited"');
       expect(result.log).toContain('"signal":"SIGKILL"');
       expect(result.log).toContain("Supervisor exiting");
-    },
+    }
   );
 });
 
 describe("supervisor crash backoff", () => {
   test("doubles the restart delay per consecutive crash up to the cap", () => {
     const backoff = { initialMs: 1000, maxMs: 30_000 };
-    expect([1, 2, 3, 4, 5, 6, 7].map((n) => crashRestartDelayMs(n, backoff))).toEqual([
-      1000, 2000, 4000, 8000, 16000, 30000, 30000,
-    ]);
+    expect(
+      [1, 2, 3, 4, 5, 6, 7].map((n) => crashRestartDelayMs(n, backoff))
+    ).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
   });
 
   test("backs off a worker that cannot bind and logs who holds the port", async () => {
-    const counterDir = await mkdtemp(path.join(tmpdir(), "frogg-supervisor-crash-"));
+    const counterDir = await mkdtemp(
+      path.join(tmpdir(), "frogg-supervisor-crash-")
+    );
     const counter = path.join(counterDir, "count");
     const result = await runSupervisorFixture({
       restartOnCrash: true,
@@ -367,7 +392,9 @@ describe("supervisor crash backoff", () => {
       workerSource: `
         import { readFileSync, writeFileSync } from "node:fs";
         let n = 0;
-        try { n = Number(readFileSync(${JSON.stringify(counter)}, "utf8")); } catch {}
+        try { n = Number(readFileSync(${JSON.stringify(
+          counter
+        )}, "utf8")); } catch {}
         writeFileSync(${JSON.stringify(counter)}, String(n + 1));
         if (n >= 3) process.exit(0);
         process.send?.({
@@ -382,8 +409,34 @@ describe("supervisor crash backoff", () => {
     expect(result.code).toBe(0);
     // 150 + 300 + 300 ms of backoff across three crashes.
     expect(result.elapsedMs).toBeGreaterThanOrEqual(700);
-    expect(result.stderr).toContain("port 9999 is already in use by pid 42 (node)");
+    expect(result.stderr).toContain(
+      "port 9999 is already in use by pid 42 (node)"
+    );
     expect(result.stderr).toContain("Restarting worker in 0.3s (attempt 3)");
     expect(result.log).toContain('"msg":"Worker could not listen"');
+  });
+
+  test("restarts a worker that exits after a stray SIGTERM (#155)", async () => {
+    const counterDir = await mkdtemp(
+      path.join(tmpdir(), "frogg-supervisor-sigterm-")
+    );
+    const counter = path.join(counterDir, "count");
+    const result = await runSupervisorFixture({
+      restartOnCrash: true,
+      crashBackoff: { initialMs: 50, maxMs: 50 },
+      workerSource: `
+        import { readFileSync, writeFileSync } from "node:fs";
+        let n = 0;
+        try { n = Number(readFileSync(${JSON.stringify(
+          counter
+        )}, "utf8")); } catch {}
+        writeFileSync(${JSON.stringify(counter)}, String(n + 1));
+        if (n >= 1) process.exit(0);
+        process.exit(143);
+      `,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain("Restarting worker in");
   });
 });
