@@ -895,7 +895,8 @@ pub fn DesignOptions() -> impl IntoView {
     }
 }
 
-/// Per-provider override of "Expand reasoning" (#145).
+/// Per-provider override of "Expand reasoning" (#145): shows the effective state, so an
+/// untouched provider reads Expanded while the global toggle is on.
 #[component]
 fn ReasoningOverrides() -> impl IntoView {
     let prefs = crate::state::get().prefs;
@@ -905,8 +906,8 @@ fn ReasoningOverrides() -> impl IntoView {
             view! {
                 <Row label=format!("Reasoning · {}", crate::views::chat::provider_label(p))>
                     <Seg
-                        options=opts(&[("", "Default"), ("open", "Expanded"), ("closed", "Collapsed")])
-                        value=Signal::derive(move || prefs.reasoning_override(p))
+                        options=opts(&[("open", "Expanded"), ("closed", "Collapsed")])
+                        value=Signal::derive(move || if prefs.reasoning_open(p) { "open".to_owned() } else { "closed".to_owned() })
                         on_change=Callback::new(move |v: String| prefs.set_reasoning_override(p, &v))
                     />
                 </Row>
