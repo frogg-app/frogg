@@ -3703,9 +3703,22 @@ export const ListCommandsRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const PushProviderSchema = z.enum(["expo", "fcm", "apns"]);
+
+/** Which agent events a device wants pushed. Omitted fields keep their defaults. */
+export const PushPreferencesSchema = z.object({
+  finished: z.boolean().optional(),
+  permission: z.boolean().optional(),
+  error: z.boolean().optional(),
+  mutedAgentIds: z.array(z.string()).optional(),
+});
+
 export const RegisterPushTokenMessageSchema = z.object({
   type: z.literal("register_push_token"),
   token: z.string(),
+  // COMPAT(pushPreferences): optional; older clients send only `token` (Expo, defaults).
+  provider: PushProviderSchema.optional(),
+  preferences: PushPreferencesSchema.optional(),
 });
 
 export const PushUnregisterRequestSchema = z.object({
@@ -4713,6 +4726,8 @@ export const ServerInfoStatusPayloadSchema = z
         relayEndpointConfig: z.boolean().optional(),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: z.boolean().optional(),
+        // COMPAT(pushPreferences): register_push_token accepts provider + preferences.
+        pushPreferences: z.boolean().optional(),
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: z.boolean().optional(),
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
@@ -9596,6 +9611,8 @@ export type ClientHeartbeatMessage = z.infer<typeof ClientHeartbeatMessageSchema
 export type ListCommandsRequest = z.infer<typeof ListCommandsRequestSchema>;
 export type ListCommandsResponse = z.infer<typeof ListCommandsResponseSchema>;
 export type RegisterPushTokenMessage = z.infer<typeof RegisterPushTokenMessageSchema>;
+export type PushProvider = z.infer<typeof PushProviderSchema>;
+export type PushPreferences = z.infer<typeof PushPreferencesSchema>;
 export type PushUnregisterRequest = z.infer<typeof PushUnregisterRequestSchema>;
 export type PushUnregisterResponse = z.infer<typeof PushUnregisterResponseSchema>;
 export type NotificationAudioRequest = z.infer<typeof NotificationAudioRequestSchema>;
