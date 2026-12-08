@@ -416,6 +416,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
         ("labels", "Labels"),
     ]);
     let titles = opts(&[("title", "Title"), ("branch", "Branch")]);
+    let plugin_modes = opts(&[("group", "Group"), ("hide", "Hide"), ("inline", "Inline")]);
     let sorts = vec![
         SelectOption::new("state", "Attention first"),
         SelectOption::new("recent", "Recent activity"),
@@ -484,6 +485,14 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                 <Toggle
                     value=Signal::derive(move || l.prefs.with(|p| p.by_host))
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.by_host = v))
+                />
+            </div>
+            <div class="pop-line">
+                <span>"Plugin sessions"</span>
+                <Seg
+                    options=plugin_modes.clone()
+                    value=Signal::derive(move || l.prefs.with(|p| p.plugins.clone()))
+                    on_change=Callback::new(move |v| l.prefs.update(|p| p.plugins = v))
                 />
             </div>
             <span class="t-label pop-head">"Show"</span>

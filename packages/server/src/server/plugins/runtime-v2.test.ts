@@ -192,6 +192,23 @@ describe("plugin API v2 runtime", () => {
     ]);
   });
 
+  it("stamps plugin-created agents with the owning plugin (#189)", async () => {
+    const { runtime, agents } = await start({
+      apiVersion: 2,
+      capabilities: ["rpc", "agent.manage"],
+      remoteControl: { on: true },
+      code: `export default (ctx) => {
+        ctx.rpc.handle("create", () =>
+          ctx.agents.create({ workspaceId: "w", provider: "claude", prompt: "x", actor: "a" }));
+      };`,
+    });
+    await runtime.call("create", {}, {});
+    expect(agents.create).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "w" }),
+      "plugin:fx.v2",
+    );
+  });
+
   it("gates sendMessage for v2 plugins only", async () => {
     const v1 = await start({
       apiVersion: 1,

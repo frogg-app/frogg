@@ -116,6 +116,12 @@ export function buildPluginPrompt(
   return blocks;
 }
 
+/**
+ * Reserved agent label the host stamps on plugin-created agents (`plugin:<id>`). Clients use it
+ * to group or hide plugin-owned sessions; plugins cannot set or spoof it.
+ */
+export const CREATED_BY_LABEL = "frogg.createdBy";
+
 /** At most 20 string labels, keys up to 64 chars and values up to 256. */
 export function sanitizeLabels(labels: Record<string, string>): Record<string, string> {
   if (!labels || typeof labels !== "object")
@@ -126,6 +132,8 @@ export function sanitizeLabels(labels: Record<string, string>): Record<string, s
   for (const [k, v] of entries) {
     if (typeof v !== "string" || !k || k.length > 64 || v.length > 256)
       throw new PluginServiceError("invalid_request", `Invalid label ${k}`);
+    if (k === CREATED_BY_LABEL)
+      throw new PluginServiceError("invalid_request", `Label ${k} is reserved for the host`);
     out[k] = v;
   }
   return out;
@@ -237,7 +245,7 @@ export function createPluginAgentBridge(deps: PluginAgentBridgeDependencies): Pl
         label: p.provider,
         available: p.available,
       })),
-    create: async (input) => {
+    create: async (input, owner) => {
       const workspace = deps.workspaces ? await deps.workspaces.get(input.workspaceId) : null;
       if (!workspace || workspace.archivedAt)
         throw new PluginServiceError("not_found", `No active workspace ${input.workspaceId}`);
@@ -254,7 +262,10 @@ export function createPluginAgentBridge(deps: PluginAgentBridgeDependencies): Pl
         {
           workspaceId: workspace.workspaceId,
           initialTitle: title,
-          ...(input.labels ? { labels: sanitizeLabels(input.labels) } : {}),
+          labels: {
+            ...(input.labels ? sanitizeLabels(input.labels) : {}),
+            [CREATED_BY_LABEL]: owner,
+          },
         },
       );
       await startCreatedAgentInitialPrompt({
