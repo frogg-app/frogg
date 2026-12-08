@@ -94,6 +94,19 @@ that agent's process. The daemon and every other provider keep the real `HOME`.
 | `FROGG_RELEASE_BASE`   | `https://github.com/frogg-app/frogg/releases`       | Download mirror (`<base>/download/v<version>/<asset>`) |
 | `FROGG_GITHUB_TOKEN`   |                                                   | Token for rate limits or a private repository. `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token` are tried after a 403/429 |
 
+## Daemon: mobile push
+
+The Frogg Next mobile app (Android, iOS) receives agent push notifications straight from the daemon. Without these, its pushes are dropped; the classic app's Expo push is unaffected.
+
+| Variable | Meaning |
+| -------- | ------- |
+| `FROGG_PUSH_FCM_SERVICE_ACCOUNT` | Path to a Firebase service-account JSON; enables Android push |
+| `FROGG_PUSH_APNS_KEY_PATH` | Path to the APNs auth key (`.p8`); enables iOS push with the three below |
+| `FROGG_PUSH_APNS_KEY_ID` | APNs key id |
+| `FROGG_PUSH_APNS_TEAM_ID` | Apple team id |
+| `FROGG_PUSH_APNS_TOPIC` | iOS bundle id |
+| `FROGG_PUSH_APNS_PRODUCTION` | `1` for the production APNs host; otherwise the sandbox |
+
 ## Daemon: voice and Companion
 
 | Variable                              | Meaning |
