@@ -16,12 +16,15 @@ struct Run {
 
 fn frame(r: Run) {
     request_animation_frame(move || {
-        if r.token.get_value() != r.mine {
+        // The owner may be gone (unmounted while frames were paused, e.g. a hidden window).
+        if r.token.try_get_value() != Some(r.mine) {
             return;
         }
         let t = ((js_sys::Date::now() - r.start) / MS).min(1.0);
         let k = 1.0 - (1.0 - t).powi(3);
-        r.shown.set(r.from + (r.to - r.from) * k);
+        if r.shown.try_set(r.from + (r.to - r.from) * k).is_some() {
+            return;
+        }
         if t < 1.0 {
             frame(r);
         }

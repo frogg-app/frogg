@@ -49,8 +49,8 @@ pub fn use_presence(open: Signal<bool>, exit_ms: u32) -> Presence {
             move || {
                 // The owner may be gone (navigated away mid-exit).
                 if generation.try_get_value() == Some(mine) {
-                    p.mounted.set(false);
-                    p.closing.set(false);
+                    let _ = p.mounted.try_set(false);
+                    let _ = p.closing.try_set(false);
                 }
             },
             Duration::from_millis(exit_ms as u64),

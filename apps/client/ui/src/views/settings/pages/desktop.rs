@@ -112,7 +112,12 @@ pub fn DesktopApp() -> impl IntoView {
     };
     let show_flash = move |m: &str| {
         flash.set(Some(m.to_owned()));
-        set_timeout(move || flash.set(None), std::time::Duration::from_secs(3));
+        set_timeout(
+            move || {
+                let _ = flash.try_set(None);
+            },
+            std::time::Duration::from_secs(3),
+        );
     };
 
     view! {
