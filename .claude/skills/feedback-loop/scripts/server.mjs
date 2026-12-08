@@ -3,6 +3,7 @@
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 import crypto from "node:crypto"; import { execFile } from "node:child_process";
 import { startActivity } from "./activity.mjs";
+import { createAuth } from "./auth.mjs";
 const ROOT = process.env.SITE_ROOT || "@VFL_ROOT@/site", PASSF = process.env.VFL_PASS_FILE || "@VFL_ROOT@/feedback-pass", TOOLS = process.env.VFL_TOOLS || "@VFL_ROOT@/tools";
 const PORT = +(process.env.PORT || @VFL_PORT@), HOST = process.env.HOST || "0.0.0.0";
 const MAX_TEXT = 4000, MAX_BODY = 16 * 1024;
@@ -10,6 +11,7 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".json": "application/json;
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml",
   ".css": "text/css", ".js": "text/javascript", ".txt": "text/plain; charset=utf-8", ".mp4": "video/mp4", ".webm": "video/webm" };
 const log = (...a) => console.log(new Date().toISOString(), ...a);
+const auth = createAuth({ root: ROOT, port: PORT, log, appName: () => { try { return process.env.APP_NAME || JSON.parse(fs.readFileSync(path.join(ROOT, "items.json"), "utf8")).appName || "@VFL_APP_NAME@" } catch { return process.env.APP_NAME || "@VFL_APP_NAME@" } } });
 
 // rate limits: per client, sliding window
 const hits = new Map();
@@ -92,7 +94,7 @@ function serveStatic(req, res) {
   });
 }
 
-function postFeedback(req, res) {
+function postFeedback(req, res, who) {
   const ip = clientIp(req);
   if (limited("post:" + ip, 6, 60e3) || limited("post-h:" + ip, 40, 3600e3) || limited("post-all", 120, 3600e3))
     return send(res, 429, { error: "Too many requests, try again in a minute." });
@@ -100,9 +102,9 @@ function postFeedback(req, res) {
   req.on("data", c => { size += c.length; if (size > MAX_BODY && !dead) { dead = true; send(res, 413, { error: "Too large." }); req.destroy() } else body += c });
   req.on("end", () => {
     if (dead) return;
-    if (!passOk(req.headers["x-feedback-pass"] || new URL(req.url, "http://x").searchParams.get("k"))) { markBad(ip); log("bad pass", ip); return send(res, 401, { error: "Wrong passphrase." }) }
+    if (!who && !passOk(req.headers["x-feedback-pass"] || new URL(req.url, "http://x").searchParams.get("k"))) { markBad(ip); log("bad pass", ip); return send(res, 401, { error: "Wrong passphrase." }) }
     let j; try { j = JSON.parse(body) } catch { return send(res, 400, { error: "Bad JSON." }) }
-    const itemId = String(j.itemId || "").slice(0, 20), text = String(j.text || "").replace(/\r\n/g, "\n").trim(), author = String(j.author || "").trim().slice(0, 60);
+    const itemId = String(j.itemId || "").slice(0, 20), text = String(j.text || "").replace(/\r\n/g, "\n").trim(), author = who || String(j.author || "").trim().slice(0, 60);
     const atts = checkAtts(j.attachments);
     if (!text && !atts.length) return send(res, 400, { error: "Empty feedback." });
     if (text.length > MAX_TEXT) return send(res, 400, { error: `Keep it under ${MAX_TEXT} characters.` });
@@ -121,6 +123,9 @@ const lockedOut = ip => (hits.get("bad:" + ip) || []).filter(x => Date.now() - x
 
 http.createServer((req, res) => {
   const u = req.url.split("?")[0];
+  if (auth.handle(req, res, u)) return;
+  const g = auth.gate(req, res, u); if (!g) return;
+  const who = g.email, remote = auth.enabled && !auth.isLocal(req);
   if (u === "/api/events" && req.method === "GET") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no", connection: "keep-alive" });
     res.write(":" + " ".repeat(4096) + "\nretry: 3000\n\n"); res.flushHeaders?.(); clients.add(res); push("items.json", [res]); push("feedback.json", [res]); push("activity.json", [res]);
@@ -139,7 +144,7 @@ http.createServer((req, res) => {
     if (limited("post:" + ip, 20, 60e3)) return send(res, 429, { error: "Too many requests." });
     let items = []; try { const d = JSON.parse(fs.readFileSync(path.join(ROOT, "items.json"), "utf8")); items = Array.isArray(d) ? d : d.items } catch {}
     if (!items.some(x => String(x.id) === dn[1])) return send(res, 404, { error: "Unknown item." });
-    execFile("python3", [path.join(TOOLS, "items.py"), "status", dn[1], "done", "marked done by reviewer"], { timeout: 10000, env: { ...process.env, FB_ACTOR: "reviewer", ITEMS_JSON: path.join(ROOT, "items.json") } }, err => {
+    execFile("python3", [path.join(TOOLS, "items.py"), "status", dn[1], "done", "marked done by reviewer"], { timeout: 10000, env: { ...process.env, FB_ACTOR: "reviewer", FB_ACTOR_EMAIL: who || "", ITEMS_JSON: path.join(ROOT, "items.json") } }, err => {
       if (err) return send(res, 500, { error: "Could not save." });
       log("done", dn[1], ip); send(res, 200, { ok: true }); push("items.json");
     });
@@ -149,7 +154,7 @@ http.createServer((req, res) => {
   if (la && req.method === "POST") {
     const ip = clientIp(req);
     if (limited("post:" + ip, 10, 60e3)) return send(res, 429, { error: "Too many requests." });
-    const env = { ...process.env, FB_ACTOR: "reviewer", FEEDBACK_JSON: path.join(ROOT, "feedback.json") };
+    const env = { ...process.env, FB_ACTOR: "reviewer", FB_ACTOR_EMAIL: who || "", FEEDBACK_JSON: path.join(ROOT, "feedback.json") };
     execFile("python3", [path.join(TOOLS, "feedback.py"), "decide", la[1], la[2] === "confirm" ? "confirmed" : "cancelled"], { timeout: 10000, env }, (err, out, eo) => {
       if (err) return send(res, /no action/.test(eo) ? 404 : 409, { error: String(eo || "").trim().slice(0, 120) || "Could not save." });
       log("lead action", la[1], la[2], ip); send(res, 200, { ok: true }); push("feedback.json");
@@ -160,7 +165,7 @@ http.createServer((req, res) => {
   if (ap && req.method === "POST") {
     const ip = clientIp(req);
     if (limited("post:" + ip, 10, 60e3)) return send(res, 429, { error: "Too many requests, try again in a minute." });
-    const env = { ...process.env, FB_ACTOR: "reviewer", FEEDBACK_JSON: path.join(ROOT, "feedback.json"), ITEMS_JSON: path.join(ROOT, "items.json") };
+    const env = { ...process.env, FB_ACTOR: "reviewer", FB_ACTOR_EMAIL: who || "", FEEDBACK_JSON: path.join(ROOT, "feedback.json"), ITEMS_JSON: path.join(ROOT, "items.json") };
     execFile("python3", [path.join(TOOLS, "feedback.py"), "approve", ap[1]], { timeout: 10000, env }, (err, out, eo) => {
       if (err) return send(res, /no feedback/.test(eo) ? 404 : 500, { error: /no feedback/.test(eo) ? "Unknown feedback." : "Could not save." });
       let e = {}; try { e = JSON.parse(out) } catch {}
@@ -178,7 +183,7 @@ http.createServer((req, res) => {
     req.on("end", () => {
       if (dead) return;
       let j; try { j = JSON.parse(body) } catch { return send(res, 400, { error: "Bad JSON." }) }
-      const role = j.role === "agent" ? "agent" : "reviewer", text = String(j.text || "").trim(), author = String(j.author || role).slice(0, 60);
+      const role = j.role === "agent" && !remote ? "agent" : "reviewer", text = String(j.text || "").trim(), author = (role === "reviewer" && who) || String(j.author || role).slice(0, 60);
       const atts = checkAtts(j.attachments);
       if (!text && !atts.length) return send(res, 400, { error: "Empty reply." });
       if (text.length > MAX_TEXT) return send(res, 400, { error: `Keep it under ${MAX_TEXT} characters.` });
@@ -192,12 +197,12 @@ http.createServer((req, res) => {
   if (u === "/api/feedback") {
     if (req.method !== "POST") return send(res, 405, { error: "POST only" });
     if (lockedOut(clientIp(req))) return send(res, 429, { error: "Too many wrong passphrases; try later." });
-    return postFeedback(req, res);
+    return postFeedback(req, res, who);
   }
   if (u === "/api/check-pass" && req.method === "POST") {
     const ip = clientIp(req);
     if (lockedOut(ip) || limited("chk:" + ip, 10, 60e3)) return send(res, 429, { error: "Too many attempts." });
-    const ok = passOk(req.headers["x-feedback-pass"]); if (!ok) markBad(ip);
+    const ok = !!who || passOk(req.headers["x-feedback-pass"]); if (!ok) markBad(ip);
     return send(res, ok ? 200 : 401, { ok });
   }
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405); return res.end() }

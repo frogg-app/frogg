@@ -328,6 +328,8 @@ function shot(it,r,ri,side){
 }
 let LINK='',APP='',SUB='',GHREPO='';
 function setBrand(app,sub){if(app)APP=app;if(sub!=null)SUB=sub;$('h1').textContent=APP||'Review';$('subt').textContent=SUB||'';$('subt').hidden=!SUB;document.title='Frogg FL'+(APP?' - '+APP:'')}
+fetch('api/me',{cache:'no-store'}).then(r=>r.json()).then(j=>{if(!j.gated||!j.email)return;const d=document.createElement('div');d.id='flWho';d.style.cssText='position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(12px + env(safe-area-inset-bottom));z-index:14;font-size:12px;color:var(--faint);background:var(--panel);border:1px solid var(--line2);border-radius:999px;padding:5px 12px';d.append(j.email+' · ');const a=document.createElement('a');a.href='auth/logout';a.textContent='Sign out';a.style.color='inherit';d.append(a);document.body.append(d)}).catch(()=>{});
+{const f0=window.fetch.bind(window);window.fetch=async(...a)=>{const r=await f0(...a);if(r.status===401&&r.headers.get('content-type')?.includes('json')){const j=await r.clone().json().catch(()=>({}));if(j.signIn)location.href=j.signIn}return r}}
 fetch('api/config',{cache:'no-store'}).then(r=>r.json()).then(j=>{LINK=j.agentLinkBase||'';GHREPO=j.ghRepo||'';setBrand(j.appName,j.subtitle);fsigReset()}).catch(()=>{});
 function fsigReset(){for(const k in fsig)delete fsig[k];for(const k in sig)sig[k]=sig[k]+'~';if(items.length)renderList()}
 const aUrl=id=>LINK&&id?LINK+encodeURIComponent(id):'';

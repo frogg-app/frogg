@@ -113,7 +113,9 @@ with open(F + '.lock', 'a') as lk:
         x, m = hit; act = m['action']
         if act['state'] != 'proposed': die(f'action already {act["state"]}')
         t = now(); act['state'] = a[1]; act['decidedAt'] = t
-        x['messages'].append({'role': 'reviewer', 'author': 'reviewer', 'text': f'{"Confirmed" if a[1] == "confirmed" else "Cancelled"} action {act["id"]}: {act["title"]}', 'at': t, 'forwarded': False, 'decision': {'id': act['id'], 'state': a[1]}})
+        who = os.environ.get('FB_ACTOR_EMAIL') or 'reviewer'
+        if who != 'reviewer': act['decidedBy'] = who
+        x['messages'].append({'role': 'reviewer', 'author': who, 'text': f'{"Confirmed" if a[1] == "confirmed" else "Cancelled"} action {act["id"]}: {act["title"]}', 'at': t, 'forwarded': False, 'decision': {'id': act['id'], 'state': a[1]}})
         out = {'entry': x['id'], 'action': act}
     elif cmd == 'action-state':
         hit = [m['action'] for x in fb for m in x.get('messages', []) if (m.get('action') or {}).get('id') == a[0]]
