@@ -4474,6 +4474,7 @@ export class AgentManager {
     this.recordAndDispatchTimelineItem(agent.id, event.item, event.provider, event.turnId);
     if (event.item.type === "user_message") {
       agent.lastUserMessageAt = new Date();
+      resetUsageOnClear(agent, event.item.text);
       this.emitState(agent);
     }
     flags.shouldDispatchEvent = false;
@@ -4763,6 +4764,7 @@ export class AgentManager {
     }
     this.touchUpdatedAt(agent);
     agent.lastUserMessageAt = new Date();
+    resetUsageOnClear(agent, submittedPromptText(prompt));
     const item: AgentTimelineItem = {
       type: "user_message",
       text: submittedPromptText(prompt),
@@ -5575,6 +5577,20 @@ export function commandMayHaveChangedExternalState(command: string): boolean {
     // ahead/behind counts can drift stale until the next refresh.
     /\bgit\s+fetch\b/.test(normalized)
   );
+}
+
+/**
+ * `/clear` starts a new provider session with an empty context, so nothing cached is
+ * re-billed on the next send. Reset usage like a clean cut so the context meter and
+ * the composer's stale-cache warning stop reporting the cleared conversation.
+ */
+function resetUsageOnClear(
+  agent: { lastUsage?: AgentUsage; lastUsageAt?: Date | null },
+  text: string | undefined,
+): void {
+  if (text?.trim() !== "/clear") return;
+  agent.lastUsage = { contextWindowUsedTokens: 0 };
+  agent.lastUsageAt = new Date();
 }
 
 /**

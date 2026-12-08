@@ -106,6 +106,10 @@ pub fn ComposerNotices(session: Memo<Option<Session>>) -> impl IntoView {
         let Some(last) = at("lastUsageAt").or_else(|| at("lastUserMessageAt")) else {
             return false;
         };
+        // Nothing cached to re-bill (e.g. right after /clear or a clean cut).
+        if a.raw.pointer("/lastUsage/contextWindowUsedTokens").and_then(Value::as_u64) == Some(0) {
+            return false;
+        }
         let settings = cfg.at("/cleanCut");
         idle_threshold_ms(&a.provider, settings.as_ref()).is_some_and(|ttl| now.get() - last > ttl)
     });
