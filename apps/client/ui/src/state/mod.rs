@@ -27,6 +27,7 @@ pub mod pairing;
 pub mod plugin_contrib;
 pub mod prefs;
 pub mod projects;
+pub mod push;
 pub mod scm;
 pub mod sessions;
 pub mod signin;

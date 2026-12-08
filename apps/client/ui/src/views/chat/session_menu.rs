@@ -312,6 +312,22 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                 .hint(hint),
             );
         }
+        if crate::state::push::provider().is_some() && app.prefs.flag("pushEnabled") {
+            let muted = crate::state::push::is_muted(&app.prefs, &id);
+            let mid = id.clone();
+            let prefs = app.prefs;
+            list.push(
+                MenuItem::new(if muted { "Unmute push" } else { "Mute push" }, move || {
+                    crate::state::push::set_muted(&prefs, &mid, !muted)
+                })
+                .icon(Ico::Bell)
+                .hint(if muted {
+                    "Push for this session again"
+                } else {
+                    "No push notifications from this session"
+                }),
+            );
+        }
         let cid = id.clone();
         list.push(
             MenuItem::new("Copy session ID", move || {

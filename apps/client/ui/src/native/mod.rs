@@ -580,6 +580,17 @@ pub async fn clipboard_read() -> Result<String, String> {
         .map_err(js_error)
 }
 
+/// This device's push token (FCM on Android; None elsewhere or without Firebase).
+pub async fn push_device_token() -> Option<String> {
+    if !is_tauri() {
+        return None;
+    }
+    invoke::<Option<String>>("push_device_token", ())
+        .await
+        .ok()
+        .flatten()
+}
+
 // ----- deep links -----------------------------------------------------------------------------
 
 /// Listens to a shell event for the app's lifetime; the callback gets the event payload.
@@ -620,7 +631,7 @@ pub fn share_text(url: &str) -> Option<String> {
         .filter(|t| !t.trim().is_empty())
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

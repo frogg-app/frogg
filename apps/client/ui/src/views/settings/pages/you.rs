@@ -671,6 +671,41 @@ pub fn Notifications() -> impl IntoView {
                 />
             </Row>
         </Section>
+        <PushSection />
+    }
+}
+
+/// Push from agents to this phone (state/push.rs): sent by the daemon even while the app is
+/// closed. Per-session muting lives in the session actions menu.
+#[component]
+fn PushSection() -> impl IntoView {
+    let prefs = crate::state::get().prefs;
+    let token = crate::state::push::token();
+    let hint = move || match (crate::state::push::provider(), token.and_then(|t| t.get())) {
+        (None, _) => "Available in the Android and iOS apps".to_owned(),
+        (Some(_), None) => "This build can't receive push (no push service configured)".to_owned(),
+        (Some(_), Some(_)) => {
+            "Hosts that support it notify this device while Frogg is closed".to_owned()
+        }
+    };
+    let muted = move || prefs.get::<Vec<String>>("pushMuted").len();
+    view! {
+        <Section title="Push notifications">
+            <Row label="Push from agents" hint=Signal::derive(hint)>
+                <PrefToggle key="pushEnabled" />
+            </Row>
+            <Show when=move || prefs.flag("pushEnabled")>
+                <Row label="Agent finished"><PrefToggle key="pushFinished" /></Row>
+                <Row label="Needs permission"><PrefToggle key="pushPermission" /></Row>
+                <Row label="Error"><PrefToggle key="pushError" /></Row>
+                <Show when=move || { muted() > 0 }>
+                    <Row label="Muted sessions" hint=Signal::derive(move || format!("{} muted from the session menu", muted()))>
+                        <Button kind=ButtonKind::Ghost label="Unmute all"
+                            on_press=Callback::new(move |_| prefs.set("pushMuted", Vec::<String>::new())) />
+                    </Row>
+                </Show>
+            </Show>
+        </Section>
     }
 }
 
