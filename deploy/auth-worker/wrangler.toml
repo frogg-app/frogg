@@ -1,0 +1,38 @@
+# The Frogg FL auth broker as a Cloudflare Worker (`auth.frogg.app`).
+#
+# Stateless: no bindings, no KV. OAuth state is HMAC-signed and the result is an
+# Ed25519-signed assertion handed back to the page server. Plain ESM, no build.
+#
+# Required secrets (wrangler secret put <NAME> --config deploy/auth-worker/wrangler.toml):
+#   AUTH_STATE_SECRET        random, >= 32 bytes (openssl rand -base64 48)
+#   AUTH_SIGNING_KEY         Ed25519 PKCS8 private key, PEM or base64 DER
+# Per provider (a provider is offered only when all of its secrets are set):
+#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+#   MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET
+#   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
+#   APPLE_CLIENT_ID (Services ID), APPLE_TEAM_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY (.p8 PEM)
+#
+# Deploy from the repository root:
+#   npx wrangler deploy --config deploy/auth-worker/wrangler.toml
+
+name = "frogg-auth-broker"
+main = "worker.mjs"
+compatibility_date = "2025-09-01"
+
+# No nodejs_compat: WebCrypto and fetch only.
+
+[observability]
+enabled = true
+
+[vars]
+# Must be the hostname people reach: it forms every provider redirect URI and
+# the assertion `iss`.
+AUTH_BASE_URL = "https://auth.frogg.app"
+# Set to "1" only on a test deployment: offers an unverified email form.
+# AUTH_DEV_PROVIDER = "1"
+
+# Needs owner approval before enabling: serves the hostname directly. Until
+# then, deploy on a *.workers.dev subdomain and set AUTH_BASE_URL to match.
+# [[routes]]
+# pattern = "auth.frogg.app/*"
+# zone_name = "frogg.app"
