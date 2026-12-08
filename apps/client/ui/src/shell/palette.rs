@@ -113,6 +113,23 @@ fn items(q: &str) -> Vec<Item> {
             run: Callback::new(move |_| ui.set_tool(id)),
         });
     }
+    // Plugin commands (`contributes.commands`, #187): each calls its plugin RPC with `{}`.
+    for c in crate::state::plugin_contrib::store()
+        .get_untracked()
+        .commands
+    {
+        list.push(Item {
+            id: format!("plugin-{}-{}", c.plugin_id, c.id),
+            group: "Plugins",
+            label: c.title.clone(),
+            hint: Some(c.description.clone().unwrap_or_else(|| c.plugin_id.clone())),
+            kbd: None,
+            glyph: None,
+            run: Callback::new(move |_| {
+                crate::state::plugin_contrib::invoke(&c, serde_json::json!({}))
+            }),
+        });
+    }
     // Settings pages and common boolean prefs (#138); see `views::settings::index`.
     use crate::views::settings::index;
     for p in index::visible_pages() {

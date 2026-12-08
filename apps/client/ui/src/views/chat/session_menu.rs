@@ -300,6 +300,18 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                     .hint("Bring back the cards you closed"),
             );
         }
+        // Plugin session actions (`contributes.sessionActions`, #187): `{ agentId, cwd }`.
+        for c in crate::state::plugin_contrib::store().get().session_actions {
+            let p = crate::state::plugin_contrib::params(Some(&id), Some(&a.cwd));
+            let hint = c.plugin_id.clone();
+            list.push(
+                MenuItem::new(c.title.clone(), move || {
+                    crate::state::plugin_contrib::invoke(&c, p.clone())
+                })
+                .icon(Ico::Puzzle)
+                .hint(hint),
+            );
+        }
         let cid = id.clone();
         list.push(
             MenuItem::new("Copy session ID", move || {
