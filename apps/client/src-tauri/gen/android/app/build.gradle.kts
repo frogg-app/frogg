@@ -13,7 +13,17 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Push (FCM): only with Firebase credentials. Without google-services.json the stub PushPlugin
+// (src/nofcm) is built and push_device_token answers None.
+val hasFirebase = file("google-services.json").exists()
+if (hasFirebase) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
+    sourceSets {
+        getByName("main").java.srcDir(if (hasFirebase) "src/fcm/java" else "src/nofcm/java")
+    }
     compileSdk = 36
     namespace = "app.frogg.next"
     defaultConfig {
@@ -92,6 +102,10 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    if (hasFirebase) {
+        implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+        implementation("com.google.firebase:firebase-messaging")
+    }
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
