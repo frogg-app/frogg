@@ -144,7 +144,7 @@ http.createServer((req, res) => {
     if (limited("post:" + ip, 20, 60e3)) return send(res, 429, { error: "Too many requests." });
     let items = []; try { const d = JSON.parse(fs.readFileSync(path.join(ROOT, "items.json"), "utf8")); items = Array.isArray(d) ? d : d.items } catch {}
     if (!items.some(x => String(x.id) === dn[1])) return send(res, 404, { error: "Unknown item." });
-    execFile("python3", [path.join(TOOLS, "items.py"), "status", dn[1], "done", "marked done by reviewer"], { timeout: 10000, env: { ...process.env, FB_ACTOR: "reviewer", FB_ACTOR_EMAIL: who || "", ITEMS_JSON: path.join(ROOT, "items.json") } }, err => {
+    execFile("python3", [path.join(TOOLS, "items.py"), "status", dn[1], "done", `marked done by ${who || "reviewer"}`], { timeout: 10000, env: { ...process.env, FB_ACTOR: "reviewer", FB_ACTOR_EMAIL: who || "", ITEMS_JSON: path.join(ROOT, "items.json") } }, err => {
       if (err) return send(res, 500, { error: "Could not save." });
       log("done", dn[1], ip); send(res, 200, { ok: true }); push("items.json");
     });
@@ -169,7 +169,7 @@ http.createServer((req, res) => {
     execFile("python3", [path.join(TOOLS, "feedback.py"), "approve", ap[1]], { timeout: 10000, env }, (err, out, eo) => {
       if (err) return send(res, /no feedback/.test(eo) ? 404 : 500, { error: /no feedback/.test(eo) ? "Unknown feedback." : "Could not save." });
       let e = {}; try { e = JSON.parse(out) } catch {}
-      if (e.itemId) execFile("python3", [path.join(TOOLS, "items.py"), "status", String(e.itemId), "done", "approved by reviewer"], { timeout: 10000, env }, () => push("items.json"));
+      if (e.itemId) execFile("python3", [path.join(TOOLS, "items.py"), "status", String(e.itemId), "done", `approved by ${who || "reviewer"}`], { timeout: 10000, env }, () => push("items.json"));
       log("approve", ap[1], ip); send(res, 200, { ok: true }); push("feedback.json");
     });
     return;

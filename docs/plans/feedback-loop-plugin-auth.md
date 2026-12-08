@@ -1,5 +1,10 @@
 # Feedback-loop plugin and sign-in gating
 
+> **Status: deferred.** The OAuth broker below is parked (to-do "feedback-loop plugin: real sign-in
+> (OAuth) before release"). Pages currently use dev username/password logins managed in the plugin:
+> scrypt hashes with a per-install salt in the plugin's settings data, copied to `<root>/auth/users.json`.
+> `deploy/auth-worker` is untested against real providers and not deployed.
+
 Goal: the feedback-loop skill becomes a Frogg plugin (`frogg.feedback-loop`, in `frogg-app/frogg-plugins`),
 and published review pages can require sign-in. Users never create OAuth clients.
 

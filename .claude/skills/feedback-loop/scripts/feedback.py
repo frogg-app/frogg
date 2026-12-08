@@ -71,6 +71,7 @@ with open(F + '.lock', 'a') as lk:
             msgs.append({'role': 'agent', 'author': 'status', 'status': 'in-review', 'text': 'In review' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
         elif a[1] == 'addressed':
             msgs.append({'role': 'reviewer' if REVIEWER else 'agent', 'author': 'status', 'status': 'addressed', 'text': ('Approved' if cmd == 'approve' else 'Addressed') + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
+            if cmd == 'approve' and os.environ.get('FB_ACTOR_EMAIL'): out['approvedBy'] = os.environ['FB_ACTOR_EMAIL']; msgs[-1]['by'] = out['approvedBy']; msgs[-1]['text'] += ' by ' + out['approvedBy']
         elif a[1] == 'failed':
             msgs.append({'role': 'agent', 'author': 'status', 'status': 'failed', 'text': 'Failed' + (': ' + a[2] if len(a) > 2 and a[2] else ''), 'at': t})
         out.setdefault('history', []).append({'state': a[1], 'at': t, **({'note': a[2]} if len(a) > 2 else {}), **({'agentId': agent} if agent else {})})
