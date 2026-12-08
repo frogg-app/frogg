@@ -14,6 +14,11 @@ against either. Builds on Linux, macOS and Windows (rustls with bundled roots; n
   (`createAgent` with `labels.role=discord-triage`, `providerAccountId`, `modeId`, and the shared
   "Discord triage" `workspaceId`). State commits only after delivery. Afterwards it archives closed
   threads' agents (the sweep), idle triage agents, and stray triage workspaces.
+- **Held-thread check-backs**: an item put on hold (`triage hold`, status `in-progress`) wakes its
+  owning triage agent every 20 minutes without an update, asking it to check the delegated work and
+  post `triage say --item <id>` (or `done`). The clock (`checkedAt`, `checkBacks` on the ledger
+  entry) lives in `state.json`, so it survives the triage session shutting down. A busy owner is
+  skipped; nudges stop after 36 (12 hours). Any new status (`mark`, `hold`, `done`) resets it.
 - **Triage CLI** (`frogg-discord triage …`, run by agents through `scripts/discord/triage`): `phase`,
   `say`, `done`, `ask`, `skip`, `hold`, `read`, with `--item`, `--card`, `--plain`, `--title`,
   `--field`, `--session`, `--image`, `--ask`, `--multi`. The lower-level verbs are all there too:

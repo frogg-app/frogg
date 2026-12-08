@@ -364,3 +364,30 @@ async fn screenshots_go_in_as_images() {
         .unwrap()
         .contains(&format!("image: {}", saved.display())));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn held_thread_gets_a_durable_check_back() {
+    let e = env().await;
+    e.dm().agent("agent-1", "idle");
+    e.write_state(&json!({
+        "cursor": null,
+        "ledger": {
+            "900": { "status": "in-progress", "at": "2020-01-01T00:00:00.000Z", "agentId": "agent-1" },
+            "901": { "status": "in-progress", "at": "2099-01-01T00:00:00.000Z", "agentId": "agent-1" }
+        }
+    }));
+    let r = e.ctx(None);
+    r.ctx.dispatch(false).await.unwrap();
+    let steers = e.dm().of_type("send_agent_message_request");
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["agentId"], "agent-1");
+    let text = steers[0]["text"].as_str().unwrap();
+    assert!(text.contains("triage say --item 900"));
+    let st = e.state();
+    assert_eq!(st["ledger"]["900"]["checkBacks"], 1);
+    assert!(st["ledger"]["900"]["checkedAt"].is_string());
+
+    // Checked just now: not again on the next pass.
+    r.ctx.dispatch(false).await.unwrap();
+    assert_eq!(e.dm().of_type("send_agent_message_request").len(), 1);
+}
