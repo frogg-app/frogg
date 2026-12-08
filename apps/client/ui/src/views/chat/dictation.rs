@@ -211,7 +211,7 @@ pub fn Dictation(text: RwSignal<String>) -> impl IntoView {
         fire(Ev::Stop);
         let timer = set_timeout_with_handle(
             move || {
-                if phase.get_untracked() == Phase::Transcribing {
+                if phase.try_get_untracked() == Some(Phase::Transcribing) {
                     fail("The host took too long to transcribe".into());
                 }
             },
