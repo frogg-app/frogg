@@ -334,6 +334,18 @@ fn sort_items(
     });
 }
 
+/// Section header for a plugin's sessions: `frogg.discord` reads "Plugin · discord".
+type Rows = Vec<(usize, Item)>;
+
+fn plugin_label(id: &str) -> String {
+    let short = id
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    format!("Plugin · {short}")
+}
+
 fn model(needle: &str) -> Model {
     let app = crate::state::get();
     let d = projects::get();
@@ -411,7 +423,8 @@ fn model(needle: &str) -> Model {
     };
     let passes = |r: usize| {
         let s = &pool[r].s;
-        (prefs.show_hidden || !hidden.contains(&s.agent.id))
+        (prefs.plugins != "hide" || s.plugin_owner().is_none())
+            && (prefs.show_hidden || !hidden.contains(&s.agent.id))
             && prefs
                 .label
                 .as_ref()
@@ -467,6 +480,16 @@ fn model(needle: &str) -> Model {
             .map(|h| h.name)
             .unwrap_or_else(|| "host".into())
     };
+    // Plugin-owned sessions (daemon-set `frogg.createdBy`) leave the main grouping for a
+    // section per plugin at the end, unless the list shows them inline (#189).
+    let group_plugins = !chats && prefs.plugins == "group";
+    let (visible, owned): (Rows, Rows) = visible.into_iter().partition(|(r, x)| {
+        // Grouped by attention, a plugin session that needs you stays in "Needs you".
+        let urgent = prefs.group == "attention"
+            && worst.get(r).copied().unwrap_or(4)
+                <= Bucket::Failed.rank().max(Bucket::Needs.rank());
+        !group_plugins || urgent || x.s.plugin_owner().is_none()
+    });
     let mut groups: Vec<Group> = Vec::new();
     let multi_host = visible.iter().any(|(_, x)| x.host.is_some());
     let active_name = app.hosts.active().map(|h| h.name);
@@ -541,7 +564,29 @@ fn model(needle: &str) -> Model {
             }
         }
     }
-    let by_key: HashMap<String, usize> = visible.iter().map(|(r, x)| (x.key(), *r)).collect();
+    let mut plugin_groups: Vec<Group> = Vec::new();
+    for (_, x) in &owned {
+        let id = x.s.plugin_owner().unwrap_or_default();
+        let key = format!("~plugin:{id}");
+        match plugin_groups.iter_mut().find(|g| g.key == key) {
+            Some(g) => g.list.push(x.clone()),
+            None => plugin_groups.push(Group {
+                key,
+                label: plugin_label(&id),
+                hint: Some("Created by a plugin"),
+                list: vec![x.clone()],
+                project: None,
+                host: None,
+            }),
+        }
+    }
+    plugin_groups.sort_by_key(|g| g.label.to_lowercase());
+    groups.extend(plugin_groups);
+    let by_key: HashMap<String, usize> = visible
+        .iter()
+        .chain(owned.iter())
+        .map(|(r, x)| (x.key(), *r))
+        .collect();
     for g in &mut groups {
         let list = std::mem::take(&mut g.list);
         for x in list {
@@ -1312,6 +1357,13 @@ mod tests {
             project: None,
             host: None,
         }
+    }
+
+    #[test]
+    fn plugin_label_uses_the_last_id_segment() {
+        assert_eq!(plugin_label("frogg.discord"), "Plugin · discord");
+        assert_eq!(plugin_label("fx"), "Plugin · fx");
+        assert_eq!(plugin_label(""), "Plugin · ");
     }
 
     #[test]

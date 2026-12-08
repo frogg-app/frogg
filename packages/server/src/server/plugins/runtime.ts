@@ -64,7 +64,8 @@ export interface PluginAgentBridge {
   getLastAssistantMessage(agentId: string): Promise<string | null>;
   getDiffStat(agentId: string): Promise<PluginDiffStat | null>;
   listProviders(): Promise<PluginProviderInfo[]>;
-  create(input: PluginCreateAgentInput): Promise<PluginAgentSummary>;
+  /** `owner` is stamped as the reserved `frogg.createdBy` label, e.g. `plugin:<id>`. */
+  create(input: PluginCreateAgentInput, owner: string): Promise<PluginAgentSummary>;
   cancel(agentId: string): Promise<void>;
   archive(agentId: string): Promise<void>;
   listPermissions(agentId?: string): Promise<PluginPermissionRequest[]>;

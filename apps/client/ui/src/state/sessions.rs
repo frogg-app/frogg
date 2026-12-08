@@ -13,6 +13,8 @@ use super::{storage, Session};
 const KEY: &str = "frogg-next:session-list";
 /// The label a child session carries naming the agent that started it.
 pub const PARENT_AGENT_ID_LABEL: &str = "frogg.parent-agent-id";
+/// Stamped by the daemon on agents a plugin created: `plugin:<plugin id>` (#189).
+pub const CREATED_BY_LABEL: &str = "frogg.createdBy";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,6 +57,8 @@ pub struct ListPrefs {
     /// Host ids whose section is collapsed.
     #[serde(rename = "collapsedHosts")]
     pub collapsed_hosts: Vec<String>,
+    /// Plugin-created sessions: "group" (own section, the default) | "hide" | "inline".
+    pub plugins: String,
 }
 
 impl Default for ListPrefs {
@@ -68,6 +72,7 @@ impl Default for ListPrefs {
             show_hidden: false,
             by_host: true,
             collapsed_hosts: Vec::new(),
+            plugins: "group".into(),
         }
     }
 }
@@ -179,6 +184,8 @@ pub trait SessionExt {
     fn branch(&self) -> Option<String>;
     fn project_name(&self) -> String;
     fn parent_id(&self) -> Option<String>;
+    /// The plugin id that created this session, from the daemon-set `frogg.createdBy` label.
+    fn plugin_owner(&self) -> Option<String>;
     fn first_permission(&self) -> Option<Value>;
 }
 
@@ -233,6 +240,17 @@ impl SessionExt for Session {
             .get(PARENT_AGENT_ID_LABEL)?
             .as_str()
             .filter(|id| *id != self.agent.id)
+            .map(str::to_owned)
+    }
+
+    fn plugin_owner(&self) -> Option<String> {
+        self.agent
+            .raw
+            .get("labels")?
+            .get(CREATED_BY_LABEL)?
+            .as_str()?
+            .strip_prefix("plugin:")
+            .filter(|id| !id.is_empty())
             .map(str::to_owned)
     }
 
