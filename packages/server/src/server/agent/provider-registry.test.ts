@@ -15,12 +15,12 @@ import type {
 
 const CLAUDE_CUSTOM_THINKING_FIELDS = {
   thinkingOptions: [
-    { id: "low", label: "Low" },
+    { id: "low", label: "Low", isDefault: true },
     { id: "medium", label: "Medium" },
-    { id: "high", label: "High", isDefault: true },
+    { id: "high", label: "High" },
     { id: "max", label: "Max" },
   ],
-  defaultThinkingOptionId: "high",
+  defaultThinkingOptionId: "low",
 } satisfies Partial<AgentModelDefinition>;
 
 const mockState = vi.hoisted(() => {
@@ -1667,7 +1667,7 @@ describe("model merging", () => {
         id: "claude-fable-5[1m]",
         label: "Gateway Fable 5",
         isSelectable: true,
-        defaultThinkingOptionId: "high",
+        defaultThinkingOptionId: "low",
       }),
     ]);
   });

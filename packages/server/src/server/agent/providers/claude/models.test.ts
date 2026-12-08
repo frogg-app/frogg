@@ -255,7 +255,7 @@ describe("resolveClaudeDisabledThinkingForModel", () => {
   it("falls back to the default effort for a model that has efforts but not Off", () => {
     expect(resolveClaudeDisabledThinkingForModel("claude-fable-5")).toEqual({
       supported: false,
-      fallbackThinkingOptionId: "high",
+      fallbackThinkingOptionId: "low",
     });
   });
 
