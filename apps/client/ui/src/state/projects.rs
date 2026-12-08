@@ -350,33 +350,40 @@ pub async fn rename_session(agent_id: &str, name: &str) -> Result<(), String> {
         .map_err(err)
 }
 
-/// Archives a session. When it was the workspace's last live agent, the workspace is archived
-/// too (D1), so the daemon releases the checkout's build output instead of leaving a "ghost"
-/// workspace holding disk.
-pub async fn archive_session(agent_id: &str) -> Result<(), String> {
+/// The agent's workspace id when no other live session on `host` shares it.
+fn last_live_workspace(host: &str, agent_id: &str) -> Option<String> {
     use super::sessions::SessionExt;
-    let client = need()?;
-    let app = super::get();
-    let host = app.hosts.active_id.get_untracked();
-    let workspace = host.as_ref().and_then(|h| {
-        app.agents.by_host.with_untracked(|m| {
-            let sessions = m.get(h)?;
-            let ws = sessions.get(agent_id)?.workspace_id()?;
-            let others_live = sessions.values().any(|s| {
-                s.agent.id != agent_id
-                    && s.agent.archived_at.is_none()
-                    && s.workspace_id().as_deref() == Some(ws.as_str())
-            });
-            (!others_live).then_some(ws)
-        })
-    });
-    client.archive_agent(agent_id).await.map_err(err)?;
+    super::get().agents.by_host.with_untracked(|m| {
+        let sessions = m.get(host)?;
+        let ws = sessions.get(agent_id)?.workspace_id()?;
+        let others_live = sessions.values().any(|s| {
+            s.agent.id != agent_id
+                && s.agent.archived_at.is_none()
+                && s.workspace_id().as_deref() == Some(ws.as_str())
+        });
+        (!others_live).then_some(ws)
+    })
+}
+
+/// Archives `workspace` after its last agent was archived; a failure only costs disk.
+async fn archive_workspace_quietly(client: &DaemonClient, workspace: Option<String>) {
     if let Some(ws) = workspace {
-        // The agent is already archived; a failed workspace archive only costs disk.
         if let Err(e) = client.archive_workspace(&ws).await {
             leptos::logging::warn!("archive workspace {ws}: {e}");
         }
     }
+}
+
+/// Archives a session. When it was the workspace's last live agent, the workspace is archived
+/// too (D1), so the daemon releases the checkout's build output instead of leaving a "ghost"
+/// workspace holding disk.
+pub async fn archive_session(agent_id: &str) -> Result<(), String> {
+    let client = need()?;
+    let app = super::get();
+    let host = app.hosts.active_id.get_untracked();
+    let workspace = host.as_ref().and_then(|h| last_live_workspace(h, agent_id));
+    client.archive_agent(agent_id).await.map_err(err)?;
+    archive_workspace_quietly(&client, workspace).await;
     if let Some(host) = host {
         app.agents.by_host.update(|m| {
             if let Some(s) = m.get_mut(&host) {
@@ -406,10 +413,17 @@ pub fn archive_session_optimistic(agent_id: &str) {
     if app.ui.selected.get_untracked().as_deref() == Some(id.as_str()) {
         app.ui.select(None);
     }
+    // Read before begin_archive drops the session from the list. When this was the
+    // workspace's last live agent the workspace is archived too, so it doesn't linger as a
+    // "ghost" holding its worktree (#147).
+    let workspace = last_live_workspace(&host, &id);
     let removed = app.agents.begin_archive(&host, &id);
     spawn_local(async move {
         match client.archive_agent(&id).await {
-            Ok(_) => app.agents.end_archive(&host, &id, None),
+            Ok(_) => {
+                app.agents.end_archive(&host, &id, None);
+                archive_workspace_quietly(&client, workspace).await;
+            }
             Err(e) => {
                 app.agents.end_archive(&host, &id, removed);
                 push_archive_error(err(e));
