@@ -81,6 +81,11 @@ impl Ctx {
             }
         }
         if !dry {
+            let checked = self.check_back().await;
+            if !checked.is_empty() {
+                self.println(checked.join("\n"));
+                reports.extend(checked);
+            }
             self.reap_idle().await;
         }
         Ok(reports)
