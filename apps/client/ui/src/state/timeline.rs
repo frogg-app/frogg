@@ -33,6 +33,9 @@ impl Entry {
     /// From a fetched `AgentTimelineEntryPayload` (or a subagent timeline row).
     pub fn from_payload(v: &Value) -> Option<Self> {
         let item = v.get("item")?.clone();
+        if tool_notice(&item).is_some() {
+            return None;
+        }
         let seq = |k: &str| v.get(k).and_then(Value::as_i64);
         let start = seq("seqStart").or_else(|| seq("seq")).unwrap_or(0);
         Some(Self {
@@ -318,6 +321,15 @@ impl Timeline {
     }
 
     fn push_live(&self, mut e: Entry, seq: Option<i64>, epoch: Option<String>) {
+        if let Some(title) = tool_notice(&e.item) {
+            let t = crate::shell::toast::Toast::new(
+                crate::shell::toast::ToastKind::Info,
+                title.to_owned(),
+            )
+            .detail(tool_notice_detail(e.text()));
+            crate::state::get().toasts.push(t);
+            return;
+        }
         let mut meta = self.meta.get_untracked();
         if let Some(s) = seq {
             let same_epoch = epoch.is_none() || meta.epoch.is_none() || epoch == meta.epoch;
@@ -374,6 +386,65 @@ fn reuse_rows(old: &[Row], fresh: Vec<Row>) -> Vec<Row> {
 
 fn bool_of(v: &Value, k: &str) -> bool {
     v.get(k).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Provider tool-availability metadata (Claude's deferred-tool and MCP connect/disconnect
+/// notices) that arrives as a user message. It is not something anyone typed, so the timeline
+/// drops it and a live one shows as a toast instead. Returns the toast title.
+pub fn tool_notice(item: &Value) -> Option<&'static str> {
+    if item.get("type").and_then(Value::as_str) != Some("user_message") {
+        return None;
+    }
+    let text = item.get("text").and_then(Value::as_str)?.trim_start();
+    let body = text
+        .strip_prefix("<system-reminder>")
+        .unwrap_or(text)
+        .trim_start();
+    const ADDED: [&str; 4] = [
+        "The following tools just became available",
+        "The following deferred tools are now available",
+        "deferred tools are available again",
+        "tools are available again",
+    ];
+    const REMOVED: [&str; 4] = [
+        "The following tools are no longer available",
+        "The following deferred tools are no longer available",
+        "The following MCP servers have disconnected",
+        "The following MCP servers require authentication",
+    ];
+    let head: String = body.chars().take(200).collect();
+    if ADDED
+        .iter()
+        .any(|p| head.starts_with(p) || head.split_once(' ').is_some_and(|(_, r)| r.starts_with(p)))
+    {
+        Some("Tools available")
+    } else if REMOVED.iter().any(|p| head.starts_with(p)) {
+        Some("Tools no longer available")
+    } else {
+        None
+    }
+}
+
+/// The toast line for a [`tool_notice`]: the tool names it lists (first three, then a count),
+/// else its first line.
+fn tool_notice_detail(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('<'))
+        .collect();
+    let names: Vec<&str> = lines
+        .iter()
+        .skip(1)
+        .copied()
+        .filter(|l| !l.contains(' '))
+        .collect();
+    let out = match names.len() {
+        0 => lines.first().copied().unwrap_or_default().to_owned(),
+        n if n <= 3 => names.join(", "),
+        n => format!("{} +{}", names[..3].join(", "), n - 3),
+    };
+    out.chars().take(160).collect()
 }
 
 pub fn entries_of(payload: &Value, field: &str) -> Vec<Entry> {
@@ -663,6 +734,16 @@ mod tests {
     fn refetch_reuses_unchanged_rows() {
         let tl = Timeline::new();
         let u = json!({"type":"user_message","messageId":"m1","text":"hi"});
+        assert!(tool_notice(&u).is_none());
+        let n = json!({"type":"user_message","text":"<system-reminder>\nThe following deferred tools are now available via ToolSearch:\nWebSearch"});
+        assert_eq!(tool_notice(&n), Some("Tools available"));
+        assert_eq!(tool_notice_detail(n["text"].as_str().unwrap()), "WebSearch");
+        assert!(Entry::from_payload(&json!({"seq":1,"item":n})).is_none());
+        let a = json!({"type":"user_message","text":"52 deferred tools are available again in this session"});
+        assert_eq!(tool_notice(&a), Some("Tools available"));
+        let r =
+            json!({"type":"user_message","text":"The following tools are no longer available: X"});
+        assert_eq!(tool_notice(&r), Some("Tools no longer available"));
         let tool = |s: &str| json!({"type":"tool_call","callId":"c1","status":s});
         tl.reset_with(&tail(json!([row(1, u.clone()), row(2, tool("running"))])));
         let before: Vec<(u64, String)> = tl
