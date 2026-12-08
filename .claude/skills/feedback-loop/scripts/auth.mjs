@@ -4,7 +4,7 @@
 // Files in VFL_AUTH_DIR (default <site>/../auth):
 //   allowed-emails  one email per line (owned by the plugin; enrolment appends)
 //   enrol.json      {"token","exp"} one-time "sign in to add me" token, written by the plugin
-//   public-url      the page's public origin (tunnel URL); falls back to VFL_PUBLIC_URL, then Host
+//   public-url      the page's public origin; falls back to VFL_PUBLIC_URL, ../tunnel-url, then Host
 //   enrolled        emails added by enrolment, for the plugin to pick up
 //   secret          session HMAC key, generated on first use
 import fs from "node:fs"; import path from "node:path"; import crypto from "node:crypto";
@@ -58,7 +58,8 @@ export function createAuth({ root, port, appName = () => "Frogg", log = () => {}
   // Loopback without a Cloudflare header: local tools, the worker and forks.
   const isLocal = req => /^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress || "") && !req.headers["cf-connecting-ip"];
   const origin = req => {
-    const pub = (read("public-url") || process.env.VFL_PUBLIC_URL || "").trim();
+    let pub = (read("public-url") || process.env.VFL_PUBLIC_URL || "").trim();
+    if (!pub) try { pub = fs.readFileSync(path.join(dir, "..", "tunnel-url"), "utf8").trim() } catch {} // the skill's tunnel unit
     if (pub) { try { return new URL(pub).origin } catch {} }
     const proto = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
     return `${proto}://${req.headers.host}`;
