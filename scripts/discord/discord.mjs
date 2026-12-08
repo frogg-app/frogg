@@ -1096,6 +1096,7 @@ async function dispatchPass(dry, sweep) {
     entries.map(async ([key, j]) => {
       const live = owners.get(j.owner);
       if (live && (await sent.get(j.owner))) {
+        await supersedeAsks(j).catch(() => {});
         commit(j, j.owner);
         const busy = live === "running" || live === "initializing";
         await Promise.all(
@@ -1115,6 +1116,7 @@ async function dispatchPass(dry, sweep) {
         prompts(j.parts, { head: firstHead(j), foot: HOWTO, relay }),
         topic,
       );
+      await supersedeAsks(j).catch(() => {});
       commit(j, agent.id);
       await Promise.all(
         [...j.heads, ...answerHeads(state, j)].map((h) => setReact(h.channel, h.id, "thinking")),
@@ -1226,6 +1228,38 @@ const firstHead = (j) =>
       ? `You own ${j.posts.length} new #frogg-app post(s) and the thread you open for them.`
       : "You now own an existing #frogg-app thread that an earlier agent answered; read it with `thread <id>` before replying.",
   ].join("\n");
+
+// A typed reply in a thread supersedes its open ask cards: disable their buttons and close the ask,
+// so nobody clicks an option after already answering in words. Runs before commit reads the asks.
+const disableRows = (cs = []) =>
+  cs.map((c) =>
+    c.type === 2 && c.style !== 5
+      ? { ...c, disabled: true }
+      : c.type === 3
+        ? { ...c, disabled: true }
+        : c.components
+          ? { ...c, components: disableRows(c.components) }
+          : c,
+  );
+async function supersedeAsks(j) {
+  const roots = new Set(j.replies.map(([rootId]) => rootId));
+  if (!roots.size) return;
+  const picked = new Set(j.answers.map((a) => a.askId));
+  const open = Object.entries(loadState().asks ?? {}).filter(
+    ([id, a]) => a.buttons && !a.answered && roots.has(a.rootId) && !picked.has(id),
+  );
+  for (const [askId, a] of open) {
+    const m = await api(`/channels/${a.threadId}/messages/${askId}`).catch(() => null);
+    if (m?.components)
+      await api(`/channels/${a.threadId}/messages/${askId}`, {
+        method: "PATCH",
+        body: { flags: m.flags, components: disableRows(m.components) },
+      }).catch((e) => console.error(`supersede ${askId}: ${e.message}`));
+    mutate((s) => {
+      if (s.asks?.[askId]) s.asks[askId].answered = true;
+    });
+  }
+}
 
 // Records a delivered job: its posts open in the ledger for that agent, its threads owned by it, thread
 // cursors past the delivered replies, answered asks closed. Runs only after the agent has the messages.
