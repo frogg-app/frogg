@@ -762,8 +762,18 @@ function isClaudeLocalCommandStdout(value: unknown): boolean {
   return normalized !== null && LOCAL_COMMAND_STDOUT_PATTERN.test(normalized);
 }
 
+// Claude Code's deferred-tool / MCP availability notices (#156). Not typed by anyone.
+const TOOL_AVAILABILITY_NOTICE_PATTERN =
+  /^(?:<system-reminder>\s*)?(?:The following (?:deferred )?tools (?:just became available|are now available|are no longer available)|The following MCP servers (?:have disconnected|require authentication)|\d+ deferred tools are available again)/;
+
+function isClaudeToolAvailabilityNotice(value: unknown): boolean {
+  const normalized = normalizeClaudeTranscriptText(value);
+  return normalized !== null && TOOL_AVAILABILITY_NOTICE_PATTERN.test(normalized);
+}
+
 function isClaudeTranscriptNoiseText(value: unknown): boolean {
   return (
+    isClaudeToolAvailabilityNotice(value) ||
     isClaudeInterruptPlaceholderText(value) ||
     isClaudeNoResponsePlaceholderText(value) ||
     isClaudeLocalCommandStdout(value)
