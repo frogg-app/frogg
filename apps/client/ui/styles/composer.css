@@ -71,6 +71,27 @@
   font-size: calc(11px * var(--text-scale));
   color: var(--faint);
 }
+.usage-meters {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.composer-bar .usage-meters .ctx-meter {
+  gap: 4px;
+  border-radius: 6px;
+  cursor: default;
+  transition: background calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease);
+}
+.composer-bar .usage-meters .ctx-meter:hover {
+  background: var(--wash2);
+}
+.ctx-tag {
+  font-size: calc(10px * var(--text-scale));
+  color: var(--faint);
+  opacity: 0.7;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
 
 /* ----- slash menu ---------------------------------------------------------------------- */
 .slash {

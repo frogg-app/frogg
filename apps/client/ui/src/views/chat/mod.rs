@@ -11,6 +11,7 @@ mod devserver;
 mod dictation;
 mod item;
 mod lightbox;
+mod meters;
 mod notices;
 mod permission;
 mod queued;
