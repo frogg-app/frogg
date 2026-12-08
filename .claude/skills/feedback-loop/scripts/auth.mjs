@@ -5,6 +5,7 @@
 //   allowed-emails  one email per line (owned by the plugin; enrolment appends)
 //   enrol.json      {"token","exp"} one-time "sign in to add me" token, written by the plugin
 //   public-url      the page's public origin (tunnel URL); falls back to VFL_PUBLIC_URL, then Host
+//   enrolled        emails added by enrolment, for the plugin to pick up
 //   secret          session HMAC key, generated on first use
 import fs from "node:fs"; import path from "node:path"; import crypto from "node:crypto";
 
@@ -126,6 +127,7 @@ a.btn:hover,button:hover{filter:brightness(1.08)}small{display:block;margin-top:
         if (e && typeof e.token === "string" && e.token.length === enrol.length && crypto.timingSafeEqual(Buffer.from(e.token), Buffer.from(enrol)) && e.exp > Date.now()) {
           fs.rmSync(file("enrol.json"), { force: true });
           if (!allowed().has(r.email)) fs.appendFileSync(file("allowed-emails"), `${r.email}\n`, { mode: 0o600 });
+          fs.appendFileSync(file("enrolled"), `${r.email}\n`, { mode: 0o600 }); // the plugin moves these into its settings
           log("auth enrolled", r.email);
         }
       }
