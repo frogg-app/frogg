@@ -439,6 +439,9 @@ pub fn Composer(
         );
     }
     let text = RwSignal::new(draft.text);
+    // Client plugins' ctx.composer.insertText writes into the latest composer (#184).
+    crate::plugins::runtime::register_composer(text);
+    on_cleanup(move || crate::plugins::runtime::unregister_composer(text));
     let atts = RwSignal::new(draft.atts);
     let stash = RwSignal::new(draft.stash);
     let sending = RwSignal::new(false);

@@ -30,19 +30,42 @@ pub struct Contributions {
 }
 
 thread_local! {
-    static STORE: Cell<Option<RwSignal<Contributions>>> = const { Cell::new(None) };
+    static STORE: Cell<Option<(RwSignal<Contributions>, Memo<Contributions>)>> = const { Cell::new(None) };
 }
 
-pub fn store() -> RwSignal<Contributions> {
+fn signals() -> (RwSignal<Contributions>, Memo<Contributions>) {
     if let Some(s) = STORE.with(Cell::get) {
         return s;
     }
-    // Lives for the whole app: keep the root owner alive so the signal is never disposed.
+    // Lives for the whole app: keep the root owner alive so the signals are never disposed.
     let owner = Owner::new_root(None);
-    let s = owner.with(|| RwSignal::new(Contributions::default()));
+    let s = owner.with(|| {
+        let host = RwSignal::new(Contributions::default());
+        let all = Memo::new(move |_| {
+            let mut c = host.get();
+            // Client-scope plugins running on this device (#184).
+            let local = crate::plugins::runtime::store()
+                .with(|s| parse(&crate::plugins::runtime::contributions(s)));
+            c.commands.extend(local.commands);
+            c.session_actions.extend(local.session_actions);
+            c.composer_actions.extend(local.composer_actions);
+            c
+        });
+        (host, all)
+    });
     std::mem::forget(owner);
     STORE.with(|c| c.set(Some(s)));
     s
+}
+
+/// The active host's contributions plus those of client plugins running on this device.
+pub fn store() -> Memo<Contributions> {
+    signals().1
+}
+
+/// Replaces the active host's contributions (`plugins.get_contributions`).
+pub fn set_host(c: Contributions) {
+    signals().0.set(c);
 }
 
 /// Parses a `plugins.get_contributions` payload.
@@ -94,20 +117,14 @@ pub fn result_message(v: &Value) -> Option<String> {
         .map(|s| s.chars().take(300).collect())
 }
 
-/// Invokes a contribution through `plugins.rpc.call` and toasts the outcome.
+/// Invokes a contribution and toasts the outcome: in this device's sandbox when its client
+/// half handles the method, else through the host's `plugins.rpc.call`.
 pub fn invoke(c: &Contribution, params: Value) {
     let c = c.clone();
     spawn_local(async move {
         let app = crate::state::get();
-        let Some(client) = app.conn.client() else {
-            app.toasts
-                .push(Toast::new(ToastKind::Error, "Host is not connected"));
-            return;
-        };
-        let res = client
-            .plugins_rpc_call(&c.plugin_id, &c.id, Some(params))
-            .await;
-        let res = crate::views::panels::plugins::val(res).map(|v| v["result"].clone());
+        let res =
+            crate::views::panels::plugins::call_plugin(&c.plugin_id, &c.id, Some(params)).await;
         let t = match res {
             Ok(v) => {
                 let t = Toast::new(ToastKind::Done, c.title.clone());
