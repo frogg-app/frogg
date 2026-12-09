@@ -111,8 +111,9 @@ additive, but it cannot ship as "still v1":
 
 ## Client API additions
 
-- `ctx.ui.openExternal(url)` (`ui.external`) routes through
-  `apps/ui/src/utils/open-external-url.ts`. https only; desktop and web.
+- `ctx.ui.openExternal(url)` (`ui.external`): done. Rust client validates in
+  `apps/client/ui/src/plugins/bridge.rs` and opens via `native::open_external`; https only,
+  other schemes resolve `false`. Desktop and web.
 - **Device-code pattern:** for OAuth and bot setup on headless or mobile-only setups, a
   daemon panel (`kind: "markdown"` or `"form"`) shows the code and URL. This needs no new API;
   it gets documented as the recommended pattern because client plugins can't run on mobile.
