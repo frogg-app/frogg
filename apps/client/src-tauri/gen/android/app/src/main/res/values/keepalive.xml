@@ -3,4 +3,10 @@
     <string name="keepalive_channel">Background connection</string>
     <string name="keepalive_title">Staying connected</string>
     <string name="keepalive_text">Your hosts stay connected for a short while after you leave the app.</string>
+    <!-- Agent notifications on: the service runs for as long as hosts are connected. -->
+    <plurals name="keepalive_hosts">
+        <item quantity="one">Connected to %d host</item>
+        <item quantity="other">Connected to %d hosts</item>
+    </plurals>
+    <string name="keepalive_notify_text">Frogg notifies you when an agent finishes, fails or needs you.</string>
 </resources>

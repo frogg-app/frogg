@@ -24,12 +24,34 @@ class MainActivity : TauriActivity() {
     return Intent(Intent.ACTION_VIEW, Uri.parse("frogg-next://share?text=" + Uri.encode(text)))
   }
 
+  /**
+   * A tapped agent notification (tauri-plugin-notification puts the notification's JSON, with
+   * the `agentId`/`serverId` extras src-tauri's `notify` set, in the launch intent) becomes
+   * `frogg-next://notification?agentId=…[&serverId=…]`, which the UI opens as that session.
+   */
+  private fun asNotificationLink(intent: Intent?): Intent? {
+    val json = intent?.getStringExtra("LocalNotficationObject") ?: return intent
+    val extra = try {
+      org.json.JSONObject(json).optJSONObject("extra")
+    } catch (e: Exception) {
+      null
+    } ?: return intent
+    val agentId = extra.optString("agentId").takeIf { it.isNotBlank() } ?: return intent
+    var link = "frogg-next://notification?agentId=" + Uri.encode(agentId)
+    extra.optString("serverId").takeIf { it.isNotBlank() }?.let {
+      link += "&serverId=" + Uri.encode(it)
+    }
+    return Intent(Intent.ACTION_VIEW, Uri.parse(link))
+  }
+
+  private fun route(intent: Intent?): Intent? = asNotificationLink(asShareLink(intent))
+
   override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(asShareLink(intent) ?: intent)
+    super.onNewIntent(route(intent) ?: intent)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    asShareLink(intent)?.let { setIntent(it) }
+    route(intent)?.let { setIntent(it) }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     // Edge-to-edge (enforced from targetSdk 35) ignores adjustResize, so the WebView would sit
