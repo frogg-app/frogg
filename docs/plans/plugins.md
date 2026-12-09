@@ -73,8 +73,10 @@ Entry module default-exports `activate(ctx)` and optionally `deactivate()`.
 - `ctx.ui.setBadge()/notify()` — updates declarative contributions (`ui.contribute`)
 - `ctx.events.emit(event, data)` — pushes `plugins.event` to the plugin's client halves on
   every connected app (`rpc`; JSON, 256 KB cap)
-- `ctx.speech.available()/transcribe({ pcm16, sampleRate })/synthesize(text)` — the host's
-  configured STT/TTS backends (`speech`); audio is base64, synthesis returns a MIME type
+- `ctx.speech.available()/transcribe(...)/synthesize(text)` — the host's
+  configured STT/TTS backends (`speech`); audio is base64, synthesis returns a MIME type.
+  `transcribe` takes `{ pcm16, sampleRate }` or encoded `{ audio, mimeType }`
+  (`audio/ogg`/`audio/opus` Ogg-Opus, `audio/wav` PCM16), decoded host-side
 
 Plugins run in the daemon process, each loaded via dynamic `import()` with an
 error boundary. v1 is **not** a sandbox: capability gating limits the API
