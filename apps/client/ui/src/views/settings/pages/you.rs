@@ -553,7 +553,6 @@ pub fn Shortcuts() -> impl IntoView {
 const CHANNELS: &[(&str, &str)] = &[
     ("inbox", "Inbox"),
     ("desktop", "Desktop"),
-    ("push", "Push"),
     ("sound", "Sound"),
 ];
 

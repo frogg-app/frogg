@@ -17,8 +17,8 @@ pub const REASONING_PROVIDERS: &[&str] = &[
     "claude", "codex", "gemini", "opencode", "copilot", "cursor", "amp",
 ];
 
-fn ch(inbox: bool, desktop: bool, push: bool, _spoken: bool, sound: bool) -> Value {
-    json!({ "inbox": inbox, "desktop": desktop, "push": push, "sound": sound })
+fn ch(inbox: bool, desktop: bool, sound: bool) -> Value {
+    json!({ "inbox": inbox, "desktop": desktop, "sound": sound })
 }
 
 /// `PREF_DEFAULTS` from prefs.ts.
@@ -46,13 +46,13 @@ pub fn defaults() -> Map<String, Value> {
         "keepDays": "30",
         "railBadge": "attention",
         "deliver": {
-            "needsYou": ch(true, true, true, false, true),
-            "failed": ch(true, true, true, false, false),
-            "finished": ch(true, true, false, false, false),
-            "host": ch(true, true, false, false, false),
-            "updates": ch(true, false, false, false, false),
-            "plugins": ch(true, false, false, false, false),
-            "pairing": ch(true, true, true, false, true),
+            "needsYou": ch(true, true, true),
+            "failed": ch(true, true, false),
+            "finished": ch(true, true, false),
+            "host": ch(true, true, false),
+            "updates": ch(true, false, false),
+            "plugins": ch(true, false, false),
+            "pairing": ch(true, true, true),
         },
         "playSound": true,
         "notifyEnabled": true,

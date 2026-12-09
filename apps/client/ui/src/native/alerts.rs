@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn desktop_decides_by_deliver_matrix() {
         let prefs = p(json!({
-            "deliver": { "finished": { "desktop": true, "sound": true }, "failed": { "push": true } },
+            "deliver": { "finished": { "desktop": true, "sound": true }, "failed": { "inbox": true } },
             "playSound": true, "quietFrom": "22:00", "quietTo": "07:00"
         }));
         assert_eq!(
