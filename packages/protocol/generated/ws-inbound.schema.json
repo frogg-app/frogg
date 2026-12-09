@@ -9368,34 +9368,6 @@
                 },
                 "token": {
                   "type": "string"
-                },
-                "provider": {
-                  "type": "string",
-                  "enum": [
-                    "expo",
-                    "fcm",
-                    "apns"
-                  ]
-                },
-                "preferences": {
-                  "type": "object",
-                  "properties": {
-                    "finished": {
-                      "type": "boolean"
-                    },
-                    "permission": {
-                      "type": "boolean"
-                    },
-                    "error": {
-                      "type": "boolean"
-                    },
-                    "mutedAgentIds": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    }
-                  }
                 }
               },
               "required": [

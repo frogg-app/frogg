@@ -4240,32 +4240,6 @@ pub struct ListCommandsRequestDraftConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegisterPushToken {
     pub token: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<RegisterPushTokenProvider>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preferences: Option<RegisterPushTokenPreferences>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum RegisterPushTokenProvider {
-    #[serde(rename = "expo")]
-    Expo,
-    #[serde(rename = "fcm")]
-    Fcm,
-    #[serde(rename = "apns")]
-    Apns,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RegisterPushTokenPreferences {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub finished: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub permission: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<bool>,
-    #[serde(rename = "mutedAgentIds", skip_serializing_if = "Option::is_none")]
-    pub muted_agent_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
