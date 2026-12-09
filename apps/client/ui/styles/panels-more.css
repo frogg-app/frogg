@@ -911,3 +911,39 @@
   font-size: calc(10.5px * var(--text-scale));
   color: var(--faint);
 }
+
+/* Plugins → This client (#184): device-installed client plugins and their sandboxed views. */
+.pn-client-hint {
+  display: block;
+  padding: 0 0 4px;
+}
+.pn-plugin-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: var(--bw) solid var(--line2);
+}
+.pn-plugin-view-frame {
+  position: relative;
+  height: 320px;
+  border: var(--bw) solid var(--line2);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg2, transparent);
+}
+.pn-plugin-view-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pn-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pn-target .seg {
+  flex: 1;
+}

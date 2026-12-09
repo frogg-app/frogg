@@ -37,6 +37,10 @@ futures.workspace = true
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
 serde_json.workspace = true
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+flate2 = "1"
+sha2 = "0.10"
+base64 = "0.22"
 
 # native/ (the Tauri bridge and its web fallbacks). A separate table so other streams' feature
 # edits to the main web-sys line never conflict; features unify.
@@ -134,4 +138,16 @@ web-sys = { version = "0.3", features = [
   "AudioProcessingEvent",
   "MediaStreamAudioSourceNode",
   "ScriptProcessorNode",
+] }
+
+# plugins/ (client plugin runtime, #184): sandbox iframes, their ports, audio playback.
+# Own table so feature edits never conflict; features unify.
+[target.'cfg(not(target_os = "vxworks"))'.dependencies]
+web-sys = { version = "0.3", features = [
+  "HtmlIFrameElement",
+  "MessageChannel",
+  "MessagePort",
+  "HtmlAudioElement",
+  "HtmlMediaElement",
+  "console",
 ] }

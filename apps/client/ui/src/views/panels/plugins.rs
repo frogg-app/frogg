@@ -124,6 +124,8 @@ pub fn PluginsPanel() -> impl IntoView {
         busy: RwSignal::new(None),
     };
     let tab = RwSignal::new("installed".to_owned());
+    // Install on: the active host, or this client (#184).
+    let target = RwSignal::new("host".to_owned());
     let query = RwSignal::new(String::new());
     let ask = RwSignal::new(None::<Ask>);
     Effect::new(move |_| {
@@ -177,10 +179,20 @@ pub fn PluginsPanel() -> impl IntoView {
                     <Icon ico=Ico::RefreshCw size=14.0 class="faint" />
                 </button>
             </PanelHead>
+            <div class="pn-views pn-target">
+                <span class="t-label">"Install on"</span>
+                <Seg
+                    options=vec![("host".to_owned(), "This host".to_owned()), ("client".to_owned(), "This client".to_owned())]
+                    value=target
+                    on_change=Callback::new(move |v| target.set(v))
+                />
+            </div>
+            {move || (target.get() == "host").then(|| view! {
             <div class="pn-views">
                 {move || view! { <Seg options=tabs() value=tab on_change=Callback::new(move |v| tab.set(v)) /> }}
             </div>
-            {move || (tab.get() == "browse").then(|| view! {
+            })}
+            {move || (target.get() == "host" && tab.get() == "browse").then(|| view! {
                 <div class="pn-search pn-search-pad">
                     <Icon ico=Ico::Search size=13.0 class="faint" />
                     <TextInput value=query placeholder="Search plugins" />
@@ -189,11 +201,13 @@ pub fn PluginsPanel() -> impl IntoView {
             <div class="panel-scroll pn-usage">
                 {move || l.error.get().map(|e| view! { <span class="pn-error-inline t-mono">{e}</span> })}
                 {move || off().then(|| view! { <span class="faint">"Plugins are turned off for this build."</span> })}
-                {move || match tab.get().as_str() {
+                {move || if target.get() == "client" {
+                    view! { <super::plugins_client::ClientTarget ask=ask query=query /> }.into_any()
+                } else { match tab.get().as_str() {
                     "installed" => view! { <Installed l=l ask=ask /> }.into_any(),
                     "browse" => view! { <Browse l=l ask=ask query=query /> }.into_any(),
                     _ => view! { <Sources l=l ask=ask /> }.into_any(),
-                }}
+                }}}
             </div>
             <Confirm ask=ask />
         </div>
@@ -209,7 +223,7 @@ fn is_remote_control(c: &str) -> bool {
 }
 
 /// Plain-English capability names (ui-next `daemon/plugins.ts`).
-fn describe_capability(c: &str) -> String {
+pub(crate) fn describe_capability(c: &str) -> String {
     match c {
         "network" => "Make network requests",
         "filesystem.workspace" => "Read and write files in workspaces",
@@ -236,7 +250,7 @@ fn describe_capability(c: &str) -> String {
 }
 
 /// A consent line: the capability, flagged when it only works with remote control on.
-fn capability_line(c: &str, forbidden: bool) -> String {
+pub(crate) fn capability_line(c: &str, forbidden: bool) -> String {
     if !is_remote_control(c) {
         return format!("· {}", describe_capability(c));
     }
@@ -496,6 +510,7 @@ fn InstalledRow(l: Lists, ask: RwSignal<Option<Ask>>, p: Value) -> impl IntoView
                     <Button kind=ButtonKind::Danger label="Uninstall…" disabled=busy on_press=on_uninstall />
                 })}
             </div>
+            {(p["scope"] == "hybrid").then(|| view! { <super::plugins_client::HybridClient p=p.clone() /> })}
             {move || panels.get().then(|| view! { <PluginPanels plugin_id=pid.clone() /> })}
             {p["error"].as_str().map(|e| view! { <span class="pn-error-inline t-mono">{e.to_owned()}</span> })}
         </div>
@@ -548,13 +563,31 @@ async fn plugin_rpc(
     method: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
+    call_plugin(&plugin_id, &method, params).await
+}
+
+/// The one place a contribution (command, action, panel render/submit/item) is invoked: a method
+/// this device's client half registered with `ctx.rpc.handle` runs in its sandbox; anything else
+/// goes to the host's `plugins.rpc.call` (ui-next `client-runtime/route.ts`).
+pub(crate) async fn call_plugin(
+    plugin_id: &str,
+    method: &str,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    use crate::plugins::runtime;
+    if runtime::handles(plugin_id, method) {
+        let params = params.unwrap_or_else(|| serde_json::json!({}));
+        return runtime::invoke(plugin_id, method, params)
+            .await
+            .map_err(|e| e.message);
+    }
     let c = state::get().conn.client().ok_or("Host is not connected.")?;
-    let v = val(c.plugins_rpc_call(&plugin_id, &method, params).await)?;
+    let v = val(c.plugins_rpc_call(plugin_id, method, params).await)?;
     Ok(v["result"].clone())
 }
 
 #[component]
-fn PluginPanel(plugin_id: String, id: String, title: String) -> impl IntoView {
+pub(crate) fn PluginPanel(plugin_id: String, id: String, title: String) -> impl IntoView {
     let content = RwSignal::new(None::<Value>);
     let error = RwSignal::new(None::<String>);
     let ids = StoredValue::new((plugin_id, id));
@@ -900,6 +933,8 @@ fn Browse(l: Lists, ask: RwSignal<Option<Ask>>, query: RwSignal<String>) -> impl
                 let compatible = latest["compatible"].as_bool().unwrap_or(!latest.is_null());
                 let version = latest["version"].as_str().map(str::to_owned);
                 let installed = p["installedVersion"].as_str().map(str::to_owned);
+                // Client-scope plugins install per device, under "This client" (#184).
+                let client_only = latest["scope"] == "client";
                 let busy = {
                     let id = id.clone();
                     Signal::derive(move || l.busy.get().as_deref() == Some(id.as_str()))
@@ -924,6 +959,10 @@ fn Browse(l: Lists, ask: RwSignal<Option<Ask>>, query: RwSignal<String>) -> impl
                             <span class="pn-ucard-name pn-grow">{name.clone()}</span>
                             {match installed {
                                 Some(v) => view! { <span class="pn-pill pn-pill-mint t-mono">{format!("installed {v}")}</span> }.into_any(),
+                                None if client_only => view! {
+                                    <span class="pn-pill t-mono cyan2" title="Install it under Install on: This client">"client plugin"</span>
+                                }
+                                .into_any(),
                                 None => view! {
                                     <Button
                                         kind=ButtonKind::Primary
@@ -1073,7 +1112,7 @@ pub fn init_plugin_themes() {
                 return;
             };
             app.theme.set_contributed(&contributed_themes(&v));
-            crate::state::plugin_contrib::store().set(crate::state::plugin_contrib::parse(&v));
+            crate::state::plugin_contrib::set_host(crate::state::plugin_contrib::parse(&v));
         });
     };
     Effect::new(
@@ -1096,7 +1135,7 @@ pub fn init_plugin_themes() {
                 }
                 None if had.is_some() => {
                     app.theme.set_contributed(&[]);
-                    crate::state::plugin_contrib::store().set(Default::default());
+                    crate::state::plugin_contrib::set_host(Default::default());
                 }
                 None => {}
             }

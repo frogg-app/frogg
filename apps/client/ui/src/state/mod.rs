@@ -110,6 +110,8 @@ pub fn init() -> AppState {
     signin::init();
     look::init();
     crate::views::panels::plugins::init_plugin_themes();
+    // Client plugins installed on this device (#184) start with the app.
+    crate::plugins::runtime::load();
     app
 }
 

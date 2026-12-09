@@ -37,6 +37,9 @@ Client plugins are installed per device: each desktop app or browser keeps its o
 app stores them in its app data folder; the web app stores them in the browser (IndexedDB), so
 clearing site data removes them.
 
+In Frogg Next, client plugins are kept in the app's local storage on each device, and a
+plugin's microphone access and **Add local folder** are not available yet.
+
 **Browse** lists `client`-scope plugins from the official repository, your brand's
 repositories and any user repositories added on a connected host. The app fetches each
 repository index itself and checks its signature against the pinned key (official and brand keys

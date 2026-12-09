@@ -7,6 +7,7 @@ mod app;
 mod components;
 mod i18n;
 mod native;
+mod plugins;
 mod shell;
 #[allow(dead_code, unused_imports)]
 mod state;

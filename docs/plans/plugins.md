@@ -283,6 +283,14 @@ Client-scope plugins and the client halves of hybrid plugins, on desktop (Electr
 Code: `apps/ui/src/plugins/client-runtime/`, desktop storage in
 `apps/desktop/src/features/client-plugins.ts`, API types in `api-v1.ts` (`ClientPluginContext`).
 
+Frogg Next's Rust client (`apps/client`) has its own port in `apps/client/ui/src/plugins/` (#184):
+the same wire (`bootstrap.js` is copied from `sandbox-bootstrap.ts`), on-device verification in
+Rust (ed25519, sha256, tar), sandboxes loaded from `data:` URLs (opaque origin, own CSP; the Tauri
+CSP allows `frame-src data:`), records in `localStorage`. Not yet ported there: plugin microphone
+capture (`media.capture.*` answers `incompatible`), desktop dev-folder links and brand
+allow/deny lists (no compiled brand config in that client); hybrid `ctx.rpc.call` goes to the
+active host.
+
 Client API v1 (`activate(ctx)`; members exist only with the capability):
 
 - `ctx.log`, `ctx.plugin` (id, version, dev, capabilities) — always
