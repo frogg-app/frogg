@@ -651,11 +651,11 @@ pub fn Notifications() -> impl IntoView {
             </div>
         </Section>
         <Section title="This device">
-            <Row label="OS notifications" hint="Desktop and push alerts while Frogg isn't focused">
+            <Row label="OS notifications" hint="OS alerts while Frogg isn't focused">
                 <NotifyPermission />
             </Row>
             <Row label="Play sound"><PrefToggle key="playSound" /></Row>
-            <Row label="Quiet hours" hint="Hold desktop and push; Inbox still records">
+            <Row label="Quiet hours" hint="Hold OS alerts; Inbox still records">
                 <TextField
                     value=Signal::derive(move || prefs.text("quietFrom"))
                     on_change=Callback::new(move |v: String| prefs.set("quietFrom", v))
@@ -671,39 +671,38 @@ pub fn Notifications() -> impl IntoView {
                 />
             </Row>
         </Section>
-        <PushSection />
+        {crate::state::notify::mobile().then(|| view! { <AgentNotifySection /> })}
     }
 }
 
-/// Push from agents to this phone (state/push.rs): sent by the daemon even while the app is
-/// closed. Per-session muting lives in the session actions menu.
+/// Agent notifications on the phone (state/notify.rs, native/alerts.rs): local notifications
+/// raised from the live host connections. Per-session muting lives in the session menu and
+/// applies on every platform; desktop otherwise follows "Deliver by type".
 #[component]
-fn PushSection() -> impl IntoView {
+fn AgentNotifySection() -> impl IntoView {
     let prefs = crate::state::get().prefs;
-    let token = crate::state::push::token();
-    let hint = move || match (crate::state::push::provider(), token.and_then(|t| t.get())) {
-        (None, _) => "Available in the Android and iOS apps".to_owned(),
-        (Some(_), None) => "This build can't receive push (no push service configured)".to_owned(),
-        (Some(_), Some(_)) => {
-            "Hosts that support it notify this device while Frogg is closed".to_owned()
+    let hint = match crate::native::platform() {
+        crate::native::Platform::Android => {
+            "Stays connected in the background (an ongoing \"Connected\" notification) to alert you"
         }
+        _ => "iOS can't keep hosts connected in the background: alerts arrive only while Frogg is running",
     };
-    let muted = move || prefs.get::<Vec<String>>("pushMuted").len();
+    let muted = move || prefs.get::<Vec<String>>("notifyMuted").len();
     view! {
-        <Section title="Push notifications">
-            <Row label="Push from agents" hint=Signal::derive(hint)>
-                <PrefToggle key="pushEnabled" />
+        <Section title="Agent notifications">
+            <Row label="Notify me about agents" hint=hint>
+                <PrefToggle key="notifyEnabled" />
             </Row>
-            <Show when=move || prefs.flag("pushEnabled")>
-                <Row label="Agent finished"><PrefToggle key="pushFinished" /></Row>
-                <Row label="Needs permission"><PrefToggle key="pushPermission" /></Row>
-                <Row label="Error"><PrefToggle key="pushError" /></Row>
-                <Show when=move || { muted() > 0 }>
-                    <Row label="Muted sessions" hint=Signal::derive(move || format!("{} muted from the session menu", muted()))>
-                        <Button kind=ButtonKind::Ghost label="Unmute all"
-                            on_press=Callback::new(move |_| prefs.set("pushMuted", Vec::<String>::new())) />
-                    </Row>
-                </Show>
+            <Show when=move || prefs.flag("notifyEnabled")>
+                <Row label="Agent finished"><PrefToggle key="notifyFinished" /></Row>
+                <Row label="Needs permission"><PrefToggle key="notifyPermission" /></Row>
+                <Row label="Error"><PrefToggle key="notifyError" /></Row>
+            </Show>
+            <Show when=move || { muted() > 0 }>
+                <Row label="Muted sessions" hint=Signal::derive(move || format!("{} muted from the session menu", muted()))>
+                    <Button kind=ButtonKind::Ghost label="Unmute all"
+                        on_press=Callback::new(move |_| prefs.set("notifyMuted", Vec::<String>::new())) />
+                </Row>
             </Show>
         </Section>
     }

@@ -411,6 +411,28 @@ pub async fn notify_permission() -> bool {
     Notification::permission() == NotificationPermission::Granted
 }
 
+/// An agent notification: as [`notify_with`], and tapping it (Android) opens the agent's
+/// session through `frogg-next://notification?agentId=…&serverId=…` (MainActivity.kt).
+pub fn notify_agent(
+    title: &str,
+    body: Option<&str>,
+    sound: bool,
+    agent_id: &str,
+    server_id: Option<&str>,
+) {
+    if is_tauri() {
+        fire(
+            "notify",
+            serde_json::json!({
+                "title": title, "body": body, "sound": sound,
+                "agentId": agent_id, "serverId": server_id,
+            }),
+        );
+        return;
+    }
+    notify_with(title, body, sound);
+}
+
 /// As [`notify`], with the platform's default sound when `sound` (web: `silent` otherwise).
 pub fn notify_with(title: &str, body: Option<&str>, sound: bool) {
     if is_tauri() {
@@ -762,12 +784,26 @@ pub fn on_update_state(callback: impl Fn(UpdateState) + 'static) {
 
 /// Whether leaving the app should keep host connections alive (Android: a foreground service
 /// while in the background; a no-op elsewhere). See `state::background`.
-pub async fn background_keepalive(enabled: bool) -> Result<(), String> {
+pub async fn background_keepalive(
+    enabled: bool,
+    persistent: bool,
+    hosts: u32,
+) -> Result<(), String> {
     #[derive(Serialize)]
     struct Args {
         enabled: bool,
+        persistent: bool,
+        hosts: u32,
     }
-    invoke::<()>("background_keepalive", Args { enabled }).await
+    invoke::<()>(
+        "background_keepalive",
+        Args {
+            enabled,
+            persistent,
+            hosts,
+        },
+    )
+    .await
 }
 
 pub async fn update_check() -> UpdateState {

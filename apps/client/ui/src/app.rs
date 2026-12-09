@@ -34,7 +34,7 @@ pub fn App() -> impl IntoView {
     crate::shell::back::install();
     crate::shell::keyboard::install();
     app.conn.start();
-    state::background::install(app.conn);
+    state::background::install(app.conn, app.prefs);
     crate::shell::toast::host_toasts(app);
     if let Some(route) = popout {
         return view! {
@@ -46,7 +46,6 @@ pub fn App() -> impl IntoView {
     }
     pair_links(app);
     native::alerts::install();
-    state::push::install(app);
     crate::shell::toast::update_toasts(app);
     view! {
         <TitleBar />
@@ -84,8 +83,8 @@ fn drop_pair_query() {
 fn pair_links(app: state::AppState) {
     // A pairing link offers the host; a share link (Android share sheet) starts a session.
     let route = move |url: String| {
-        if let Some((agent, server)) = state::push::parse_link(&url) {
-            state::push::open_link(app, agent, server);
+        if let Some((agent, server)) = state::notify::parse_link(&url) {
+            state::notify::open_link(app, agent, server);
         } else if let Some(text) = native::share_text(&url) {
             app.ui.set_new_session(true, Some(text));
         } else if let Some(target) = crate::shell::agent_link::parse(&url) {
@@ -112,7 +111,7 @@ fn pair_links(app: state::AppState) {
             });
         if known {
         } else if native::share_text(&url).is_some()
-            || state::push::parse_link(&url).is_some()
+            || state::notify::parse_link(&url).is_some()
             || crate::shell::agent_link::parse(&url).is_some()
         {
             route(url);
