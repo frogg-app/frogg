@@ -40,6 +40,7 @@ import {
   isPluginCapability,
   type PluginManifest,
 } from "@frogg/protocol/plugins/manifest";
+import { isSupportedEncodedMime, SUPPORTED_ENCODED_MIME } from "./encoded-audio.js";
 import { PluginServiceError } from "./errors.js";
 import type { PluginSettingsFile } from "./settings-store.js";
 import {
@@ -321,17 +322,25 @@ export class PluginRuntime {
         available: async () => speech?.available() ?? { stt: false, tts: false },
         transcribe: (input) => {
           if (!speech) return unavailable();
-          if (
-            !input ||
-            typeof input.pcm16 !== "string" ||
-            !Number.isInteger(input.sampleRate) ||
-            input.sampleRate < 8000 ||
-            input.sampleRate > 96000
-          ) {
+          const pcmOk =
+            !!input &&
+            "pcm16" in input &&
+            typeof input.pcm16 === "string" &&
+            Number.isInteger(input.sampleRate) &&
+            input.sampleRate >= 8000 &&
+            input.sampleRate <= 96000;
+          const encodedOk =
+            !!input &&
+            !("pcm16" in input) &&
+            typeof (input as { audio?: unknown }).audio === "string" &&
+            typeof (input as { mimeType?: unknown }).mimeType === "string" &&
+            isSupportedEncodedMime((input as { mimeType: string }).mimeType);
+          if (!pcmOk && !encodedOk) {
             return Promise.reject(
               new PluginServiceError(
                 "invalid_request",
-                "transcribe({ pcm16, sampleRate }) needs base64 PCM16 and a rate in 8000..96000",
+                "transcribe needs { pcm16, sampleRate } (base64 PCM16, rate 8000..96000) or " +
+                  `{ audio, mimeType } (base64; mimeType one of ${SUPPORTED_ENCODED_MIME.join(", ")})`,
               ),
             );
           }

@@ -209,5 +209,5 @@ Where the build bent the design above.
   tools are reachable. Non-chat agents also get a short connector summary in the hidden daemon
   system context. `frogg.discord` uses it for read-only `list_channels` and
   `read_channel_history`.
-- **Not done**: encoded-audio input for `ctx.speech.transcribe` (Discord voice notes are
-  OGG/Opus); plugins must decode to PCM16 themselves for now.
+- Encoded-audio input for `ctx.speech.transcribe`: `{ audio, mimeType }` with Ogg/Opus
+  (Discord voice notes) or PCM16 WAV, decoded host-side (#198).
