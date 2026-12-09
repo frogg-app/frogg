@@ -15,7 +15,6 @@ mod frame;
 pub mod identity;
 mod normalize;
 pub mod pairing;
-pub mod push;
 pub mod relay;
 mod rpc;
 pub mod storage;

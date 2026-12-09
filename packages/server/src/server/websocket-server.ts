@@ -69,7 +69,11 @@ import { COMPANION_DISABLED_MESSAGE } from "./companion/capability.js";
 import type { CompanionRuntime } from "./companion/session.js";
 import type { SpeechReadinessSnapshot, SpeechService } from "./speech/speech-runtime.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
-import { computeNotificationPlan, type ClientPresenceState } from "./agent-attention-policy.js";
+import {
+  computeNotificationPlan,
+  isPushEligibleAttentionReason,
+  type ClientPresenceState,
+} from "./agent-attention-policy.js";
 import {
   buildAgentAttentionNotificationPayload,
   findLatestPermissionRequest,
@@ -2291,8 +2295,6 @@ export class VoiceAssistantWebSocketServer {
         ...(this.advertiseRelayConfig ? { relayEndpointConfig: true } : {}),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: true,
-        // COMPAT(pushPreferences): added for the Rust client's FCM/APNs push subscriptions.
-        pushPreferences: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: true,
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
@@ -3208,14 +3210,12 @@ export class VoiceAssistantWebSocketServer {
     const plan = computeNotificationPlan({
       allStates,
       focusTarget: { kind: "agent", id: params.agentId },
-      // Errors are pushed only to devices that opted in (per-device preferences gate them).
-      pushEligible: true,
+      pushEligible: isPushEligibleAttentionReason(params.reason),
       nowMs,
     });
 
     if (plan.shouldPush) {
-      const pushContext = { event: params.reason, agentId: params.agentId };
-      void this.pushNotificationSender.send(notification, pushContext).catch((err) => {
+      void this.pushNotificationSender.send(notification).catch((err) => {
         this.logger.warn({ err, agentId: params.agentId }, "Failed to send push notification");
       });
     }

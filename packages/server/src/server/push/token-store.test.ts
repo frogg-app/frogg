@@ -92,8 +92,6 @@ describe("PushTokenStore persistence", () => {
         {
           token: "ExponentPushToken[test]",
           expiresAt: "2026-08-12T00:00:00.000Z",
-          provider: "expo",
-          preferences: { finished: true, permission: true, error: false, mutedAgentIds: [] },
         },
       ],
     });
