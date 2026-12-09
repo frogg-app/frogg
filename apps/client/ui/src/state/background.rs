@@ -6,6 +6,10 @@
 //! connection is worth keeping, so the OS doesn't freeze the process (and the sockets with it).
 //! iOS has no such help and suspends the app within seconds, so there the return path does the
 //! work: it pings links that still read as online and redials any that don't answer.
+//!
+//! With agent notifications on (`notifyEnabled`, state/notify.rs) Android keeps connections up
+//! for as long as the app is away instead: the service runs while any host is connected and the
+//! grace never runs out, so alerts keep arriving. iOS can't, so there the grace still applies.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -13,6 +17,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 
 use super::connection::{Conn, Connections};
+use super::prefs::Prefs;
 use crate::native::{self, Platform};
 
 /// How long connections outlive the app going to the background.
@@ -38,6 +43,8 @@ pub enum Resume {
 pub struct Grace {
     hidden_at: Option<f64>,
     suspended: bool,
+    /// Connections are held for as long as the app is away (Android with notifications on).
+    pub persistent: bool,
 }
 
 impl Grace {
@@ -51,6 +58,7 @@ impl Grace {
     /// Time left before the hosts should be disconnected, while in the background.
     pub fn remaining(&self, now: f64) -> Option<f64> {
         match self.hidden_at {
+            Some(_) if self.persistent => None,
             Some(at) if !self.suspended => Some((at + GRACE_MS - now).max(0.0)),
             _ => None,
         }
@@ -72,7 +80,7 @@ impl Grace {
         };
         let suspended = std::mem::take(&mut self.suspended);
         let away = now - at;
-        if suspended || away >= GRACE_MS {
+        if suspended || (away >= GRACE_MS && !self.persistent) {
             Resume::Reconnect
         } else if away >= PROBE_AFTER_MS {
             Resume::Probe
@@ -80,6 +88,11 @@ impl Grace {
             Resume::Nothing
         }
     }
+}
+
+/// How many links are connected right now.
+pub fn online_count<'a>(conns: impl IntoIterator<Item = &'a Conn>) -> u32 {
+    conns.into_iter().filter(|c| **c == Conn::Online).count() as u32
 }
 
 /// Whether any link is worth keeping alive in the background.
@@ -141,21 +154,31 @@ fn on_visibility(conn: Connections, hidden: bool) {
 }
 
 /// Wires the grace up on Android and iOS; elsewhere the app never disconnects for being hidden.
-pub fn install(conn: Connections) {
+pub fn install(conn: Connections, prefs: Prefs) {
     let platform = native::platform();
     if !matches!(platform, Platform::Android | Platform::Ios) {
         return;
     }
     if platform == Platform::Android {
-        // Tell the shell whether leaving should start the keep-alive service.
-        let last = Cell::new(None::<bool>);
+        // Tell the shell whether leaving should start the keep-alive service, and whether
+        // notifications want it running for as long as hosts are connected.
+        let last = Cell::new(None::<(bool, bool, u32)>);
         Effect::new(move |_| {
-            let want = conn
-                .links
-                .with(|l| worth_keeping(l.values().map(|x| &x.conn)));
-            if last.replace(Some(want)) != Some(want) {
+            let (want, hosts) = conn.links.with(|l| {
+                (
+                    worth_keeping(l.values().map(|x| &x.conn)),
+                    online_count(l.values().map(|x| &x.conn)),
+                )
+            });
+            let persistent = prefs.flag("notifyEnabled");
+            GRACE.with(|g| g.borrow_mut().persistent = persistent);
+            if persistent {
+                clear_timer();
+            }
+            let next = (want, persistent, hosts);
+            if last.replace(Some(next)) != Some(next) {
                 leptos::task::spawn_local(async move {
-                    if let Err(e) = native::background_keepalive(want).await {
+                    if let Err(e) = native::background_keepalive(want, persistent, hosts).await {
                         leptos::logging::warn!("background keep-alive: {e}");
                     }
                 });
@@ -241,6 +264,26 @@ mod tests {
         g.hide(T0);
         g.hide(T0 + 600_000.0);
         assert!(g.expire(T0 + GRACE_MS));
+    }
+
+    #[test]
+    fn persistent_grace_never_runs_out() {
+        let mut g = Grace {
+            persistent: true,
+            ..Grace::default()
+        };
+        g.hide(T0);
+        assert_eq!(g.remaining(T0 + GRACE_MS * 4.0), None);
+        assert!(!g.expire(T0 + GRACE_MS * 4.0));
+        assert_eq!(g.show(T0 + GRACE_MS * 4.0), Resume::Probe);
+    }
+
+    #[test]
+    fn counts_online_links() {
+        assert_eq!(
+            online_count(&[Conn::Online, Conn::Connecting, Conn::Online]),
+            2
+        );
     }
 
     #[test]

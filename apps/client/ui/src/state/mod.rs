@@ -22,6 +22,7 @@ pub mod kbd;
 pub mod keymap;
 pub mod look;
 pub mod modes;
+pub mod notify;
 pub mod onboarding;
 pub mod pairing;
 pub mod plugin_contrib;

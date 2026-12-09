@@ -182,11 +182,22 @@ fn notify<R: Runtime>(
     title: String,
     body: Option<String>,
     sound: Option<bool>,
+    agent_id: Option<String>,
+    server_id: Option<String>,
 ) -> Result<(), String> {
     if !notify_permission(app.clone()) {
         return Err("notifications not permitted".into());
     }
     let mut b = app.notification().builder().title(title);
+    // An agent notification carries its session, which a tap opens (Android: MainActivity.kt
+    // reads it back from the plugin's launch intent). One id per session, so a newer alert
+    // replaces the older one.
+    if let Some(agent) = agent_id {
+        b = b.id(notification_id(&agent)).extra("agentId", &agent);
+        if let Some(server) = server_id {
+            b = b.extra("serverId", server);
+        }
+    }
     if let Some(body) = body {
         b = b.body(body);
     }
@@ -194,6 +205,14 @@ fn notify<R: Runtime>(
         b = b.sound(DEFAULT_SOUND);
     }
     b.show().map_err(|e| e.to_string())
+}
+
+/// A stable, positive notification id for an agent (FNV-1a).
+fn notification_id(agent_id: &str) -> i32 {
+    let h = agent_id.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    (h & 0x3fff_ffff) as i32 + 1
 }
 
 /// The platform's default notification sound, by the name the notification plugin expects.

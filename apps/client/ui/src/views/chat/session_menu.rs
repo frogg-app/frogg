@@ -312,6 +312,27 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                 .hint(hint),
             );
         }
+        {
+            let muted = crate::state::notify::is_muted(&app.prefs, &id);
+            let mid = id.clone();
+            let prefs = app.prefs;
+            list.push(
+                MenuItem::new(
+                    if muted {
+                        "Unmute notifications"
+                    } else {
+                        "Mute notifications"
+                    },
+                    move || crate::state::notify::set_muted(&prefs, &mid, !muted),
+                )
+                .icon(Ico::Bell)
+                .hint(if muted {
+                    "Notify about this session again"
+                } else {
+                    "No notifications from this session"
+                }),
+            );
+        }
         let cid = id.clone();
         list.push(
             MenuItem::new("Copy session ID", move || {

@@ -6,6 +6,9 @@
     <!-- Background grace (KeepAliveService.kt): host connections outlive a quick app switch. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Agent notifications: with them on, the same service keeps hosts connected for as long as
+         they are (type remoteMessaging on Android 14+, which has no daily budget). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Composer dictation: getUserMedia; wry's RustWebChromeClient asks at runtime. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -66,7 +69,7 @@
         <service
           android:name=".KeepAliveService"
           android:exported="false"
-          android:foregroundServiceType="dataSync"
+          android:foregroundServiceType="dataSync|remoteMessaging"
           android:stopWithTask="true" />
 
         <provider

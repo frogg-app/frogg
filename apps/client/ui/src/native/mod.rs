@@ -411,6 +411,28 @@ pub async fn notify_permission() -> bool {
     Notification::permission() == NotificationPermission::Granted
 }
 
+/// An agent notification: as [`notify_with`], and tapping it (Android) opens the agent's
+/// session through `frogg-next://notification?agentId=…&serverId=…` (MainActivity.kt).
+pub fn notify_agent(
+    title: &str,
+    body: Option<&str>,
+    sound: bool,
+    agent_id: &str,
+    server_id: Option<&str>,
+) {
+    if is_tauri() {
+        fire(
+            "notify",
+            serde_json::json!({
+                "title": title, "body": body, "sound": sound,
+                "agentId": agent_id, "serverId": server_id,
+            }),
+        );
+        return;
+    }
+    notify_with(title, body, sound);
+}
+
 /// As [`notify`], with the platform's default sound when `sound` (web: `silent` otherwise).
 pub fn notify_with(title: &str, body: Option<&str>, sound: bool) {
     if is_tauri() {
@@ -580,6 +602,17 @@ pub async fn clipboard_read() -> Result<String, String> {
         .map_err(js_error)
 }
 
+/// This device's push token (FCM on Android; None elsewhere or without Firebase).
+pub async fn push_device_token() -> Option<String> {
+    if !is_tauri() {
+        return None;
+    }
+    invoke::<Option<String>>("push_device_token", ())
+        .await
+        .ok()
+        .flatten()
+}
+
 // ----- deep links -----------------------------------------------------------------------------
 
 /// Listens to a shell event for the app's lifetime; the callback gets the event payload.
@@ -620,7 +653,7 @@ pub fn share_text(url: &str) -> Option<String> {
         .filter(|t| !t.trim().is_empty())
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -751,12 +784,26 @@ pub fn on_update_state(callback: impl Fn(UpdateState) + 'static) {
 
 /// Whether leaving the app should keep host connections alive (Android: a foreground service
 /// while in the background; a no-op elsewhere). See `state::background`.
-pub async fn background_keepalive(enabled: bool) -> Result<(), String> {
+pub async fn background_keepalive(
+    enabled: bool,
+    persistent: bool,
+    hosts: u32,
+) -> Result<(), String> {
     #[derive(Serialize)]
     struct Args {
         enabled: bool,
+        persistent: bool,
+        hosts: u32,
     }
-    invoke::<()>("background_keepalive", Args { enabled }).await
+    invoke::<()>(
+        "background_keepalive",
+        Args {
+            enabled,
+            persistent,
+            hosts,
+        },
+    )
+    .await
 }
 
 pub async fn update_check() -> UpdateState {
