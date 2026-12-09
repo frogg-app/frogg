@@ -115,3 +115,8 @@ shared and compatible both ways.
 A thin frogg.discord plugin per line that installs the right binary for the platform, runs and
 supervises `frogg-discord serve`, links its settings page, and passes its settings through. That
 retires the systemd unit and makes macOS and Windows hosts first-class.
+
+The crate's side of that contract is in place: `serve --exit-on-stdin-eof` exits when the
+supervisor's stdin pipe closes (so it never outlives a killed host), and `serve` exits 2 for bad
+arguments or an unbindable UI address (wait for a settings change) and 1 otherwise (restart with
+backoff), matching what frogg.discord's listener supervisor already expects.

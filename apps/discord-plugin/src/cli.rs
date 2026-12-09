@@ -8,9 +8,13 @@ use crate::state::Store;
 pub const USAGE: &str = "\
 frogg-discord: Discord triage for #frogg-app. Read posts, reply in per-message threads, track what's handled.
 
-  serve [--listen ADDR] [--no-poll]       the long-lived plugin: dispatch every pollSeconds, plus a local
+  serve [--listen ADDR] [--no-poll] [--exit-on-stdin-eof]
+                                          the long-lived plugin: dispatch every pollSeconds, plus a local
                                           web UI (default 127.0.0.1:7464) for the token, channel, allowlist,
-                                          agent settings and daemon pairing
+                                          agent settings and daemon pairing. --exit-on-stdin-eof exits when
+                                          stdin closes, so a supervising host never leaves it orphaned.
+                                          Exit 2: bad arguments or the UI address can't be bound (don't
+                                          restart until settings change); 1: other failure
   dispatch [--dry-run]                    route new messages: a thread reply or answer click goes to the agent
                                           that owns the thread (steered if busy, woken if idle or archived);
                                           new posts, and threads with no live owner, get a new agent
@@ -60,11 +64,22 @@ pub async fn run(args: Vec<String>) -> i32 {
         let mut rest = rest;
         let listen = take_flag(&mut rest, "--listen");
         let no_poll = crate::args::take_switch(&mut rest, "--no-poll");
+        if crate::args::take_switch(&mut rest, "--exit-on-stdin-eof") {
+            tokio::spawn(crate::serve::exit_on_stdin_eof());
+        }
+        if !rest.is_empty() {
+            eprintln!("serve: unexpected {rest:?}\n{USAGE}");
+            return 2;
+        }
         let dir = default_state_dir();
         let app = crate::serve::App::new(dir.clone(), config_path(&dir));
         return match crate::serve::serve(app, listen, no_poll).await {
             Ok(()) => 0,
-            Err(e) => {
+            Err(crate::serve::ServeError::Config(e)) => {
+                eprintln!("{e}");
+                2
+            }
+            Err(crate::serve::ServeError::Other(e)) => {
                 eprintln!("{e}");
                 1
             }

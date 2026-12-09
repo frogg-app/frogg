@@ -277,3 +277,58 @@ async fn serve_polls_and_serves_the_ui() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// Supervision contract for the frogg.discord plugin (#188): stdin EOF ends `serve`, and a UI
+/// address that can't be bound is a config failure (exit 2, don't restart).
+#[test]
+fn serve_supervision_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = busy.local_addr().unwrap().to_string();
+    let out = Command::new(BIN)
+        .args(["serve", "--no-poll", "--listen", &taken])
+        .env("FROGG_DISCORD_STATE_DIR", dir.path())
+        .env("HOME", dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut child = Command::new(BIN)
+        .args([
+            "serve",
+            "--no-poll",
+            "--listen",
+            "127.0.0.1:0",
+            "--exit-on-stdin-eof",
+        ])
+        .env("FROGG_DISCORD_STATE_DIR", dir.path())
+        .env("HOME", dir.path())
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "serve exited while stdin was open"
+    );
+    drop(child.stdin.take());
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            assert_eq!(s.code(), Some(0));
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "serve outlived stdin"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

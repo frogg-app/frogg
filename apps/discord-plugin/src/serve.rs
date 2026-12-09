@@ -107,17 +107,46 @@ impl App {
     }
 }
 
-pub async fn serve(app: App, listen: Option<String>, no_poll: bool) -> Result<(), String> {
+/// Why `serve` stopped: `Config` means restarting won't help until the settings change (exit 2).
+#[derive(Debug)]
+pub enum ServeError {
+    Config(String),
+    Other(String),
+}
+
+impl From<String> for ServeError {
+    fn from(e: String) -> Self {
+        ServeError::Other(e)
+    }
+}
+
+/// Exits the process once stdin closes: a supervising host (the frogg.discord plugin) holds the
+/// pipe, so the service goes when the host does, even if the host is killed.
+pub async fn exit_on_stdin_eof() {
+    use tokio::io::AsyncReadExt;
+    let mut stdin = tokio::io::stdin();
+    let mut buf = [0u8; 256];
+    loop {
+        match stdin.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    eprintln!("frogg-discord: stdin closed, exiting");
+    std::process::exit(0);
+}
+
+pub async fn serve(app: App, listen: Option<String>, no_poll: bool) -> Result<(), ServeError> {
     let mut cfg = app.config();
     if cfg.ui_key.is_none() {
         cfg.ui_key = Some(uuid::Uuid::new_v4().simple().to_string());
-        cfg.save(&app.config_path)?;
+        cfg.save(&app.config_path).map_err(ServeError::Config)?;
     }
     let settings = Settings::resolve(&cfg);
     let addr = listen.unwrap_or(settings.ui_listen.clone());
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .map_err(|e| format!("web UI {addr}: {e}"))?;
+        .map_err(|e| ServeError::Config(format!("web UI {addr}: {e}")))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
     eprintln!(
         "frogg-discord: web UI on http://{local}/ (from another machine: http://<host>:{}/?key={})",
@@ -140,7 +169,7 @@ pub async fn serve(app: App, listen: Option<String>, no_poll: bool) -> Result<()
         let _ = tokio::signal::ctrl_c().await;
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| ServeError::Other(e.to_string()))
 }
 
 pub fn router(app: App) -> Router {
