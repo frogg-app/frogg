@@ -55,7 +55,9 @@ panels, and calling its host half (`rpc`), and network requests only with `netwo
 matching permissions it can also draw its own views (`ui.view`), use the microphone
 (`media.microphone`) and play audio (`media.audio`) through the app, which asks for microphone
 access itself and lets only one voice feature hold the microphone at a time, and add composer
-buttons that insert text (`composer`). Commands, session actions, panels and views from client
+buttons that insert text (`composer`). With `ui.external` it can open an https link in your
+browser (a new tab on the web), for example an OAuth consent page; other links are refused.
+Commands, session actions, panels and views from client
 plugins appear alongside those from hosts.
 
 The **Installed** list shows each plugin's status (Starting, Active, Error, Disabled, Blocked),
@@ -129,6 +131,7 @@ added yourself carry an extra warning.
 | `media.microphone`     | Use the microphone                      |
 | `media.audio`          | Play audio                              |
 | `composer`             | Add composer buttons and insert text    |
+| `ui.external`          | Open https links in your browser (client plugins) |
 | `speech`               | Use the host's speech recognition and voices |
 
 ## Repositories
@@ -190,6 +193,11 @@ last refreshed it, so you can tell how current the versions are.
   channel's history. Agents find them with the Frogg MCP tool `list_connectors` and call them
   with `call_connector_tool`; the plugin runs them with its own credentials. They need plugin API
   v2 and the `rpc` permission. See [Frogg MCP tools](/docs/agents-and-providers/mcp/#tools).
+- **Sign-in links**: a client plugin with `ui.external` can open an https sign-in page in your
+  browser. On mobile, or when the host is headless, plugins use a device code instead: a host
+  panel shows a short code and a URL, you open the URL on any device and enter the code, and the
+  plugin finishes signing in on the host. This needs no extra permission and works on every
+  client, since client plugins don't run on mobile.
 - **Settings** appear on the plugin's settings page.
 - **Notifications** from a plugin show as toasts.
 - **Frogg features** are optional parts of Frogg, such as
