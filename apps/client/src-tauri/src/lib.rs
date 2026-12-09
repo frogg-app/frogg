@@ -44,7 +44,6 @@ mod apk;
 mod desktop;
 mod keepalive;
 mod lan_scan;
-mod push;
 #[cfg(desktop)]
 mod ssh;
 #[cfg(target_os = "macos")]
@@ -475,10 +474,6 @@ pub fn run() {
             .plugin(android_updates::plugin())
             .plugin(keepalive::plugin())
             .plugin(android_media::plugin());
-        #[cfg(feature = "fcm")]
-        {
-            builder = builder.plugin(push::plugin());
-        }
     }
 
     // Scan to pair (#125): the UI calls `plugin:barcode-scanner|scan` (capabilities/mobile.json).
@@ -520,7 +515,6 @@ pub fn run() {
             update_state,
             update_download,
             keepalive::background_keepalive,
-            push::push_device_token,
             lan_scan::lan_scan,
             lan_scan::lan_scan_cancel,
             #[cfg(desktop)]

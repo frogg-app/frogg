@@ -24,27 +24,12 @@ class MainActivity : TauriActivity() {
     return Intent(Intent.ACTION_VIEW, Uri.parse("frogg-next://share?text=" + Uri.encode(text)))
   }
 
-  /**
-   * A tapped push (FCM puts its data in the launch intent's extras) carrying `agentId` becomes
-   * `frogg-next://push?agentId=…[&serverId=…]`, which the UI opens as that agent's session.
-   */
-  private fun asPushLink(intent: Intent?): Intent? {
-    val agentId = intent?.getStringExtra("agentId")?.takeIf { it.isNotBlank() } ?: return intent
-    var link = "frogg-next://push?agentId=" + Uri.encode(agentId)
-    intent.getStringExtra("serverId")?.takeIf { it.isNotBlank() }?.let {
-      link += "&serverId=" + Uri.encode(it)
-    }
-    return Intent(Intent.ACTION_VIEW, Uri.parse(link))
-  }
-
-  private fun route(intent: Intent?): Intent? = asPushLink(asShareLink(intent))
-
   override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(route(intent) ?: intent)
+    super.onNewIntent(asShareLink(intent) ?: intent)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    route(intent)?.let { setIntent(it) }
+    asShareLink(intent)?.let { setIntent(it) }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     // Edge-to-edge (enforced from targetSdk 35) ignores adjustResize, so the WebView would sit

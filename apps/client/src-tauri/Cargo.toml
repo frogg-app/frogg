@@ -10,11 +10,6 @@ rust-version.workspace = true
 name = "frogg_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-[features]
-# Firebase Cloud Messaging on Android (push_device_token). Needs gen/android/app/google-services.json
-# for a real token; without it the Kotlin plugin is a stub answering null.
-fcm = []
-
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
