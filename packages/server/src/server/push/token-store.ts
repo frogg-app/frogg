@@ -40,10 +40,10 @@ export function resolvePushPreferences(prefs?: PushPreferences | null): Resolved
   };
 }
 
-const PROVIDERS: ReadonlySet<string> = new Set<PushProvider>(["expo", "fcm", "apns"]);
+const PROVIDERS: readonly PushProvider[] = ["expo", "fcm", "apns"];
 
 function parseProvider(value: unknown): PushProvider {
-  return typeof value === "string" && PROVIDERS.has(value) ? (value as PushProvider) : "expo";
+  return PROVIDERS.includes(value as PushProvider) ? (value as PushProvider) : "expo";
 }
 
 function samePreferences(a: ResolvedPushPreferences, b: ResolvedPushPreferences): boolean {
