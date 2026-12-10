@@ -155,11 +155,28 @@ async function waitFor(what: string, probe: () => Promise<boolean>, ms: number) 
 /** index.html with the seed copied into storage before the app boots (once per seed id). */
 function indexHtml(): string {
   const html = readFileSync(path.join(dist, "index.html"), "utf8");
-  if (!existsSync(seedFile)) return html;
-  const seed = readFileSync(seedFile, "utf8");
-  const script = `<script>(function(){try{var s=${seed};if(localStorage.getItem("frogg.demo.seed")!==s.id){for(var k in s.store){localStorage.setItem(k,s.store[k]);}localStorage.setItem("frogg.demo.seed",s.id);}}catch(e){}})();</script>`;
-  return html.replace("<head>", `<head>${script}`);
+  if (!existsSync(seedFile)) return html.replace("<head>", `<head>${USAGE_SHIM}`);
+  const stored = readFileSync(seedFile, "utf8");
+  const script = `<script>(function(){try{var s=${stored};if(localStorage.getItem("frogg.demo.seed")!==s.id){for(var k in s.store){localStorage.setItem(k,s.store[k]);}localStorage.setItem("frogg.demo.seed",s.id);}}catch(e){}})();</script>`;
+  return html.replace("<head>", `<head>${script}${USAGE_SHIM}`);
 }
+
+/**
+ * Fixed plan limits for the usage meter (as SMOKE_USAGE_FIXTURE in the smoke): the mock provider
+ * reports none, so every visitor's socket rewrites `provider.usage.list.response` frames to add a
+ * 5-hour, a weekly and a weekly-Opus window. Reset times are relative to page load.
+ */
+const USAGE_SHIM = `<script>(function(){
+var at=function(h){return new Date(Date.now()+h*3600000).toISOString();};
+var mock=function(){return {providerId:"mock",displayName:"Mock Load Test",status:"available",planLabel:"Max",accountEmail:"demo@frogg.test",
+windows:[{id:"five_hour",label:"Session",usedPct:74,remainingPct:26,resetsAt:at(2.3)},{id:"weekly",label:"Weekly",usedPct:38,remainingPct:62,resetsAt:at(77)},{id:"weekly_opus",label:"Weekly · Opus",usedPct:93,remainingPct:7,resetsAt:at(77)}],
+balances:[],details:[],sourceLabel:"Demo fixture",fetchedAt:new Date().toISOString()};};
+var patch=function(o){if(!o||typeof o!=="object")return false;if(o.type==="provider.usage.list.response"&&o.payload&&typeof o.payload==="object"){o.payload.providers=(o.payload.providers||[]).filter(function(p){return p.providerId!=="mock";}).concat([mock()]);return true;}for(var k in o){if(patch(o[k]))return true;}return false;};
+var fix=function(e){if(typeof e.data!=="string"||e.data.indexOf("provider.usage.list.response")<0)return e;try{var v=JSON.parse(e.data);if(patch(v))return new MessageEvent("message",{data:JSON.stringify(v),origin:e.origin});}catch(_){}return e;};
+var W=window.WebSocket;function D(u,p){var ws=p===undefined?new W(u):new W(u,p);var add=ws.addEventListener.bind(ws);
+ws.addEventListener=function(t,f,o){if(t==="message"&&typeof f==="function"){var g=function(e){return f.call(ws,fix(e));};return add(t,g,o);}return add(t,f,o);};
+var h=null;add("message",function(e){if(h)h.call(ws,fix(e));});Object.defineProperty(ws,"onmessage",{get:function(){return h;},set:function(f){h=f;}});return ws;}
+D.prototype=W.prototype;D.CONNECTING=0;D.OPEN=1;D.CLOSING=2;D.CLOSED=3;window.WebSocket=D;})();</script>`;
 
 const web = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
