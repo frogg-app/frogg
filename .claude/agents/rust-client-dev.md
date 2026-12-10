@@ -43,10 +43,9 @@ your brief names (default `rebuild-client-rust-tauri`).
 - Never run `npm ci`, `npm run test`, Playwright suites, `scripts/ci/install-path.test.mjs`, or
   anything that installs, starts or stops system/user services. Never kill processes you didn't
   start. The frogg daemon on port 9999 is the user's: don't create, prompt or archive agents on it.
-- A fresh worktree has no `node_modules`; the commit hook needs it. Symlink it once:
-  `ln -s /home/frogg/.frogg/worktrees/1j7d90so/i-want-our-client-to/node_modules node_modules`
-  at the worktree root. If the hook still fails on unrelated TS typecheck, commit with
-  `LEFTHOOK=0` after running `npx oxfmt` on your non-Rust files and `cargo fmt` on Rust.
+- Format and lint hooks work without `node_modules` (they fetch the pinned oxfmt/oxlint).
+  Only the TS typecheck job needs deps. If it fails for lack of them, skip just that job:
+  `LEFTHOOK_EXCLUDE=typecheck git commit ...`. Never use `LEFTHOOK=0` or `--no-verify`.
 
 ## Layout
 

@@ -1,18 +1,34 @@
+# Formatting and lint run through scripts/ci/run-tool.mjs, which uses the exact versions
+# pinned in package.json even when node_modules is missing or stale.
 pre-commit:
   parallel: true
   jobs:
     - name: format
-      glob: "*.{css,js,json,jsonc,jsx,md,ts,tsx,yaml,yml}"
+      glob: "*.{css,js,json,jsonc,jsx,md,mjs,mts,cjs,ts,tsx,yaml,yml}"
       exclude:
         - "package-lock.json"
         - "**/package-lock.json"
         - "website/**"
-      run: npm run format:check:files -- {staged_files}
+      run: npm run format:files -- {staged_files}
+      stage_fixed: true
+    - name: rustfmt
+      glob: "*.rs"
+      run: node scripts/ci/rust-fmt.mjs {staged_files}
+      stage_fixed: true
     - name: lint
-      glob: "*.{js,jsx,ts,tsx}"
+      glob: "*.{js,jsx,mjs,cjs,ts,tsx,mts}"
       exclude:
         - "website/**"
         - "design-exploration/**"
       run: npm run lint -- {staged_files}
+    - name: plugin scaffold
+      glob: "{templates/plugin/**,apps/cli/scripts/generate-plugin-scaffold.mjs}"
+      run: node apps/cli/scripts/generate-plugin-scaffold.mjs && npm run format:files -- apps/cli/src/commands/plugins/scaffold-template.generated.ts && git add apps/cli/src/commands/plugins/scaffold-template.generated.ts
     - name: typecheck
       run: node scripts/ci/typecheck-staged.mjs
+
+# Merges and commits made with LEFTHOOK=0 skip pre-commit; this catches them before CI does.
+pre-push:
+  jobs:
+    - name: static checks
+      run: npm run check:static

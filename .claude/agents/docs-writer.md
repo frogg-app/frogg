@@ -43,7 +43,7 @@ rules, components and screenshot workflow.
 cd website && npm ci && npm run build && npm run linkcheck
 ```
 
-Run `npx oxfmt --check` on non-website files you touched.
+Run `npm run format:check:files -- <files>` on non-website files you touched.
 
 ## Report
 
