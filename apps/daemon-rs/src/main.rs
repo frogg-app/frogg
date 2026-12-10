@@ -23,6 +23,7 @@ mod netclass;
 mod pidlock;
 mod proxy;
 mod pty;
+mod sdnotify;
 mod search;
 mod supervisor;
 mod terminals;
@@ -89,6 +90,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    // Before any thread or child can see NOTIFY_SOCKET.
+    let notifier = sdnotify::Notifier::from_env();
     let cli = cli::Cli::parse(std::env::args().skip(1))?;
     let home = daemon_config::resolve_home();
     let persisted = daemon_config::load(home.as_deref());
@@ -172,6 +175,8 @@ async fn main() -> anyhow::Result<()> {
             None
         }
     };
+    // systemd `Type=notify`: up once the listener is bound; then the watchdog heartbeat.
+    notifier.ready_and_watch();
 
     let shutdown = async move {
         #[cfg(unix)]

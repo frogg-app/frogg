@@ -68,7 +68,25 @@ describe("systemd user unit", () => {
       program: "systemctl",
       args: ["--user", "enable", SERVICE_NAME],
     });
-    expect(plan.hints.join(" ")).toContain("loginctl enable-linger");
+    expect(plan.linger).toEqual({ program: "loginctl", args: ["enable-linger"] });
+    expect(plan.hints).toEqual([]);
+  });
+
+  test("always restarts and is supervised by the systemd watchdog", () => {
+    const contents = resolveServicePlan(planInput()).file?.contents ?? "";
+    const unit = contents.slice(0, contents.indexOf("[Service]"));
+    expect(unit).toMatch(/^StartLimitIntervalSec=0$/m);
+    for (const line of [
+      "Type=notify",
+      "NotifyAccess=all",
+      "WatchdogSec=30",
+      "Restart=always",
+      "RestartSec=5",
+    ]) {
+      expect(contents).toMatch(new RegExp(`^${line}$`, "m"));
+    }
+    expect(contents).not.toMatch(/^Restart=on-failure$/m);
+    expect(contents).not.toMatch(/^Type=simple$/m);
   });
 
   test("falls back to ~/.config and omits FROGG_HOME when the home is not pinned", () => {
@@ -100,9 +118,8 @@ describe("launchd agent", () => {
     expect(contents).toContain("<key>FROGG_LISTEN</key><string>127.0.0.1:9991</string>");
     expect(contents).toContain(`<key>FROGG_HOME</key><string>${HOME_DIR}/.frogg</string>`);
     expect(contents).toContain("<key>RunAtLoad</key><true/>");
-    expect(contents).toContain(
-      "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
-    );
+    expect(contents).toContain("<key>KeepAlive</key><true/>");
+    expect(contents).toContain("<key>ThrottleInterval</key><integer>5</integer>");
     expect(plan.install.at(-1)).toEqual({
       program: "launchctl",
       args: ["bootstrap", "gui/501", plan.file?.path ?? ""],

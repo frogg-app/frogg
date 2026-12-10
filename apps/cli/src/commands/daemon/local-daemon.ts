@@ -114,6 +114,8 @@ export interface DaemonLaunchRuntime {
     args: string[],
     options: SpawnOptions,
   ): ForegroundDaemonProcessResult | Promise<ForegroundDaemonProcessResult>;
+  /** False disables the Node-fallback sd_notify relay (tests). */
+  systemdNotify?: boolean;
 }
 
 const FORWARDED_SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
@@ -806,10 +808,21 @@ export async function startLocalDaemonForeground(
   const daemonRunnerEntry = runtime.resolveRunnerEntry();
   const childEnv = buildChildEnv(options);
   const launch = resolveLaunchCommand(daemonRunnerEntry, options, childEnv);
-  const result = await runtime.spawnForeground(launch.command, launch.args, {
-    env: childEnv,
-    stdio: "inherit",
-  });
+  // systemd Type=notify: the Rust daemon sends READY/WATCHDOG itself. The Node supervisor
+  // cannot, so this process does it on the daemon's behalf, probing it for each heartbeat.
+  const nodeSupervisor = launch.command === process.execPath;
+  let stopNotify = () => {};
+  let env = childEnv;
+  if (nodeSupervisor && runtime.systemdNotify !== false) {
+    const sd = await import("./sd-notify.js");
+    if (sd.systemdNotifyEnabled(childEnv)) {
+      env = sd.stripNotifyEnv(childEnv);
+      stopNotify = sd.startSystemdNotify(sd.defaultSdNotifyDeps(options.home));
+    }
+  }
+  const result = await Promise.resolve(
+    runtime.spawnForeground(launch.command, launch.args, { env, stdio: "inherit" }),
+  ).finally(() => stopNotify());
 
   if (result.error) {
     throw result.error;

@@ -33,7 +33,8 @@ shows the daemon's version and update state; **Settings → General → Diagnost
 | Log: `Worker crashed (code 1): Frogg cannot listen on 0.0.0.0:9999: port 9999 is already in use by a fde daemon 0.6.13 (server …), pid N (node). Restarting worker in 4s (attempt 3)` | Something else holds the port; the line names it (daemon identity, pid and process name where it can find them). The worker keeps retrying with backoff up to 30 s. Stop the holder. For a leftover FDE service, see [legacy FDE service](#legacy-fde-service-holds-the-port) |
 | `frogg status` shows `Managed By: detached` | A daemon is running outside the service that is meant to own it, so the next `systemctl start` (an upgrade, a reboot) hits `EADDRINUSE`. `frogg restart` hands it back. See [the service and the daemon disagree](#the-service-and-the-daemon-disagree) |
 | `frogg status` shows `Managed By: service_stopped` | The unit is installed but not running and nothing holds the port. `frogg start` starts the unit |
-| Service stops when you log out (Linux) | `sudo loginctl enable-linger $USER` |
+| Service stops when you log out (Linux) | `install-service` enables linger itself; if it printed a linger hint, run `sudo loginctl enable-linger $USER` |
+| Daemon restarted with `Watchdog timeout` in `journalctl --user -u frogg-daemon` | The daemon's event loop hung for 30s and systemd restarted it; report it with the log around that time |
 | Changes to `config.json` ignored | `frogg reload`; check its output for paths that need `frogg restart` or are pinned by env vars |
 
 ### The service and the daemon disagree

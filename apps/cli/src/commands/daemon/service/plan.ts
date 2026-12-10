@@ -71,7 +71,12 @@ export interface ServicePlan {
   uninstall: ServiceCommand[];
   /** Shown after a successful install; empty when there is nothing to add. */
   hints: string[];
+  /** Run after a successful install; on failure `lingerHint` is shown instead. */
+  linger?: ServiceCommand;
 }
+
+export const LINGER_HINT =
+  "To keep the daemon running after you log out: sudo loginctl enable-linger $(id -un)";
 
 /** One argument for a `.cmd` line: always quoted, with `%` doubled so nothing expands. */
 function batchQuote(value: string): string {
@@ -163,13 +168,21 @@ function systemdUnit(input: ServicePlanInput): string {
 Description=${brand.serviceDescription}
 After=network-online.target
 Wants=network-online.target
+# Never give up restarting: the daemon must always come back.
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+# The daemon sends READY=1 once listening and WATCHDOG=1 from its event loop; a hung
+# loop misses the watchdog and systemd restarts it. The notifier is a child of
+# ExecStart (CLI -> daemon), so the socket is open to the whole unit; the daemon
+# strips NOTIFY_SOCKET from its own children.
+Type=notify
+NotifyAccess=all
+WatchdogSec=30
 ExecStart=${exec}
 ${stop}${input.persistListen === false ? "" : `Environment=${brandEnvKey("LISTEN")}=${input.listen}\n`}Environment=${brandEnvKey("WEB_UI_ENABLED")}=true
 Environment=${unitQuote(`PATH=${servicePath(input)}`)}
-${home}${executionEnv}Restart=on-failure
+${home}${executionEnv}Restart=always
 RestartSec=5
 KillMode=${killMode}
 TimeoutStopSec=30
@@ -210,7 +223,8 @@ ${input.persistListen === false ? "" : plistEntry(brandEnvKey("LISTEN"), input.l
     input.froggHome ? plistEntry(`${brand.envPrefix}_HOME`, input.froggHome) : ""
   }  </dict>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
   <key>StandardOutPath</key><string>${xml(logPath)}</string>
   <key>StandardErrorPath</key><string>${xml(logPath)}</string>
 </dict>
@@ -237,9 +251,9 @@ export function resolveServicePlan(input: ServicePlanInput): ServicePlan {
         },
         { program: "systemctl", args: ["--user", "daemon-reload"] },
       ],
-      hints: [
-        "To keep the daemon running after you log out: sudo loginctl enable-linger $(id -un)",
-      ],
+      // Keep the user manager (and so the daemon) running with no session open.
+      linger: { program: "loginctl", args: ["enable-linger"] },
+      hints: [],
     };
   }
 
