@@ -1,0 +1,216 @@
+---
+title: Modular UI (Rust client)
+description: How palette, tokens, look variants, layouts and slots compose the Rust client's UI, and what themes, layouts and plugins can control.
+sidebar:
+  order: 6
+---
+
+The Rust client (`apps/client`) separates **what the UI looks like** from **where things go** and
+from **what it does**. A theme is `{ palette, tokens, css, look }`; a layout is a separate
+registered unit that arranges shared slots. Both reach CSS only as variables and `data-*`
+attributes on `<html>`, so no code branches on a theme id. The full contract is in
+`apps/client/ui/styles/THEMING.md`.
+
+## The pipeline
+
+![Theme resolution pipeline](/docs/modular-ui/pipeline.svg)
+
+| Layer | What it holds | Source |
+| --- | --- | --- |
+| Palette | `bg`, `panel`, `text`, `cyan`, `mint`… plus derived `line`, `wash`, `scrim` | `ui/src/theme/themes.rs` |
+| Colour tokens | inline `--bg` etc. on `<html>` | `ui/src/theme/mod.rs::apply` |
+| Shape/type/motion tokens | `r-card`, `font-body`, `glow`, `motion`, `dur-*` in `<style id="frogg-theme">` | `ui/styles/theme.css` (defaults) |
+| Look | 15 component variants + base density | `ui/src/theme/look.rs` |
+| Layout | nav, sessions, header, composer, usage places, widths, breakpoints | `ui/src/theme/layouts.rs` |
+| Theme CSS | raw CSS after the tokens, scoped by `:root[data-theme]` | per theme |
+
+User preferences (font, density, motion) sit inline on `<html>` and win over the theme.
+
+## Layouts as slot maps
+
+Six layouts are registered (`LAYOUTS` in `layouts.rs`): `classic`, `sidebar`, `focus`, `rail`,
+`palette`, `split`. Every layout must mount every required slot: `nav`, `sessions`, `panels`,
+`header`, `timeline`, `composer`, `status`, `usage` (`Slot::REQUIRED`, enforced by the test
+`every_layout_mounts_every_required_slot`). `split` adds an `aside`.
+
+| | |
+| --- | --- |
+| **classic** (Material, Graphite, Blue Tech default) ![classic](/docs/modular-ui/layout-classic.svg) | **sidebar** (Claude default) ![sidebar](/docs/modular-ui/layout-sidebar.svg) |
+| **focus** ![focus](/docs/modular-ui/layout-focus.svg) | **rail** (Clean default) ![rail](/docs/modular-ui/layout-rail.svg) |
+| **palette** ![palette](/docs/modular-ui/layout-palette.svg) | **split** ![split](/docs/modular-ui/layout-split.svg) |
+
+Which theme offers which layout (default first):
+
+| Theme family | Layouts | Source |
+| --- | --- | --- |
+| Material, Graphite, Blue Tech | classic, split, rail, focus | `look.rs` (`Look::BRACKET`) |
+| Clean | rail, palette, split, focus | `themes.rs` `CLEAN_LOOK` |
+| Claude | sidebar, focus, split, palette | `themes.rs` `CLAUDE_LOOK` |
+
+On `<html>`: `data-layout`, `data-nav`, `data-sessions`, `data-header`, `data-composer`,
+`data-usage`, plus `--rail-w`, `--side-w`, `--tl-w`, `--tl-gutter`. Phones always use the tab
+layout.
+
+## Component kit
+
+![Component kit](/docs/modular-ui/kit.svg)
+
+All in `apps/client/ui/src/components/` except the meter (`ui/src/shell/usage_meter.rs`). Every
+menu and popover goes through `MenuList`/`MenuRow`, both model pickers through `Select`, so one
+`data-menu` / `data-select` variant restyles all of them.
+
+## Usage data flow
+
+![Usage flow](/docs/modular-ui/usage.svg)
+
+- Session tokens and cost: `addTurnUsage` folds each turn into `agent.sessionUsage`
+  (`packages/server/src/server/agent/agent-manager.ts`).
+- Account limits (5-hour, weekly): `provider.usage.list.request`
+  (`session/provider/provider-catalog-session.ts`, `services/quota-fetcher/`).
+- Client: `ui/src/state/usage.rs` loads them, `state/usage_meter.rs` picks figures and tones
+  (`pick_limits`), `shell/usage_meter.rs` renders; the layout's `usage` place decides header or
+  composer (`views/chat/usage_slot.rs`). Theme via `data-meter` and `--um-*`.
+
+![Usage meter detail](/docs/modular-ui/renders/graphite-classic-usage-detail.png)
+
+## Capability matrix
+
+| Control | Built-in theme | Layout | Plugin theme (`ui.contribute`) | Plugin other contributions |
+| --- | --- | --- | --- | --- |
+| Colours, syntax, terminal | ✅ | – | ✅ | – |
+| Radii, fonts, glow, motion tokens | ✅ | – | ✅ | – |
+| Component variants (`look.components`) | ✅ | – | ✅ (validated enums) | – |
+| Density | ✅ | – | ✅ | – |
+| Raw CSS on the class contract | ✅ | – | ✅ (≤64 KB) | – |
+| Pick from registered layouts | ✅ | – | ✅ | – |
+| Define a new arrangement / slot | code change | ✅ (code) | ❌ | ❌ |
+| Slot widths, breakpoints, usage place | – | ✅ | ❌ | ❌ |
+| Command Center entries | – | – | – | ✅ `commands` |
+| Chat header ⋯ actions | – | – | – | ✅ `sessionActions` |
+| Composer toolbar buttons | – | – | – | ✅ `composerActions` |
+| Markdown panels | – | – | – | ✅ `panels` (in the Plugins panel) |
+| Sandboxed custom views | – | – | – | ✅ `views` (`ui.view`, Plugins panel) |
+| Settings fields | – | – | – | ✅ `settings` |
+| Mount into header / status / aside / timeline | ❌ | ❌ | ❌ | ❌ |
+
+## How plugins change the UI today
+
+![Plugin flow](/docs/modular-ui/plugin.svg)
+
+1. **Manifest**: `contributes.{themes, commands, sessionActions, composerActions, panels, views, settings}`.
+2. **Daemon validation**: zod schemas in `packages/protocol/src/plugins/manifest.ts`
+   (`PluginThemeContributionSchema`: keys `[A-Za-z0-9_.-]`, values without `;{}<`, CSS ≤ 65536,
+   ≤ 10 themes, ≤ 8 layouts; `views` need `ui.view` and a client entry).
+3. **Gating**: `PluginService.getContributions` (`packages/server/src/server/plugins/plugin-service.ts`)
+   only returns active plugins with a granted capability; themes only with `ui.contribute`.
+4. **Client registration**: on host online and every `plugins.changed` the client calls
+   `plugins.get_contributions` (`ui/src/views/panels/plugins.rs::init_plugin_themes`):
+   themes → `theme.set_contributed` (Settings → Theme, id `<pluginId>.<id>`);
+   actions → `ui/src/state/plugin_contrib.rs`, which invokes the plugin RPC method named by the id.
+   Component and layout values are re-validated client-side (`themes.rs`); unknown values fall
+   back to the `extends` theme.
+
+### Worked example
+
+```json
+{
+  "id": "acme",
+  "capabilities": ["ui.contribute", "rpc"],
+  "contributes": {
+    "themes": [{
+      "id": "paper", "label": "Paper", "scheme": "light", "extends": "material-light",
+      "colors": { "bg": "#f4efe6", "panel": "#fbf8f2", "cyan": "#8a5a2b" },
+      "tokens": { "r-card": "4px", "font-body": "Georgia, serif" },
+      "components": { "button": "hairline", "msgUser": "bubble", "meter": "bars" },
+      "layouts": ["rail", "palette"],
+      "css": ":root[data-theme=\"acme.paper\"] .tool { border-width: 2px; }"
+    }],
+    "sessionActions": [{ "id": "acme.summarise", "title": "Summarise to Jira" }],
+    "panels": [{ "id": "board", "title": "Sprint board" }]
+  }
+}
+```
+
+Result: a light “Paper” theme in Settings with the rail layout as default; a “Summarise to Jira”
+item in each chat header ⋯ menu that calls RPC `acme.summarise` with `{ agentId, cwd }`; a
+“Sprint board” panel rendered from `panel.board.render` inside the Plugins panel.
+
+## Gaps and next steps
+
+- **No slot mounting**: panels and views only open inside the Plugins panel
+  (`views/panels/plugins.rs`, `plugins_client.rs::PluginView`). Next: a `slots` contribution
+  (`header.end`, `status`, `aside`, `rail`) that hosts a `PluginView` in the layout's frame.
+- **No new layouts from plugins**: layouts are a static registry (`LAYOUTS`). Next: a declarative
+  layout spec (the `LayoutDef` fields as data), validated like themes.
+- **No rail/nav entries**: a plugin view cannot become a first-class tool. Next: `tools`
+  contribution that adds a nav item opening the view in `panels`.
+- **Fixed variant enums**: new component looks need a code change. Next: allow theme CSS keyed
+  on a plugin-namespaced variant value.
+- **Action placement only**: actions have no icon slotting or ordering in the client yet
+  (`icon` is in the schema, unused by `plugin_contrib.rs`).
+
+## Renders: every theme × layout
+
+### material
+
+![material classic](/docs/modular-ui/renders/material--classic.png)
+![material focus](/docs/modular-ui/renders/material--focus.png)
+![material rail](/docs/modular-ui/renders/material--rail.png)
+![material split](/docs/modular-ui/renders/material--split.png)
+
+### material-light
+
+![material-light classic](/docs/modular-ui/renders/material-light--classic.png)
+![material-light focus](/docs/modular-ui/renders/material-light--focus.png)
+![material-light rail](/docs/modular-ui/renders/material-light--rail.png)
+![material-light split](/docs/modular-ui/renders/material-light--split.png)
+
+### graphite
+
+![graphite classic](/docs/modular-ui/renders/graphite--classic.png)
+![graphite focus](/docs/modular-ui/renders/graphite--focus.png)
+![graphite rail](/docs/modular-ui/renders/graphite--rail.png)
+![graphite split](/docs/modular-ui/renders/graphite--split.png)
+
+### graphite-light
+
+![graphite-light classic](/docs/modular-ui/renders/graphite-light--classic.png)
+![graphite-light focus](/docs/modular-ui/renders/graphite-light--focus.png)
+![graphite-light rail](/docs/modular-ui/renders/graphite-light--rail.png)
+![graphite-light split](/docs/modular-ui/renders/graphite-light--split.png)
+
+### blue-tech
+
+![blue-tech classic](/docs/modular-ui/renders/blue-tech--classic.png)
+![blue-tech focus](/docs/modular-ui/renders/blue-tech--focus.png)
+![blue-tech rail](/docs/modular-ui/renders/blue-tech--rail.png)
+![blue-tech split](/docs/modular-ui/renders/blue-tech--split.png)
+
+### clean
+
+![clean focus](/docs/modular-ui/renders/clean--focus.png)
+![clean palette](/docs/modular-ui/renders/clean--palette.png)
+![clean rail](/docs/modular-ui/renders/clean--rail.png)
+![clean split](/docs/modular-ui/renders/clean--split.png)
+
+### clean-light
+
+![clean-light focus](/docs/modular-ui/renders/clean-light--focus.png)
+![clean-light palette](/docs/modular-ui/renders/clean-light--palette.png)
+![clean-light rail](/docs/modular-ui/renders/clean-light--rail.png)
+![clean-light split](/docs/modular-ui/renders/clean-light--split.png)
+
+### claude
+
+![claude focus](/docs/modular-ui/renders/claude--focus.png)
+![claude palette](/docs/modular-ui/renders/claude--palette.png)
+![claude sidebar](/docs/modular-ui/renders/claude--sidebar.png)
+![claude split](/docs/modular-ui/renders/claude--split.png)
+
+### claude-light
+
+![claude-light focus](/docs/modular-ui/renders/claude-light--focus.png)
+![claude-light palette](/docs/modular-ui/renders/claude-light--palette.png)
+![claude-light sidebar](/docs/modular-ui/renders/claude-light--sidebar.png)
+![claude-light split](/docs/modular-ui/renders/claude-light--split.png)
+
