@@ -219,14 +219,21 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
+; Frogg: one-click themed installer (windows/installer/ui.nsh). The wizard pages are skipped,
+; the reinstall page always takes its passive (no-question) path, and the install and finish
+; pages are restyled. Everything else is Tauri's stock template, kept in step with the
+; tauri-bundler that the pinned tauri-cli ships (see .github/workflows/rust-client.yml).
+!include "${TAURIDIR}\windows\installer\ui.nsh"
+!define MUI_CUSTOMFUNCTION_GUIINIT FroggGuiInit
+
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. License Page (if defined)
 !if "${LICENSE}" != ""
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
   !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
 !endif
 
@@ -239,15 +246,15 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
 !include "pages\reinstall.nsh"
-Page custom PageReinstall PageLeaveReinstall
+Page custom FroggReinstall PageLeaveReinstall
 
 ; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
 !if "${STARTMENUFOLDER}" != ""
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
   !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
 !else
   !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
@@ -255,26 +262,13 @@ Page custom PageReinstall PageLeaveReinstall
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; 7. Installation page
+!define MUI_PAGE_CUSTOMFUNCTION_PRE FroggInstPre
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FroggInstShow
 !insertmacro MUI_PAGE_INSTFILES
 
-; 8. Finish page
-;
-; Don't auto jump to finish page after installation page,
-; because the installation page has useful info that can be used debug any issues with the installer.
-!define MUI_FINISHPAGE_NOAUTOCLOSE
-; Use show readme button in the finish page as a button create a desktop shortcut
-!define MUI_FINISHPAGE_SHOWREADME
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
-; Show run app after installation.
-!define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-; Allow hooks to `!undef` or redefine the finish page defines above
-!ifmacrodef NSIS_HOOK_PREFINISHPAGE
-  !insertmacro NSIS_HOOK_PREFINISHPAGE
-!endif
-!insertmacro MUI_PAGE_FINISH
+; 8. Finish page: Launch Frogg / Close / Start on login (FroggFinish, skipped when passive).
+; The desktop shortcut the stock finish page offered (ticked) is made on leave instead.
+Page custom FroggFinish FroggFinishLeave
 
 Function RunMainBinary
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
