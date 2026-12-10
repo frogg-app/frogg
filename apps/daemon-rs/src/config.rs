@@ -35,7 +35,7 @@ impl Config {
                         .ok()
                         .and_then(|p| p.trim().parse::<u16>().ok())
                         .unwrap_or(DEFAULT_PORT);
-                    SocketAddr::from(([127, 0, 0, 1], port))
+                    SocketAddr::from(([0, 0, 0, 0], port))
                 }
             },
         };
@@ -65,10 +65,10 @@ impl Config {
     }
 }
 
-/// Accepts `host:port` and a bare `port`, matching the Node daemon's parsing.
+/// Accepts `host:port` and a bare `port`. Default and bare port bind all interfaces.
 fn parse_listen(value: &str) -> anyhow::Result<SocketAddr> {
     if let Ok(port) = value.parse::<u16>() {
-        return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
+        return Ok(SocketAddr::from(([0, 0, 0, 0], port)));
     }
     let (host, port) = value
         .rsplit_once(':')
@@ -95,7 +95,7 @@ mod tests {
             parse_listen("0.0.0.0:9999").unwrap().to_string(),
             "0.0.0.0:9999"
         );
-        assert_eq!(parse_listen("9999").unwrap().to_string(), "127.0.0.1:9999");
+        assert_eq!(parse_listen("9999").unwrap().to_string(), "0.0.0.0:9999");
         assert_eq!(
             parse_listen("localhost:80").unwrap().to_string(),
             "127.0.0.1:80"
