@@ -1363,15 +1363,6 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
     }
 }
 
-/// "12K" from a thousand tokens up.
-pub fn ktok(n: f64) -> String {
-    if n >= 1000.0 {
-        format!("{}K", (n / 1000.0).round())
-    } else {
-        format!("{}", n.round())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
