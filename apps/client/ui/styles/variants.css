@@ -29,7 +29,7 @@
 .approve.cut,
 .pn-merge-main.cut,
 .pn-search-box.cut,
-.toast-act.cut {
+.toast-act .cut {
   --c: 6px;
 }
 .vw-avatar.cut {

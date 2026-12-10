@@ -262,7 +262,9 @@ jobs:
           save-if: ${{ env.SAVE_CACHE }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli
+          # Pinned: windows/installer.nsi is the NSIS template of the tauri-bundler this CLI ships
+          # (2.11.0); re-sync it when bumping.
+          tool: tauri-cli@2.13.0
       - uses: actions/download-artifact@v8
         with:
           name: client-ui-dist
@@ -337,7 +339,9 @@ jobs:
           save-if: ${{ env.SAVE_CACHE }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli
+          # Pinned: windows/installer.nsi is the NSIS template of the tauri-bundler this CLI ships
+          # (2.11.0); re-sync it when bumping.
+          tool: tauri-cli@2.13.0
       - uses: actions/download-artifact@v8
         with:
           name: client-ui-dist
