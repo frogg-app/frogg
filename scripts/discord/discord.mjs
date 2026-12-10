@@ -961,7 +961,55 @@ async function dispatch(args) {
   if (!dry) await migrateSent();
   // The listener's trigger is coalesced while a run is active, so keep going until a pass finds nothing.
   for (let pass = 0; pass < 5; pass++) if (!(await dispatchPass(dry, pass === 0)) || dry) break;
+  if (!dry) await watchdog();
   if (!dry) await reapIdle();
+}
+
+const agentList = async (c) => {
+  const r = await c.fetchAgents({});
+  return (r.entries ?? r.agents ?? r).map((e) => e.agent ?? e);
+};
+// Agents with a live child (a worker or mockup agent they spawned). Archiving cascades to children, so
+// these must not be reaped, and an idle parent waiting on one has not stalled.
+const busyParents = (all) =>
+  new Set(
+    all
+      .filter((a) => !a.archivedAt && ["running", "initializing"].includes(a.status))
+      .map((a) => a.labels?.["frogg.parent-agent-id"])
+      .filter(Boolean),
+  );
+
+// A post whose owner stopped (idle, errored, archived or gone) without `triage done` and with no worker
+// still running has been left silent. Say so in its thread once and wake the owner to finish it.
+async function watchdog() {
+  try {
+    const c = await daemon();
+    const all = await agentList(c);
+    const byId = new Map(all.map((a) => [a.id, a]));
+    const busy = busyParents(all);
+    for (const [rootId, e] of Object.entries(loadState().ledger)) {
+      if (!e.open || e.status || e.closed || e.watchdogAt || !e.agentId) continue;
+      const a = byId.get(e.agentId);
+      if (a && ["running", "initializing"].includes(a.status)) continue;
+      if (busy.has(e.agentId)) continue;
+      mutate((s) => {
+        s.ledger[rootId] = { ...s.ledger[rootId], watchdogAt: new Date().toISOString() };
+      });
+      console.error(`watchdog: ${rootId} owner ${e.agentId} stopped without a reply`);
+      if (e.threadId)
+        await reply([rootId, "-# The agent on this stopped before replying. Waking it to finish."]).catch(
+          (x) => console.error(`watchdog note ${rootId}: ${x.message}`),
+        );
+      await steer(e.agentId, [
+        {
+          text: `[watchdog] Your turn on post ${rootId} ended without \`triage done\`. Finish the item and answer with \`scripts/discord/triage done --item ${rootId} -\` (or \`hold\` if a worker still owns it).`,
+          images: [],
+        },
+      ]).catch((x) => console.error(`watchdog wake ${e.agentId}: ${x.message}`));
+    }
+  } catch (x) {
+    console.error(`watchdog: ${x.message}`);
+  }
 }
 
 // Older dispatch tracked delivery in a "sent" list and left the commit to the agent's ack. Commit what it
@@ -1419,11 +1467,11 @@ async function steer(agentId, list) {
 async function reapIdle() {
   try {
     const c = await daemon();
-    const r = await c.fetchAgents({});
-    for (const e of r.entries ?? r.agents ?? r) {
-      const a = e.agent ?? e;
-      if (isTriage(a) && !a.archivedAt && a.status === "idle") await c.archiveAgent(a.id);
-    }
+    const all = await agentList(c);
+    const busy = busyParents(all);
+    for (const a of all)
+      if (isTriage(a) && !a.archivedAt && a.status === "idle" && !busy.has(a.id))
+        await c.archiveAgent(a.id);
     await reapWorkspaces(c);
   } catch (e) {
     console.error(`reap: ${e.message}`);
