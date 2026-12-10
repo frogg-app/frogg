@@ -450,7 +450,6 @@ fn update_install() -> Result<(), String> {
     Err("updates come from the store on this platform".into())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// ssh runs this binary as `SSH_ASKPASS` for a deploy's password login: answer and exit.
 #[cfg(desktop)]
 pub fn askpass() {
@@ -460,6 +459,7 @@ pub fn askpass() {
     }
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
