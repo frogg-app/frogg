@@ -269,6 +269,8 @@ pub fn TimelineItem(
     match kind.as_str() {
         "user_message" => {
             let message_id = entry.with_untracked(|e| e.str("messageId").map(str::to_owned));
+            let e = entry.clone();
+            let images = Signal::derive(move || e.with(|e| prompt_images(&e.item)));
             let rows = use_context::<QueuedRows>();
             let queued = Signal::derive(move || {
                 uid.zip(rows)
@@ -276,10 +278,10 @@ pub fn TimelineItem(
             });
             match (use_context::<SenderCtx>(), uid) {
                 (Some(ctx), Some(uid)) => {
-                    view! { <SentUserMessage entry=entry text=text message_id=message_id ctx=ctx uid=uid queued=queued /> }
+                    view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text message_id=message_id queued=queued /> }.into_any(),
+                _ => view! { <UserMessage text=text images=images message_id=message_id queued=queued /> }.into_any(),
             }
         }
         "assistant_message" => view! {
@@ -371,6 +373,7 @@ pub fn TimelineItem(
 fn SentUserMessage(
     entry: ArcRwSignal<Entry>,
     text: Signal<String>,
+    images: Signal<Vec<String>>,
     message_id: Option<String>,
     ctx: SenderCtx,
     uid: u64,
@@ -399,15 +402,17 @@ fn SentUserMessage(
             .filter(|_| show)
             .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)))
     });
-    move || match placed.get() {
+    move || {
+        match placed.get() {
         Some((side, s)) => view! {
             <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                <UserMessage text=text message_id=message_id.get_value() queued=queued />
+                <UserMessage text=text images=images message_id=message_id.get_value() queued=queued />
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text message_id=message_id.get_value() queued=queued /> }
+        None => view! { <UserMessage text=text images=images message_id=message_id.get_value() queued=queued /> }
             .into_any(),
+    }
     }
 }
 
@@ -415,6 +420,8 @@ fn SentUserMessage(
 #[component]
 fn UserMessage(
     #[prop(into)] text: Signal<String>,
+    /// Host paths of the images the daemon saved with the prompt.
+    images: Signal<Vec<String>>,
     message_id: Option<String>,
     /// Steered into the running turn and not picked up yet (see `queued`).
     #[prop(into)]
@@ -422,10 +429,12 @@ fn UserMessage(
 ) -> impl IntoView {
     let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
     let message_id = StoredValue::new(message_id);
-    move || match relay.get() {
+    move || {
+        match relay.get() {
         Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
-        None => view! { <UserBubble text=text message_id=message_id.get_value() queued=queued /> }
+        None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued /> }
             .into_any(),
+    }
     }
 }
 
@@ -436,6 +445,7 @@ fn UserMessage(
 #[component]
 fn UserBubble(
     #[prop(into)] text: Signal<String>,
+    images: Signal<Vec<String>>,
     message_id: Option<String>,
     queued: Signal<bool>,
 ) -> impl IntoView {
@@ -450,6 +460,7 @@ fn UserBubble(
     let wide = move || {
         pieces.with(|p| p.iter().any(|x| matches!(x, Piece::Img { .. })))
             || sent.with(|s| s.iter().any(|x| x.uri.is_some()))
+            || images.with(|i| !i.is_empty())
     };
     view! {
         <div class="tl-user m-enter" class:wide=wide class:queued=move || queued.get()>
@@ -479,14 +490,31 @@ fn UserBubble(
                     .collect_view()
             }}
             {move || {
+                images
+                    .get()
+                    .into_iter()
+                    .map(|src| view! {
+                        <span class="tl-user-img-wrap"><HostImage src=src alt="Attached image" /></span>
+                    })
+                    .collect_view()
+            }}
+            {move || {
+                // The daemon's saved copies (above) supersede this device's in-memory ones.
+                let daemon = images.with(|i| !i.is_empty());
                 sent.get()
                     .into_iter()
+                    .filter(move |_| !daemon)
                     .filter_map(|x| x.uri.clone().map(|u| (u, x.name)))
                     .map(|(u, name)| view! { <img class="tl-user-img" src=u alt=name /> })
                     .collect_view()
             }}
             {move || {
-                let chips: Vec<_> = sent.get().into_iter().filter(|x| x.uri.is_none()).collect();
+                let daemon = images.with(|i| !i.is_empty());
+                let chips: Vec<_> = sent
+                    .get()
+                    .into_iter()
+                    .filter(|x| x.uri.is_none() && !(daemon && x.kind == "image"))
+                    .collect();
                 (!chips.is_empty()).then(|| view! {
                     <div class="tl-user-chips">
                         {chips
@@ -574,4 +602,17 @@ pub fn TodoList(#[prop(into)] items: Signal<Vec<Value>>) -> impl IntoView {
             }}
         </div>
     }
+}
+
+/// Host paths of a `user_message`'s saved prompt images (`images: [{path, mimeType}]`).
+fn prompt_images(item: &serde_json::Value) -> Vec<String> {
+    item.get("images")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| i.get("path").and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }

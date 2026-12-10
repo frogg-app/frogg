@@ -1514,6 +1514,7 @@ export async function createFroggDaemon(
     },
     mcpAuthToken: agentMcpAuthToken,
     chatsRoot: resolveChatsRoot(config.froggHome),
+    promptImagesRoot: path.join(config.froggHome, "prompt-images"),
     logger,
   });
 

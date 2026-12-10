@@ -1,8 +1,9 @@
 import { addTurnUsage, sanitizeSessionUsage, type SessionUsageState } from "./session-usage.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { parseShellEscape, prependShellContext, shellEscape } from "./shell-escape.js";
 import type { SkillLaunchPolicy } from "../skills/catalog.js";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
@@ -103,6 +104,38 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
 };
 
 type TimeoutResult = "completed" | "timed_out";
+
+const IMAGE_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** Saves a prompt's image blocks under `root` (content-addressed) so the timeline can show them. */
+function savePromptImages(
+  root: string | undefined,
+  prompt: AgentPromptInput,
+): Array<{ path: string; mimeType: string }> {
+  if (!root || typeof prompt === "string") return [];
+  const out: Array<{ path: string; mimeType: string }> = [];
+  for (const block of prompt) {
+    if (block.type !== "image") continue;
+    const ext = IMAGE_EXT[block.mimeType];
+    if (!ext) continue;
+    try {
+      const bytes = Buffer.from(block.data, "base64");
+      const name = `${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}.${ext}`;
+      const path = join(root, name);
+      mkdirSync(root, { recursive: true });
+      writeFileSync(path, bytes);
+      out.push({ path, mimeType: block.mimeType });
+    } catch {
+      // Best effort: the prompt still goes through without its thumbnail.
+    }
+  }
+  return out;
+}
 
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
@@ -337,6 +370,8 @@ export interface AgentManagerOptions {
   mcpAuthToken?: string;
   /** Root of the chat directories; agents inside it launch with the chat profile. */
   chatsRoot?: string;
+  /** Where prompt image attachments are saved for the timeline to render. */
+  promptImagesRoot?: string;
   froggToolsEnabled?: boolean;
   /** The host's current skill choices, read at every launch. */
   resolveSkillLaunchPolicy?: () => SkillLaunchPolicy;
@@ -781,6 +816,7 @@ export class AgentManager {
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
   private readonly chatsRoot: string | undefined;
+  private readonly promptImagesRoot: string | undefined;
   private froggToolsEnabled = true;
   private resolveSkillLaunchPolicy?: () => SkillLaunchPolicy;
   private froggToolCatalogFactory: FroggToolCatalogFactory | null = null;
@@ -813,6 +849,7 @@ export class AgentManager {
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
     this.chatsRoot = options.chatsRoot;
+    this.promptImagesRoot = options.promptImagesRoot;
     this.configureFroggTools(options);
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.resolveProviderAccountSystemPrompt = options.resolveProviderAccountSystemPrompt;
@@ -4773,12 +4810,14 @@ export class AgentManager {
     }
     this.touchUpdatedAt(agent);
     agent.lastUserMessageAt = new Date();
+    const images = savePromptImages(this.promptImagesRoot, prompt);
     const item: AgentTimelineItem = {
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(options?.messageId ? { messageId: options.messageId } : {}),
       ...(options?.sender ? { sender: options.sender } : {}),
+      ...(images.length > 0 ? { images } : {}),
     };
     this.recordAndDispatchTimelineItem(agent.id, item, agent.provider, options?.turnId, options);
   }
