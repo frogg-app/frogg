@@ -107,6 +107,7 @@ function buildPlanInput(
     homeDir,
     env,
     command: { program: cli.program, args },
+    supervisorCommand: { program: cli.program, args: [...cli.args, "supervisor"] },
     listen,
     persistListen,
     froggHome,
@@ -138,9 +139,10 @@ export function installLoginService(options: ServiceActionOptions = {}): Service
   const warnings: string[] = [];
   let failure: string | null = null;
 
-  if (plan.file) {
-    mkdirSync(path.dirname(plan.file.path), { recursive: true });
-    writeFileSync(plan.file.path, plan.file.contents);
+  for (const file of [plan.file, ...(plan.extraFiles ?? [])]) {
+    if (!file) continue;
+    mkdirSync(path.dirname(file.path), { recursive: true });
+    writeFileSync(file.path, file.contents);
   }
   for (const command of plan.install) {
     const error = run(command);
@@ -182,6 +184,7 @@ export function uninstallLoginService(options: ServiceActionOptions = {}): Servi
     if (run(command) === null && plan.platform === "win32") existed = true;
   }
   if (plan.file && existed) rmSync(plan.file.path, { force: true });
+  for (const file of plan.extraFiles ?? []) rmSync(file.path, { force: true });
 
   return {
     action: existed ? "uninstalled" : "not_installed",

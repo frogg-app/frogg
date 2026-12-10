@@ -13,6 +13,8 @@ const brandEnvKey = (suffix: string) => `${brand.envPrefix}_${suffix}`;
  * that was set up by hand gets the same service as one set up by the installer.
  */
 export const SERVICE_NAME = brand.serviceName;
+/** The status/admin page's own unit: up while the daemon is down (`frogg supervisor`). */
+export const SUPERVISOR_SERVICE_NAME = `${brand.serviceName}-supervisor`;
 export const LAUNCHD_LABEL = brand.launchdLabel;
 /**
  * The per-user Run key value that starts the daemon at login on Windows. It is
@@ -53,6 +55,8 @@ export interface ServicePlanInput {
   froggHome?: string;
   /** Prepended to the service's PATH so agent CLIs stay visible to the daemon. */
   pathPrepend?: string;
+  /** How to start the supervisor in the foreground; Linux installs it as a second unit. */
+  supervisorCommand?: ServiceCommand;
 }
 
 export interface ServiceFile {
@@ -73,6 +77,8 @@ export interface ServicePlan {
   hints: string[];
   /** Run after a successful install; on failure `lingerHint` is shown instead. */
   linger?: ServiceCommand;
+  /** Further unit files written next to `file` (the supervisor unit), removed on uninstall. */
+  extraFiles?: ServiceFile[];
 }
 
 export const LINGER_HINT =
@@ -196,6 +202,33 @@ WantedBy=default.target
 `;
 }
 
+function supervisorUnit(input: ServicePlanInput, command: ServiceCommand): string {
+  const exec = [command.program, ...command.args].map(unitQuote).join(" ");
+  const home = input.froggHome
+    ? `Environment=${unitQuote(`${brand.envPrefix}_HOME=${input.froggHome}`)}\n`
+    : "";
+  return `[Unit]
+Description=${brand.name} supervisor (status page; independent of the daemon)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+# Deliberately not bound to ${SERVICE_NAME}.service: it must stay up while the daemon is down.
+Type=simple
+ExecStart=${exec}
+Environment=${unitQuote(`PATH=${servicePath(input)}`)}
+${home}${input.persistListen === false ? "" : `Environment=${brandEnvKey("LISTEN")}=${input.listen}\n`}Restart=always
+RestartSec=3
+# Small and bounded: a status page must never be what pushes the host into OOM.
+MemoryMax=192M
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=default.target
+`;
+}
+
 function plistEntry(key: string, value: string): string {
   return `    <key>${xml(key)}</key><string>${xml(value)}</string>\n`;
 }
@@ -235,6 +268,12 @@ ${input.persistListen === false ? "" : plistEntry(brandEnvKey("LISTEN"), input.l
 export function resolveServicePlan(input: ServicePlanInput): ServicePlan {
   if (input.platform === "linux") {
     const unitPath = systemdUnitPath(input);
+    const supervisor: ServiceFile | null = input.supervisorCommand
+      ? {
+          path: path.join(path.dirname(unitPath), `${SUPERVISOR_SERVICE_NAME}.service`),
+          contents: supervisorUnit(input, input.supervisorCommand),
+        }
+      : null;
     return {
       platform: "linux",
       label: SERVICE_NAME,
@@ -243,14 +282,35 @@ export function resolveServicePlan(input: ServicePlanInput): ServicePlan {
         { program: "systemctl", args: ["--user", "daemon-reload"], optional: true },
         { program: "systemctl", args: ["--user", "enable", SERVICE_NAME] },
         { program: "systemctl", args: ["--user", "restart", SERVICE_NAME] },
+        // The supervisor is a convenience: its failure never fails the daemon install.
+        ...(supervisor
+          ? [
+              {
+                program: "systemctl",
+                args: ["--user", "enable", SUPERVISOR_SERVICE_NAME],
+                optional: true,
+              },
+              {
+                program: "systemctl",
+                args: ["--user", "restart", SUPERVISOR_SERVICE_NAME],
+                optional: true,
+              },
+            ]
+          : []),
       ],
       uninstall: [
         {
           program: "systemctl",
           args: ["--user", "disable", "--now", SERVICE_NAME],
         },
+        {
+          program: "systemctl",
+          args: ["--user", "disable", "--now", SUPERVISOR_SERVICE_NAME],
+          optional: true,
+        },
         { program: "systemctl", args: ["--user", "daemon-reload"] },
       ],
+      extraFiles: supervisor ? [supervisor] : [],
       // Keep the user manager (and so the daemon) running with no session open.
       linger: { program: "loginctl", args: ["enable-linger"] },
       hints: [],

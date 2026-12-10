@@ -15,6 +15,7 @@ import { runClaimStatusCommand, runResetClaimCommand } from "./claim.js";
 import { runAuthClaimCommand } from "./auth-claim.js";
 import { selfUpdateCommand } from "./self-update/command.js";
 import { runInstallServiceCommand, runUninstallServiceCommand } from "./service/command.js";
+import { runSupervisor } from "./supervisor/main.js";
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions, addJsonOption } from "../../utils/command-options.js";
 
@@ -96,6 +97,26 @@ export function addDaemonLifecycleCommands(program: Command): Command {
           command,
         );
       }),
+    );
+
+  program
+    .command("supervisor")
+    .description(
+      `Serve the ${brand.name} status/admin page; stays up when the daemon is down (port: daemon + 1)`,
+    )
+    .option("--listen <host:port>", "Listen target (default: the daemon's host, port + 1)")
+    .option("--home <path>", `${brand.name} home directory (default: ~/${brand.homeDir})`)
+    .option("--unit <name>", "systemd user unit of the daemon")
+    .option("--allow-actions", "Enable the restart/stop/start buttons for owners")
+    .action(
+      async (options: {
+        listen?: string;
+        home?: string;
+        unit?: string;
+        allowActions?: boolean;
+      }) => {
+        await runSupervisor(options);
+      },
     );
 
   addJsonOption(

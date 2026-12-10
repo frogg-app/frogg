@@ -26,6 +26,9 @@ frogg install-service --listen 0.0.0.0:9999   # (re)create the login service
 frogg uninstall-service
 ```
 
+`install-service` also installs the [supervisor status page](/docs/self-hosting/supervisor/) on
+Linux, on the daemon's port + 1, which stays up when the daemon is down.
+
 Without a service, run it yourself:
 
 ```sh

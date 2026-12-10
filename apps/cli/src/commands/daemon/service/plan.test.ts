@@ -5,6 +5,7 @@ import {
   LAUNCHD_LABEL,
   resolveServicePlan,
   SERVICE_NAME,
+  SUPERVISOR_SERVICE_NAME,
   LEGACY_WINDOWS_TASK_NAME,
   WINDOWS_RUN_VALUE,
   windowsRunCommand,
@@ -30,6 +31,25 @@ function planInput(overrides: Partial<ServicePlanInput> = {}): ServicePlanInput 
 }
 
 describe("systemd user unit", () => {
+  test("installs the supervisor as its own unit, independent of the daemon", () => {
+    const plan = resolveServicePlan(
+      planInput({ supervisorCommand: { program: "/opt/frogg/bin/frogg", args: ["supervisor"] } }),
+    );
+    const unit = plan.extraFiles?.[0];
+    expect(unit?.path).toBe(
+      path.join(HOME_DIR, ".config", "systemd", "user", `${SUPERVISOR_SERVICE_NAME}.service`),
+    );
+    expect(unit?.contents).toContain('ExecStart="/opt/frogg/bin/frogg" "supervisor"');
+    expect(unit?.contents).toMatch(/^Restart=always$/m);
+    expect(unit?.contents).not.toMatch(/^(BindsTo|Requires|PartOf)=/m);
+    expect(unit?.contents).toContain("Environment=FROGG_LISTEN=127.0.0.1:9991");
+    const supervisorSteps = plan.install.filter((c) => c.args.includes(SUPERVISOR_SERVICE_NAME));
+    expect(supervisorSteps.length).toBe(2);
+    expect(supervisorSteps.every((c) => c.optional)).toBe(true);
+    expect(plan.uninstall.some((c) => c.args.includes(SUPERVISOR_SERVICE_NAME))).toBe(true);
+    expect(resolveServicePlan(planInput()).extraFiles).toEqual([]);
+  });
+
   test("preserves execution descendants only when explicitly opted in", () => {
     const legacy = resolveServicePlan(planInput());
     expect(legacy.file?.contents).toContain("KillMode=mixed");
