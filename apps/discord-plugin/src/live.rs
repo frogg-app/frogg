@@ -1,4 +1,4 @@
-//! The service's event loop: a gateway session feeds one dispatch worker. Nothing runs on a timer.
+//! The service's event loop: a gateway session feeds one dispatch worker. No interval polling:
 //!
 //! - READY / RESUMED: one catch-up (`dispatch` from the ledger cursor, plus the closed-thread
 //!   sweep), so nothing posted while the service was down is lost. It is the only REST read.
@@ -7,6 +7,8 @@
 //!   delivered like a reply.
 //! - THREAD_UPDATE: a thread archived in Discord is closed in the ledger and its agent archived;
 //!   one reopened is tracked again.
+//!
+//! - A held thread's check-back (`checkback`): the worker sleeps until the next one is due.
 //!
 //! The worker handles one batch at a time, coalescing whatever queued while it was busy. A delivery
 //! that failed (daemon down) stays in the carry and is retried with backoff; so is a failed catch-up.
@@ -31,6 +33,8 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 #[derive(Debug)]
 pub enum Work {
     CatchUp,
+    /// A held thread's check-back is due (`checkback`).
+    CheckBack,
     Message(Value),
     Answer(Answer),
     Thread(Value),
@@ -147,6 +151,7 @@ impl App {
                 },
                 _ = self.kick.notified() => Some(Work::CatchUp),
                 _ = tokio::time::sleep(retry), if pending => None,
+                _ = tokio::time::sleep(self.check_back_wait()) => Some(Work::CheckBack),
             };
             let retrying = first.is_none();
             let mut batch: Vec<Work> = first.into_iter().collect();
@@ -156,9 +161,11 @@ impl App {
             let ctx = self.ctx();
             let mut report = Vec::new();
             let mut error = None;
+            let mut check_back = false;
             for w in batch {
                 match w {
                     Work::CatchUp => catch_up_due = true,
+                    Work::CheckBack => check_back = true,
                     Work::Message(m) => carry.push_message(m),
                     Work::Answer(a) => carry.push_answer(a),
                     Work::Thread(t) => match ctx.on_thread_update(&t).await {
@@ -169,6 +176,12 @@ impl App {
                 }
             }
             let mut ran = !report.is_empty();
+            // A catch-up ends with the check-backs; otherwise they run when one is due.
+            if check_back && !catch_up_due {
+                let r = ctx.check_back().await;
+                ran |= !r.is_empty();
+                report.extend(r);
+            }
             if catch_up_due {
                 ran = true;
                 match ctx.catch_up(false).await {
@@ -203,6 +216,17 @@ impl App {
                 RETRY_MIN
             };
         }
+    }
+
+    /// Until the next held thread's check-back is due. Holds made by agents (another process)
+    /// are noticed within one interval at worst, and sooner on any event.
+    fn check_back_wait(&self) -> Duration {
+        let most = Duration::from_secs(crate::checkback::EVERY_MINS as u64 * 60);
+        Store::new(&self.state_dir)
+            .load()
+            .ok()
+            .and_then(|s| crate::checkback::next_in(&s, chrono::Utc::now()))
+            .map_or(most, |d| d.min(most))
     }
 
     /// Remembers the daemon's server id, for session links on remote daemons.

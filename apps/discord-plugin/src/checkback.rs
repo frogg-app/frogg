@@ -31,6 +31,25 @@ fn ts(v: Option<&str>) -> Option<DateTime<Utc>> {
 
 /// Held items due a check-back at `now`, with their owning agent.
 pub fn due(state: &State, now: DateTime<Utc>) -> Vec<(String, String)> {
+    held(state)
+        .into_iter()
+        .filter(|(_, _, last)| now - *last >= chrono::Duration::minutes(EVERY_MINS))
+        .map(|(id, owner, _)| (id, owner))
+        .collect()
+}
+
+/// How long until the next held item is due (zero if one is due now); `None` with none held.
+/// The service sleeps until then, so check-backs need no polling.
+pub fn next_in(state: &State, now: DateTime<Utc>) -> Option<std::time::Duration> {
+    held(state)
+        .into_iter()
+        .map(|(_, _, last)| last + chrono::Duration::minutes(EVERY_MINS) - now)
+        .min()
+        .map(|d| d.to_std().unwrap_or_default())
+}
+
+/// Held items still being nudged: id, owner, and the last status or check-back.
+fn held(state: &State) -> Vec<(String, String, DateTime<Utc>)> {
     let mut out = Vec::new();
     for (id, e) in &state.ledger {
         if e.status.as_deref() != Some("in-progress") {
@@ -60,9 +79,7 @@ pub fn due(state: &State, now: DateTime<Utc>) -> Vec<(String, String)> {
         .flatten()
         .max();
         let Some(last) = last else { continue };
-        if now - last >= chrono::Duration::minutes(EVERY_MINS) {
-            out.push((id.clone(), owner));
-        }
+        out.push((id.clone(), owner, last));
     }
     out
 }
@@ -149,5 +166,13 @@ mod tests {
         done.status = Some("done".into());
         s.ledger.insert("done".into(), done);
         assert_eq!(due(&s, now), vec![("old".to_owned(), "a1".to_owned())]);
+        assert_eq!(next_in(&s, now), Some(std::time::Duration::ZERO));
+        s.ledger.shift_remove("old");
+        // "fresh" was held at 00:50, so it is due at 01:10.
+        assert_eq!(
+            next_in(&s, now),
+            Some(std::time::Duration::from_secs(5 * 60))
+        );
+        assert_eq!(next_in(&State::default(), now), None);
     }
 }

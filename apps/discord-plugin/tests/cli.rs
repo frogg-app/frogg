@@ -417,7 +417,7 @@ fn serve_supervision_exits() {
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = busy.local_addr().unwrap().to_string();
     let out = Command::new(BIN)
-        .args(["serve", "--no-poll", "--listen", &taken])
+        .args(["serve", "--offline", "--listen", &taken])
         .env("FROGG_DISCORD_STATE_DIR", dir.path())
         .env("HOME", dir.path())
         .stdin(Stdio::null())
@@ -429,11 +429,12 @@ fn serve_supervision_exits() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("web UI"));
 
     let mut child = Command::new(BIN)
         .args([
             "serve",
-            "--no-poll",
+            "--offline",
             "--listen",
             "127.0.0.1:0",
             "--exit-on-stdin-eof",
@@ -462,4 +463,49 @@ fn serve_supervision_exits() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_checks_back_on_held_threads_with_no_events() {
+    let c = Cli::new().await;
+    let gw = gateway().await;
+    c.e.dm().agent("agent-1", "idle");
+    c.e.write_state(&json!({
+        "cursor": null,
+        "ledger": {
+            "900": { "status": "in-progress", "at": "2020-01-01T00:00:00.000Z", "agentId": "agent-1" },
+            "901": { "status": "in-progress", "at": "2099-01-01T00:00:00.000Z", "agentId": "agent-1" }
+        },
+        "agent": null,
+    }));
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut cmd = c.cmd(Path::new(BIN), None);
+    // The gateway never says hello: the check-back fires on its own deadline.
+    cmd.env("FROGG_DISCORD_GATEWAY", &gw.url);
+    cmd.args(["serve", "--listen", &format!("127.0.0.1:{port}")]);
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let state = after_runs(
+        &reqwest::Client::new(),
+        &format!("http://127.0.0.1:{port}"),
+        1,
+    )
+    .await;
+    assert_eq!(
+        state["status"]["lastReport"],
+        json!(["checked back agent-1 (900)"])
+    );
+    let steers = c.e.dm().of_type("send_agent_message_request");
+    assert_eq!(steers.len(), 1);
+    assert!(steers[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("triage say --item 900"));
+    assert_eq!(c.e.state()["ledger"]["900"]["checkBacks"], 1);
+    assert_eq!(channel_reads(&c.e), 0, "no catch-up without a session");
+    let _ = child.kill();
+    let _ = child.wait();
 }
