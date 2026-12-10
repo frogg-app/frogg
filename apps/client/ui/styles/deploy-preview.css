@@ -27,3 +27,13 @@
 .dp-step.cur { color: var(--cyan2); }
 .dp-done { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 6px 0 4px; }
 .dp-check { display: inline-flex; padding: 8px; color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); border-radius: var(--r-chip); }
+.dp-choose { display: flex; flex-direction: column; gap: 10px; }
+.dp-opt { display: flex; align-items: center; gap: 14px; padding: 14px 16px; --cut-bg: var(--bg2); }
+.dp-opt.on { --cut-line: var(--cyan); background: color-mix(in srgb, var(--cyan) 6%, transparent); }
+.dp-opt-ico { display: inline-flex; padding: 8px; color: var(--cyan2); background: var(--wash2); border-radius: var(--r-chip); }
+.dp-opt-text { flex: 1; display: flex; flex-direction: column; gap: 3px; font-size: calc(12.5px * var(--text-scale)); line-height: 18px; }
+.dp-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 22vh; }
+.dp-conn { display: inline-flex; align-items: center; gap: 8px; color: var(--mint); font-size: calc(12.5px * var(--text-scale)); }
+.dp-host { display: inline-flex; align-items: center; gap: 8px; }
+.dp-preview { display: flex; flex-direction: column; gap: 10px; }
+.dp-opt-h { display: flex; align-items: center; gap: 8px; }
