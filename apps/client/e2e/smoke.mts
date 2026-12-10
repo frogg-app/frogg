@@ -262,6 +262,8 @@ async function sessionRow(page: Page, title: string) {
     if (await toggle.count()) await toggle.first().click();
   }
   await row.first().waitFor({ timeout: STEP_TIMEOUT });
+  // A long list can leave the row below the fold of its scroller.
+  await row.first().scrollIntoViewIfNeeded();
   return row.first();
 }
 
@@ -537,11 +539,19 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
   await step(page, "scm quick settings", async () => {
     await openTool(page, "Source control");
     // The tool's own column (the split layout's right pane shows the same panel too).
-    const col = page.locator(".side").filter({ visible: true });
-    await col.getByRole("button", { name: "Source control view settings" }).click();
+    const col = page.locator(".side").filter({ visible: true }).first();
+    await col
+      .getByRole("button", { name: "Source control view settings" })
+      .filter({ visible: true })
+      .first()
+      .click();
     await page.locator(".pn-quick").getByText("Branch graph").waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
-    await col.getByRole("button", { name: "Switch branch" }).click();
+    await col
+      .getByRole("button", { name: "Switch branch" })
+      .filter({ visible: true })
+      .first()
+      .click();
     await page.locator(".pn-branch-row.on").waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
   });

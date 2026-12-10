@@ -241,6 +241,12 @@ const SESSIONS: { project: string; title: string; model: string; prompt: string 
 
 async function chip(page: Page, title: string, option: string) {
   await page.locator(`.ns-chip-sel[title="${title}"] [aria-haspopup="listbox"]`).first().click();
+  // The model picker lists its first models; "More models" shows the rest.
+  await page.getByRole("option").first().waitFor({ timeout: 30_000 });
+  const more = page.locator(".model-menu .model-more");
+  if (!(await page.getByRole("option", { name: option }).count()) && (await more.count())) {
+    await more.first().click();
+  }
   await page.getByRole("option", { name: option }).first().click();
 }
 
@@ -303,6 +309,13 @@ async function seed(pairUrl: string) {
     delete store["frogg.next.layouts"];
     writeFileSync(seedFile, JSON.stringify({ id: String(Date.now()), store }));
     log(`seeded ${Object.keys(store).length} storage keys`);
+  } catch (e) {
+    const shot = path.join(dir, "seed-failed.png");
+    for (const p of browser.contexts().flatMap((c) => c.pages())) {
+      await p.screenshot({ path: shot }).catch(() => {});
+    }
+    log(`seed failure screenshot: ${shot}`);
+    throw e;
   } finally {
     await browser.close();
   }
