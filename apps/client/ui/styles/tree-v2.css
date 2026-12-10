@@ -1,0 +1,539 @@
+/* Projects tree, minimal round (v2). localStorage["frogg.treeVariant"] = "m1" … "m10".
+   Shared base: no row borders, no host line, no pin, meta and owner only on hover/selected,
+   one status signal per row, hierarchy by type and indent. Each variant then picks its signal. */
+
+/* ---------- shared base ---------- */
+html[data-tree^="m"] .srow2 {
+  border: 0 !important;
+  margin: 0 6px;
+  width: calc(100% - 12px);
+  padding: 4px 8px;
+  border-radius: 4px;
+  box-shadow: none;
+}
+html[data-tree^="m"] .srow2:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+html[data-tree^="m"] .srow2.on {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+html[data-tree^="m"] .srow2 [class*="bracket"] {
+  display: none;
+}
+html[data-tree^="m"] .srow2-hostline,
+html[data-tree^="m"] .srow2-top > .ico,
+html[data-tree^="m"] .proj-host,
+html[data-tree^="m"] .sub-caption {
+  display: none;
+}
+html[data-tree^="m"] .srow2-title {
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 400;
+  line-height: 18px;
+}
+html[data-tree^="m"] .srow2.unread .srow2-title {
+  font-weight: 600;
+  color: var(--text);
+}
+html[data-tree^="m"] .srow2-time,
+html[data-tree^="m"] .srow2-owner {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+  line-height: 18px;
+}
+html[data-tree^="m"] .srow2-owner {
+  display: none;
+  margin-left: 6px;
+}
+html[data-tree^="m"] .srow2-meta {
+  display: none;
+  margin: 1px 0 0 18px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+html[data-tree^="m"] .srow2:hover .srow2-meta:not(:empty),
+html[data-tree^="m"] .srow2.on .srow2-meta:not(:empty) {
+  display: flex;
+}
+html[data-tree^="m"] .srow2:hover .srow2-owner,
+html[data-tree^="m"] .srow2.on .srow2-owner {
+  display: inline;
+}
+html[data-tree^="m"] .srow2-meta .srow2-branch:first-child:is(:only-child) {
+  display: none;
+}
+html[data-tree^="m"] .srow2-error {
+  display: none;
+}
+html[data-tree^="m"] .srow2.on .srow2-error {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  margin-left: 18px;
+}
+html[data-tree^="m"] .unread-dot {
+  display: none;
+}
+/* Subagents: one line, smaller, no meta ever. */
+html[data-tree^="m"] .srow2.nested {
+  margin-left: 26px;
+  width: calc(100% - 32px);
+  padding: 2px 8px;
+}
+html[data-tree^="m"] .srow2.nested .srow2-title {
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+html[data-tree^="m"] .srow2.nested .srow2-meta {
+  display: none !important;
+}
+/* Project headers: plain type. */
+html[data-tree^="m"] .proj-head {
+  padding: 14px 14px 4px;
+  gap: 8px;
+}
+html[data-tree^="m"] .proj-name {
+  font-family: inherit;
+  font-size: calc(12.5px * var(--text-scale));
+  font-weight: 600;
+  letter-spacing: 0;
+}
+html[data-tree^="m"] .proj-head .group-count {
+  font-size: calc(10.5px * var(--text-scale));
+  opacity: 0.55;
+}
+html[data-tree^="m"] .sub-chip {
+  display: none;
+}
+/* Quiet CI: 1.5px avatar ring; the row pill becomes a bare coloured word on hover. */
+html[data-tree^="m"] .proj-ring {
+  --rc: transparent;
+  display: inline-flex;
+  padding: 1.5px;
+  border-radius: 50%;
+  background: var(--rc);
+}
+html[data-tree^="m"] .proj-ring > .proj-av {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  clip-path: none;
+  font-size: calc(9px * var(--text-scale));
+  background: var(--bg, #0d1117);
+}
+html[data-tree^="m"] .proj-ring[data-s="working"] {
+  --rc: color-mix(in srgb, var(--cyan2) 70%, transparent);
+}
+html[data-tree^="m"] .proj-ring[data-s="failed"] {
+  --rc: var(--coral);
+}
+html[data-tree^="m"] .proj-ring[data-s="needs"] {
+  --rc: var(--amber);
+}
+html[data-tree^="m"] .proj-ring[data-ci="ok"] {
+  --rc: var(--mint);
+}
+html[data-tree^="m"] .proj-ring[data-ci="fail"] {
+  --rc: var(--coral);
+}
+html[data-tree^="m"] .proj-ring[data-ci="run"],
+html[data-tree^="m"] .proj-ring[data-ci="wait"] {
+  --rc: var(--amber);
+}
+html[data-tree^="m"] .ci-pill {
+  display: inline;
+  border: 0;
+  padding: 0;
+  height: auto;
+  font-size: calc(10.5px * var(--text-scale));
+}
+html[data-tree^="m"] .ci-pill::before {
+  display: none;
+}
+html[data-tree^="m"] .ci-pill.ci-pending {
+  color: var(--amber);
+}
+html[data-tree^="m"] .ci-pill.ci-failure {
+  color: var(--coral);
+}
+html[data-tree^="m"] .ci-pill.ci-success {
+  color: var(--mint);
+}
+html[data-tree^="m"] .srow2-pr {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+html[data-tree^="m"] .srow2-pr .ico {
+  display: none;
+}
+html[data-tree^="m"] .srow2-pr::before {
+  content: "#";
+}
+
+/* Small dot glyph used by several variants. */
+html[data-tree^="m"] .glyph {
+  --g: 6px !important;
+  border-radius: 50%;
+  transform: none;
+  animation: none;
+  border: 0;
+  margin: 0;
+  width: var(--g);
+  height: var(--g);
+}
+html[data-tree^="m"] .glyph-working {
+  background: var(--cyan2);
+}
+html[data-tree^="m"] .glyph-failed {
+  background: var(--coral);
+}
+html[data-tree^="m"] .glyph-needs {
+  background: var(--amber);
+}
+html[data-tree^="m"] .glyph-review {
+  background: var(--text);
+  opacity: 0.8;
+}
+html[data-tree^="m"] .glyph-idle {
+  background: none;
+}
+html[data-tree^="m"] .srow2-glyph {
+  width: 12px;
+  padding-top: 6px;
+}
+
+/* ---------- m1 · Type only: no glyphs; state is the title's colour ---------- */
+html[data-tree="m1"] .srow2-glyph {
+  display: none;
+}
+html[data-tree="m1"] .srow2-meta,
+html[data-tree="m1"] .srow2-error {
+  margin-left: 0 !important;
+}
+html[data-tree="m1"] .srow2[data-b="idle"] .srow2-title {
+  color: var(--muted);
+}
+html[data-tree="m1"] .srow2[data-b="working"] .srow2-title {
+  color: var(--cyan2);
+}
+html[data-tree="m1"] .srow2[data-b="failed"] .srow2-title {
+  color: var(--coral);
+}
+html[data-tree="m1"] .srow2[data-b="needs"] .srow2-title {
+  color: var(--amber);
+}
+html[data-tree="m1"] .srow2.nested {
+  margin-left: 18px;
+  width: calc(100% - 24px);
+}
+
+/* ---------- m2 · Dot right: a trailing dot replaces the time; nothing for idle ---------- */
+html[data-tree="m2"] .srow2-glyph {
+  order: 9;
+  padding: 6px 0 0 6px;
+  width: auto;
+}
+html[data-tree="m2"] .srow2-time {
+  display: none;
+}
+html[data-tree="m2"] .srow2:hover .srow2-time,
+html[data-tree="m2"] .srow2.on .srow2-time {
+  display: inline;
+}
+html[data-tree="m2"] .srow2-meta {
+  margin-left: 0;
+}
+html[data-tree="m2"] .proj-av {
+  display: none;
+}
+html[data-tree="m2"] .proj-ring {
+  padding: 0;
+  width: 6px;
+  height: 6px;
+}
+
+/* ---------- m3 · Tick: a 2px tick at the left edge only when not idle ---------- */
+html[data-tree="m3"] .srow2-glyph {
+  display: none;
+}
+html[data-tree="m3"] .srow2 {
+  padding-left: 12px;
+}
+html[data-tree="m3"] .srow2::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+}
+html[data-tree="m3"] .srow2[data-b="working"]::before {
+  background: var(--cyan2);
+}
+html[data-tree="m3"] .srow2[data-b="failed"]::before {
+  background: var(--coral);
+}
+html[data-tree="m3"] .srow2[data-b="needs"]::before {
+  background: var(--amber);
+}
+html[data-tree="m3"] .srow2[data-b="review"]::before {
+  background: var(--muted);
+}
+html[data-tree="m3"] .srow2-meta {
+  margin-left: 0;
+}
+html[data-tree="m3"] .srow2-time {
+  visibility: hidden;
+}
+html[data-tree="m3"] .srow2:hover .srow2-time,
+html[data-tree="m3"] .srow2.on .srow2-time {
+  visibility: visible;
+}
+
+/* ---------- m4 · Outline: typographic tree, subagents hang off "└" ---------- */
+html[data-tree="m4"] .proj-av,
+html[data-tree="m4"] .proj-ring {
+  display: none;
+}
+html[data-tree="m4"] .proj-head {
+  padding-left: 14px;
+}
+html[data-tree="m4"] .proj-name {
+  font-size: calc(13px * var(--text-scale));
+}
+html[data-tree="m4"] .srow2 {
+  margin-left: 14px;
+  width: calc(100% - 20px);
+}
+html[data-tree="m4"] .srow2.nested {
+  margin-left: 26px;
+}
+html[data-tree="m4"] .srow2.nested .srow2-glyph {
+  width: auto;
+  padding: 0 6px 0 0;
+}
+html[data-tree="m4"] .srow2.nested .srow2-glyph > * {
+  display: none;
+}
+html[data-tree="m4"] .srow2.nested .srow2-glyph::before {
+  content: "└";
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 18px;
+}
+html[data-tree="m4"] .srow2.nested[data-b="working"] .srow2-glyph::before {
+  color: var(--cyan2);
+}
+html[data-tree="m4"] .srow2-time {
+  display: none;
+}
+
+/* ---------- m5 · Project carries it: avatar ring is the only colour; rows plain ---------- */
+html[data-tree="m5"] .srow2-glyph {
+  display: none;
+}
+html[data-tree="m5"] .srow2-meta {
+  margin-left: 0;
+}
+html[data-tree="m5"] .srow2[data-b="working"] .srow2-title::after {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  vertical-align: -1px;
+  border: 1.5px solid var(--cyan2);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: m-spin calc(1s / max(var(--motion), 0.01)) linear infinite;
+}
+html[data-tree="m5"] .srow2[data-b="failed"] .srow2-title::after {
+  content: " ·failed";
+  color: var(--coral);
+  font-size: 11px;
+}
+html[data-tree="m5"] .srow2-title {
+  display: flex;
+  min-width: 0;
+}
+html[data-tree="m5"] .proj-ring > .proj-av {
+  width: 18px;
+  height: 18px;
+  font-size: calc(10px * var(--text-scale));
+}
+html[data-tree="m5"] .proj-ring {
+  padding: 2px;
+}
+@keyframes m-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* ---------- m6 · Time is the signal: no glyphs, the right-hand age is coloured ---------- */
+html[data-tree="m6"] .srow2-glyph {
+  display: none;
+}
+html[data-tree="m6"] .srow2-meta {
+  margin-left: 0;
+}
+html[data-tree="m6"] .srow2[data-b="working"] .srow2-time {
+  color: var(--cyan2);
+}
+html[data-tree="m6"] .srow2[data-b="working"] .srow2-time::before {
+  content: "● ";
+  font-size: 7px;
+  vertical-align: 2px;
+}
+html[data-tree="m6"] .srow2[data-b="failed"] .srow2-time {
+  color: var(--coral);
+}
+html[data-tree="m6"] .srow2[data-b="needs"] .srow2-time {
+  color: var(--amber);
+}
+html[data-tree="m6"] .proj-av {
+  display: none;
+}
+html[data-tree="m6"] .proj-ring {
+  padding: 0;
+  width: 5px;
+  height: 5px;
+  background: var(--rc, transparent);
+}
+
+/* ---------- m7 · Dim the quiet: idle rows fade, active rows are full strength ---------- */
+html[data-tree="m7"] .srow2-glyph {
+  display: none;
+}
+html[data-tree="m7"] .srow2-meta {
+  margin-left: 0;
+}
+html[data-tree="m7"] .srow2[data-b="idle"] {
+  opacity: 0.5;
+}
+html[data-tree="m7"] .srow2[data-b="idle"]:hover,
+html[data-tree="m7"] .srow2.on {
+  opacity: 1;
+}
+html[data-tree="m7"] .srow2[data-b="failed"] .srow2-title {
+  color: var(--coral);
+}
+html[data-tree="m7"] .srow2-time {
+  display: none;
+}
+
+/* ---------- m8 · Headers count, rows don't: running count in the project header ---------- */
+html[data-tree="m8"] .srow2-glyph {
+  display: none;
+}
+html[data-tree="m8"] .srow2-meta {
+  margin-left: 0;
+}
+html[data-tree="m8"] .proj-head {
+  flex-direction: row;
+  padding-bottom: 2px;
+}
+html[data-tree="m8"] .proj-name {
+  text-transform: lowercase;
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--muted);
+}
+html[data-tree="m8"] .proj-ring[data-s="working"] .proj-av {
+  color: var(--cyan2) !important;
+}
+html[data-tree="m8"] .proj-ring {
+  background: none !important;
+  padding: 0;
+}
+html[data-tree="m8"] .proj-ring > .proj-av {
+  background: none;
+}
+html[data-tree="m8"] .srow2[data-b="working"] .srow2-title {
+  color: var(--text);
+  font-weight: 500;
+}
+html[data-tree="m8"] .srow2[data-b="idle"] .srow2-title {
+  color: var(--muted);
+}
+html[data-tree="m8"] .srow2[data-b="failed"] .srow2-title {
+  text-decoration: underline wavy var(--coral) 1px;
+  text-underline-offset: 3px;
+}
+html[data-tree="m8"] .srow2-time {
+  display: none;
+}
+
+/* ---------- m9 · Underline: a thin animated rule under running titles ---------- */
+html[data-tree="m9"] .srow2-glyph {
+  display: none;
+}
+html[data-tree="m9"] .srow2-meta {
+  margin-left: 0;
+}
+html[data-tree="m9"] .srow2[data-b="working"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 40%;
+  bottom: 1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--cyan2), transparent);
+  background-size: 50% 100%;
+  background-repeat: no-repeat;
+  animation: m-sweep calc(1.4s / max(var(--motion), 0.01)) linear infinite;
+}
+html[data-tree="m9"] .srow2[data-b="failed"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  width: 24px;
+  bottom: 1px;
+  height: 1px;
+  background: var(--coral);
+}
+html[data-tree="m9"] .srow2[data-b="needs"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  width: 24px;
+  bottom: 1px;
+  height: 1px;
+  background: var(--amber);
+}
+html[data-tree="m9"] .srow2-time {
+  opacity: 0.6;
+}
+@keyframes m-sweep {
+  from {
+    background-position: -50% 0;
+  }
+  to {
+    background-position: 150% 0;
+  }
+}
+
+/* ---------- m10 · Dot left, idle silent: the stable app's one status dot, nothing else ---------- */
+html[data-tree="m10"] .srow2-time {
+  display: none;
+}
+html[data-tree="m10"] .srow2:hover .srow2-time,
+html[data-tree="m10"] .srow2.on .srow2-time {
+  display: inline;
+}
+html[data-tree="m10"] .glyph-idle {
+  background: color-mix(in srgb, var(--faint) 60%, transparent);
+}
+html[data-tree="m10"] .srow2.on {
+  box-shadow: inset 2px 0 0 var(--text);
+}
+html[data-tree="m10"] .srow2-owner {
+  display: inline;
+}
+html[data-tree="m10"] .proj-name {
+  font-size: calc(13px * var(--text-scale));
+}
