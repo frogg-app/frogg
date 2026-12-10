@@ -1,0 +1,87 @@
+{
+  "id": "frogg.ftm",
+  "name": "FTM (Frogg Token Maxxing)",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "scope": "daemon",
+  "description": "Spends leftover Claude weekly usage before the reset: runs queued Frogg to-dos and system reviews as isolated agents, and stops them just before the reset. Opt-in; dry run by default.",
+  "author": "Frogg",
+  "entry": { "daemon": "dist/daemon.js" },
+  "capabilities": [
+    "rpc",
+    "ui.contribute",
+    "settings.store",
+    "network",
+    "agent.read",
+    "agent.manage",
+    "todos.read",
+    "todos.write"
+  ],
+  "contributes": {
+    "commands": [
+      { "id": "ftm.status", "title": "FTM: status" },
+      { "id": "ftm.tick", "title": "FTM: run a tick now" },
+      { "id": "ftm.killAll", "title": "FTM: stop all FTM jobs" }
+    ],
+    "settings": [
+      { "key": "enabled", "title": "Enabled", "type": "boolean", "default": false },
+      { "key": "dryRun", "title": "Dry run (log only)", "type": "boolean", "default": true },
+      {
+        "key": "windowHours",
+        "title": "Start this many hours before the weekly reset",
+        "type": "number",
+        "default": 6
+      },
+      {
+        "key": "killMarginMinutes",
+        "title": "Stop jobs this many minutes before the reset",
+        "type": "number",
+        "default": 15
+      },
+      {
+        "key": "maxConcurrency",
+        "title": "Max parallel jobs (capped at 3)",
+        "type": "number",
+        "default": 3
+      },
+      {
+        "key": "reservePct",
+        "title": "Weekly % to keep in reserve",
+        "type": "number",
+        "default": 2
+      },
+      {
+        "key": "pctPerJobHour",
+        "title": "Estimated weekly % one job uses per hour",
+        "type": "number",
+        "default": 1.5
+      },
+      { "key": "tickMinutes", "title": "Check every N minutes", "type": "number", "default": 10 },
+      {
+        "key": "workspaceId",
+        "title": "Workspace jobs start in",
+        "type": "string",
+        "required": false
+      },
+      {
+        "key": "projectIds",
+        "title": "Project ids to pull to-dos from (comma-separated)",
+        "type": "string"
+      },
+      {
+        "key": "todoCategory",
+        "title": "To-do category that marks FTM work",
+        "type": "string",
+        "default": "ftm"
+      },
+      { "key": "reviews", "title": "System review targets (comma-separated)", "type": "string" },
+      { "key": "model", "title": "Claude model", "type": "string", "default": "opus" },
+      { "key": "branchPrefix", "title": "Branch prefix", "type": "string", "default": "ftm/" },
+      {
+        "key": "claudeConfigDir",
+        "title": "Claude config dir (default ~/.claude)",
+        "type": "string"
+      }
+    ]
+  }
+}
