@@ -335,9 +335,9 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
   await step(page, "pair", async () => {
     // The fresh daemon is unclaimed: pair with the link `frogg daemon pair` prints.
     await page.getByRole("button", { name: "Pair with a code or link" }).click();
-    const input = page.getByPlaceholder(/frogg:\/\/pair/).first();
+    const input = page.getByPlaceholder(/:\/\/pair/).first();
     await input.fill(pairUrl);
-    await page.getByRole("button", { name: "Pair", exact: true }).click();
+    await page.getByRole("button", { name: "Add and authorize", exact: true }).click();
     await input.waitFor({ state: "detached", timeout: STEP_TIMEOUT });
     // Back in the walkthrough, the host step now reports the connection.
     await page.locator(".ob-state.ok").first().waitFor({ timeout: STEP_TIMEOUT });

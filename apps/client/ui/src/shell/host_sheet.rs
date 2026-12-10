@@ -1,11 +1,14 @@
 //! Add / switch host (ui-next `hosts/AddHost.tsx` and the host switcher): the saved hosts with
-//! their link state, and a form to add one by direct address and password, or by pairing code /
-//! link (ui-next `PairSheet`): parse, verify the daemon's key, redeem, save, connect.
+//! their link state, and the add-host chooser (views/panels/hosts/deploy.rs):
+//! - Address: connect only, no authorization. A daemon that wants a registered device then asks
+//!   for a pairing code on the host's page ("Authorize with pairing code").
+//! - Pairing link (ui-next `PairSheet`): parse, verify the daemon's key, redeem, save, connect.
+//! - Deploy to host (desktop): the wizard in views/panels/hosts/deploy.rs.
 
 use leptos::prelude::*;
 
 use super::toast::{Toast, ToastKind};
-use crate::components::{Button, ButtonKind, Field, Ico, Icon, Seg, Sheet, TextInput};
+use crate::components::{Button, ButtonKind, Field, Ico, Icon, Sheet, TextInput};
 use crate::state::hosts::{parse_host_address, Host};
 use crate::state::pairing::{self, Verify};
 use crate::state::Conn;
@@ -88,14 +91,19 @@ fn HostList() -> impl IntoView {
 #[component]
 fn AddHost() -> impl IntoView {
     let app = crate::state::get();
-    let method = RwSignal::new("direct".to_owned());
+    // "" is the chooser; "direct" and "pair" are its forms.
+    let method = RwSignal::new(String::new());
     let address = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     // A pairing link arriving (deep link, launch) opens the pairing form.
     Effect::new(move |_| {
         if app.ui.pair_link.get().is_some() {
             method.set("pair".into());
+        }
+    });
+    Effect::new(move |_| {
+        if !app.ui.host_sheet_open.get() && app.ui.pair_link.get_untracked().is_none() {
+            method.set(String::new());
         }
     });
     let submit = Callback::new(move |_| {
@@ -104,245 +112,45 @@ fn AddHost() -> impl IntoView {
             return;
         };
         error.set(None);
-        let mut host = Host::new(name, endpoint);
-        let pw = password.get_untracked();
-        if !pw.is_empty() {
-            host.password = Some(pw);
-        }
-        let host = app.hosts.upsert(host);
+        let host = app.hosts.upsert(Host::new(name, endpoint));
         app.conn.activate(&host.id);
         address.set(String::new());
-        password.set(String::new());
         app.ui.host_sheet_open.set(false);
         app.toasts.push(
             Toast::new(ToastKind::Info, format!("Connecting to {}", host.name))
                 .detail(host.endpoint),
         );
     });
+    let back = Callback::new(move |_| {
+        app.ui.pair_link.set(None);
+        method.set(String::new());
+    });
     view! {
         <div class="add-host">
             <span class="t-label">"Add a host"</span>
-            <Seg
-                options={
-                    let mut o = vec![("direct".into(), "Address".into()), ("pair".into(), "Pair with code".into())];
-                    if crate::native::ssh::available() {
-                        o.push(("ssh".into(), "SSH".into()));
-                    }
-                    o
-                }
-                value=method
-                on_change=Callback::new(move |v| method.set(v))
-            />
-            <Show
-                when=move || method.get() == "direct"
-                fallback=move || if method.get() == "ssh" {
-                    view! { <SshForm /> }.into_any()
-                } else {
-                    view! { <PairForm /> }.into_any()
-                }
-            >
-                <div class="add-form">
-                    <Field label="Address" error=Signal::derive(move || error.get())>
-                        <TextInput value=address placeholder="192.168.1.20:6767" mono=true autofocus=true on_enter=submit />
-                    </Field>
-                    <Field label="Password" hint=Signal::derive(|| Some("Only if the daemon asks for one".to_string()))>
-                        <TextInput value=password placeholder="optional" password=true mono=true on_enter=submit />
-                    </Field>
-                    <div class="add-actions">
-                        <Button label="Connect" kind=ButtonKind::Primary icon=Ico::Plus on_press=submit />
+            {move || match method.get().as_str() {
+                "direct" => view! {
+                    <div class="add-form">
+                        <Field label="Address" error=Signal::derive(move || error.get()) hint=Signal::derive(|| Some("Connects only. If the daemon wants this app authorized, its page asks for a pairing code.".to_string()))>
+                            <TextInput value=address placeholder="192.168.1.20:6767" mono=true autofocus=true on_enter=submit />
+                        </Field>
+                        <div class="add-actions">
+                            <Button label="Back" icon=Ico::ArrowLeft on_press=back />
+                            <Button label="Connect" kind=ButtonKind::Primary icon=Ico::Plus on_press=submit />
+                        </div>
                     </div>
-                </div>
-            </Show>
-        </div>
-    }
-}
-
-/// Add a host over SSH (#126, desktop): log in with a key or ssh-agent, probe for an installed
-/// Frogg and a running daemon, then tunnel the daemon's loopback port and connect (pairing with
-/// a code or a password when the daemon asks for one).
-#[component]
-fn SshForm() -> impl IntoView {
-    use crate::native::ssh::{self, SshTarget};
-    let app = crate::state::get();
-    let host = RwSignal::new(String::new());
-    let user = RwSignal::new(String::new());
-    let port = RwSignal::new(String::new());
-    let key = RwSignal::new(String::new());
-    let daemon_port = RwSignal::new(String::new());
-    let secret = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
-    let status = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
-    let target = move || -> Result<SshTarget, String> {
-        let opt = |s: RwSignal<String>| {
-            Some(s.get_untracked().trim().to_owned()).filter(|v| !v.is_empty())
-        };
-        let num = |s: RwSignal<String>, what: &str| -> Result<Option<u16>, String> {
-            opt(s)
-                .map(|v| {
-                    v.parse::<u16>()
-                        .ok()
-                        .filter(|p| *p > 0)
-                        .ok_or(format!("{what} must be 1-65535"))
-                })
-                .transpose()
-        };
-        let host = opt(host).ok_or("Enter the SSH host or ~/.ssh/config alias")?;
-        Ok(SshTarget {
-            host,
-            user: opt(user),
-            ssh_port: num(port, "SSH port")?,
-            identity_file: opt(key),
-            daemon_port: num(daemon_port, "Daemon port")?,
-        })
-    };
-    let test = Callback::new(move |_| {
-        if busy.get_untracked() {
-            return;
-        }
-        let t = match target() {
-            Ok(t) => t,
-            Err(e) => return error.set(Some(e)),
-        };
-        error.set(None);
-        status.set(Some(format!("Logging in to {}…", t.label())));
-        busy.set(true);
-        spawn_local(async move {
-            let r = ssh::probe(&t).await;
-            busy.set(false);
-            match r {
-                Ok(p) if p.reachable => status.set(Some(p.summary())),
-                Ok(p) => {
-                    status.set(None);
-                    error.set(Some(p.summary()));
-                }
-                Err(e) => {
-                    status.set(None);
-                    error.set(Some(e));
-                }
-            }
-        });
-    });
-    let connect = Callback::new(move |_| {
-        if busy.get_untracked() {
-            return;
-        }
-        let t = match target() {
-            Ok(t) => t,
-            Err(e) => return error.set(Some(e)),
-        };
-        error.set(None);
-        busy.set(true);
-        status.set(Some(format!("Checking {}…", t.label())));
-        let given = secret.get_untracked().trim().to_owned();
-        spawn_local(async move {
-            let result: Result<Host, String> = async {
-                let p = ssh::probe(&t).await?;
-                if !p.reachable {
-                    return Err(p.summary());
-                }
-                if p.daemon_running == Some(false) {
-                    return Err(format!(
-                        "{} Start the daemon on the host, then connect.",
-                        p.summary()
-                    ));
-                }
-                // A setup tunnel for pairing; the saved host opens its own under its id.
-                let setup = format!("setup-{}", crate::state::hosts::new_host_id());
-                let endpoint = ssh::tunnel_open(&setup, &t).await?;
-                let paired = match pairing::parse(&given, Some(&endpoint), false) {
-                    Some(code @ frogg_client_core::pairing::PairTarget::Code { .. })
-                        if !given.is_empty() =>
-                    {
-                        pairing::pair(app.hosts, &code, false, None).await
-                    }
-                    _ => {
-                        let mut h = Host::new(t.short_name(), endpoint.clone());
-                        if !given.is_empty() {
-                            h.password = Some(given);
-                        }
-                        Ok(app.hosts.add(h))
-                    }
-                };
-                ssh::tunnel_close(&setup).await;
-                let h = paired?;
-                let name = t.short_name();
-                app.hosts
-                    .update(&h.id, |x| {
-                        x.ssh = Some(t.clone());
-                        if x.name.starts_with("127.0.0.1") {
-                            x.name = name;
-                        }
-                    })
-                    .ok_or_else(|| "The host vanished while saving".to_owned())
-            }
-            .await;
-            busy.set(false);
-            status.set(None);
-            match result {
-                Ok(h) => {
-                    app.conn.activate(&h.id);
-                    app.ui.host_sheet_open.set(false);
-                    app.toasts.push(
-                        Toast::new(
-                            ToastKind::Info,
-                            format!("Connecting to {} over SSH", h.name),
-                        )
-                        .detail(t.label()),
-                    );
-                }
-                Err(e) => error.set(Some(e)),
-            }
-        });
-    });
-    view! {
-        <div class="add-form">
-            <Field label="Host" error=Signal::derive(move || error.get()) hint=Signal::derive(move || status.get())>
-                <TextInput value=host placeholder="server.lan, user@server or an ssh config alias" mono=true autofocus=true on_enter=test />
-            </Field>
-            <Field label="User" hint=Signal::derive(|| Some("Optional; ~/.ssh/config applies".to_string()))>
-                <TextInput value=user placeholder="optional" mono=true on_enter=test />
-            </Field>
-            <Field label="SSH port">
-                <TextInput value=port placeholder="22" mono=true on_enter=test />
-            </Field>
-            <Field label="Key file" hint=Signal::derive(|| Some("Leave empty to use ssh-agent and ~/.ssh/config".to_string()))>
-                <TextInput value=key placeholder="~/.ssh/id_ed25519" mono=true on_enter=test />
-            </Field>
-            <Field label="Daemon port" hint=Signal::derive(|| Some("On the host's loopback".to_string()))>
-                <TextInput value=daemon_port placeholder=ssh::DEFAULT_DAEMON_PORT.to_string() mono=true on_enter=test />
-            </Field>
-            <Field label="Pairing code or password" hint=Signal::derive(|| Some("Only if the daemon asks for one".to_string()))>
-                <TextInput value=secret placeholder="optional" password=true mono=true on_enter=connect />
-            </Field>
-            <div class="add-actions">
-                <Button label="Test connection" on_press=test />
-                <Button label="Connect" kind=ButtonKind::Primary icon=Ico::Plus on_press=connect />
-            </div>
+                }.into_any(),
+                "pair" => view! { <PairForm back=back /> }.into_any(),
+                _ => view! { <crate::views::panels::hosts::deploy::Chooser method=method /> }.into_any(),
+            }}
         </div>
     }
 }
 
 #[component]
-fn PairForm() -> impl IntoView {
+fn PairForm(back: Callback<()>) -> impl IntoView {
     let app = crate::state::get();
     let input = RwSignal::new(app.ui.pair_link.get_untracked().unwrap_or_default());
-    let address = RwSignal::new(
-        app.ui
-            .pair_address
-            .get_untracked()
-            .or_else(crate::state::connection::known_endpoint)
-            .unwrap_or_default(),
-    );
-    // A server picked from the network scan prefills the address; it's one-shot.
-    Effect::new(move |_| {
-        if let Some(a) = app.ui.pair_address.get() {
-            address.set(a);
-        }
-    });
-    on_cleanup(move || {
-        let _ = app.ui.pair_address.try_set(None);
-    });
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let verify = RwSignal::new(None::<Verify>);
@@ -351,9 +159,18 @@ fn PairForm() -> impl IntoView {
             input.set(link);
         }
     });
+    // Links only: a bare pairing code authorizes a host that is already added (its page asks).
+    let parsed = Memo::new(move |_| pairing::parse(&input.get(), None, false));
+    let is_code = move || {
+        matches!(
+            parsed.get(),
+            Some(frogg_client_core::pairing::PairTarget::Code { .. })
+        )
+    };
     let target = Memo::new(move |_| {
-        let addr = address.get();
-        pairing::parse(&input.get(), Some(addr.as_str()), false)
+        parsed
+            .get()
+            .filter(|t| !matches!(t, frogg_client_core::pairing::PairTarget::Code { .. }))
     });
     // Check the daemon's key whenever the target changes; a stale answer is dropped.
     Effect::new(move |_| {
@@ -371,9 +188,11 @@ fn PairForm() -> impl IntoView {
     });
     let run = move |as_owner: bool| {
         let Some(t) = target.get_untracked() else {
-            error.set(Some(
-                "Paste a pairing link or enter the 8-character code".into(),
-            ));
+            error.set(Some(if is_code() {
+                "That's a pairing code. Add the host by address first; its page then asks for the code.".into()
+            } else {
+                "Paste a pairing link".into()
+            }));
             return;
         };
         let verified = match verify.get_untracked() {
@@ -421,23 +240,20 @@ fn PairForm() -> impl IntoView {
             .and_then(|iso| countdown(&iso, now.get()))
             .is_some_and(|e| e == "expired")
     };
-    let needs_address = move || {
-        matches!(
-            target.get(),
-            Some(frogg_client_core::pairing::PairTarget::Code { .. })
-        ) || target.get().is_none()
-    };
     view! {
         <div class="add-form">
-            <Field label="Code or link" error=Signal::derive(move || error.get())>
-                <TextInput value=input placeholder="ABCD-1234 or frogg://pair…" mono=true autofocus=true on_enter=Callback::new(move |_| run(false)) />
+            <Field
+                label="Pairing link"
+                error=Signal::derive(move || error.get())
+                hint=Signal::derive(move || Some(if is_code() {
+                    "That's a pairing code: add the host by address, then authorize it with the code".to_string()
+                } else {
+                    "Adds the host and authorizes this app in one step".to_string()
+                }))
+            >
+                <TextInput value=input placeholder="frogg-next://pair…" mono=true autofocus=true on_enter=Callback::new(move |_| run(false)) />
             </Field>
             <ScanRow input=input error=error />
-            <Show when=needs_address>
-                <Field label="Address" hint=Signal::derive(|| Some("Where the daemon listens; codes need it".to_string()))>
-                    <TextInput value=address placeholder="192.168.1.20:6767" mono=true on_enter=Callback::new(move |_| run(false)) />
-                </Field>
-            </Show>
             // ui-next `PairConfirm`: the confirm step every pairing route ends in.
             {move || {
                 let raw = input.get();
@@ -518,11 +334,12 @@ fn PairForm() -> impl IntoView {
                 }
             })}
             <div class="add-actions">
+                <Button label="Back" icon=Ico::ArrowLeft on_press=back />
                 <Show when=move || details().is_some_and(|d| d.can_claim)>
                     <Button label="Claim as owner" disabled=Signal::derive(move || busy.get() || matches!(verify.get(), Some(Verify::Refused(_)))) on_press=Callback::new(move |_| run(true)) />
                 </Show>
                 <Button
-                    label=Signal::derive(move || if busy.get() { "Pairing…".to_string() } else { "Pair".to_string() })
+                    label=Signal::derive(move || if busy.get() { "Adding…".to_string() } else { "Add and authorize".to_string() })
                     kind=ButtonKind::Primary
                     icon=Ico::Link2
                     disabled=Signal::derive(move || busy.get() || expired() || matches!(verify.get(), Some(Verify::Refused(_))))

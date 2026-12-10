@@ -1,0 +1,255 @@
+/* Deploy to host and the add-host chooser (views/panels/hosts/deploy.rs). */
+.dp-rel {
+  position: relative;
+}
+.dp-show {
+  opacity: 1;
+}
+.dp-row-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.dp-amber {
+  color: var(--amber);
+}
+.dp-ok {
+  color: var(--mint);
+}
+.dp-bad {
+  color: var(--coral);
+}
+.dp-run {
+  color: var(--cyan2);
+}
+.dp-small {
+  font-size: calc(11px * var(--text-scale));
+}
+.dp-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--cyan2);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.dp-busy {
+  color: var(--muted);
+  font-size: calc(11.5px * var(--text-scale));
+}
+.dp-spin {
+  display: inline-flex;
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.dp-two {
+  display: grid;
+  grid-template-columns: 1fr 120px;
+  gap: 12px;
+}
+.dp-sec {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dp-kv {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: 7px 12px;
+  align-items: baseline;
+  font-size: calc(12.5px * var(--text-scale));
+}
+.dp-kv .t-label {
+  color: var(--faint);
+}
+.dp-bar {
+  height: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.dp-bar i {
+  display: block;
+  height: 100%;
+  background: var(--cyan);
+}
+.dp-log {
+  --cut-bg: var(--bg);
+  padding: 10px 12px;
+  font-size: calc(11.5px * var(--text-scale));
+  line-height: 20px;
+  color: var(--muted);
+  min-height: 116px;
+}
+.dp-g {
+  display: inline-block;
+  width: 16px;
+}
+.dp-wiz {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 420px;
+}
+.dp-steps {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.dp-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--faint);
+}
+.dp-step i {
+  height: 2px;
+  background: var(--line);
+}
+.dp-step.on i {
+  background: var(--cyan);
+}
+.dp-step.cur {
+  color: var(--cyan2);
+}
+.dp-done {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0 4px;
+}
+.dp-check {
+  display: inline-flex;
+  padding: 8px;
+  color: var(--mint);
+  background: color-mix(in srgb, var(--mint) 12%, transparent);
+  border-radius: var(--r-chip);
+}
+.dp-choose {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dp-opt {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  --cut-bg: var(--bg2);
+}
+.dp-opt.on {
+  --cut-line: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 6%, transparent);
+}
+.dp-opt-ico {
+  display: inline-flex;
+  padding: 8px;
+  color: var(--cyan2);
+  background: var(--wash2);
+  border-radius: var(--r-chip);
+}
+.dp-opt-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 18px;
+}
+.dp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 22vh;
+}
+.dp-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mint);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.dp-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.dp-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dp-opt-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dp-inrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dp-inrow > .input,
+.dp-inrow > .select-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.dp-reach.ok .input {
+  border-color: color-mix(in srgb, var(--mint) 70%, transparent);
+}
+.dp-reach.bad .input {
+  border-color: color-mix(in srgb, var(--coral) 70%, transparent);
+}
+.dp-reach-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dp-reach-hint.ok {
+  color: var(--mint);
+}
+.dp-reach-hint.bad {
+  color: var(--coral);
+}
+.dp-opt-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.dp-opt-btn:hover .dp-opt {
+  --cut-line: var(--cyan);
+}
+.dp-log-in {
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.dp-bar .dp-indet {
+  width: 30%;
+  animation: dp-indet 1.2s ease-in-out infinite;
+}
+@keyframes dp-indet {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+.dp-reach-hint {
+  min-height: calc(16px * var(--text-scale));
+}

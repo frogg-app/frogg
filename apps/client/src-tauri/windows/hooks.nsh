@@ -24,3 +24,12 @@
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${FROGG_ELECTRON_GUID}"
   ${EndIf}
 !macroend
+
+; Uninstalling drops the Start on login entry the finish page (or Settings) wrote; an update's
+; uninstall (/UPDATE) keeps it.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCTNAME}"
+  ${EndIf}
+!macroend

@@ -4,6 +4,7 @@
 
 pub mod access;
 pub mod conflicts;
+pub mod deploy;
 pub mod here;
 pub mod look;
 pub mod offline;
@@ -17,15 +18,17 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
-use crate::components::{Brackets, Button, ButtonKind, Checkbox, Cut, Ico, Icon, Sheet};
+use crate::components::{
+    Brackets, Button, ButtonKind, Checkbox, Cut, Ico, Icon, Menu, MenuItem, Sheet,
+};
 use crate::shell::panel_head::{GroupHead, PanelHead};
 use crate::state::config::{self, fmt_uptime, ns};
 use crate::state::hosts::{parse_host_address, Host};
-use crate::state::hostview::{self, open_add_host, HostDialog};
+use crate::state::hostview::{self, open_add_host, open_deploy, HostDialog};
 use crate::state::Conn;
 use crate::views::settings::kit::{ErrorLine, Input, Meter};
 use crate::views::settings::pages::host::HostUpdate;
-use access::{auth_refusal, identity_mismatch, offline_reason};
+use access::{auth_refusal, identity_mismatch, offline_reason, RefusalKind};
 use offline::Offline;
 use routes::Routes;
 
@@ -89,6 +92,11 @@ fn HostList() -> impl IntoView {
     view! {
         <PanelHead title="Hosts">
             <div class="ph-acts">
+                {crate::native::ssh::available().then(|| view! {
+                    <button class="icon-btn" aria-label="Deploy to host" on:click=move |_| open_deploy(None)>
+                        <Icon ico=Ico::Upload size=15.0 />
+                    </button>
+                })}
                 <Show when=move || online.get()>
                     <button class="icon-btn" aria-label="Pair a device" on:click=move |_| hv.open(HostDialog::PairDevice)>
                         <Icon ico=Ico::QrCode size=15.0 />
@@ -114,9 +122,18 @@ fn HostList() -> impl IntoView {
                 <Icon ico=Ico::Plus size=14.0 class="cyan2" />
                 <span class="hosts-add-text">
                     <span class="hosts-add-t">"Add a host"</span>
-                    <span class="hosts-sub">"Paste a pairing link or code, or enter an address"</span>
+                    <span class="hosts-sub">"Enter an address or paste a pairing link"</span>
                 </span>
             </button>
+            {crate::native::ssh::available().then(|| view! {
+                <button class="hosts-add" on:click=move |_| open_deploy(None)>
+                    <Icon ico=Ico::Upload size=14.0 class="cyan2" />
+                    <span class="hosts-add-text">
+                        <span class="hosts-add-t">"Deploy to host"</span>
+                        <span class="hosts-sub">"Install the daemon over SSH and authorize this app"</span>
+                    </span>
+                </button>
+            })}
         </div>
     }
 }
@@ -147,12 +164,22 @@ fn HostRow(h: Host) -> impl IntoView {
             Conn::Offline => "offline".to_owned(),
         }
     };
+    // Reached, but the daemon won't admit this app: it needs authorizing with a pairing code.
+    let unauthorized = move || {
+        let l = link.get();
+        l.conn != Conn::Online
+            && auth_refusal(last_error(&id.get_value()).as_ref())
+                .is_some_and(|r| r.kind != RefusalKind::Rejected)
+    };
     let reason = move || {
         let l = link.get();
-        (l.conn != Conn::Online && (l.error.is_some() || l.attempt > 0))
+        (l.conn != Conn::Online && (l.error.is_some() || l.attempt > 0) && !unauthorized())
             .then(|| offline_reason(last_error(&id.get_value()).as_ref(), l.error.as_deref()))
     };
     let kind = host_kind(&h);
+    let menu = RwSignal::new(false);
+    let ssh_hint = h.ssh.as_ref().map(|t| format!("ssh {}", t.label()));
+    let name = h.name.clone();
     view! {
         <div class="host-item">
             <button
@@ -165,21 +192,38 @@ fn HostRow(h: Host) -> impl IntoView {
                     <span class=move || format!("hdot {}", link.get().conn.id()) class:flag=move || reason().is_some()></span>
                     <span class="hrow-name">{h.name.clone()}</span>
                     <span class="hrow-badge t-mono">{kind}</span>
+                    {move || unauthorized().then(|| view! { <span class="hrow-badge t-mono dp-amber">"not authorized"</span> })}
                     {move || active.get().then(|| view! { <span class="t-label hrow-active">"active"</span> })}
                 </span>
                 <span class="hrow-line">
                     <span class="t-mono hrow-endpoint">{h.endpoint.clone()}</span>
-                    <span class="t-mono hosts-sub">{status}</span>
+                    <span class="t-mono hosts-sub">{move || if unauthorized() { "reached · not authorized".to_owned() } else { status() }}</span>
                 </span>
                 {move || reason().map(|r| view! { <span class="t-mono hrow-err">{r}</span> })}
+                {move || unauthorized().then(|| view! {
+                    <div class="dp-row-acts"><span class="dp-link">"Enter pairing code"<Icon ico=Ico::ArrowRight size=12.0 /></span></div>
+                })}
             </button>
-            <span class="hrow-tools">
-                <button class="icon-btn" aria-label=format!("Edit {}", h.name) on:click=move |_| hv.open(HostDialog::Edit(id.get_value()))>
-                    <Icon ico=Ico::Pencil size=13.0 />
-                </button>
-                <button class="icon-btn danger" aria-label=format!("Remove {}", h.name) on:click=move |_| hv.open(HostDialog::Remove(id.get_value()))>
-                    <Icon ico=Ico::Trash2 size=13.0 />
-                </button>
+            <span class="hrow-tools" class:dp-show=move || menu.get()>
+                <span class="dp-rel">
+                    <button class="icon-btn" aria-label=format!("More for {name}") on:click=move |_| menu.set(true)>
+                        <Icon ico=Ico::MoreHorizontal size=14.0 />
+                    </button>
+                    <Menu open=menu on_close=Callback::new(move |_| menu.set(false)) align_right=true min_width=220.0 items={
+                        let mut items = Vec::new();
+                        if crate::native::ssh::available() && !h.is_relay() {
+                            items.push(MenuItem {
+                                icon: Some(Ico::Upload),
+                                hint: ssh_hint.clone(),
+                                ..MenuItem::new("Redeploy daemon…", move || open_deploy(Some(id.get_value())))
+                            });
+                        }
+                        items.push(MenuItem { icon: Some(Ico::RotateCw), ..MenuItem::new("Retry now", move || app.conn.activate(&id.get_value())) });
+                        items.push(MenuItem { icon: Some(Ico::Pencil), ..MenuItem::new("Edit…", move || hv.open(HostDialog::Edit(id.get_value()))) });
+                        items.push(MenuItem { icon: Some(Ico::Trash2), danger: true, ..MenuItem::new("Remove…", move || hv.open(HostDialog::Remove(id.get_value()))) });
+                        items
+                    } />
+                </span>
             </span>
         </div>
     }
@@ -478,6 +522,16 @@ fn SavedHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                 </div>
             </div>
         })}
+        {
+            let h = host.clone();
+            move || {
+                let refusal = auth_refusal(last_error(&h.id).as_ref());
+                (link.get().conn != Conn::Online && !h.is_relay())
+                    .then_some(refusal)
+                    .flatten()
+                    .map(|r| view! { <deploy::AuthorizeBanner host=h.clone() unclaimed=r.kind == RefusalKind::Unclaimed /> })
+            }
+        }
         <div class="hd-grid">
             <Card title="Connections">
                 <Routes host_id=host.id.clone() />

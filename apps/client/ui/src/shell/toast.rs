@@ -8,7 +8,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Ico, Icon, StatusGlyph};
+use crate::components::{Button, ButtonKind, Ico, Icon, StatusGlyph};
 use crate::state::Bucket;
 use crate::theme::{TOAST_LIFE_MS, TOAST_OUT_MS};
 
@@ -520,9 +520,13 @@ pub fn ToastHost() -> impl IntoView {
                                     <div class="toast-title">{title_v}</div>
                                     {move || detail_v().map(|d| view! { <div class="toast-detail">{d}</div> })}
                                     {act_label.map(|l| view! {
-                                        <button class="btn cut btn-tint toast-act" on:click=move |_| act()>
-                                            <span class="btn-l">{l}</span>
-                                        </button>
+                                        <div class="toast-act">
+                                            <Button
+                                                label=l
+                                                kind=ButtonKind::Primary
+                                                on_press=Callback::new(move |_| act())
+                                            />
+                                        </div>
                                     })}
                                 </div>
                                 {drain}
@@ -660,7 +664,7 @@ fn update_prompt(s: &crate::native::UpdateState) -> Option<(String, &'static str
     let v = s.latest_version.clone().unwrap_or_default();
     match (s.status.as_str(), s.mode.as_str()) {
         ("ready", "apk") => Some((format!("Frogg {v} is ready to install"), "Install", true)),
-        ("ready", _) => Some((format!("Frogg {v} is ready"), "Restart to update", true)),
+        ("ready", _) => Some((format!("Frogg {v} is ready"), "Restart now", true)),
         ("available", "download") => Some((format!("Frogg {v} is available"), "Download", false)),
         ("available", "apk") => Some((format!("Frogg {v} is available"), "Download now", false)),
         _ => None,
