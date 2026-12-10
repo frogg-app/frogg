@@ -1608,3 +1608,369 @@
   white-space: nowrap;
   cursor: default;
 }
+
+/* ---- Projects as first-class: add dialog, project home, empty project rows ---- */
+.addproj {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.addproj-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.addproj-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.addproj-browse {
+  height: 300px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.addproj-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.addproj-check-t {
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+  cursor: pointer;
+  user-select: none;
+}
+.addproj-check-h {
+  color: var(--faint);
+  font-size: calc(11.5px * var(--text-scale));
+}
+.proj-head.linked .proj-name {
+  cursor: pointer;
+}
+.proj-head.linked .proj-name:hover {
+  color: var(--cyan2);
+}
+.proj-add {
+  opacity: 0.55;
+}
+.proj-head:hover .proj-add,
+.proj-add:focus-visible {
+  opacity: 1;
+}
+.srow-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 16px 10px 47px;
+  text-align: left;
+}
+.srow-empty-t {
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.srow-empty-h {
+  color: var(--faint);
+  font-size: calc(11.5px * var(--text-scale));
+}
+.srow-empty:hover .srow-empty-t {
+  color: var(--text);
+}
+.phome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.phome-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+.phome-card {
+  --cut-bg: var(--panel);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 16px;
+  min-height: 150px;
+  text-align: left;
+}
+button.phome-card:hover {
+  --cut-bg: var(--raise);
+}
+.phome-card-h {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.phome-files {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.phome-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+  text-align: left;
+}
+.phome-file:hover {
+  color: var(--text);
+}
+.phome-faint {
+  color: var(--faint);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.phome-scm {
+  color: var(--text);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.phome-none {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Projects tool: a card per project, Rail.tsx's chamfers, motion and quiet type. */
+.pj-count {
+  margin-left: 6px;
+  font-size: calc(11px * var(--text-scale));
+}
+.pj-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 12px;
+  flex-wrap: wrap;
+}
+.pj-bar .pj-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 300px;
+  min-width: 180px;
+  margin: 0;
+  padding-left: 10px;
+}
+.pj-filter .pn-search-input {
+  padding-left: 0;
+}
+.pj-hosts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pj-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--faint);
+  --cut-bg: var(--panel);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: color calc(140ms * var(--motion)) var(--ease);
+}
+.pj-host:hover {
+  color: var(--text);
+}
+.pj-host.on {
+  color: var(--cyan);
+  --cut-bg: color-mix(in srgb, var(--cyan) 12%, transparent);
+}
+.pj-scroll {
+  padding: 0 14px 16px;
+}
+.pj-pad {
+  padding: 8px 2px;
+  display: block;
+}
+.pj-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.pj-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  cursor: pointer;
+  --cut-bg: var(--panel);
+  background: transparent;
+  outline: none;
+  animation: pn-enter calc(220ms * var(--motion)) var(--ease) both;
+  transition:
+    transform calc(160ms * var(--motion)) var(--ease),
+    --cut-bg calc(160ms * var(--motion)) var(--ease);
+}
+.pj-card:hover,
+.pj-card:focus-visible {
+  --cut-bg: color-mix(in srgb, var(--text) 5%, var(--panel));
+  transform: translateY(-1px);
+}
+.pj-card:focus-visible {
+  box-shadow: 0 0 0 1px var(--cyan);
+}
+.pj-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.pj-titles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pj-name {
+  font-size: calc(15px * var(--text-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pj-path {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pj-state {
+  font-size: calc(10.5px * var(--text-scale));
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.pj-state.working {
+  color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+}
+.pj-state.needs {
+  color: var(--mint);
+  background: color-mix(in srgb, var(--mint) 12%, transparent);
+}
+.pj-state.idle {
+  color: var(--muted, var(--faint));
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.pj-state.none {
+  color: var(--faint);
+}
+.pj-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 14px;
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--muted, var(--text));
+}
+.pj-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pj-diff {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 4px;
+}
+.pj-fact:first-child {
+  grid-column: 1 / -1;
+}
+.pj-last {
+  color: var(--faint);
+}
+.pj-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+}
+.pj-actions .spacer {
+  flex: 1;
+}
+.pj-q {
+  color: var(--faint);
+}
+.pj-q:hover {
+  color: var(--cyan);
+}
+.pj-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 72px 24px;
+  max-width: 440px;
+  margin: 0 auto;
+  animation: pn-enter calc(220ms * var(--motion)) var(--ease) both;
+}
+.pj-empty-ico {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  --cut-bg: color-mix(in srgb, var(--cyan) 12%, transparent);
+}
+.pj-empty-t {
+  font-size: calc(18px * var(--text-scale));
+}
+.pj-empty-s {
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 1.5;
+  margin-bottom: 6px;
+}
+
+/* Add project: host chips, mode switch, create preview. */
+.addproj-hosts {
+  flex-wrap: wrap;
+}
+.addproj-modes {
+  align-self: flex-start;
+}
+.addproj-preview {
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--cyan2);
+}
+.phome-more {
+  margin-left: auto;
+}
+
+/* Remove project. */
+.rmproj {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rmproj-name {
+  font-size: calc(16px * var(--text-scale));
+  color: var(--text);
+}
+.rmproj-body {
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+  margin-top: 6px;
+}
+.rmproj-files {
+  font-size: calc(12px * var(--text-scale));
+}

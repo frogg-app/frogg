@@ -477,14 +477,149 @@ pub async fn clear_attention(ids: Vec<String>) -> Result<(), String> {
 }
 
 /// Adds a folder as a project on `c`'s host, then reloads the directory if that is the active one.
-pub async fn add_project(c: &DaemonClient, cwd: &str) -> Result<(), String> {
+/// Returns the new project's id when the daemon names it.
+pub async fn add_project(c: &DaemonClient, cwd: &str) -> Result<Option<String>, String> {
     let r = c.add_project(cwd).await.map_err(err)?;
-    let v: Value = conv(&r)?;
-    if let Some(e) = v.get("error").and_then(Value::as_str) {
-        return Err(e.to_owned());
+    let id = project_id_of_response(&conv(&r)?)?;
+    get().reload();
+    Ok(id)
+}
+
+/// Gives a project its own display name (empty clears it), then reloads the directory.
+pub async fn rename_project(c: &DaemonClient, project_id: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    let r = c
+        .rename_project(project_id, Some(name).filter(|n| !n.is_empty()))
+        .await
+        .map_err(err)?;
+    if let Some(e) = r.error {
+        return Err(e);
     }
     get().reload();
     Ok(())
+}
+
+/// The new project's id out of an add / create / clone response, or its error.
+fn project_id_of_response(v: &Value) -> Result<Option<String>, String> {
+    if let Some(e) = v.get("error").and_then(Value::as_str) {
+        return Err(e.to_owned());
+    }
+    Ok(v["project"]["projectId"].as_str().map(str::to_owned))
+}
+
+/// Creates `name` inside `parent` on `c`'s host and registers it as a project.
+pub async fn create_project(
+    c: &DaemonClient,
+    parent: &str,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let r = c
+        .create_project_directory(parent, name.trim())
+        .await
+        .map_err(err)?;
+    let id = project_id_of_response(&conv(&r)?)?;
+    get().reload();
+    Ok(id)
+}
+
+/// Clones `repo` into a new folder under `parent` on `c`'s host and registers it as a project.
+pub async fn clone_project(
+    c: &DaemonClient,
+    repo: &str,
+    parent: &str,
+) -> Result<Option<String>, String> {
+    let repo = repo.trim();
+    let r = c
+        .clone_project(repo, clone_protocol(repo), parent)
+        .await
+        .map_err(err)?;
+    let id = project_id_of_response(&conv(&r)?)?;
+    get().reload();
+    Ok(id)
+}
+
+/// Removes a project from the host (its sessions are archived; files stay), then reloads.
+pub async fn remove_project(c: &DaemonClient, project_id: &str) -> Result<(), String> {
+    let r = c.remove_project(project_id).await.map_err(err)?;
+    if let Some(e) = r.error {
+        return Err(e);
+    }
+    if !r.accepted {
+        return Err("The host declined to remove the project".into());
+    }
+    get().reload();
+    Ok(())
+}
+
+/// The daemon needs a protocol for `owner/repo` shorthand; full remotes carry their own.
+pub fn clone_protocol(repo: &str) -> Option<&'static str> {
+    let r = repo.trim();
+    let remote = r.contains("://") || r.starts_with("git@") || r.contains(':');
+    (!remote).then_some("https")
+}
+
+/// The folder a clone of `repo` lands in (its last path segment, `.git` dropped); None when
+/// `repo` is not a usable remote or `owner/repo`.
+pub fn clone_folder_name(repo: &str) -> Option<String> {
+    let r = repo.trim().trim_end_matches('/');
+    if r.is_empty() || r.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let remote = r.contains("://") || r.contains(':');
+    if !remote && r.split('/').count() != 2 {
+        return None;
+    }
+    let last = r.rsplit(['/', ':']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    let ok = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    ok.then(|| name.to_owned())
+}
+
+/// Why a new folder name is unusable, as an i18n key; None when it is fine.
+pub fn folder_name_problem(name: &str) -> Option<&'static str> {
+    let n = name.trim();
+    if n.is_empty() {
+        Some("proj.add.err_name_empty")
+    } else if n == "." || n == ".." || n.contains(['/', '\\']) {
+        Some("proj.add.err_name_bad")
+    } else {
+        None
+    }
+}
+
+/// Projects that list with no sessions of their own: in `scope` ("all" or one project id),
+/// in the given order, skipping any `has_sessions` claims.
+pub fn sessionless<'a>(
+    projects: &'a [Project],
+    scope: &str,
+    has_sessions: impl Fn(&str) -> bool,
+) -> Vec<&'a Project> {
+    projects
+        .iter()
+        .filter(|p| scope == "all" || scope == p.project_id)
+        .filter(|p| !has_sessions(&p.project_id))
+        .collect()
+}
+
+/// The active host's project with this id (reactive).
+pub fn project(id: &str) -> Option<Project> {
+    get()
+        .projects
+        .with(|ps| ps.iter().find(|p| p.project_id == id).cloned())
+}
+
+/// The project the session list is scoped to, when it is one (not all, chats or history).
+pub fn focused() -> Option<Project> {
+    let scope = super::sessions::get().scope.get();
+    if matches!(scope.as_str(), "all" | "chats" | "archived") {
+        return None;
+    }
+    project(&scope)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -995,5 +1130,79 @@ mod folder_tests {
         assert_eq!(e[1].path, "/p/repo");
         assert!(!e[2].dir);
         assert_eq!(e[2].size, 12);
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    fn p(id: &str) -> Project {
+        Project {
+            project_id: id.into(),
+            project_key: None,
+            project_display_name: id.into(),
+            project_custom_name: None,
+            project_root_path: format!("/{id}"),
+            project_kind: None,
+            chats: None,
+        }
+    }
+
+    #[test]
+    fn clone_folder_from_remotes_and_shorthand() {
+        assert_eq!(
+            clone_folder_name("https://github.com/a/b.git").as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            clone_folder_name("git@github.com:a/repo-x.git").as_deref(),
+            Some("repo-x")
+        );
+        assert_eq!(
+            clone_folder_name("ssh://git@host:22/x/y/").as_deref(),
+            Some("y")
+        );
+        assert_eq!(clone_folder_name(" owner/name ").as_deref(), Some("name"));
+        assert_eq!(clone_folder_name("justname"), None);
+        assert_eq!(clone_folder_name("a/b/c"), None);
+        assert_eq!(clone_folder_name("a b/c"), None);
+        assert_eq!(clone_folder_name(""), None);
+    }
+
+    #[test]
+    fn clone_protocol_only_for_shorthand() {
+        assert_eq!(clone_protocol("owner/name"), Some("https"));
+        assert_eq!(clone_protocol("https://github.com/a/b"), None);
+        assert_eq!(clone_protocol("git@github.com:a/b.git"), None);
+    }
+
+    #[test]
+    fn folder_name_rules() {
+        assert_eq!(folder_name_problem("  "), Some("proj.add.err_name_empty"));
+        assert_eq!(folder_name_problem("a/b"), Some("proj.add.err_name_bad"));
+        assert_eq!(folder_name_problem(".."), Some("proj.add.err_name_bad"));
+        assert_eq!(folder_name_problem("my-app"), None);
+    }
+
+    #[test]
+    fn sessionless_respects_scope_and_sessions() {
+        let all = [p("a"), p("b"), p("c")];
+        let has = |id: &str| id == "b";
+        let ids = |v: Vec<&Project>| v.iter().map(|p| p.project_id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(sessionless(&all, "all", has)), ["a", "c"]);
+        assert_eq!(ids(sessionless(&all, "c", has)), ["c"]);
+        assert!(sessionless(&all, "b", has).is_empty());
+    }
+
+    #[test]
+    fn response_ids_and_errors() {
+        let ok = json!({ "project": { "projectId": "p1" }, "error": null });
+        assert_eq!(project_id_of_response(&ok), Ok(Some("p1".into())));
+        let bad = json!({ "project": null, "error": "Directory not found" });
+        assert_eq!(
+            project_id_of_response(&bad),
+            Err("Directory not found".into())
+        );
     }
 }

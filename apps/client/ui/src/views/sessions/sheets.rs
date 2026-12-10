@@ -49,7 +49,7 @@ pub fn SessionSheets() -> impl IntoView {
         <RenameDialog />
         <ArchiveDialog />
         <ImportDialog />
-        <AddProjectDialog />
+        <super::project_sheets::ProjectSheets />
         <ProjectsDialog />
     }
 }
@@ -449,56 +449,6 @@ fn ImportDialog() -> impl IntoView {
                     kind=ButtonKind::Primary
                     disabled=Signal::derive(move || busy.get() || picked.with(HashSet::is_empty))
                     on_press=Callback::new(move |_| run())
-                />
-            </div>
-        </Dialog>
-    }
-}
-
-#[component]
-fn AddProjectDialog() -> impl IntoView {
-    let app = crate::state::get();
-    let l = list::get();
-    let open = Signal::derive(move || l.sheet.with(|s| s == &Some(Sheet::AddProject)));
-    let picked = RwSignal::new(None::<String>);
-    let cwd = RwSignal::new(None::<String>);
-    let err = RwSignal::new(None::<String>);
-    // Nothing selected inside the listed folder means the listed folder itself.
-    let target = move || picked.get().or_else(|| cwd.get());
-    let add = move || {
-        let Some(t) = target() else { return };
-        let Ok(c) = projects::need() else { return };
-        spawn_local(async move {
-            match projects::add_project(&c, &t).await {
-                Ok(()) => l.close(),
-                Err(e) => err.set(Some(e)),
-            }
-        });
-    };
-    let host = move || {
-        app.conn
-            .active_link()
-            .server_name
-            .unwrap_or_else(|| "host".into())
-    };
-    view! {
-        <Dialog open=open on_close=Callback::new(move |_| l.close()) title="Add a project".to_string() width=740.0>
-            {move || open.get().then(|| view! {
-                <FolderBrowser picked=picked cwd=cwd host_id=None />
-            })}
-            {err_line(err)}
-            <div class="sheet-actions">
-                <span class="sheet-foot">{move || format!("Host: {}", host())}</span>
-                <Button label="Cancel" on_press=Callback::new(move |_| l.close()) />
-                <Button
-                    label=Signal::derive(move || {
-                        target()
-                            .map(|t| format!("Add {}", Some(paths::base_name(&t)).filter(|b| !b.is_empty()).unwrap_or(t)))
-                            .unwrap_or_else(|| "Add project".into())
-                    })
-                    kind=ButtonKind::Primary
-                    disabled=Signal::derive(move || target().is_none())
-                    on_press=Callback::new(move |_| add())
                 />
             </div>
         </Dialog>

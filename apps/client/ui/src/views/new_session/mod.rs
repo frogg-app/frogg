@@ -1007,6 +1007,10 @@ pub fn NewSession() -> impl IntoView {
             return;
         }
         f.host_id.set(app.hosts.active_id.get_untracked());
+        if let Some(p) = ui.new_session_project.get_untracked() {
+            f.project_id.set(Some(p));
+            ui.new_session_project.set(None);
+        }
         let seed = ui.new_session_prompt.get_untracked();
         if !seed.is_empty() {
             f.prompt.set(seed);

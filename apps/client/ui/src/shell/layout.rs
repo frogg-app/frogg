@@ -20,6 +20,7 @@ use crate::views::{self, panels as p};
 
 fn side_panel(tool: Tool) -> AnyView {
     match tool {
+        Tool::Projects => view! { <views::sessions::projects_view::ProjectsPanel /> }.into_any(),
         Tool::Sessions => view! { <views::sessions::SessionList /> }.into_any(),
         Tool::Scm => view! { <p::scm::ScmPanel /> }.into_any(),
         Tool::Terminals => view! { <p::terminals::TerminalsPanel /> }.into_any(),
@@ -58,6 +59,8 @@ enum Detail {
         id: String,
     },
     ToolEmpty(Tool),
+    /// A project's home: the list is scoped to a project and no session is open.
+    Project(String),
     Home,
     Nothing,
 }
@@ -113,7 +116,10 @@ fn pick_detail(app: AppState, phone: bool) -> Detail {
             id: s.agent.id,
         },
         None if phone => Detail::Nothing,
-        None => Detail::Home,
+        None => match crate::state::projects::focused() {
+            Some(p) if tool == Tool::Sessions => Detail::Project(p.project_id),
+            _ => Detail::Home,
+        },
     }
 }
 
@@ -165,6 +171,9 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
             view! { <views::chat::Chat agent_id=id on_back=on_back /> }.into_any()
         }
         Detail::ToolEmpty(tool) => view! { <ToolEmpty tool=tool /> }.into_any(),
+        Detail::Project(id) => {
+            view! { <views::sessions::project_home::ProjectHome id=id /> }.into_any()
+        }
         Detail::Home => view! { <Home /> }.into_any(),
         Detail::Nothing => ().into_any(),
     }

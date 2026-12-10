@@ -26,7 +26,11 @@ pub fn Home() -> impl IntoView {
             Ico::Plus,
             "Add a project",
             "Browse this host or open a path",
-            Some(Callback::new(move |_| ui.set_new_session(true, None))),
+            // Projects need no session or provider: the dialog only adds the folder.
+            Some(Callback::new(move |_| {
+                ui.set_tool(Tool::Sessions);
+                crate::state::sessions::get().open(crate::state::sessions::Sheet::AddProject);
+            })),
         ),
         (
             Ico::Upload,

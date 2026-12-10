@@ -11,7 +11,13 @@ pub struct ToolMeta {
     pub group: usize,
 }
 
-pub const TOOLS: [ToolMeta; 15] = [
+pub const TOOLS: [ToolMeta; 16] = [
+    ToolMeta {
+        id: Tool::Projects,
+        icon: Ico::FolderOpen,
+        label: "Projects",
+        group: 0,
+    },
     ToolMeta {
         id: Tool::Sessions,
         icon: Ico::Layers,
@@ -110,6 +116,7 @@ const GROUP_KEYS: [&str; 3] = ["group.work", "group.host", "group.app"];
 /// A tool's string key (`tool.<id>`); its English value is `label`.
 pub fn key(tool: Tool) -> &'static str {
     match tool {
+        Tool::Projects => "tool.projects",
         Tool::Sessions => "tool.sessions",
         Tool::Search => "tool.search",
         Tool::Files => "tool.files",
@@ -272,7 +279,7 @@ mod tests {
         let order = vec!["usage".to_owned(), "tasks".to_owned(), "bogus".to_owned()];
         let g = arrange(&order, &[]);
         assert_eq!(g[0][0].id, Tool::Tasks);
-        assert_eq!(g[0][1].id, Tool::Sessions);
+        assert_eq!(g[0][1].id, Tool::Projects);
         assert_eq!(g[1][0].id, Tool::Usage);
         assert_eq!(g[1][1].id, Tool::Archive);
     }
@@ -280,8 +287,10 @@ mod tests {
     #[test]
     fn moves_stay_in_group_and_clamp() {
         let o = move_in_order(&[], Tool::Search, -1);
-        assert_eq!(&o[..2], ["search", "sessions"]);
-        assert_eq!(move_in_order(&o, Tool::Search, -1), o);
+        assert_eq!(&o[..3], ["projects", "search", "sessions"]);
+        let top = move_in_order(&o, Tool::Search, -1);
+        assert_eq!(&top[..3], ["search", "projects", "sessions"]);
+        assert_eq!(move_in_order(&top, Tool::Search, -1), top);
         let g = arrange(&move_in_order(&[], Tool::Tasks, 1), &[]);
         assert_eq!(g[0].last().unwrap().id, Tool::Tasks);
         assert_eq!(g[1][0].id, Tool::Archive);

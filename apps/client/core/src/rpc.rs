@@ -951,6 +951,51 @@ impl DaemonClient {
             .await
     }
 
+    /// Sets (or, with `None`, clears) a project's display name.
+    pub async fn rename_project(
+        &self,
+        project_id: &str,
+        custom_name: Option<&str>,
+    ) -> Result<outbound::ProjectRenameResponsePayload> {
+        self.ns(
+            "project.rename.request",
+            json!({ "projectId": project_id, "customName": custom_name }),
+            None,
+        )
+        .await
+    }
+
+    /// Removes a project from the host: archives its workspaces (and their sessions) and drops
+    /// the project record. Files on disk are left alone. Gate: `projectRemove`.
+    pub async fn remove_project(
+        &self,
+        project_id: &str,
+    ) -> Result<outbound::ProjectRemoveResponsePayload> {
+        self.ns(
+            "project.remove.request",
+            json!({ "projectId": project_id }),
+            None,
+        )
+        .await
+    }
+
+    /// Clones `repo` (a git remote URL, or `owner/repo` with `clone_protocol`) into a new folder
+    /// under `target_directory` and registers it as a project. Gate: `projectGithubClone`.
+    pub async fn clone_project(
+        &self,
+        repo: &str,
+        clone_protocol: Option<&str>,
+        target_directory: &str,
+    ) -> Result<outbound::ProjectGithubCloneResponsePayload> {
+        let mut body = json!({ "repo": repo, "targetDirectory": target_directory });
+        if let Some(p) = clone_protocol {
+            body["cloneProtocol"] = json!(p);
+        }
+        // The daemon allows the clone five minutes; wait a little longer than that.
+        self.ns("project.github.clone.request", body, Some(330_000))
+            .await
+    }
+
     pub async fn create_project_directory(
         &self,
         parent_path: &str,

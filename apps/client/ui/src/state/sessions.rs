@@ -84,6 +84,8 @@ pub enum Sheet {
     Archive(String),
     Import,
     AddProject,
+    RenameProject(super::projects::Project),
+    RemoveProject(super::projects::Project),
     /// This device's project list (pin, hide, list local folders).
     Projects,
 }
