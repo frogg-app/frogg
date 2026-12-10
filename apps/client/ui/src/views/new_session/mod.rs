@@ -67,13 +67,13 @@ pub struct ProviderEntry {
     pub default_account_id: Option<String>,
 }
 
-/// The synthetic row for the provider's primary config dir when the daemon does not list it.
+/// The pick that maps to the primary config dir when the daemon lists no `default:` account.
 pub const PRIMARY_ACCOUNT: &str = "__primary";
 
 /// The account picker for a provider (ui-next `accountChoices`). `None` when the provider has no
-/// accounts capability (the snapshot carries no `accounts`). The daemon leaves the implicit
-/// default sign-in (the primary config dir) out of the list, so a "Default" row is added unless a
-/// `default:` account is listed. A single option still returns: the row shows read-only.
+/// accounts capability (the snapshot carries no `accounts`). The daemon lists the primary config
+/// dir as a `default:` account unless the user removed it; no row is synthesised for it, so a
+/// provider can have no accounts. A single option still returns: the row shows read-only.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountChoices {
     /// (value, label, hint)
@@ -86,9 +86,6 @@ pub fn account_choices(entry: &ProviderEntry) -> Option<AccountChoices> {
     let accounts = entry.accounts.as_ref()?;
     let listed = accounts.iter().find(|a| a.id.starts_with("default:"));
     let mut options: Vec<(String, String, Option<String>)> = Vec::new();
-    if listed.is_none() {
-        options.push((PRIMARY_ACCOUNT.into(), "Default".into(), None));
-    }
     for a in accounts {
         let label = if Some(&a.id) == listed.map(|l| &l.id) && a.name == "default" {
             "Default".to_string()
@@ -103,6 +100,8 @@ pub fn account_choices(entry: &ProviderEntry) -> Option<AccountChoices> {
         .default_account_id
         .clone()
         .filter(|d| options.iter().any(|o| &o.0 == d))
+        .or_else(|| listed.map(|l| l.id.clone()))
+        .or_else(|| options.first().map(|o| o.0.clone()))
         .unwrap_or_else(|| primary.clone());
     Some(AccountChoices {
         options,
@@ -1972,14 +1971,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_account_list_still_offers_default() {
+    fn empty_account_list_offers_no_default() {
         let e = ProviderEntry {
             accounts: Some(vec![]),
             ..Default::default()
         };
         let c = account_choices(&e).unwrap();
-        assert_eq!(c.options.len(), 1);
-        assert_eq!(c.options[0].1, "Default");
+        assert!(c.options.is_empty());
         assert_eq!(c.initial, PRIMARY_ACCOUNT);
     }
 
@@ -1991,7 +1989,7 @@ mod tests {
             ..Default::default()
         };
         let c = account_choices(&e).unwrap();
-        assert_eq!(c.options.len(), 2);
+        assert_eq!(c.options.len(), 1);
         assert_eq!(c.initial, "work");
         assert_eq!(
             account_id_for(Some("work"), &c.primary),

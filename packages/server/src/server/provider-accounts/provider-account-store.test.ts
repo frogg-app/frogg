@@ -200,11 +200,13 @@ describe("ProviderAccountStore", () => {
     expect(claude[1]!.isActive).toBe(true);
   });
 
-  it("refuses to remove a provider's default account", () => {
-    expect(() => store.delete(providerAccountDefaultId("claude"))).toThrow(/cannot be removed/);
-    // Even once a stored record exists to hold its label.
+  it("removes a provider's default account, leaving no accounts", () => {
     store.rename(providerAccountDefaultId("claude"), "Personal");
-    expect(() => store.delete(providerAccountDefaultId("claude"))).toThrow(/cannot be removed/);
+    store.delete(providerAccountDefaultId("claude"));
+    const claude = store
+      .list("claude", { includeImplicitDefault: true })
+      .filter((account) => account.provider === "claude");
+    expect(claude).toEqual([]);
   });
 
   it("signs the default account out of the primary config dir with nothing stored", () => {

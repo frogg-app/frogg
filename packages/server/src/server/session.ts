@@ -963,7 +963,10 @@ export class Session {
     });
     this.projectImport = new ProjectImportService(this.froggHome, {
       listNative: async (cwd) => {
-        const sessions = await this.agentManager.listImportableSessions({ cwd, limit: 500 });
+        const sessions = await this.agentManager.listImportableSessions({
+          cwd,
+          limit: 500,
+        });
         const result = [];
         for (const session of sessions) {
           const existing = (
@@ -972,7 +975,10 @@ export class Session {
               session.providerHandleId,
             )
           ).find((record) => !record.archivedAt);
-          result.push({ ...session, alreadyImportedAgentId: existing?.id ?? null });
+          result.push({
+            ...session,
+            alreadyImportedAgentId: existing?.id ?? null,
+          });
         }
         return result;
       },
@@ -1043,7 +1049,10 @@ export class Session {
               requestCwd: input.repoRoot,
               repoRoot: input.repoRoot,
               workspaceId: input.workspaceId,
-              worktree: { branchName: input.branch, worktreePath: input.worktreePath },
+              worktree: {
+                branchName: input.branch,
+                worktreePath: input.worktreePath,
+              },
               shouldBootstrap: true,
               slug: basename(input.worktreePath),
               worktreePath: input.worktreePath,
@@ -1114,7 +1123,9 @@ export class Session {
       providerUpdateService,
       providerUpdatePreferences,
     );
-    this.providerAccountStore = new ProviderAccountStore({ froggHome: this.froggHome });
+    this.providerAccountStore = new ProviderAccountStore({
+      froggHome: this.froggHome,
+    });
     this.providerAccountSession = new ProviderAccountSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1508,7 +1519,10 @@ export class Session {
   private async publishProjectUpdate(update: ProjectUpdate): Promise<void> {
     const projectedPayload =
       update.kind === "upsert"
-        ? { kind: "upsert" as const, project: await this.buildProjectDescriptor(update.project) }
+        ? {
+            kind: "upsert" as const,
+            project: await this.buildProjectDescriptor(update.project),
+          }
         : update;
     const message: SessionOutboundMessage = {
       type: "project.update",
@@ -1711,7 +1725,11 @@ export class Session {
     const t0 = Date.now();
     const cancellation = await this.agentManager.cancelAgentRun(agentId);
     this.sessionLogger.debug(
-      { agentId, cancellation: cancellation.status, durationMs: Date.now() - t0 },
+      {
+        agentId,
+        cancellation: cancellation.status,
+        durationMs: Date.now() - t0,
+      },
       "interruptAgentIfRunning: cancelAgentRun completed",
     );
     if (cancellation.status === "refused") {
@@ -1805,7 +1823,11 @@ export class Session {
       );
     } catch (error) {
       this.sessionLogger.warn(
-        { err: error, workspaceId: mutation.workspaceId, mutationKind: mutation.kind },
+        {
+          err: error,
+          workspaceId: mutation.workspaceId,
+          mutationKind: mutation.kind,
+        },
         "Failed to apply workspace mutation to session",
       );
     }
@@ -1823,7 +1845,10 @@ export class Session {
     const descriptor = descriptorsByWorkspaceId.get(mutation.workspaceId);
     if (
       !descriptor ||
-      !this.matchesWorkspaceFilter({ workspace: descriptor, filter: subscription.filter })
+      !this.matchesWorkspaceFilter({
+        workspace: descriptor,
+        filter: subscription.filter,
+      })
     ) {
       this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
       return;
@@ -1885,7 +1910,11 @@ export class Session {
       await this.emitWorkspaceUpdatesForWorkspaceIds(projectWorkspaceIds);
     } catch (error) {
       this.sessionLogger.warn(
-        { err: error, projectId: mutation.projectId, mutationKind: mutation.kind },
+        {
+          err: error,
+          projectId: mutation.projectId,
+          mutationKind: mutation.kind,
+        },
         "Failed to apply project mutation to session",
       );
     }
@@ -2135,15 +2164,17 @@ export class Session {
     try {
       const capability = this.providerAccountStore.getCapability(provider);
       if (!capability?.enabled) return undefined;
-      const accounts = this.providerAccountStore.list(provider).map((account) => {
-        const snapshot: ProviderSnapshotAccount = {
-          id: account.id,
-          name: account.name,
-          authenticated: account.authenticated,
-        };
-        if (account.preferences) snapshot.preferences = account.preferences;
-        return snapshot;
-      });
+      const accounts = this.providerAccountStore
+        .list(provider, { includeImplicitDefault: true })
+        .map((account) => {
+          const snapshot: ProviderSnapshotAccount = {
+            id: account.id,
+            name: account.name,
+            authenticated: account.authenticated,
+          };
+          if (account.preferences) snapshot.preferences = account.preferences;
+          return snapshot;
+        });
       return {
         accounts,
         defaultAccountId: this.providerAccountStore.activeAccountIds()[provider] ?? null,
@@ -2331,7 +2362,12 @@ export class Session {
     const respond = (role: DeviceRole | null, error: string | null) =>
       this.emit({
         type: "auth.device.set_role.response",
-        payload: { requestId: msg.requestId, credentialId: msg.credentialId, role, error },
+        payload: {
+          requestId: msg.requestId,
+          credentialId: msg.credentialId,
+          role,
+          error,
+        },
       });
     if (!this.deviceRoles) {
       respond(null, "Device roles cannot be managed on this daemon");
@@ -2929,7 +2965,10 @@ export class Session {
       case "get_daemon_config_request":
         this.emit({
           type: "get_daemon_config_response",
-          payload: { requestId: msg.requestId, config: this.daemonConfigStore.get() },
+          payload: {
+            requestId: msg.requestId,
+            config: this.daemonConfigStore.get(),
+          },
         });
         return undefined;
       case "daemon.get_status.request":
@@ -3253,7 +3292,10 @@ export class Session {
             requestId: msg.requestId,
             notificationId: msg.notificationId,
             audio: entry
-              ? { base64: entry.bytes.toString("base64"), mimeType: entry.mimeType }
+              ? {
+                  base64: entry.bytes.toString("base64"),
+                  mimeType: entry.mimeType,
+                }
               : null,
           },
         });
@@ -3348,7 +3390,11 @@ export class Session {
         agents.push(result.value);
       } else {
         this.sessionLogger.warn(
-          { err: result.reason, agentId: msg.agentIds[i], requestId: msg.requestId },
+          {
+            err: result.reason,
+            agentId: msg.agentIds[i],
+            requestId: msg.requestId,
+          },
           "Failed to archive agent during close_items batch",
         );
       }
@@ -3618,7 +3664,12 @@ export class Session {
     } catch (error) {
       this.emit({
         type: "project.icon.get.response",
-        payload: { projectId, icon: null, error: getErrorMessage(error), requestId },
+        payload: {
+          projectId,
+          icon: null,
+          error: getErrorMessage(error),
+          requestId,
+        },
       });
     }
   }
@@ -3726,7 +3777,9 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "workspace.archive.list.request" }>,
   ): Promise<void> {
     try {
-      const entries = await this.workspaceArchiveView.list({ refresh: request.refresh });
+      const entries = await this.workspaceArchiveView.list({
+        refresh: request.refresh,
+      });
       this.emit({
         type: "workspace.archive.list.response",
         payload: { requestId: request.requestId, entries, error: null },
@@ -3798,7 +3851,11 @@ export class Session {
     } catch (error) {
       const message = getErrorMessageOr(error, "Failed to recover workspace");
       this.sessionLogger.warn(
-        { err: error, workspaceId: request.workspaceId, requestId: request.requestId },
+        {
+          err: error,
+          workspaceId: request.workspaceId,
+          requestId: request.requestId,
+        },
         "session: workspace.recovery.restore.request rejected",
       );
       this.emit({
@@ -3984,7 +4041,9 @@ export class Session {
             cwd: resolvedIntent.config.cwd,
             firstAgentContext,
           },
-          { currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd) },
+          {
+            currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd),
+          },
         );
       }
       this.createAgentLifecycleDispatch.registerAutoArchiveIfRequested({
@@ -4057,7 +4116,11 @@ export class Session {
     const intent = await resolveCreateAgentIntent({
       explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? request.workspaceId,
       caller: callerAgent
-        ? { id: callerAgent.id, cwd: callerAgent.cwd, workspaceId: callerAgent.workspaceId }
+        ? {
+            id: callerAgent.id,
+            cwd: callerAgent.cwd,
+            workspaceId: callerAgent.workspaceId,
+          }
         : null,
       labels: request.labels,
       resolveWorkspace: async (workspaceId) => {
@@ -4284,7 +4347,9 @@ export class Session {
           logger: this.sessionLogger,
         });
       }
-      await this.agentManager.hydrateTimelineFromProvider(agentId, { broadcast: true });
+      await this.agentManager.hydrateTimelineFromProvider(agentId, {
+        broadcast: true,
+      });
       await this.agentUpdates.forwardLiveAgent(snapshot);
       const timelineSize = this.agentManager.getTimeline(agentId).length;
       if (requestId) {
@@ -4456,7 +4521,13 @@ export class Session {
       this.emitForSource(
         {
           type: "agent_stream",
-          payload: { agentId, event, timestamp: row.timestamp, seq: row.seq, epoch },
+          payload: {
+            agentId,
+            event,
+            timestamp: row.timestamp,
+            seq: row.seq,
+            epoch,
+          },
         },
         source,
       );
@@ -4836,7 +4907,11 @@ export class Session {
   }
 
   private async listTerminalActivityContributions(): Promise<
-    Array<{ cwd: string; workspaceId?: string; activity: TerminalActivity | null }>
+    Array<{
+      cwd: string;
+      workspaceId?: string;
+      activity: TerminalActivity | null;
+    }>
   > {
     const terminalManager = this.terminalManager;
     if (!terminalManager) {
@@ -4847,11 +4922,14 @@ export class Session {
       directories.map((cwd) => terminalManager.getTerminals(cwd)),
     );
     return terminalsByDirectory.flat().map((session) => {
-      const contribution: { cwd: string; workspaceId?: string; activity: TerminalActivity | null } =
-        {
-          cwd: session.cwd,
-          activity: session.getActivity(),
-        };
+      const contribution: {
+        cwd: string;
+        workspaceId?: string;
+        activity: TerminalActivity | null;
+      } = {
+        cwd: session.cwd,
+        activity: session.getActivity(),
+      };
       if (session.workspaceId) {
         contribution.workspaceId = session.workspaceId;
       }
@@ -5367,11 +5445,17 @@ export class Session {
     }
 
     const checkout = checkoutLiteFromGitSnapshot(workspace.cwd, snapshot.git);
-    const displayName = deriveWorkspaceDisplayName({ cwd: workspace.cwd, checkout });
+    const displayName = deriveWorkspaceDisplayName({
+      cwd: workspace.cwd,
+      checkout,
+    });
 
     return {
       ...base,
-      name: resolveWorkspaceName({ title: workspace.title, derivedDisplayName: displayName }),
+      name: resolveWorkspaceName({
+        title: workspace.title,
+        derivedDisplayName: displayName,
+      }),
       diffStat: snapshot.git.diffStat ?? null,
       gitRuntime: this.buildWorkspaceGitRuntimePayload(snapshot) ?? undefined,
       githubRuntime: this.buildWorkspaceGitHubRuntimePayload(snapshot),
@@ -5517,7 +5601,11 @@ export class Session {
   private flushBootstrappedWorkspaceUpdates(options?: {
     snapshotByWorkspaceId?: Map<
       string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
+      {
+        status: string;
+        statusEnteredAt: string | null;
+        activityAtMs: number | null;
+      }
     >;
   }): void {
     const subscription = this.workspaceUpdatesSubscription;
@@ -5638,7 +5726,11 @@ export class Session {
       this.gitMutation.notifyGitMutation(result.worktree.worktreePath, "create-worktree"),
     ]).catch((error) => {
       this.sessionLogger.warn(
-        { err: error, cwd: input.cwd, worktreePath: result.worktree.worktreePath },
+        {
+          err: error,
+          cwd: input.cwd,
+          worktreePath: result.worktree.worktreePath,
+        },
         "Failed to warm git snapshots after creating worktree",
       );
     });
@@ -5932,7 +6024,9 @@ export class Session {
       });
 
       if (subscriptionId) {
-        this.agentUpdates.flushBootstrapped(subscriptionId, { snapshotUpdatedAtByAgentId });
+        this.agentUpdates.flushBootstrapped(subscriptionId, {
+          snapshotUpdatedAtByAgentId,
+        });
       }
     } catch (error) {
       if (subscriptionId) {
@@ -5997,7 +6091,9 @@ export class Session {
           requestId: request.requestId,
           entries: result.entries,
           ...(result.filteredAlreadyImportedCount > 0
-            ? { filteredAlreadyImportedCount: result.filteredAlreadyImportedCount }
+            ? {
+                filteredAlreadyImportedCount: result.filteredAlreadyImportedCount,
+              }
             : {}),
         },
       });
@@ -6179,12 +6275,20 @@ export class Session {
   private buildBootstrapSnapshot(entries: FetchWorkspacesResponseEntry[]): {
     snapshotByWorkspaceId: Map<
       string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
+      {
+        status: string;
+        statusEnteredAt: string | null;
+        activityAtMs: number | null;
+      }
     >;
   } {
     const snapshotByWorkspaceId = new Map<
       string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
+      {
+        status: string;
+        statusEnteredAt: string | null;
+        activityAtMs: number | null;
+      }
     >();
     for (const entry of entries) {
       const parsedActivity = entry.activityAt ? Date.parse(entry.activityAt) : null;
@@ -6249,7 +6353,11 @@ export class Session {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to create workspace";
       this.sessionLogger.error(
-        { err: error, sourceKind: request.source.kind, requestId: request.requestId },
+        {
+          err: error,
+          sourceKind: request.source.kind,
+          requestId: request.requestId,
+        },
         "Failed to create workspace",
       );
       const errorCode = error instanceof WorkspaceProvisioningError ? error.code : undefined;
@@ -6334,7 +6442,11 @@ export class Session {
       request.firstAgentContext ? "running" : undefined,
     );
     void this.workspaceGitService
-      .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
+      .getSnapshot(workspace.cwd, {
+        force: true,
+        includeForge: true,
+        reason: "open_project",
+      })
       .catch((error) => {
         this.sessionLogger.warn(
           { err: error, cwd: workspace.cwd },
@@ -6757,7 +6869,11 @@ export class Session {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to clone GitHub repo";
       this.sessionLogger.error(
-        { err: error, repo: request.repo, targetDirectory: request.targetDirectory },
+        {
+          err: error,
+          repo: request.repo,
+          targetDirectory: request.targetDirectory,
+        },
         "Failed to clone GitHub project",
       );
       this.emit({
@@ -7175,7 +7291,12 @@ export class Session {
     if (!resolved.ok) {
       this.emit({
         type: "fetch_agent_response",
-        payload: { requestId, agent: null, project: null, error: resolved.error },
+        payload: {
+          requestId,
+          agent: null,
+          project: null,
+          error: resolved.error,
+        },
       });
       return;
     }
@@ -7235,7 +7356,10 @@ export class Session {
   private selectCanonicalTimelineProjection(input: {
     timeline: AgentTimelineFetchResult;
   }): AgentTimelineProjectionSelection {
-    const entries = projectTimelineRows({ rows: input.timeline.rows, mode: "canonical" });
+    const entries = projectTimelineRows({
+      rows: input.timeline.rows,
+      mode: "canonical",
+    });
     return {
       timeline: input.timeline,
       entries,
@@ -7273,13 +7397,19 @@ export class Session {
     timeline: AgentTimelineFetchResult;
     entries: readonly TimelineProjectionEntry[];
   } {
-    const timeline = this.agentManager.fetchTimeline(agentId, { direction: "tail", limit: 0 });
+    const timeline = this.agentManager.fetchTimeline(agentId, {
+      direction: "tail",
+      limit: 0,
+    });
     const key = `${timeline.epoch}:${timeline.window.nextSeq}:${timeline.window.minSeq}:${timeline.rows.length}`;
     const cached = this.fullTimelineProjectionCache.get(agentId);
     if (cached && cached.key === key) {
       return { timeline: cached.timeline, entries: cached.entries };
     }
-    const entries = projectTimelineRows({ rows: timeline.rows, mode: "projected" });
+    const entries = projectTimelineRows({
+      rows: timeline.rows,
+      mode: "projected",
+    });
     this.fullTimelineProjectionCache.set(agentId, { key, timeline, entries });
     return { timeline, entries };
   }
@@ -7337,7 +7467,9 @@ export class Session {
     fullTimeline?: AgentTimelineFetchResult;
   }): AgentTimelineProjectionSelection {
     if (input.projection === "canonical") {
-      return this.selectCanonicalTimelineProjection({ timeline: input.controlTimeline });
+      return this.selectCanonicalTimelineProjection({
+        timeline: input.controlTimeline,
+      });
     }
 
     return this.selectProjectedTimelineProjection(input);
@@ -7381,11 +7513,17 @@ export class Session {
       });
       const startCursor =
         selectedTimeline.startSeq !== null
-          ? { epoch: selectedTimeline.timeline.epoch, seq: selectedTimeline.startSeq }
+          ? {
+              epoch: selectedTimeline.timeline.epoch,
+              seq: selectedTimeline.startSeq,
+            }
           : null;
       const endCursor =
         selectedTimeline.endSeq !== null
-          ? { epoch: selectedTimeline.timeline.epoch, seq: selectedTimeline.endSeq }
+          ? {
+              epoch: selectedTimeline.timeline.epoch,
+              seq: selectedTimeline.endSeq,
+            }
           : null;
 
       this.emitForSource(
@@ -7519,7 +7657,9 @@ export class Session {
   ): Promise<void> {
     const cwd = msg.cwd?.trim() ? msg.cwd.trim() : null;
     try {
-      const definitions = await listProviderAgentDefinitions({ projectRoot: cwd });
+      const definitions = await listProviderAgentDefinitions({
+        projectRoot: cwd,
+      });
       this.emit({
         type: "agent.provider_definitions.list.response",
         payload: { requestId: msg.requestId, cwd, definitions, error: null },
@@ -7723,7 +7863,9 @@ export class Session {
         },
         "agent.session.send_agent_message",
       );
-      let dispatchResult: { disposition: "out_of_band" | "steered" | "turn_started" };
+      let dispatchResult: {
+        disposition: "out_of_band" | "steered" | "turn_started";
+      };
       try {
         dispatchResult = await sendPromptToAgent({
           agentManager: this.agentManager,
@@ -7886,7 +8028,13 @@ export class Session {
 
       this.emit({
         type: "wait_for_finish_response",
-        payload: { requestId, status, final, error, lastMessage: result.lastMessage },
+        payload: {
+          requestId,
+          status,
+          final,
+          error,
+          lastMessage: result.lastMessage,
+        },
       });
     } catch (error) {
       const isAbort =
@@ -7911,11 +8059,19 @@ export class Session {
 
       const final = await this.getAgentPayloadById(agentId);
       if (!final) {
-        throw new Error(`Agent ${agentId} disappeared while waiting`, { cause: error });
+        throw new Error(`Agent ${agentId} disappeared while waiting`, {
+          cause: error,
+        });
       }
       this.emit({
         type: "wait_for_finish_response",
-        payload: { requestId, status: "timeout", final, error: null, lastMessage: null },
+        payload: {
+          requestId,
+          status: "timeout",
+          final,
+          error: null,
+          lastMessage: null,
+        },
       });
     } finally {
       if (timeoutHandle) {

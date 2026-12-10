@@ -225,6 +225,7 @@ const ProviderAccountsProviderSchema = z
     enabled: z.boolean().optional(),
     activeAccountId: z.string().min(1).nullable().optional(),
     accounts: z.array(ProviderAccountSchema).optional(),
+    defaultRemoved: z.boolean().optional(),
   })
   .strict();
 
