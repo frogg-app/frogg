@@ -3,6 +3,7 @@
 //! and props, so routing needs no change.
 
 pub mod chat;
+pub mod deploy_preview;
 pub mod flows;
 pub mod new_session;
 pub mod panels;

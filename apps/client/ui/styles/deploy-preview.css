@@ -1,0 +1,29 @@
+/* Dev-only deploy-to-device design preview (views/deploy_preview.rs). */
+.dp-rel { position: relative; }
+.dp-show { opacity: 1; }
+.dp-row-acts { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.dp-amber { color: var(--amber); }
+.dp-ok { color: var(--mint); }
+.dp-bad { color: var(--coral); }
+.dp-run { color: var(--cyan2); }
+.dp-small { font-size: calc(11px * var(--text-scale)); }
+.dp-link { display: inline-flex; align-items: center; gap: 4px; color: var(--cyan2); font-size: calc(12.5px * var(--text-scale)); }
+.dp-busy { color: var(--muted); font-size: calc(11.5px * var(--text-scale)); }
+.dp-spin { display: inline-flex; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.dp-two { display: grid; grid-template-columns: 1fr 120px; gap: 12px; }
+.dp-sec { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.dp-kv { display: grid; grid-template-columns: 96px 1fr; gap: 7px 12px; align-items: baseline; font-size: calc(12.5px * var(--text-scale)); }
+.dp-kv .t-label { color: var(--faint); }
+.dp-bar { height: 2px; background: var(--line); overflow: hidden; }
+.dp-bar i { display: block; height: 100%; background: var(--cyan); }
+.dp-log { --cut-bg: var(--bg); padding: 10px 12px; font-size: calc(11.5px * var(--text-scale)); line-height: 20px; color: var(--muted); min-height: 116px; }
+.dp-g { display: inline-block; width: 16px; }
+.dp-wiz { display: flex; flex-direction: column; gap: 14px; min-height: 420px; }
+.dp-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.dp-step { display: flex; flex-direction: column; gap: 6px; color: var(--faint); }
+.dp-step i { height: 2px; background: var(--line); }
+.dp-step.on i { background: var(--cyan); }
+.dp-step.cur { color: var(--cyan2); }
+.dp-done { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 6px 0 4px; }
+.dp-check { display: inline-flex; padding: 8px; color: var(--mint); background: color-mix(in srgb, var(--mint) 12%, transparent); border-radius: var(--r-chip); }

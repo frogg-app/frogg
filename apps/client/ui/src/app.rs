@@ -36,6 +36,9 @@ pub fn App() -> impl IntoView {
     app.conn.start();
     state::background::install(app.conn, app.prefs);
     crate::shell::toast::host_toasts(app);
+    if let Some(s) = crate::views::deploy_preview::route() {
+        return view! { <crate::views::deploy_preview::DeployPreview state=s /> }.into_any();
+    }
     if let Some(route) = popout {
         return view! {
             <TitleBar />
