@@ -31,7 +31,7 @@ pub fn DeployPreview(state: String) -> impl IntoView {
     let dir = state.chars().next().unwrap_or('a');
     let st = StoredValue::new(state.clone());
     let panel = move || match dir {
-        'b' if matches!(st.get_value().as_str(), "b6" | "b7" | "b8" | "b9") => view! { <PanelEmpty /> }.into_any(),
+        'b' if matches!(st.get_value().as_str(), "b6" | "b6a" | "b6b" | "b6c" | "b7" | "b8" | "b9") => view! { <PanelEmpty /> }.into_any(),
         'b' if matches!(st.get_value().as_str(), "b10") => view! { <PanelHealthy new_host=false /> }.into_any(),
         'b' if st.get_value() == "b12" => view! { <PanelNas /> }.into_any(),
         'b' if matches!(st.get_value().as_str(), "b11") => view! { <PanelHealthy new_host=true /> }.into_any(),
@@ -41,7 +41,7 @@ pub fn DeployPreview(state: String) -> impl IntoView {
     };
     let detail = move || match st.get_value().as_str() {
         "c2" => view! { <FixC probing=true /> }.into_any(),
-        "b6" | "b7" | "b8" | "b9" => view! { <EmptyDetail /> }.into_any(),
+        "b6" | "b6a" | "b6b" | "b6c" | "b7" | "b8" | "b9" => view! { <EmptyDetail /> }.into_any(),
         "b10" => view! { <HostDetailMock name="frogg-dev" ep="192.168.1.10:9969" eyebrow="Direct · active" /> }.into_any(),
         "b12" => view! { <Unauthorized /> }.into_any(),
         "b11" => view! { <HostDetailMock name="studio-mac" ep="studio-mac.local:9969" eyebrow="Direct · added by pairing link · authorized" /> }.into_any(),
@@ -56,6 +56,9 @@ pub fn DeployPreview(state: String) -> impl IntoView {
         "b4" => Some(view! { <WizardB step=4 /> }.into_any()),
         "b5" => Some(view! { <ChooserB /> }.into_any()),
         "b6" => Some(view! { <NewDeploy step=1 /> }.into_any()),
+        "b6a" => Some(view! { <NewDeploy step=1 v="a" /> }.into_any()),
+        "b6b" => Some(view! { <NewDeploy step=1 v="b" /> }.into_any()),
+        "b6c" => Some(view! { <NewDeploy step=1 v="c" /> }.into_any()),
         "b7" => Some(view! { <NewDeploy step=2 /> }.into_any()),
         "b8" => Some(view! { <NewDeploy step=3 /> }.into_any()),
         "b9" => Some(view! { <NewDeploy step=4 /> }.into_any()),
@@ -570,7 +573,7 @@ const INSTALL_LOG: &[(&str, &str)] = &[
 const PAIR_LINK: &str = "frogg://pair?h=studio-mac.local:9969&c=K7QM-4XT2&k=ed25519:Zt9x…r2Qa";
 
 #[component]
-fn NewDeploy(step: u8) -> impl IntoView {
+fn NewDeploy(step: u8, #[prop(optional)] v: &'static str) -> impl IntoView {
     let open = RwSignal::new(true);
     let host = RwSignal::new("studio-mac.local".to_owned());
     let user = RwSignal::new("frogg".to_owned());
@@ -578,23 +581,7 @@ fn NewDeploy(step: u8) -> impl IntoView {
     let key = RwSignal::new(String::new());
     let channel = RwSignal::new("stable".to_owned());
     let body = move || match step {
-        1 => view! {
-            <span class="faint dp-small">"A machine you reach over SSH. Frogg installs the daemon for your user; no root needed."</span>
-            <Field label="Host" hint=Signal::derive(|| Some("From ~/.ssh/config: build-box, pi4, nas".to_string()))>
-                <TextInput value=host mono=true />
-            </Field>
-            <div class="dp-two">
-                <Field label="User"><TextInput value=user mono=true /></Field>
-                <Field label="SSH port"><TextInput value=port mono=true /></Field>
-            </div>
-            <Field label="Key file" hint=Signal::derive(|| Some("Leave empty to use ssh-agent (2 identities)".to_string()))>
-                <TextInput value=key placeholder="~/.ssh/id_ed25519" mono=true />
-            </Field>
-            <div class="add-actions">
-                <Button label="Back" icon=Ico::ArrowLeft />
-                <Button label="Check host" kind=ButtonKind::Primary icon=Ico::ArrowRight />
-            </div>
-        }.into_any(),
+        1 => view! { <TargetForm v=v /> }.into_any(),
         2 => view! {
             <div class="dp-sec"><span class="hd-strong">"frogg@studio-mac.local"</span><span class="t-mono dp-ok">"ssh ok · 12 ms"</span></div>
             {kv(&[("System", "macOS 15.2 · arm64", ""), ("Frogg", "not installed", "dp-amber"), ("Service", "launchd agent (will create)", ""), ("Port", "9969 free", "dp-ok"), ("Disk", "212 GB free", "")])}
@@ -686,6 +673,86 @@ fn PanelNas() -> impl IntoView {
                 </div>
             </div>
             {add_button("Enter an address, paste a pairing link, or deploy to host")}
+        </div>
+    }
+}
+
+/// Deploy to host, step 1. `v`: "" reachable, "a" SSH-config picker open, "b" password auth,
+/// "c" host unreachable.
+#[component]
+fn TargetForm(v: &'static str) -> impl IntoView {
+    use crate::components::{Select, SelectOption};
+    let picked = v != "c";
+    let host = RwSignal::new(if v == "a" { String::new() } else { "studio-mac.local".to_owned() });
+    let user = RwSignal::new(if v == "a" { String::new() } else { "frogg".to_owned() });
+    let port = RwSignal::new("22".to_owned());
+    let pw = RwSignal::new("hunter2hunter2".to_owned());
+    let auth = RwSignal::new(if v == "b" { "password" } else { "key" }.to_owned());
+    let key = RwSignal::new("~/.ssh/id_ed25519".to_owned());
+    let menu = RwSignal::new(v == "a");
+    let (state, hint): (&str, &str) = match v {
+        "a" => ("", "Type a host, or pick one from ~/.ssh/config"),
+        "c" => ("bad", "No response from studio-mac.local"),
+        _ => ("ok", "Host online · 4 ms"),
+    };
+    let _ = picked;
+    view! {
+        <span class="faint dp-small">"A machine you reach over SSH. Frogg installs the daemon for your user and authorizes this app; no root needed."</span>
+        <label class=format!("field dp-reach {state}")>
+            <span class="t-label">"Host"</span>
+            <div class="dp-inrow">
+                <TextInput value=host mono=true placeholder="host, user@host or an ssh config alias" />
+                <div class="dp-rel">
+                    <Button label="From SSH config" icon=Ico::FileText />
+                    <Menu open=menu on_close=Callback::new(move |_| menu.set(false)) align_right=true items=vec![
+                        MenuItem { icon: Some(Ico::Server), hint: Some("frogg@build-box.lan:22 · id_ed25519".into()), ..MenuItem::new("build-box", || {}) },
+                        MenuItem { icon: Some(Ico::Server), hint: Some("pi@192.168.1.31:22 · id_rsa".into()), ..MenuItem::new("pi4", || {}) },
+                        MenuItem { icon: Some(Ico::Server), hint: Some("admin@192.168.1.40:2222 · agent".into()), ..MenuItem::new("nas", || {}) },
+                        MenuItem { icon: Some(Ico::Server), hint: Some("frogg@studio-mac.local:22 · id_ed25519".into()), ..MenuItem::new("studio-mac", || {}) },
+                    ] />
+                </div>
+            </div>
+            <span class=format!("field-hint dp-reach-hint {state}")>
+                {match state {
+                    "ok" => Some(view! { <Icon ico=Ico::Check size=12.0 /> }.into_any()),
+                    "bad" => Some(view! { <Icon ico=Ico::AlertTriangle size=12.0 /> }.into_any()),
+                    _ => None,
+                }}
+                {hint}
+            </span>
+        </label>
+        <div class="dp-two">
+            <Field label="User"><TextInput value=user mono=true placeholder="from ssh config" /></Field>
+            <Field label="SSH port"><TextInput value=port mono=true /></Field>
+        </div>
+        <Field label="Sign in with">
+            <Seg options=vec![("key".into(), "Key".into()), ("password".into(), "Password".into())] value=auth on_change=Callback::new(move |x| auth.set(x)) />
+        </Field>
+        {if v == "b" {
+            view! {
+                <Field label="Password" hint=Signal::derive(|| Some("Used once to install; Frogg then adds this app's key so later connections need no password".to_string()))>
+                    <TextInput value=pw password=true mono=true />
+                </Field>
+            }.into_any()
+        } else {
+            view! {
+                <label class="field">
+                    <span class="t-label">"Key"</span>
+                    <div class="dp-inrow">
+                        <Select mono=true value=key on_change=Callback::new(move |x| key.set(x)) options=vec![
+                            SelectOption { hint: Some("2 identities".into()), ..SelectOption::new("agent", "ssh-agent") },
+                            SelectOption { hint: Some("ed25519".into()), ..SelectOption::new("~/.ssh/id_ed25519", "~/.ssh/id_ed25519") },
+                            SelectOption { hint: Some("rsa 4096".into()), ..SelectOption::new("~/.ssh/id_rsa", "~/.ssh/id_rsa") },
+                        ] />
+                        <Button label="Browse…" icon=Ico::FolderOpen />
+                    </div>
+                    <span class="field-hint">"Detected in ~/.ssh · ssh-agent has 2 identities"</span>
+                </label>
+            }.into_any()
+        }}
+        <div class="add-actions">
+            <Button label="Back" icon=Ico::ArrowLeft />
+            <Button label="Check host" kind=ButtonKind::Primary icon=Ico::ArrowRight />
         </div>
     }
 }

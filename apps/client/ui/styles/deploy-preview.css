@@ -37,3 +37,10 @@
 .dp-host { display: inline-flex; align-items: center; gap: 8px; }
 .dp-preview { display: flex; flex-direction: column; gap: 10px; }
 .dp-opt-h { display: flex; align-items: center; gap: 8px; }
+.dp-inrow { display: flex; align-items: center; gap: 8px; }
+.dp-inrow > .input, .dp-inrow > .select-wrap { flex: 1; min-width: 0; }
+.dp-reach.ok .input { border-color: color-mix(in srgb, var(--mint) 70%, transparent); }
+.dp-reach.bad .input { border-color: color-mix(in srgb, var(--coral) 70%, transparent); }
+.dp-reach-hint { display: inline-flex; align-items: center; gap: 5px; }
+.dp-reach-hint.ok { color: var(--mint); }
+.dp-reach-hint.bad { color: var(--coral); }
