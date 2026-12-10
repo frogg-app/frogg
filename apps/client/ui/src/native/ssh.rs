@@ -1,5 +1,6 @@
 //! SSH hosts (#126): the desktop shell's `ssh_*` commands (src-tauri/src/ssh.rs). The system
 //! OpenSSH client logs in with keys or ssh-agent; a loopback tunnel carries the daemon socket.
+//! Deploy to host adds the target form's helpers and the install run (`ssh_deploy_*`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -105,6 +106,213 @@ pub async fn tunnel_close(key: &str) {
     let _ = invoke::<bool>("ssh_tunnel_close", json!({ "key": key })).await;
 }
 
+// ----- Deploy to host (src-tauri/src/ssh_deploy.rs) ---------------------------------------------
+
+/// One concrete `Host` entry of `~/.ssh/config`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigHost {
+    pub alias: String,
+    pub host_name: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+}
+
+impl ConfigHost {
+    /// `frogg@build-box.lan:22 · id_ed25519` for the picker.
+    pub fn hint(&self) -> String {
+        let host = self.host_name.clone().unwrap_or_else(|| self.alias.clone());
+        let mut s = match &self.user {
+            Some(u) => format!("{u}@{host}"),
+            None => host,
+        };
+        s.push_str(&format!(":{}", self.port.unwrap_or(22)));
+        let key = self
+            .identity_file
+            .as_deref()
+            .map(|k| k.rsplit(['/', '\\']).next().unwrap_or(k).to_owned())
+            .unwrap_or_else(|| "agent".into());
+        format!("{s} · {key}")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyInfo {
+    pub path: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyScan {
+    pub keys: Vec<KeyInfo>,
+    pub agent: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reach {
+    pub ok: bool,
+    pub ms: Option<u64>,
+    pub address: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installed {
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub running: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployProbe {
+    pub reachable: bool,
+    pub ms: u64,
+    pub os: Option<String>,
+    pub arch: Option<String>,
+    pub pretty: Option<String>,
+    pub stable: Installed,
+    pub next: Installed,
+    pub systemd: bool,
+    pub curl: bool,
+    pub wget: bool,
+    pub disk_free_kb: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Releases {
+    pub stable: Option<String>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairCode {
+    pub source: String,
+    pub code: Option<String>,
+    pub deep_link: Option<String>,
+    pub fingerprint: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deployed {
+    pub pair: PairCode,
+    pub identity_file: Option<String>,
+    pub lan_locked: bool,
+}
+
+/// A `frogg://ssh-deploy` event of a running deploy.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployEvent {
+    pub job: String,
+    /// `step` or `log`.
+    pub kind: String,
+    pub step: Option<String>,
+    pub status: Option<String>,
+    pub text: Option<String>,
+    #[serde(default)]
+    pub stderr: bool,
+}
+
+pub async fn config_hosts() -> Vec<ConfigHost> {
+    invoke("ssh_config_hosts", json!({}))
+        .await
+        .unwrap_or_default()
+}
+
+pub async fn keys() -> KeyScan {
+    invoke("ssh_keys", json!({})).await.unwrap_or_default()
+}
+
+/// A key file from the picker, as a `~/` path; None when cancelled.
+pub async fn pick_key() -> Option<String> {
+    invoke::<Option<String>>("ssh_pick_key", json!({}))
+        .await
+        .ok()
+        .flatten()
+}
+
+pub async fn reach(target: &SshTarget) -> Reach {
+    invoke("ssh_reach", json!({ "target": target }))
+        .await
+        .unwrap_or_else(|e| Reach {
+            error: Some(e),
+            ..Default::default()
+        })
+}
+
+pub async fn deploy_probe(
+    target: &SshTarget,
+    password: Option<&str>,
+) -> Result<DeployProbe, String> {
+    invoke(
+        "ssh_deploy_probe",
+        json!({ "target": target, "password": password }),
+    )
+    .await
+}
+
+pub async fn deploy_releases() -> Releases {
+    invoke("ssh_deploy_releases", json!({}))
+        .await
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunInput {
+    pub job: String,
+    pub target: SshTarget,
+    pub password: Option<String>,
+    /// `stable` or `next`.
+    pub channel: String,
+    pub tag: Option<String>,
+    pub fresh: bool,
+    pub skip_install: bool,
+}
+
+pub async fn deploy_run(input: &RunInput) -> Result<Deployed, String> {
+    invoke("ssh_deploy_run", json!({ "input": input })).await
+}
+
+pub async fn deploy_cancel(job: &str) {
+    let _ = invoke::<bool>("ssh_deploy_cancel", json!({ "job": job })).await;
+}
+
+/// Where deploy events go; see [`on_deploy_event`].
+pub type DeploySink = std::rc::Rc<dyn Fn(DeployEvent)>;
+
+thread_local! {
+    static DEPLOY_SINK: std::cell::RefCell<Option<DeploySink>> =
+        const { std::cell::RefCell::new(None) };
+    static DEPLOY_LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Routes deploy events to `sink` (one wizard at a time); `None` stops routing.
+pub fn on_deploy_event(sink: Option<DeploySink>) {
+    DEPLOY_SINK.with(|s| *s.borrow_mut() = sink);
+    if DEPLOY_LISTENING.with(|l| l.replace(true)) {
+        return;
+    }
+    super::listen("frogg://ssh-deploy", |payload| {
+        let Ok(ev) = serde_json::from_value::<DeployEvent>(payload) else {
+            return;
+        };
+        if let Some(f) = DEPLOY_SINK.with(|s| s.borrow().clone()) {
+            f(ev);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +355,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(bad.summary(), "Permission denied");
+    }
+
+    #[test]
+    fn config_host_hint() {
+        let h = ConfigHost {
+            alias: "bb".into(),
+            host_name: Some("build-box.lan".into()),
+            user: Some("frogg".into()),
+            identity_file: Some("~/.ssh/id_ed25519".into()),
+            ..Default::default()
+        };
+        assert_eq!(h.hint(), "frogg@build-box.lan:22 · id_ed25519");
+        let a = ConfigHost {
+            alias: "nas".into(),
+            port: Some(2222),
+            ..Default::default()
+        };
+        assert_eq!(a.hint(), "nas:2222 · agent");
     }
 }

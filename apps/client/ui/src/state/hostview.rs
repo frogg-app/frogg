@@ -20,6 +20,9 @@ pub struct HostView {
     /// Phone: the detail is pushed over the list.
     pub pushed: RwSignal<bool>,
     pub dialog: RwSignal<Option<HostDialog>>,
+    /// The Deploy to host wizard: `Some(None)` for a new host, `Some(Some(id))` to redeploy a
+    /// saved one (starts at Probe with its saved SSH target).
+    pub deploy: RwSignal<Option<Option<String>>>,
 }
 
 thread_local! {
@@ -31,6 +34,7 @@ pub fn init() -> HostView {
         view_id: RwSignal::new(None),
         pushed: RwSignal::new(false),
         dialog: RwSignal::new(None),
+        deploy: RwSignal::new(None),
     };
     STORE.with(|s| s.set(Some(v)));
     v
@@ -55,6 +59,15 @@ impl HostView {
     pub fn close(&self) {
         self.dialog.set(None);
     }
+}
+
+/// Opens Deploy to host (desktop only; SSH needs the desktop shell).
+pub fn open_deploy(host_id: Option<String>) {
+    if !crate::native::ssh::available() {
+        return;
+    }
+    super::get().ui.host_sheet_open.set(false);
+    get().deploy.set(Some(host_id));
 }
 
 /// Opens the shell's add-host sheet (address, pairing code or link). The sheet owns pairing;

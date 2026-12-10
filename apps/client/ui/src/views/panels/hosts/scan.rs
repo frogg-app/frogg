@@ -92,10 +92,20 @@ pub fn summary(r: &ScanResult) -> String {
     }
 }
 
-fn pair(endpoint: String) {
+/// A daemon that only admits registered devices: add it by address (connect only) and show its
+/// page, which asks for a pairing code to authorize this app.
+fn pair(d: &Discovered) {
+    connect(d);
     let app = crate::state::get();
-    app.ui.pair_address.set(Some(endpoint));
-    crate::state::hostview::open_add_host(true);
+    if let Some(h) = app
+        .hosts
+        .hosts
+        .get_untracked()
+        .into_iter()
+        .find(|h| h.endpoint == d.endpoint)
+    {
+        crate::state::hostview::get().view(Some(h.id), true);
+    }
 }
 
 fn connect(d: &Discovered) {
@@ -225,7 +235,7 @@ fn ScanRow(d: Discovered) -> impl IntoView {
                         <button class="scan-cta" on:click=move |_| d.with_value(connect)>"Connect"</button>
                     }.into_any(),
                     Action::Pair => view! {
-                        <button class="scan-cta" on:click=move |_| pair(d.with_value(|d| d.endpoint.clone()))>"Pair"</button>
+                        <button class="scan-cta" on:click=move |_| d.with_value(pair)>"Add"</button>
                     }.into_any(),
                 }}
             </span>

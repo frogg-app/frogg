@@ -263,9 +263,9 @@ async function seed(pairUrl: string) {
     await page.locator(".ob-choice").first().click();
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("button", { name: "Pair with a code or link" }).click();
-    const input = page.getByPlaceholder(/frogg:\/\/pair/).first();
+    const input = page.getByPlaceholder(/:\/\/pair/).first();
     await input.fill(pairUrl);
-    await page.getByRole("button", { name: "Pair", exact: true }).click();
+    await page.getByRole("button", { name: "Add and authorize", exact: true }).click();
     await input.waitFor({ state: "detached", timeout: T });
     await page.locator(".ob-state.ok").first().waitFor({ timeout: T });
     await page.getByRole("button", { name: "Skip setup" }).click();

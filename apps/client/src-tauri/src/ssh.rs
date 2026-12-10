@@ -11,14 +11,23 @@
 //!
 //! Auth is non-interactive (`BatchMode=yes`): keys and the agent only. Closing the app drops the
 //! tunnels and never touches the remote daemon.
+//!
+//! Deploy to host (ssh_deploy.rs) adds the target form's helpers here:
+//! - `ssh_config_hosts` → the concrete `Host` entries of `~/.ssh/config` (and its `Include`s).
+//! - `ssh_keys` → private keys in `~/.ssh` that have a `.pub` beside them, and the agent's count.
+//! - `ssh_pick_key` → a key file from the file picker.
+//! - `ssh_reach { target }` → a TCP connect to the resolved SSH port, with its latency.
+//! - Password auth for deploy runs: ssh asks this app's own binary for the password
+//!   (`SSH_ASKPASS`, see [`ASKPASS_ENV`]), so no terminal is needed and nothing is saved.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -225,7 +234,7 @@ pub fn ssh_error(stderr: &str, ok: bool) -> String {
 
 // ----- processes --------------------------------------------------------------------------------
 
-fn ssh_command(args: &[String]) -> Command {
+pub(crate) fn ssh_command(args: &[String]) -> Command {
     let mut c = Command::new("ssh");
     c.args(args);
     #[cfg(windows)]
@@ -406,6 +415,422 @@ pub fn ssh_tunnel_close(key: String) -> bool {
     }
 }
 
+// ----- deploy-to-host helpers -------------------------------------------------------------------
+
+/// Set on the ssh child for password logins: ssh runs this app's binary as `SSH_ASKPASS`, and
+/// `main` prints the value and exits before any UI starts.
+pub const ASKPASS_ENV: &str = "FROGG_SSH_ASKPASS_SECRET";
+
+/// Options for deploy runs. Like [`base_args`], but trusts a host key on first use (the deploy
+/// shows who it reached) and, with a password, allows password logins only.
+pub fn deploy_args(t: &SshTarget, password: bool) -> Result<Vec<String>, String> {
+    let mut a: Vec<String> = [
+        "-T",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ServerAliveInterval=15",
+    ]
+    .map(String::from)
+    .to_vec();
+    if password {
+        a.extend(
+            [
+                "-o",
+                "PreferredAuthentications=keyboard-interactive,password",
+                "-o",
+                "PubkeyAuthentication=no",
+                "-o",
+                "NumberOfPasswordPrompts=1",
+            ]
+            .map(String::from),
+        );
+    } else {
+        a.extend(["-o".into(), "BatchMode=yes".into()]);
+    }
+    if let Some(p) = t.ssh_port.filter(|p| *p != 0) {
+        a.extend(["-p".into(), p.to_string()]);
+    }
+    if !password {
+        if let Some(k) = t.identity_file.as_deref().filter(|k| !k.trim().is_empty()) {
+            a.extend([
+                "-i".into(),
+                identity_file(k)?,
+                "-o".into(),
+                "IdentitiesOnly=yes".into(),
+            ]);
+        }
+    }
+    Ok(a)
+}
+
+/// An ssh command that answers its password prompt from `password` (via [`ASKPASS_ENV`]).
+pub fn ssh_with_password(args: &[String], password: Option<&str>) -> Command {
+    let mut c = ssh_command(args);
+    if let Some(pw) = password {
+        if let Ok(exe) = std::env::current_exe() {
+            c.env("SSH_ASKPASS", exe)
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env(ASKPASS_ENV, pw);
+            if std::env::var_os("DISPLAY").is_none() {
+                c.env("DISPLAY", ":0");
+            }
+        }
+    }
+    c
+}
+
+/// One concrete `Host` entry of `~/.ssh/config`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigHost {
+    pub alias: String,
+    pub host_name: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+}
+
+fn config_line(line: &str) -> Option<(String, String)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let split = line.find(|c: char| c.is_whitespace() || c == '=')?;
+    let key = line[..split].to_ascii_lowercase();
+    let value = line[split..]
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
+        .trim()
+        .trim_matches('"')
+        .to_owned();
+    (!value.is_empty()).then_some((key, value))
+}
+
+/// The `Host` entries of an ssh config, without wildcard patterns. `include` returns the text
+/// of an `Include`d path (already relative to `~/.ssh`); it is followed one level deep.
+pub fn parse_ssh_config(text: &str, include: &dyn Fn(&str) -> Vec<String>) -> Vec<ConfigHost> {
+    let mut out: Vec<ConfigHost> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    for line in text.lines() {
+        let Some((key, value)) = config_line(line) else {
+            continue;
+        };
+        match key.as_str() {
+            "host" => {
+                current.clear();
+                for alias in value.split_whitespace() {
+                    if alias.contains(['*', '?', '!']) {
+                        continue;
+                    }
+                    if out.iter().any(|h| h.alias == alias) {
+                        continue;
+                    }
+                    out.push(ConfigHost {
+                        alias: alias.to_owned(),
+                        ..Default::default()
+                    });
+                    current.push(out.len() - 1);
+                }
+            }
+            "match" => current.clear(),
+            "include" if current.is_empty() => {
+                for inc in value.split_whitespace() {
+                    for body in include(inc) {
+                        for h in parse_ssh_config(&body, &|_| Vec::new()) {
+                            if !out.iter().any(|x| x.alias == h.alias) {
+                                out.push(h);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                for &i in &current {
+                    let h = &mut out[i];
+                    // ssh keeps the first value it sees for each option.
+                    match key.as_str() {
+                        "hostname" if h.host_name.is_none() => h.host_name = Some(value.clone()),
+                        "user" if h.user.is_none() => h.user = Some(value.clone()),
+                        "port" if h.port.is_none() => h.port = value.parse().ok(),
+                        "identityfile" if h.identity_file.is_none() => {
+                            h.identity_file = Some(value.clone())
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+/// `~/…` for paths under the home directory.
+fn tilde(p: &Path) -> String {
+    match home().and_then(|h| p.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+        None => p.to_string_lossy().into_owned(),
+    }
+}
+
+/// `*`/`?` glob on one path segment.
+fn glob_match(pat: &[u8], s: &[u8]) -> bool {
+    match (pat.first(), s.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => glob_match(&pat[1..], s) || (!s.is_empty() && glob_match(pat, &s[1..])),
+        (Some(b'?'), Some(_)) => glob_match(&pat[1..], &s[1..]),
+        (Some(a), Some(b)) if a == b => glob_match(&pat[1..], &s[1..]),
+        _ => false,
+    }
+}
+
+fn read_include(ssh_dir: &Path, raw: &str) -> Vec<String> {
+    let path = match raw.strip_prefix("~/") {
+        Some(rest) => home().map(|h| h.join(rest)),
+        None if Path::new(raw).is_absolute() => Some(PathBuf::from(raw)),
+        None => Some(ssh_dir.join(raw)),
+    };
+    let Some(path) = path else { return Vec::new() };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !name.contains(['*', '?']) {
+        return std::fs::read_to_string(&path).into_iter().collect();
+    }
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().is_some_and(|n| {
+                        glob_match(name.as_bytes(), n.to_string_lossy().as_bytes())
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect()
+}
+
+fn config_hosts() -> Vec<ConfigHost> {
+    let Some(dir) = home().map(|h| h.join(".ssh")) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("config")) else {
+        return Vec::new();
+    };
+    parse_ssh_config(&text, &|inc| read_include(&dir, inc))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyInfo {
+    /// `~/.ssh/id_ed25519`.
+    pub path: String,
+    /// `ed25519`, `rsa`, `ecdsa`…
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyScan {
+    pub keys: Vec<KeyInfo>,
+    /// Identities ssh-agent holds; None when no agent answers.
+    pub agent: Option<u32>,
+}
+
+/// The key type from a `.pub` line (`ssh-ed25519 AAAA… comment`).
+pub fn key_kind(pub_line: &str) -> String {
+    let t = pub_line.split_whitespace().next().unwrap_or("");
+    let t = t.strip_prefix("ssh-").unwrap_or(t);
+    let t = t
+        .strip_prefix("sk-")
+        .map(|r| format!("sk-{r}"))
+        .unwrap_or(t.to_owned());
+    if t.starts_with("ecdsa") {
+        "ecdsa".into()
+    } else {
+        t.split('@').next().unwrap_or("").to_owned()
+    }
+}
+
+fn scan_keys() -> KeyScan {
+    let mut keys = Vec::new();
+    if let Some(dir) = home().map(|h| h.join(".ssh")) {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for p in paths {
+                if p.extension().is_some_and(|e| e == "pub") || !p.is_file() {
+                    continue;
+                }
+                let mut pub_path = p.clone().into_os_string();
+                pub_path.push(".pub");
+                let Ok(line) = std::fs::read_to_string(&pub_path) else {
+                    continue;
+                };
+                keys.push(KeyInfo {
+                    path: tilde(&p),
+                    kind: key_kind(&line),
+                });
+            }
+        }
+    }
+    // Prefer the modern key types first.
+    keys.sort_by_key(|k| match k.kind.as_str() {
+        "ed25519" => 0,
+        "ecdsa" => 1,
+        "rsa" => 2,
+        _ => 3,
+    });
+    let agent = Command::new("ssh-add")
+        .arg("-l")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| match o.status.code() {
+            Some(0) => Some(String::from_utf8_lossy(&o.stdout).lines().count() as u32),
+            Some(1) => Some(0),
+            _ => None,
+        });
+    KeyScan { keys, agent }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reach {
+    pub ok: bool,
+    /// TCP connect time.
+    pub ms: Option<u64>,
+    /// The host and port actually dialled (an alias resolved through `ssh -G`).
+    pub address: String,
+    pub error: Option<String>,
+}
+
+/// `hostname` and `port` from `ssh -G` output.
+pub fn parse_ssh_g(out: &str) -> (Option<String>, Option<u16>) {
+    let mut host = None;
+    let mut port = None;
+    for line in out.lines() {
+        match line.split_once(' ') {
+            Some(("hostname", v)) => host = Some(v.trim().to_owned()),
+            Some(("port", v)) => port = v.trim().parse().ok(),
+            _ => {}
+        }
+    }
+    (host, port)
+}
+
+fn reach(t: &SshTarget) -> Reach {
+    let raw = t.host.trim();
+    let bare = raw.rsplit('@').next().unwrap_or(raw).to_owned();
+    let (mut host, mut port) = (bare.clone(), t.ssh_port.filter(|p| *p != 0).unwrap_or(22));
+    if !bare.is_empty() && !bare.starts_with('-') && !bare.chars().any(bad_char) {
+        let mut args = vec!["-G".to_owned()];
+        if let Some(p) = t.ssh_port.filter(|p| *p != 0) {
+            args.extend(["-p".into(), p.to_string()]);
+        }
+        args.push(bare.clone());
+        if let Ok(o) = ssh_command(&args).stdin(Stdio::null()).output() {
+            if o.status.success() {
+                let (h, p) = parse_ssh_g(&String::from_utf8_lossy(&o.stdout));
+                host = h.unwrap_or(host);
+                port = p.unwrap_or(port);
+            }
+        }
+    }
+    let address = format!("{host}:{port}");
+    let fail = |e: String| Reach {
+        address: address.clone(),
+        error: Some(e),
+        ..Default::default()
+    };
+    if host.is_empty() {
+        return fail("Enter a host".into());
+    }
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<_> = match (host.as_str(), port).to_socket_addrs() {
+        Ok(a) => a.collect(),
+        Err(_) => return fail(format!("Can't resolve {host}")),
+    };
+    let start = Instant::now();
+    let mut last = format!("No response from {host}");
+    for a in addrs.iter().take(4) {
+        match TcpStream::connect_timeout(a, Duration::from_secs(3)) {
+            Ok(_) => {
+                return Reach {
+                    ok: true,
+                    ms: Some(start.elapsed().as_millis() as u64),
+                    address,
+                    error: None,
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                last = format!("{host} refused SSH on port {port}");
+            }
+            Err(_) => {}
+        }
+    }
+    fail(last)
+}
+
+#[tauri::command]
+pub async fn ssh_config_hosts() -> Vec<ConfigHost> {
+    tauri::async_runtime::spawn_blocking(config_hosts)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn ssh_keys() -> KeyScan {
+    tauri::async_runtime::spawn_blocking(scan_keys)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn ssh_reach(target: SshTarget) -> Reach {
+    tauri::async_runtime::spawn_blocking(move || reach(&target))
+        .await
+        .unwrap_or_default()
+}
+
+/// A private key from the file picker, starting in `~/.ssh`; None when cancelled.
+#[tauri::command]
+pub async fn ssh_pick_key<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut d = app.dialog().file().set_title("Choose an SSH key");
+    if let Some(dir) = home().map(|h| h.join(".ssh")).filter(|d| d.is_dir()) {
+        d = d.set_directory(dir);
+    }
+    let picked = d.blocking_pick_file()?;
+    let path = picked.into_path().ok()?;
+    Some(tilde(&path))
+}
+
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    home()
+}
+
+pub(crate) fn tilde_path(p: &Path) -> String {
+    tilde(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,5 +948,58 @@ mod tests {
             "ssh: Could not resolve hostname nope: Name or service not known"
         );
         assert_eq!(ssh_error("", false), "ssh failed without a message");
+    }
+
+    #[test]
+    fn parses_ssh_config_hosts() {
+        let cfg = "Host *\n  ServerAliveInterval 30\nHost build-box bb\n  HostName build-box.lan\n  User frogg\n  Port 2222\n  IdentityFile ~/.ssh/id_ed25519\n  User other\nHost nas\n    hostname=192.168.1.40\nMatch host x\n  User ignored\nInclude conf.d/*\n";
+        let inc = |p: &str| {
+            assert_eq!(p, "conf.d/*");
+            vec!["Host pi4\n  User pi\n".to_owned()]
+        };
+        let h = parse_ssh_config(cfg, &inc);
+        let names: Vec<_> = h.iter().map(|x| x.alias.as_str()).collect();
+        assert_eq!(names, ["build-box", "bb", "nas", "pi4"]);
+        assert_eq!(h[0].host_name.as_deref(), Some("build-box.lan"));
+        assert_eq!(h[0].user.as_deref(), Some("frogg"));
+        assert_eq!(h[0].port, Some(2222));
+        assert_eq!(h[1].identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
+        assert_eq!(h[2].host_name.as_deref(), Some("192.168.1.40"));
+        assert_eq!(h[2].user, None);
+        assert_eq!(h[3].user.as_deref(), Some("pi"));
+    }
+
+    #[test]
+    fn key_kinds_and_globs() {
+        assert_eq!(key_kind("ssh-ed25519 AAAA me"), "ed25519");
+        assert_eq!(key_kind("ssh-rsa AAAA"), "rsa");
+        assert_eq!(key_kind("ecdsa-sha2-nistp256 AAAA"), "ecdsa");
+        assert_eq!(
+            key_kind("sk-ssh-ed25519@openssh.com AAAA"),
+            "sk-ssh-ed25519"
+        );
+        assert!(glob_match(b"*.conf", b"a.conf"));
+        assert!(!glob_match(b"*.conf", b"a.txt"));
+        assert!(glob_match(b"h?st", b"host"));
+    }
+
+    #[test]
+    fn reads_ssh_g() {
+        let (h, p) = parse_ssh_g("user frogg\nhostname 10.0.0.5\nport 2200\n");
+        assert_eq!(h.as_deref(), Some("10.0.0.5"));
+        assert_eq!(p, Some(2200));
+    }
+
+    #[test]
+    fn deploy_args_switch_auth() {
+        let mut x = t("box");
+        x.identity_file = Some("~/.ssh/k".into());
+        let key = deploy_args(&x, false).unwrap();
+        assert!(key.contains(&"BatchMode=yes".to_string()));
+        assert!(key.contains(&"~/.ssh/k".to_string()));
+        let pw = deploy_args(&x, true).unwrap();
+        assert!(!pw.contains(&"BatchMode=yes".to_string()));
+        assert!(pw.contains(&"PubkeyAuthentication=no".to_string()));
+        assert!(!pw.contains(&"-i".to_string()));
     }
 }
