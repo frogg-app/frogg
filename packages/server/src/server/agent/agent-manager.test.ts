@@ -1169,6 +1169,60 @@ test("steering records concurrent early echoes as canonical submitted prompts", 
   }
 });
 
+test("records attachment names on the submitted user message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-atts-"));
+  const session = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const stream = manager.streamAgent(
+      agent.id,
+      [
+        { type: "text", text: "see these" },
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+        {
+          type: "uploaded_file",
+          id: "u1",
+          fileName: "deck.pdf",
+          mimeType: "application/pdf",
+          size: 3,
+          path: "/tmp/deck.pdf",
+        },
+      ],
+      { clientMessageId: "client-atts" },
+    );
+    void (async () => {
+      for await (const _event of stream) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    await manager.flush();
+
+    const user = manager.getTimeline(agent.id).find((item) => item.type === "user_message");
+    expect(user).toEqual(
+      expect.objectContaining({
+        text: "see these",
+        attachments: [
+          { kind: "image", name: "Image" },
+          { kind: "file", name: "deck.pdf" },
+        ],
+      }),
+    );
+  } finally {
+    if (agentId) await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("stamps the run's sender on submitted and steered user messages, durably", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-sender-"));
   const session = new SteeringTestSession({ provider: "codex", cwd: workdir });

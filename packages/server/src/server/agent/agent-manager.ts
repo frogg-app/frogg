@@ -45,6 +45,7 @@ import {
   type AgentStreamEvent,
   type AgentTimelineItem,
   type MessageSender,
+  type UserMessageAttachment,
   type AgentUsage,
   type AgentRuntimeInfo,
   type ImportedTimelineEntry,
@@ -102,6 +103,16 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
 };
 
 type TimeoutResult = "completed" | "timed_out";
+
+/** Names of what rode along with a prompt, for the user_message bubble. */
+function submittedPromptAttachments(prompt: AgentPromptInput): UserMessageAttachment[] {
+  if (typeof prompt === "string") return [];
+  return prompt.flatMap((block): UserMessageAttachment[] => {
+    if (block.type === "image") return [{ kind: "image", name: "Image" }];
+    if (block.type === "uploaded_file") return [{ kind: "file", name: block.fileName }];
+    return [];
+  });
+}
 
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
@@ -4763,12 +4774,14 @@ export class AgentManager {
     }
     this.touchUpdatedAt(agent);
     agent.lastUserMessageAt = new Date();
+    const attachments = submittedPromptAttachments(prompt);
     const item: AgentTimelineItem = {
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(options?.messageId ? { messageId: options.messageId } : {}),
       ...(options?.sender ? { sender: options.sender } : {}),
+      ...(attachments.length ? { attachments } : {}),
     };
     this.recordAndDispatchTimelineItem(agent.id, item, agent.provider, options?.turnId, options);
   }

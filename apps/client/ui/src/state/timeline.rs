@@ -659,6 +659,30 @@ pub mod sent {
         s.with_untracked(|all| crate::state::storage::set_json(KEY, all));
     }
 
+    /// What the daemon recorded on a user message (`attachments[]`, names only): the fallback
+    /// on devices that didn't send it, or after this device's store dropped it.
+    pub fn stamped(item: &serde_json::Value) -> Vec<SentAtt> {
+        item.get("attachments")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                let name = a.get("name")?.as_str()?.to_owned();
+                let kind = a
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("file");
+                Some(SentAtt {
+                    id: format!("stamped-{i}"),
+                    kind: kind.to_owned(),
+                    name,
+                    uri: None,
+                })
+            })
+            .collect()
+    }
+
     /// What was sent with `message_id` (reactive).
     pub fn of(message_id: &str) -> Vec<SentAtt> {
         store().with(|all| {
@@ -684,6 +708,23 @@ mod tests {
             timestamp: None,
             item,
         }
+    }
+
+    #[test]
+    fn stamped_attachments_read_names() {
+        let item = json!({"type":"user_message","text":"x","attachments":[
+            {"kind":"image","name":"Image"},{"kind":"file","name":"deck.pdf"},{"kind":"file"}]});
+        let got = sent::stamped(&item);
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            (got[0].kind.as_str(), got[0].name.as_str()),
+            ("image", "Image")
+        );
+        assert_eq!(
+            (got[1].kind.as_str(), got[1].name.as_str()),
+            ("file", "deck.pdf")
+        );
+        assert!(sent::stamped(&json!({"type":"user_message","text":"x"})).is_empty());
     }
 
     #[test]

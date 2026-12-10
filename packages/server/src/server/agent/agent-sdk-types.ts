@@ -7,11 +7,12 @@ import type {
   ProviderOptions,
   ToolPolicy,
   MessageSender,
+  UserMessageAttachment,
 } from "@frogg/protocol/agent-types";
 import type { AgentAttachment } from "@frogg/protocol/messages";
 import type { FroggToolCatalog } from "./tools/types.js";
 
-export type { AgentProviderNotice, AgentTaskItem };
+export type { AgentProviderNotice, AgentTaskItem, UserMessageAttachment };
 
 export type AgentProvider = string;
 
@@ -442,6 +443,8 @@ export type AgentTimelineItem =
       clientMessageId?: string;
       /** Daemon-stamped from the sending connection; never from a provider. */
       sender?: MessageSender;
+      /** What rode along with the prompt, names only (images have none). Daemon-stamped. */
+      attachments?: UserMessageAttachment[];
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

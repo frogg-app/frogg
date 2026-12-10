@@ -11,7 +11,7 @@ use super::reveal::RevealReply;
 use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
 use super::tool::ToolCall;
 use crate::components::{Ico, Icon};
-use crate::state::timeline::{sent, Entry};
+use crate::state::timeline::{sent, sent::SentAtt, Entry};
 use frogg_render::markdown::HostImage;
 
 /// Links in rendered markdown: service URLs (a local port) go through the Service URLs
@@ -109,6 +109,7 @@ pub fn TimelineItem(
     match kind.as_str() {
         "user_message" => {
             let message_id = entry.with_untracked(|e| e.str("messageId").map(str::to_owned));
+            let stamped = entry.with_untracked(|e| sent::stamped(&e.item));
             let rows = use_context::<QueuedRows>();
             let queued = Signal::derive(move || {
                 uid.zip(rows)
@@ -116,10 +117,10 @@ pub fn TimelineItem(
             });
             match (use_context::<SenderCtx>(), uid) {
                 (Some(ctx), Some(uid)) => {
-                    view! { <SentUserMessage entry=entry text=text message_id=message_id ctx=ctx uid=uid queued=queued /> }
+                    view! { <SentUserMessage entry=entry text=text message_id=message_id stamped=stamped ctx=ctx uid=uid queued=queued /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text message_id=message_id queued=queued /> }.into_any(),
+                _ => view! { <UserMessage text=text message_id=message_id stamped=stamped queued=queued /> }.into_any(),
             }
         }
         "assistant_message" => view! {
@@ -209,6 +210,7 @@ fn SentUserMessage(
     entry: ArcRwSignal<Entry>,
     text: Signal<String>,
     message_id: Option<String>,
+    stamped: Vec<SentAtt>,
     ctx: SenderCtx,
     uid: u64,
     queued: Signal<bool>,
@@ -225,6 +227,7 @@ fn SentUserMessage(
         })
     });
     let message_id = StoredValue::new(message_id);
+    let stamped = StoredValue::new(stamped);
     let prefs = crate::state::get().prefs;
     // Memoised so the view below rebuilds only when the placement really changes: the viewer,
     // `shared` and rows settle in several steps as a chat opens, and each rebuild disposes the
@@ -236,15 +239,17 @@ fn SentUserMessage(
             .filter(|_| show)
             .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)))
     });
-    move || match placed.get() {
+    move || {
+        match placed.get() {
         Some((side, s)) => view! {
             <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                <UserMessage text=text message_id=message_id.get_value() queued=queued />
+                <UserMessage text=text message_id=message_id.get_value() stamped=stamped.get_value() queued=queued />
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text message_id=message_id.get_value() queued=queued /> }
+        None => view! { <UserMessage text=text message_id=message_id.get_value() stamped=stamped.get_value() queued=queued /> }
             .into_any(),
+    }
     }
 }
 
@@ -253,16 +258,21 @@ fn SentUserMessage(
 fn UserMessage(
     #[prop(into)] text: Signal<String>,
     message_id: Option<String>,
+    /// What the daemon recorded as attached, for when this device has no record of the send.
+    stamped: Vec<SentAtt>,
     /// Steered into the running turn and not picked up yet (see `queued`).
     #[prop(into)]
     queued: Signal<bool>,
 ) -> impl IntoView {
     let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
     let message_id = StoredValue::new(message_id);
-    move || match relay.get() {
+    let stamped = StoredValue::new(stamped);
+    move || {
+        match relay.get() {
         Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
-        None => view! { <UserBubble text=text message_id=message_id.get_value() queued=queued /> }
+        None => view! { <UserBubble text=text message_id=message_id.get_value() stamped=stamped.get_value() queued=queued /> }
             .into_any(),
+    }
     }
 }
 
@@ -274,14 +284,22 @@ fn UserMessage(
 fn UserBubble(
     #[prop(into)] text: Signal<String>,
     message_id: Option<String>,
+    stamped: Vec<SentAtt>,
     queued: Signal<bool>,
 ) -> impl IntoView {
     let message_id = StoredValue::new(message_id);
+    let stamped = StoredValue::new(stamped);
+    // This device's record (with pictures) wins; else the names the daemon stamped.
     let sent = Memo::new(move |_| {
-        message_id
+        let local = message_id
             .get_value()
             .map(|id| sent::of(&id))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if local.is_empty() {
+            stamped.get_value()
+        } else {
+            local
+        }
     });
     let pieces = Memo::new(move |_| text.with(|t| split_images(t)));
     let wide = move || {

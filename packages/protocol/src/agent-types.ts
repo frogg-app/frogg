@@ -432,6 +432,11 @@ export interface MessageSender {
   source?: string;
 }
 
+export interface UserMessageAttachment {
+  kind: "image" | "file";
+  name: string;
+}
+
 export type AgentTimelineItem =
   | {
       type: "user_message";
@@ -439,6 +444,8 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       sender?: MessageSender;
+      /** What rode along with the prompt, names only (images have none). Daemon-stamped. */
+      attachments?: UserMessageAttachment[];
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

@@ -983,6 +983,9 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
     sender: MessageSenderSchema.optional(),
+    attachments: z
+      .array(z.object({ kind: z.enum(["image", "file"]), name: z.string() }))
+      .optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
