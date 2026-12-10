@@ -16,11 +16,7 @@ import {
   findEnabledUnverifiedProviders,
 } from "@frogg/protocol/provider-accounts";
 import { loadPersistedConfig } from "./persisted-config.js";
-import {
-  describePortHolder,
-  findPortHolder,
-  isAddressInUse,
-} from "./port-holder.js";
+import { describePortHolder, findPortHolder, isAddressInUse } from "./port-holder.js";
 import { openSupervisorChannel } from "./supervisor-channel.js";
 import { installChildOomScore } from "./child-oom-score.js";
 
@@ -58,12 +54,7 @@ function isPidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    if (
-      typeof err === "object" &&
-      err !== null &&
-      "code" in err &&
-      err.code === "EPERM"
-    ) {
+    if (typeof err === "object" && err !== null && "code" in err && err.code === "EPERM") {
       return true;
     }
     return false;
@@ -73,7 +64,7 @@ function isPidAlive(pid: number): boolean {
 function writeWorkerLifecycleLog(
   froggHome: string,
   message: string,
-  fields: Record<string, unknown> = {}
+  fields: Record<string, unknown> = {},
 ): void {
   try {
     const logPath = path.join(froggHome, "daemon.log");
@@ -88,7 +79,7 @@ function writeWorkerLifecycleLog(
         msg: message,
         ...fields,
       })}\n`,
-      "utf8"
+      "utf8",
     );
   } catch {
     // Exit-reason logging must never prevent the worker from exiting.
@@ -97,7 +88,7 @@ function writeWorkerLifecycleLog(
 
 function warnOnLegacyAccountProviders(
   config: BootstrapResult["config"],
-  logger: BootstrapResult["logger"]
+  logger: BootstrapResult["logger"],
 ): void {
   const providerIds = findLegacyAccountProviderIds(config.providerOverrides);
   if (providerIds.length === 0) return;
@@ -105,7 +96,7 @@ function warnOnLegacyAccountProviders(
     { providerIds },
     "Ignoring provider entries that use the removed Claude multi-account provider params. " +
       "Recreate these accounts under Settings > Providers > Provider sign-ins, then delete the " +
-      "stale provider entries from config.json."
+      "stale provider entries from config.json.",
   );
 }
 
@@ -117,13 +108,11 @@ function warnOnLegacyAccountProviders(
  */
 function warnOnUnverifiedProviderAccounts(
   froggHome: string,
-  logger: BootstrapResult["logger"]
+  logger: BootstrapResult["logger"],
 ): void {
   let providerIds: string[] = [];
   try {
-    providerIds = findEnabledUnverifiedProviders(
-      loadPersistedConfig(froggHome).providerAccounts
-    );
+    providerIds = findEnabledUnverifiedProviders(loadPersistedConfig(froggHome).providerAccounts);
   } catch {
     // A config that cannot be read is reported by the normal config load path.
     return;
@@ -134,7 +123,7 @@ function warnOnUnverifiedProviderAccounts(
     "Provider accounts are enabled for providers whose config directory and credential files " +
       "are unverified guesses. Sign-in may write to the wrong directory or report the wrong " +
       "state. Verify the entry in the provider account capability manifest against the CLI " +
-      "before relying on it."
+      "before relying on it.",
   );
 }
 
@@ -146,13 +135,11 @@ function warnOnUnverifiedProviderAccounts(
  */
 function warnOnHomeModeProviderAccounts(
   froggHome: string,
-  logger: BootstrapResult["logger"]
+  logger: BootstrapResult["logger"],
 ): void {
   let providerIds: string[] = [];
   try {
-    providerIds = findEnabledHomeModeProviders(
-      loadPersistedConfig(froggHome).providerAccounts
-    );
+    providerIds = findEnabledHomeModeProviders(loadPersistedConfig(froggHome).providerAccounts);
   } catch {
     return;
   }
@@ -162,7 +149,7 @@ function warnOnHomeModeProviderAccounts(
     "Provider accounts are enabled for providers that have no config-directory environment " +
       "variable, so each account runs its CLI with the account directory as HOME. Only the " +
       "capability's homeLinks entries (npm cache, git and SSH config, gcloud config) are " +
-      "linked back to the real home; anything else the CLI reads from home will be absent."
+      "linked back to the real home; anything else the CLI reads from home will be absent.",
   );
 }
 
@@ -173,10 +160,7 @@ function bootstrapFromEnvironment(): BootstrapResult {
     const config = loadConfig(froggHome, {
       cli: parseDaemonCliOverrides(process.argv.slice(2)),
     });
-    const logger = createRootLogger(
-      { log: config.log },
-      { froggHome, file: false }
-    );
+    const logger = createRootLogger({ log: config.log }, { froggHome, file: false });
     warnOnLegacyAccountProviders(config, logger);
     warnOnUnverifiedProviderAccounts(froggHome, logger);
     warnOnHomeModeProviderAccounts(froggHome, logger);
@@ -213,29 +197,27 @@ async function main() {
     options?: {
       reason?: string;
       successExitCode?: number;
-    }
+    },
   ) => {
     const reason = options?.reason ?? `worker_received_${signal}`;
     if (!shutdownPromise) {
       logger.info(
         { signal, reason, ...getProcessDiagnostics() },
-        `${signal} received, shutting down gracefully...`
+        `${signal} received, shutting down gracefully...`,
       );
 
       shutdownPromise = (async () => {
         const forceExit = setTimeout(() => {
           logger.warn(
             { signal, reason, ...getProcessDiagnostics() },
-            "Forcing shutdown - HTTP server didn't close in time"
+            "Forcing shutdown - HTTP server didn't close in time",
           );
           process.exit(1);
         }, 25000); // Under systemd TimeoutStopSec=30; leaves room to persist interrupted-turn markers.
 
         try {
           if (!daemon) {
-            logger.error(
-              "Shutdown requested before daemon initialization completed"
-            );
+            logger.error("Shutdown requested before daemon initialization completed");
             clearTimeout(forceExit);
             return 1;
           }
@@ -252,7 +234,7 @@ async function main() {
     } else {
       logger.info(
         { signal, reason, ...getProcessDiagnostics() },
-        `${signal} received while shutdown is already in progress`
+        `${signal} received while shutdown is already in progress`,
       );
     }
 
@@ -260,19 +242,14 @@ async function main() {
   };
 
   const supervisor = openSupervisorChannel();
-  const sendSupervisorLifecycleMessage = (
-    message: SupervisorLifecycleMessage
-  ): boolean => {
+  const sendSupervisorLifecycleMessage = (message: SupervisorLifecycleMessage): boolean => {
     if (!supervisor) {
       return false;
     }
     try {
       return supervisor.send(message);
     } catch (err) {
-      logger.error(
-        { err, message },
-        "Failed to send lifecycle IPC message to supervisor"
-      );
+      logger.error({ err, message }, "Failed to send lifecycle IPC message to supervisor");
       return false;
     }
   };
@@ -285,7 +262,7 @@ async function main() {
           requestId: intent.requestId,
           reason: intent.reason,
         },
-        "Shutdown requested via websocket"
+        "Shutdown requested via websocket",
       );
       if (
         sendSupervisorLifecycleMessage({
@@ -305,7 +282,7 @@ async function main() {
         requestId: intent.requestId,
         reason: intent.reason,
       },
-      "Restart requested via websocket"
+      "Restart requested via websocket",
     );
     if (
       sendSupervisorLifecycleMessage({
@@ -335,19 +312,15 @@ async function main() {
       }
       supervisorExitRequested = true;
 
-      writeWorkerLifecycleLog(
-        froggHome,
-        "Supervisor liveness lost; worker exiting",
-        {
-          reason,
-          ...getProcessDiagnostics(),
-          supervisorPid,
-          currentParentPid: process.ppid,
-          ipcConnected: supervisor.connected(),
-          channel: supervisor.kind,
-          heartbeatAgeMs: Date.now() - lastSupervisorHeartbeatAt,
-        }
-      );
+      writeWorkerLifecycleLog(froggHome, "Supervisor liveness lost; worker exiting", {
+        reason,
+        ...getProcessDiagnostics(),
+        supervisorPid,
+        currentParentPid: process.ppid,
+        ipcConnected: supervisor.connected(),
+        channel: supervisor.kind,
+        heartbeatAgeMs: Date.now() - lastSupervisorHeartbeatAt,
+      });
 
       // The supervisor owns the worker's stdout/stderr pipes. Once it is gone,
       // logging during graceful shutdown can block on the broken pipe and leave
@@ -356,11 +329,7 @@ async function main() {
     };
 
     supervisor.onMessage((message: unknown) => {
-      if (
-        typeof message !== "object" ||
-        message === null ||
-        !("type" in message)
-      ) {
+      if (typeof message !== "object" || message === null || !("type" in message)) {
         return;
       }
       const type = (message as { type?: unknown }).type;
@@ -371,16 +340,11 @@ async function main() {
       if (type === "frogg:graceful-shutdown") {
         const reason = (message as { reason?: unknown }).reason;
         beginShutdown("Supervisor shutdown request", {
-          reason:
-            typeof reason === "string"
-              ? reason
-              : "supervisor_requested_shutdown",
+          reason: typeof reason === "string" ? reason : "supervisor_requested_shutdown",
         });
       }
     });
-    supervisor.onDisconnect(() =>
-      exitAfterSupervisorLoss("ipc_disconnect_event")
-    );
+    supervisor.onDisconnect(() => exitAfterSupervisorLoss("ipc_disconnect_event"));
 
     const timer = setInterval(() => {
       const ipcConnected = supervisor.connected();
@@ -416,7 +380,7 @@ async function main() {
             ...config,
             onLifecycleIntent: handleLifecycleIntent,
           },
-          logger
+          logger,
         );
   } catch (err) {
     logger.fatal({ err }, "Daemon bootstrap failed");
@@ -439,8 +403,7 @@ async function main() {
       // Name the holder: a leftover worker, the pre-rename FDE service or an
       // unrelated program. The supervisor backs off and repeats this line.
       const failure = err as { address?: unknown; port?: unknown };
-      const host =
-        typeof failure.address === "string" ? failure.address : "127.0.0.1";
+      const host = typeof failure.address === "string" ? failure.address : "127.0.0.1";
       const port = typeof failure.port === "number" ? failure.port : NaN;
       if (Number.isFinite(port)) {
         const holder = await findPortHolder(host, port);
@@ -466,8 +429,8 @@ async function main() {
   process.on("SIGTERM", () =>
     beginShutdown(
       "SIGTERM",
-      process.send ? { successExitCode: STRAY_SIGTERM_EXIT_CODE } : undefined
-    )
+      process.send ? { successExitCode: STRAY_SIGTERM_EXIT_CODE } : undefined,
+    ),
   );
   process.on("SIGINT", () => beginShutdown("SIGINT"));
 
@@ -477,10 +440,7 @@ async function main() {
   });
 
   process.on("unhandledRejection", (reason) => {
-    logger.fatal(
-      { err: reason },
-      "Unhandled promise rejection — daemon crashing"
-    );
+    logger.fatal({ err: reason }, "Unhandled promise rejection — daemon crashing");
     exitAfterPinoFlush();
   });
 }
@@ -493,8 +453,6 @@ function exitAfterPinoFlush(): void {
 }
 
 main().catch((err) => {
-  process.stderr.write(
-    `${err instanceof Error ? err.stack ?? err.message : String(err)}\n`
-  );
+  process.stderr.write(`${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
   exitAfterPinoFlush();
 });

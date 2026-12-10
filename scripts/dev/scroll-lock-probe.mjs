@@ -115,7 +115,10 @@ await page.evaluate(() => {
   w.__gapRO.observe(w.__scroller().firstElementChild);
   w.__frames = (n) =>
     new Promise((res) => {
-      const step = (k) => (k === 0 ? res() : requestAnimationFrame(() => step(k - 1)));
+      const step = (k) => {
+        if (k === 0) res();
+        else requestAnimationFrame(() => step(k - 1));
+      };
       step(n);
     });
 });
@@ -126,8 +129,6 @@ const send = async (text) => {
   await box.fill(text);
   await box.press("Enter");
 };
-const running = () =>
-  page.evaluate(() => !!document.querySelector(".tool-beam, .chat-scroll [class*='streaming']"));
 const waitIdle = async (timeout = 60_000) => {
   const start = Date.now();
   await page.waitForTimeout(1500);
