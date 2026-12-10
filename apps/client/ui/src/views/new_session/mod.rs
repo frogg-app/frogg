@@ -1781,12 +1781,12 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
         view! {
             <div class="ns-select" style=format!("width:{}", width(150))>
                 {move || {
-                    let placeholder = if f.providers.with(Option::is_some) {
-                        "No ready agents"
-                    } else {
-                        "Loading agents…"
-                    };
-                    view! { <Select options=provider_options() value=opt_signal(f.provider) on_change=opt_set(f.provider) placeholder=placeholder /> }
+                    let options = provider_options();
+                    if options.is_empty() {
+                        let text = if f.providers.with(Option::is_some) { "No ready agents" } else { "Loading agents…" };
+                        return view! { <span class="ns-select-empty">{text}</span> }.into_any();
+                    }
+                    view! { <Select options=options value=opt_signal(f.provider) on_change=opt_set(f.provider) /> }.into_any()
                 }}
             </div>
         }
@@ -1927,8 +1927,12 @@ fn AgentChips(f: Form) -> impl IntoView {
     view! {
         <div class="ns-chip-sel" title="Agent">
             {move || {
-                let placeholder = if f.providers.with(Option::is_some) { "No ready agents" } else { "Loading agents…" };
-                view! { <Select options=providers() value=opt_signal(f.provider) on_change=opt_set(f.provider) placeholder=placeholder chip=true /> }
+                let options = providers();
+                if options.is_empty() {
+                    let text = if f.providers.with(Option::is_some) { "No ready agents" } else { "Loading agents…" };
+                    return view! { <span class="ns-select-empty">{text}</span> }.into_any();
+                }
+                view! { <Select options=options value=opt_signal(f.provider) on_change=opt_set(f.provider) chip=true /> }.into_any()
             }}
         </div>
         <Show when=move || !models().is_empty()>
