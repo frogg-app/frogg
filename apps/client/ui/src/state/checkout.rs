@@ -11,13 +11,18 @@ pub fn active_cwd() -> Option<String> {
     session_cwd().or_else(|| super::files::store().browse.get())
 }
 
-/// The open session's checkout, else the most recently active session's (reactive).
+/// The open session's checkout, else the focused project's root (so a project with no
+/// sessions still gets Files, Terminals and Source control), else the most recently active
+/// session's (reactive).
 pub fn session_cwd() -> Option<String> {
     let app = get();
     if let Some(s) = app.selected_session() {
         if !s.agent.cwd.is_empty() {
             return Some(s.agent.cwd);
         }
+    }
+    if let Some(p) = super::projects::focused().filter(|p| !p.project_root_path.is_empty()) {
+        return Some(p.project_root_path);
     }
     app.sessions()
         .into_iter()

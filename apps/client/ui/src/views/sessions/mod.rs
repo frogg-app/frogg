@@ -8,6 +8,7 @@ pub mod history;
 pub mod inbox;
 pub mod menus;
 pub mod merged;
+pub mod project_home;
 pub mod sheets;
 pub mod summary;
 
@@ -48,6 +49,8 @@ struct Group {
     project: Option<String>,
     /// The project's host, named once in its header when the list spans several hosts.
     host: Option<String>,
+    /// The active host's project id, for the header's own actions (+ menu, open its home).
+    project_id: Option<String>,
 }
 
 /// "Separate by host": one collapsible section per host around the chosen grouping.
@@ -172,6 +175,9 @@ fn split_by_host(groups: &[Group], active: &str, name_of: &dyn Fn(&str) -> Strin
     let mut out: Vec<Section> = Vec::new();
     for g in groups {
         let mut parts: Vec<(String, Vec<Item>)> = Vec::new();
+        if g.list.is_empty() {
+            parts.push((active.to_owned(), Vec::new()));
+        }
         for x in &g.list {
             let id = x.host.clone().unwrap_or_else(|| active.to_owned());
             match parts.iter_mut().find(|(k, _)| *k == id) {
@@ -229,6 +235,8 @@ struct Model {
     groups: Vec<Group>,
     counts: HashMap<Bucket, usize>,
     total: usize,
+    /// Projects listed with no sessions.
+    projects: usize,
     /// Separate by host, when the list spans more than one host.
     sections: Option<Vec<Section>>,
     /// Rows carry a host line (Show > Host, several hosts, not already named by a header).
@@ -502,6 +510,9 @@ fn model(needle: &str) -> Model {
             g.list.push(x);
         } else {
             let (project, host) = extra.map(|(p, h)| (Some(p), h)).unwrap_or((None, None));
+            let project_id = (project.is_some() && x.host.is_none())
+                .then(|| menus::project_id_of(&x.s, &d))
+                .flatten();
             groups.push(Group {
                 key,
                 label,
@@ -509,6 +520,7 @@ fn model(needle: &str) -> Model {
                 list: vec![x],
                 project,
                 host,
+                project_id,
             });
         }
     };
@@ -577,11 +589,45 @@ fn model(needle: &str) -> Model {
                 list: vec![x.clone()],
                 project: None,
                 host: None,
+                project_id: None,
             }),
         }
     }
     plugin_groups.sort_by_key(|g| g.label.to_lowercase());
-    groups.extend(plugin_groups);
+    // Projects are first-class: one with no sessions (yet) still lists, under its own header,
+    // when the list spans all projects or is scoped to it. A filter hides them.
+    let mut empty_projects = Vec::new();
+    if !chats && needle.is_empty() {
+        let daemon = d.projects.get();
+        for p in projects::local::visible(active.as_deref(), &daemon) {
+            if scope != "all" && scope != p.project_id {
+                continue;
+            }
+            let has = groups.iter().any(|g| g.project_id.as_deref() == Some(&p.project_id))
+                || pool.iter().any(|x| {
+                    x.host.is_none() && menus::project_id_of(&x.s, &d).as_deref() == Some(&p.project_id)
+                });
+            if !has {
+                empty_projects.push(Group {
+                    key: format!("~empty:{}", p.project_id),
+                    label: p.name(),
+                    hint: None,
+                    list: Vec::new(),
+                    project: Some(p.name()),
+                    host: None,
+                    project_id: Some(p.project_id.clone()),
+                });
+            }
+        }
+    }
+    if prefs.group == "project" {
+        groups.extend(empty_projects);
+        groups.sort_by_key(|a| a.label.to_lowercase());
+        groups.extend(plugin_groups);
+    } else {
+        groups.extend(plugin_groups);
+        groups.extend(empty_projects);
+    }
     let by_key: HashMap<String, usize> = visible
         .iter()
         .chain(owned.iter())
@@ -618,10 +664,12 @@ fn model(needle: &str) -> Model {
     // The host is named once: sections and project headers already say it, so rows repeat it
     // only in groupings that do not (attention, labels), and only when several hosts list.
     let host_shown = sections.is_some() || (prefs.group == "project" && !chats);
+    let projects = groups.iter().filter(|g| g.list.is_empty()).count();
     Model {
         groups,
         counts,
         total,
+        projects,
         sections,
         row_host: prefs.show.host && !host_shown && multi_host,
         attention,
@@ -719,7 +767,7 @@ pub fn SessionList() -> impl IntoView {
                 if loading() {
                     return view! { <SkeletonRows rows=6 /> }.into_any();
                 }
-                if m.with(|m| m.total == 0) {
+                if m.with(|m| m.total == 0 && m.projects == 0) {
                     return view! { <Empty name=name() chats=chats() all=scope() == "all" /> }.into_any();
                 }
                 // Separate-by-host rebuilds only when the layout changes, not on every agent tick:
@@ -823,7 +871,7 @@ fn GroupView(
 ) -> impl IntoView {
     let n = g.list.len();
     let head = match g.project.clone() {
-        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n /> }.into_any(),
+        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n project_id=g.project_id.clone() /> }.into_any(),
         None => view! {
             <div class="sgroup-head">
                 <span class="sgroup-text">
@@ -836,9 +884,21 @@ fn GroupView(
         .into_any(),
     };
     let in_project = g.project.is_some();
+    let empty = (n == 0).then(|| {
+        let pid = g.project_id.clone();
+        view! {
+            <button class="srow-empty" on:click=move |_| if let Some(id) = pid.clone() {
+                crate::state::get().ui.open_project(id);
+            }>
+                <span class="srow-empty-t">"No sessions yet"</span>
+                <span class="srow-empty-h">"Files, terminals and source control are ready"</span>
+            </button>
+        }
+    });
     view! {
         <div class="sgroup">
             {head}
+            {empty}
             <For
                 each=move || g.list.clone()
                 key=|x| x.key()
@@ -886,12 +946,58 @@ fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
 }
 
 /// A project group's header: a chamfered letter avatar in the project's hue, then its name.
+/// The name opens the project's home; + offers the project's own actions.
 #[component]
-fn ProjectHead(name: String, host: Option<String>, count: usize) -> impl IntoView {
+fn ProjectHead(
+    name: String,
+    host: Option<String>,
+    count: usize,
+    project_id: Option<String>,
+) -> impl IntoView {
+    use project_home::Act;
+    let at = RwSignal::new(None::<At>);
+    let pid = StoredValue::new(project_id.clone());
+    let entries = Signal::derive(move || {
+        let Some(p) = pid.get_value().and_then(|id| projects::project(&id)) else {
+            return Vec::new();
+        };
+        let act = |a: Act, p: &projects::Project| {
+            let p = p.clone();
+            move || project_home::run(a, &p)
+        };
+        let home = p.project_id.clone();
+        vec![
+            menus::Entry::Head(p.name()),
+            menus::Entry::item("New session", act(Act::NewSession, &p)).icon(Ico::Plus),
+            menus::Entry::item("New terminal", act(Act::NewTerminal, &p)).icon(Ico::SquareTerminal),
+            menus::Entry::item("Open files", act(Act::Files, &p)).icon(Ico::Files),
+            menus::Entry::item("Source control", act(Act::Scm, &p)).icon(Ico::GitBranch),
+            menus::Entry::item("Scripts", act(Act::Scripts, &p)).icon(Ico::Play),
+            menus::Entry::Sep,
+            menus::Entry::item("Project home", move || crate::state::get().ui.open_project(home.clone()))
+                .icon(Ico::House),
+        ]
+    });
+    let open_home = move |_| {
+        if let Some(id) = pid.get_value() {
+            crate::state::get().ui.open_project(id);
+        }
+    };
+    let has_id = project_id.is_some();
     view! {
-        <div class="proj-head" role="heading" attr:aria-level="3">
+        <div class="proj-head" class:linked=has_id role="heading" attr:aria-level="3">
             <ProjectAvatar name=name.clone() small=false />
-            <span class="t-display proj-name">{name}</span>
+            <span class="t-display proj-name" on:click=open_home>{name}</span>
+            {has_id.then(|| view! {
+                <button
+                    class="icon-btn proj-add"
+                    aria-label="Project actions"
+                    on:click=move |ev| { ev.stop_propagation(); at.set(Some(menus::below(&ev, true, 240.0))) }
+                >
+                    <Icon ico=Ico::Plus size=14.0 />
+                </button>
+                <menus::PopMenu at=at entries=entries width=240.0 />
+            })}
             {host.map(|h| view! {
                 <span class="proj-host">
                     <Icon ico=Ico::Server size=11.0 class="faint" />

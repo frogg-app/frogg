@@ -52,6 +52,8 @@ enum Detail {
         id: String,
     },
     ToolEmpty(Tool),
+    /// A project's home: the list is scoped to a project and no session is open.
+    Project(String),
     Home,
     Nothing,
 }
@@ -102,7 +104,10 @@ fn pick_detail(app: AppState, phone: bool) -> Detail {
             id: s.agent.id,
         },
         None if phone => Detail::Nothing,
-        None => Detail::Home,
+        None => match crate::state::projects::focused() {
+            Some(p) if tool == Tool::Sessions => Detail::Project(p.project_id),
+            _ => Detail::Home,
+        },
     }
 }
 
@@ -147,6 +152,9 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
             view! { <views::chat::Chat agent_id=id on_back=on_back /> }.into_any()
         }
         Detail::ToolEmpty(tool) => view! { <ToolEmpty tool=tool /> }.into_any(),
+        Detail::Project(id) => {
+            view! { <views::sessions::project_home::ProjectHome id=id /> }.into_any()
+        }
         Detail::Home => view! { <Home /> }.into_any(),
         Detail::Nothing => ().into_any(),
     }

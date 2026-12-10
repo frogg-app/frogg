@@ -951,6 +951,20 @@ impl DaemonClient {
             .await
     }
 
+    /// Sets (or, with `None`, clears) a project's display name.
+    pub async fn rename_project(
+        &self,
+        project_id: &str,
+        custom_name: Option<&str>,
+    ) -> Result<outbound::ProjectRenameResponsePayload> {
+        self.ns(
+            "project.rename.request",
+            json!({ "projectId": project_id, "customName": custom_name }),
+            None,
+        )
+        .await
+    }
+
     pub async fn create_project_directory(
         &self,
         parent_path: &str,

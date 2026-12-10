@@ -477,14 +477,43 @@ pub async fn clear_attention(ids: Vec<String>) -> Result<(), String> {
 }
 
 /// Adds a folder as a project on `c`'s host, then reloads the directory if that is the active one.
-pub async fn add_project(c: &DaemonClient, cwd: &str) -> Result<(), String> {
+/// Returns the new project's id when the daemon names it.
+pub async fn add_project(c: &DaemonClient, cwd: &str) -> Result<Option<String>, String> {
     let r = c.add_project(cwd).await.map_err(err)?;
     let v: Value = conv(&r)?;
     if let Some(e) = v.get("error").and_then(Value::as_str) {
         return Err(e.to_owned());
     }
     get().reload();
+    Ok(v["project"]["projectId"].as_str().map(str::to_owned))
+}
+
+/// Gives a project its own display name (empty clears it), then reloads the directory.
+pub async fn rename_project(c: &DaemonClient, project_id: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    let r = c
+        .rename_project(project_id, Some(name).filter(|n| !n.is_empty()))
+        .await
+        .map_err(err)?;
+    if let Some(e) = r.error {
+        return Err(e);
+    }
+    get().reload();
     Ok(())
+}
+
+/// The active host's project with this id (reactive).
+pub fn project(id: &str) -> Option<Project> {
+    get().projects.with(|ps| ps.iter().find(|p| p.project_id == id).cloned())
+}
+
+/// The project the session list is scoped to, when it is one (not all, chats or history).
+pub fn focused() -> Option<Project> {
+    let scope = super::sessions::get().scope.get();
+    if matches!(scope.as_str(), "all" | "chats" | "archived") {
+        return None;
+    }
+    project(&scope)
 }
 
 #[derive(Debug, Clone, PartialEq)]

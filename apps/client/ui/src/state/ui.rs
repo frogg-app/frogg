@@ -99,6 +99,8 @@ pub struct Ui {
     pub settings_page: RwSignal<Option<String>>,
     pub new_session_open: RwSignal<bool>,
     pub new_session_prompt: RwSignal<String>,
+    /// Project id New session starts on (a project's own "New session"), taken once on open.
+    pub new_session_project: RwSignal<Option<String>>,
     pub palette_open: RwSignal<bool>,
     /// The add / switch host sheet.
     pub host_sheet_open: RwSignal<bool>,
@@ -125,6 +127,7 @@ impl Ui {
             settings_page: RwSignal::new(None),
             new_session_open: RwSignal::new(false),
             new_session_prompt: RwSignal::new(String::new()),
+            new_session_project: RwSignal::new(None),
             palette_open: RwSignal::new(false),
             host_sheet_open: RwSignal::new(false),
             pair_link: RwSignal::new(None),
@@ -190,6 +193,21 @@ impl Ui {
             self.new_session_prompt.set(p);
         }
         self.new_session_open.set(open);
+    }
+
+    /// Opens a project's home: the session list scoped to it, no session open.
+    pub fn open_project(&self, id: String) {
+        crate::state::sessions::get().scope.set(id);
+        self.tool.set(Tool::Sessions);
+        self.terminal_id.set(None);
+        self.sessions_pane.set(SessionsPane::Chat);
+        self.select(None);
+    }
+
+    /// New session, starting on this project.
+    pub fn new_session_in(&self, project_id: String) {
+        self.new_session_project.set(Some(project_id));
+        self.set_new_session(true, None);
     }
 
     /// The terminal the Sessions tool shows in its main pane, when one is open there.
