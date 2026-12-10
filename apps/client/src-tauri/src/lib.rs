@@ -21,6 +21,8 @@
 //!   `update_install` (desktop only); changes arrive as the `frogg://update-state` event
 //! - `lan_scan { args?: { port?, hints? } }` → servers on the LAN, `lan_scan_cancel`; see lan_scan.rs
 //! - `ssh_probe`, `ssh_tunnel_open`, `ssh_tunnel_close` (desktop only): SSH hosts, see ssh.rs
+//! - `ssh_config_hosts`, `ssh_keys`, `ssh_reach`, `ssh_pick_key`, `ssh_deploy_*` (desktop only):
+//!   Deploy to host, see ssh.rs and ssh_deploy.rs
 //! - `desktop_*`: desktop settings and diagnostics, see desktop.rs
 
 use base64::Engine as _;
@@ -46,6 +48,8 @@ mod keepalive;
 mod lan_scan;
 #[cfg(desktop)]
 mod ssh;
+#[cfg(desktop)]
+mod ssh_deploy;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 #[cfg(desktop)]
@@ -447,6 +451,15 @@ fn update_install() -> Result<(), String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// ssh runs this binary as `SSH_ASKPASS` for a deploy's password login: answer and exit.
+#[cfg(desktop)]
+pub fn askpass() {
+    if let Some(pw) = std::env::var_os(ssh::ASKPASS_ENV) {
+        println!("{}", pw.to_string_lossy());
+        std::process::exit(0);
+    }
+}
+
 pub fn run() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
@@ -542,6 +555,22 @@ pub fn run() {
             ssh::ssh_tunnel_open,
             #[cfg(desktop)]
             ssh::ssh_tunnel_close,
+            #[cfg(desktop)]
+            ssh::ssh_config_hosts,
+            #[cfg(desktop)]
+            ssh::ssh_keys,
+            #[cfg(desktop)]
+            ssh::ssh_reach,
+            #[cfg(desktop)]
+            ssh::ssh_pick_key,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_probe,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_releases,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_run,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_cancel,
             #[cfg(desktop)]
             desktop::desktop_settings,
             #[cfg(desktop)]
