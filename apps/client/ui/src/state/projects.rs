@@ -424,6 +424,12 @@ pub fn archive_session_optimistic(agent_id: &str) {
                 app.agents.end_archive(&host, &id, None);
                 archive_workspace_quietly(&client, workspace).await;
             }
+            // The daemon no longer knows this agent: archiving is moot, so drop the stale
+            // row instead of restoring it with an error the user can't act on.
+            Err(e) if err(&e).contains("Agent not found") => {
+                app.agents.end_archive(&host, &id, None);
+                archive_workspace_quietly(&client, workspace).await;
+            }
             Err(e) => {
                 app.agents.end_archive(&host, &id, removed);
                 push_archive_error(err(e));
