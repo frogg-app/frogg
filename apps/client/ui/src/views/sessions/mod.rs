@@ -635,6 +635,20 @@ pub fn SessionList() -> impl IntoView {
     let d = projects::get();
     let l = list::get();
     list::subwork::watch();
+    // Row owners resolve through the account list, read once sessions arrive.
+    Effect::new(move |_| {
+        let any = app
+            .agents
+            .by_host
+            .with(|h| h.values().any(|m| !m.is_empty()));
+        let u = crate::state::usage::store();
+        if any
+            && u.accounts.with_untracked(|a| a.is_empty())
+            && u.providers.with_untracked(Option::is_none)
+        {
+            u.load(None, true);
+        }
+    });
     let q = RwSignal::new(String::new());
     let needle = Memo::new(move |_| q.get().trim().to_lowercase());
     let m = Memo::new(move |_| model(&needle.get()));
@@ -823,7 +837,45 @@ fn GroupView(
 ) -> impl IntoView {
     let n = g.list.len();
     let head = match g.project.clone() {
-        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n /> }.into_any(),
+        Some(name) => {
+            let gk = g.key.clone();
+            let ids: Vec<String> = g.list.iter().map(|x| x.s.agent.id.clone()).collect();
+            let app = crate::state::get();
+            // Inline ring on the project avatar: the open checkout's latest CI run when the open
+            // session is in this project, else the group's most urgent agent state.
+            let ring = Signal::derive(move || {
+                let worst = m.with(|m| {
+                    m.groups
+                        .iter()
+                        .filter(|g| g.key == gk)
+                        .flat_map(|g| g.list.iter())
+                        .map(|x| bucket_of(&x.s.agent))
+                        .min_by_key(|b| match b {
+                            Bucket::Needs => 0,
+                            Bucket::Failed => 1,
+                            Bucket::Working => 2,
+                            Bucket::Review => 3,
+                            Bucket::Idle => 4,
+                        })
+                });
+                worst.map(|b| b.id()).unwrap_or("idle").to_owned()
+            });
+            let ci = Signal::derive(move || {
+                let sel = app.ui.selected.get()?;
+                if !ids.contains(&sel) {
+                    return None;
+                }
+                crate::state::ci::store().runs.with(|r| {
+                    r.as_ref().and_then(|r| r.first()).map(|run| {
+                        crate::state::ci::CiState::of(&run.status)
+                            .class()
+                            .to_owned()
+                    })
+                })
+            });
+            view! { <ProjectHead name=name host=g.host.clone() count=n ring=ring ci=ci /> }
+                .into_any()
+        }
         None => view! {
             <div class="sgroup-head">
                 <span class="sgroup-text">
@@ -887,10 +939,26 @@ fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
 
 /// A project group's header: a chamfered letter avatar in the project's hue, then its name.
 #[component]
-fn ProjectHead(name: String, host: Option<String>, count: usize) -> impl IntoView {
+fn ProjectHead(
+    name: String,
+    host: Option<String>,
+    count: usize,
+    ring: Signal<String>,
+    ci: Signal<Option<String>>,
+) -> impl IntoView {
     view! {
         <div class="proj-head" role="heading" attr:aria-level="3">
-            <ProjectAvatar name=name.clone() small=false />
+            <span
+                class="proj-ring"
+                data-s=move || ring.get()
+                data-ci=move || ci.get()
+                title=move || match ci.get() {
+                    Some(c) => format!("CI: {c}"),
+                    None => ring.get(),
+                }
+            >
+                <ProjectAvatar name=name.clone() small=false />
+            </span>
             <span class="t-display proj-name">{name}</span>
             {host.map(|h| view! {
                 <span class="proj-host">
@@ -1107,6 +1175,8 @@ fn Row(
             class:on=move || selected.get()
             class:hidden-row=hidden
             class:nested=move || it().nested
+            class:unread=move || bucket_of(&it().s.agent) == Bucket::Review
+            data-b=move || bucket_of(&it().s.agent).id()
             role="button"
             tabindex="0"
             on:click=move |_| {
@@ -1196,6 +1266,7 @@ fn Row(
                         }
                     }}
                 </span>
+                {move || (bucket_of(&it().s.agent) == Bucket::Review).then(|| view! { <span class="unread-dot" title="Unread"></span> })}
                 {move || ws().and_then(|w| w.pinned_at).map(|_| view! { <Icon ico=Ico::Pin size=11.0 class="faint" /> })}
                 {move || {
                     // Running sub-work (ui-next SubWorkChip): the active host's sessions only.
@@ -1207,6 +1278,7 @@ fn Row(
                         </span>
                     })
                 }}
+                {move || owner_of(&it().s.agent).map(|o| view! { <span class="srow2-owner">{o}</span> })}
                 <span class="t-mono srow2-time">{move || ago(&it().s.agent.updated_at)}</span>
             </div>
             <div class="srow2-meta">
@@ -1231,6 +1303,24 @@ fn Row(
                         }
                         if p.show.provider {
                             out.push(view! { <span class="t-mono srow2-branch">{a.provider.clone()}</span> }.into_any());
+                        }
+                    }
+                    // PR number with a live CI pill (stable app's meta line).
+                    if let Some(pr) = ws().and_then(|w| w.github_runtime).and_then(|g| g.get("pullRequest").cloned()) {
+                        if let Some(n) = pr.get("number").and_then(|v| v.as_u64()) {
+                            out.push(view! {
+                                <span class="t-mono srow2-pr"><Icon ico=Ico::GitPullRequest size=10.0 />{n}</span>
+                            }.into_any());
+                        }
+                        let ci = pr.get("checksStatus").and_then(|v| v.as_str()).unwrap_or("none").to_owned();
+                        let label = match ci.as_str() {
+                            "pending" => Some("running"),
+                            "failure" => Some("failed"),
+                            "success" => Some("passed"),
+                            _ => None,
+                        };
+                        if let Some(label) = label {
+                            out.push(view! { <span class=format!("ci-pill ci-{ci}")>{label}</span> }.into_any());
                         }
                     }
                     if let Some(ds) = ws().and_then(|w| w.diff_stat).filter(|d| show_diff.get() && (d.additions > 0 || d.deletions > 0)) {
@@ -1380,4 +1470,14 @@ mod tests {
             Some("Nothing is labelled yet. Add labels from a session's menu")
         );
     }
+}
+
+/// The account the session runs on, by its label (stable app's row owner).
+fn owner_of(a: &crate::state::Agent) -> Option<String> {
+    let id = a.raw.get("providerAccountId").and_then(|v| v.as_str())?;
+    crate::state::usage::store().accounts.with(|m| {
+        m.get(&a.provider)
+            .and_then(|l| l.iter().find(|x| x.id == id))
+            .map(|x| x.label())
+    })
 }

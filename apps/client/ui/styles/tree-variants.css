@@ -1,0 +1,388 @@
+/* Projects tree render variants (review only). Toggle with
+   localStorage["frogg.treeVariant"] = "quiet" | "tree" | "status"; unset keeps the current look. */
+
+/* ===== A: Quiet — flat and dense, close to the stable app ===== */
+html[data-tree="quiet"] .proj-head {
+  padding: 14px 12px 4px;
+  gap: 8px;
+}
+html[data-tree="quiet"] .proj-av {
+  width: 16px;
+  height: 16px;
+  font-size: calc(10px * var(--text-scale));
+}
+html[data-tree="quiet"] .proj-name {
+  font-family: inherit;
+  font-size: calc(12.5px * var(--text-scale));
+  font-weight: 600;
+  letter-spacing: 0;
+}
+html[data-tree="quiet"] .proj-head .group-count {
+  opacity: 0.6;
+}
+html[data-tree="quiet"] .srow2 {
+  border-bottom: 0;
+  padding: 5px 8px;
+  margin: 0 6px;
+  width: calc(100% - 12px);
+  border-radius: 4px;
+}
+html[data-tree="quiet"] .srow2-title {
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 400;
+  line-height: 18px;
+}
+html[data-tree="quiet"] .srow2-title.strong {
+  font-weight: 600;
+}
+html[data-tree="quiet"] .srow2-glyph {
+  padding-top: 4px;
+}
+html[data-tree="quiet"] .srow2-meta {
+  margin: 1px 0 0 18px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+html[data-tree="quiet"] .srow2-meta > * {
+  flex-shrink: 1;
+}
+html[data-tree="quiet"] .srow2-meta .srow2-diff {
+  flex: none;
+}
+html[data-tree="quiet"] .srow2-hostline {
+  display: none;
+}
+html[data-tree="quiet"] .srow2.nested {
+  margin-left: 24px;
+  width: calc(100% - 30px);
+  border-left: 0;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+html[data-tree="quiet"] .srow2.nested .srow2-title {
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+html[data-tree="quiet"] .srow2.nested .srow2-meta {
+  display: none;
+}
+html[data-tree="quiet"] .srow2-time {
+  font-size: calc(10px * var(--text-scale));
+}
+
+/* ===== B: Tree — explicit guides, chevron column, three clear levels ===== */
+html[data-tree="tree"] .proj-head {
+  padding: 12px 12px 6px;
+  border-top: var(--bw) solid var(--line);
+}
+html[data-tree="tree"] .sgroup:first-child .proj-head {
+  border-top: 0;
+}
+html[data-tree="tree"] .proj-head::before {
+  content: "";
+  width: 0;
+  height: 0;
+  flex: none;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--faint);
+}
+html[data-tree="tree"] .proj-name {
+  font-family: inherit;
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 600;
+}
+
+html[data-tree="tree"] .srow2 {
+  border-bottom: 0;
+  padding: 4px 8px 4px 10px;
+  margin: 0 6px 0 18px;
+  width: calc(100% - 24px);
+  border-left: var(--bw) solid var(--line);
+}
+html[data-tree="tree"] .srow2::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 13px;
+  width: 7px;
+  border-top: var(--bw) solid var(--line);
+}
+html[data-tree="tree"] .srow2-title {
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 400;
+}
+html[data-tree="tree"] .srow2-title.strong {
+  font-weight: 600;
+}
+html[data-tree="tree"] .srow2-meta {
+  margin: 0 0 0 18px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+html[data-tree="tree"] .srow2-hostline {
+  display: none;
+}
+html[data-tree="tree"] .srow2.nested {
+  margin-left: 36px;
+  width: calc(100% - 42px);
+  padding: 2px 8px 2px 10px;
+}
+html[data-tree="tree"] .srow2.nested .srow2-title {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--muted);
+}
+html[data-tree="tree"] .srow2.nested .srow2-meta {
+  display: none;
+}
+html[data-tree="tree"] .srow2.nested .glyph {
+  --g: 7px !important;
+}
+
+/* ===== C: Status — left status rail, right-aligned badges, unread dot ===== */
+html[data-tree="status"] .proj-head {
+  padding: 14px 12px 4px;
+}
+html[data-tree="status"] .proj-name {
+  font-family: inherit;
+  font-size: calc(11px * var(--text-scale));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+html[data-tree="status"] .proj-av {
+  width: 14px;
+  height: 14px;
+  font-size: calc(9px * var(--text-scale));
+}
+html[data-tree="status"] .srow2 {
+  border-bottom: 0;
+  padding: 6px 8px 6px 10px;
+  margin: 1px 6px;
+  width: calc(100% - 12px);
+  box-shadow: inset 2px 0 0 transparent;
+}
+html[data-tree="status"] .srow2[data-b="working"] {
+  box-shadow: inset 2px 0 0 var(--cyan2);
+}
+html[data-tree="status"] .srow2[data-b="failed"] {
+  box-shadow: inset 2px 0 0 var(--coral);
+}
+html[data-tree="status"] .srow2[data-b="needs"] {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+html[data-tree="status"] .srow2-title {
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 400;
+}
+html[data-tree="status"] .srow2-title.strong {
+  font-weight: 600;
+}
+html[data-tree="status"] .srow2-meta {
+  margin: 2px 0 0 18px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+html[data-tree="status"] .srow2-meta .srow2-diff {
+  order: 9;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+html[data-tree="status"] .srow2-hostline {
+  display: none;
+}
+html[data-tree="status"] .srow2-error {
+  margin-left: 18px;
+  -webkit-line-clamp: 1;
+}
+html[data-tree="status"] .srow2.nested {
+  margin-left: 28px;
+  width: calc(100% - 34px);
+  border-left: 0;
+  padding: 3px 8px;
+}
+html[data-tree="status"] .srow2.nested .srow2-title {
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+html[data-tree="status"] .srow2.nested .srow2-meta {
+  display: none;
+}
+
+/* ===== Inline indicators shared by every variant (hidden on the current look) ===== */
+.unread-dot {
+  display: none;
+}
+html[data-tree] .unread-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 6px 2px 0;
+  flex: none;
+  border-radius: 50%;
+  background: var(--cyan2);
+}
+html[data-tree] .srow2.unread .srow2-title {
+  font-weight: 600;
+  color: var(--text);
+}
+html[data-tree] .proj-ring {
+  --rc: transparent;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border-radius: 50%;
+  background: conic-gradient(var(--rc) 0 100%);
+}
+html[data-tree] .proj-ring > .proj-av {
+  border-radius: 50%;
+  background: var(--bg, #0d1117);
+}
+html[data-tree] .proj-ring > .proj-av.cut {
+  clip-path: none;
+}
+html[data-tree] .proj-ring[data-s="working"] {
+  --rc: var(--cyan2);
+}
+html[data-tree] .proj-ring[data-s="failed"] {
+  --rc: var(--coral);
+}
+html[data-tree] .proj-ring[data-s="needs"] {
+  --rc: var(--amber);
+}
+html[data-tree] .proj-ring[data-s="review"] {
+  --rc: color-mix(in srgb, var(--cyan2) 50%, transparent);
+}
+/* CI wins over agent state: a partial sweep while running, solid when settled. */
+html[data-tree] .proj-ring[data-ci="run"],
+html[data-tree] .proj-ring[data-ci="wait"] {
+  background: conic-gradient(
+    var(--cyan2) 0 65%,
+    color-mix(in srgb, var(--cyan2) 18%, transparent) 65% 100%
+  );
+  animation: tv-spin calc(1.6s / max(var(--motion), 0.01)) linear infinite;
+}
+html[data-tree] .proj-ring[data-ci="run"] > .proj-av,
+html[data-tree] .proj-ring[data-ci="wait"] > .proj-av {
+  animation: tv-spin calc(1.6s / max(var(--motion), 0.01)) linear infinite reverse;
+}
+html[data-tree] .proj-ring[data-ci="ok"] {
+  background: var(--mint);
+}
+html[data-tree] .proj-ring[data-ci="fail"] {
+  background: var(--coral);
+}
+@keyframes tv-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+/* Sub-work: a tiny ring with the running count, not a pill. */
+html[data-tree] .sub-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  padding: 0 3px;
+  border-radius: 8px;
+  border: 1.5px solid var(--cyan2);
+  background: none;
+  font-size: calc(9.5px * var(--text-scale));
+  color: var(--cyan2);
+}
+html[data-tree] .sub-chip .sub-chip-mark {
+  display: none;
+}
+/* Diff stat as a compact inline badge. */
+html[data-tree] .srow2-diff {
+  font-size: calc(10.5px * var(--text-scale));
+}
+html[data-tree="tree"] .proj-ring {
+  padding: 1.5px;
+}
+html[data-tree="tree"] .proj-ring > .proj-av {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  font-size: calc(9.5px * var(--text-scale));
+}
+html[data-tree="quiet"] .proj-ring > .proj-av {
+  width: 18px;
+  height: 18px;
+}
+
+/* ===== Stable-app niceties: owner, PR + CI pill, selected row ===== */
+.srow2-owner,
+.srow2-pr,
+.ci-pill {
+  display: none;
+}
+html[data-tree] .srow2-owner {
+  display: inline;
+  flex: none;
+  margin-left: 6px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+  line-height: 19px;
+}
+html[data-tree] .srow2-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--muted);
+}
+html[data-tree] .ci-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 0 6px;
+  height: 15px;
+  border-radius: 8px;
+  font-size: calc(10px * var(--text-scale));
+  border: 1px solid currentColor;
+}
+html[data-tree] .ci-pill::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+html[data-tree] .ci-pill.ci-pending {
+  color: var(--amber);
+}
+html[data-tree] .ci-pill.ci-pending::before {
+  background: none;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  width: 5px;
+  height: 5px;
+  animation: tv-spin calc(1s / max(var(--motion), 0.01)) linear infinite;
+}
+html[data-tree] .ci-pill.ci-failure {
+  color: var(--coral);
+}
+html[data-tree] .ci-pill.ci-success {
+  color: var(--mint);
+}
+html[data-tree] .srow2.on {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+html[data-tree] .srow2.on .brackets,
+html[data-tree] .srow2.on [class*="bracket"] {
+  display: none;
+}

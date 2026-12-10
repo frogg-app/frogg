@@ -65,6 +65,9 @@ pub struct Workspace {
     pub chat: Option<bool>,
     #[serde(rename = "diffStat", default)]
     pub diff_stat: Option<DiffStat>,
+    /// Forge state (`pullRequest.number`, `pullRequest.checksStatus`); absent off GitHub.
+    #[serde(rename = "githubRuntime", default)]
+    pub github_runtime: Option<serde_json::Value>,
 }
 
 /// A workspace checkout's uncommitted change size.
