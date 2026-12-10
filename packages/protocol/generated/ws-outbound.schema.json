@@ -23846,6 +23846,20 @@
                         "null"
                       ]
                     },
+                    "checkoutKept": {
+                      "type": "string",
+                      "enum": [
+                        "uncommitted",
+                        "unpushed",
+                        "unknown"
+                      ]
+                    },
+                    "archiveDir": {
+                      "type": "string"
+                    },
+                    "checkoutRemoved": {
+                      "type": "boolean"
+                    },
                     "error": {
                       "type": [
                         "string",
@@ -39390,6 +39404,9 @@
                         "autoResumeOnUsageLimit": {
                           "type": "boolean"
                         },
+                        "archiveCleanup": {
+                          "type": "boolean"
+                        },
                         "usageStats": {
                           "type": "boolean"
                         },
@@ -39916,6 +39933,9 @@
                           "type": "boolean"
                         },
                         "autoResumeOnUsageLimit": {
+                          "type": "boolean"
+                        },
+                        "archiveCleanup": {
                           "type": "boolean"
                         },
                         "usageStats": {

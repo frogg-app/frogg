@@ -1248,6 +1248,14 @@ export class AgentManager {
     return this.timelineStore.getRows(id);
   }
 
+  /** Committed timeline rows for any known agent, loaded or not; empty when none are kept. */
+  async readCommittedTimelineRows(id: string): Promise<AgentTimelineRow[]> {
+    if (this.durableTimelineStore) {
+      return await this.durableTimelineStore.getCommittedRows(id);
+    }
+    return this.getAgent(id) ? this.timelineStore.getRows(id) : [];
+  }
+
   fetchTimeline(id: string, options?: AgentTimelineFetchOptions): AgentTimelineFetchResult {
     this.requireAgent(id);
     return this.timelineStore.fetch(id, options);

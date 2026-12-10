@@ -29,6 +29,7 @@ interface SupportedMutableConfigPatch {
   metadataGeneration?: MutableDaemonConfig["metadataGeneration"];
   autoArchiveAfterMerge?: boolean;
   autoResumeOnUsageLimit?: boolean;
+  archiveCleanup?: boolean;
   usageStats?: boolean;
   companionModel?: string | null;
   cleanCut?: MutableCleanCutConfigPatch;
@@ -197,6 +198,7 @@ const RELOADABLE_PATHS = [
   "daemon.git.maxProcessConcurrency",
   "daemon.autoArchiveAfterMerge",
   "daemon.autoResumeOnUsageLimit",
+  "daemon.archiveCleanup",
   "daemon.usageStats",
   "daemon.autoCleanCutOnColdCache",
   "daemon.cleanCut",
@@ -230,6 +232,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.git.maxProcessConcurrency", "git.maxProcessConcurrency"],
   ["daemon.autoArchiveAfterMerge", "autoArchiveAfterMerge"],
   ["daemon.autoResumeOnUsageLimit", "autoResumeOnUsageLimit"],
+  ["daemon.archiveCleanup", "archiveCleanup"],
   ["daemon.usageStats", "usageStats"],
   ["daemon.autoCleanCutOnColdCache", "cleanCut"],
   ["daemon.cleanCut", "cleanCut"],
@@ -318,6 +321,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.autoResumeOnUsageLimit !== undefined
       ? { autoResumeOnUsageLimit: patch.autoResumeOnUsageLimit }
       : {}),
+    ...(patch.archiveCleanup !== undefined ? { archiveCleanup: patch.archiveCleanup } : {}),
     ...(patch.usageStats !== undefined ? { usageStats: patch.usageStats } : {}),
     ...(patch.companionModel !== undefined ? { companionModel: patch.companionModel } : {}),
     ...(patch.cleanCut !== undefined ? { cleanCut: patch.cleanCut } : {}),
@@ -829,6 +833,9 @@ function mergeMutableDaemonPatch(
   }
   if (patch.autoResumeOnUsageLimit !== undefined) {
     next.autoResumeOnUsageLimit = patch.autoResumeOnUsageLimit;
+  }
+  if (patch.archiveCleanup !== undefined) {
+    next.archiveCleanup = patch.archiveCleanup;
   }
   if (patch.usageStats !== undefined) {
     next.usageStats = patch.usageStats;

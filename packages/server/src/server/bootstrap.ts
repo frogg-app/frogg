@@ -518,6 +518,7 @@ export interface FroggDaemonConfig {
   /** Days an idle, clean, unreferenced worktree is kept; 0 disables the sweep. Default 7. */
   worktreeRetentionDays?: number;
   autoResumeOnUsageLimit?: boolean;
+  archiveCleanup?: boolean;
   /** Opt-in usage statistics (config.json `daemon.usageStats`). */
   usageStats?: boolean;
   /** Clean cut settings: automatic triggers, idle thresholds and summariser models. */
@@ -823,6 +824,7 @@ function createInitialMutableDaemonConfig(config: FroggDaemonConfig): MutableDae
     },
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     autoResumeOnUsageLimit: config.autoResumeOnUsageLimit ?? true,
+    archiveCleanup: config.archiveCleanup ?? true,
     usageStats: config.usageStats ?? false,
     cleanCut: resolveInitialCleanCut(config),
     companionModel: config.companionModel ?? null,

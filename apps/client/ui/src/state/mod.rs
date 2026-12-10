@@ -21,6 +21,7 @@ pub mod hostview;
 pub mod kbd;
 pub mod keymap;
 pub mod look;
+pub mod merge_offer;
 pub mod modes;
 pub mod notify;
 pub mod onboarding;

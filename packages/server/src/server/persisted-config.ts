@@ -350,6 +350,8 @@ export const PersistedConfigSchema = z
         autoArchiveAfterMerge: z.boolean().optional(),
         worktreeRetentionDays: z.number().int().min(0).max(3650).optional(),
         autoResumeOnUsageLimit: z.boolean().optional(),
+        /** Archive writes the chat out, bundles the session and removes a safe checkout. On unless false. */
+        archiveCleanup: z.boolean().optional(),
         /** Opt-in usage statistics from this daemon to the brand's collector. Off unless set. */
         usageStats: z.boolean().optional(),
         // COMPAT(cleanCutSettings): the v1.6.2 switch, superseded by `cleanCut.auto`
@@ -507,6 +509,7 @@ const DEFAULT_PERSISTED_CONFIG = PersistedConfigSchema.parse({
     git: DEFAULT_GIT_PROCESS_POLICY,
     autoArchiveAfterMerge: false,
     autoResumeOnUsageLimit: true,
+    archiveCleanup: true,
     cleanCut: { auto: { usageLimit: true, daemonRestart: true } },
     // The brand decides which host settings sections a fresh install offers;
     // the admin of this host owns the value from here on.

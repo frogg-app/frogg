@@ -454,6 +454,8 @@ export const MutableDaemonConfigSchema = z
     autoArchiveAfterMerge: z.boolean().default(false),
     // COMPAT(autoResumeOnUsageLimit): added in v1.5.38; absent means an older daemon without the feature.
     autoResumeOnUsageLimit: z.boolean().optional(),
+    // COMPAT(archiveCleanup): added in v1.6.14-next; absent means an older daemon that keeps checkouts.
+    archiveCleanup: z.boolean().optional(),
     // COMPAT(usageStats): added in v1.6.14; absent means an older daemon that never sends statistics.
     usageStats: z.boolean().optional(),
     // COMPAT(companionModel): added in v1.5.43; absent means an older daemon without the picker.
@@ -487,6 +489,7 @@ export const MutableDaemonConfigPatchSchema = z
     metadataGeneration: MutableMetadataGenerationConfigSchema.partial().optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
     autoResumeOnUsageLimit: z.boolean().optional(),
+    archiveCleanup: z.boolean().optional(),
     usageStats: z.boolean().optional(),
     companionModel: z.string().trim().min(1).max(200).nullable().optional(),
     cleanCut: MutableCleanCutConfigPatchSchema.optional(),
@@ -5729,6 +5732,12 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     archivedAt: z.string().nullable(),
+    // COMPAT(archiveCleanup): set when archive cleanup kept the checkout to protect work.
+    checkoutKept: z.enum(["uncommitted", "unpushed", "unknown"]).optional(),
+    // COMPAT(archiveCleanup): the folder holding the chat transcript and session bundle.
+    archiveDir: z.string().optional(),
+    // COMPAT(archiveCleanup): true when archive removed the checkout from disk.
+    checkoutRemoved: z.boolean().optional(),
     error: z.string().nullable(),
   }),
 });

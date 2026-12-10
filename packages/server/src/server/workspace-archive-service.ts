@@ -21,6 +21,12 @@ import type {
 } from "./workspace-registry.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
+import type { AgentTimelineRow } from "./agent/agent-timeline-store-types.js";
+import {
+  checkCheckoutSafeToRemove,
+  writeArchiveBundle,
+  type ArchiveBundleAgent,
+} from "./workspace-archive-bundle.js";
 
 export type ActiveWorkspaceRef = Pick<
   PersistedWorkspaceRecord,
@@ -51,6 +57,15 @@ export interface ArchiveDependencies {
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
   stopWorkspaceSetup?: (workspaceId: string) => Promise<void>;
+  /**
+   * Archive cleanup (daemon setting `archiveCleanup`, on by default). When set, archive writes
+   * the chat out as text plus a compressed session bundle under `<froggHome>/archives/<id>`,
+   * and removes the checkout of a Frogg-owned worktree when nothing would be lost (clean tree,
+   * every commit on a remote). Unsafe checkouts are kept.
+   */
+  archiveCleanup?: {
+    readTimeline: (agentId: string) => Promise<AgentTimelineRow[]>;
+  };
   sessionLogger?: Logger;
 }
 
@@ -67,8 +82,14 @@ export type ArchiveScope =
 export interface ArchiveResult {
   archivedAgentIds: string[];
   archivedWorkspaceIds: string[];
-  /** True when archive ran its disk step (snapshot + build-output prune). The checkout is kept. */
+  /** True when archive ran its disk step (snapshot + build-output prune, or checkout removal). */
   removedDirectory: boolean;
+  /** Set when archive cleanup wanted to remove the checkout but kept it to protect work. */
+  checkoutKeptReason?: "uncommitted" | "unpushed" | "unknown";
+  /** Where archive cleanup wrote the chat transcript and session bundle (first workspace). */
+  archiveDir?: string;
+  /** True when the checkout was removed from disk (not just pruned). */
+  checkoutRemoved?: boolean;
 }
 
 export interface ArchiveByScopeRequest {
@@ -153,6 +174,11 @@ async function archiveByScopeWithPriority(
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
     }
 
+    let archiveDir: string | undefined;
+    if (dependencies.archiveCleanup && dependencies.froggHome) {
+      archiveDir = await writeArchiveBundles(dependencies, targetWorkspaceIds, request.requestId);
+    }
+
     const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
       dependencies,
       targetWorkspaceIds,
@@ -173,10 +199,29 @@ async function archiveByScopeWithPriority(
       }
     }
 
+    let checkoutKeptReason: ArchiveResult["checkoutKeptReason"];
+    let effectiveRequest = request;
+    if (
+      !request.removeCheckout &&
+      dependencies.archiveCleanup &&
+      target.backing?.isFroggOwnedWorktree
+    ) {
+      const safety = await checkCheckoutSafeToRemove(target.backing.path);
+      if (safety.safe) {
+        effectiveRequest = { ...request, removeCheckout: true };
+      } else {
+        checkoutKeptReason = safety.reason;
+        dependencies.sessionLogger?.warn(
+          { targetPath: target.backing.path, reason: safety.reason, requestId: request.requestId },
+          "Archive cleanup kept the checkout: it holds work that isn't on a remote",
+        );
+      }
+    }
+
     if (target.backing !== null) {
       removedDirectory = await maybeRemoveDirectory(
         dependencies,
-        request,
+        effectiveRequest,
         target,
         archivedWorkspaceIds,
       );
@@ -186,6 +231,9 @@ async function archiveByScopeWithPriority(
       archivedAgentIds: Array.from(archivedAgents),
       archivedWorkspaceIds,
       removedDirectory,
+      ...(checkoutKeptReason ? { checkoutKeptReason } : {}),
+      ...(archiveDir ? { archiveDir } : {}),
+      checkoutRemoved: removedDirectory && effectiveRequest.removeCheckout === true,
     };
   } finally {
     if (targetWorkspaceIds.length > 0) {
@@ -193,6 +241,52 @@ async function archiveByScopeWithPriority(
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
     }
   }
+}
+
+async function writeArchiveBundles(
+  dependencies: ArchiveDependencies,
+  workspaceIds: string[],
+  requestId: string,
+): Promise<string | undefined> {
+  const cleanup = dependencies.archiveCleanup;
+  const froggHome = dependencies.froggHome;
+  if (!cleanup || !froggHome) return undefined;
+  let firstDir: string | undefined;
+  for (const workspaceId of workspaceIds) {
+    try {
+      const records = await dependencies.agentStorage.listByWorkspace(workspaceId);
+      if (records.length === 0) continue;
+      const agents: ArchiveBundleAgent[] = [];
+      for (const record of records) {
+        const timeline = await cleanup.readTimeline(record.id).catch(() => []);
+        agents.push({ record, timeline });
+      }
+      const workspace = (await dependencies.getWorkspace?.(workspaceId)) ?? null;
+      const written = await writeArchiveBundle({
+        froggHome,
+        bundle: {
+          version: 1,
+          workspaceId,
+          archivedAt: new Date().toISOString(),
+          workspace: workspace
+            ? {
+                cwd: workspace.cwd,
+                branch: workspace.branch ?? null,
+                title: workspace.displayName ?? null,
+              }
+            : null,
+          agents,
+        },
+      });
+      firstDir ??= written.dir;
+    } catch (error) {
+      dependencies.sessionLogger?.warn(
+        { err: error, workspaceId, requestId },
+        "Failed to write archive bundle; continuing archive",
+      );
+    }
+  }
+  return firstDir;
 }
 
 async function resolveArchiveTarget(

@@ -2231,6 +2231,8 @@ pub struct SetDaemonConfigRequestConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub auto_resume_on_usage_limit: Option<bool>,
+    #[serde(rename = "archiveCleanup", skip_serializing_if = "Option::is_none")]
+    pub archive_cleanup: Option<bool>,
     #[serde(rename = "usageStats", skip_serializing_if = "Option::is_none")]
     pub usage_stats: Option<bool>,
     #[serde(rename = "companionModel", skip_serializing_if = "Option::is_none")]

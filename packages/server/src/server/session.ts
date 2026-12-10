@@ -7093,7 +7093,7 @@ export class Session {
         throw new Error(`Workspace not found: ${request.workspaceId}`);
       }
 
-      await archiveByScope(
+      const archiveResult = await archiveByScope(
         {
           froggHome: this.froggHome,
           froggWorktreesBaseRoot: this.worktreesRoot,
@@ -7113,6 +7113,14 @@ export class Session {
           killTerminalsForWorkspace: (workspaceId) =>
             this.terminalController.killTerminalsForWorkspace(workspaceId),
           stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
+          ...(this.daemonConfigStore.get().archiveCleanup !== false
+            ? {
+                archiveCleanup: {
+                  readTimeline: (agentId: string) =>
+                    this.agentManager.readCommittedTimelineRows(agentId),
+                },
+              }
+            : {}),
           sessionLogger: this.sessionLogger,
         },
         {
@@ -7129,6 +7137,11 @@ export class Session {
           requestId: request.requestId,
           workspaceId: request.workspaceId,
           archivedAt,
+          ...(archiveResult.checkoutKeptReason
+            ? { checkoutKept: archiveResult.checkoutKeptReason }
+            : {}),
+          ...(archiveResult.archiveDir ? { archiveDir: archiveResult.archiveDir } : {}),
+          checkoutRemoved: archiveResult.checkoutRemoved === true,
           error: null,
         },
       });
