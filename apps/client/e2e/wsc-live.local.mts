@@ -16,14 +16,14 @@ function csp(html: string): string {
   const conf = JSON.parse(
     readFileSync(path.join(root, "apps/client/src-tauri/tauri.conf.json"), "utf8"),
   );
-  const { csp, dangerousDisableAssetCspModification: off = false } = conf.app.security;
+  const { csp: policy, dangerousDisableAssetCspModification: off = false } = conf.app.security;
   const untouched = (d: string) => off === true || (Array.isArray(off) && off.includes(d));
   const hashes = (tag: string) =>
     [...html.matchAll(new RegExp(`<${tag}(?![^>]*\\bsrc=)[^>]*>([\\s\\S]*?)</${tag}>`, "g"))]
       .map((m) => m[1])
       .filter((b) => b.trim() !== "")
       .map((b) => `'sha256-${createHash("sha256").update(b).digest("base64")}'`);
-  return (csp as string)
+  return (policy as string)
     .split(";")
     .map((d) => d.trim())
     .map((d) => {
