@@ -5,8 +5,10 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use super::menus::{self as menus_mod, At, PopMenu};
 use super::menus::{is_chat, project_id_of};
 use crate::components::{Button, ButtonKind, Ico, Icon};
+use crate::i18n::{t as tr, t_with};
 use crate::state::checkout::online;
 use crate::state::files::{self, Listing};
 use crate::state::projects::{self, Project};
@@ -91,6 +93,13 @@ pub fn ProjectHome(id: String) -> impl IntoView {
         }
     };
     let act = move |a: Act| Callback::new(move |_: ()| go(a));
+    let more_at = RwSignal::new(None::<At>);
+    let more = Signal::derive(move || {
+        project
+            .get()
+            .map(|p| super::project_sheets::project_menu(&p, false))
+            .unwrap_or_default()
+    });
     let top = Memo::new(move |_| {
         f.dirs.with(|d| match d.get(".") {
             Some(Listing::Entries(e)) => {
@@ -107,11 +116,7 @@ pub fn ProjectHome(id: String) -> impl IntoView {
             .and_then(|r| t.groups.with(|g| g.get(&r).cloned()))
             .unwrap_or_default()
     });
-    let status = Memo::new(move |_| {
-        s.status
-            .get()
-            .filter(|_| s.cwd.get() == root.get())
-    });
+    let status = Memo::new(move |_| s.status.get().filter(|_| s.cwd.get() == root.get()));
     let changed = Memo::new(move |_| s.files.with(|f| f.as_ref().map(Vec::len)));
 
     view! {
@@ -121,7 +126,7 @@ pub fn ProjectHome(id: String) -> impl IntoView {
                 let eyebrow = {
                     let r = paths::tilde(&p.project_root_path);
                     move || {
-                        let mut parts = vec![format!("Project · {}:{r}", host())];
+                        let mut parts = vec![format!("{} · {}:{r}", tr("proj.eyebrow"), host())];
                         if let Some(b) = status.get().and_then(|s| s.current_branch) {
                             parts.push(b);
                         }
@@ -133,11 +138,20 @@ pub fn ProjectHome(id: String) -> impl IntoView {
                         <span class="t-label">{eyebrow}</span>
                         <span class="t-display home-title">{name}</span>
                         <div class="phome-actions">
-                            <Button label="New session" kind=ButtonKind::Primary icon=Ico::Plus on_press=act(Act::NewSession) />
-                            <Button label="Files" icon=Ico::Files on_press=act(Act::Files) />
-                            <Button label="New terminal" icon=Ico::SquareTerminal on_press=act(Act::NewTerminal) />
-                            <Button label="Source control" icon=Ico::GitBranch on_press=act(Act::Scm) />
-                            <Button label="Scripts" icon=Ico::Play on_press=act(Act::Scripts) />
+                            <Button label=Signal::derive(|| tr("proj.new_session").to_owned()) kind=ButtonKind::Primary icon=Ico::Plus on_press=act(Act::NewSession) />
+                            <Button label=Signal::derive(|| tr("proj.files").to_owned()) icon=Ico::Files on_press=act(Act::Files) />
+                            <Button label=Signal::derive(|| tr("proj.new_terminal").to_owned()) icon=Ico::SquareTerminal on_press=act(Act::NewTerminal) />
+                            <Button label=Signal::derive(|| tr("proj.scm").to_owned()) icon=Ico::GitBranch on_press=act(Act::Scm) />
+                            <Button label=Signal::derive(|| tr("proj.scripts").to_owned()) icon=Ico::Play on_press=act(Act::Scripts) />
+                            <button
+                                class="icon-btn phome-more"
+                                aria-label=move || tr("proj.more")
+                                title=move || tr("proj.more")
+                                on:click=move |ev| more_at.set(Some(menus_mod::below(&ev, true, 240.0)))
+                            >
+                                <Icon ico=Ico::MoreHorizontal size=15.0 />
+                            </button>
+                            <PopMenu at=more_at entries=more width=240.0 />
                         </div>
                     </div>
                 }
@@ -145,12 +159,12 @@ pub fn ProjectHome(id: String) -> impl IntoView {
             <div class="home-body phome-body" class:phone=move || app.viewport.phone()>
                 <div class="phome-grid">
                     <button class="phome-card cut flip" style="--c:12px" on:click=move |_| go(Act::Files)>
-                        <span class="phome-card-h"><Icon ico=Ico::Files size=15.0 class="cyan2" /><span class="t-label">"Files"</span></span>
+                        <span class="phome-card-h"><Icon ico=Ico::Files size=15.0 class="cyan2" /><span class="t-label">{move || tr("proj.files")}</span></span>
                         <div class="phome-files">
                             {move || match top.get() {
-                                None => view! { <span class="phome-faint">"Loading…"</span> }.into_any(),
+                                None => view! { <span class="phome-faint">{tr("proj.loading")}</span> }.into_any(),
                                 Some(Err(e)) => view! { <span class="phome-faint">{e}</span> }.into_any(),
-                                Some(Ok(list)) if list.is_empty() => view! { <span class="phome-faint">"Empty folder"</span> }.into_any(),
+                                Some(Ok(list)) if list.is_empty() => view! { <span class="phome-faint">{tr("proj.empty_folder")}</span> }.into_any(),
                                 Some(Ok(list)) => list.into_iter().take(8).map(|e| {
                                     let dir = e.is_dir();
                                     view! {
@@ -164,11 +178,11 @@ pub fn ProjectHome(id: String) -> impl IntoView {
                         </div>
                     </button>
                     <button class="phome-card cut flip" style="--c:12px" on:click=move |_| go(Act::NewTerminal)>
-                        <span class="phome-card-h"><Icon ico=Ico::SquareTerminal size=15.0 class="cyan2" /><span class="t-label">"Terminals"</span></span>
+                        <span class="phome-card-h"><Icon ico=Ico::SquareTerminal size=15.0 class="cyan2" /><span class="t-label">{move || tr("tool.terminals")}</span></span>
                         {move || {
                             let list = terms.get();
                             if list.is_empty() {
-                                view! { <span class="phome-faint">"None open. Start one in the project root."</span> }.into_any()
+                                view! { <span class="phome-faint">{tr("proj.no_terminals")}</span> }.into_any()
                             } else {
                                 list.into_iter().map(|x| {
                                     let tid = x.id.clone();
@@ -185,37 +199,37 @@ pub fn ProjectHome(id: String) -> impl IntoView {
                         }}
                     </button>
                     <button class="phome-card cut flip" style="--c:12px" on:click=move |_| go(Act::Scm)>
-                        <span class="phome-card-h"><Icon ico=Ico::GitBranch size=15.0 class="cyan2" /><span class="t-label">"Source control"</span></span>
+                        <span class="phome-card-h"><Icon ico=Ico::GitBranch size=15.0 class="cyan2" /><span class="t-label">{move || tr("proj.scm")}</span></span>
                         {move || match status.get() {
-                            None => view! { <span class="phome-faint">"Checking…"</span> }.into_any(),
-                            Some(st) if !st.is_git => view! { <span class="phome-faint">"Not a Git repository"</span> }.into_any(),
+                            None => view! { <span class="phome-faint">{tr("proj.checking")}</span> }.into_any(),
+                            Some(st) if !st.is_git => view! { <span class="phome-faint">{tr("proj.not_git")}</span> }.into_any(),
                             Some(st) => {
                                 let n = changed.get().unwrap_or(0);
                                 let ab = st.ahead_behind.map(|a| format!(" · ↑{} ↓{}", a.ahead, a.behind)).unwrap_or_default();
                                 view! {
                                     <span class="phome-scm t-mono">
-                                        {st.current_branch.unwrap_or_else(|| "detached".into())}
-                                        <span class="phome-faint">{format!(" · {n} changed{ab}")}</span>
+                                        {st.current_branch.unwrap_or_else(|| tr("proj.detached").into())}
+                                        <span class="phome-faint">{format!(" · {}{ab}", t_with("proj.changed", &[("n", &n.to_string())]))}</span>
                                     </span>
                                 }.into_any()
                             }
                         }}
                     </button>
                     <div class="phome-card cut flip" style="--c:12px">
-                        <span class="phome-card-h"><Icon ico=Ico::MessageSquare size=15.0 class="cyan2" /><span class="t-label">"Sessions"</span></span>
+                        <span class="phome-card-h"><Icon ico=Ico::MessageSquare size=15.0 class="cyan2" /><span class="t-label">{move || tr("tool.sessions")}</span></span>
                         {move || {
                             let list = sessions.get();
                             if list.is_empty() {
                                 view! {
                                     <span class="phome-none">
-                                        <span class="phome-faint">"None yet."</span>
-                                        <Button label="Start one" icon=Ico::Plus on_press=act(Act::NewSession) />
+                                        <span class="phome-faint">{tr("proj.none_yet")}</span>
+                                        <Button label=Signal::derive(|| tr("proj.start_one").to_owned()) icon=Ico::Plus on_press=act(Act::NewSession) />
                                     </span>
                                 }.into_any()
                             } else {
                                 list.into_iter().take(6).map(|s| {
                                     let sid = s.agent.id.clone();
-                                    let title = s.agent.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "Untitled".into());
+                                    let title = s.agent.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| tr("proj.untitled").into());
                                     view! {
                                         <button class="phome-file" on:click=move |_| app.ui.open_chat(sid.clone())>
                                             <Icon ico=Ico::MessageSquare size=13.0 class="faint" />{title}

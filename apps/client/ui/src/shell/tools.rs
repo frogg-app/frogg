@@ -288,7 +288,9 @@ mod tests {
     fn moves_stay_in_group_and_clamp() {
         let o = move_in_order(&[], Tool::Search, -1);
         assert_eq!(&o[..3], ["projects", "search", "sessions"]);
-        assert_eq!(move_in_order(&o, Tool::Search, -1), o);
+        let top = move_in_order(&o, Tool::Search, -1);
+        assert_eq!(&top[..3], ["search", "projects", "sessions"]);
+        assert_eq!(move_in_order(&top, Tool::Search, -1), top);
         let g = arrange(&move_in_order(&[], Tool::Tasks, 1), &[]);
         assert_eq!(g[0].last().unwrap().id, Tool::Tasks);
         assert_eq!(g[1][0].id, Tool::Archive);

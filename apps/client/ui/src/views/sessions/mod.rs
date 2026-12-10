@@ -9,6 +9,7 @@ pub mod inbox;
 pub mod menus;
 pub mod merged;
 pub mod project_home;
+pub mod project_sheets;
 pub mod projects_view;
 pub mod sheets;
 pub mod summary;
@@ -600,25 +601,23 @@ fn model(needle: &str) -> Model {
     let mut empty_projects = Vec::new();
     if !chats && needle.is_empty() {
         let daemon = d.projects.get();
-        for p in projects::local::visible(active.as_deref(), &daemon) {
-            if scope != "all" && scope != p.project_id {
-                continue;
-            }
-            let has = groups.iter().any(|g| g.project_id.as_deref() == Some(&p.project_id))
+        let listed = projects::local::visible(active.as_deref(), &daemon);
+        let has = |id: &str| {
+            groups.iter().any(|g| g.project_id.as_deref() == Some(id))
                 || pool.iter().any(|x| {
-                    x.host.is_none() && menus::project_id_of(&x.s, &d).as_deref() == Some(&p.project_id)
-                });
-            if !has {
-                empty_projects.push(Group {
-                    key: format!("~empty:{}", p.project_id),
-                    label: p.name(),
-                    hint: None,
-                    list: Vec::new(),
-                    project: Some(p.name()),
-                    host: None,
-                    project_id: Some(p.project_id.clone()),
-                });
-            }
+                    x.host.is_none() && menus::project_id_of(&x.s, &d).as_deref() == Some(id)
+                })
+        };
+        for p in projects::sessionless(&listed, &scope, has) {
+            empty_projects.push(Group {
+                key: format!("~empty:{}", p.project_id),
+                label: p.name(),
+                hint: None,
+                list: Vec::new(),
+                project: Some(p.name()),
+                host: None,
+                project_id: Some(p.project_id.clone()),
+            });
         }
     }
     if prefs.group == "project" {
@@ -890,8 +889,8 @@ fn GroupView(
             <button class="srow-empty" on:click=move |_| if let Some(id) = pid.clone() {
                 crate::state::get().ui.open_project(id);
             }>
-                <span class="srow-empty-t">"No sessions yet"</span>
-                <span class="srow-empty-h">"Files, terminals and source control are ready"</span>
+                <span class="srow-empty-t">{move || crate::i18n::t("proj.no_sessions")}</span>
+                <span class="srow-empty-h">{move || crate::i18n::t("proj.no_sessions_hint")}</span>
             </button>
         }
     });
@@ -954,29 +953,13 @@ fn ProjectHead(
     count: usize,
     project_id: Option<String>,
 ) -> impl IntoView {
-    use project_home::Act;
     let at = RwSignal::new(None::<At>);
     let pid = StoredValue::new(project_id.clone());
     let entries = Signal::derive(move || {
-        let Some(p) = pid.get_value().and_then(|id| projects::project(&id)) else {
-            return Vec::new();
-        };
-        let act = |a: Act, p: &projects::Project| {
-            let p = p.clone();
-            move || project_home::run(a, &p)
-        };
-        let home = p.project_id.clone();
-        vec![
-            menus::Entry::Head(p.name()),
-            menus::Entry::item("New session", act(Act::NewSession, &p)).icon(Ico::Plus),
-            menus::Entry::item("New terminal", act(Act::NewTerminal, &p)).icon(Ico::SquareTerminal),
-            menus::Entry::item("Open files", act(Act::Files, &p)).icon(Ico::Files),
-            menus::Entry::item("Source control", act(Act::Scm, &p)).icon(Ico::GitBranch),
-            menus::Entry::item("Scripts", act(Act::Scripts, &p)).icon(Ico::Play),
-            menus::Entry::Sep,
-            menus::Entry::item("Project home", move || crate::state::get().ui.open_project(home.clone()))
-                .icon(Ico::House),
-        ]
+        pid.get_value()
+            .and_then(|id| projects::project(&id))
+            .map(|p| project_sheets::project_menu(&p, true))
+            .unwrap_or_default()
     });
     let open_home = move |_| {
         if let Some(id) = pid.get_value() {
@@ -991,7 +974,8 @@ fn ProjectHead(
             {has_id.then(|| view! {
                 <button
                     class="icon-btn proj-add"
-                    aria-label="Project actions"
+                    aria-label=move || crate::i18n::t("proj.actions")
+                    title=move || crate::i18n::t("proj.actions")
                     on:click=move |ev| { ev.stop_propagation(); at.set(Some(menus::below(&ev, true, 240.0))) }
                 >
                     <Icon ico=Ico::Plus size=14.0 />
@@ -1462,6 +1446,7 @@ mod tests {
             list: Vec::new(),
             project: None,
             host: None,
+            project_id: None,
         }
     }
 

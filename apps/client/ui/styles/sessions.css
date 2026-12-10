@@ -1947,3 +1947,37 @@ button.phome-card:hover {
   line-height: 1.5;
   margin-bottom: 6px;
 }
+
+/* Add project: host chips, mode switch, create preview. */
+.addproj-hosts {
+  flex-wrap: wrap;
+}
+.addproj-modes {
+  align-self: flex-start;
+}
+.addproj-preview {
+  font-size: calc(11.5px * var(--text-scale));
+  color: var(--cyan2);
+}
+.phome-more {
+  margin-left: auto;
+}
+
+/* Remove project. */
+.rmproj {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rmproj-name {
+  font-size: calc(16px * var(--text-scale));
+  color: var(--text);
+}
+.rmproj-body {
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+  margin-top: 6px;
+}
+.rmproj-files {
+  font-size: calc(12px * var(--text-scale));
+}

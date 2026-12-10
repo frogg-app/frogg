@@ -73,7 +73,12 @@ impl Tool {
     pub fn is_full(self) -> bool {
         matches!(
             self,
-            Tool::Projects | Tool::Usage | Tool::Storage | Tool::Plugins | Tool::Companion | Tool::Archive
+            Tool::Projects
+                | Tool::Usage
+                | Tool::Storage
+                | Tool::Plugins
+                | Tool::Companion
+                | Tool::Archive
         )
     }
 }

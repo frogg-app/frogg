@@ -5,14 +5,16 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use super::menus::{self, is_chat, project_id_of, At, Entry, PopMenu};
+use super::menus::{self, is_chat, project_id_of, At, PopMenu};
 use super::project_home::{run, Act};
+use super::project_sheets;
 use super::ProjectAvatar;
-use crate::components::{Button, ButtonKind, Ico, Icon, Sheet as Dialog, TextInput};
+use crate::components::{Button, ButtonKind, Ico, Icon};
+use crate::i18n::{t as tr, t_with};
 use crate::shell::panel_head::PanelHead;
 use crate::state::projects::{self, local, Project};
-use crate::state::sessions::{self as list, ago, paths, SessionExt, Sheet};
 use crate::state::scm::Status;
+use crate::state::sessions::{self as list, ago, paths, SessionExt, Sheet};
 use crate::state::terminals;
 use std::collections::HashMap;
 
@@ -37,7 +39,6 @@ pub fn ProjectsPanel() -> impl IntoView {
     let d = projects::get();
     let t = terminals::store();
     let q = RwSignal::new(String::new());
-    let renaming = RwSignal::new(None::<Project>);
     // Each root's Git status, fetched once per root (a project with no sessions has no checkout
     // on record, so the branch comes from here).
     let git = RwSignal::new(HashMap::<String, Status>::new());
@@ -65,7 +66,9 @@ pub fn ProjectsPanel() -> impl IntoView {
                 spawn_local(async move {
                     if let Ok(v) = c.get_checkout_status(&r).await {
                         let st: Status = serde_json::from_value(v).unwrap_or_default();
-                        git.update(|g| { g.insert(r, st); });
+                        git.update(|g| {
+                            g.insert(r, st);
+                        });
                     }
                 });
             }
@@ -82,7 +85,8 @@ pub fn ProjectsPanel() -> impl IntoView {
                 let mine: Vec<_> = sessions
                     .iter()
                     .filter(|s| {
-                        !is_chat(s, &d) && project_id_of(s, &d).as_deref() == Some(p.project_id.as_str())
+                        !is_chat(s, &d)
+                            && project_id_of(s, &d).as_deref() == Some(p.project_id.as_str())
                     })
                     .collect();
                 let (adds, dels) = ws
@@ -90,15 +94,21 @@ pub fn ProjectsPanel() -> impl IntoView {
                     .filter(|w| w.project_id.as_deref() == Some(p.project_id.as_str()))
                     .filter_map(|w| w.diff_stat)
                     .fold((0, 0), |(a, r), s| (a + s.additions, r + s.deletions));
-                let newest = mine.iter().max_by(|a, b| a.agent.updated_at.cmp(&b.agent.updated_at));
+                let newest = mine
+                    .iter()
+                    .max_by(|a, b| a.agent.updated_at.cmp(&b.agent.updated_at));
                 let st = gs.get(&p.project_root_path);
                 Card {
                     is_git: st.map(|s| s.is_git).unwrap_or_else(|| p.is_git()),
                     dirty: st.is_some_and(|s| s.is_dirty),
                     sessions: mine.len(),
                     working: mine.iter().filter(|s| s.agent.status == "running").count(),
-                    needs: mine.iter().any(|s| s.agent.requires_attention == Some(true)),
-                    branch: st.and_then(|s| s.current_branch.clone()).or_else(|| newest.and_then(|s| s.branch())),
+                    needs: mine
+                        .iter()
+                        .any(|s| s.agent.requires_attention == Some(true)),
+                    branch: st
+                        .and_then(|s| s.current_branch.clone())
+                        .or_else(|| newest.and_then(|s| s.branch())),
                     last: newest.map(|s| s.agent.updated_at.clone()),
                     adds,
                     dels,
@@ -130,43 +140,42 @@ pub fn ProjectsPanel() -> impl IntoView {
 
     view! {
         <div class="panel pn pj">
-            <PanelHead title="Projects" />
+            <PanelHead title=tr("tool.projects") />
             <div class="pj-bar">
                 <div class="pn-search-box pj-filter cut" style="--c:6px">
                     <Icon ico=Ico::Search size=13.0 class="faint" />
                     <input
                         class="pn-search-input"
-                        placeholder="Filter by name or path"
+                        placeholder=move || tr("proj.filter")
                         prop:value=move || q.get()
                         on:input=move |e| q.set(event_target_value(&e))
                     />
                 </div>
                 <HostFilter />
                 <span class="spacer"></span>
-                <Button label="Add project" kind=ButtonKind::Primary icon=Ico::FolderPlus on_press=add />
+                <Button label=Signal::derive(|| tr("proj.add").to_owned()) kind=ButtonKind::Primary icon=Ico::FolderPlus on_press=add />
             </div>
             <div class="panel-scroll pj-scroll">
                 {move || {
                     let total = cards.with(Vec::len);
                     let list = shown.get();
                     if !d.loaded.get() && total == 0 {
-                        view! { <span class="t-label pj-pad">"loading…"</span> }.into_any()
+                        view! { <span class="t-label pj-pad">{tr("proj.loading")}</span> }.into_any()
                     } else if total == 0 {
                         view! { <Empty host=Signal::derive(host_name) add=add /> }.into_any()
                     } else if list.is_empty() {
-                        view! { <span class="faint pj-pad">"No project matches."</span> }.into_any()
+                        view! { <span class="faint pj-pad">{tr("proj.no_match")}</span> }.into_any()
                     } else {
                         view! {
                             <div class="pj-grid">
                                 {list.into_iter().enumerate().map(|(i, c)| {
-                                    view! { <ProjectCard card=c index=i host=Signal::derive(host_name) renaming=renaming /> }
+                                    view! { <ProjectCard card=c index=i host=Signal::derive(host_name) /> }
                                 }).collect_view()}
                             </div>
                         }.into_any()
                     }
                 }}
             </div>
-            <RenameProject renaming=renaming />
         </div>
     }
 }
@@ -177,7 +186,7 @@ pub fn ProjectsPanel() -> impl IntoView {
 fn HostFilter() -> impl IntoView {
     let app = crate::state::get();
     view! {
-        <div class="pj-hosts" role="tablist" aria-label="Host">
+        <div class="pj-hosts" role="tablist" aria-label=move || tr("proj.add.host")>
             {move || {
                 let active = app.active_host();
                 app.hosts.hosts.get().into_iter().map(|h| {
@@ -203,12 +212,7 @@ fn HostFilter() -> impl IntoView {
 }
 
 #[component]
-fn ProjectCard(
-    card: Card,
-    index: usize,
-    host: Signal<String>,
-    renaming: RwSignal<Option<Project>>,
-) -> impl IntoView {
+fn ProjectCard(card: Card, index: usize, host: Signal<String>) -> impl IntoView {
     let app = crate::state::get();
     let t = terminals::store();
     let p = StoredValue::new(card.project.clone());
@@ -216,35 +220,21 @@ fn ProjectCard(
     let terms = Memo::new(move |_| t.groups.with(|g| g.get(&root).map(Vec::len).unwrap_or(0)));
     let go = move |a: Act| run(a, &p.get_value());
     let at = RwSignal::new(None::<At>);
-    let entries = Signal::derive(move || {
-        let p = p.get_value();
-        let r = p.clone();
-        let x = p.clone();
-        vec![
-            Entry::Head(p.name()),
-            Entry::item("Rename…", move || renaming.set(Some(r.clone()))).icon(Ico::Pencil),
-            Entry::item("Scripts", move || run(Act::Scripts, &x)).icon(Ico::Play),
-            Entry::Sep,
-            Entry::item("Remove from list", move || {
-                if let Some(h) = app.active_host() {
-                    local::hide(&h, &p.project_root_path, true);
-                }
-            })
-            .icon(Ico::EyeOff)
-            .danger(),
-        ]
-    });
+    let entries = Signal::derive(move || project_sheets::project_menu(&p.get_value(), false));
     let open = move |_| app.ui.open_project(p.get_value().project_id);
     let name = card.project.name();
     let path = paths::tilde(&card.project.project_root_path);
     let state = if card.needs {
-        ("pj-state needs", "Ready to review".to_string())
+        ("pj-state needs", tr("proj.state.review").to_string())
     } else if card.working > 0 {
-        ("pj-state working", format!("{} working", card.working))
+        (
+            "pj-state working",
+            t_with("proj.state.working", &[("n", &card.working.to_string())]),
+        )
     } else if card.sessions > 0 {
-        ("pj-state idle", "Idle".to_string())
+        ("pj-state idle", tr("proj.state.idle").to_string())
     } else {
-        ("pj-state none", "No sessions".to_string())
+        ("pj-state none", tr("proj.state.none").to_string())
     };
     let git = card.is_git || card.branch.is_some();
     let dirty = card.dirty;
@@ -253,8 +243,8 @@ fn ProjectCard(
         view! {
             <button
                 class="icon-btn pj-q"
-                aria-label=label
-                title=label
+                aria-label=move || tr(label)
+                title=move || tr(label)
                 on:click=move |ev| { ev.stop_propagation(); go(a) }
             >
                 <Icon ico=ico size=14.0 />
@@ -283,43 +273,43 @@ fn ProjectCard(
                     {match (&card.branch, git) {
                         (Some(b), _) => b.clone(),
                         (None, true) => "git".into(),
-                        (None, false) => "not a repo".into(),
+                        (None, false) => tr("proj.not_repo").into(),
                     }}
                     {match changes {
                         Some((a, r)) => view! {
                             <span class="pj-diff"><span class="mint">{format!("+{a}")}</span><span class="coral">{format!("−{r}")}</span></span>
                         }.into_any(),
-                        None if git && dirty => view! { <span class="pj-diff amber">"· changes"</span> }.into_any(),
-                        None if git => view! { <span class="pj-diff faint">"· clean"</span> }.into_any(),
+                        None if git && dirty => view! { <span class="pj-diff amber">{format!("· {}", tr("proj.changes"))}</span> }.into_any(),
+                        None if git => view! { <span class="pj-diff faint">{format!("· {}", tr("proj.clean"))}</span> }.into_any(),
                         None => ().into_any(),
                     }}
                 </span>
                 <span class="pj-fact">
                     <Icon ico=Ico::MessageSquare size=12.0 class="faint" />
-                    {format!("{} session{}", card.sessions, if card.sessions == 1 { "" } else { "s" })}
+                    {t_with(if card.sessions == 1 { "proj.sessions_one" } else { "proj.sessions_n" }, &[("n", &card.sessions.to_string())])}
                 </span>
                 <span class="pj-fact">
                     <Icon ico=Ico::SquareTerminal size=12.0 class="faint" />
-                    {move || { let n = terms.get(); format!("{n} terminal{}", if n == 1 { "" } else { "s" }) }}
+                    {move || { let n = terms.get(); t_with(if n == 1 { "proj.terminals_one" } else { "proj.terminals_n" }, &[("n", &n.to_string())]) }}
                 </span>
                 <span class="pj-fact pj-last">
-                    {card.last.as_deref().map(ago).filter(|s| !s.is_empty()).map(|s| format!("active {s}")).unwrap_or_else(|| "no activity yet".into())}
+                    {card.last.as_deref().map(ago).filter(|s| !s.is_empty()).map(|s| t_with("proj.active", &[("ago", &s)])).unwrap_or_else(|| tr("proj.no_activity").into())}
                 </span>
             </div>
             <div class="pj-actions">
                 <Button
-                    label="New session"
+                    label=Signal::derive(|| tr("proj.new_session").to_owned())
                     icon=Ico::Plus
                     on_press=Callback::new(move |_: ()| go(Act::NewSession))
                 />
                 <span class="spacer"></span>
-                {quick(Ico::Files, "Files", Act::Files)}
-                {quick(Ico::SquareTerminal, "New terminal", Act::NewTerminal)}
-                {quick(Ico::GitBranch, "Source control", Act::Scm)}
+                {quick(Ico::Files, "proj.files", Act::Files)}
+                {quick(Ico::SquareTerminal, "proj.new_terminal", Act::NewTerminal)}
+                {quick(Ico::GitBranch, "proj.scm", Act::Scm)}
                 <button
                     class="icon-btn pj-q"
-                    aria-label="More"
-                    title="More"
+                    aria-label=move || tr("proj.more")
+                    title=move || tr("proj.more")
                     on:click=move |ev| { ev.stop_propagation(); at.set(Some(menus::below(&ev, true, 220.0))) }
                 >
                     <Icon ico=Ico::MoreHorizontal size=14.0 />
@@ -335,50 +325,11 @@ fn Empty(host: Signal<String>, add: Callback<()>) -> impl IntoView {
     view! {
         <div class="pj-empty">
             <span class="pj-empty-ico cut" style="--c:10px"><Icon ico=Ico::FolderPlus size=22.0 class="cyan2" /></span>
-            <span class="t-display pj-empty-t">"No projects yet"</span>
+            <span class="t-display pj-empty-t">{move || tr("proj.empty.title")}</span>
             <span class="faint pj-empty-s">
-                {move || format!("Add a folder on {} to browse its files, open terminals and use source control. Sessions are optional; no provider needed.", host.get())}
+                {move || t_with("proj.empty.body", &[("host", &host.get())])}
             </span>
-            <Button label="Add project" kind=ButtonKind::Primary icon=Ico::FolderPlus on_press=add />
+            <Button label=Signal::derive(|| tr("proj.add").to_owned()) kind=ButtonKind::Primary icon=Ico::FolderPlus on_press=add />
         </div>
-    }
-}
-
-#[component]
-fn RenameProject(renaming: RwSignal<Option<Project>>) -> impl IntoView {
-    let open = Signal::derive(move || renaming.with(Option::is_some));
-    let name = RwSignal::new(String::new());
-    let err = RwSignal::new(None::<String>);
-    Effect::new(move |_| {
-        if let Some(p) = renaming.get() {
-            name.set(p.name());
-            err.set(None);
-        }
-    });
-    let save = move || {
-        let Some(p) = renaming.get_untracked() else {
-            return;
-        };
-        let n = name.get_untracked();
-        spawn_local(async move {
-            let r = match projects::need() {
-                Ok(c) => projects::rename_project(&c, &p.project_id, &n).await,
-                Err(e) => Err(e),
-            };
-            match r {
-                Ok(()) => renaming.set(None),
-                Err(e) => err.set(Some(e)),
-            }
-        });
-    };
-    view! {
-        <Dialog open=open on_close=Callback::new(move |_| renaming.set(None)) title="Rename project".to_string()>
-            <TextInput value=name placeholder="Project name (empty resets)" autofocus=true on_enter=Callback::new(move |_| save()) />
-            {move || err.get().map(|e| view! { <span class="coral t-mono">{e}</span> })}
-            <div class="sheet-actions">
-                <Button label="Cancel" on_press=Callback::new(move |_| renaming.set(None)) />
-                <Button label="Rename" kind=ButtonKind::Primary on_press=Callback::new(move |_| save()) />
-            </div>
-        </Dialog>
     }
 }
