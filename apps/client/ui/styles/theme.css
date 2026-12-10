@@ -97,6 +97,37 @@
   color-scheme: dark;
 }
 
+/* ---- Spacing scale (contract v2): the base rhythm, set by `data-density` (the theme's default
+   density unless the user picked one). Components read these instead of fixed paddings. ---- */
+:root {
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 8px;
+  --sp-4: 12px;
+  --sp-5: 16px;
+  --sp-6: 24px;
+  --row-h: 32px;
+  /* Layout widths; `theme::apply_layout` writes the active layout's values. */
+  --rail-w: 58px;
+  --side-w: 340px;
+  --tl-w: 860px;
+  --tl-gutter: 24px;
+}
+:root[data-density="compact"] {
+  --sp-3: 6px;
+  --sp-4: 10px;
+  --sp-5: 12px;
+  --sp-6: 18px;
+  --row-h: 28px;
+}
+:root[data-density="airy"] {
+  --sp-3: 10px;
+  --sp-4: 14px;
+  --sp-5: 20px;
+  --sp-6: 30px;
+  --row-h: 36px;
+}
+
 /* ---- Rounded corners: a theme with `corners: round` turns every cut shape into a rounded one.
    The fill keeps its layer (clip-path flattens to a rectangle via --cut-k 0); the stroke ring
    becomes a plain border following the radius. ---- */

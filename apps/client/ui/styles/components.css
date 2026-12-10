@@ -664,6 +664,19 @@
 .floating.up {
   transform-origin: bottom;
 }
+/* `Floating sheet_on_phone`: docks to the bottom edge on phones. */
+.floating-catch.sheet-scrim {
+  background: var(--scrim);
+}
+.floating.as-sheet {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: none;
+  max-height: 70vh;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-radius: var(--r-menu) var(--r-menu) 0 0;
+}
 .menu-item,
 .opt {
   width: 100%;
@@ -683,6 +696,74 @@
 }
 .menu-label {
   flex: 1;
+}
+/* ---- MenuList / MenuRow / ListRow (menu_list.rs) ---- */
+.mrow-ico {
+  display: inline-flex;
+  flex: none;
+}
+.mrow-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mrow-desc {
+  color: var(--faint);
+  font-size: calc(11.5px * var(--text-scale));
+}
+.lrow {
+  text-align: left;
+}
+.lrow-lead {
+  flex: none;
+}
+.lrow-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Phone tool menu rows (phone_tabs.rs): chamfer sizes live here, not in Rust. */
+.tm-row.cut {
+  --c: 10px;
+}
+.tm-icon.cut {
+  --c: 6px;
+}
+.menu-keys {
+  display: none;
+  gap: 14px;
+  padding: 7px 12px;
+  border-top: var(--bw) solid var(--line);
+  color: var(--faint);
+  font-size: calc(11px * var(--text-scale));
+}
+.menu-keys kbd {
+  font: inherit;
+  margin-right: 2px;
+  padding: 0 4px;
+  border: var(--bw) solid var(--line2);
+  border-radius: var(--r-chip);
+}
+/* data-menu: plain hides hints and descriptions; grouped adds the key footer. with-hints is
+   the Bracket default and today's look. */
+:root[data-menu="plain"] .mlist .menu-hint,
+:root[data-menu="plain"] .mlist .mrow-desc {
+  display: none;
+}
+:root[data-menu="grouped"] .menu-keys {
+  display: flex;
+}
+/* data-row-hover: bar (default) keeps each row's own hover; wash tints; none removes it. */
+:root[data-row-hover="wash"] .mrow:hover,
+:root[data-row-hover="wash"] .lrow:hover {
+  background: var(--cyan-wash);
+}
+:root[data-row-hover="none"] .mrow:hover,
+:root[data-row-hover="none"] .lrow:hover {
+  background: none;
 }
 .menu-hint {
   font-size: calc(11px * var(--text-scale));
@@ -924,4 +1005,40 @@
   padding: 8px 12px;
   color: var(--faint);
   font-size: calc(11.5px * var(--text-scale));
+}
+
+/* ---- Select variants (contract v2). Defaults (data-select="chip", data-select-menu="list",
+   data-menu="with-hints") are the look above; the rest only apply under their attribute. ---- */
+.select-menu .opt-head {
+  display: none;
+}
+:root[data-menu="grouped"] .select-menu .opt-head {
+  display: block;
+  padding: 8px 12px 4px;
+  color: var(--faint);
+}
+:root[data-select="field"] .select.chip {
+  padding: 6px 10px;
+  background: var(--panel);
+  border: var(--bw) solid var(--line2);
+}
+:root[data-select="inline-text"] .select.chip {
+  padding: 2px 4px;
+  background: none;
+}
+:root[data-select="inline-text"] .select.chip:hover {
+  background: var(--wash2);
+}
+/* cards: title over description, roomier, UI font for the title. */
+:root[data-select-menu="cards"] .model-menu .opt {
+  align-items: flex-start;
+  padding: 9px 12px;
+}
+:root[data-select-menu="cards"] .model-menu .menu-label {
+  font-family: inherit;
+  font-weight: 600;
+}
+:root[data-select-menu="cards"] .model-menu .mrow-desc {
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.35;
 }

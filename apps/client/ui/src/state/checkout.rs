@@ -76,7 +76,7 @@ pub fn online() -> bool {
 /// Builds a store under its own root owner, so its signals live for the whole app rather than
 /// for the panel that first asked for it. `on_host_switch` runs whenever the active host changes.
 pub fn detached<T: Copy + 'static>(build: impl FnOnce() -> T, on_host_switch: fn(T)) -> T {
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let store = owner.with(|| {
         let store = build();
         let app = get();

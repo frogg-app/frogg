@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 use super::provider_label;
 use super::session_state::{self as ops, ends_at_clean_cut, has_feature, OpText};
 use crate::components::{
-    Button, ButtonKind, Floating, Ico, Icon, Select, SelectOption, Sheet as Dialog,
+    Button, ButtonKind, Check, Floating, Ico, Icon, MenuHead, MenuList, MenuRow, MenuSep,
+    ModelPicker, SelectOption, Sheet as Dialog,
 };
 use crate::state::timeline::Entry;
 use crate::state::Session;
@@ -95,28 +96,25 @@ enum Row {
 fn chip_menu(open: RwSignal<bool>, rows: Signal<Vec<Row>>, width: u32) -> impl IntoView {
     view! {
         <Floating open=open on_close=Callback::new(move |_| open.set(false)) up=true class="menu chip-menu">
-            <div style=format!("width:{width}px")>
+            <MenuList class="chip-menu-list" style=format!("width:{width}px")>
                 {move || rows.get().into_iter().map(|r| match r {
-                    Row::Head(t) => view! { <div class="t-label chip-menu-head">{t}</div> }.into_any(),
-                    Row::Sep => view! { <div class="chip-menu-sep"></div> }.into_any(),
+                    Row::Head(t) => view! { <MenuHead text=t class="chip-menu-head" /> }.into_any(),
+                    Row::Sep => view! { <MenuSep class="chip-menu-sep" /> }.into_any(),
                     Row::Item { label, hint, on, disabled, run } => view! {
-                        <button
-                            class="menu-item"
-                            class:on=on
-                            class:disabled=disabled
+                        <MenuRow
+                            title=label
+                            hint=hint
+                            check=Check::Lead
+                            selected=on
                             disabled=disabled
-                            on:click=move |_| {
+                            on_press=Callback::new(move |_| {
                                 open.set(false);
                                 if let Some(r) = run { r.run(()) }
-                            }
-                        >
-                            <span class="chip-check">{on.then(|| view! { <Icon ico=Ico::Check size=12.0 /> })}</span>
-                            <span class="menu-label">{label}</span>
-                            {hint.map(|h| view! { <span class="t-mono menu-hint">{h}</span> })}
-                        </button>
+                            })
+                        />
                     }.into_any(),
                 }).collect_view()}
-            </div>
+            </MenuList>
         </Floating>
     }
 }
@@ -298,7 +296,7 @@ fn SwitchDialog(
             <div class="chip-field">
                 <span class="t-label">"Model"</span>
                 {move || target.get().map(|t| view! {
-                    <Select options=t.models value=model on_change=Callback::new(move |v| model.set(v)) mono=true />
+                    <ModelPicker groups=vec![(t.label, t.models)] value=model on_change=Callback::new(move |v| model.set(v)) />
                 })}
             </div>
             <div class="sheet-actions">

@@ -3,6 +3,7 @@
 
 use frogg_render::Markdown;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use serde_json::Value;
 
 use super::queued::QueuedRows;
@@ -91,6 +92,165 @@ mod link_tests {
     }
 }
 
+/// Each turn's closing reply: `(reply uid, the prompt that started its turn)`, oldest first.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ReplyTurns {
+    pub ends: Vec<(u64, Option<String>)>,
+}
+
+impl ReplyTurns {
+    fn find(&self, uid: u64) -> Option<&(u64, Option<String>)> {
+        self.ends.iter().find(|(u, _)| *u == uid)
+    }
+
+    fn is_last(&self, uid: u64) -> bool {
+        self.ends.last().is_some_and(|(u, _)| *u == uid)
+    }
+}
+
+/// The closing reply of each turn from `(uid, kind, text)` rows: the last assistant message
+/// before the next user message, with that turn's prompt.
+pub fn reply_turns(rows: impl Iterator<Item = (u64, String, String)>) -> ReplyTurns {
+    let mut ends = Vec::new();
+    let mut prompt: Option<String> = None;
+    let mut last: Option<u64> = None;
+    for (uid, kind, text) in rows {
+        match kind.as_str() {
+            "user_message" => {
+                if let Some(u) = last.take() {
+                    ends.push((u, prompt.clone()));
+                }
+                prompt = Some(text).filter(|t| !t.trim().is_empty());
+            }
+            "assistant_message" => last = Some(uid),
+            _ => {}
+        }
+    }
+    if let Some(u) = last {
+        ends.push((u, prompt));
+    }
+    ReplyTurns { ends }
+}
+
+/// What the reply actions need from the chat (provided by `Chat`, absent in sub-work views).
+#[derive(Clone, Copy)]
+pub struct ReplyActs {
+    pub agent_id: StoredValue<String>,
+    pub turns: Memo<ReplyTurns>,
+    pub idle: Signal<bool>,
+}
+
+/// Copy and Retry under a turn's reply. Bracket themes show them on hover; themes without the
+/// author head (`data-author="none"`) always (CSS).
+#[component]
+fn ReplyActions(uid: u64, text: Signal<String>, acts: ReplyActs) -> impl IntoView {
+    let end = Memo::new(move |_| acts.turns.with(|t| t.find(uid).is_some()));
+    let retry = Memo::new(move |_| {
+        if !acts.idle.get() {
+            return None;
+        }
+        acts.turns
+            .with(|t| {
+                t.is_last(uid)
+                    .then(|| t.find(uid).and_then(|(_, p)| p.clone()))
+            })
+            .flatten()
+    });
+    let copied = RwSignal::new(false);
+    let copy = move |_| {
+        let t = text.get_untracked();
+        spawn_local(async move {
+            match crate::native::clipboard_write(&t).await {
+                Ok(()) => {
+                    copied.set(true);
+                    set_timeout(
+                        move || {
+                            let _ = copied.try_set(false);
+                        },
+                        std::time::Duration::from_millis(1400),
+                    );
+                }
+                Err(e) => super::toast_err("Could not copy the reply", e),
+            }
+        });
+    };
+    let busy = RwSignal::new(false);
+    let do_retry = move |_| {
+        let Some(prompt) = retry.get_untracked() else {
+            return;
+        };
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let agent = acts.agent_id.get_value();
+        spawn_local(async move {
+            if let Err(e) = super::composer::send(&agent, &prompt, &[]).await {
+                super::toast_err("Could not retry", e);
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    view! {
+        <Show when=move || end.get()>
+            <div class="tl-reply-acts">
+                <button
+                    class="icon-btn tl-act"
+                    aria-label="Copy reply"
+                    title=move || if copied.get() { "Copied" } else { "Copy reply" }
+                    on:click=copy
+                >
+                    <Icon ico=Signal::derive(move || if copied.get() { Ico::Check } else { Ico::Copy }) size=14.0 />
+                </button>
+                {move || retry.get().is_some().then(|| view! {
+                    <button
+                        class="icon-btn tl-act"
+                        aria-label="Retry"
+                        title="Retry"
+                        disabled=move || busy.get()
+                        on:click=do_retry
+                    >
+                        <Icon ico=Ico::RotateCcw size=14.0 />
+                    </button>
+                })}
+            </div>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::reply_turns;
+
+    fn r(uid: u64, kind: &str, text: &str) -> (u64, String, String) {
+        (uid, kind.to_owned(), text.to_owned())
+    }
+
+    #[test]
+    fn closing_reply_of_each_turn_with_its_prompt() {
+        let t = reply_turns(
+            vec![
+                r(1, "user_message", "first"),
+                r(2, "assistant_message", "a"),
+                r(3, "tool_call", ""),
+                r(4, "assistant_message", "b"),
+                r(5, "user_message", "second"),
+                r(6, "reasoning", ""),
+                r(7, "assistant_message", "c"),
+                r(8, "tool_call", ""),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            t.ends,
+            vec![(4, Some("first".into())), (7, Some("second".into()))]
+        );
+        assert!(t.is_last(7) && !t.is_last(4));
+        let none = reply_turns(vec![r(1, "user_message", "x")].into_iter());
+        assert!(none.ends.is_empty());
+    }
+}
+
 #[component]
 pub fn TimelineItem(
     entry: ArcRwSignal<Entry>,
@@ -129,6 +289,9 @@ pub fn TimelineItem(
                     <span class="tl-who">{move || provider.get()}</span>
                 </div>
                 <RevealReply text=text streaming=streaming on_link=on_link() />
+                {uid.zip(use_context::<ReplyActs>()).map(|(uid, acts)| view! {
+                    <ReplyActions uid=uid text=text acts=acts />
+                })}
             </div>
         }
         .into_any(),

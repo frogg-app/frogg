@@ -758,7 +758,7 @@ pub fn updates() -> leptos::prelude::RwSignal<Option<UpdateState>> {
         return s;
     }
     // A root owner of its own: the first reader may be a page that unmounts.
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| RwSignal::new(None::<UpdateState>));
     std::mem::forget(owner);
     UPDATES.with(|u| u.set(Some(s)));

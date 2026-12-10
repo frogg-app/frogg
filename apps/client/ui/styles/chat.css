@@ -101,8 +101,8 @@
   overflow-anchor: none;
 }
 .chat-body {
-  padding: 18px 24px;
-  max-width: 860px;
+  padding: 18px var(--tl-gutter);
+  max-width: var(--tl-w);
   width: 100%;
   margin: 0 auto;
   display: flex;
@@ -974,9 +974,9 @@
   flex-direction: column;
   gap: 6px;
   width: 100%;
-  max-width: 860px;
+  max-width: var(--tl-w);
   align-self: center;
-  padding: 14px 24px 12px;
+  padding: 14px var(--tl-gutter) 12px;
   border-bottom: var(--bw) solid var(--line);
 }
 .subdetail-kind {

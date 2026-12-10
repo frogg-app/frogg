@@ -47,19 +47,7 @@ pub fn Toggle(
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] label: String,
 ) -> impl IntoView {
-    view! {
-        <button
-            class="toggle"
-            class:on=move || value.get()
-            role="switch"
-            aria-checked=move || value.get().to_string()
-            aria-label=label
-            disabled=move || disabled.get()
-            on:click=move |_| on_change.run(!value.get_untracked())
-        >
-            <span class="toggle-knob"></span>
-        </button>
-    }
+    view! { <crate::components::Switch value=value on_change=on_change disabled=disabled aria_label=label /> }
 }
 
 /// A toggle bound to a boolean device pref.

@@ -122,7 +122,7 @@ pub fn store() -> RwSignal<Store> {
     if let Some(s) = STORE.with(Cell::get) {
         return s;
     }
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| RwSignal::new(Store::default()));
     std::mem::forget(owner);
     STORE.with(|c| c.set(Some(s)));

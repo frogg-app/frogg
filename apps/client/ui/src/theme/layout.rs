@@ -1,11 +1,9 @@
-//! Layout breakpoints (ui-next `theme/layout.ts`, `tokens.ts` `bp`): phone < 700 ≤ tablet < 1100 ≤ desktop.
+//! Layout breakpoints (ui-next `theme/layout.ts`, `tokens.ts` `bp`): phone < 700 ≤ tablet < 1100 ≤
+//! desktop by default; the active layout (`theme::layouts`) may move them.
 
 use leptos::prelude::*;
 
-pub const TABLET: f64 = 700.0;
-pub const DESKTOP: f64 = 1100.0;
-/// At or above this width the side panel sits beside the main pane instead of over it.
-pub const DOCKED: f64 = 900.0;
+use super::layouts::Breakpoints;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormFactor {
@@ -15,10 +13,10 @@ pub enum FormFactor {
 }
 
 impl FormFactor {
-    pub fn of(width: f64) -> Self {
-        if width < TABLET {
+    pub fn of(width: f64, bp: Breakpoints) -> Self {
+        if width < bp.tablet {
             Self::Phone
-        } else if width < DESKTOP {
+        } else if width < bp.desktop {
             Self::Tablet
         } else {
             Self::Desktop
@@ -31,6 +29,8 @@ impl FormFactor {
 pub struct Viewport {
     pub width: RwSignal<f64>,
     pub height: RwSignal<f64>,
+    /// From the active layout (`state::look` keeps it current).
+    pub bp: RwSignal<Breakpoints>,
     pub form_factor: Memo<FormFactor>,
     pub docked: Memo<bool>,
 }
@@ -58,11 +58,13 @@ impl Viewport {
         });
         // Lives as long as the app.
         std::mem::forget(handle);
+        let bp = RwSignal::new(Breakpoints::DEFAULT);
         Self {
             width,
             height,
-            form_factor: Memo::new(move |_| FormFactor::of(width.get())),
-            docked: Memo::new(move |_| width.get() >= DOCKED),
+            bp,
+            form_factor: Memo::new(move |_| FormFactor::of(width.get(), bp.get())),
+            docked: Memo::new(move |_| width.get() >= bp.get().docked),
         }
     }
 

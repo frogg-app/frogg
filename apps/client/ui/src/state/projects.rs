@@ -123,7 +123,7 @@ pub fn get() -> Directory {
     if let Some(d) = DIR.with(Cell::get) {
         return d;
     }
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let d = owner.with(Directory::build);
     std::mem::forget(owner);
     DIR.with(|c| c.set(Some(d)));
@@ -796,7 +796,7 @@ pub mod local {
         if let Some(s) = STORE.with(Cell::get) {
             return s;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         let s = owner.with(|| {
             let saved: Saved = storage::get_json(KEY).unwrap_or_default();
             let s = RwSignal::new(saved.by_host);

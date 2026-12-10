@@ -14,7 +14,10 @@ use leptos::task::spawn_local;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::components::{use_presence, Button, ButtonKind, Ico, Icon, Seg, Select, SelectOption};
+use crate::components::{
+    use_presence, Button, ButtonKind, Ico, Icon, ModelPicker, Seg, Select, SelectOption,
+    ThinkingSwitch,
+};
 use crate::native::{self, PickedFile};
 use crate::state::projects::{self, build, conv, err, Project};
 use crate::state::sessions::provider_label;
@@ -1159,7 +1162,7 @@ pub fn NewSession() -> impl IntoView {
                                 class=move || format!("scrim blur {}", if closing { "m-fade-out" } else { "m-fade-in" })
                                 on:click=move |_| close()
                             ></div>
-                            <div class=format!("ns-box ns-n3 cut flip {}", if closing { "m-pop-out" } else { "m-rise" }) style="--c:16px" role="dialog" aria-modal="true">
+                            <div class=format!("ns-box ns-n3 cut flip {}", if closing { "m-pop-out" } else { "m-rise" }) role="dialog" aria-modal="true">
                                 <Fields f=f phone=false on_close=Callback::new(move |_| close()) />
                                 <div class="ns-foot">
                                     <span class="t-mono ns-foot-text">{foot}</span>
@@ -1625,7 +1628,7 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                     {error_box()}
                 </div>
                 <div class="ns-side">
-                    <div class="ns-card cut" style="--c:10px">
+                    <div class="ns-card cut">
                         <span class="t-label">"Workspace"</span>
                         <Row label="Project" phone=false>
                             <div class="ns-project-row">
@@ -1794,7 +1797,7 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
         view! {
             <Show when=move || !model_options().is_empty()>
                 <div class="ns-select" style=format!("width:{}", width(170))>
-                    {move || view! { <Select options=model_options() value=opt_signal(f.model) on_change=opt_set(f.model) mono=true /> }}
+                    {move || view! { <ModelPicker groups=vec![(f.entry().map(|e| e.name()).unwrap_or_default(), model_options())] value=opt_signal(f.model) on_change=opt_set(f.model) /> }}
                 </div>
             </Show>
         }
@@ -1936,7 +1939,12 @@ fn AgentChips(f: Form) -> impl IntoView {
         </div>
         <Show when=move || !models().is_empty()>
             <div class="ns-chip-sel model" title="Model">
-                {move || view! { <Select options=models() value=opt_signal(f.model) on_change=opt_set(f.model) mono=true chip=true /> }}
+                {move || {
+                    // "Extended thinking" sets the same level as the Thinking chip.
+                    let default = f.model_info().and_then(|m| m.default_thinking_option_id);
+                    let think = ThinkingSwitch::new(&thinking(), default.as_deref(), opt_signal(f.thinking), thinking_set(f));
+                    view! { <ModelPicker groups=vec![(f.entry().map(|e| e.name()).unwrap_or_default(), models())] value=opt_signal(f.model) on_change=opt_set(f.model) chip=true thinking=think /> }
+                }}
             </div>
         </Show>
         <Show when=move || !modes().is_empty()>

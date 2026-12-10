@@ -37,6 +37,7 @@ pub mod terminals;
 pub mod timeline;
 pub mod ui;
 pub mod usage;
+pub mod usage_meter;
 
 use std::cell::Cell;
 
@@ -119,4 +120,19 @@ pub fn init() -> AppState {
 /// The app's stores. Panics before `init()`.
 pub fn get() -> AppState {
     APP.with(|a| a.get()).expect("state::init() runs first")
+}
+
+/// A root owner for state that lives as long as the app (callers `forget` it). Unlike
+/// `Owner::new_root`, it leaves the current owner as it was: `new_root` makes itself current, so a
+/// store first read mid-render would otherwise move the rest of that component (its contexts and
+/// children) onto the detached root, and `use_context` below it finds nothing.
+pub fn app_root() -> leptos::prelude::Owner {
+    use leptos::prelude::Owner;
+    let prev = Owner::current();
+    let root = Owner::new_root(None);
+    // With no owner before (startup), leaving the root current is harmless.
+    if let Some(p) = prev {
+        p.set();
+    }
+    root
 }

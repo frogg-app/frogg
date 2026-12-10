@@ -92,6 +92,17 @@ const STORED_AGENT_SCHEMA = z.object({
   lastUsage: STORED_AGENT_USAGE_SCHEMA,
   /** COMPAT(lastUsageAt): added in v1.5.44. When `lastUsage` was reported. */
   lastUsageAt: z.string().nullable().optional(),
+  /** COMPAT(agentSessionUsage): running totals across the session's turns. */
+  sessionUsage: z
+    .object({
+      inputTokens: z.number(),
+      cachedInputTokens: z.number(),
+      outputTokens: z.number(),
+      totalCostUsd: z.number().optional(),
+      turns: z.number(),
+      lastReportedCostUsd: z.number().optional(),
+    })
+    .optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),

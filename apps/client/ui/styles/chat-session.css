@@ -478,7 +478,7 @@
   background: var(--line);
   margin: 4px 0;
 }
-.chip-check {
+.mrow-check.lead {
   width: 12px;
   display: inline-flex;
   color: var(--cyan);

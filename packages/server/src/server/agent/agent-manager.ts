@@ -1,3 +1,4 @@
+import { addTurnUsage, sanitizeSessionUsage, type SessionUsageState } from "./session-usage.js";
 import { randomUUID } from "node:crypto";
 import { parseShellEscape, prependShellContext, shellEscape } from "./shell-escape.js";
 import type { SkillLaunchPolicy } from "../skills/catalog.js";
@@ -449,6 +450,8 @@ interface ManagedAgentBase {
    * cache-expiry warnings survive a daemon restart.
    */
   lastUsageAt?: Date | null;
+  /** COMPAT(agentSessionUsage): running totals across this session's turns. */
+  sessionUsage?: SessionUsageState;
   lastError?: string;
   attention: AttentionState;
   /** A resume prompt queued for after the provider's usage limit resets; see usage-limit-auto-resume. */
@@ -1598,6 +1601,7 @@ export class AgentManager {
       provider,
       lastUsage: preservedLastUsage,
       lastUsageAt: preservedLastUsageAt,
+      sessionUsage: preservedSessionUsage,
     } = resolveReloadSource(existing, overrides, options?.freshSession ?? false);
     // A fresh session (a clean cut) starts past whatever failed in the old one: carrying its
     // error over would leave a "session failed" state on a conversation that is fine.
@@ -1649,6 +1653,7 @@ export class AgentManager {
       historyPrimed: rehydrateFromDisk ? false : preservedHistoryPrimed,
       lastUsage: preservedLastUsage,
       lastUsageAt: preservedLastUsageAt,
+      sessionUsage: preservedSessionUsage,
       lastError: preservedLastError,
       attention: preservedAttention,
     };
@@ -1988,6 +1993,7 @@ export class AgentManager {
         // restart still shows what the conversation costs.
         lastUsage: record.lastUsage,
         lastUsageAt: record.lastUsageAt ? new Date(record.lastUsageAt) : null,
+        sessionUsage: sanitizeSessionUsage(record.sessionUsage),
         lastError: record.lastError ?? undefined,
         attention: { requiresAttention: false },
         internal: record.internal,
@@ -3543,6 +3549,7 @@ export class AgentManager {
       historyPrimed?: boolean;
       lastUsage?: AgentUsage;
       lastUsageAt?: Date | null;
+      sessionUsage?: SessionUsageState;
       lastError?: string;
       attention?: AttentionState;
       initialTitle?: string | null;
@@ -3696,6 +3703,7 @@ export class AgentManager {
           historyPrimed?: boolean;
           lastUsage?: AgentUsage;
           lastUsageAt?: Date | null;
+          sessionUsage?: SessionUsageState;
           lastError?: string;
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
@@ -3738,6 +3746,7 @@ export class AgentManager {
       lastUserMessageAt: options?.lastUserMessageAt ?? null,
       lastUsage: options?.lastUsage,
       lastUsageAt: options?.lastUsageAt,
+      sessionUsage: options?.sessionUsage,
       lastError: options?.lastError,
       attention: resolveInitialAttention(options?.attention),
       internal: config.internal ?? false,
@@ -4514,6 +4523,7 @@ export class AgentManager {
     if (event.usage) {
       agent.lastUsage = { ...agent.lastUsage, ...event.usage };
     }
+    agent.sessionUsage = addTurnUsage(agent.sessionUsage, event.usage);
     // A completed turn used the prompt cache whether or not it reported
     // figures, so the cache clock restarts here either way.
     agent.lastUsageAt = new Date();
@@ -5592,6 +5602,7 @@ function resolveReloadSource(
   provider: AgentProvider;
   lastUsage: AgentUsage | undefined;
   lastUsageAt: Date | null | undefined;
+  sessionUsage: SessionUsageState | undefined;
 } {
   if (freshSession) {
     return {
@@ -5599,6 +5610,9 @@ function resolveReloadSource(
       provider: overrides?.provider ?? existing.provider,
       lastUsage: { contextWindowUsedTokens: 0 },
       lastUsageAt: new Date(),
+      // A clean cut starts a new provider session; the totals carry on, since the spend is
+      // the same conversation's.
+      sessionUsage: existing.sessionUsage,
     };
   }
   return {
@@ -5606,5 +5620,6 @@ function resolveReloadSource(
     provider: existing.persistence?.provider ?? existing.provider,
     lastUsage: existing.lastUsage,
     lastUsageAt: existing.lastUsageAt,
+    sessionUsage: existing.sessionUsage,
   };
 }

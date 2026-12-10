@@ -77,7 +77,7 @@ fn store() -> Store {
     STORE.with(|c| {
         c.get().unwrap_or_else(|| {
             // A root of its own, kept forever, so the store outlives any one chat.
-            let owner = Owner::new_root(None);
+            let owner = crate::state::app_root();
             let s = owner.with(|| Store {
                 ops: RwSignal::new(HashMap::new()),
                 queue: RwSignal::new(HashMap::new()),

@@ -117,7 +117,7 @@ pub fn get() -> SessionList {
     if let Some(l) = LIST.with(Cell::get) {
         return l;
     }
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let l = owner.with(SessionList::build);
     std::mem::forget(owner);
     LIST.with(|c| c.set(Some(l)));
@@ -483,7 +483,7 @@ pub mod subwork {
         if let Some(s) = SCRIPTS.with(Cell::get) {
             return s;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         let s = owner.with(|| RwSignal::new(Scripts::default()));
         std::mem::forget(owner);
         SCRIPTS.with(|c| c.set(Some(s)));
@@ -516,7 +516,7 @@ pub mod subwork {
         if let Some(s) = STORE.with(Cell::get) {
             return s;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         let s = owner.with(|| RwSignal::new(Map::new()));
         std::mem::forget(owner);
         STORE.with(|c| c.set(Some(s)));
@@ -556,7 +556,7 @@ pub mod subwork {
         if STARTED.with(|s| s.replace(true)) {
             return;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         owner.with(start);
         std::mem::forget(owner);
     }

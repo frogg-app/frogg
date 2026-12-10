@@ -40,7 +40,7 @@ fn HostList() -> impl IntoView {
                     let link = Memo::new(move |_| app.conn.link(&id));
                     let active = Memo::new(move |_| app.hosts.active_id.get().as_deref() == Some(id_on.as_str()));
                     view! {
-                        <div class="host-row cut" class:on=move || active.get() style="--c:8px">
+                        <div class="host-row cut" class:on=move || active.get()>
                             <button
                                 class="host-main"
                                 on:click=move |_| {

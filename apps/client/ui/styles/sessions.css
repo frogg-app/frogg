@@ -571,20 +571,13 @@
 .pop-item.on .menu-label {
   color: var(--cyan2);
 }
-.pop-ico {
+.pop-item .mrow-ico {
   width: 14px;
   flex: none;
   padding-top: 2px;
   color: var(--muted);
 }
-.pop-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.pop-hint {
+.pop-item .mrow-desc {
   font-size: calc(11.5px * var(--text-scale));
   color: var(--faint);
 }

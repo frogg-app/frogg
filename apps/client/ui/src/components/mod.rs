@@ -2,6 +2,8 @@
 
 pub mod brackets;
 pub mod button;
+pub mod check;
+pub mod chip;
 pub mod count_up;
 pub mod field;
 pub mod fit;
@@ -10,6 +12,7 @@ pub mod icon;
 pub mod icon_data;
 pub mod logo;
 pub mod menu;
+pub mod menu_list;
 pub mod presence;
 pub mod seg;
 pub mod select;
@@ -21,15 +24,18 @@ pub mod text;
 
 pub use brackets::Brackets;
 pub use button::{Button, ButtonKind};
+pub use check::{Checkbox, Switch};
+pub use chip::{Card, Chip};
 pub use count_up::CountUp;
 pub use field::{Field, TextInput};
 pub use icon::Icon;
 pub use icon_data::Ico;
 pub use logo::Logo;
 pub use menu::{Menu, MenuItem};
+pub use menu_list::{Check, ListRow, MenuHead, MenuKeys, MenuList, MenuRow, MenuSep};
 pub use presence::{use_presence, Presence};
 pub use seg::Seg;
-pub use select::{Select, SelectOption};
+pub use select::{ModelPicker, Select, SelectOption, ThinkingSwitch};
 pub use shape::Cut;
 pub use sheet::{Floating, Sheet};
 pub use skeleton::SkeletonRows;

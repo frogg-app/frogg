@@ -1,7 +1,12 @@
-# Theming the Rust client
+# Theming the Rust client (contract v2)
 
-A theme restyles the whole UI without touching behaviour. It has three layers, applied in this
-order:
+A theme restyles the whole UI without touching behaviour: colour, shape and type, and also
+structure. In Rust a theme is `{ palette, tokens, css, look }`, where `look` holds the typed
+component variants, a base density and the layouts the theme offers (`src/theme/look.rs`,
+`src/theme/layouts.rs`). Variants and the active layout reach CSS as `data-*` attributes on
+`<html>`, so styling stays in CSS and no code branches on a theme id.
+
+The visual layers apply in this order:
 
 1. **Colour tokens**: written inline on `<html>` as `--<kebab-name>` (`src/theme/mod.rs::apply`).
 2. **Shape / type / depth / motion tokens**: written into `<style id="frogg-theme">` at the end
@@ -80,16 +85,99 @@ Motion tokens left unset keep each site's own Bracket duration (`var(--dur-x, <o
 Graphite and Blue Tech are unchanged. Reduced motion (the OS setting or Settings → Appearance →
 Motion off) still settles everything instantly under any theme.
 
-Spacing density is a user preference (`data-density`), not a theme token.
+## Spacing
+
+`data-density` is `compact`, `comfortable` or `airy`: the theme's `look.density` unless the user
+picked one in Settings → Appearance. It sets the spacing scale `--sp-1` … `--sp-6` and `--row-h`
+(`styles/theme.css`).
+
+## Component variants (`look.components`)
+
+Each becomes `data-<attribute>` on `<html>`. Target them as `:root[data-button="ghost"] .btn`.
+The first value is the Bracket default (`Components::BRACKET`). Every built-in theme departs from
+it somewhere (a test checks this):
+
+- Material (both schemes): `shape: pill`, `card: raised`, `tabs: segmented`, `chip: outline`,
+  `row-hover: wash`; buttons stay `filled`.
+- Graphite (both schemes): `button: hairline`, `tabs: underline`, `chip: outline`,
+  `tool-row: compact`, density `compact`; shapes stay `cut`.
+- Blue Tech: the Bracket HUD as is, plus `select-menu: cards`.
+- Clean and Claude: see `CLEAN_LOOK` / `CLAUDE_LOOK` in `src/theme/themes.rs`.
+
+`button: hairline` under `shape: cut` draws its ring along the chamfer (`.cut-stroke` polygon),
+not as a square inset shadow.
+
+| Attribute       | Values                                 | Styles                                                     |
+| --------------- | -------------------------------------- | ---------------------------------------------------------- |
+| `button`        | `filled`, `tonal`, `hairline`, `ghost` | `.btn`                                                     |
+| `shape`         | `cut`, `round`, `pill`                 | buttons, chips, fields, menus                              |
+| `select`        | `chip`, `field`, `inline-text`         | the select trigger (both model pickers)                    |
+| `select-menu`   | `list`, `cards`                        | options on one line, or a title over a description         |
+| `menu`          | `with-hints`, `plain`, `grouped`       | menus and popovers: hints, group headings, key footer      |
+| `card`          | `outlined`, `raised`, `flat`           | tool rows, settings groups, panels                         |
+| `tabs`          | `pill`, `underline`, `segmented`       | `.seg`, tab strips                                         |
+| `chip`          | `soft`, `outline`, `text`              | composer chips, labels                                     |
+| `row-hover`     | `bar`, `wash`, `none`                  | list rows                                                  |
+| `msg-user`      | `bar`, `bubble`, `plain`               | `.tl-user`                                                 |
+| `msg-assistant` | `unboxed`, `card`                      | `.tl-reply`                                                |
+| `author`        | `head`, `none`                         | `.tl-reply-head` (provider name and mark over replies)     |
+| `prose`         | `sans`, `serif`                        | `.tl-reply-body` face (`--font-prose` overrides the serif) |
+| `tool-row`      | `boxed`, `line`, `compact`             | `.tool`; runs of tool calls group as one block             |
+| `meter`         | `rings`, `bars`                        | the usage meter's gauges (`.um-gauge`)                     |
+
+## Layouts
+
+A layout is a registered unit, separate from palette and tokens: an id, a label, a description
+and where the slots go. A theme lists the layouts it supports in `look.layouts`, default first;
+the user switches between them in Settings → Appearance → Layout and the choice is kept per
+theme (`frogg.next.layouts`).
+
+Slots are the shared panels: `nav` (tool switcher), `sessions` (sessions list), `panels` (the
+other tools' panels), `header`, `timeline`, `composer`, `status` and `usage` (the usage meter). A layout only arranges them;
+it never reimplements one. The shell builds its tree from `layouts::Frame` and a test checks that
+every registered layout mounts every slot (`every_layout_mounts_every_required_slot`).
+
+| Id        | Label           | nav       | sessions  | header       | composer   | Used by                       |
+| --------- | --------------- | --------- | --------- | ------------ | ---------- | ----------------------------- |
+| `classic` | Rail and panel  | `rail`    | `column`  | `bar`        | `docked`   | Material, Graphite, Blue Tech |
+| `sidebar` | Sidebar         | `sidebar` | `column`  | `centered`   | `floating` | Claude (default)              |
+| `focus`   | Focus           | `sidebar` | `overlay` | `centered`   | `floating` | Claude                        |
+| `rail`    | Icon rail       | `rail`    | `column`  | `breadcrumb` | `inline`   | Clean (default)               |
+| `palette` | Command palette | `palette` | `column`  | `breadcrumb` | `inline`   | Clean                         |
+
+On `<html>`: `data-layout`, `data-nav` (`rail` | `sidebar` | `palette`), `data-sessions`
+(`column` | `overlay`), `data-side`, `data-header` (`bar` | `breadcrumb` | `centered`) and
+`data-composer` (`docked` | `floating` | `inline`), `data-usage` (`header` | `composer`); widths as `--rail-w`, `--side-w`, `--tl-w`
+(timeline column, gutters included) and `--tl-gutter`. A layout may also move the phone, docked
+and desktop breakpoints (default 700, 900, 1100 px). Phones always use the tab layout.
+
+What each value mounts:
+
+- `nav: rail`: the icon rail. `sidebar`: the column's head lists New session and the tools
+  (more under More), and can fold the column into a drawer. `palette`: tools only through the
+  command palette (Ctrl+K) and the column's search box.
+- `sessions: column`: the tool's panel beside the main pane. `overlay`: a drawer over it, opened
+  from the top-left button. Narrow windows use the drawer whatever the layout.
+- Status: the bottom bar, or the column's foot (the same `StatusBar`, restacked).
+- `usage: header | composer`: the usage meter (context window, session tokens and cost, the
+  provider account's 5-hour and weekly limits, with a detail popover) at the right of the
+  header or in the composer's control bar. Both hosts mount; only the layout's place renders.
+  Gauges carry `data-tone` (`ok` | `warn` | `crit` | `none`, from the Settings → Usage
+  thresholds); theme them through `--um-ok`, `--um-warn`, `--um-crit`, `--um-none` and
+  `--um-track`.
 
 ## Class contract
 
 These class names are stable; theme CSS may target them. Behaviour never depends on styling.
 
-- Shell: `.rail`, `.ri` (rail item, `.on`), `.side`, `.main`, `.detail`, `.home`, `.palette`, `.toast`
+- Shell: `.rail`, `.ri` (rail item, `.on`), `.side`, `.main`, `.detail`, `.home`, `.palette`, `.toast`, `.snav` (sidebar head: `.snav-row`, `.snav-new`), `.col-search`, `.col-foot`, `.drawer-toggle`
+- Timeline: `.chat-head`, `.chat-body`, `.tl-user`, `.tl-reply`, `.tl-reply-head`, `.tl-reply-body`, `.chat-composer`
 - Surfaces: `.tool`, `.composer-box`, `.set-card`, `.set-section-t`, `.pn`, `.pn-card`, `.sheet`, `.floating`, `.menu`, `.menu-item`
 - Controls: `.btn` with `.btn-solid`, `.btn-ghost`, `.btn-gradient`, `.btn-outline`, `.btn-tint`, `.btn-danger`, `.btn-bar`; `.input`, `.field-box`, `.seg`, `.seg-opt`, `.seg-pill`, `.chip`, `.chip-btn`, `.select`
+- Usage: `.usage-slot` (`data-host`), `.usage-meter`, `.um-btn`, `.um-gauge`, `.um-ring`, `.um-bar`, `.um-cost`, `.um-pop`, `.um-row`
 - Lists: `.srow`, `.srow2`, `.set-nav-item`, `.pn-row`, `.opt`
+- Menus (`MenuList` / `MenuRow`, every menu and popover): `.mlist`, `.mrow` (`.mrow-ico`, `.mrow-body`, `.mrow-desc`, `.mrow-check`), `.menu-sep`, `.menu-keys`; selects: `.select`, `.select-menu`, `.opt-head`, and `.model-menu` on the shared model picker
+- Checkbox and Switch: `.kcheck`, `.toggle`, `.toggle-knob`
 - Text: `.t-body`, `.t-display`, `.t-mono`, `.t-label`
 - Shapes: `.cut` (+ `.flip`, `.cut-stroke`) paints its fill from `--cut-bg` and stroke from `--cut-line`; the chamfer size is `--c`, the rounded radius `--cut-r`
 - Decoration: `.brackets`, `.ornament`
@@ -111,7 +199,10 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
         "extends": "material-light",
         "colors": { "bg": "#f4efe6", "panel": "#fbf8f2", "cyan": "#8a5a2b" },
         "tokens": { "r-card": "4px", "r-button": "4px", "font-body": "Georgia, serif" },
-        "css": ":root[data-theme=\"acme.paper\"] .tool { border-width: 2px; }"
+        "css": ":root[data-theme=\"acme.paper\"] .tool { border-width: 2px; }",
+        "components": { "button": "hairline", "msgUser": "bubble", "toolRow": "line" },
+        "layouts": ["rail", "palette"],
+        "density": "comfortable"
       }
     ]
   }
@@ -126,4 +217,9 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
 - The client reads them from `plugins.get_contributions` when a host comes online and on every
   `plugins.changed`, and lists them in Settings → You → Theme. When the plugin goes away the
   stored choice falls back to Material and returns when the plugin does.
+- `components`: variant per attribute (kebab or camelCase names). `layouts`: registered layout
+  ids, default first; plugins pick from these and cannot add new arrangements. `density`:
+  `compact` | `comfortable` | `airy`. Every value is validated against the enums: an unknown
+  name or value is ignored and the `extends` theme's choice stands; no valid layout leaves the
+  `extends` theme's layouts.
 - Theme CSS is trusted like the plugin itself: it can restyle anything and load `url()`s.

@@ -235,7 +235,7 @@ pub fn Palette() -> impl IntoView {
                     on:click=move |_| close()
                 ></div>
                 <div class=move || format!("palette-place {}", if p.closing.get() { "m-pop-out" } else { "m-rise" })>
-                    <div class="palette cut flip cut-stroke" style="--c:14px">
+                    <div class="palette cut flip cut-stroke">
                         <input
                             class="palette-input"
                             node_ref=input
