@@ -1203,10 +1203,12 @@ fn Row(
     let menu_at = move |at: At| {
         // The menu acts on the active host's stores, so a row from another host makes its host
         // active first (as a click would), then gets its menu like any other row.
+        // Read the id first: switching host rebuilds the list and disposes this row.
+        let id = id.get_value();
         if elsewhere {
             open();
         }
-        on_menu.run((id.get_value(), at));
+        on_menu.run((id, at));
     };
     // Long press (touch) opens the menu.
     let press_timer = StoredValue::new(None::<TimeoutHandle>);
