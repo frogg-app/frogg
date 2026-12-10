@@ -1,17 +1,21 @@
-//! The three layouts (ui-next `app/index.tsx` `Shell`): desktop and tablet put the rail, the
-//! tool's side panel and the main pane in a row over the status bar (portrait tablet slides the
-//! panel over the main pane as a drawer); phones show one tab's panel at a time with a detail
-//! view pushed over it and bottom tabs.
+//! The shell (ui-next `app/index.tsx` `Shell`). On desktop and tablet the active layout
+//! (`theme::layouts`, chosen per theme) decides which parts mount around the shared panels: an
+//! icon rail, the tool's panel as a column (with the sidebar's tool switcher, a palette search
+//! and the status foot when the layout asks) or as a drawer over the main pane, and the status
+//! bar. Every layout composes the same panels; none reimplements one. Phones show one tab's
+//! panel at a time with a detail view pushed over it and bottom tabs.
 
 use leptos::prelude::*;
 
 use super::home::Home;
 use super::phone_tabs::PhoneTabs;
 use super::rail::Rail;
+use super::side_nav::{Aside, AsideReturn, ColumnFoot, ColumnSearch, DrawerToggle, SideNav};
 use super::status_bar::StatusBar;
 use super::tools::meta;
 use crate::state::{AppState, Tool};
 use crate::theme::layout::FormFactor;
+use crate::theme::layouts::Frame;
 use crate::views::{self, panels as p};
 
 fn side_panel(tool: Tool) -> AnyView {
@@ -38,6 +42,8 @@ fn side_panel(tool: Tool) -> AnyView {
 #[derive(Clone, PartialEq)]
 enum Detail {
     Diff(String),
+    /// A diff the split layout's right pane opened over the conversation.
+    AsideDiff(String),
     Terminal(String),
     SessionTerminal(String),
     CiRun(String),
@@ -62,6 +68,11 @@ fn pick_detail(app: AppState, phone: bool) -> Detail {
     let tool = ui.tool.get();
     if let (Tool::Scm, Some(path)) = (tool, ui.diff_path.get()) {
         return Detail::Diff(path);
+    }
+    if let Some(path) = ui.aside_diff.get() {
+        if tool.is_chat_tool() && !phone {
+            return Detail::AsideDiff(path);
+        }
     }
     if let (Tool::Terminals, Some(id)) = (tool, ui.terminal_id.get()) {
         return Detail::Terminal(id);
@@ -114,6 +125,13 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
             let on_back = back(Box::new(move || ui.open_diff(None)));
             view! { <p::scm::DiffView path=path on_back=on_back /> }.into_any()
         }
+        Detail::AsideDiff(path) => view! {
+            <div class="aside-diff fill">
+                <AsideReturn />
+                <p::scm::DiffView path=path />
+            </div>
+        }
+        .into_any(),
         Detail::Terminal(id) => {
             let on_back = back(Box::new(move || ui.open_terminal(None)));
             view! { <p::terminals::TerminalDetail id=id docked=docked on_back=on_back /> }
@@ -242,6 +260,8 @@ pub fn Shell() -> impl IntoView {
         }
     });
     let phone = Memo::new(move |_| ff.get() == FormFactor::Phone);
+    let fold = ui.column_folded;
+    let frame = Memo::new(move |_| Frame::of(app.theme.layout.get(), docked.get() && !fold.get()));
     // A tool this host or device stops offering (Companion gated off, terminals merged into
     // Sessions) falls back to Sessions rather than leaving a dead pane.
     Effect::new(move |_| {
@@ -272,31 +292,60 @@ pub fn Shell() -> impl IntoView {
             .into_any()
         } else {
             let tablet = ff.get() == FormFactor::Tablet;
+            // The layout decides which parts mount around the shared panels (theme::layouts).
+            let parts = move |f: Frame, inner: AnyView| {
+                view! {
+                    {f.column_nav.then(|| view! { <SideNav /> })}
+                    {f.column_search.then(|| view! { <ColumnSearch /> })}
+                    {inner}
+                    {f.status_in_column.then(|| view! { <ColumnFoot /> })}
+                }
+            };
             view! {
                 <div class="root">
                     <div class="row fill">
-                        <Rail />
+                        {move || frame.get().rail.then(|| view! { <Rail /> })}
                         {move || {
+                            let f = frame.get();
                             if full.get() {
-                                view! { <div class="fill full">{side}</div> }.into_any()
-                            } else if docked.get() {
+                                // A full-window tool keeps the layout's way out: the rail, else
+                                // the column's nav (with no panel), else the drawer toggle.
+                                let nav_only = move || view! { <div class="fill"></div> }.into_any();
+                                view! {
+                                    {(!f.rail && f.column).then(|| view! {
+                                        <div class="side" class:tablet=tablet>{parts(f, nav_only())}</div>
+                                    })}
+                                    <div class="fill full rel">
+                                        {(!f.rail && !f.column).then(|| view! { <DrawerToggle /> })}
+                                        {side}
+                                        {move || (!f.rail && !f.column && ui.list_open.get()).then(|| view! {
+                                            <div class="scrim m-fade-in" on:click=move |_| ui.list_open.set(false)></div>
+                                            <div class="side drawer">{parts(f, nav_only())}</div>
+                                        })}
+                                    </div>
+                                }
+                                .into_any()
+                            } else if f.column {
                                 view! {
                                     <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
-                                        <div class="side-in">{side}</div>
+                                        {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
                                     </div>
                                     <div class="fill main">{detail}</div>
+                                    {f.aside.then(|| view! { <Aside /> })}
                                 }
                                 .into_any()
                             } else {
-                                // Portrait tablet: the side panel slides over the main pane.
+                                // Not docked (portrait tablet, a focus layout, a folded sidebar):
+                                // the column slides over the main pane as a drawer.
                                 view! {
                                     <div class="fill main rel">
+                                        {(!f.rail).then(|| view! { <DrawerToggle /> })}
                                         {detail}
                                         {move || {
                                             let has = has_detail(app);
                                             (ui.list_open.get() || !has).then(|| view! {
                                                 {has.then(|| view! { <div class="scrim m-fade-in" on:click=move |_| ui.list_open.set(false)></div> })}
-                                                <div class="side drawer">{side}</div>
+                                                <div class="side drawer">{parts(f, side().into_any())}</div>
                                             })
                                         }}
                                     </div>
@@ -305,7 +354,7 @@ pub fn Shell() -> impl IntoView {
                             }
                         }}
                     </div>
-                    <StatusBar />
+                    {move || frame.get().status_bar.then(|| view! { <StatusBar /> })}
                 </div>
             }
             .into_any()

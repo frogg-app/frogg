@@ -17,7 +17,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Value};
 
-use crate::components::{Brackets, Button, ButtonKind, Cut, Ico, Icon, Sheet};
+use crate::components::{Brackets, Button, ButtonKind, Checkbox, Cut, Ico, Icon, Sheet};
 use crate::shell::panel_head::{GroupHead, PanelHead};
 use crate::state::config::{self, fmt_uptime, ns};
 use crate::state::hosts::{parse_host_address, Host};
@@ -599,7 +599,7 @@ fn EditHost(id: String) -> impl IntoView {
                     <Input value=address mono=true on_enter=save />
                 </label>
                 <label class="dlg-check">
-                    <input type="checkbox" prop:checked=move || tls.get() on:change=move |ev| tls.set(event_target_checked(&ev)) />
+                    <Checkbox checked=Signal::derive(move || tls.get()) on_change=Callback::new(move |v| tls.set(v)) />
                     <span>"Use TLS (wss://)"</span>
                 </label>
             })}

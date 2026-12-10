@@ -8,7 +8,12 @@ use leptos::prelude::*;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
 
-pub const DENSITY: &[(&str, &str)] = &[("compact", "Compact"), ("comfortable", "Comfortable")];
+pub const DENSITY: &[(&str, &str)] = &[
+    ("", "Theme default"),
+    ("compact", "Compact"),
+    ("comfortable", "Comfortable"),
+    ("airy", "Airy"),
+];
 pub const FONT_BODY: &[(&str, &str)] = &[
     ("inter", "Inter"),
     ("grotesk", "Space Grotesk"),
@@ -44,8 +49,16 @@ fn text(prefs: super::Prefs, key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// The stored density pref; empty follows the theme.
 pub fn density(prefs: super::Prefs) -> String {
-    text(prefs, "density", "comfortable")
+    text(prefs, "density", "")
+}
+
+/// The density in effect: the user's pref when it names one, else the theme's.
+pub fn effective_density(pref: &str, theme: crate::theme::look::Density) -> &'static str {
+    crate::theme::look::Density::parse(pref)
+        .unwrap_or(theme)
+        .as_str()
 }
 
 /// Motion on unless turned off here (the OS reduced-motion setting still applies in CSS).
@@ -110,8 +123,19 @@ pub fn init() {
     let app = super::get();
     let prefs = app.prefs;
     let theme = app.theme;
+    let viewport = app.viewport;
+    // The active layout moves the breakpoints.
     Effect::new(move |_| {
-        let density = density(prefs);
+        let bp = theme.layout.get().breakpoints;
+        if viewport.bp.get_untracked() != bp {
+            viewport.bp.set(bp);
+        }
+    });
+    Effect::new(move |_| {
+        let theme_density = crate::theme::themes::find_theme(&theme.choice.with(|c| c.id.clone()))
+            .look
+            .density;
+        let density = effective_density(&density(prefs), theme_density);
         let motion = motion(prefs);
         let body = font_body(prefs);
         let mono = font_mono(prefs);
@@ -124,7 +148,7 @@ pub fn init() {
         else {
             return;
         };
-        let _ = el.set_attribute("data-density", &density);
+        let _ = el.set_attribute("data-density", density);
         let _ = el.set_attribute("data-motion", if motion { "on" } else { "off" });
         let _ = el.set_attribute("lang", lang);
         let style = el.style();
@@ -174,6 +198,17 @@ mod tests {
         for (s, _) in SIZES {
             assert!(scale(s) > 0.0);
         }
+    }
+
+    #[test]
+    fn density_pref_wins_over_theme() {
+        use crate::theme::look::Density;
+        assert_eq!(effective_density("", Density::Airy), "airy");
+        assert_eq!(effective_density("compact", Density::Airy), "compact");
+        assert_eq!(
+            effective_density("junk", Density::Comfortable),
+            "comfortable"
+        );
     }
 
     #[test]

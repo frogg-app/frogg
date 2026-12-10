@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use super::tools::{badge, group_name, name, shown_groups};
 use crate::components::glide::{glide_style, use_glide};
-use crate::components::{Ico, Icon};
+use crate::components::{Ico, Icon, ListRow};
 use crate::state::Tool;
 
 /// (tool, icon, string key)
@@ -48,7 +48,7 @@ pub fn PhoneTabs() -> impl IntoView {
             <ToolMenu on_pick=Callback::new(move |t: Tool| pick(Some(t))) on_close=Callback::new(move |_| more.set(false)) />
         </Show>
         <div class="tabs" node_ref=bar>
-            <div class="tab-pill cut" style=move || format!("--c:8px;{}", glide_style(rect.get(), animate.get()))></div>
+            <div class="tab-pill cut" style=move || glide_style(rect.get(), animate.get())></div>
             {TABS
                 .iter()
                 .map(|(id, ico, label)| {
@@ -93,16 +93,21 @@ fn ToolMenu(on_pick: Callback<Tool>, on_close: Callback<()>) -> impl IntoView {
                                         .into_iter()
                                         .map(|m| {
                                             let id = m.id;
-                                            let on = move || app.ui.tool.get() == id;
+                                            let ico = m.icon;
                                             view! {
-                                                <button class="tm-row cut" class:on=on style="--c:10px" on:click=move |_| on_pick.run(id)>
-                                                    <span class="tm-icon cut" style="--c:6px">
-                                                        <Icon ico=m.icon size=18.0 />
-                                                    </span>
-                                                    <span class="tm-label">{move || name(id)}</span>
-                                                    {move || badge(&app, id).map(|n| view! { <span class="badge">{n}</span> })}
-                                                    <Icon ico=Ico::ChevronRight size=16.0 class="tm-chev" />
-                                                </button>
+                                                <ListRow
+                                                    class="tm-row cut"
+                                                    selected=Signal::derive(move || app.ui.tool.get() == id)
+                                                    lead=ViewFn::from(move || view! { <Icon ico=ico size=18.0 /> })
+                                                    lead_class="tm-icon cut"
+                                                    title=ViewFn::from(move || name(id))
+                                                    title_class="tm-label"
+                                                    trail=ViewFn::from(move || view! {
+                                                        {move || badge(&app, id).map(|n| view! { <span class="badge">{n}</span> })}
+                                                        <Icon ico=Ico::ChevronRight size=16.0 class="tm-chev" />
+                                                    })
+                                                    on_press=Callback::new(move |_| on_pick.run(id))
+                                                />
                                             }
                                         })
                                         .collect_view()}

@@ -65,7 +65,7 @@ pub fn Home() -> impl IntoView {
                         .map(|(ico, title, sub, run)| {
                             view! {
                                 <button class="home-card-wrap" on:click=move |_| if let Some(r) = run { r.run(()) }>
-                                    <div class="home-card cut flip" style="--c:12px">
+                                    <div class="home-card cut flip">
                                         <Icon ico=ico size=18.0 class="cyan2" />
                                         <span class="home-card-title">{title}</span>
                                         <span class="home-card-sub">{sub}</span>

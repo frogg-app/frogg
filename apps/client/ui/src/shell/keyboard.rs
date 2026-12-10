@@ -20,7 +20,7 @@ fn up_signal() -> RwSignal<bool> {
     if let Some(s) = UP.with(Cell::get) {
         return s;
     }
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| RwSignal::new(false));
     std::mem::forget(owner);
     UP.with(|c| c.set(Some(s)));

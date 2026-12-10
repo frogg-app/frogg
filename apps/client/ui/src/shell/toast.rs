@@ -473,7 +473,7 @@ pub fn ToastHost() -> impl IntoView {
                         }
                         // C: faceted, triangle mesh at the leading edge, gem glyph.
                         "facet" => view! {
-                            <div class=format!("toast toast-facet cut cut-stroke {motion} k-{}", kind.id()) style="--c:10px">
+                            <div class=format!("toast toast-facet cut cut-stroke {motion} k-{}", kind.id())>
                                 <svg class="toast-mesh" viewBox="0 0 40 64" preserveAspectRatio="none" aria-hidden="true">
                                     {MESH.iter().map(|(p, o)| view! { <polygon points=*p opacity=o.to_string()></polygon> }).collect_view()}
                                 </svg>
@@ -502,7 +502,7 @@ pub fn ToastHost() -> impl IntoView {
                         }.into_any(),
                         // A (default): chamfered card, kind bracket corners, edge bar, tag.
                         _ => view! {
-                            <div class=format!("toast cut cut-stroke {motion} k-{}", kind.id()) style="--c:10px">
+                            <div class=format!("toast cut cut-stroke {motion} k-{}", kind.id())>
                                 <span class="toast-edge"></span>
                                 <span class=if snap { "toast-corners snap" } else { "toast-corners" }>
                                     <i class="tc tl"></i>
@@ -520,7 +520,7 @@ pub fn ToastHost() -> impl IntoView {
                                     <div class="toast-title">{title_v}</div>
                                     {move || detail_v().map(|d| view! { <div class="toast-detail">{d}</div> })}
                                     {act_label.map(|l| view! {
-                                        <button class="btn cut btn-tint toast-act" style="--c:6px" on:click=move |_| act()>
+                                        <button class="btn cut btn-tint toast-act" on:click=move |_| act()>
                                             <span class="btn-l">{l}</span>
                                         </button>
                                     })}

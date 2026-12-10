@@ -1,5 +1,9 @@
 //! Buttons (ui-next `Button.tsx`): primary (in the `buttonStyle` look), ghost and danger, on the
 //! chamfer silhouette, with an optional icon and keyboard hint.
+//!
+//! Theme contract v2: the button's *intent* (`ButtonKind`) is set here and written as
+//! `data-intent`; its *variant* (filled / tonal / hairline / ghost) and corner shape come from
+//! the theme's `data-button` / `data-shape` on `<html>` (styles/variants.css).
 
 use leptos::prelude::*;
 
@@ -12,6 +16,16 @@ pub enum ButtonKind {
     #[default]
     Ghost,
     Danger,
+}
+
+impl ButtonKind {
+    pub const fn intent(self) -> &'static str {
+        match self {
+            ButtonKind::Primary => "primary",
+            ButtonKind::Ghost => "ghost",
+            ButtonKind::Danger => "danger",
+        }
+    }
 }
 
 #[component]
@@ -46,7 +60,7 @@ pub fn Button(
     view! {
         <button
             class=class
-            style="--c:8px"
+            data-intent=kind.intent()
             disabled=move || disabled.get()
             on:click=move |_| {
                 if let Some(cb) = on_press {

@@ -672,6 +672,7 @@ pub fn SessionList() -> impl IntoView {
             && app.sessions().is_empty()
             && app.conn.active_link().conn == Conn::Connecting
     };
+    let body = Memo::new(move |_| body_kind(&scope(), loading(), m.with(|m| m.total == 0)));
     let on_menu = Callback::new(move |(id, at): (String, At)| {
         menu_agent.set(Some(id));
         menu_at.set(Some(at));
@@ -713,14 +714,15 @@ pub fn SessionList() -> impl IntoView {
                 </button>
             </div>
             {move || {
-                if scope() == "archived" {
-                    return view! { <history::HistoryList /> }.into_any();
-                }
-                if loading() {
-                    return view! { <SkeletonRows rows=6 /> }.into_any();
-                }
-                if m.with(|m| m.total == 0) {
-                    return view! { <Empty name=name() chats=chats() all=scope() == "all" /> }.into_any();
+                // Only the body kind is tracked here: reading `m` directly would rebuild the whole
+                // list (and replay its enter animations) on every agent tick.
+                match body.get() {
+                    Body::Archived => return view! { <history::HistoryList /> }.into_any(),
+                    Body::Loading => return view! { <SkeletonRows rows=6 /> }.into_any(),
+                    Body::Empty => {
+                        return view! { <Empty name=name() chats=chats() all=scope() == "all" /> }.into_any()
+                    }
+                    Body::List => {}
                 }
                 // Separate-by-host rebuilds only when the layout changes, not on every agent tick:
                 // rows read their live state from `m` themselves.
@@ -745,7 +747,7 @@ pub fn SessionList() -> impl IntoView {
                             }
                         }
                     </Show>
-                    <div class="slist-filter cut" style="--c:5px">
+                    <div class="slist-filter cut">
                         <input
                             node_ref=filter
                             class="slist-filter-in"
@@ -795,6 +797,27 @@ pub fn SessionList() -> impl IntoView {
             <SessionMenu at=menu_at agent=menu_agent />
             <sheets::SessionSheets />
         </div>
+    }
+}
+
+/// What the session panel shows below its header. The panel rebuilds only when this changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Archived,
+    Loading,
+    Empty,
+    List,
+}
+
+fn body_kind(scope: &str, loading: bool, empty: bool) -> Body {
+    if scope == "archived" {
+        Body::Archived
+    } else if loading {
+        Body::Loading
+    } else if empty {
+        Body::Empty
+    } else {
+        Body::List
     }
 }
 
@@ -1304,7 +1327,7 @@ fn Row(
                                 view! { <span class="t-mono perm-text">{fallback}</span> }.into_any()
                             }}
                         </span>
-                        <button class="approve cut" style="--c:6px" on:click=act>
+                        <button class="approve cut" on:click=act>
                             <span class="approve-t">{label}</span>
                             {(!question).then(|| view! { <span class="t-mono approve-k">"A"</span> })}
                         </button>
@@ -1357,6 +1380,14 @@ mod tests {
             project: None,
             host: None,
         }
+    }
+
+    #[test]
+    fn body_kind_ignores_row_changes() {
+        assert_eq!(body_kind("archived", true, true), Body::Archived);
+        assert_eq!(body_kind("all", true, true), Body::Loading);
+        assert_eq!(body_kind("all", false, true), Body::Empty);
+        assert_eq!(body_kind("all", false, false), Body::List);
     }
 
     #[test]

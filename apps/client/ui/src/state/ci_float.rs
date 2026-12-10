@@ -198,7 +198,7 @@ pub fn store() -> FloatingCi {
     }
     // The store lives for the whole app: keep its root owner alive, or dropping it disposes the
     // signals and the next read panics.
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| FloatingCi {
         runs: RwSignal::new(HashMap::new()),
         dismissed: RwSignal::new(HashSet::new()),

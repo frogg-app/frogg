@@ -175,7 +175,7 @@ pub fn PermissionCard(
         }
     };
     view! {
-        <div class="perm cut cut-stroke m-enter" style="--c:10px" tabindex="0" on:keydown=on_key>
+        <div class="perm cut cut-stroke m-enter" tabindex="0" on:keydown=on_key>
             <div class="perm-head">
                 <Icon ico=if plan { Ico::ListChecks } else { Ico::Lock } size=13.0 class="perm-ico" />
                 <span class="perm-tag t-label">{if plan { "PLAN" } else { "PERMISSION" }}</span>
@@ -455,7 +455,7 @@ fn QuestionCard(agent_id: String, p: Value, questions: Vec<Question>) -> impl In
         }
     };
     view! {
-        <div class="perm question cut cut-stroke flip m-enter" style="--c:10px">
+        <div class="perm question cut cut-stroke flip m-enter">
             <div class="perm-head">
                 <Icon ico=Ico::MessageSquare size=13.0 class="perm-ico" />
                 <span class="q-kind">

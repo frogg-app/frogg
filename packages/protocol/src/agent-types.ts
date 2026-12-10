@@ -196,6 +196,19 @@ export interface AgentUsage {
   contextWindowUsedTokens?: number;
 }
 
+/**
+ * COMPAT(agentSessionUsage): added in v1.6.x. What the whole session has spent so far, summed
+ * over its completed turns (`lastUsage` is only the last turn). Cost counts each provider's
+ * running `totalCostUsd` once, however the provider reports it.
+ */
+export interface AgentSessionUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  totalCostUsd?: number;
+  turns: number;
+}
+
 export const TOOL_CALL_ICON_NAMES = [
   "wrench",
   "square_terminal",

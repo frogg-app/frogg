@@ -15,6 +15,10 @@
 //   SMOKE_DAEMON_ROOT   checkout whose packages/server runs the daemon (default this repo)
 //   SMOKE_SHOTS         directory for screenshots of each step (optional)
 //   SMOKE_THEME         theme id to start in (seeds the stored theme choice; optional)
+//   SMOKE_LAYOUT        layout id for that theme (seeds the per-theme layout choice; optional)
+//   SMOKE_GROUP         session list grouping: attention | project | labels (optional)
+//   SMOKE_USAGE_FIXTURE=1  answer provider-usage reads with fixed 5-hour and weekly limits for the
+//                       mock provider (it reports none), so shots show the usage meter filled
 //   SMOKE_HEADED=1      watch it run
 //   SMOKE_WARN=1        print console warnings (debug builds: untracked reads, disposed signals)
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
@@ -250,9 +254,67 @@ async function step(page: Page, name: string, body: () => Promise<void>) {
   if (problems.length) throw new Error(`errors during "${name}"`);
 }
 
+/** A session row, opening the drawer first when the layout keeps the list in one (focus). */
+async function sessionRow(page: Page, title: string) {
+  const row = page.locator(".srow2").filter({ hasText: title }).filter({ visible: true });
+  if (!(await row.count())) {
+    const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
+    if (await toggle.count()) await toggle.first().click();
+  }
+  await row.first().waitFor({ timeout: STEP_TIMEOUT });
+  // A long list can leave the row below the fold of its scroller.
+  await row.first().scrollIntoViewIfNeeded();
+  return row.first();
+}
+
+/** Opens a focus layout's drawer when the column is not on screen. */
+async function showColumn(page: Page) {
+  await page.waitForTimeout(250); // let a closing drawer finish
+  if (await page.locator(".snav, .col-search, .side").filter({ visible: true }).count()) return;
+  const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
+  if (await toggle.count()) await toggle.first().click();
+}
+
 /** A rail tool, or the phone tab bar's equivalent. */
 async function openTool(page: Page, label: string) {
-  await page.locator(`[aria-label="${label}"]`).first().click();
+  const direct = page.locator(`[aria-label="${label}"]`).filter({ visible: true });
+  // Wait for the shell (after a reload nothing is mounted yet): a rail/tab item, the sidebar
+  // head, the column's palette search, or the toggle of a focus layout's drawer.
+  const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
+  await page
+    .locator(`[aria-label="${label}"], .snav, .col-search, [aria-label="Show sidebar"]`)
+    .filter({ visible: true })
+    .first()
+    .waitFor({ timeout: STEP_TIMEOUT });
+  if (
+    !(await page.locator(".snav, .col-search").filter({ visible: true }).count()) &&
+    !(await direct.count()) &&
+    (await toggle.count())
+  ) {
+    await toggle.first().click();
+    await page
+      .locator(".snav, .col-search")
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout: STEP_TIMEOUT });
+  }
+  if (await direct.count()) {
+    await direct.first().click();
+    return;
+  }
+  // Layouts without a rail (theme::layouts): the sidebar lists tools by name; else the palette.
+  const row = page.locator(".snav-row").filter({ hasText: new RegExp(`^${label}$`) });
+  if (await row.count()) {
+    await row.first().click();
+    return;
+  }
+  if (label === "Sessions" && (await page.locator(".snav-brand").count())) {
+    await page.locator(".snav-brand").first().click();
+    return;
+  }
+  await page.keyboard.press("Control+k");
+  await page.locator(".palette-input").fill(label);
+  await page.locator(".palette-row").filter({ hasText: label }).first().click();
 }
 
 async function desktop(page: Page, url: string, pairUrl: string, home: string, title: string) {
@@ -310,13 +372,64 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.locator(".tl-reply-body").first().waitFor({ timeout: STEP_TIMEOUT });
     // The mock stream runs about ten seconds and ends with a fixed line.
     await page.getByText(STREAM_END).waitFor({ timeout: 40_000 });
+    // The turn's reply carries Copy, and Retry once the session is idle.
+    const acts = page.locator(".tl-reply-acts").last();
+    await acts.locator('[aria-label="Copy reply"]').waitFor({ state: "attached" });
+    await acts
+      .locator('[aria-label="Retry"]')
+      .waitFor({ state: "attached", timeout: STEP_TIMEOUT });
   });
+
+  await step(page, "usage meter", async () => {
+    // The usage slot: the layout's host (header or composer) shows the meter once the session
+    // has reported a turn; pressing it opens the detail.
+    const meter = page.locator(".usage-slot .um-btn").filter({ visible: true }).first();
+    await meter.waitFor({ timeout: STEP_TIMEOUT });
+    if (process.env.SMOKE_USAGE_FIXTURE === "1") {
+      await page
+        .locator(".usage-slot .um-gauge .um-label")
+        .filter({ hasText: "5h" })
+        .filter({ visible: true })
+        .first()
+        .waitFor({ timeout: STEP_TIMEOUT });
+    }
+    await page.waitForTimeout(500);
+  });
+
+  await step(page, "usage detail", async () => {
+    await page.locator(".usage-slot .um-btn").filter({ visible: true }).first().click();
+    await page.locator(".um-pop").first().waitFor({ timeout: STEP_TIMEOUT });
+    await page.waitForTimeout(300);
+  });
+  await page.keyboard.press("Escape");
+
+  await step(page, "model picker", async () => {
+    // The composer's model chip opens the shared ModelPicker menu (themed per data-select-menu).
+    const triggers = page.locator(".composer-ctl .select-wrap > button.select");
+    const n = await triggers.count();
+    for (let i = 0; i < n; i++) {
+      await triggers.nth(i).click();
+      if (await page.locator(".select-menu.model-menu").count()) break;
+      await page.keyboard.press("Escape");
+    }
+    await page.locator(".select-menu.model-menu").waitFor({ timeout: STEP_TIMEOUT });
+    await page.waitForTimeout(300);
+  });
+  await page.keyboard.press("Escape");
 
   await step(page, "session state and menu", async () => {
     // The header ⋯ lists the session actions; archive checks for unsaved work first.
     await page.locator('[aria-label="Session actions"]').first().click();
-    await page.getByRole("button", { name: "Copy session ID" }).waitFor({ timeout: STEP_TIMEOUT });
-    await page.getByRole("button", { name: /^Archive session/ }).click();
+    await page
+      .getByRole("menuitem", { name: "Copy session ID" })
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout: STEP_TIMEOUT });
+    await page
+      .getByRole("menuitem", { name: /^Archive session/ })
+      .filter({ visible: true })
+      .first()
+      .click();
     await page.getByText(/moves to Archive/).waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
   });
@@ -325,13 +438,13 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     // A cold start, so the session opens from the list rather than staying mounted.
     await page.reload();
     await openTool(page, "Sessions");
-    await page.locator(".srow2").filter({ hasText: title }).first().click();
+    await (await sessionRow(page, title)).click();
     await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
   });
 
   await step(page, "popout window", async () => {
     // The row menu pops the session into its own window, which shows only its chat.
-    await page.locator(".srow2").filter({ hasText: title }).first().click({ button: "right" });
+    await (await sessionRow(page, title)).click({ button: "right" });
     const [win] = await Promise.all([
       page.context().waitForEvent("page"),
       page.getByText("Open in new window", { exact: true }).click(),
@@ -358,10 +471,19 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
 
   await step(page, "settings", async () => {
     await openTool(page, "Settings");
-    const items = page.locator(".set-nav-item");
+    const items = page.locator(".set-nav-item").filter({ visible: true });
+    // Focus layouts keep the settings nav in the drawer, which closes when a page opens.
+    const showNav = async () => {
+      await page.waitForTimeout(250); // let a closing drawer finish
+      if (await items.count()) return;
+      const toggle = page.locator('[aria-label="Show sidebar"]').filter({ visible: true });
+      if (await toggle.count()) await toggle.first().click();
+    };
+    await showNav();
     await items.first().waitFor({ timeout: STEP_TIMEOUT });
     const n = await items.count();
     for (let i = 0; i < n; i++) {
+      await showNav();
       const item = items.nth(i);
       stepName = `settings: ${(await item.innerText()).trim()}`;
       await item.click();
@@ -416,10 +538,20 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
 
   await step(page, "scm quick settings", async () => {
     await openTool(page, "Source control");
-    await page.getByRole("button", { name: "Source control view settings" }).click();
+    // The tool's own column (the split layout's right pane shows the same panel too).
+    const col = page.locator(".side").filter({ visible: true }).first();
+    await col
+      .getByRole("button", { name: "Source control view settings" })
+      .filter({ visible: true })
+      .first()
+      .click();
     await page.locator(".pn-quick").getByText("Branch graph").waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Switch branch" }).click();
+    await col
+      .getByRole("button", { name: "Switch branch" })
+      .filter({ visible: true })
+      .first()
+      .click();
     await page.locator(".pn-branch-row.on").waitFor({ timeout: STEP_TIMEOUT });
     await page.keyboard.press("Escape");
   });
@@ -442,6 +574,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
   });
 
   await step(page, "files search", async () => {
+    await showColumn(page);
     await page.getByRole("button", { name: "Search files", exact: true }).click();
     await page.getByRole("textbox", { name: "Search files" }).fill("READ");
     await page.locator(".pn-search-count").waitFor({ timeout: STEP_TIMEOUT });
@@ -453,12 +586,40 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.getByRole("button", { name: "New terminal", exact: true }).click();
     await page.locator(".fr-term-row").first().waitFor({ timeout: STEP_TIMEOUT });
   });
+
+  // The split layout's right pane: a changed file's diff opens over the conversation and goes
+  // back to it; a terminal opens in the pane.
+  if (await page.locator(".aside").count()) {
+    await step(page, "split pane", async () => {
+      await openTool(page, "Sessions");
+      const aside = page.locator(".aside");
+      await aside.getByRole("tab", { name: "Changes" }).click();
+      await aside.locator(".pn-row").filter({ hasText: "README.md" }).first().click();
+      await page.locator(".main .pn-diff").waitFor({ timeout: STEP_TIMEOUT });
+      await page.getByRole("button", { name: "Back to conversation" }).click();
+      await page.locator(".main .tl-reply-body").first().waitFor({ timeout: STEP_TIMEOUT });
+      await aside.getByRole("tab", { name: "Terminals" }).click();
+      await aside
+        .locator(".pn-row")
+        .filter({ has: page.getByRole("button", { name: "Kill terminal" }) })
+        .first()
+        .click();
+      await aside.locator(".pn-terminal").waitFor({ timeout: STEP_TIMEOUT });
+      await aside.getByText("← terminals").click();
+    });
+  }
 }
 
 /** Picks `option` in the `index`th select of the new-session row labelled `label`. */
 // Desktop new-session pickers are chips under the prompt, each titled by what it picks.
 async function chip(page: Page, title: string, option: string) {
   await page.locator(`.ns-chip-sel[title="${title}"] [aria-haspopup="listbox"]`).first().click();
+  // The model picker lists its first models; "More models" shows the rest.
+  await page.getByRole("option").first().waitFor({ timeout: STEP_TIMEOUT });
+  const more = page.locator(".model-menu .model-more");
+  if (!(await page.getByRole("option", { name: option }).count()) && (await more.count())) {
+    await more.first().click();
+  }
   await page.getByRole("option", { name: option }).first().click();
 }
 
@@ -468,14 +629,65 @@ async function phone(page: Page, url: string, title: string) {
     await page.getByText(title, { exact: true }).first().waitFor({ timeout: STEP_TIMEOUT });
   });
   await step(page, "phone session", async () => {
-    await page.locator(".srow2").filter({ hasText: title }).first().click();
+    await (await sessionRow(page, title)).click();
     await page.getByText(STREAM_END).waitFor({ timeout: STEP_TIMEOUT });
+    if (shots) {
+      await page.locator(".usage-slot .um-btn").filter({ visible: true }).first().waitFor();
+      await page.screenshot({ path: path.join(shots, "phone-usage.png") });
+    }
     await page.getByRole("button", { name: "Back", exact: true }).first().click();
   });
   await step(page, "phone settings", async () => {
     await page.locator(".tab").filter({ hasText: "Settings" }).click();
     await page.locator(".set-nav-item").first().click();
     await page.getByRole("button", { name: "Back", exact: true }).first().waitFor();
+  });
+}
+
+/**
+ * SMOKE_USAGE_FIXTURE: rewrites `provider.usage.list.response` frames so the mock provider reports
+ * a 5-hour and a weekly window (the dev daemon has no real plan to read). Everything else passes
+ * through untouched.
+ */
+async function usageFixture(ctx: import("playwright").BrowserContext) {
+  const at = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+  const mock = {
+    providerId: "mock",
+    displayName: "Mock Load Test",
+    status: "available",
+    planLabel: "Max",
+    accountEmail: "smoke@frogg.test",
+    windows: [
+      { id: "five_hour", label: "Session", usedPct: 74, remainingPct: 26, resetsAt: at(2.3) },
+      { id: "weekly", label: "Weekly", usedPct: 38, remainingPct: 62, resetsAt: at(77) },
+      { id: "weekly_opus", label: "Weekly · Opus", usedPct: 93, remainingPct: 7, resetsAt: at(77) },
+    ],
+    balances: [],
+    details: [],
+    sourceLabel: "Smoke fixture",
+    fetchedAt: new Date().toISOString(),
+  };
+  const patch = (v: unknown): boolean => {
+    if (!v || typeof v !== "object") return false;
+    const o = v as Record<string, unknown>;
+    if (o.type === "provider.usage.list.response" && o.payload && typeof o.payload === "object") {
+      const pl = o.payload as { providers?: Array<{ providerId?: string }> };
+      pl.providers = [...(pl.providers ?? []).filter((p) => p.providerId !== "mock"), mock];
+      return true;
+    }
+    return Object.values(o).some(patch);
+  };
+  await ctx.routeWebSocket(/.*/, (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((m) => {
+      if (typeof m === "string" && m.includes("provider.usage.list.response")) {
+        try {
+          const v = JSON.parse(m);
+          if (patch(v)) return ws.send(JSON.stringify(v));
+        } catch {}
+      }
+      ws.send(m);
+    });
   });
 }
 
@@ -528,10 +740,25 @@ try {
       await ctx.addInitScript((c) => {
         if (!localStorage.getItem("frogg.next.theme")) localStorage.setItem("frogg.next.theme", c);
       }, choice);
+      if (process.env.SMOKE_LAYOUT) {
+        const layouts = JSON.stringify({ [process.env.SMOKE_THEME]: process.env.SMOKE_LAYOUT });
+        await ctx.addInitScript((l) => {
+          if (!localStorage.getItem("frogg.next.layouts"))
+            localStorage.setItem("frogg.next.layouts", l);
+        }, layouts);
+      }
+    }
+    if (process.env.SMOKE_GROUP) {
+      const prefs = JSON.stringify({ prefs: { group: process.env.SMOKE_GROUP } });
+      await ctx.addInitScript((p) => {
+        if (!localStorage.getItem("frogg-next:session-list"))
+          localStorage.setItem("frogg-next:session-list", p);
+      }, prefs);
     }
     // The Daemon page lists releases from the GitHub API; unauthenticated CI runners share its
     // rate limit and get 403s, so answer it locally.
     await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(ctx);
     const page = await ctx.newPage();
     watch(page);
     await desktop(page, url, pairUrl, userHome, title);
@@ -545,6 +772,7 @@ try {
       storageState: state,
     });
     await phoneCtx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(phoneCtx);
     const phonePage = await phoneCtx.newPage();
     watch(phonePage);
     await phone(phonePage, url, title);

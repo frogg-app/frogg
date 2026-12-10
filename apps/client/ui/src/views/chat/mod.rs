@@ -11,7 +11,6 @@ mod devserver;
 mod dictation;
 mod item;
 mod lightbox;
-mod meters;
 mod notices;
 mod permission;
 mod queued;
@@ -23,6 +22,7 @@ pub mod session_menu;
 pub mod session_state;
 pub(crate) mod subwork;
 mod tool;
+pub mod usage_slot;
 
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
@@ -252,6 +252,29 @@ pub fn Chat(
             all_rows.with(|r| sender::has_others(r, v.as_ref()))
         }),
     });
+    // Copy under each turn's reply; Retry under the last one while the session is idle.
+    {
+        let rows = tl.rows.clone();
+        let turns = Memo::new(move |_| {
+            rows.with(|r| {
+                item::reply_turns(r.iter().map(|x| {
+                    x.entry
+                        .with(|e| (x.uid, e.kind().to_owned(), e.text().to_owned()))
+                }))
+            })
+        });
+        provide_context(item::ReplyActs {
+            agent_id: id,
+            turns,
+            idle: Signal::derive(move || {
+                session.with(|s| {
+                    s.as_ref().is_some_and(|s| {
+                        !matches!(s.agent.status.as_str(), "running" | "initializing")
+                    })
+                })
+            }),
+        });
+    }
 
     // Bottom anchoring: follow new content while pinned; scrolled up, keep what is on screen
     // still while content changes (rows added above, streaming, images).
@@ -524,6 +547,7 @@ fn ChatHead(
                     view! { <span class="t-display chat-title chat-title-reveal" title=tip>{full}</span> }
                 }}
                 <devserver::DevServerChip session=session />
+                <usage_slot::UsageSlot session=session host=usage_slot::UsageHost::Header />
                 <session_menu::SessionMenu session=session rows=rows />
             </div>
             <div class="chat-sub">

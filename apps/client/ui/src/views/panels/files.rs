@@ -735,23 +735,25 @@ fn FileTabs(
     let active = StoredValue::new(active);
     // One tab menu for the strip, outside its scroller so it isn't clipped.
     let bar = NodeRef::<leptos::html::Div>::new();
-    let tab_menu = RwSignal::new(None::<(Vec<MenuItem>, f64, Option<(f64, f64)>)>);
+    let tab_menu = RwSignal::new(None::<(Vec<MenuItem>, (f64, f64))>);
     let open_menu = Callback::new(
         move |(items, x, pt): (Vec<MenuItem>, f64, Option<(f64, f64)>)| {
-            let left = bar
-                .get_untracked()
-                .map(|b| b.get_bounding_client_rect().left())
-                .unwrap_or(0.0);
-            tab_menu.set(Some((items, (x - left).max(0.0), pt)));
+            // A button-opened menu drops below the strip at the tab's left edge.
+            let pt = pt.unwrap_or_else(|| {
+                let bottom = bar
+                    .get_untracked()
+                    .map(|b| b.get_bounding_client_rect().bottom() + 4.0)
+                    .unwrap_or(0.0);
+                (x, bottom)
+            });
+            tab_menu.set(Some((items, pt)));
         },
     );
     let menu_open = Signal::derive(move || tab_menu.with(Option::is_some));
     view! {
         <div class="pn-tabs" node_ref=bar>
-            {move || tab_menu.get().map(|(items, x, pt)| view! {
-                <div class="pn-tab-menu" style=format!("left:{x}px")>
-                    <Menu open=menu_open on_close=Callback::new(move |_| tab_menu.set(None)) items=items point=pt />
-                </div>
+            {move || tab_menu.get().map(|(items, pt)| view! {
+                <Menu open=menu_open on_close=Callback::new(move |_| tab_menu.set(None)) items=items point=pt min_width=230.0 />
             })}
             <div class="pn-tabs-in">
                 {move || {

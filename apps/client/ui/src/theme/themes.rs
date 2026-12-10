@@ -5,6 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use super::look::{
+    Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle, Meter,
+    MsgAssistant, MsgUser, Prose, RowHover, SelectMenu, SelectVariant, Shape, TabsVariant, ToolRow,
+};
+
 pub type Pairs = &'static [(&'static str, &'static str)];
 
 pub struct ThemeDef {
@@ -25,6 +30,8 @@ pub struct ThemeDef {
     /// Raw CSS injected after the base styles while this theme is active. Scope rules to
     /// `:root[data-theme="<id>"]`.
     pub css: &'static str,
+    /// Component variants, base density and the layouts the theme offers (contract v2).
+    pub look: Look,
 }
 
 const LABEL_TINT: Pairs = &[
@@ -39,6 +46,44 @@ const LABEL_TINT: Pairs = &[
     ("amber", "#b29d64"),
     ("blue", "#7ba1d5"),
 ];
+
+/// Material 3 structure over the Bracket defaults: pill controls, segmented tabs, raised cards,
+/// outlined assist chips and a wash state layer on rows. Primary actions stay filled.
+const MATERIAL_LOOK: Look = Look {
+    components: Components {
+        shape: Shape::Pill,
+        card: CardVariant::Raised,
+        tabs: TabsVariant::Segmented,
+        chip: ChipVariant::Outline,
+        row_hover: RowHover::Wash,
+        ..Components::BRACKET
+    },
+    ..Look::BRACKET
+};
+
+/// Graphite is the quiet Bracket: cut shapes kept, but hairline buttons and outline chips,
+/// underline tabs, compact tool rows and a compact rhythm.
+const GRAPHITE_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        tabs: TabsVariant::Underline,
+        chip: ChipVariant::Outline,
+        tool_row: ToolRow::Compact,
+        ..Components::BRACKET
+    },
+    density: Density::Compact,
+    ..Look::BRACKET
+};
+
+/// Blue Tech is the Bracket HUD itself: cut shapes, filled gradient buttons, boxed tools and
+/// author heads stay; model options read as titled cards, like a HUD readout.
+const BLUE_TECH_LOOK: Look = Look {
+    components: Components {
+        select_menu: SelectMenu::Cards,
+        ..Components::BRACKET
+    },
+    ..Look::BRACKET
+};
 
 pub const GRAPHITE: ThemeDef = ThemeDef {
     id: "graphite",
@@ -106,6 +151,7 @@ pub const GRAPHITE: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    look: GRAPHITE_LOOK,
 };
 
 pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
@@ -188,6 +234,7 @@ pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    look: GRAPHITE_LOOK,
 };
 
 /// Shape, type and depth of the Material themes: rounded, flat, no glow or gradients.
@@ -371,6 +418,7 @@ pub const MATERIAL: ThemeDef = ThemeDef {
     ],
     tokens: MATERIAL_TOKENS,
     css: MATERIAL_CSS,
+    look: MATERIAL_LOOK,
 };
 
 pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
@@ -414,6 +462,7 @@ pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: MATERIAL_LIGHT_TOKENS,
     css: MATERIAL_CSS,
+    look: MATERIAL_LOOK,
 };
 
 pub const BLUE_TECH: ThemeDef = ThemeDef {
@@ -491,6 +540,356 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    look: BLUE_TECH_LOOK,
+};
+
+/// Shape, type and depth shared by Clean and Claude: rounded, flat, no glow, no gradients,
+/// sentence-case labels. Radii and elevation differ per family.
+macro_rules! soft_tokens {
+    ($r:expr, $card:expr, $chip:expr, $container:expr, $on_container:expr, $e1:expr, $e2:expr, $e3:expr) => {
+        &[
+            ("corners", "round"),
+            ("ornaments", "off"),
+            ("r-sm", "4px"),
+            ("r-md", $r),
+            ("r-card", $card),
+            ("r-menu", $card),
+            ("r-button", $r),
+            ("r-field", $r),
+            ("r-chip", $chip),
+            ("r-row", $r),
+            ("r-cut", $r),
+            ("glow", "0"),
+            ("accent-container", $container),
+            ("on-accent-container", $on_container),
+            ("accent-fill", "var(--cyan)"),
+            ("accent-bar", "var(--cyan)"),
+            ("accent-soft", "var(--accent-container)"),
+            ("banner-wash", "linear-gradient(transparent, transparent)"),
+            ("elev-1", $e1),
+            ("elev-2", $e2),
+            ("elev-3", $e3),
+            (
+                "elev-drop-1",
+                "drop-shadow(0 1px 2px color-mix(in srgb, var(--shadow) 12%, transparent))",
+            ),
+            (
+                "elev-drop-2",
+                "drop-shadow(0 4px 12px color-mix(in srgb, var(--shadow) 14%, transparent))",
+            ),
+            (
+                "elev-drop-3",
+                "drop-shadow(0 8px 24px color-mix(in srgb, var(--shadow) 18%, transparent))",
+            ),
+            (
+                "font-body",
+                "\"Inter\", system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+            ),
+            ("font-display", "var(--font-body)"),
+            ("font-label", "var(--font-body)"),
+            ("fw-display", "600"),
+            ("fw-strong", "600"),
+            ("label-transform", "none"),
+            ("label-tracking", "0px"),
+            ("label-size", "12px"),
+            ("label-weight", "500"),
+            ("ease", "cubic-bezier(0.2, 0, 0, 1)"),
+            ("ease-std", "cubic-bezier(0.2, 0, 0, 1)"),
+            ("dur-short", "100ms"),
+            ("dur-medium", "180ms"),
+            ("dur-enter", "160ms"),
+            ("dur-exit", "120ms"),
+            ("dur-glide", "200ms"),
+        ]
+    };
+}
+
+const CLEAN_FLAT: &str = "none";
+const CLEAN_MENU: &str =
+    "0 4px 16px color-mix(in srgb, var(--shadow) 10%, transparent), 0 0 0 1px var(--line)";
+const CLEAN_TOKENS: Pairs =
+    soft_tokens!("6px", "8px", "4px", "#232323", "#ededed", CLEAN_FLAT, CLEAN_FLAT, CLEAN_MENU);
+const CLEAN_LIGHT_TOKENS: Pairs =
+    soft_tokens!("6px", "8px", "4px", "#f0f0f0", "#111111", CLEAN_FLAT, CLEAN_FLAT, CLEAN_MENU);
+
+/// Clean details: monochrome selection, hairlines only, no stripes.
+const CLEAN_CSS: &str = r#"
+:root[data-theme^="clean"] { --r-menu: 9px; --r-row: 6px; --r-field: 7px; --model-menu-w: 280px; }
+:root[data-theme^="clean"] .btn-bar .btn-stripe { display: none; }
+:root[data-theme^="clean"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }
+:root[data-theme^="clean"] .btn-tint { --cut-bg: var(--accent-container); color: var(--on-accent-container); }
+:root[data-theme^="clean"] .seg-pill { box-shadow: 0 0 0 var(--bw) var(--line2); border-radius: var(--r-chip); background: var(--panel); }
+:root[data-theme^="clean"] .seg-opt.on { color: var(--text); }
+:root[data-theme^="clean"] .ri.on, :root[data-theme^="clean"] .ri.on .ri-label { color: var(--text); }
+:root[data-theme^="clean"] .rail-glide { width: 2px; border-radius: 0 2px 2px 0; }
+:root[data-theme^="clean"] .composer-box:focus-within { --cut-line: var(--faint); }
+:root[data-theme^="clean"] button:focus-visible,
+:root[data-theme^="clean"] .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--text); }
+"#;
+
+/// Clean structure: hairline controls, grouped menus, unboxed messages, tool calls as lines;
+/// an icon rail or a palette-only layout.
+const CLEAN_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        shape: Shape::Round,
+        select: SelectVariant::InlineText,
+        select_menu: SelectMenu::List,
+        menu: MenuStyle::Grouped,
+        card: CardVariant::Outlined,
+        tabs: TabsVariant::Underline,
+        chip: ChipVariant::Text,
+        row_hover: RowHover::Wash,
+        msg_user: MsgUser::Plain,
+        msg_assistant: MsgAssistant::Unboxed,
+        author: Author::None,
+        prose: Prose::Sans,
+        tool_row: ToolRow::Line,
+        meter: Meter::Bars,
+    },
+    density: Density::Comfortable,
+    layouts: &[
+        super::layouts::RAIL.id,
+        super::layouts::PALETTE.id,
+        super::layouts::SPLIT.id,
+        super::layouts::FOCUS.id,
+    ],
+};
+
+/// Paseo-style minimal: neutral greys, a monochrome accent, hairlines and small radii.
+pub const CLEAN: ThemeDef = ThemeDef {
+    id: "clean",
+    label: "Clean",
+    description: "Minimal and monochrome: near-black surfaces, hairline borders, no accent colour.",
+    scheme: "dark",
+    palette: &[
+        ("bg", "#0e0e0e"),
+        ("bg2", "#0e0e0e"),
+        ("panel", "#141414"),
+        ("raise", "#1a1a1a"),
+        ("text", "#ededed"),
+        ("muted", "#a3a3a3"),
+        ("faint", "#8a8a8a"),
+        ("cyan", "#ededed"),
+        ("cyan2", "#ffffff"),
+        ("deep", "#3a3a3a"),
+        ("mint", "#7cc59a"),
+        ("violet", "#b0a8d8"),
+        ("amber", "#d8b46a"),
+        ("coral", "#ec8f88"),
+        ("onAccent", "#0e0e0e"),
+        ("onWarn", "#1a1204"),
+        ("addText", "#b9e2c6"),
+        ("delText", "#f3c3bf"),
+        ("ink", "#ffffff"),
+        ("shadow", "#000000"),
+        ("line", "#1f1f1f"),
+        ("line2", "#2e2e2e"),
+        ("wash", "rgba(237,237,237,0.03)"),
+        ("wash2", "rgba(237,237,237,0.06)"),
+        ("wash3", "rgba(237,237,237,0.1)"),
+        ("scrim", "rgba(0,0,0,0.55)"),
+        ("cyanWash", "rgba(237,237,237,0.05)"),
+        ("cyanWash2", "rgba(237,237,237,0.08)"),
+        ("cyanWash3", "rgba(237,237,237,0.14)"),
+        ("cyanDim", "#bdbdbd"),
+    ],
+    label_tint: None,
+    syntax: MATERIAL.syntax,
+    terminal: MATERIAL.terminal,
+    tokens: CLEAN_TOKENS,
+    css: CLEAN_CSS,
+    look: CLEAN_LOOK,
+};
+
+pub const CLEAN_LIGHT: ThemeDef = ThemeDef {
+    id: "clean-light",
+    label: "Clean Light",
+    description: "Clean on white: near-black accent, hairline borders.",
+    scheme: "light",
+    palette: &[
+        ("bg", "#ffffff"),
+        ("bg2", "#fafafa"),
+        ("panel", "#ffffff"),
+        ("raise", "#ffffff"),
+        ("text", "#111111"),
+        ("muted", "#5c5c5c"),
+        ("faint", "#737373"),
+        ("cyan", "#111111"),
+        ("cyan2", "#000000"),
+        ("deep", "#d4d4d4"),
+        ("mint", "#2f7a4f"),
+        ("violet", "#5d5296"),
+        ("amber", "#8a5d00"),
+        ("coral", "#b3352d"),
+        ("onAccent", "#ffffff"),
+        ("onWarn", "#ffffff"),
+        ("addText", "#1f6037"),
+        ("delText", "#952c25"),
+        ("ink", "#111111"),
+        ("shadow", "#000000"),
+        ("line", "#ececec"),
+        ("line2", "#dcdcdc"),
+        ("wash", "rgba(17,17,17,0.03)"),
+        ("wash2", "rgba(17,17,17,0.05)"),
+        ("wash3", "rgba(17,17,17,0.09)"),
+        ("scrim", "rgba(0,0,0,0.25)"),
+        ("cyanWash", "rgba(17,17,17,0.04)"),
+        ("cyanWash2", "rgba(17,17,17,0.06)"),
+        ("cyanWash3", "rgba(17,17,17,0.1)"),
+        ("cyanDim", "#3a3a3a"),
+    ],
+    label_tint: GRAPHITE_LIGHT.label_tint,
+    syntax: GRAPHITE_LIGHT.syntax,
+    terminal: GRAPHITE_LIGHT.terminal,
+    tokens: CLEAN_LIGHT_TOKENS,
+    css: CLEAN_CSS,
+    look: CLEAN_LOOK,
+};
+
+const CLAUDE_E1: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 6%, transparent)";
+const CLAUDE_E2: &str = "0 1px 2px color-mix(in srgb, var(--shadow) 5%, transparent), 0 4px 14px color-mix(in srgb, var(--shadow) 7%, transparent)";
+const CLAUDE_E3: &str = "0 2px 4px color-mix(in srgb, var(--shadow) 6%, transparent), 0 10px 30px color-mix(in srgb, var(--shadow) 12%, transparent)";
+const CLAUDE_TOKENS: Pairs =
+    soft_tokens!("8px", "12px", "6px", "#4a3329", "#f4d8cc", CLAUDE_E1, CLAUDE_E2, CLAUDE_E3);
+const CLAUDE_LIGHT_TOKENS: Pairs =
+    soft_tokens!("8px", "12px", "6px", "#f5e3da", "#7a3216", CLAUDE_E1, CLAUDE_E2, CLAUDE_E3);
+
+/// Claude details: a soft rounded composer, assistant prose in a serif, quiet selection.
+const CLAUDE_CSS: &str = r#"
+:root[data-theme^="claude"] {
+  --r-menu: 16px; --r-row: 10px; --r-bubble: 18px; --r-composer: 22px; --model-menu-w: 320px;
+  --font-brand: "Tiempos Headline", Georgia, "Times New Roman", serif;
+  --bubble: color-mix(in srgb, var(--text) 7%, var(--bg));
+}
+:root[data-theme^="claude"] .composer-box { --cut-r: 16px; border-radius: 16px; box-shadow: var(--elev-2); }
+:root[data-theme^="claude"] .btn-bar .btn-stripe { display: none; }
+:root[data-theme^="claude"] .btn-outline { box-shadow: inset 0 0 0 var(--bw) var(--line2); }
+:root[data-theme^="claude"] .btn-tint { --cut-bg: var(--accent-container); color: var(--on-accent-container); }
+:root[data-theme^="claude"] .seg-pill { box-shadow: var(--elev-1); border-radius: var(--r-chip); background: var(--panel); }
+:root[data-theme^="claude"] .seg-opt.on { color: var(--text); }
+:root[data-theme^="claude"] .ri.on, :root[data-theme^="claude"] .ri.on .ri-label { color: var(--text); }
+:root[data-theme^="claude"] .rail-glide { width: 3px; border-radius: 0 3px 3px 0; }
+:root[data-theme^="claude"] button:focus-visible,
+:root[data-theme^="claude"] .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--cyan); }
+"#;
+
+/// Claude structure: soft hairline controls, card-style model menu, user bubbles, serif replies
+/// without a head, grouped tool cards; a sidebar or a focus layout.
+const CLAUDE_LOOK: Look = Look {
+    components: Components {
+        button: ButtonVariant::Hairline,
+        shape: Shape::Round,
+        select: SelectVariant::InlineText,
+        select_menu: SelectMenu::Cards,
+        menu: MenuStyle::Plain,
+        card: CardVariant::Outlined,
+        tabs: TabsVariant::Pill,
+        chip: ChipVariant::Outline,
+        row_hover: RowHover::Wash,
+        msg_user: MsgUser::Bubble,
+        msg_assistant: MsgAssistant::Unboxed,
+        author: Author::None,
+        prose: Prose::Serif,
+        tool_row: ToolRow::Compact,
+        meter: Meter::Rings,
+    },
+    density: Density::Comfortable,
+    layouts: &[
+        super::layouts::SIDEBAR.id,
+        super::layouts::FOCUS.id,
+        super::layouts::SPLIT.id,
+        super::layouts::PALETTE.id,
+    ],
+};
+
+/// Claude desktop-style: warm paper neutrals, a terracotta accent, soft rounded surfaces.
+pub const CLAUDE: ThemeDef = ThemeDef {
+    id: "claude",
+    label: "Claude",
+    description: "Warm charcoal with a terracotta accent, soft corners and serif replies.",
+    scheme: "dark",
+    palette: &[
+        ("bg", "#262624"),
+        ("bg2", "#1f1e1d"),
+        ("panel", "#2b2b29"),
+        ("raise", "#30302e"),
+        ("text", "#ece9e1"),
+        ("muted", "#b8b4a9"),
+        ("faint", "#a09c91"),
+        ("cyan", "#d97757"),
+        ("cyan2", "#e8957a"),
+        ("deep", "#8a3f24"),
+        ("mint", "#8fbf8f"),
+        ("violet", "#b4a7d6"),
+        ("amber", "#e0b468"),
+        ("coral", "#ef8f86"),
+        ("onAccent", "#1f1e1d"),
+        ("onWarn", "#2a1d05"),
+        ("addText", "#c3dfc0"),
+        ("delText", "#f2c3bd"),
+        ("ink", "#ece9e1"),
+        ("shadow", "#000000"),
+        ("line", "#3a3936"),
+        ("line2", "#4a4844"),
+        ("wash", "rgba(236,233,225,0.04)"),
+        ("wash2", "rgba(236,233,225,0.07)"),
+        ("wash3", "rgba(236,233,225,0.11)"),
+        ("scrim", "rgba(0,0,0,0.5)"),
+        ("cyanWash", "rgba(217,119,87,0.1)"),
+        ("cyanWash2", "rgba(217,119,87,0.16)"),
+        ("cyanWash3", "rgba(217,119,87,0.24)"),
+    ],
+    label_tint: None,
+    syntax: MATERIAL.syntax,
+    terminal: MATERIAL.terminal,
+    tokens: CLAUDE_TOKENS,
+    css: CLAUDE_CSS,
+    look: CLAUDE_LOOK,
+};
+
+pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
+    id: "claude-light",
+    label: "Claude Light",
+    description: "Claude on warm paper: cream surfaces and a terracotta accent.",
+    scheme: "light",
+    palette: &[
+        ("bg", "#faf9f5"),
+        ("bg2", "#f3f1ea"),
+        ("panel", "#ffffff"),
+        ("raise", "#ffffff"),
+        ("text", "#29261b"),
+        ("muted", "#6b665a"),
+        ("faint", "#6f6a5e"),
+        ("cyan", "#c96442"),
+        ("cyan2", "#a94f31"),
+        ("deep", "#7a3216"),
+        ("mint", "#3d7a4a"),
+        ("violet", "#5d5296"),
+        ("amber", "#8a5d00"),
+        ("coral", "#b3352d"),
+        ("onAccent", "#ffffff"),
+        ("onWarn", "#ffffff"),
+        ("addText", "#1f6037"),
+        ("delText", "#952c25"),
+        ("ink", "#29261b"),
+        ("shadow", "#3d3929"),
+        ("line", "#e8e5da"),
+        ("line2", "#d6d2c4"),
+        ("wash", "rgba(41,38,27,0.03)"),
+        ("wash2", "rgba(41,38,27,0.05)"),
+        ("wash3", "rgba(41,38,27,0.09)"),
+        ("scrim", "rgba(41,38,27,0.3)"),
+        ("cyanWash", "rgba(201,100,66,0.07)"),
+        ("cyanWash2", "rgba(201,100,66,0.12)"),
+        ("cyanWash3", "rgba(201,100,66,0.2)"),
+    ],
+    label_tint: GRAPHITE_LIGHT.label_tint,
+    syntax: GRAPHITE_LIGHT.syntax,
+    terminal: GRAPHITE_LIGHT.terminal,
+    tokens: CLAUDE_LIGHT_TOKENS,
+    css: CLAUDE_CSS,
+    look: CLAUDE_LOOK,
 };
 
 pub const THEMES: &[&ThemeDef] = &[
@@ -499,6 +898,10 @@ pub const THEMES: &[&ThemeDef] = &[
     &GRAPHITE,
     &GRAPHITE_LIGHT,
     &BLUE_TECH,
+    &CLEAN,
+    &CLEAN_LIGHT,
+    &CLAUDE,
+    &CLAUDE_LIGHT,
 ];
 pub const DEFAULT_THEME_ID: &str = "material";
 
@@ -556,6 +959,49 @@ pub struct ThemeSpec {
     pub terminal: BTreeMap<String, String>,
     #[serde(default)]
     pub css: String,
+    /// Contract v2: component variants by attribute (`"button": "hairline"`, `"toolRow": "line"`).
+    /// Unknown names or values are ignored; the `extends` theme's value stands.
+    #[serde(default)]
+    pub components: BTreeMap<String, String>,
+    /// Registered layout ids the theme offers, its default first. Unknown ids are dropped; none
+    /// left means the `extends` theme's layouts.
+    #[serde(default)]
+    pub layouts: Vec<String>,
+    /// Base density (`compact` | `comfortable` | `airy`); the user's pref still wins.
+    #[serde(default)]
+    pub density: Option<String>,
+}
+
+/// The look for a contributed theme: `base`'s, with the spec's valid choices over it.
+pub fn spec_look(base: Look, spec: &ThemeSpec) -> Look {
+    let mut components = base.components;
+    for (k, v) in &spec.components {
+        components.set(k, v);
+    }
+    let layouts: Vec<&'static str> = spec
+        .layouts
+        .iter()
+        .filter_map(|l| super::layouts::find_layout(l))
+        .map(|l| l.id)
+        .fold(Vec::new(), |mut acc, id| {
+            if !acc.contains(&id) {
+                acc.push(id);
+            }
+            acc
+        });
+    Look {
+        components,
+        density: spec
+            .density
+            .as_deref()
+            .and_then(Density::parse)
+            .unwrap_or(base.density),
+        layouts: if layouts.is_empty() {
+            base.layouts
+        } else {
+            Box::leak(layouts.into_boxed_slice())
+        },
+    }
 }
 
 /// Max raw CSS a contributed theme may carry.
@@ -637,6 +1083,7 @@ pub fn register(owner: &str, spec: &ThemeSpec) -> Option<String> {
         } else {
             css
         },
+        look: spec_look(base.look, spec),
     }));
     EXTRA.with(|e| {
         let mut e = e.borrow_mut();
@@ -855,6 +1302,9 @@ mod tests {
             syntax: BTreeMap::new(),
             terminal: BTreeMap::new(),
             css: ":root[data-theme=\"acme.paper\"] .tool { border-width: 2px; }".into(),
+            components: BTreeMap::new(),
+            layouts: Vec::new(),
+            density: None,
         };
         let id = register("acme", &spec).unwrap();
         assert_eq!(id, "acme.paper");
@@ -879,5 +1329,94 @@ mod tests {
         assert!(register("bad owner", &spec).is_none());
         retain_registered(&[]);
         assert_eq!(find_theme(&id).id, "material");
+    }
+
+    #[test]
+    fn contributed_look_validates_against_the_enums() {
+        let spec: ThemeSpec = serde_json::from_value(serde_json::json!({
+            "id": "slate",
+            "label": "Slate",
+            "extends": "claude",
+            "components": { "button": "ghost", "toolRow": "neon", "bogus": "x" },
+            "layouts": ["focus", "nope", "focus", "rail"],
+            "density": "airy"
+        }))
+        .unwrap();
+        let look = spec_look(CLAUDE.look, &spec);
+        assert_eq!(look.components.button, ButtonVariant::Ghost);
+        // Invalid values fall back to the extended theme's.
+        assert_eq!(look.components.tool_row, ToolRow::Compact);
+        assert_eq!(look.layouts, &["focus", "rail"]);
+        assert_eq!(look.density, Density::Airy);
+        let bare: ThemeSpec =
+            serde_json::from_value(serde_json::json!({ "id": "x", "label": "X" })).unwrap();
+        assert_eq!(spec_look(MATERIAL.look, &bare), MATERIAL.look);
+    }
+
+    #[test]
+    fn builtin_layouts_are_registered() {
+        for t in THEMES {
+            assert!(!t.look.layouts.is_empty(), "{}", t.id);
+            for l in t.look.layouts {
+                assert!(
+                    super::super::layouts::find_layout(l).is_some(),
+                    "{} offers {l}",
+                    t.id
+                );
+            }
+        }
+        // Every theme offers at least four genuinely different layouts, its own look first.
+        for t in THEMES {
+            assert!(
+                t.look.layouts.len() >= 4,
+                "{} offers {}",
+                t.id,
+                t.look.layouts.len()
+            );
+        }
+        assert_eq!(CLEAN.look.layouts[0], "rail");
+        assert_eq!(CLAUDE.look.layouts[0], "sidebar");
+        assert_eq!(MATERIAL.look.layouts[0], "classic");
+        for t in [GRAPHITE, GRAPHITE_LIGHT, MATERIAL_LIGHT, BLUE_TECH] {
+            assert_eq!(t.look.layouts[0], "classic", "{}", t.id);
+        }
+    }
+
+    fn lum(hex: &str) -> f64 {
+        let c = |i: usize| {
+            let v = u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f64 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * c(1) + 0.7152 * c(3) + 0.0722 * c(5)
+    }
+
+    #[test]
+    fn new_themes_keep_text_contrast() {
+        for t in [&CLEAN, &CLEAN_LIGHT, &CLAUDE, &CLAUDE_LIGHT] {
+            let get = |k: &str| t.palette.iter().find(|(n, _)| *n == k).unwrap().1;
+            for fg in ["text", "muted", "faint"] {
+                for bg in ["bg", "bg2", "panel", "raise"] {
+                    let (a, b) = (lum(get(fg)), lum(get(bg)));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{} {fg} on {bg}: {ratio:.2}", t.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn builtin_looks_differ_from_bracket() {
+        for t in THEMES {
+            assert_ne!(
+                t.look.components,
+                Components::BRACKET,
+                "{} uses the Bracket defaults unchanged",
+                t.id
+            );
+        }
     }
 }

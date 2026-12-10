@@ -61,6 +61,6 @@ export default defineConfig({
     env: {
       FROGG_GIT_MAX_PROCESSES_PER_SECOND: "10000",
     },
-    exclude: [...configDefaults.exclude, "**/.claude/**", "**/.dev/**", "website/**"],
+    exclude: [...configDefaults.exclude, "**/.claude/**", "**/.dev/**", "website/**", "plugins/**"],
   },
 });

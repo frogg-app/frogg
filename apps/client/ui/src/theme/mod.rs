@@ -3,6 +3,8 @@
 //! and fonts live in `styles/theme.css`; the contract is `styles/THEMING.md`.
 
 pub mod layout;
+pub mod layouts;
+pub mod look;
 pub mod themes;
 
 use leptos::prelude::*;
@@ -14,6 +16,8 @@ use crate::state::storage;
 
 const KEY: &str = "frogg.next.theme";
 const SHELL_KEY: &str = "frogg.next.chrome";
+/// The layout chosen per theme: `{ themeId: layoutId }`.
+const LAYOUT_KEY: &str = "frogg.next.layouts";
 
 /// Glide: sliding selection indicators (tabs, segments), ms on the `--ease` curve.
 pub const GLIDE_MS: u32 = 200;
@@ -68,15 +72,59 @@ pub struct ThemeStore {
     pub choice: RwSignal<ThemeChoice>,
     /// Bumped whenever the set of available themes changes (plugin themes come and go).
     pub catalog: RwSignal<u32>,
+    /// The active theme's layout (its stored choice when the theme offers it, else its default).
+    pub layout: RwSignal<&'static layouts::LayoutDef>,
+}
+
+/// `?theme=` and `?layout=` from the page address.
+fn url_choice() -> (Option<String>, Option<String>) {
+    let Some(params) = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+    else {
+        return (None, None);
+    };
+    let get = |k: &str| params.get(k).filter(|v| !v.is_empty());
+    (get("theme"), get("layout"))
+}
+
+fn stored_layouts() -> std::collections::BTreeMap<String, String> {
+    storage::get_json(LAYOUT_KEY).unwrap_or_default()
+}
+
+/// The layout for a theme id, from the stored per-theme choice.
+pub fn layout_for(theme_id: &str) -> &'static layouts::LayoutDef {
+    let def = themes::find_theme(theme_id);
+    let stored = stored_layouts();
+    layouts::pick(def.look.layouts, stored.get(def.id).map(String::as_str))
 }
 
 impl ThemeStore {
     pub fn init() -> Self {
-        let choice = read_stored();
+        let mut choice = read_stored();
+        // `?theme=<id>` and `?layout=<id>` (demos, links): switch and remember, as Settings would.
+        let (q_theme, q_layout) = url_choice();
+        if let Some(id) = q_theme.filter(|id| themes::THEMES.iter().any(|t| t.id == id)) {
+            choice = ThemeChoice {
+                id,
+                ..Default::default()
+            };
+            storage::set_json(KEY, &choice);
+        }
+        if let Some(l) = q_layout {
+            let theme = themes::find_theme(&choice.id);
+            if theme.look.layouts.contains(&l.as_str()) {
+                let mut stored = stored_layouts();
+                stored.insert(theme.id.to_owned(), l);
+                storage::set_json(LAYOUT_KEY, &stored);
+            }
+        }
         apply(&choice);
+        let layout = layout_for(&choice.id);
         Self {
             choice: RwSignal::new(choice),
             catalog: RwSignal::new(0),
+            layout: RwSignal::new(layout),
         }
     }
 
@@ -96,13 +144,42 @@ impl ThemeStore {
             .collect();
         themes::retain_registered(&ids);
         self.catalog.update(|n| *n += 1);
-        apply(&self.choice.get_untracked());
+        let choice = self.choice.get_untracked();
+        apply(&choice);
+        self.layout.set(layout_for(&choice.id));
     }
 
     pub fn set(&self, choice: ThemeChoice) {
         storage::set_json(KEY, &choice);
         apply(&choice);
+        self.layout.set(layout_for(&choice.id));
         self.choice.set(choice);
+    }
+
+    /// Layouts the active theme offers, in its order. Tracks the choice and catalog.
+    pub fn layouts(&self) -> Vec<&'static layouts::LayoutDef> {
+        self.catalog.track();
+        let id = self.choice.with(|c| c.id.clone());
+        themes::find_theme(&id)
+            .look
+            .layouts
+            .iter()
+            .filter_map(|l| layouts::find_layout(l))
+            .collect()
+    }
+
+    /// Switches the active theme's layout and remembers it for that theme.
+    pub fn set_layout(&self, layout_id: &str) {
+        let theme = themes::find_theme(&self.choice.with_untracked(|c| c.id.clone()));
+        if !theme.look.layouts.contains(&layout_id) {
+            return;
+        }
+        let mut stored = stored_layouts();
+        stored.insert(theme.id.to_owned(), layout_id.to_owned());
+        storage::set_json(LAYOUT_KEY, &stored);
+        let layout = layout_for(theme.id);
+        apply_layout(layout);
+        self.layout.set(layout);
     }
 
     pub fn scheme(&self) -> &'static str {
@@ -177,6 +254,10 @@ pub fn apply(choice: &ThemeChoice) {
     };
     let _ = el.set_attribute("data-corners", &token("corners", "cut"));
     let _ = el.set_attribute("data-ornaments", &token("ornaments", "on"));
+    for (k, v) in r.def.look.components.attrs() {
+        let _ = el.set_attribute(&format!("data-{k}"), v);
+    }
+    apply_layout(layout_for(r.def.id));
     inject_theme_css(r.def);
     storage::set_json(
         SHELL_KEY,
@@ -187,6 +268,41 @@ pub fn apply(choice: &ThemeChoice) {
             "symbols": r.get("muted"),
         }),
     );
+}
+
+/// Writes a layout onto `<html>`: `data-layout`, `data-nav`, `data-sessions`, `data-side`,
+/// `data-header`, `data-composer`, and the widths `--rail-w`, `--side-w`, `--tl-w`, `--tl-gutter`.
+pub fn apply_layout(l: &layouts::LayoutDef) {
+    let Some(el) = document()
+        .document_element()
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    for (k, v) in [
+        ("layout", l.id),
+        ("nav", l.nav.as_str()),
+        ("sessions", l.sessions.as_str()),
+        ("side", l.side.as_str()),
+        ("header", l.header.as_str()),
+        ("composer", l.composer.as_str()),
+        ("usage", l.usage.as_str()),
+        ("aside", if l.aside { "on" } else { "off" }),
+    ] {
+        let _ = el.set_attribute(&format!("data-{k}"), v);
+    }
+    let style = el.style();
+    let px = |n: u16| format!("{n}px");
+    let _ = style.set_property("--rail-w", &px(l.rail_w));
+    let _ = style.set_property("--side-w", &px(l.column_w));
+    let tl = if l.timeline_w == 0 {
+        "100%".to_owned()
+    } else {
+        px(l.timeline_w)
+    };
+    let _ = style.set_property("--tl-w", &tl);
+    let _ = style.set_property("--tl-gutter", &px(l.gutter));
+    let _ = style.set_property("--aside-w", &px(l.aside_w));
 }
 
 /// Writes the theme's non-colour tokens and raw CSS into one `<style>` at the end of `<head>`, so
