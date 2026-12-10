@@ -38,7 +38,7 @@ fn signals() -> (RwSignal<Contributions>, Memo<Contributions>) {
         return s;
     }
     // Lives for the whole app: keep the root owner alive so the signals are never disposed.
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| {
         let host = RwSignal::new(Contributions::default());
         let all = Memo::new(move |_| {

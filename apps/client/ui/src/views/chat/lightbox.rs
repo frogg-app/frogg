@@ -28,7 +28,7 @@ fn state() -> RwSignal<Option<Shown>> {
         return s;
     }
     // The root owns the signal for the app's life: dropping it would dispose the signal.
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| RwSignal::new(None));
     std::mem::forget(owner);
     OPEN.with(|c| c.set(Some(s)));

@@ -57,7 +57,7 @@ pub fn get() -> DevServers {
     if let Some(s) = STORE.with(|s| s.get()) {
         return s;
     }
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| DevServers {
         enabled: RwSignal::new(super::storage::get_json(ENABLED_KEY).unwrap_or(true)),
         dev_title: RwSignal::new(take_dev_title()),
