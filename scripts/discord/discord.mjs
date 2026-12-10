@@ -1590,7 +1590,16 @@ async function triage([verb, ...args]) {
     if (plain < 0 && defaultCard && !out.includes("--card")) out.push("--card", defaultCard);
     const stray = args.find((a) => /^--\w/.test(a));
     if (stray) throw new Error(`triage ${verb}: unknown flag ${stray}`);
-    return [cur.root, ...out, ...extra, body()];
+    // Local image paths in the text go up as attachments so they show inline, not as dead paths.
+    let text = body();
+    if (plain < 0) {
+      text = text.replace(/`?(\/[^\s`'"()<>]+\.(?:png|jpe?g|gif|webp))`?/gi, (m, path) => {
+        if (!existsSync(path) || out.includes(path)) return m;
+        out.push("--image", path);
+        return "";
+      });
+    }
+    return [cur.root, ...out, ...extra, text];
   };
   switch (verb) {
     case "phase": // reading | investigating | working | thinking | writing | eyes | error
