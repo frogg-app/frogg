@@ -9,6 +9,7 @@ pub mod inbox;
 pub mod menus;
 pub mod merged;
 pub mod project_home;
+pub mod projects_view;
 pub mod sheets;
 pub mod summary;
 
@@ -841,7 +842,6 @@ pub fn SessionList() -> impl IntoView {
             <ScopeMenu at=scope_at />
             <DisplayMenu at=display_at />
             <SessionMenu at=menu_at agent=menu_agent />
-            <sheets::SessionSheets />
         </div>
     }
 }

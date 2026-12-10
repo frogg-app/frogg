@@ -16,6 +16,7 @@ use crate::views::{self, panels as p};
 
 fn side_panel(tool: Tool) -> AnyView {
     match tool {
+        Tool::Projects => view! { <views::sessions::projects_view::ProjectsPanel /> }.into_any(),
         Tool::Sessions => view! { <views::sessions::SessionList /> }.into_any(),
         Tool::Scm => view! { <p::scm::ScmPanel /> }.into_any(),
         Tool::Terminals => view! { <p::terminals::TerminalsPanel /> }.into_any(),

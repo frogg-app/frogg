@@ -1,4 +1,5 @@
 # Frogg UI strings (es). One `key = value` per line; {name} placeholders.
+tool.projects = Proyectos
 tool.sessions = Sesiones
 tool.search = Buscar
 tool.files = Archivos

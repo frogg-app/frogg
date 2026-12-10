@@ -5,6 +5,7 @@ use leptos::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
+    Projects,
     Sessions,
     Search,
     Files,
@@ -23,7 +24,8 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 15] = [
+    pub const ALL: [Tool; 16] = [
+        Tool::Projects,
         Tool::Sessions,
         Tool::Search,
         Tool::Files,
@@ -43,6 +45,7 @@ impl Tool {
 
     pub fn id(self) -> &'static str {
         match self {
+            Tool::Projects => "projects",
             Tool::Sessions => "sessions",
             Tool::Search => "search",
             Tool::Files => "files",
@@ -70,7 +73,7 @@ impl Tool {
     pub fn is_full(self) -> bool {
         matches!(
             self,
-            Tool::Usage | Tool::Storage | Tool::Plugins | Tool::Companion | Tool::Archive
+            Tool::Projects | Tool::Usage | Tool::Storage | Tool::Plugins | Tool::Companion | Tool::Archive
         )
     }
 }

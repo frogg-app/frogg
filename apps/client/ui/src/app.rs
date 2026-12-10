@@ -53,6 +53,7 @@ pub fn App() -> impl IntoView {
         <Palette />
         <flows::new_session::NewSession />
         <HostSheet />
+        <crate::views::sessions::sheets::SessionSheets />
         <flows::signin::SignInDialog />
         <flows::onboarding::Onboarding />
         <ToastHost />

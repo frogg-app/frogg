@@ -1,4 +1,5 @@
 # Frogg UI strings (ko). One `key = value` per line; {name} placeholders.
+tool.projects = 프로젝트
 tool.sessions = 세션
 tool.search = 검색
 tool.files = 파일
