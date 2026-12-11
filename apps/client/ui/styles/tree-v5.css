@@ -1,0 +1,45 @@
+/* Projects tree v5 (q1–q4): roomier v4 spec + the agreed status icon set (assets/status-icons, 7e3c36564). */
+html[data-tree^="q"] .srow2 { border:0 !important; box-shadow:none; border-radius:8px; margin:0 10px 4px; width:calc(100% - 20px); padding:0 12px; min-height:36px; display:flex; flex-direction:column; justify-content:center; }
+html[data-tree^="q"] .srow2:hover { background:color-mix(in srgb,var(--text) 4%,transparent); }
+html[data-tree^="q"] .srow2.on { background:color-mix(in srgb,var(--text) 8%,transparent); }
+html[data-tree^="q"] .srow2 .brackets, html[data-tree^="q"] .srow2-hostline, html[data-tree^="q"] .proj-host, html[data-tree^="q"] .sub-caption, html[data-tree^="q"] .sub-chip, html[data-tree^="q"] .unread-dot, html[data-tree^="q"] .srow2-error, html[data-tree^="q"] .srow2-owner, html[data-tree^="q"] .srow2-meta, html[data-tree^="q"] .srow2-top > .ico { display:none !important; }
+html[data-tree^="q"] .srow2-top { display:flex; align-items:center; gap:12px; min-width:0; }
+html[data-tree^="q"] .srow2 .srow2-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:calc(14px * var(--text-scale)); line-height:20px; font-weight:400 !important; color:color-mix(in srgb,var(--text) 85%,transparent); }
+html[data-tree^="q"] .srow2.on .srow2-title { color:var(--text); }
+html[data-tree^="q"] .srow2-time { font-family:inherit; font-size:calc(12px * var(--text-scale)); color:var(--faint); opacity:0; }
+html[data-tree^="q"] .srow2:hover .srow2-time, html[data-tree^="q"] .srow2.on .srow2-time { opacity:1; }
+html[data-tree^="q"] .srow2-glyph { width:16px; flex:0 0 16px; height:16px; display:block; background:no-repeat center/16px 16px; }
+html[data-tree^="q"] .srow2-glyph .glyph { display:none !important; }
+html[data-tree^="q"] .srow2.nested { min-height:30px; margin-left:38px; width:calc(100% - 48px); margin-bottom:2px; }
+html[data-tree^="q"] .srow2.nested .srow2-title { font-size:calc(13px * var(--text-scale)); color:var(--muted); }
+html[data-tree^="q"] .srow2.nested .srow2-glyph { width:14px; flex-basis:14px; background-size:14px; }
+html[data-tree^="q"] .proj-head { padding:0 22px; margin:28px 0 8px; min-height:28px; gap:10px; align-items:center; }
+html[data-tree^="q"] .proj-name { font-family:inherit; font-size:calc(13px * var(--text-scale)); font-weight:600; letter-spacing:0; color:var(--muted); }
+html[data-tree^="q"] .proj-head .group-count { font-family:inherit; font-size:calc(12px * var(--text-scale)); color:var(--faint); opacity:1; margin-left:auto; }
+html[data-tree^="q"] .proj-ring { padding:0; background:none !important; }
+html[data-tree^="q"] .proj-ring > .proj-av { width:18px; height:18px; border-radius:5px; clip-path:none; font-size:calc(10px * var(--text-scale)); }
+html[data-tree^="q"] .srow2[data-b="working"] .srow2-glyph { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2016%2016%22%3E%3Ccircle%20cx%3D%228%22%20cy%3D%228%22%20r%3D%225.5%22%20fill%3D%22none%22%20stroke%3D%22%2338bdf8%22%20stroke-width%3D%222%22%20stroke-dasharray%3D%2222%2013%22/%3E%3C/svg%3E"); }
+html[data-tree^="q"] .srow2[data-b="needs"] .srow2-glyph { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%228%22%20height%3D%228%22%20fill%3D%22none%22%20stroke%3D%22%23fbbf24%22%20stroke-width%3D%222%22%20transform%3D%22rotate%2845%208%208%29%22/%3E%3Ccircle%20cx%3D%228%22%20cy%3D%228%22%20r%3D%221.5%22%20fill%3D%22%23fbbf24%22/%3E%3C/svg%3E"); }
+html[data-tree^="q"] .srow2[data-b="failed"] .srow2-glyph { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20d%3D%22M4%204l8%208M12%204l-8%208%22%20fill%3D%22none%22%20stroke%3D%22%23f87171%22%20stroke-width%3D%222%22/%3E%3C/svg%3E"); }
+html[data-tree^="q"] .srow2[data-b="review"] .srow2-glyph { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20d%3D%22M3%208.5l3%203%207-7%22%20fill%3D%22none%22%20stroke%3D%22%234ade80%22%20stroke-width%3D%222%22/%3E%3C/svg%3E"); }
+
+/* q1 Icon list: 36px rows, idle shows the grey ring so every row has an anchor. */
+html[data-tree="q1"] .srow2[data-b="idle"] .srow2-glyph { background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2216%22%20height%3D%2216%22%20viewBox%3D%220%200%2016%2016%22%3E%3Ccircle%20cx%3D%228%22%20cy%3D%228%22%20r%3D%224.5%22%20fill%3D%22none%22%20stroke%3D%22%2356636d%22%20stroke-width%3D%221.5%22/%3E%3C/svg%3E"); }
+/* q2 Quiet idle: 40px rows, idle = empty slot; only states that matter carry an icon. */
+html[data-tree="q2"] .srow2:not(.nested) { min-height:40px; }
+html[data-tree="q2"] .proj-head { margin-top:32px; }
+/* q3 Two-line roomy: 56px rows, title + branch line; icon centred on the title line. */
+html[data-tree="q3"] .srow2:not(.nested) { min-height:56px; margin-bottom:6px; }
+html[data-tree="q3"] .srow2:not(.nested) .srow2-meta { display:flex !important; padding-left:28px; margin-top:2px; gap:6px; font-size:calc(12px * var(--text-scale)); color:var(--faint); white-space:nowrap; overflow:hidden; }
+html[data-tree="q3"] .srow2-meta > :not(.srow2-branch) { display:none; }
+html[data-tree="q3"] .srow2-meta .srow2-branch { font-family:inherit; color:var(--faint); }
+html[data-tree="q3"] .srow2:not(.nested) .srow2-time { opacity:1; }
+html[data-tree="q3"] .srow2.nested { margin-left:50px; width:calc(100% - 60px); }
+/* q4 Icon + word: 40px rows; non-idle rows add a short label in the icon colour on the right. */
+html[data-tree="q4"] .srow2:not(.nested) { min-height:40px; }
+html[data-tree="q4"] .srow2-top::after { font-size:calc(12px * var(--text-scale)); font-weight:500; }
+html[data-tree="q4"] .srow2[data-b="working"] .srow2-top::after { content:"Working"; color:#38bdf8; }
+html[data-tree="q4"] .srow2[data-b="needs"] .srow2-top::after { content:"Needs you"; color:#fbbf24; }
+html[data-tree="q4"] .srow2[data-b="failed"] .srow2-top::after { content:"Failed"; color:#f87171; }
+html[data-tree="q4"] .srow2[data-b="review"] .srow2-top::after { content:"Review"; color:#4ade80; }
+html[data-tree="q4"] .srow2:is([data-b="working"],[data-b="needs"],[data-b="failed"],[data-b="review"]) .srow2-time { display:none; }
