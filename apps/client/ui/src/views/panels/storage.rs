@@ -94,7 +94,8 @@ fn drillable(n: &Node) -> bool {
             n.kind.as_str(),
             "project" | "worktree" | "build_cache" | "dir"
         )
-        && crate::state::config::feature(disk::FEATURE_LIST_DIR) == Some(true)
+        && (disk::mock_mode()
+            || crate::state::config::feature(disk::FEATURE_LIST_DIR) == Some(true))
 }
 
 /// "12d ago · 24 Nov 2026".
@@ -653,6 +654,15 @@ fn MapView() -> impl IntoView {
             Some(t) => format!("{} · {} · active {}", n.label, short(n.bytes), when(t)),
             None => format!("{} · {}", n.label, short(n.bytes)),
         })];
+        if drillable(&n) && !k.ends_with("#rest") {
+            let k3 = k.clone();
+            out.push(
+                Entry::item(if has_kids { "Rescan inside" } else { "Scan" }, move || {
+                    drill.run(k3.clone())
+                })
+                .icon(Ico::Search),
+            );
+        }
         if has_kids {
             let k2 = k.clone();
             out.push(
@@ -779,7 +789,7 @@ fn MapView() -> impl IntoView {
             <span>{move || short(s.scanned.get().max(in_view()))}</span>
         </div>
         <div class="sto-prog"><i style=move || format!("width:{:.1}%", progress())></i></div>
-        <div class="sto-map" node_ref=el on:click=move |_| selected.set(None)>
+        <div class="sto-map" node_ref=el on:click=move |_| selected.set(None) on:contextmenu=move |ev: web_sys::MouseEvent| ev.prevent_default()>
             <For each=move || keys.get() key=|k| k.clone() let:k>
                 <MapBlock k=k by_key=by_key selected=selected zoom=zoom menu_at=menu_at colour_by=colour_by drill=drill />
             </For>

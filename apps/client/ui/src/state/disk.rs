@@ -73,9 +73,9 @@ pub struct DirEntry {
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct DirListing {
-    entries: Vec<DirEntry>,
-    error: Option<String>,
+pub(super) struct DirListing {
+    pub(super) entries: Vec<DirEntry>,
+    pub(super) error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -1276,14 +1276,24 @@ impl Storage {
         }) else {
             return;
         };
-        let Ok(c) = super::config::need() else { return };
+        let c = if mock_mode() {
+            None
+        } else {
+            super::config::need().ok()
+        };
+        if c.is_none() && !mock_mode() {
+            return;
+        }
         self.drilling.set(Some(node_id.clone()));
         spawn_local(async move {
-            let res = c
-                .storage_list_dir(&path, Some(CLEAN_TIMEOUT_MS))
-                .await
-                .map_err(err_text)
-                .and_then(decode::<DirListing>);
+            let res = match c {
+                Some(c) => c
+                    .storage_list_dir(&path, Some(CLEAN_TIMEOUT_MS))
+                    .await
+                    .map_err(err_text)
+                    .and_then(decode::<DirListing>),
+                None => Ok(super::disk_mock::list_dir(&path)),
+            };
             self.drilling.try_set(None);
             match res {
                 Ok(l) if l.error.is_none() => {

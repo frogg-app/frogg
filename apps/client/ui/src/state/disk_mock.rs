@@ -498,3 +498,32 @@ pub fn owned_list() -> serde_json::Value {
         c("provider_accounts", 0.6 * G, false, 0.0),
     ]})
 }
+
+/// One level under `path` for a drill-in Scan: a fixed spread of folders and files.
+pub(super) fn list_dir(path: &str) -> DirListing {
+    let now = js_sys::Date::now();
+    let kids = [
+        ("src", 1.9, true),
+        ("node_modules", 6.4, true),
+        ("target", 11.2, true),
+        ("docs", 0.4, true),
+        ("assets", 0.9, true),
+        ("Cargo.lock", 0.02, false),
+        ("build.log", 0.3, false),
+    ];
+    DirListing {
+        entries: kids
+            .iter()
+            .enumerate()
+            .map(|(i, (n, g, d))| DirEntry {
+                name: (*n).into(),
+                path: format!("{path}/{n}"),
+                bytes: g * G,
+                modified_at: now - (i as f64 + 1.0) * DAY,
+                is_dir: *d,
+                ignored: false,
+            })
+            .collect(),
+        error: None,
+    }
+}
