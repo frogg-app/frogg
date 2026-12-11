@@ -66,7 +66,7 @@ impl Ctx {
                 let title = take_flag(&mut args, "--title");
                 let fields = take_all(&mut args, "--field");
                 let sessions = take_all(&mut args, "--session");
-                let images = take_all(&mut args, "--image");
+                let mut images = take_all(&mut args, "--image");
                 let default_card = match verb.as_str() {
                     "say" => "progress",
                     "done" => "done",
@@ -84,6 +84,12 @@ impl Ctx {
                     t
                 } else {
                     self.read_stdin()?
+                };
+                // Local image paths in card text go up as attachments so they show inline.
+                let body = if card.is_some() {
+                    lift_image_paths(&body, &mut images)
+                } else {
+                    body
                 };
                 let mut o = ReplyOpts {
                     msg_id: cur.root.clone(),
@@ -122,5 +128,38 @@ impl Ctx {
             "read" => self.thread(&cur.root).await,
             _ => Err(TRIAGE_USAGE.into()),
         }
+    }
+}
+
+/// Moves existing local image paths (png/jpg/gif/webp) out of `body` into `images`.
+fn lift_image_paths(body: &str, images: &mut Vec<String>) -> String {
+    let re = regex::Regex::new(r#"(?i)`?(/[^\s`'"()<>]+\.(?:png|jpe?g|gif|webp))`?"#).unwrap();
+    re.replace_all(body, |c: &regex::Captures| {
+        let path = &c[1];
+        if !std::path::Path::new(path).is_file() || images.iter().any(|i| i == path) {
+            return c[0].to_owned();
+        }
+        images.push(path.to_owned());
+        String::new()
+    })
+    .into_owned()
+}
+
+#[cfg(test)]
+mod lift_tests {
+    use super::lift_image_paths;
+
+    #[test]
+    fn lifts_existing_image_paths_only() {
+        let dir = std::env::temp_dir().join(format!("lift-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("shot.png");
+        std::fs::write(&img, b"x").unwrap();
+        let p = img.to_str().unwrap();
+        let mut images = vec![];
+        let out = lift_image_paths(&format!("see `{p}` and /nope/missing.png"), &mut images);
+        assert_eq!(images, vec![p.to_owned()]);
+        assert_eq!(out, "see  and /nope/missing.png");
+        std::fs::remove_dir_all(dir).ok();
     }
 }
