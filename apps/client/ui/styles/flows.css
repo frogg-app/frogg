@@ -1900,3 +1900,100 @@ body:has(.chat-composer) .ob-chip-place.phone {
   color: var(--cyan2);
   animation: spin calc(1s * var(--motion)) linear infinite;
 }
+
+/* ---- Background service (settings/pages/service.rs) ---- */
+.svc-hint {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 18px;
+  padding: 14px 16px;
+  overflow: hidden;
+  background: var(--banner-wash), var(--panel);
+  border: var(--bw) solid color-mix(in srgb, var(--cyan) 18%, transparent);
+}
+.svc-hint.ok {
+  border-color: color-mix(in srgb, var(--mint) 28%, transparent);
+}
+.svc-hint.bad {
+  background: var(--coral-wash), var(--panel);
+  border-color: color-mix(in srgb, var(--coral) 28%, transparent);
+}
+.svc-hint-text {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.svc-hint-t {
+  font-weight: 600;
+  font-size: calc(13.5px * var(--text-scale));
+}
+.svc-hint-b {
+  color: var(--muted);
+  line-height: 19px;
+  font-size: calc(12.5px * var(--text-scale));
+}
+.svc-hint.bad .svc-hint-b {
+  color: var(--coral);
+}
+.svc-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+}
+.svc-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--cyan2);
+  animation: svc-slide calc(1.4s * var(--motion)) ease-in-out infinite;
+}
+@keyframes svc-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+.spin {
+  animation: spin calc(0.8s * var(--motion)) linear infinite;
+}
+.svc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--muted);
+  border: var(--bw) solid var(--line);
+}
+.svc-pill[data-tint="mint"] {
+  color: var(--mint);
+  border-color: color-mix(in srgb, var(--mint) 30%, transparent);
+}
+.svc-pill[data-tint="amber"] {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 30%, transparent);
+}
+.svc-pill[data-tint="coral"] {
+  color: var(--coral);
+  border-color: color-mix(in srgb, var(--coral) 30%, transparent);
+}
+.svc-pill[data-tint="cyan2"] {
+  color: var(--cyan2);
+  border-color: color-mix(in srgb, var(--cyan2) 30%, transparent);
+}
+.svc-err {
+  padding: 8px 16px 12px;
+  color: var(--coral);
+  font-size: calc(11.5px * var(--text-scale));
+  white-space: pre-wrap;
+}

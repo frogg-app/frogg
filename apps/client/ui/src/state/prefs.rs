@@ -46,6 +46,7 @@ pub fn defaults() -> Map<String, Value> {
         "keepDays": "30",
         "railBadge": "attention",
         "offerRemoveAfterMerge": true,
+        "serviceHintDismissed": {},
         "deliver": {
             "needsYou": ch(true, true, true),
             "failed": ch(true, true, false),

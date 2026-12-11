@@ -82,6 +82,7 @@ pub fn HostOverview() -> impl IntoView {
             })}
         </Section>
         <WebClient />
+        <super::service::BackgroundService />
         <Section title="Danger zone">
             <Row label="Remove host" hint=Signal::derive(move || format!("Forget {} on this device. The daemon keeps running", name.get()))>
                 <Confirm

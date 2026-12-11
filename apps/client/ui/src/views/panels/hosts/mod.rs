@@ -418,6 +418,7 @@ fn ActiveHost(host: Host, on_back: Option<Callback<()>>) -> impl IntoView {
                 <Button label="Edit" on_press=Callback::new(move |_| hv.open(HostDialog::Edit(hid.get_value()))) />
             </Head>
             <conflicts::DaemonConflictWarning host_id=hid.get_value() />
+            <crate::views::settings::pages::service::ServiceHint host_id=hid.get_value() />
             <div class="hd-grid">
                 <Card title="Load">
                     {move || match metrics.get() {

@@ -17,6 +17,7 @@ pub mod providers;
 pub mod resources;
 pub mod scripts;
 pub mod security;
+pub mod service;
 pub mod terminals;
 pub mod tools;
 pub mod updates;
