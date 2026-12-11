@@ -53,9 +53,6 @@
     }
   },
   "plugins": {
-    "notification": {
-      "icon": "ic_stat_frogg"
-    },
     "deep-link": {
       "desktop": {
         "schemes": ["frogg", "frogg-next"]

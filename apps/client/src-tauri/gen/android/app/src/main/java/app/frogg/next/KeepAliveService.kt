@@ -114,7 +114,7 @@ class KeepAliveService : Service() {
     }
     val text = getString(if (persistent) R.string.keepalive_notify_text else R.string.keepalive_text)
     return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.drawable.ic_stat_frogg)
+      .setSmallIcon(R.drawable.ic_launcher_foreground)
       .setContentTitle(title)
       .setContentText(text)
       .setContentIntent(open)
