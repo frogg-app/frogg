@@ -529,3 +529,56 @@ async fn no_stamp_without_the_daemon_feature() {
         .get("onBehalfOf")
         .is_none());
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repo_refresh_checks_out_the_latest_branch_before_booting_an_agent() {
+    let mut e = env().await;
+    let origin = e.dir.path().join("origin");
+    let checkout = e.dir.path().join("checkout");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(
+        e.dir.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "checkout"],
+    );
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let latest = git(&origin, &["rev-parse", "HEAD"]);
+    assert_ne!(git(&checkout, &["rev-parse", "HEAD"]), latest);
+
+    e.settings.repo = checkout.to_string_lossy().into_owned();
+    e.settings.repo_refresh = Some("main".into());
+    e.d().say(CHANNEL, PAZ, "New thing");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), latest);
+    assert_eq!(e.dm().of_type("create_agent_request").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repo_refresh_is_off_by_default_and_a_failure_does_not_block_delivery() {
+    let mut e = env().await;
+    assert!(e.settings.repo_refresh.is_none());
+    e.settings.repo_refresh = Some("main".into()); // /repo/triage does not exist
+    e.d().say(CHANNEL, PAZ, "New thing");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    assert_eq!(e.dm().of_type("create_agent_request").len(), 1);
+}

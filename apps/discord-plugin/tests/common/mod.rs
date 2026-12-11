@@ -610,6 +610,7 @@ pub async fn env() -> Env {
         },
         ui_listen: "127.0.0.1:0".into(),
         ui_key: None,
+        repo_refresh: None,
     };
     Env {
         dir,

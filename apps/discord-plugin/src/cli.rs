@@ -148,6 +148,7 @@ pub async fn exec(ctx: &Ctx, cmd: &str, mut rest: Vec<String>) -> Result<bool, S
                     "providerAccountId": s.provider_account_id(),
                     "stateDir": ctx.store.dir,
                     "uiListen": s.ui_listen,
+                    "repoRefresh": s.repo_refresh,
                 }))
                 .unwrap(),
             );

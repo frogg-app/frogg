@@ -27,6 +27,7 @@ tokio = { version = "1", features = [
   "io-std",
   "io-util",
   "fs",
+  "process",
 ] }
 # rustls + bundled webpki roots everywhere: no OpenSSL or system cert store, so one build runs on
 # Windows, macOS and Linux (same choice as crates/frogg-discord-listener).

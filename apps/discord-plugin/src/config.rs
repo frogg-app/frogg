@@ -96,6 +96,35 @@ pub struct PluginConfig {
     pub ui_key: Option<String>,
     pub daemon: DaemonConfig,
     pub agent: AgentConfig,
+    #[serde(skip_serializing_if = "RepoRefreshConfig::is_empty")]
+    pub repo_refresh: RepoRefreshConfig,
+}
+
+/// Keeping the agents' checkout current: before booting agents, fetch `branch` and check it out
+/// detached, as the old timer's `ExecStartPre` did. Off unless enabled.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RepoRefreshConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Default `main`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+impl RepoRefreshConfig {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+fn env_bool(name: &str) -> Option<bool> {
+    env(name).map(|v| {
+        matches!(
+            v.trim().to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -213,6 +242,8 @@ pub struct Settings {
     pub agent: AgentSettings,
     pub ui_listen: String,
     pub ui_key: Option<String>,
+    /// The branch to refresh the agents' checkout to before booting agents; `None` when off.
+    pub repo_refresh: Option<String>,
 }
 
 impl Settings {
@@ -313,6 +344,15 @@ impl Settings {
                 .or_else(|| cfg.ui_listen.clone())
                 .unwrap_or_else(|| DEFAULT_UI_LISTEN.into()),
             ui_key: cfg.ui_key.clone(),
+            repo_refresh: env_bool("FROGG_DISCORD_REPO_REFRESH_ENABLED")
+                .or(cfg.repo_refresh.enabled)
+                .unwrap_or(false)
+                .then(|| {
+                    env("FROGG_DISCORD_REPO_REFRESH_BRANCH")
+                        .or_else(|| cfg.repo_refresh.branch.clone())
+                        .filter(|b| !b.trim().is_empty())
+                        .unwrap_or_else(|| "main".into())
+                }),
         }
     }
 
@@ -449,6 +489,28 @@ mod tests {
         std::fs::write(dir.path().join("sidecar.json"), "{}").unwrap();
         assert_eq!(config_path(dir.path()), dir.path().join("plugin.json"));
         assert!(dir.path().join("sidecar.json").exists());
+    }
+
+    #[test]
+    fn repo_refresh_is_off_unless_enabled() {
+        let mut cfg = PluginConfig::default();
+        assert_eq!(Settings::resolve(&cfg).repo_refresh, None);
+        cfg.repo_refresh.enabled = Some(true);
+        assert_eq!(
+            Settings::resolve(&cfg).repo_refresh.as_deref(),
+            Some("main")
+        );
+        cfg.repo_refresh.branch = Some("frogg-next".into());
+        assert_eq!(
+            Settings::resolve(&cfg).repo_refresh.as_deref(),
+            Some("frogg-next")
+        );
+        let raw: PluginConfig =
+            serde_json::from_str(r#"{"repoRefresh":{"enabled":true,"branch":"x"}}"#).unwrap();
+        assert_eq!(raw.repo_refresh.branch.as_deref(), Some("x"));
+        assert!(!serde_json::to_string(&PluginConfig::default())
+            .unwrap()
+            .contains("repoRefresh"));
     }
 
     #[test]

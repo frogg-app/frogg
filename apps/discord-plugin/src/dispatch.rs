@@ -236,6 +236,15 @@ impl Ctx {
         .await
         .into_iter()
         .collect();
+        // New agents read the brief from the checkout: refresh it once per run that boots one.
+        if jobs.values().any(|j| {
+            j.owner
+                .as_ref()
+                .and_then(|o| owners.get(o).cloned().flatten())
+                .is_none()
+        }) {
+            self.refresh_repo().await;
+        }
         let mut sends: IndexMap<String, Vec<&Job>> = IndexMap::new();
         for j in jobs.values() {
             if let Some(o) = &j.owner {
