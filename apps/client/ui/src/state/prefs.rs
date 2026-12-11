@@ -68,7 +68,7 @@ pub fn defaults() -> Map<String, Value> {
         "dictation": true,
         "defaultMode": "edits",
         "allowUnattended": true,
-        "unattendedWorktreesOnly": true,
+        "unattendedWorktreesOnly": false,
         "shiftTab": "safe",
         "meterTimer": true,
         "meterSeconds": 120,
