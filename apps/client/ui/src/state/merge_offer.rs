@@ -85,7 +85,11 @@ thread_local! {
 }
 
 fn consider(app: AppState, host: &str, ws: &Value) {
-    if app.prefs.get_untracked::<Option<bool>>("offerRemoveAfterMerge") == Some(false) {
+    if app
+        .prefs
+        .get_untracked::<Option<bool>>("offerRemoveAfterMerge")
+        == Some(false)
+    {
         return;
     }
     let Some(o) = offer_for(ws) else { return };
