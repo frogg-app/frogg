@@ -203,6 +203,43 @@ describe("archive cleanup", () => {
   });
 });
 
+describe("re-archive", () => {
+  test("keeps the archived chat when the session's history comes back empty", async () => {
+    const { froggHome, worktreePath } = await setup();
+    await archive(froggHome, worktreePath);
+    const d = deps(froggHome, worktreePath, true);
+    d.archiveCleanup = { readTimeline: async () => [] };
+    d.listActiveWorkspaces = async () => [];
+    await archiveByScope(d, { scope: { kind: "workspace", workspaceId: "ws-1" }, requestId: "r2" });
+    const bundle = await readArchiveBundle(froggHome, "ws-1");
+    expect(bundle?.agents[0]?.timeline).toHaveLength(timeline.length);
+  });
+});
+
+describe("archive purges sessions", () => {
+  test("deletes session records only after the zip is written", async () => {
+    const { froggHome, worktreePath } = await setup();
+    const d = deps(froggHome, worktreePath, true);
+    const purged: string[] = [];
+    d.archiveCleanup = {
+      readTimeline: async () => timeline,
+      purgeSession: async (id) => {
+        expect(existsSync(path.join(archiveBundleDir(froggHome, "ws-1"), "session.zip"))).toBe(
+          true,
+        );
+        purged.push(id);
+      },
+    };
+    let active = [{ workspaceId: "ws-1", cwd: worktreePath, kind: "worktree" as const }];
+    d.listActiveWorkspaces = async () => active;
+    d.archiveWorkspaceRecord = async () => {
+      active = [];
+    };
+    await archiveByScope(d, { scope: { kind: "workspace", workspaceId: "ws-1" }, requestId: "r" });
+    expect(purged).toEqual([record.id]);
+  });
+});
+
 describe("unarchive restores sessions", () => {
   test("unarchives sessions archived with the workspace, not earlier ones", async () => {
     const at = "2026-12-10T12:00:00.000Z";

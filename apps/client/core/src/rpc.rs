@@ -494,6 +494,45 @@ impl DaemonClient {
         Ok(p)
     }
 
+    /// Archived chats whose minimal transcript matches every term of `query` (all chats when
+    /// empty), newest first. `server_info.features.archivedChats`.
+    pub async fn archive_chats_search(&self, query: &str, limit: u32) -> Result<Vec<Value>> {
+        let f = self
+            .rpc_frame(
+                "archive.chats.search.request",
+                json!({ "query": query, "limit": limit }),
+                "archive.chats.search.response",
+                Some(30_000),
+            )
+            .await?;
+        let p = f.json()["payload"].clone();
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p["chats"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// One archived chat's user and assistant messages, read-only: `{ chat, messages }`.
+    pub async fn archive_chats_get_transcript(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+    ) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                "archive.chats.get_transcript.request",
+                json!({ "workspaceId": workspace_id, "agentId": agent_id }),
+                "archive.chats.get_transcript.response",
+                Some(30_000),
+            )
+            .await?;
+        let p = f.json()["payload"].clone();
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p)
+    }
+
     /// Archived sessions with disk state and sizes (`server_info.features.archiveView`).
     pub async fn list_archive(&self, refresh: bool) -> Result<Value> {
         let f = self

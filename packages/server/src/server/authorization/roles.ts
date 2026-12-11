@@ -48,6 +48,8 @@ const PERMISSION_MIN_ROLE = {
  * - owner: daemon settings, provider accounts, updates, pairing, device access.
  */
 const INBOUND_ROLE = {
+  "archive.chats.get_transcript.request": "viewer",
+  "archive.chats.search.request": "viewer",
   abort_request: "operator",
   "agent.config.apply.request": "operator",
   "agent.cancel_auto_resume.request": "operator",

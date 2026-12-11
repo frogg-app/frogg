@@ -15,7 +15,8 @@ use std::collections::HashSet;
 use leptos::ev::KeyboardEvent;
 use leptos::prelude::*;
 
-use crate::components::{Button, ButtonKind, Checkbox, Ico, Icon, Sheet as Dialog};
+use super::archived_chats::ArchivedChats;
+use crate::components::{Button, ButtonKind, Checkbox, Ico, Icon, Seg, Sheet as Dialog};
 use crate::shell::panel_head::PanelHead;
 use crate::state::archive::{online, store, Action, Entry, RowOp};
 use crate::state::config::{ago, fmt_bytes};
@@ -101,6 +102,9 @@ pub fn ArchivePanel() -> impl IntoView {
     let anchor = RwSignal::new(None::<usize>);
     let guard_sheet = RwSignal::new(None::<Vec<Row>>);
     let search_ref = NodeRef::<leptos::html::Input>::new();
+    // "workspaces" (disk and restore) or "chats" (browse and search archived chats).
+    let tab = RwSignal::new("workspaces".to_string());
+    let chats = Memo::new(move |_| tab.get() == "chats");
 
     let hosts = Memo::new(move |_| {
         app.hosts
@@ -271,6 +275,9 @@ pub fn ArchivePanel() -> impl IntoView {
     };
 
     let on_key = move |ev: KeyboardEvent| {
+        if chats.get_untracked() {
+            return;
+        }
         let typing = ev
             .target()
             .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(t).ok())
@@ -770,18 +777,34 @@ pub fn ArchivePanel() -> impl IntoView {
     view! {
         <div class="panel av-panel" tabindex="0" on:keydown=on_key>
             <PanelHead title="Archive".to_string()>
-                <button class="av-refresh" title="Refresh sizes" on:click=move |_| a.load_all(true)>
-                    <Icon ico=Ico::RotateCw size=14.0 />
-                </button>
+                <Seg
+                    class="av-tabs"
+                    options=vec![
+                        ("workspaces".to_string(), "Workspaces".to_string()),
+                        ("chats".to_string(), "Chats".to_string()),
+                    ]
+                    value=tab
+                    on_change=Callback::new(move |v: String| tab.set(v))
+                />
+                <Show when=move || !chats.get()>
+                    <button class="av-refresh" title="Refresh sizes" on:click=move |_| a.load_all(true)>
+                        <Icon ico=Ico::RotateCw size=14.0 />
+                    </button>
+                </Show>
             </PanelHead>
-            {header}
-            <Show when=move || !all_rows.get().is_empty()>
-                {meter}
-                <div class="av-hosts">{host_cards}</div>
-                {chips}
+            <Show
+                when=move || !chats.get()
+                fallback=|| view! { <ArchivedChats /> }
+            >
+                {header}
+                <Show when=move || !all_rows.get().is_empty()>
+                    {meter}
+                    <div class="av-hosts">{host_cards}</div>
+                    {chips}
+                </Show>
+                <div class="av-list">{list}</div>
+                {bulk}
             </Show>
-            <div class="av-list">{list}</div>
-            {bulk}
             <GuardSheet rows=guard_sheet selected=selected />
         </div>
     }

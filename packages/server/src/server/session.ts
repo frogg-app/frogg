@@ -1,3 +1,4 @@
+import type { AgentTimelineRow } from "./agent/agent-timeline-store-types.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../utils/path.js";
 import { createdAtFields, projectCreatedAtField } from "./workspace-created-at.js";
 import { ProjectImportService } from "./project-import/service.js";
@@ -282,7 +283,13 @@ import {
   handleWorkspaceSetupStatusRequest as handleWorkspaceSetupStatusRequestMessage,
 } from "./worktree-session.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "./workspace-archive-service.js";
-import { unarchiveSessionsArchivedWithWorkspace } from "./workspace-archive-bundle.js";
+import {
+  listMinimalTranscripts,
+  readArchivedChat,
+  restoreSessionsFromArchive,
+  searchMinimalTranscripts,
+  unarchiveSessionsArchivedWithWorkspace,
+} from "./workspace-archive-bundle.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   OWNER_OFFER_MESSAGE_TYPES,
@@ -2896,6 +2903,10 @@ export class Session {
         return this.daemonSession.handleStorageListRequest(msg);
       case "daemon.storage.get_status.request":
         return this.daemonSession.handleStorageGetStatusRequest(msg);
+      case "archive.chats.search.request":
+        return this.handleArchiveChatsSearchRequest(msg);
+      case "archive.chats.get_transcript.request":
+        return this.handleArchiveChatsGetTranscriptRequest(msg);
       case "daemon.storage.scan.request":
         return this.daemonSession.handleStorageScanRequest(msg);
       case "daemon.storage.list_dir.request":
@@ -5681,9 +5692,86 @@ export class Session {
     };
   }
 
+  private async handleArchiveChatsSearchRequest(
+    msg: Extract<SessionInboundMessage, { type: "archive.chats.search.request" }>,
+  ): Promise<void> {
+    try {
+      const transcripts = await listMinimalTranscripts(this.froggHome);
+      const chats = searchMinimalTranscripts(transcripts, msg.query ?? "", msg.limit ?? 200);
+      this.emit({
+        type: "archive.chats.search.response",
+        payload: { requestId: msg.requestId, chats, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "archive.chats.search.response",
+        payload: {
+          requestId: msg.requestId,
+          chats: [],
+          error: getErrorMessageOr(error, "Failed to search archived chats"),
+        },
+      });
+    }
+  }
+
+  private async handleArchiveChatsGetTranscriptRequest(
+    msg: Extract<SessionInboundMessage, { type: "archive.chats.get_transcript.request" }>,
+  ): Promise<void> {
+    const found = await readArchivedChat(this.froggHome, msg.workspaceId, msg.agentId);
+    this.emit({
+      type: "archive.chats.get_transcript.response",
+      payload: {
+        requestId: msg.requestId,
+        chat: found?.chat ?? null,
+        messages: found?.messages ?? [],
+        error: found ? null : "Archived chat not found",
+      },
+    });
+  }
+
+  /**
+   * A session's chat for the archive. A session that isn't loaded is resumed for history only,
+   * read, and closed again.
+   */
+  private async readTimelineForArchive(agentId: string): Promise<AgentTimelineRow[]> {
+    if (this.agentManager.getAgent(agentId)) {
+      return this.agentManager.readCommittedTimelineRows(agentId);
+    }
+    try {
+      await ensureAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      return await this.agentManager.readCommittedTimelineRows(agentId);
+    } catch (error) {
+      this.sessionLogger.warn(
+        { err: error, agentId },
+        "Couldn't load a session's chat to archive it",
+      );
+      return [];
+    } finally {
+      await this.agentManager.closeAgent(agentId).catch(() => undefined);
+    }
+  }
+
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
     const archivedAt = (await this.workspaceRegistry.get(workspaceId))?.archivedAt ?? null;
     await this.workspaceRecovery.restore(workspaceId);
+    await restoreSessionsFromArchive(
+      {
+        froggHome: this.froggHome,
+        hasRecord: async (id) => (await this.agentStorage.get(id)) !== null,
+        upsertRecord: (record) => this.agentStorage.upsert(record),
+      },
+      workspaceId,
+    ).catch((error: unknown) => {
+      this.sessionLogger.warn(
+        { err: error, workspaceId },
+        "Failed to restore sessions from archive",
+      );
+      return [];
+    });
     await unarchiveSessionsArchivedWithWorkspace(
       {
         listByWorkspace: (id) => this.agentStorage.listByWorkspace(id),
@@ -7139,8 +7227,9 @@ export class Session {
           ...(this.daemonConfigStore.get().archiveCleanup !== false
             ? {
                 archiveCleanup: {
-                  readTimeline: (agentId: string) =>
-                    this.agentManager.readCommittedTimelineRows(agentId),
+                  readTimeline: (agentId: string) => this.readTimelineForArchive(agentId),
+                  purgeSession: (agentId: string) =>
+                    this.agentLifecycle.delete(agentId, `archive-purge-${request.requestId}`),
                 },
               }
             : {}),
