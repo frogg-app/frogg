@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use indexmap::IndexMap;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::ctx::Ctx;
 use crate::discord::{self, id_of};
@@ -270,6 +270,7 @@ impl Ctx {
                     .and_then(|o| owners.get(o).cloned().flatten());
                 if let (Some(owner), Some(live)) = (&j.owner, &live) {
                     if sent.get(owner) == Some(&true) {
+                        self.supersede_asks(j).await;
                         self.commit(j, owner)?;
                         let busy = live == "running" || live == "initializing";
                         let heads = self.all_heads(state, j);
@@ -306,6 +307,7 @@ impl Ctx {
                     .spawn(&first_prompt(j), topic.as_deref(), &j.images)
                     .await?;
                 let agent_id = agent["id"].as_str().unwrap_or_default().to_owned();
+                self.supersede_asks(j).await;
                 self.commit(j, &agent_id)?;
                 let heads = self.all_heads(state, j);
                 let rs = join_all(
@@ -366,6 +368,55 @@ impl Ctx {
             .cloned()
             .collect();
         Ok((!done.is_empty(), report, held))
+    }
+
+    /// A typed reply in a thread supersedes its open ask cards: their buttons and dropdowns are
+    /// disabled and the ask closed, so nobody clicks an option after answering in words. Runs
+    /// before `commit`; failures are logged.
+    async fn supersede_asks(&self, j: &Job) {
+        let roots: std::collections::HashSet<&str> =
+            j.replies.iter().map(|(r, _)| r.as_str()).collect();
+        if roots.is_empty() {
+            return;
+        }
+        let picked: std::collections::HashSet<&str> =
+            j.answers.iter().map(|a| a.ask_id.as_str()).collect();
+        let Ok(state) = self.store.load() else { return };
+        let open: Vec<(String, String)> = state
+            .asks
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(id, a)| {
+                a.buttons == Some(true)
+                    && a.answered != Some(true)
+                    && roots.contains(a.root_id.as_str())
+                    && !picked.contains(id.as_str())
+            })
+            .map(|(id, a)| (id, a.thread_id))
+            .collect();
+        for (ask_id, thread) in open {
+            if let Ok(m) = self.discord.message(&thread, &ask_id).await {
+                if m["components"].is_array() {
+                    let body = json!({
+                        "flags": m["flags"],
+                        "components": disable_rows(&m["components"]),
+                    });
+                    if let Err(e) = self
+                        .discord
+                        .patch(&format!("/channels/{thread}/messages/{ask_id}"), &body)
+                        .await
+                    {
+                        eprintln!("supersede {ask_id}: {e}");
+                    }
+                }
+            }
+            let id = ask_id.clone();
+            let _ = self.store.mutate(move |s| {
+                if let Some(a) = s.asks.as_mut().and_then(|x| x.get_mut(&id)) {
+                    a.answered = Some(true);
+                }
+            });
+        }
     }
 
     /// The job's status messages plus the ask cards it answers.
@@ -446,5 +497,48 @@ impl Ctx {
                 },
             );
         })
+    }
+}
+
+/// Every non-link button and every dropdown disabled, at any depth.
+pub(crate) fn disable_rows(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => Value::Array(a.iter().map(disable_rows).collect()),
+        Value::Object(o) => {
+            let mut o = o.clone();
+            let t = o.get("type").and_then(Value::as_u64);
+            let link = o.get("style").and_then(Value::as_u64) == Some(5);
+            if (t == Some(2) && !link) || t == Some(3) {
+                o.insert("disabled".into(), Value::Bool(true));
+            } else if let Some(c) = o.get("components").cloned() {
+                o.insert("components".into(), disable_rows(&c));
+            }
+            Value::Object(o)
+        }
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod supersede_tests {
+    use super::disable_rows;
+    use serde_json::json;
+
+    #[test]
+    fn disables_ask_controls_not_links() {
+        let v = json!([{ "type": 17, "components": [
+            { "type": 10, "content": "x" },
+            { "type": 1, "components": [
+                { "type": 2, "style": 2, "custom_id": "ask:0" },
+                { "type": 2, "style": 5, "url": "https://x" }
+            ]},
+            { "type": 1, "components": [{ "type": 3, "custom_id": "askm" }] }
+        ]}]);
+        let d = disable_rows(&v);
+        let rows = &d[0]["components"];
+        assert_eq!(rows[1]["components"][0]["disabled"], true);
+        assert!(rows[1]["components"][1].get("disabled").is_none());
+        assert_eq!(rows[2]["components"][0]["disabled"], true);
+        assert!(rows[0].get("disabled").is_none());
     }
 }

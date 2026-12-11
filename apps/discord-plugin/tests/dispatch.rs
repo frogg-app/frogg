@@ -453,3 +453,28 @@ async fn watchdog_wakes_a_silent_owner_once() {
     e.ctx(None).ctx.dispatch(false).await.unwrap();
     assert_eq!(e.dm().of_type("send_agent_message_request").len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_reply_supersedes_open_ask_buttons() {
+    let e = env().await;
+    let root = e.d().say(CHANNEL, PAZ, "Root post");
+    e.d().channel(&root).thread = true;
+    let ask = e.d().say(&root, BOT, "Pick one");
+    e.d().find(&root, &ask).unwrap()["components"] = json!([{ "type": 1, "components": [
+        { "type": 2, "style": 2, "label": "A", "custom_id": "ask:0" },
+        { "type": 2, "style": 2, "label": "B", "custom_id": "ask:1" }
+    ]}]);
+    e.d().say(&root, PAZ, "Neither, do C");
+    e.dm().agent("owner-1", "idle");
+    let mut s = tracked_state(&root, "owner-1");
+    s["asks"] = json!({ ask.clone(): {
+        "rootId": root, "threadId": root, "options": [{ "label": "A" }, { "label": "B" }],
+        "buttons": true, "at": "2026-12-10T00:00:00.000Z"
+    }});
+    e.write_state(&s);
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let m = e.d().get(&root, &ask);
+    assert_eq!(m["components"][0]["components"][0]["disabled"], true);
+    assert_eq!(m["components"][0]["components"][1]["disabled"], true);
+    assert_eq!(e.state()["asks"][&ask]["answered"], true);
+}
