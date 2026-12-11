@@ -2344,6 +2344,8 @@ export class VoiceAssistantWebSocketServer {
           !this.daemonRuntimeConfig?.update?.installInfo.runningRoot,
         // COMPAT(daemonUpdateRuns): added in v0.1.14 (Frogg), remove gate after 2027-03-03.
         daemonUpdateRuns: this.daemonRuntimeConfig?.update !== undefined,
+        // COMPAT(daemonService): added in v1.6.14-next.46 (Frogg), remove gate after 2027-06-01.
+        daemonService: this.daemonRuntimeConfig?.service !== undefined,
         // COMPAT(daemonUpdateProgressBytes): added in v1.5.11 (Frogg), remove gate after
         // 2027-09-20.
         daemonUpdateProgressBytes: this.daemonRuntimeConfig?.update !== undefined,

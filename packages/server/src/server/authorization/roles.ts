@@ -147,6 +147,8 @@ const INBOUND_ROLE = {
   "daemon.storage.preview_cleanup.request": "operator",
   "daemon.storage.run_cleanup.request": "operator",
   "daemon.storage.scan.request": "operator",
+  "daemon.service.get_status.request": "owner",
+  "daemon.service.install.request": "owner",
   "daemon.update.check.request": "owner",
   "daemon.update.get_status.request": "owner",
   "daemon.update.request": "owner",

@@ -665,7 +665,9 @@ type DaemonUpdateMessage = Extract<
       | "daemon.update.request"
       | "daemon.update.check.request"
       | "daemon.update.start.request"
-      | "daemon.update.get_status.request";
+      | "daemon.update.get_status.request"
+      | "daemon.service.get_status.request"
+      | "daemon.service.install.request";
   }
 >;
 
@@ -674,6 +676,8 @@ const DAEMON_UPDATE_MESSAGE_TYPES: ReadonlySet<SessionInboundMessage["type"]> = 
   "daemon.update.check.request",
   "daemon.update.start.request",
   "daemon.update.get_status.request",
+  "daemon.service.get_status.request",
+  "daemon.service.install.request",
 ] satisfies DaemonUpdateMessage["type"][]);
 
 function isDaemonUpdateMessage(msg: SessionInboundMessage): msg is DaemonUpdateMessage {
@@ -2871,6 +2875,12 @@ export class Session {
         return this.daemonSession.handleUpdateStartRequest(msg);
       case "daemon.update.get_status.request":
         this.daemonSession.handleUpdateGetStatusRequest(msg);
+        return undefined;
+      case "daemon.service.get_status.request":
+        this.daemonSession.handleServiceGetStatusRequest(msg);
+        return undefined;
+      case "daemon.service.install.request":
+        this.daemonSession.handleServiceInstallRequest(msg);
         return undefined;
       default:
         return undefined;

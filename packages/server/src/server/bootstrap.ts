@@ -278,6 +278,7 @@ import { describeDaemonInstall } from "./session/daemon/daemon-update-install.js
 import { DevDaemonService } from "./session/daemon/dev-daemon-service.js";
 import { WEB_UI_DEFAULT_HOST, WebUiServer } from "./web-ui-server.js";
 import { DaemonUpdateService } from "./session/daemon/daemon-update-service.js";
+import { DaemonServiceInstaller } from "./session/daemon/daemon-service-installer.js";
 import { StorageScanner } from "./host/storage-scan.js";
 import { createHostResources } from "./host/host-resources.js";
 import { sweepFroggDebris } from "./host/debris-sweep.js";
@@ -2629,6 +2630,12 @@ export async function createFroggDaemon(
                 },
                 desktopManaged: config.desktopManaged === true,
                 update: updateService,
+                service: new DaemonServiceInstaller({
+                  froggHome: config.froggHome,
+                  cliLauncher: updateService.installInfo.cliLauncher,
+                  desktopManaged: config.desktopManaged === true,
+                  logger,
+                }),
                 devDaemon: devDaemonService,
                 webUi: webUiServer,
                 hostResources,

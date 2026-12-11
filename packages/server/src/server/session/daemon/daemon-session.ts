@@ -15,6 +15,7 @@ import type { HubRelationshipManagement } from "../../hub/relationship-controlle
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
 import { defaultUpdateChannel, type DaemonUpdateService } from "./daemon-update-service.js";
 import type { DevDaemonService } from "./dev-daemon-service.js";
+import type { DaemonServiceInstaller } from "./daemon-service-installer.js";
 import type { WebUiServer } from "../../web-ui-server.js";
 import type { MutableStorageAlertsConfig, SecurityPosture } from "@frogg/protocol/messages";
 import { DEFAULT_STORAGE_ALERTS } from "@frogg/protocol/messages";
@@ -34,6 +35,8 @@ export interface DaemonRuntimeConfig {
   desktopManaged?: boolean;
   /** Versioned-install self-update; absent on daemons started without bootstrap wiring. */
   update?: DaemonUpdateService;
+  /** Background-service status and install (`daemon.service.*`); absent without bootstrap wiring. */
+  service?: DaemonServiceInstaller;
   /** Development daemon (`dev:live`) launch/stop; absent without bootstrap wiring. */
   devDaemon?: DevDaemonService;
   /** The web client's own server; absent without bootstrap wiring. */
@@ -781,6 +784,50 @@ export class DaemonSession {
     });
   }
 
+  handleServiceGetStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.service.get_status.request" }>,
+  ): void {
+    const service = this.daemonRuntimeConfig?.service;
+    let payload: {
+      status: ReturnType<DaemonServiceInstaller["status"]> | null;
+      error: string | null;
+    };
+    try {
+      payload = service
+        ? { status: service.status(), error: null }
+        : { status: null, error: SERVICE_UNAVAILABLE };
+    } catch (error) {
+      payload = { status: null, error: error instanceof Error ? error.message : String(error) };
+    }
+    this.host.emit({
+      type: "daemon.service.get_status.response",
+      payload: { requestId: msg.requestId, ...payload },
+    });
+  }
+
+  /** Replies before handing off: under systemd the install restarts this very process. */
+  handleServiceInstallRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.service.install.request" }>,
+  ): void {
+    const service = this.daemonRuntimeConfig?.service;
+    const start = service
+      ? service.prepare()
+      : { accepted: false, restarting: false, error: SERVICE_UNAVAILABLE };
+    this.host.emit({
+      type: "daemon.service.install.response",
+      payload: { requestId: msg.requestId, ...start },
+    });
+    if (!service || !start.accepted) return;
+    // Let the response flush before systemd stops this process.
+    setTimeout(() => {
+      try {
+        service.handOff();
+      } catch (error) {
+        this.logger.error({ err: error }, "service install hand-off failed");
+      }
+    }, SERVICE_HANDOFF_DELAY_MS);
+  }
+
   async handleDevDaemonGetStatusRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.dev_daemon.get_status.request" }>,
   ): Promise<void> {
@@ -918,3 +965,5 @@ const DEV_DAEMON_UNAVAILABLE = "Development daemon management is not available o
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+const SERVICE_UNAVAILABLE = "Background-service management is not available on this daemon.";
+const SERVICE_HANDOFF_DELAY_MS = 300;

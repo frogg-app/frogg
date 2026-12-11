@@ -1,5 +1,6 @@
 import { brand } from "@frogg/branding";
 import path from "node:path";
+import { SERVICE_UNIT_VERSION, SERVICE_UNIT_VERSION_KEY } from "@frogg/server";
 
 const brandEnvKey = (suffix: string) => `${brand.envPrefix}_${suffix}`;
 
@@ -170,7 +171,8 @@ function systemdUnit(input: ServicePlanInput): string {
     const stopExec = [input.command.program, ...stopArgs].map(unitQuote).join(" ");
     stop = `ExecStop=${stopExec}\n`;
   }
-  return `[Unit]
+  return `# ${SERVICE_UNIT_VERSION_KEY}: ${SERVICE_UNIT_VERSION}
+[Unit]
 Description=${brand.serviceDescription}
 After=network-online.target
 Wants=network-online.target

@@ -2014,6 +2014,17 @@ export const DaemonUpdateGetStatusRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// Background service (systemd unit / launchd agent / Windows logon launcher), its watchdog
+// generation, the Linux supervisor and linger, and an owner-only install/repair.
+export const DaemonServiceGetStatusRequestSchema = z.object({
+  type: z.literal("daemon.service.get_status.request"),
+  requestId: z.string(),
+});
+export const DaemonServiceInstallRequestSchema = z.object({
+  type: z.literal("daemon.service.install.request"),
+  requestId: z.string(),
+});
+
 // Dev builds: `npm run dev:live` in a source checkout of this repo on the host, so a branch can
 // be tried against real providers before it ships as a beta. One per checkout, several at once.
 export const DaemonDevDaemonGetStatusRequestSchema = z.object({
@@ -4082,6 +4093,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateCheckRequestSchema,
   DaemonUpdateStartRequestSchema,
   DaemonUpdateGetStatusRequestSchema,
+  DaemonServiceGetStatusRequestSchema,
+  DaemonServiceInstallRequestSchema,
   DaemonDevDaemonGetStatusRequestSchema,
   DaemonDevDaemonStartRequestSchema,
   DaemonDevDaemonStopRequestSchema,
@@ -4776,6 +4789,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonSelfUpdate: z.boolean().optional(),
         // COMPAT(daemonUpdateRuns): added in v0.1.14 (Frogg), remove gate after 2027-03-03.
         daemonUpdateRuns: z.boolean().optional(),
+        // COMPAT(daemonService): added in v1.6.14-next.46 (Frogg), remove gate after 2027-06-01.
+        daemonService: z.boolean().optional(),
         // COMPAT(daemonUpdateProgressBytes): added in v1.5.11 (Frogg), remove gate after
         // 2027-09-20. Daemon reports download byte counts on daemon.update.run.progress.
         daemonUpdateProgressBytes: z.boolean().optional(),
@@ -6604,6 +6619,57 @@ export const DaemonUpdateGetStatusResponseSchema = z.object({
   }),
 });
 export type DaemonUpdateGetStatusResponse = z.infer<typeof DaemonUpdateGetStatusResponseSchema>;
+
+export const DaemonServiceStatusSchema = z.object({
+  platform: z.string(),
+  /** The platform has a login service the daemon can be registered with. */
+  supported: z.boolean(),
+  /** The app may install/repair it here; `reason` says why not. */
+  canInstall: z.boolean(),
+  reason: z.string().nullable(),
+  /** Linux: this daemon runs inside its own systemd unit. Null elsewhere. */
+  underService: z.boolean().nullable(),
+  daemon: z.object({
+    installed: z.boolean(),
+    /** The unit is the current generation (watchdog, OOM policy); false when missing. */
+    current: z.boolean(),
+    file: z.string().nullable(),
+    unitVersion: z.number().nullable(),
+    latestVersion: z.number(),
+  }),
+  /** Linux supervisor unit installed; null where there is none. */
+  supervisor: z.boolean().nullable(),
+  /** Linux user linger; null where it does not apply. */
+  linger: z.boolean().nullable(),
+  /** Something is missing or outdated, so the app may suggest installing. */
+  needsAction: z.boolean(),
+  /** A hand-off install is still running. */
+  installing: z.boolean(),
+  lastInstall: z.object({ at: z.string(), ok: z.boolean(), message: z.string() }).nullable(),
+});
+export type DaemonServiceStatus = z.infer<typeof DaemonServiceStatusSchema>;
+
+export const DaemonServiceGetStatusResponseSchema = z.object({
+  type: z.literal("daemon.service.get_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: DaemonServiceStatusSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonServiceGetStatusResponse = z.infer<typeof DaemonServiceGetStatusResponseSchema>;
+
+export const DaemonServiceInstallResponseSchema = z.object({
+  type: z.literal("daemon.service.install.response"),
+  payload: z.object({
+    requestId: z.string(),
+    accepted: z.boolean(),
+    /** The daemon is about to restart under the service; expect a disconnect. */
+    restarting: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonServiceInstallResponse = z.infer<typeof DaemonServiceInstallResponseSchema>;
 
 // Broadcast to every session while a self-update run is in flight; not correlated.
 export const DaemonUpdateRunProgressMessageSchema = z.object({
@@ -9028,6 +9094,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateStartResponseSchema,
   DaemonUpdateGetStatusResponseSchema,
   DaemonUpdateRunProgressMessageSchema,
+  DaemonServiceGetStatusResponseSchema,
+  DaemonServiceInstallResponseSchema,
   DaemonDevDaemonGetStatusResponseSchema,
   DaemonDevDaemonStartResponseSchema,
   DaemonDevDaemonStopResponseSchema,

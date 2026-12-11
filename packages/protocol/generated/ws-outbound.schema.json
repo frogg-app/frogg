@@ -63492,6 +63492,207 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.service.get_status.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "platform": {
+                              "type": "string"
+                            },
+                            "supported": {
+                              "type": "boolean"
+                            },
+                            "canInstall": {
+                              "type": "boolean"
+                            },
+                            "reason": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "underService": {
+                              "type": [
+                                "boolean",
+                                "null"
+                              ]
+                            },
+                            "daemon": {
+                              "type": "object",
+                              "properties": {
+                                "installed": {
+                                  "type": "boolean"
+                                },
+                                "current": {
+                                  "type": "boolean"
+                                },
+                                "file": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "unitVersion": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "latestVersion": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "installed",
+                                "current",
+                                "file",
+                                "unitVersion",
+                                "latestVersion"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "supervisor": {
+                              "type": [
+                                "boolean",
+                                "null"
+                              ]
+                            },
+                            "linger": {
+                              "type": [
+                                "boolean",
+                                "null"
+                              ]
+                            },
+                            "needsAction": {
+                              "type": "boolean"
+                            },
+                            "installing": {
+                              "type": "boolean"
+                            },
+                            "lastInstall": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "at": {
+                                      "type": "string"
+                                    },
+                                    "ok": {
+                                      "type": "boolean"
+                                    },
+                                    "message": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "at",
+                                    "ok",
+                                    "message"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "platform",
+                            "supported",
+                            "canInstall",
+                            "reason",
+                            "underService",
+                            "daemon",
+                            "supervisor",
+                            "linger",
+                            "needsAction",
+                            "installing",
+                            "lastInstall"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "status",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.service.install.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "restarting": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "accepted",
+                    "restarting",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.dev_daemon.get_status.response"
                 },
                 "payload": {
