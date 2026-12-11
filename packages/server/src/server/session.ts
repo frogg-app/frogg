@@ -5745,7 +5745,10 @@ export class Session {
       });
       return await this.agentManager.readCommittedTimelineRows(agentId);
     } catch (error) {
-      this.sessionLogger.warn({ err: error, agentId }, "Couldn't load a session's chat to archive it");
+      this.sessionLogger.warn(
+        { err: error, agentId },
+        "Couldn't load a session's chat to archive it",
+      );
       return [];
     } finally {
       await this.agentManager.closeAgent(agentId).catch(() => undefined);
@@ -5763,7 +5766,10 @@ export class Session {
       },
       workspaceId,
     ).catch((error: unknown) => {
-      this.sessionLogger.warn({ err: error, workspaceId }, "Failed to restore sessions from archive");
+      this.sessionLogger.warn(
+        { err: error, workspaceId },
+        "Failed to restore sessions from archive",
+      );
       return [];
     });
     await unarchiveSessionsArchivedWithWorkspace(
