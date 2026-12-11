@@ -450,3 +450,16 @@ async fn reply_in_thread_with_status_takes_over_the_react() {
     assert!(e.state()["statusOn"].get(&reply).is_none());
     assert_eq!(e.state()["ledger"][&reply]["status"], "done");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_shows_the_plugin_settings_file_in_use() {
+    let e = env().await;
+    let r = e.ctx(None);
+    assert!(frogg_discord::cli::exec(&r.ctx, "config", vec![])
+        .await
+        .unwrap());
+    let v: serde_json::Value = serde_json::from_str(&r.lines().join("\n")).unwrap();
+    assert!(v.as_object().unwrap().contains_key("pluginSettings"));
+    assert_eq!(v["botToken"], "set");
+    assert!(v["repoRefresh"].is_null());
+}

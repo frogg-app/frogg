@@ -80,7 +80,9 @@ dial override for tests: `FROGG_DISCORD_GATEWAY`.
 - **Settings:** `<state dir>/plugin.json` (or `FROGG_DISCORD_CONFIG`), written by the web UI with
   mode 0600. Every key falls back to the environment and then the frogg.discord plugin's
   `settings.json` (`FROGG_DISCORD_SETTINGS`, else `$FROGG_HOME`, `~/.frogg`, `~/.frogg-beta`
-  `/plugins/data/frogg.discord/settings.json`). `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` win, as
+  `/plugins/data/frogg.discord/settings.json`; discord.mjs read only `~/.frogg-beta`, so with both
+  homes present the plugin reads `~/.frogg`'s). `frogg-discord config` shows the file in use as
+  `pluginSettings`. `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` win, as
   they did for discord.mjs.
 - **Daemon:** `plugin.json` `daemon.url`, else `FROGG_LISTEN`, else `127.0.0.1:9999`. Credential: a
   paired device credential, else `FROGG_PASSWORD`, else the loopback daemon's `$FROGG_HOME/local-token`.

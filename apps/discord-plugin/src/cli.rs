@@ -149,6 +149,9 @@ pub async fn exec(ctx: &Ctx, cmd: &str, mut rest: Vec<String>) -> Result<bool, S
                     "stateDir": ctx.store.dir,
                     "uiListen": s.ui_listen,
                     "repoRefresh": s.repo_refresh,
+                    // Which frogg.discord settings file fills unset keys: the listener's order
+                    // ($FROGG_HOME, ~/.frogg, ~/.frogg-beta), not discord.mjs's ~/.frogg-beta only.
+                    "pluginSettings": crate::config::plugin_settings_path(),
                 }))
                 .unwrap(),
             );
