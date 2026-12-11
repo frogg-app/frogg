@@ -705,6 +705,7 @@ fn DeviceRow(
 #[component]
 pub fn Automation() -> impl IntoView {
     let cfg = config::get();
+    let app = crate::state::get();
     move || {
         if cfg.config.with(Option::is_none) {
             return view! { <span class="t-label">"loading…"</span> }.into_any();
@@ -712,7 +713,19 @@ pub fn Automation() -> impl IntoView {
         let resume = cfg.flag("/autoResumeOnUsageLimit");
         view! {
             <Section title="Sessions">
-                <Row label="Archive sessions when their PR merges" hint="The worktree is kept; the session leaves the list.">
+                <Row label="Offer to remove merged workspaces" hint="When a workspace's PR merges and everything is pushed, a toast offers Remove or Keep. Set on this device.">
+                    <Toggle
+                        value=Signal::derive(move || app.prefs.flag("offerRemoveAfterMerge"))
+                        on_change=Callback::new(move |v: bool| app.prefs.set("offerRemoveAfterMerge", v))
+                    />
+                </Row>
+                <Row label="Clean up when archiving" hint="Saves the chat as a text file, packs the session into the archive and removes the checkout. Work that isn't pushed is never removed; unarchive checks the branch out again.">
+                    <Toggle
+                        value=Signal::derive(move || cfg.flag("/archiveCleanup").unwrap_or(true))
+                        on_change=Callback::new(move |v: bool| cfg.patch(json!({ "archiveCleanup": v })))
+                    />
+                </Row>
+                <Row label="Archive sessions when their PR merges" hint="The session leaves the list.">
                     <Toggle
                         value=Signal::derive(move || cfg.flag("/autoArchiveAfterMerge").unwrap_or(false))
                         on_change=Callback::new(move |v: bool| cfg.patch(json!({ "autoArchiveAfterMerge": v })))

@@ -282,6 +282,7 @@ import {
   handleWorkspaceSetupStatusRequest as handleWorkspaceSetupStatusRequestMessage,
 } from "./worktree-session.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "./workspace-archive-service.js";
+import { unarchiveSessionsArchivedWithWorkspace } from "./workspace-archive-bundle.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   OWNER_OFFER_MESSAGE_TYPES,
@@ -5671,7 +5672,19 @@ export class Session {
   }
 
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
+    const archivedAt = (await this.workspaceRegistry.get(workspaceId))?.archivedAt ?? null;
     await this.workspaceRecovery.restore(workspaceId);
+    await unarchiveSessionsArchivedWithWorkspace(
+      {
+        listByWorkspace: (id) => this.agentStorage.listByWorkspace(id),
+        unarchive: (agentId) => unarchiveAgentState(this.agentStorage, this.agentManager, agentId),
+      },
+      workspaceId,
+      archivedAt,
+    ).catch((error: unknown) => {
+      this.sessionLogger.warn({ err: error, workspaceId }, "Failed to unarchive restored sessions");
+      return [];
+    });
     const workspace = await this.workspaceRegistry.get(workspaceId);
     if (!workspace) {
       throw new Error(`Recovered workspace record not found: ${workspaceId}`);
@@ -7093,7 +7106,7 @@ export class Session {
         throw new Error(`Workspace not found: ${request.workspaceId}`);
       }
 
-      await archiveByScope(
+      const archiveResult = await archiveByScope(
         {
           froggHome: this.froggHome,
           froggWorktreesBaseRoot: this.worktreesRoot,
@@ -7113,6 +7126,14 @@ export class Session {
           killTerminalsForWorkspace: (workspaceId) =>
             this.terminalController.killTerminalsForWorkspace(workspaceId),
           stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
+          ...(this.daemonConfigStore.get().archiveCleanup !== false
+            ? {
+                archiveCleanup: {
+                  readTimeline: (agentId: string) =>
+                    this.agentManager.readCommittedTimelineRows(agentId),
+                },
+              }
+            : {}),
           sessionLogger: this.sessionLogger,
         },
         {
@@ -7129,6 +7150,11 @@ export class Session {
           requestId: request.requestId,
           workspaceId: request.workspaceId,
           archivedAt,
+          ...(archiveResult.checkoutKeptReason
+            ? { checkoutKept: archiveResult.checkoutKeptReason }
+            : {}),
+          ...(archiveResult.archiveDir ? { archiveDir: archiveResult.archiveDir } : {}),
+          checkoutRemoved: archiveResult.checkoutRemoved === true,
           error: null,
         },
       });

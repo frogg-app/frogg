@@ -6850,8 +6850,24 @@ pub struct ArchiveWorkspaceResponsePayload {
     pub workspace_id: String,
     #[serde(rename = "archivedAt", skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<String>,
+    #[serde(rename = "checkoutKept", skip_serializing_if = "Option::is_none")]
+    pub checkout_kept: Option<ArchiveWorkspaceResponsePayloadCheckoutKept>,
+    #[serde(rename = "archiveDir", skip_serializing_if = "Option::is_none")]
+    pub archive_dir: Option<String>,
+    #[serde(rename = "checkoutRemoved", skip_serializing_if = "Option::is_none")]
+    pub checkout_removed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ArchiveWorkspaceResponsePayloadCheckoutKept {
+    #[serde(rename = "uncommitted")]
+    Uncommitted,
+    #[serde(rename = "unpushed")]
+    Unpushed,
+    #[serde(rename = "unknown")]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8591,6 +8607,8 @@ pub struct GetDaemonConfigResponsePayloadConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub auto_resume_on_usage_limit: Option<bool>,
+    #[serde(rename = "archiveCleanup", skip_serializing_if = "Option::is_none")]
+    pub archive_cleanup: Option<bool>,
     #[serde(rename = "usageStats", skip_serializing_if = "Option::is_none")]
     pub usage_stats: Option<bool>,
     #[serde(rename = "companionModel", skip_serializing_if = "Option::is_none")]
@@ -8825,6 +8843,8 @@ pub struct SetDaemonConfigResponsePayloadConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub auto_resume_on_usage_limit: Option<bool>,
+    #[serde(rename = "archiveCleanup", skip_serializing_if = "Option::is_none")]
+    pub archive_cleanup: Option<bool>,
     #[serde(rename = "usageStats", skip_serializing_if = "Option::is_none")]
     pub usage_stats: Option<bool>,
     #[serde(rename = "companionModel", skip_serializing_if = "Option::is_none")]

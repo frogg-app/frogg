@@ -7198,6 +7198,12 @@ __o_454["message"]=__du_455;break;case "archive_workspace_response":if(typeof __
 if(typeof __o_2647["workspaceId"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_2647["workspaceId"],path:["message"].concat("payload").concat("workspaceId")});}
 if(__o_2647["archivedAt"]!==null){if(typeof __o_2647["archivedAt"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_2647["archivedAt"],path:["message"].concat("payload").concat("archivedAt")});}
 }
+if(__o_2647["checkoutKept"]!==undefined){if(__o_2647["checkoutKept"]!=="uncommitted"&&__o_2647["checkoutKept"]!=="unpushed"&&__o_2647["checkoutKept"]!=="unknown"){_e.push({code:"invalid_value",values:["uncommitted","unpushed","unknown"],input:__o_2647["checkoutKept"],path:["message"].concat("payload").concat("checkoutKept")});}
+}
+if(__o_2647["archiveDir"]!==undefined){if(typeof __o_2647["archiveDir"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_2647["archiveDir"],path:["message"].concat("payload").concat("archiveDir")});}
+}
+if(__o_2647["checkoutRemoved"]!==undefined){if(typeof __o_2647["checkoutRemoved"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_2647["checkoutRemoved"],path:["message"].concat("payload").concat("checkoutRemoved")});}
+}
 if(__o_2647["error"]!==null){if(typeof __o_2647["error"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_2647["error"],path:["message"].concat("payload").concat("error")});}
 }
 }
@@ -11509,6 +11515,8 @@ if(__o_4237["thinkingOptionId"]!==undefined){if(typeof __o_4237["thinkingOptionI
 }if(__o_4206["autoArchiveAfterMerge"]===undefined){__o_4206["autoArchiveAfterMerge"]=__rf[149]._zod.def.defaultValue;}else{if(typeof __o_4206["autoArchiveAfterMerge"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4206["autoArchiveAfterMerge"],path:["message"].concat("payload").concat("config").concat("autoArchiveAfterMerge")});}
 }if(__o_4206["autoResumeOnUsageLimit"]!==undefined){if(typeof __o_4206["autoResumeOnUsageLimit"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4206["autoResumeOnUsageLimit"],path:["message"].concat("payload").concat("config").concat("autoResumeOnUsageLimit")});}
 }
+if(__o_4206["archiveCleanup"]!==undefined){if(typeof __o_4206["archiveCleanup"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4206["archiveCleanup"],path:["message"].concat("payload").concat("config").concat("archiveCleanup")});}
+}
 if(__o_4206["usageStats"]!==undefined){if(typeof __o_4206["usageStats"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4206["usageStats"],path:["message"].concat("payload").concat("config").concat("usageStats")});}
 }
 if(__o_4206["companionModel"]!==undefined){if(__o_4206["companionModel"]!==null){if(typeof __o_4206["companionModel"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_4206["companionModel"],path:["message"].concat("payload").concat("config").concat("companionModel")});}
@@ -11636,6 +11644,8 @@ if(__o_4289["thinkingOptionId"]!==undefined){if(typeof __o_4289["thinkingOptionI
 }__o_4258["metadataGeneration"]=__o_4287;}
 }if(__o_4258["autoArchiveAfterMerge"]===undefined){__o_4258["autoArchiveAfterMerge"]=__rf[159]._zod.def.defaultValue;}else{if(typeof __o_4258["autoArchiveAfterMerge"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4258["autoArchiveAfterMerge"],path:["message"].concat("payload").concat("config").concat("autoArchiveAfterMerge")});}
 }if(__o_4258["autoResumeOnUsageLimit"]!==undefined){if(typeof __o_4258["autoResumeOnUsageLimit"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4258["autoResumeOnUsageLimit"],path:["message"].concat("payload").concat("config").concat("autoResumeOnUsageLimit")});}
+}
+if(__o_4258["archiveCleanup"]!==undefined){if(typeof __o_4258["archiveCleanup"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4258["archiveCleanup"],path:["message"].concat("payload").concat("config").concat("archiveCleanup")});}
 }
 if(__o_4258["usageStats"]!==undefined){if(typeof __o_4258["usageStats"]!=="boolean"){_e.push({code:"invalid_type",expected:"boolean",input:__o_4258["usageStats"],path:["message"].concat("payload").concat("config").concat("usageStats")});}
 }

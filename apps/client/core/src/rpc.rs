@@ -476,6 +476,24 @@ impl DaemonClient {
             .map(str::to_owned))
     }
 
+    /// Archives a workspace and returns the whole response payload: `archivedAt`, plus from
+    /// daemons with archive cleanup `checkoutRemoved`, `checkoutKept` and `archiveDir`.
+    pub async fn archive_workspace_detail(&self, workspace_id: &str) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                "archive_workspace_request",
+                json!({ "workspaceId": workspace_id }),
+                "archive_workspace_response",
+                Some(120_000),
+            )
+            .await?;
+        let p = f.json()["payload"].clone();
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p)
+    }
+
     /// Archived sessions with disk state and sizes (`server_info.features.archiveView`).
     pub async fn list_archive(&self, refresh: bool) -> Result<Value> {
         let f = self

@@ -58,6 +58,8 @@ pub struct Toast {
     pub detail: Option<String>,
     pub kind: ToastKind,
     pub action: Option<ToastAction>,
+    /// A second, quieter choice beside the action (Keep beside Remove). Always dismisses.
+    pub secondary: Option<ToastAction>,
     pub sticky: bool,
     /// The action leaves the toast up (Retry may need pressing again).
     pub keep_on_action: bool,
@@ -74,6 +76,7 @@ impl Toast {
             detail: None,
             kind,
             action: None,
+            secondary: None,
             sticky: false,
             keep_on_action: false,
             leaving: false,
@@ -94,6 +97,18 @@ impl Toast {
     #[allow(dead_code)]
     pub fn sticky(mut self) -> Self {
         self.sticky = true;
+        self
+    }
+
+    pub fn secondary(
+        mut self,
+        label: impl Into<String>,
+        run: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        self.secondary = Some(ToastAction {
+            label: label.into(),
+            run: Callback::new(move |_| run()),
+        });
         self
     }
 
@@ -432,6 +447,14 @@ pub fn ToastHost() -> impl IntoView {
                         }
                     };
                     let act_label = t.action.as_ref().map(|a| a.label.clone());
+                    let second = t.secondary.clone();
+                    let act2 = move || {
+                        toasts.dismiss(id);
+                        if let Some(a) = &second {
+                            a.run.run(());
+                        }
+                    };
+                    let act2_label = t.secondary.as_ref().map(|a| a.label.clone());
                     let drain = (!t.sticky && !t.leaving).then(|| view! {
                         <span
                             class="toast-drain"
@@ -466,6 +489,11 @@ pub fn ToastHost() -> impl IntoView {
                                                 {format!("[ {} ]", l.to_uppercase())}
                                             </button>
                                         })}
+                                        {act2_label.map(|l| view! {
+                                            <button class="toast-hud-act t-mono" on:click=move |_| act2()>
+                                                {format!("[ {} ]", l.to_uppercase())}
+                                            </button>
+                                        })}
                                     </div>
                                     {drain}
                                 </div>
@@ -491,6 +519,9 @@ pub fn ToastHost() -> impl IntoView {
                                         <span class="t-label toast-tag">{kind.tag()}</span>
                                         {act_label.map(|l| view! {
                                             <button class="toast-link" on:click=move |_| act()>{format!("{l} →")}</button>
+                                        })}
+                                        {act2_label.map(|l| view! {
+                                            <button class="toast-link" on:click=move |_| act2()>{l}</button>
                                         })}
                                     </div>
                                 </div>
@@ -519,15 +550,26 @@ pub fn ToastHost() -> impl IntoView {
                                     </div>
                                     <div class="toast-title">{title_v}</div>
                                     {move || detail_v().map(|d| view! { <div class="toast-detail">{d}</div> })}
-                                    {act_label.map(|l| view! {
-                                        <div class="toast-act">
-                                            <Button
-                                                label=l
-                                                kind=ButtonKind::Primary
-                                                on_press=Callback::new(move |_| act())
-                                            />
-                                        </div>
-                                    })}
+                                    <div class="toast-acts">
+                                        {act_label.map(|l| view! {
+                                            <div class="toast-act">
+                                                <Button
+                                                    label=l
+                                                    kind=ButtonKind::Primary
+                                                    on_press=Callback::new(move |_| act())
+                                                />
+                                            </div>
+                                        })}
+                                        {act2_label.map(|l| view! {
+                                            <div class="toast-act">
+                                                <Button
+                                                    label=l
+                                                    kind=ButtonKind::Ghost
+                                                    on_press=Callback::new(move |_| act2())
+                                                />
+                                            </div>
+                                        })}
+                                    </div>
                                 </div>
                                 {drain}
                             </div>
