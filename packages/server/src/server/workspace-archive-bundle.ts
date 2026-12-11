@@ -356,6 +356,15 @@ function snippetAround(text: string, at: number, length: number): string {
   return `${start > 0 ? "…" : ""}${body}${end < text.length ? "…" : ""}`;
 }
 
+function firstMatchSnippet(messages: MinimalMessage[], term: string | undefined): string | null {
+  if (!term) return null;
+  for (const m of messages) {
+    const at = m.text.toLowerCase().indexOf(term);
+    if (at >= 0) return snippetAround(m.text, at, term.length);
+  }
+  return null;
+}
+
 /**
  * Full-text search over the minimal transcripts: every whitespace-separated term must appear
  * (case-insensitive) somewhere in the session's title or messages. An empty query lists all.
@@ -373,17 +382,7 @@ export function searchMinimalTranscripts(
         .join("\n")
         .toLowerCase();
       if (!terms.every((term) => haystack.includes(term))) continue;
-      let snippet: string | null = null;
-      const first = terms[0];
-      if (first) {
-        for (const m of session.messages) {
-          const at = m.text.toLowerCase().indexOf(first);
-          if (at >= 0) {
-            snippet = snippetAround(m.text, at, first.length);
-            break;
-          }
-        }
-      }
+      let snippet = firstMatchSnippet(session.messages, terms[0]);
       snippet ??= session.messages[0] ? snippetAround(session.messages[0].text, 0, 0) : null;
       hits.push({
         workspaceId: t.workspaceId,
