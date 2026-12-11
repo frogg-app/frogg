@@ -297,6 +297,10 @@ pub enum SessionMessage {
     DaemonUpdateStartRequest(DaemonUpdateStartRequest),
     #[serde(rename = "daemon.update.get_status.request")]
     DaemonUpdateGetStatusRequest(DaemonUpdateGetStatusRequest),
+    #[serde(rename = "daemon.service.get_status.request")]
+    DaemonServiceGetStatusRequest(DaemonServiceGetStatusRequest),
+    #[serde(rename = "daemon.service.install.request")]
+    DaemonServiceInstallRequest(DaemonServiceInstallRequest),
     #[serde(rename = "daemon.dev_daemon.get_status.request")]
     DaemonDevDaemonGetStatusRequest(DaemonDevDaemonGetStatusRequest),
     #[serde(rename = "daemon.dev_daemon.start.request")]
@@ -2017,6 +2021,18 @@ pub enum DaemonUpdateStartRequestChannel {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonUpdateGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceInstallRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

@@ -606,6 +606,10 @@ pub enum SessionMessage {
     DaemonUpdateGetStatusResponse(DaemonUpdateGetStatusResponse),
     #[serde(rename = "daemon.update.run.progress")]
     DaemonUpdateRunProgress(DaemonUpdateRunProgress),
+    #[serde(rename = "daemon.service.get_status.response")]
+    DaemonServiceGetStatusResponse(DaemonServiceGetStatusResponse),
+    #[serde(rename = "daemon.service.install.response")]
+    DaemonServiceInstallResponse(DaemonServiceInstallResponse),
     #[serde(rename = "daemon.dev_daemon.get_status.response")]
     DaemonDevDaemonGetStatusResponse(DaemonDevDaemonGetStatusResponse),
     #[serde(rename = "daemon.dev_daemon.start.response")]
@@ -14243,6 +14247,35 @@ pub struct DaemonUpdateRunProgressPayload {
     pub received_bytes: Option<f64>,
     #[serde(rename = "totalBytes", skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceGetStatusResponse {
+    pub payload: DaemonServiceGetStatusResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceGetStatusResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub status: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceInstallResponse {
+    pub payload: DaemonServiceInstallResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceInstallResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub accepted: bool,
+    pub restarting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
