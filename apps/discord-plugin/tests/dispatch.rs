@@ -391,3 +391,18 @@ async fn held_thread_gets_a_durable_check_back() {
     r.ctx.dispatch(false).await.unwrap();
     assert_eq!(e.dm().of_type("send_agent_message_request").len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reap_keeps_an_idle_parent_whose_worker_is_running() {
+    let e = env().await;
+    {
+        let mut d = e.dm();
+        d.agent("parent", "idle");
+        d.agent("worker", "running")["labels"] = json!({ "frogg.parent-agent-id": "parent" });
+        d.agent("lonely", "idle");
+    }
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let d = e.dm();
+    assert!(d.get("parent").unwrap()["archivedAt"].is_null());
+    assert!(!d.get("lonely").unwrap()["archivedAt"].is_null());
+}

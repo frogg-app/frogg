@@ -17,6 +17,20 @@ pub fn is_triage(a: &Value) -> bool {
             .is_some_and(|t| t.starts_with("Discord triage"))
 }
 
+/// Agents with a live child (a worker or mockup agent they spawned, labelled
+/// `frogg.parent-agent-id`). Archiving cascades to children, so these must not be reaped, and an
+/// idle parent waiting on one has not stalled.
+pub fn busy_parents(all: &[Value]) -> std::collections::HashSet<String> {
+    all.iter()
+        .filter(|a| {
+            !has(&a["archivedAt"])
+                && matches!(a["status"].as_str(), Some("running" | "initializing"))
+        })
+        .filter_map(|a| a["labels"]["frogg.parent-agent-id"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Ctx {
     /// Boots a triage agent in the shared "Discord triage" workspace.
     pub async fn spawn(
@@ -132,8 +146,12 @@ impl Ctx {
     pub async fn reap_idle(&self) {
         let r: Result<(), String> = async {
             let d = self.daemon().await?;
-            for a in d.fetch_agents().await? {
-                if is_triage(&a) && !has(&a["archivedAt"]) && a["status"] == "idle" {
+            let all = d.fetch_agents().await?;
+            let busy = busy_parents(&all);
+            for a in all {
+                let parent_busy = a["id"].as_str().is_some_and(|id| busy.contains(id));
+                if is_triage(&a) && !has(&a["archivedAt"]) && a["status"] == "idle" && !parent_busy
+                {
                     if let Some(id) = a["id"].as_str() {
                         d.archive_agent(id).await?;
                     }
@@ -178,5 +196,22 @@ impl Ctx {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_parents_are_live_childrens_parents() {
+        let all = vec![
+            json!({ "id": "w1", "status": "running", "labels": { "frogg.parent-agent-id": "p1" }, "archivedAt": null }),
+            json!({ "id": "w2", "status": "idle", "labels": { "frogg.parent-agent-id": "p2" }, "archivedAt": null }),
+            json!({ "id": "w3", "status": "running", "labels": { "frogg.parent-agent-id": "p3" }, "archivedAt": "x" }),
+        ];
+        let b = busy_parents(&all);
+        assert!(b.contains("p1"));
+        assert!(!b.contains("p2") && !b.contains("p3"));
     }
 }
