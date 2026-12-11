@@ -478,3 +478,54 @@ async fn a_typed_reply_supersedes_open_ask_buttons() {
     assert_eq!(m["components"][0]["components"][1]["disabled"], true);
     assert_eq!(e.state()["asks"][&ask]["answered"], true);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relayed_authors_are_stamped_per_run_when_the_daemon_supports_it() {
+    let mut e = env().await;
+    e.settings.allowed.push(STRANGER.into());
+    e.dm().features = json!({ "messageOnBehalfOf": true });
+    let post = e.d().say(CHANNEL, PAZ, "New thing");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let c = &e.dm().of_type("create_agent_request")[0];
+    assert_eq!(c["onBehalfOf"]["source"], "discord");
+    assert_eq!(c["onBehalfOf"]["externalId"], PAZ);
+    let _ = post;
+
+    let root = e.d().say(CHANNEL, PAZ, "Root post");
+    e.d().channel(&root).thread = true;
+    e.d().say(&root, PAZ, "first");
+    e.d().say(&root, STRANGER, "second");
+    e.dm().agent("owner-1", "idle");
+    let mut s = e.state();
+    s["ledger"][&root] = json!({ "threadId": root, "repliedAt": "2026-12-05T09:00:00.000Z", "agentId": "owner-1", "threadCursor": root });
+    s["cursor"] = json!(root);
+    e.write_state(&s);
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let steers: Vec<Value> = e
+        .dm()
+        .of_type("send_agent_message_request")
+        .into_iter()
+        .filter(|r| r["agentId"] == "owner-1")
+        .collect();
+    assert_eq!(steers.len(), 2);
+    assert_eq!(steers[0]["onBehalfOf"]["externalId"], PAZ);
+    assert_eq!(steers[1]["onBehalfOf"]["externalId"], STRANGER);
+    assert!(steers[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("New messages"));
+    assert!(steers[1]["text"]
+        .as_str()
+        .unwrap()
+        .ends_with("is already set."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_stamp_without_the_daemon_feature() {
+    let e = env().await;
+    e.d().say(CHANNEL, PAZ, "New thing");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    assert!(e.dm().of_type("create_agent_request")[0]
+        .get("onBehalfOf")
+        .is_none());
+}

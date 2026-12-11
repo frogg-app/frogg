@@ -21,6 +21,7 @@ pub mod ledger;
 pub mod live;
 pub mod prompt;
 pub mod read;
+pub mod relay;
 pub mod reply;
 pub mod route;
 pub mod scope;

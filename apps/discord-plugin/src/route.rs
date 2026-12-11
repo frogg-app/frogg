@@ -19,8 +19,7 @@ pub(crate) struct Job {
     pub answers: Vec<Answer>,
     /// (channel, message) that shows this job's status.
     pub heads: Vec<(String, String)>,
-    pub body: String,
-    pub images: Vec<Value>,
+    pub parts: Vec<crate::relay::Part>,
 }
 
 /// Builds the jobs for one pass, and the context replies held for a later run (nothing to ride

@@ -13,8 +13,9 @@ use serde_json::{json, Value};
 
 use crate::ctx::Ctx;
 use crate::discord::{self, id_of};
-use crate::prompt::{first_prompt, wake};
+use crate::prompt::{first_head, HOWTO, WAKE_HEAD};
 use crate::read::Answer;
+use crate::relay::prompts;
 use crate::route::Job;
 use crate::state::{snowflake, Current, DirLock, ItemRef, State};
 
@@ -217,9 +218,9 @@ impl Ctx {
         }
         // Render every job first, then send one message per live owner.
         for j in jobs.values_mut() {
-            j.body = self.render(j).await;
-            j.images = self.images_of(j).await;
+            j.parts = self.parts(j).await;
         }
+        let relay = self.relays().await;
         let owner_ids: Vec<String> = {
             let mut v: Vec<String> = jobs.values().filter_map(|j| j.owner.clone()).collect();
             v.dedup();
@@ -244,9 +245,9 @@ impl Ctx {
             }
         }
         let sent: HashMap<String, bool> = join_all(sends.iter().map(|(id, js)| async move {
-            let bodies: Vec<String> = js.iter().map(|j| j.body.clone()).collect();
-            let images: Vec<Value> = js.iter().flat_map(|j| j.images.clone()).collect();
-            let ok = match self.steer(id, &wake(&bodies), &images).await {
+            let parts: Vec<crate::relay::Part> = js.iter().flat_map(|j| j.parts.clone()).collect();
+            let list = prompts(&parts, WAKE_HEAD, HOWTO, relay);
+            let ok = match self.steer_prompts(id, &list).await {
                 Ok(()) => true,
                 Err(e) => {
                     eprintln!("steer {id}: {e}; spawning new agents");
@@ -303,10 +304,24 @@ impl Ctx {
                             .and_then(|t| t["name"].as_str().map(str::to_owned))
                     }
                 };
+                let list = prompts(&j.parts, &first_head(j), HOWTO, relay);
+                let first = &list[0];
                 let agent = self
-                    .spawn(&first_prompt(j), topic.as_deref(), &j.images)
+                    .spawn(
+                        &first.text,
+                        topic.as_deref(),
+                        &first.images,
+                        first.on_behalf_of.as_ref(),
+                    )
                     .await?;
                 let agent_id = agent["id"].as_str().unwrap_or_default().to_owned();
+                // The agent has the first author's messages: a failed follow-up is logged, not
+                // retried, or the next run would spawn a second agent for the same posts.
+                if list.len() > 1 {
+                    if let Err(e) = self.steer_prompts(&agent_id, &list[1..]).await {
+                        eprintln!("spawn {agent_id}: later authors not sent: {e}");
+                    }
+                }
                 self.supersede_asks(j).await;
                 self.commit(j, &agent_id)?;
                 let heads = self.all_heads(state, j);

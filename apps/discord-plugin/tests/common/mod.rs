@@ -371,6 +371,8 @@ pub struct Daemon {
     pub credential: Option<String>,
     pub connections: usize,
     pub next: u64,
+    /// `server_info.features`.
+    pub features: Value,
 }
 
 pub type SharedDaemon = Arc<Mutex<Daemon>>;
@@ -551,7 +553,7 @@ pub async fn daemon() -> (SharedDaemon, String) {
                         if frame["type"] == "hello" {
                             d.hellos.push(frame.clone());
                             vec![
-                                json!({ "type": "status", "payload": { "status": "server_info", "serverId": "srv-test", "hostname": "test" } }),
+                                json!({ "type": "status", "payload": { "status": "server_info", "serverId": "srv-test", "hostname": "test", "features": d.features.clone() } }),
                             ]
                         } else if frame["type"] == "session" {
                             d.requests.push(frame["message"].clone());

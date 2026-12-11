@@ -8,23 +8,15 @@ use serde_json::{json, Value};
 
 use crate::ctx::Ctx;
 use crate::discord::{self, id_of};
+use crate::relay::{who_of, Part};
 use crate::route::Job;
 
-const HOWTO: &str = "Answer with `scripts/discord/triage done -` (reply on stdin). It acts on the latest message above; `--item <id>` picks another. 🤔 is already set.";
+pub(crate) const HOWTO: &str = "Answer with `scripts/discord/triage done -` (reply on stdin). It acts on the latest message above; `--item <id>` picks another. 🤔 is already set.";
 
-pub(crate) fn wake(bodies: &[String]) -> String {
-    let mut v = vec![
-        "New messages in your #frogg-app thread(s). Finish anything mid-edit, then handle them."
-            .to_owned(),
-        String::new(),
-    ];
-    v.extend(bodies.iter().cloned());
-    v.push(String::new());
-    v.push(HOWTO.into());
-    v.join("\n")
-}
+pub(crate) const WAKE_HEAD: &str =
+    "New messages in your #frogg-app thread(s). Finish anything mid-edit, then handle them.";
 
-pub(crate) fn first_prompt(j: &Job) -> String {
+pub(crate) fn first_head(j: &Job) -> String {
     [
         "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.".to_owned(),
         if j.posts.is_empty() {
@@ -35,10 +27,6 @@ pub(crate) fn first_prompt(j: &Job) -> String {
                 j.posts.len()
             )
         },
-        String::new(),
-        j.body.clone(),
-        String::new(),
-        HOWTO.into(),
     ]
     .join("\n")
 }
@@ -104,51 +92,78 @@ impl Ctx {
         )
     }
 
-    pub(crate) async fn render(&self, j: &Job) -> String {
+    /// A job's messages in prompt order, each with its author and images.
+    pub(crate) async fn parts(&self, j: &Job) -> Vec<Part> {
         let mut out = Vec::new();
-        for m in &j.posts {
-            out.push(self.line(m, None, false).await);
+        let msgs = j
+            .posts
+            .iter()
+            .map(|m| (m, None, false))
+            .chain(j.context.iter().map(|m| (m, None, true)))
+            .chain(j.replies.iter().map(|(r, m)| (m, Some(r.as_str()), false)));
+        for (m, root, context) in msgs {
+            out.push(Part {
+                who: who_of(&m["author"]),
+                lines: vec![self.line(m, root, context).await],
+                images: self.images_of(m).await,
+            });
         }
-        for m in &j.context {
-            out.push(self.line(m, None, true).await);
-        }
-        for (root, m) in &j.replies {
-            out.push(self.line(m, Some(root), false).await);
-        }
+        // An answer click knows only the username; borrow the id when that person also wrote here.
+        let authors: Vec<&Value> = j
+            .posts
+            .iter()
+            .chain(&j.context)
+            .chain(j.replies.iter().map(|(_, m)| m))
+            .map(|m| &m["author"])
+            .collect();
         for a in &j.answers {
             let choice = match &a.choice {
                 Value::String(s) => s.clone(),
                 v => v.to_string(),
             };
-            out.push(format!(
-                "[answer to ask {} in thread {}] {} picked {choice} \"{}\"",
-                a.ask_id, a.root_id, a.author, a.label
-            ));
+            let who = authors
+                .iter()
+                .rev()
+                .find(|u| u["username"].as_str() == Some(a.author.as_str()))
+                .map(|u| who_of(u))
+                .unwrap_or_else(|| {
+                    who_of(&json!({ "id": format!("user:{}", a.author), "username": a.author }))
+                });
+            out.push(Part {
+                who,
+                lines: vec![format!(
+                    "[answer to ask {} in thread {}] {} picked {choice} \"{}\"",
+                    a.ask_id, a.root_id, a.author, a.label
+                )],
+                images: Vec::new(),
+            });
         }
-        out.join("\n")
+        out
+    }
+
+    pub(crate) async fn render(&self, j: &Job) -> String {
+        self.parts(j)
+            .await
+            .iter()
+            .flat_map(|p| p.lines.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Screenshots go in as images, so the agent sees them without a Read. Large files stay
     /// path-only.
-    pub(crate) async fn images_of(&self, j: &Job) -> Vec<Value> {
+    async fn images_of(&self, m: &Value) -> Vec<Value> {
         let mut out = Vec::new();
-        let msgs = j
-            .posts
-            .iter()
-            .chain(&j.context)
-            .chain(j.replies.iter().map(|(_, m)| m));
-        for m in msgs {
-            for f in self.discord.download(&self.store.dir, m).await {
-                let Some(mt) = mime(&f) else { continue };
-                if std::fs::metadata(&f).map(|x| x.len()).unwrap_or(u64::MAX) > 4_000_000 {
-                    continue;
-                }
-                if let Ok(bytes) = std::fs::read(&f) {
-                    out.push(json!({
-                        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-                        "mimeType": mt,
-                    }));
-                }
+        for f in self.discord.download(&self.store.dir, m).await {
+            let Some(mt) = mime(&f) else { continue };
+            if std::fs::metadata(&f).map(|x| x.len()).unwrap_or(u64::MAX) > 4_000_000 {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&f) {
+                out.push(json!({
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    "mimeType": mt,
+                }));
             }
         }
         out

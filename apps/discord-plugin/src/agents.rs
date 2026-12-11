@@ -32,13 +32,34 @@ pub fn busy_parents(all: &[Value]) -> std::collections::HashSet<String> {
 }
 
 impl Ctx {
+    /// Sends relay prompts in order, one per author run.
+    pub(crate) async fn steer_prompts(
+        &self,
+        agent_id: &str,
+        list: &[crate::relay::Prompt],
+    ) -> Result<(), String> {
+        for p in list {
+            self.steer_as(agent_id, &p.text, &p.images, p.on_behalf_of.as_ref())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the daemon stamps relayed authors; false when it can't be reached.
+    pub(crate) async fn relays(&self) -> bool {
+        self.daemon().await.map(|d| d.relays()).unwrap_or(false)
+    }
+
     /// Boots a triage agent in the shared "Discord triage" workspace.
     pub async fn spawn(
         &self,
         prompt: &str,
         topic: Option<&str>,
         images: &[Value],
+        on_behalf_of: Option<&Value>,
     ) -> Result<Value, String> {
+        let on_behalf_of: Option<inbound::CreateAgentRequestOnBehalfOf> =
+            on_behalf_of.and_then(|v| serde_json::from_value(v.clone()).ok());
         let d = self.daemon().await?;
         let mention = regex::Regex::new(r"<@!?\d+>").unwrap();
         let first = topic.unwrap_or("").split('\n').next().unwrap_or("");
@@ -79,7 +100,7 @@ impl Ctx {
             env: None,
             workspace_id: workspace,
             caller_agent_id: None,
-            on_behalf_of: None,
+            on_behalf_of: on_behalf_of.clone(),
             worktree_name: None,
             initial_prompt: Some(prompt.to_owned()),
             client_message_id: None,
@@ -120,12 +141,23 @@ impl Ctx {
         text: &str,
         images: &[Value],
     ) -> Result<(), String> {
+        self.steer_as(agent_id, text, images, None).await
+    }
+
+    /// `steer`, stamped with the relayed author when given.
+    pub(crate) async fn steer_as(
+        &self,
+        agent_id: &str,
+        text: &str,
+        images: &[Value],
+        on_behalf_of: Option<&Value>,
+    ) -> Result<(), String> {
         let d = self.daemon().await?;
-        match d.steer(agent_id, text, images).await {
+        match d.steer(agent_id, text, images, on_behalf_of).await {
             Ok(()) => Ok(()),
             Err(e) if !images.is_empty() => {
                 eprintln!("steer {agent_id} with images: {e}; sending text only");
-                d.steer(agent_id, text, &[]).await
+                d.steer(agent_id, text, &[], on_behalf_of).await
             }
             Err(e) => Err(e),
         }
