@@ -402,8 +402,8 @@ pub struct Rect {
     pub h: f64,
 }
 
-/// Squarified treemap (Bruls et al.): lays `values` (any order; sorted here, largest first) into
-/// `r`. Returns one rect per input index; zero values get an empty rect.
+/// Ordered squarified treemap: lays `values` into `r` in the order given (callers sort by name),
+/// so blocks keep stable neighbours instead of spiralling largest-to-smallest. Returns one rect per input index; zero values get an empty rect.
 pub fn squarify(values: &[f64], r: Rect) -> Vec<Rect> {
     let mut out = vec![
         Rect {
@@ -418,8 +418,7 @@ pub fn squarify(values: &[f64], r: Rect) -> Vec<Rect> {
     if total <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
         return out;
     }
-    let mut order: Vec<usize> = (0..values.len()).filter(|i| values[*i] > 0.0).collect();
-    order.sort_by(|a, b| values[*b].total_cmp(&values[*a]));
+    let order: Vec<usize> = (0..values.len()).filter(|i| values[*i] > 0.0).collect();
     let scale = r.w * r.h / total;
     let area = |i: usize| values[i] * scale;
     let mut rest = r;
@@ -655,12 +654,14 @@ pub fn layout(nodes: &[Node], w: f64, h: f64, zoom: Option<&str>) -> Vec<Block> 
         if r.w < 2.0 || r.h < 2.0 {
             return;
         }
-        let kids: Vec<usize> = t[i]
+        let mut kids: Vec<usize> = t[i]
             .kids
             .iter()
             .copied()
             .filter(|k| value(t, *k) > 0.0)
             .collect();
+        // Stable, name-ordered layout: a block keeps its place as sizes stream in.
+        kids.sort_by_cached_key(|k| t[*k].label.to_lowercase());
         let frame = !kids.is_empty() && r.w > 46.0 && r.h > 40.0 && d < 5;
         if d > 0 {
             out.push(Block {

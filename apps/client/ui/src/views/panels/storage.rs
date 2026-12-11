@@ -862,6 +862,14 @@ fn MapBlock(
         t.is_some_and(|t| s.picked.with(|p| p.contains(&t)))
     });
     let b = Memo::new(move |_| by_key.with(|m| key.with_value(|k| m.get(k).cloned())));
+    let press = StoredValue::new(None::<TimeoutHandle>);
+    let cancel_press = move || {
+        if let Some(h) = press.get_value() {
+            h.clear();
+            press.set_value(None);
+        }
+    };
+    let press = PressSlot(press);
     let style = move || {
         let Some(b) = b.get() else {
             return "display:none".to_string();
@@ -924,6 +932,32 @@ fn MapBlock(
                 if let Some(blk) = b.get_untracked() {
                     selected.set(Some(blk.key));
                     menu_at.set(Some(pointer(&ev)));
+                }
+            }
+            on:pointerdown=move |ev: web_sys::PointerEvent| {
+                // Long-press on touch opens the same menu (iOS never fires contextmenu).
+                if ev.pointer_type() != "touch" {
+                    return;
+                }
+                let at = pointer(&ev);
+                let h = set_timeout_with_handle(
+                    move || {
+                        if let Some(blk) = b.get_untracked() {
+                            selected.set(Some(blk.key));
+                            menu_at.set(Some(at));
+                        }
+                        press.set(None);
+                    },
+                    std::time::Duration::from_millis(500),
+                )
+                .ok();
+                press.set(h);
+            }
+            on:pointerup=move |_| cancel_press()
+            on:pointercancel=move |_| cancel_press()
+            on:pointermove=move |ev: web_sys::PointerEvent| {
+                if ev.movement_x().abs() + ev.movement_y().abs() > 6 {
+                    cancel_press();
                 }
             }
             on:click=move |ev: web_sys::MouseEvent| {
@@ -1359,5 +1393,14 @@ fn CleanupSheet() -> impl IntoView {
                 }}
             </div>
         </Sheet>
+    }
+}
+
+/// Pending long-press timer on a map block.
+#[derive(Clone, Copy)]
+struct PressSlot(StoredValue<Option<TimeoutHandle>>);
+impl PressSlot {
+    fn set(self, h: Option<TimeoutHandle>) {
+        self.0.set_value(h);
     }
 }
