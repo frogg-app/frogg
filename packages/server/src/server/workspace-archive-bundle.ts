@@ -178,7 +178,7 @@ async function addPathToZip(
     }
     return;
   }
-  if (!info.isFile()) return;
+  if (!info.isFile() || manifest.some((a) => a.path === path)) return;
   const name = `attachments/${manifest.length}-${basename(path)}`;
   entries[name] = new Uint8Array(await readFile(path));
   manifest.push({ entry: name, path });
