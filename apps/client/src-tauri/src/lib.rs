@@ -193,6 +193,12 @@ fn notify<R: Runtime>(
         return Err("notifications not permitted".into());
     }
     let mut b = app.notification().builder().title(title);
+    // Status-bar icon set per notification: the plugin's Rust side takes no config, so a
+    // `plugins.notification` block in tauri.conf.json fails to deserialize and crashes launch.
+    #[cfg(target_os = "android")]
+    {
+        b = b.icon("ic_stat_frogg");
+    }
     // An agent notification carries its session, which a tap opens (Android: MainActivity.kt
     // reads it back from the plugin's launch intent). One id per session, so a newer alert
     // replaces the older one.
