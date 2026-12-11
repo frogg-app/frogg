@@ -1,0 +1,75 @@
+/* Projects tree v4: spacing-first. localStorage["frogg.treeVariant"] = "p1".."p4".
+   Spec (docs/research/sidebar-ux.md): 4px grid; session row 32px; subagent 28px; project
+   header 28px with 20px above; 2px between rows; one status slot; meta hidden until hover. */
+html[data-tree^="p"] .srow2 {
+  border: 0 !important; box-shadow: none; border-radius: 6px;
+  margin: 0 8px 2px; width: calc(100% - 16px);
+  padding: 0 10px; min-height: 32px; display: flex; flex-direction: column; justify-content: center;
+}
+html[data-tree^="p"] .srow2:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+html[data-tree^="p"] .srow2.on { background: color-mix(in srgb, var(--text) 8%, transparent); }
+html[data-tree^="p"] .srow2 .brackets,
+html[data-tree^="p"] .srow2-hostline, html[data-tree^="p"] .proj-host, html[data-tree^="p"] .sub-caption,
+html[data-tree^="p"] .sub-chip, html[data-tree^="p"] .unread-dot, html[data-tree^="p"] .srow2-error,
+html[data-tree^="p"] .srow2-owner, html[data-tree^="p"] .srow2-meta, html[data-tree^="p"] .srow2-top > .ico { display: none !important; }
+html[data-tree^="p"] .srow2-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+html[data-tree^="p"] .srow2-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: calc(13.5px * var(--text-scale)); line-height: 20px; font-weight: 400; color: color-mix(in srgb, var(--text) 82%, transparent);
+}
+html[data-tree^="p"] .srow2.on .srow2-title { color: var(--text); }
+html[data-tree^="p"] .srow2-time { font-size: calc(11.5px * var(--text-scale)); color: var(--faint); opacity: 0; font-family: inherit; }
+html[data-tree^="p"] .srow2:hover .srow2-time, html[data-tree^="p"] .srow2.on .srow2-time { opacity: 1; }
+/* one status slot: 8px wide, a 6px dot only when not idle */
+html[data-tree^="p"] .srow2-glyph { width: 8px; flex: 0 0 8px; display: flex; justify-content: center; }
+html[data-tree^="p"] .glyph { --g: 6px !important; width: 6px; height: 6px; border-radius: 50%; border: 0; margin: 0; transform: none; animation: none; background: transparent; }
+html[data-tree^="p"] .srow2[data-b="working"] .glyph { background: var(--cyan2); animation: p-pulse 1.6s ease-in-out infinite; }
+html[data-tree^="p"] .srow2[data-b="needs"] .glyph { background: var(--amber); }
+html[data-tree^="p"] .srow2[data-b="failed"] .glyph { background: var(--coral); }
+@keyframes p-pulse { 50% { opacity: .35; } }
+/* subagents */
+html[data-tree^="p"] .srow2.nested { min-height: 28px; margin-left: 26px; width: calc(100% - 34px); }
+html[data-tree^="p"] .srow2.nested .srow2-title { font-size: calc(12.5px * var(--text-scale)); color: var(--muted); }
+/* project header */
+html[data-tree^="p"] .proj-head { padding: 0 18px; margin: 20px 0 4px; min-height: 28px; gap: 10px; align-items: center; }
+html[data-tree^="p"] .proj-name { font-family: inherit; font-size: calc(12.5px * var(--text-scale)); font-weight: 600; letter-spacing: 0; color: var(--muted); }
+html[data-tree^="p"] .proj-head .group-count { font-family: inherit; font-size: calc(11.5px * var(--text-scale)); color: var(--faint); opacity: 1; margin-left: auto; }
+html[data-tree^="p"] .proj-ring { padding: 0; background: none; }
+html[data-tree^="p"] .proj-ring > .proj-av { width: 16px; height: 16px; border-radius: 4px; clip-path: none; font-size: calc(9.5px * var(--text-scale)); }
+
+/* p1 Calm list — Claude desktop: the base as-is. */
+
+/* p2 Two-line — Paseo/Orca: 48px session rows with a quiet second line (branch · time). */
+html[data-tree="p2"] .srow2:not(.nested) { min-height: 48px; margin-bottom: 4px; }
+html[data-tree="p2"] .srow2:not(.nested) .srow2-time { opacity: 1; }
+html[data-tree="p2"] .srow2:not(.nested) .srow2-meta { display: flex !important; margin: 2px 0 0 18px; gap: 6px; font-size: calc(11.5px * var(--text-scale)); color: var(--faint); overflow: hidden; white-space: nowrap; }
+html[data-tree="p2"] .srow2-meta > :not(.srow2-branch) { display: none; }
+html[data-tree="p2"] .srow2-meta .srow2-branch { font-family: inherit; color: var(--faint); }
+html[data-tree="p2"] .srow2.nested { margin-left: 36px; width: calc(100% - 44px); }
+
+/* p3 Guide line — Zed/Linear: subagents hang off a faint 1px guide, no extra glyphs. */
+html[data-tree="p3"] .srow2.nested { margin-left: 30px; width: calc(100% - 38px); position: relative; overflow: visible; }
+html[data-tree="p3"] .srow2.nested::before { content: ""; position: absolute; left: -9px; top: -2px; bottom: -2px; width: 1px; background: color-mix(in srgb, var(--text) 12%, transparent); }
+html[data-tree="p3"] .srow2.nested .srow2-glyph { display: none; }
+html[data-tree="p3"] .srow2.nested[data-b="working"] .srow2-title { color: var(--cyan2); }
+html[data-tree="p3"] .proj-head { margin-top: 24px; }
+
+/* p4 Status word — Antigravity/Paseo inbox: no dots; a right-aligned word only when it matters. */
+html[data-tree="p4"] .srow2 { min-height: 34px; }
+html[data-tree="p4"] .srow2.nested { min-height: 28px; }
+html[data-tree="p4"] .srow2-glyph { display: none; }
+html[data-tree="p4"] .srow2-top::after { font-size: calc(11.5px * var(--text-scale)); font-weight: 500; }
+html[data-tree="p4"] .srow2[data-b="working"] .srow2-top::after { content: "Working"; color: var(--cyan2); }
+html[data-tree="p4"] .srow2[data-b="needs"] .srow2-top::after { content: "Needs you"; color: var(--amber); }
+html[data-tree="p4"] .srow2[data-b="failed"] .srow2-top::after { content: "Failed"; color: var(--coral); }
+html[data-tree="p4"] .srow2:is([data-b="working"],[data-b="needs"],[data-b="failed"]) .srow2-time { display: none; }
+html[data-tree="p4"] .srow2.nested { margin-left: 28px; width: calc(100% - 36px); }
+/* fixes */
+html[data-tree^="p"] .srow2 .glyph { background: transparent !important; box-shadow: none !important; }
+html[data-tree^="p"] .srow2[data-b="working"] .glyph { background: var(--cyan2) !important; }
+html[data-tree^="p"] .srow2[data-b="needs"] .glyph { background: var(--amber) !important; }
+html[data-tree^="p"] .srow2[data-b="failed"] .glyph { background: var(--coral) !important; }
+html[data-tree^="p"] .srow2 .srow2-title { font-weight: 400 !important; }
+html[data-tree^="p"] .srow2.unread .srow2-title { font-weight: 500 !important; color: var(--text); }
+html[data-tree="p2"] .srow2:not(.nested) .srow2-meta { margin: 2px 0 0 0 !important; padding-left: 18px; }
+html[data-tree="p3"] .srow2.nested .srow2-title { padding-left: 0; }
