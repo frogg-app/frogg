@@ -29,6 +29,28 @@ frogg uninstall-service
 `install-service` also installs the [supervisor status page](/docs/self-hosting/supervisor/) on
 Linux, on the daemon's port + 1, which stays up when the daemon is down.
 
+### Install or repair from the app
+
+The Frogg client checks each host it connects to as an owner. **Settings → Host → Overview &
+connections → Background service** shows whether the daemon is registered as a login service,
+whether its unit is the current generation (the hang watchdog and OOM policy; older units, such
+as ones written by an older `install.sh`, show as *needs repair*), and on Linux whether the
+supervisor and linger are in place. **Install** or **Repair** runs the host's own
+`frogg daemon install-service`.
+
+When something is missing, the host page also shows a call-out with **Install** and **Not now**.
+**Not now** hides it for that host on this device; the settings section stays.
+
+Installing restarts the daemon under the service, so the app disconnects briefly and reconnects.
+Under systemd the install runs in a transient `systemd-run --user` unit, outside the daemon's
+own cgroup, and its result is kept in `~/.frogg/service/install-result.json`; the app shows it
+after reconnecting. A daemon started by hand is stopped first so the service's daemon can take
+the port.
+
+Installing from the app needs a daemon started from an installed CLI, on Linux or macOS. It is
+not offered for desktop-managed or container daemons, or on Windows; run
+`frogg install-service` there.
+
 Without a service, run it yourself:
 
 ```sh
