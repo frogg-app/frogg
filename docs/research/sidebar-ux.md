@@ -48,3 +48,11 @@ Sources: paseo.sh/docs/workspaces, paseo.sh/changelog, antigravity.google/docs/c
 - p2 Two-line: 48px session rows with a quiet branch line and visible time (Paseo/Orca).
 - p3 Guide line: subagents hang off a faint 1px guide; working subagent tints its title instead of a dot (Zed/Linear).
 - p4 Status word: no dots; right-aligned "Working / Needs you / Failed" only when it matters (Antigravity).
+
+## Icon-per-status follow-up (p5–p7)
+
+12px leading slot; working cyan, needs you amber, failed coral, done/unread green; idle empty. Everything else as p1.
+
+- p5 Outline: 1.4px stroke icons (spinning arc, ?-circle, x-circle, check-circle).
+- p6 Filled: solid discs with knocked-out glyphs; spinner is a filled arc.
+- p7 Mono glyph: bare type glyphs (● pulse, ?, ✕, ✓), no containers.
