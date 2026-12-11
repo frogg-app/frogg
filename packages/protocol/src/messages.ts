@@ -1895,6 +1895,30 @@ export const DaemonStorageCleanRequestSchema = z.object({
 });
 export type DaemonStorageCleanRequest = z.infer<typeof DaemonStorageCleanRequestSchema>;
 
+/**
+ * Full-text search over archived chats' minimal transcripts (user and assistant messages),
+ * without unarchiving. An empty query lists every archived chat, newest first.
+ * Gated on `features.archivedChats`.
+ */
+export const ArchiveChatsSearchRequestSchema = z.object({
+  type: z.literal("archive.chats.search.request"),
+  query: z.string().max(500).optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+  requestId: z.string(),
+});
+export type ArchiveChatsSearchRequest = z.infer<typeof ArchiveChatsSearchRequestSchema>;
+
+/** One archived chat's minimal transcript, read-only. Gated on `features.archivedChats`. */
+export const ArchiveChatsGetTranscriptRequestSchema = z.object({
+  type: z.literal("archive.chats.get_transcript.request"),
+  workspaceId: z.string(),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+export type ArchiveChatsGetTranscriptRequest = z.infer<
+  typeof ArchiveChatsGetTranscriptRequestSchema
+>;
+
 /** Disk free/total for the volume holding FROGG_HOME. Gated on `features.storageScan`. */
 export const DaemonStorageGetStatusRequestSchema = z.object({
   type: z.literal("daemon.storage.get_status.request"),
@@ -4078,6 +4102,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonStorageListRequestSchema,
   DaemonStorageCleanRequestSchema,
   DaemonStorageGetStatusRequestSchema,
+  ArchiveChatsSearchRequestSchema,
+  ArchiveChatsGetTranscriptRequestSchema,
   DaemonStorageScanRequestSchema,
   DaemonStorageListDirRequestSchema,
   DaemonStoragePreviewCleanupRequestSchema,
@@ -4908,6 +4934,9 @@ export const ServerInfoStatusPayloadSchema = z
         // daemon.storage.get_status, .scan (+ scan_progress), .preview_cleanup and
         // .run_cleanup are available.
         storageScan: z.boolean().optional(),
+        // COMPAT(archivedChats): added in v1.6.14-next, remove gate after 2028-12-11.
+        // archive.chats.search / get_transcript browse archived chats without unarchiving.
+        archivedChats: z.boolean().optional(),
         // COMPAT(storageListDir): added in v1.6.14, remove gate after 2028-12-05.
         // daemon.storage.list_dir is available and cleanup accepts `path` targets.
         storageListDir: z.boolean().optional(),
@@ -6162,6 +6191,45 @@ export const StorageDiskSchema = z.object({
   usedBytes: z.number(),
 });
 export type StorageDisk = z.infer<typeof StorageDiskSchema>;
+
+export const ArchivedChatSchema = z.object({
+  workspaceId: z.string(),
+  agentId: z.string(),
+  title: z.string().nullable(),
+  provider: z.string(),
+  archivedAt: z.string(),
+  createdAt: z.string(),
+  branch: z.string().nullable(),
+  workspaceTitle: z.string().nullable(),
+  messageCount: z.number(),
+  snippet: z.string().nullable(),
+});
+export type ArchivedChat = z.infer<typeof ArchivedChatSchema>;
+
+export const ArchiveChatsSearchResponseSchema = z.object({
+  type: z.literal("archive.chats.search.response"),
+  payload: z.object({
+    requestId: z.string(),
+    chats: z.array(ArchivedChatSchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ArchivedChatMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  timestamp: z.string(),
+});
+
+export const ArchiveChatsGetTranscriptResponseSchema = z.object({
+  type: z.literal("archive.chats.get_transcript.response"),
+  payload: z.object({
+    requestId: z.string(),
+    chat: ArchivedChatSchema.nullable(),
+    messages: z.array(ArchivedChatMessageSchema),
+    error: z.string().nullable(),
+  }),
+});
 
 export const DaemonStorageGetStatusResponseSchema = z.object({
   type: z.literal("daemon.storage.get_status.response"),
@@ -8927,6 +8995,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonStorageListResponseSchema,
   DaemonStorageCleanResponseSchema,
   DaemonStorageGetStatusResponseSchema,
+  ArchiveChatsSearchResponseSchema,
+  ArchiveChatsGetTranscriptResponseSchema,
   DaemonStorageScanProgressSchema,
   DaemonStorageScanResponseSchema,
   DaemonStoragePreviewCleanupResponseSchema,
@@ -9265,6 +9335,10 @@ export type DaemonHostGetMetricsResponse = z.infer<typeof DaemonHostGetMetricsRe
 export type DaemonStorageListResponse = z.infer<typeof DaemonStorageListResponseSchema>;
 export type DaemonStorageCleanResponse = z.infer<typeof DaemonStorageCleanResponseSchema>;
 export type DaemonStorageGetStatusResponse = z.infer<typeof DaemonStorageGetStatusResponseSchema>;
+export type ArchiveChatsSearchResponse = z.infer<typeof ArchiveChatsSearchResponseSchema>;
+export type ArchiveChatsGetTranscriptResponse = z.infer<
+  typeof ArchiveChatsGetTranscriptResponseSchema
+>;
 export type DaemonStorageScanProgress = z.infer<typeof DaemonStorageScanProgressSchema>;
 export type DaemonStorageScanResponse = z.infer<typeof DaemonStorageScanResponseSchema>;
 export type DaemonStoragePreviewCleanupResponse = z.infer<

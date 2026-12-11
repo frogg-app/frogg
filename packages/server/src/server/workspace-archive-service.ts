@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { pruneBuildOutput, snapshotWorktree } from "../utils/worktree-archive-disk.js";
 import { resolve } from "node:path";
 
@@ -24,7 +25,9 @@ import { runWithGitCommandPriority } from "../utils/run-git-command.js";
 import type { AgentTimelineRow } from "./agent/agent-timeline-store-types.js";
 import {
   checkCheckoutSafeToRemove,
+  ownedUploadDirs,
   writeArchiveBundle,
+  type ArchiveAttachment,
   type ArchiveBundleAgent,
 } from "./workspace-archive-bundle.js";
 
@@ -65,6 +68,11 @@ export interface ArchiveDependencies {
    */
   archiveCleanup?: {
     readTimeline: (agentId: string) => Promise<AgentTimelineRow[]>;
+    /**
+     * Deletes a session's records once its archive is written and read back. The session
+     * lives on in the archive zip; restore puts it back.
+     */
+    purgeSession?: (agentId: string) => Promise<void>;
   };
   sessionLogger?: Logger;
 }
@@ -175,8 +183,10 @@ async function archiveByScopeWithPriority(
     }
 
     let archiveDir: string | undefined;
+    let written: WrittenArchive[] = [];
     if (dependencies.archiveCleanup && dependencies.froggHome) {
-      archiveDir = await writeArchiveBundles(dependencies, targetWorkspaceIds, request.requestId);
+      written = await writeArchiveBundles(dependencies, targetWorkspaceIds, request.requestId);
+      archiveDir = written[0]?.dir;
     }
 
     const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
@@ -184,6 +194,8 @@ async function archiveByScopeWithPriority(
       targetWorkspaceIds,
       request.requestId,
     );
+
+    await purgeArchivedSessions(dependencies, written, archivedWorkspaceIds, request.requestId);
 
     if (target.backing?.mainRepoRoot) {
       try {
@@ -243,15 +255,22 @@ async function archiveByScopeWithPriority(
   }
 }
 
+interface WrittenArchive {
+  workspaceId: string;
+  dir: string;
+  agentIds: string[];
+  attachments: ArchiveAttachment[];
+}
+
 async function writeArchiveBundles(
   dependencies: ArchiveDependencies,
   workspaceIds: string[],
   requestId: string,
-): Promise<string | undefined> {
+): Promise<WrittenArchive[]> {
   const cleanup = dependencies.archiveCleanup;
   const froggHome = dependencies.froggHome;
-  if (!cleanup || !froggHome) return undefined;
-  let firstDir: string | undefined;
+  if (!cleanup || !froggHome) return [];
+  const written: WrittenArchive[] = [];
   for (const workspaceId of workspaceIds) {
     try {
       const records = await dependencies.agentStorage.listByWorkspace(workspaceId);
@@ -262,7 +281,7 @@ async function writeArchiveBundles(
         agents.push({ record, timeline });
       }
       const workspace = (await dependencies.getWorkspace?.(workspaceId)) ?? null;
-      const written = await writeArchiveBundle({
+      const result = await writeArchiveBundle({
         froggHome,
         bundle: {
           version: 1,
@@ -278,7 +297,12 @@ async function writeArchiveBundles(
           agents,
         },
       });
-      firstDir ??= written.dir;
+      written.push({
+        workspaceId,
+        dir: result.dir,
+        agentIds: records.map((r) => r.id),
+        attachments: result.attachments,
+      });
     } catch (error) {
       dependencies.sessionLogger?.warn(
         { err: error, workspaceId, requestId },
@@ -286,7 +310,37 @@ async function writeArchiveBundles(
       );
     }
   }
-  return firstDir;
+  return written;
+}
+
+/**
+ * Deletes the session records and Frogg-owned upload folders that a verified archive zip now
+ * holds. Only for workspaces whose archive actually completed.
+ */
+async function purgeArchivedSessions(
+  dependencies: ArchiveDependencies,
+  written: WrittenArchive[],
+  archivedWorkspaceIds: string[],
+  requestId: string,
+): Promise<void> {
+  const purge = dependencies.archiveCleanup?.purgeSession;
+  const froggHome = dependencies.froggHome;
+  if (!purge || !froggHome) return;
+  const archived = new Set(archivedWorkspaceIds);
+  for (const archive of written) {
+    if (!archived.has(archive.workspaceId)) continue;
+    for (const agentId of archive.agentIds) {
+      await purge(agentId).catch((error: unknown) => {
+        dependencies.sessionLogger?.warn(
+          { err: error, agentId, requestId },
+          "Failed to delete an archived session's records",
+        );
+      });
+    }
+    for (const dir of ownedUploadDirs(froggHome, archive.attachments)) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
 }
 
 async function resolveArchiveTarget(

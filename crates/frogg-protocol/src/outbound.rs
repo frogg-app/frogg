@@ -272,6 +272,10 @@ pub enum SessionMessage {
     DaemonStorageCleanResponse(DaemonStorageCleanResponse),
     #[serde(rename = "daemon.storage.get_status.response")]
     DaemonStorageGetStatusResponse(DaemonStorageGetStatusResponse),
+    #[serde(rename = "archive.chats.search.response")]
+    ArchiveChatsSearchResponse(ArchiveChatsSearchResponse),
+    #[serde(rename = "archive.chats.get_transcript.response")]
+    ArchiveChatsGetTranscriptResponse(ArchiveChatsGetTranscriptResponse),
     #[serde(rename = "daemon.storage.scan_progress")]
     DaemonStorageScanProgress(DaemonStorageScanProgress),
     #[serde(rename = "daemon.storage.scan.response")]
@@ -8018,6 +8022,73 @@ pub struct DaemonStorageGetStatusResponsePayload {
     pub low_space_threshold_bytes: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchResponse {
+    pub payload: ArchiveChatsSearchResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub chats: Vec<ArchiveChatsSearchResponsePayloadChatsItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchResponsePayloadChatsItem {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub provider: String,
+    #[serde(rename = "archivedAt")]
+    pub archived_at: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(rename = "workspaceTitle", skip_serializing_if = "Option::is_none")]
+    pub workspace_title: Option<String>,
+    #[serde(rename = "messageCount")]
+    pub message_count: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptResponse {
+    pub payload: ArchiveChatsGetTranscriptResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub chat: serde_json::Value,
+    pub messages: Vec<ArchiveChatsGetTranscriptResponsePayloadMessagesItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptResponsePayloadMessagesItem {
+    pub role: ArchiveChatsGetTranscriptResponsePayloadMessagesItemRole,
+    pub text: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ArchiveChatsGetTranscriptResponsePayloadMessagesItemRole {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

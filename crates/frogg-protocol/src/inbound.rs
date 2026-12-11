@@ -267,6 +267,10 @@ pub enum SessionMessage {
     DaemonStorageCleanRequest(DaemonStorageCleanRequest),
     #[serde(rename = "daemon.storage.get_status.request")]
     DaemonStorageGetStatusRequest(DaemonStorageGetStatusRequest),
+    #[serde(rename = "archive.chats.search.request")]
+    ArchiveChatsSearchRequest(ArchiveChatsSearchRequest),
+    #[serde(rename = "archive.chats.get_transcript.request")]
+    ArchiveChatsGetTranscriptRequest(ArchiveChatsGetTranscriptRequest),
     #[serde(rename = "daemon.storage.scan.request")]
     DaemonStorageScanRequest(DaemonStorageScanRequest),
     #[serde(rename = "daemon.storage.list_dir.request")]
@@ -1846,6 +1850,26 @@ pub struct DaemonStorageCleanRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonStorageGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptRequest {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

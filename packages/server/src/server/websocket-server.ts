@@ -2208,6 +2208,8 @@ export class VoiceAssistantWebSocketServer {
         ...this.hostResourcesFeature(),
         // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
         ...this.storageScanFeature(),
+        // COMPAT(archivedChats): added in v1.6.14-next, remove gate after 2028-12-11.
+        archivedChats: true,
         // COMPAT(skillsManagement): added in v1.6.6, remove gate after 2027-09-27.
         ...this.skillsManagementFeature(),
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.

@@ -1,7 +1,9 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
-import { gunzip, gzip } from "node:zlib";
+import { gunzip } from "node:zlib";
+
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 
 import type { AgentTimelineItem } from "./agent/agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent/agent-timeline-store-types.js";
@@ -9,10 +11,10 @@ import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { hasRealChanges } from "../utils/worktree-archive-disk.js";
 
-const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
 
-export const ARCHIVE_BUNDLE_FILE = "session.json.gz";
+export const ARCHIVE_BUNDLE_FILE = "session.zip";
+const LEGACY_BUNDLE_FILE = "session.json.gz";
 
 /** `<froggHome>/archives/<workspaceId>`: the archived workspace's chat text and session bundle. */
 export function archiveBundleDir(froggHome: string, workspaceId: string): string {
@@ -79,15 +81,125 @@ function transcriptFileName(record: StoredAgentRecord): string {
   return `chat-${slug ? `${slug}-` : ""}${record.id.slice(0, 8)}.txt`;
 }
 
+/** One chat message in the minimal transcript: user and assistant text only. */
+export interface MinimalMessage {
+  role: "user" | "assistant";
+  text: string;
+  timestamp: string;
+}
+
+export interface MinimalSession {
+  agentId: string;
+  title: string | null;
+  provider: string;
+  createdAt: string;
+  messages: MinimalMessage[];
+}
+
+/** `<dir>/transcript.json`: what browsing and search read without unarchiving. */
+export interface MinimalTranscript {
+  version: 1;
+  workspaceId: string;
+  archivedAt: string;
+  workspace: ArchiveBundle["workspace"];
+  sessions: MinimalSession[];
+}
+
+export const MINIMAL_TRANSCRIPT_FILE = "transcript.json";
+
 /**
- * Writes `<dir>/chat-*.txt` per session (readable transcript) and `<dir>/session.json.gz`
- * (records plus full timelines). The agent records stay in agent storage, so unarchive
- * restores the session as before; the bundle is the durable, compressed copy.
+ * User and assistant messages only; no tools, reasoning or errors. Consecutive assistant rows
+ * are streamed chunks of one reply, so they join into one message.
+ */
+export function toMinimalSession(agent: ArchiveBundleAgent): MinimalSession {
+  const messages: MinimalMessage[] = [];
+  for (const row of agent.timeline) {
+    const item = row.item;
+    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+    const role = item.type === "user_message" ? "user" : "assistant";
+    const last = messages.at(-1);
+    if (role === "assistant" && last?.role === "assistant") {
+      last.text += item.text;
+      continue;
+    }
+    messages.push({ role, text: item.text, timestamp: row.timestamp });
+  }
+  for (const m of messages) m.text = m.text.trim();
+  return {
+    agentId: agent.record.id,
+    title: agent.record.title ?? null,
+    provider: agent.record.provider,
+    createdAt: agent.record.createdAt,
+    messages: messages.filter((m) => m.text !== ""),
+  };
+}
+
+/** Every attachment path a session's timeline points at (prompt images, uploaded files). */
+export function collectAttachmentPaths(froggHome: string, agents: ArchiveBundleAgent[]): string[] {
+  const found = new Set<string>();
+  const uploadsRoot = join(froggHome, "uploads");
+  const visit = (value: unknown): void => {
+    if (typeof value === "string") {
+      for (const m of value.matchAll(/upload_[A-Za-z0-9._-]+/g)) {
+        found.add(join(uploadsRoot, m[0]));
+      }
+    } else if (Array.isArray(value)) {
+      value.forEach(visit);
+    } else if (value && typeof value === "object") {
+      Object.values(value).forEach(visit);
+    }
+  };
+  for (const agent of agents) {
+    for (const row of agent.timeline) {
+      const item = row.item;
+      if (item.type === "user_message") {
+        for (const image of item.images ?? []) found.add(image.path);
+      }
+      visit(item);
+    }
+  }
+  return [...found];
+}
+
+async function addPathToZip(
+  entries: Record<string, Uint8Array>,
+  manifest: ArchiveAttachment[],
+  path: string,
+): Promise<void> {
+  let info;
+  try {
+    info = await stat(path);
+  } catch {
+    return;
+  }
+  if (info.isDirectory()) {
+    for (const name of await readdir(path)) {
+      await addPathToZip(entries, manifest, join(path, name));
+    }
+    return;
+  }
+  if (!info.isFile()) return;
+  const name = `attachments/${manifest.length}-${basename(path)}`;
+  entries[name] = new Uint8Array(await readFile(path));
+  manifest.push({ entry: name, path });
+}
+
+export interface ArchiveAttachment {
+  /** Entry name inside session.zip. */
+  entry: string;
+  /** Absolute path the file came from, and where restore puts it back. */
+  path: string;
+}
+
+/**
+ * Writes `<dir>/chat-*.txt` per session (readable transcript), `<dir>/transcript.json` (the
+ * minimal transcript browse and search read) and `<dir>/session.zip`: records, full timelines
+ * and every attachment the sessions reference. The zip is what restore rebuilds from.
  */
 export async function writeArchiveBundle(input: {
   froggHome: string;
   bundle: ArchiveBundle;
-}): Promise<{ dir: string; transcripts: string[] }> {
+}): Promise<{ dir: string; transcripts: string[]; attachments: ArchiveAttachment[] }> {
   const dir = archiveBundleDir(input.froggHome, input.bundle.workspaceId);
   await mkdir(dir, { recursive: true });
   const transcripts: string[] = [];
@@ -96,21 +208,189 @@ export async function writeArchiveBundle(input: {
     await writeFile(path, renderChatTranscript(agent), "utf8");
     transcripts.push(path);
   }
-  const packed = await gzipAsync(Buffer.from(JSON.stringify(input.bundle)));
-  await writeFile(join(dir, ARCHIVE_BUNDLE_FILE), packed);
-  return { dir, transcripts };
+  const minimal: MinimalTranscript = {
+    version: 1,
+    workspaceId: input.bundle.workspaceId,
+    archivedAt: input.bundle.archivedAt,
+    workspace: input.bundle.workspace,
+    sessions: input.bundle.agents.map(toMinimalSession),
+  };
+  await writeFile(join(dir, MINIMAL_TRANSCRIPT_FILE), JSON.stringify(minimal), "utf8");
+
+  const entries: Record<string, Uint8Array> = {};
+  const attachments: ArchiveAttachment[] = [];
+  for (const path of collectAttachmentPaths(input.froggHome, input.bundle.agents)) {
+    await addPathToZip(entries, attachments, path);
+  }
+  entries["session.json"] = strToU8(JSON.stringify(input.bundle));
+  entries["attachments.json"] = strToU8(JSON.stringify(attachments));
+  const zipped = zipSync(entries, { level: 6 });
+  const tmp = join(dir, `${ARCHIVE_BUNDLE_FILE}.tmp`);
+  await writeFile(tmp, zipped);
+  // Read back before anything is deleted on the strength of it.
+  unzipSync(new Uint8Array(await readFile(tmp)));
+  await rename(tmp, join(dir, ARCHIVE_BUNDLE_FILE));
+  return { dir, transcripts, attachments };
+}
+
+export interface ReadArchive {
+  bundle: ArchiveBundle;
+  attachments: ArchiveAttachment[];
+  files: Record<string, Uint8Array>;
+}
+
+export async function readArchive(
+  froggHome: string,
+  workspaceId: string,
+): Promise<ReadArchive | null> {
+  const dir = archiveBundleDir(froggHome, workspaceId);
+  try {
+    const files = unzipSync(new Uint8Array(await readFile(join(dir, ARCHIVE_BUNDLE_FILE))));
+    const bundle = JSON.parse(strFromU8(files["session.json"])) as ArchiveBundle;
+    const attachments = files["attachments.json"]
+      ? (JSON.parse(strFromU8(files["attachments.json"])) as ArchiveAttachment[])
+      : [];
+    return { bundle, attachments, files };
+  } catch {
+    // COMPAT(archiveCleanup): archives written by 9355c414d used session.json.gz, no attachments.
+    try {
+      const raw = await readFile(join(dir, LEGACY_BUNDLE_FILE));
+      const bundle = JSON.parse((await gunzipAsync(raw)).toString("utf8")) as ArchiveBundle;
+      return { bundle, attachments: [], files: {} };
+    } catch {
+      return null;
+    }
+  }
 }
 
 export async function readArchiveBundle(
   froggHome: string,
   workspaceId: string,
 ): Promise<ArchiveBundle | null> {
+  return (await readArchive(froggHome, workspaceId))?.bundle ?? null;
+}
+
+/** Puts archived attachments back where they were; existing files are left alone. */
+export async function restoreArchiveAttachments(archive: ReadArchive): Promise<number> {
+  let restored = 0;
+  for (const a of archive.attachments) {
+    const data = archive.files[a.entry];
+    if (!data) continue;
+    try {
+      await stat(a.path);
+      continue;
+    } catch {
+      // missing: restore it
+    }
+    await mkdir(dirname(a.path), { recursive: true });
+    await writeFile(a.path, data);
+    restored += 1;
+  }
+  return restored;
+}
+
+/** Upload folders (under `<froggHome>/uploads`) the archive holds; safe to delete once zipped. */
+export function ownedUploadDirs(froggHome: string, attachments: ArchiveAttachment[]): string[] {
+  const root = join(froggHome, "uploads") + sep;
+  const dirs = new Set<string>();
+  for (const a of attachments) {
+    if (!a.path.startsWith(root)) continue;
+    const id = a.path.slice(root.length).split(sep)[0];
+    if (id?.startsWith("upload_")) dirs.add(join(froggHome, "uploads", id));
+  }
+  return [...dirs];
+}
+
+export async function readMinimalTranscript(dir: string): Promise<MinimalTranscript | null> {
   try {
-    const raw = await readFile(join(archiveBundleDir(froggHome, workspaceId), ARCHIVE_BUNDLE_FILE));
-    return JSON.parse((await gunzipAsync(raw)).toString("utf8")) as ArchiveBundle;
+    return JSON.parse(await readFile(join(dir, MINIMAL_TRANSCRIPT_FILE), "utf8")) as MinimalTranscript;
   } catch {
     return null;
   }
+}
+
+/** Every archive folder that has a minimal transcript, newest first. */
+export async function listMinimalTranscripts(froggHome: string): Promise<MinimalTranscript[]> {
+  let names: string[];
+  try {
+    names = await readdir(join(froggHome, "archives"));
+  } catch {
+    return [];
+  }
+  const out: MinimalTranscript[] = [];
+  for (const name of names) {
+    const t = await readMinimalTranscript(join(froggHome, "archives", name));
+    if (t) out.push(t);
+  }
+  return out.sort((a, b) => b.archivedAt.localeCompare(a.archivedAt));
+}
+
+export interface ArchivedChatHit {
+  workspaceId: string;
+  agentId: string;
+  title: string | null;
+  provider: string;
+  archivedAt: string;
+  createdAt: string;
+  branch: string | null;
+  workspaceTitle: string | null;
+  messageCount: number;
+  /** The first matching message, trimmed around the match; the first message with no query. */
+  snippet: string | null;
+}
+
+function snippetAround(text: string, at: number, length: number): string {
+  const start = Math.max(0, at - 60);
+  const end = Math.min(text.length, at + length + 100);
+  const body = text.slice(start, end).replace(/\s+/g, " ").trim();
+  return `${start > 0 ? "…" : ""}${body}${end < text.length ? "…" : ""}`;
+}
+
+/**
+ * Full-text search over the minimal transcripts: every whitespace-separated term must appear
+ * (case-insensitive) somewhere in the session's title or messages. An empty query lists all.
+ */
+export function searchMinimalTranscripts(
+  transcripts: MinimalTranscript[],
+  query: string,
+  limit: number,
+): ArchivedChatHit[] {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits: ArchivedChatHit[] = [];
+  for (const t of transcripts) {
+    for (const session of t.sessions) {
+      const haystack = [session.title ?? "", ...session.messages.map((m) => m.text)]
+        .join("\n")
+        .toLowerCase();
+      if (!terms.every((term) => haystack.includes(term))) continue;
+      let snippet: string | null = null;
+      const first = terms[0];
+      if (first) {
+        for (const m of session.messages) {
+          const at = m.text.toLowerCase().indexOf(first);
+          if (at >= 0) {
+            snippet = snippetAround(m.text, at, first.length);
+            break;
+          }
+        }
+      }
+      snippet ??= session.messages[0] ? snippetAround(session.messages[0].text, 0, 0) : null;
+      hits.push({
+        workspaceId: t.workspaceId,
+        agentId: session.agentId,
+        title: session.title,
+        provider: session.provider,
+        archivedAt: t.archivedAt,
+        createdAt: session.createdAt,
+        branch: t.workspace?.branch ?? null,
+        workspaceTitle: t.workspace?.title ?? null,
+        messageCount: session.messages.length,
+        snippet,
+      });
+      if (hits.length >= limit) return hits;
+    }
+  }
+  return hits;
 }
 
 export type CheckoutSafety =
@@ -165,4 +445,42 @@ export async function unarchiveSessionsArchivedWithWorkspace(
     if (await deps.unarchive(record.id)) restored.push(record.id);
   }
   return restored;
+}
+
+/**
+ * Restore's first step: puts back session records (still archived, stamped with the archive
+ * time so restore's unarchive picks them up) and attachments from the archive zip. Records
+ * that still exist are left alone. Returns the agent ids it wrote.
+ */
+export async function restoreSessionsFromArchive(
+  deps: {
+    froggHome: string;
+    hasRecord: (agentId: string) => Promise<boolean>;
+    upsertRecord: (record: StoredAgentRecord) => Promise<void>;
+  },
+  workspaceId: string,
+): Promise<string[]> {
+  const archive = await readArchive(deps.froggHome, workspaceId);
+  if (!archive) return [];
+  await restoreArchiveAttachments(archive);
+  const restored: string[] = [];
+  for (const { record } of archive.bundle.agents) {
+    if (await deps.hasRecord(record.id)) continue;
+    await deps.upsertRecord({ ...record, archivedAt: archive.bundle.archivedAt });
+    restored.push(record.id);
+  }
+  return restored;
+}
+
+/** One archived chat for the read-only viewer, from its workspace's minimal transcript. */
+export async function readArchivedChat(
+  froggHome: string,
+  workspaceId: string,
+  agentId: string,
+): Promise<{ chat: ArchivedChatHit; messages: MinimalMessage[] } | null> {
+  const t = await readMinimalTranscript(archiveBundleDir(froggHome, workspaceId));
+  const session = t?.sessions.find((s) => s.agentId === agentId);
+  if (!t || !session) return null;
+  const [chat] = searchMinimalTranscripts([{ ...t, sessions: [session] }], "", 1);
+  return chat ? { chat, messages: session.messages } : null;
 }
