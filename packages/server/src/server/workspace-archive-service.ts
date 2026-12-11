@@ -26,6 +26,7 @@ import type { AgentTimelineRow } from "./agent/agent-timeline-store-types.js";
 import {
   checkCheckoutSafeToRemove,
   ownedUploadDirs,
+  readArchiveBundle,
   writeArchiveBundle,
   type ArchiveAttachment,
   type ArchiveBundleAgent,
@@ -275,9 +276,15 @@ async function writeArchiveBundles(
     try {
       const records = await dependencies.agentStorage.listByWorkspace(workspaceId);
       if (records.length === 0) continue;
+      // A re-archive (archived, restored, archived again) must not lose a chat whose history
+      // didn't load this time: an empty timeline falls back to the one already archived.
+      const previous = await readArchiveBundle(froggHome, workspaceId);
       const agents: ArchiveBundleAgent[] = [];
       for (const record of records) {
-        const timeline = await cleanup.readTimeline(record.id).catch(() => []);
+        let timeline = await cleanup.readTimeline(record.id).catch(() => []);
+        if (timeline.length === 0) {
+          timeline = previous?.agents.find((a) => a.record.id === record.id)?.timeline ?? [];
+        }
         agents.push({ record, timeline });
       }
       const workspace = (await dependencies.getWorkspace?.(workspaceId)) ?? null;
