@@ -463,3 +463,31 @@ async fn config_shows_the_plugin_settings_file_in_use() {
     assert_eq!(v["botToken"], "set");
     assert!(v["repoRefresh"].is_null());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inline_image_paths_lift_unless_plain() {
+    let e = env().await;
+    let post = delivered(&e).await;
+    let shot = e.dir.path().join("inline.png");
+    std::fs::write(&shot, [137, 80, 78, 71]).unwrap();
+    let p = shot.to_str().unwrap().to_owned();
+    let r = e.ctx(Some("agent-1"));
+    r.ctx
+        .triage(args(&[
+            "say",
+            "--plain",
+            "--card",
+            "progress",
+            &format!("See {p}"),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(e.d().uploads.len(), 0, "--plain keeps the path as text");
+    let m = e.d().channels[&post].messages.last().unwrap().clone();
+    assert!(m.to_string().contains("inline.png"));
+    r.ctx
+        .triage(args(&["done", &format!("See {p}")]))
+        .await
+        .unwrap();
+    assert_eq!(e.d().uploads.len(), 1);
+}

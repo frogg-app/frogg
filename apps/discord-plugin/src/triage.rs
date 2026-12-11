@@ -85,8 +85,9 @@ impl Ctx {
                 } else {
                     self.read_stdin()?
                 };
-                // Local image paths in card text go up as attachments so they show inline.
-                let body = if card.is_some() {
+                // Local image paths in the text go up as attachments so they show inline, unless
+                // --plain asks for the text as written.
+                let body = if !plain {
                     lift_image_paths(&body, &mut images)
                 } else {
                     body
