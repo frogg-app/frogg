@@ -1,0 +1,76 @@
+<!doctype html><html data-theme="dark"><head><meta charset=utf-8><link rel="stylesheet" href="/app-14146ff80202bd34.css"><link rel="stylesheet" href="/archive-3d02d0abc1194fc4.css"><link rel="stylesheet" href="/chat-633f6aab91577bcb.css"><link rel="stylesheet" href="/chat-session-77be01aa15f51470.css"><link rel="stylesheet" href="/components-7a69fdc4848d5b6b.css"><link rel="stylesheet" href="/composer-ae919f80aaf325b3.css"><link rel="stylesheet" href="/flows-7b1f0c6ff32b66fd.css"><link rel="stylesheet" href="/folder-browser-8fbd2b80ed991446.css"><link rel="stylesheet" href="/hosts-be16dcaf5f412db7.css"><link rel="stylesheet" href="/panels-9d8cc49d83a7927c.css"><link rel="stylesheet" href="/panels-more-293126cab683a528.css"><link rel="stylesheet" href="/providers-3a940d2627dd5bdf.css"><link rel="stylesheet" href="/render-9abeb0d7c674188b.css"><link rel="stylesheet" href="/sessions-03db95900a1a7607.css"><link rel="stylesheet" href="/settings-pages-da178632a8f39776.css"><link rel="stylesheet" href="/shell-a42b1c99aa808bf7.css"><link rel="stylesheet" href="/shell-extra-f09292ccba13d7a1.css"><link rel="stylesheet" href="/storage-8a71899220b4cc27.css"><link rel="stylesheet" href="/theme-945d8a5561a98874.css"><link rel="stylesheet" href="/tree-variants-58b3515a349af4b7.css"><style>
+body{margin:0;background:var(--bg2,var(--bg));font-family:var(--font-body);color:var(--text);width:340px;height:760px;overflow:hidden}
+.wrap{padding:16px 10px} .lbl{position:sticky;top:0;z-index:5;padding:10px 22px;font-size:15px;font-weight:700;color:var(--text);background:color-mix(in srgb,var(--text) 10%,var(--bg2,var(--bg)));border-bottom:1px solid color-mix(in srgb,var(--text) 14%,transparent)}
+.hs{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);padding:0 12px;margin:32px 0 0} .hs:first-child{margin-top:4px}
+.ph{display:flex;align-items:center;gap:10px;padding:0 12px;margin:14px 0 8px;font-size:13px;font-weight:600;color:var(--muted)}
+.ph .m{margin-left:auto;font-weight:400;font-size:12px;color:var(--faint)}
+.pa{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;font-size:10px;font-weight:700;background:color-mix(in srgb,var(--mint) 16%,transparent);color:var(--mint)}
+.row{display:flex;align-items:center;gap:12px;padding:0 12px;border-radius:8px;transition:background-color .7s ease;will-change:transform}
+.row.unread{background:color-mix(in srgb,#4ade80 8%,transparent)} .row.unread .t{color:var(--text);font-weight:600}
+.row.sel{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.mid{flex:1;min-width:0} .t{font-size:14px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:color-mix(in srgb,var(--text) 82%,transparent)}
+.sub{font-size:12px;line-height:16px;color:var(--faint);display:flex;align-items:center;gap:5px;margin-top:2px;white-space:nowrap}
+.lg{display:inline-flex;width:12px;height:12px;color:var(--text);opacity:.45} .lg svg{width:100%;height:100%}
+.ic{width:16px;height:16px;flex:0 0 16px;position:relative} .ic svg{position:absolute;inset:0;transition:opacity .35s}
+.ic .spin{animation:spin 1.2s linear infinite} .ic .blink{animation:blink 1.2s ease-in-out infinite}
+@keyframes spin{to{transform:rotate(360deg)}} @keyframes blink{50%{opacity:.25}}
+.row.n .t{font-size:13px;color:var(--muted)} .row.n .ic{width:14px;height:14px;flex-basis:14px} .row.n .ic svg{width:14px;height:14px}
+.row.enter{animation:enter .45s ease} @keyframes enter{from{opacity:0;transform:translateY(-6px)}}
+/* comfortable = t2 */
+[data-mode=comfortable] .row{min-height:52px;margin:0 0 6px}
+[data-mode=comfortable] .row.n{min-height:30px;margin:-2px 0 4px 28px;gap:10px}
+/* compact = t3, one line */
+[data-mode=compact] .row{min-height:32px;margin:0 0 2px} [data-mode=compact] .ph{margin:12px 0 4px}
+[data-mode=compact] .row.n{min-height:28px;margin:0 0 2px 28px;gap:10px}
+[data-mode=compact] .mid{display:flex;align-items:center;gap:10px} [data-mode=compact] .t{flex:0 1 auto}
+[data-mode=compact] .sub{margin:0;flex:0 0 auto}
+</style></head><body><div class="lbl" id="lbl"></div><div class="wrap" id="w"></div><script>
+const IC={"working": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"5.5\" fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2\" stroke-dasharray=\"22 13\"/></svg>", "needs": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"7\" y=\"2\" width=\"2.2\" height=\"8\" rx=\"1\" fill=\"#fbbf24\"/><circle cx=\"8.1\" cy=\"13\" r=\"1.4\" fill=\"#fbbf24\"/></svg>", "failed": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path d=\"M4 4l8 8M12 4l-8 8\" fill=\"none\" stroke=\"#f87171\" stroke-width=\"2\"/></svg>", "idle": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"4.5\" fill=\"none\" stroke=\"#56636d\" stroke-width=\"1.5\"/></svg>", "unread": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path d=\"M3 8.5l3 3 7-7\" fill=\"none\" stroke=\"#4ade80\" stroke-width=\"2\"/></svg>"}, LG={"Claude": "<svg fill=\"currentColor\" fill-rule=\"evenodd\"   viewBox=\"0 0 24 24\"  xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z\"></path></svg>", "Codex": "<svg fill=\"currentColor\" fill-rule=\"evenodd\"   viewBox=\"0 0 24 24\"  xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M21.55 10.004a5.416 5.416 0 00-.478-4.501c-1.217-2.09-3.662-3.166-6.05-2.66A5.59 5.59 0 0010.831 1C8.39.995 6.224 2.546 5.473 4.838A5.553 5.553 0 001.76 7.496a5.487 5.487 0 00.691 6.5 5.416 5.416 0 00.477 4.502c1.217 2.09 3.662 3.165 6.05 2.66A5.586 5.586 0 0013.168 23c2.443.006 4.61-1.546 5.361-3.84a5.553 5.553 0 003.715-2.66 5.488 5.488 0 00-.693-6.497v.001zm-8.381 11.558a4.199 4.199 0 01-2.675-.954c.034-.018.093-.05.132-.074l4.44-2.53a.71.71 0 00.364-.623v-6.176l1.877 1.069c.02.01.033.029.036.05v5.115c-.003 2.274-1.87 4.118-4.174 4.123zM4.192 17.78a4.059 4.059 0 01-.498-2.763c.032.02.09.055.131.078l4.44 2.53c.225.13.504.13.73 0l5.42-3.088v2.138a.068.068 0 01-.027.057L9.9 19.288c-1.999 1.136-4.552.46-5.707-1.51h-.001zM3.023 8.216A4.15 4.15 0 015.198 6.41l-.002.151v5.06a.711.711 0 00.364.624l5.42 3.087-1.876 1.07a.067.067 0 01-.063.005l-4.489-2.559c-1.995-1.14-2.679-3.658-1.53-5.63h.001zm15.417 3.54l-5.42-3.088L14.896 7.6a.067.067 0 01.063-.006l4.489 2.557c1.998 1.14 2.683 3.662 1.529 5.633a4.163 4.163 0 01-2.174 1.807V12.38a.71.71 0 00-.363-.623zm1.867-2.773a6.04 6.04 0 00-.132-.078l-4.44-2.53a.731.731 0 00-.729 0l-5.42 3.088V7.325a.068.068 0 01.027-.057L14.1 4.713c2-1.137 4.555-.46 5.707 1.513.487.833.664 1.809.499 2.757h.001zm-11.741 3.81l-1.877-1.068a.065.065 0 01-.036-.051V6.559c.001-2.277 1.873-4.122 4.181-4.12.976 0 1.92.338 2.671.954-.034.018-.092.05-.131.073l-4.44 2.53a.71.71 0 00-.365.623l-.003 6.173v.002zm1.02-2.168L12 9.25l2.414 1.375v2.75L12 14.75l-2.415-1.375v-2.75z\"></path></svg>"};
+const mode=new URLSearchParams(location.search).get('mode')||'comfortable'; document.documentElement.dataset.mode=mode; document.getElementById('lbl').textContent=mode=='compact'?'Compact · t3':'Comfortable · t2';
+let S=[
+ {id:'a',h:'frogg-dev',p:'frogg',t:'UX research: sidebar spacing',pr:'Claude',ac:'paz',st:'working',m:0},
+ {id:'a1',par:'a',t:'Explore reference sidebars',pr:'Claude',st:'working'},
+ {id:'b',h:'frogg-dev',p:'frogg',t:'DISCORD: Projects tab UX renders',pr:'Claude',ac:'paz',st:'unread',m:12},
+ {id:'c',h:'frogg-dev',p:'frogg',t:'Fix Next lint and CI build',pr:'Claude',ac:'Steve',st:'working',m:4},
+ {id:'d',h:'frogg-dev',p:'frogg',t:'Find pushed worktrees and merge',pr:'Codex',ac:'Steve 2',st:'idle',m:60},
+ {id:'e',h:'frogg-dev',p:'feedback-loop',t:'VFL keepalive',pr:'Claude',ac:'paz',st:'idle',m:180},
+ {id:'f',h:'macbook',p:'frogg',t:'Mac Leptos panic after alt-tab',pr:'Claude',ac:'Steve',st:'working',m:2,sel:1},
+ {id:'g',h:'macbook',p:'frogg',t:'Agent push notifications',pr:'Codex',ac:'Steve',st:'idle',m:2900},
+ {id:'h',h:'macbook',p:'scratchpad',t:'Try the new Codex model',pr:'Codex',ac:'Steve',st:'idle',m:30}];
+const PRI={unread:0,needs:1,failed:2,working:3,idle:4};
+const key=s=>[s.st=='unread'?0:1, s.st=='unread'?s.m:0, PRI[s.st], s.m];
+const cmp=(a,b)=>{const x=key(a),y=key(b);for(let i=0;i<4;i++)if(x[i]!=y[i])return x[i]-y[i];return 0};
+const ago=m=>m<1?'now':m<60?m+'m':m<1440?Math.floor(m/60)+'h':Math.floor(m/1440)+'d';
+const icon=st=>{const c=st=='working'?'spin':st=='needs'?'blink':'';return IC[st].replace('<svg','<svg class="'+c+'"')};
+const known=new Set();
+function rowHtml(s,n,parent){
+  const sub=n?(s.pr!=parent.pr?`<div class="sub"><span class="lg">${LG[s.pr]}</span>${s.pr}</div>`:'')
+    :`<div class="sub"><span class="lg">${LG[s.pr]}</span>${s.ac}${mode=='comfortable'?' · '+ago(s.m):''}</div>`;
+  const enter=known.has(s.id)?'':' enter'; known.add(s.id);
+  return `<div class="row${n?' n':''}${s.st=='unread'?' unread':''}${s.sel?' sel':''}${enter}" data-id="${s.id}"><span class="ic">${icon(s.st)}</span><div class="mid"><div class="t">${s.t}</div>${sub}</div></div>`}
+function render(first){
+  const w=document.getElementById('w'), old={};
+  w.querySelectorAll('.row').forEach(r=>old[r.dataset.id]=r.getBoundingClientRect().top);
+  const top=S.filter(s=>!s.par); let h='';
+  for(const host of [...new Set(top.map(s=>s.h))]){ h+=`<div class="hs">${host}</div>`;
+    const hs=top.filter(s=>s.h==host);
+    for(const p of [...new Set(hs.map(s=>s.p))]){ const ps=hs.filter(s=>s.p==p).sort(cmp);
+      h+=`<div class="ph"><span class="pa">${p[0].toUpperCase()}</span>${p}<span class="m">${ps.length}</span></div>`;
+      for(const s of ps){ h+=rowHtml(s,0); for(const c of S.filter(c=>c.par==s.id).sort((a,b)=>PRI[a.st]-PRI[b.st])) h+=rowHtml(c,1,s); } } }
+  if(first) S.forEach(s=>known.add(s.id));
+  w.innerHTML=h;
+  w.querySelectorAll('.row').forEach(r=>{const o=old[r.dataset.id]; if(o==null) return; const d=o-r.getBoundingClientRect().top; if(!d) return;
+    r.animate([{transform:`translateY(${d}px)`},{transform:'none'}],{duration:550,easing:'cubic-bezier(.2,.7,.2,1)'});});
+  // tint fade-in for rows that just became unread
+  w.querySelectorAll('.row.unread[data-fresh]').forEach(()=>{});
+}
+const set=(id,f)=>{Object.assign(S.find(s=>s.id==id),f); render();};
+const fade=(id)=>{const r=document.querySelector(`[data-id=${id}]`); r&&r.animate([{backgroundColor:'transparent'},{}],{duration:900,easing:'ease'});};
+const TL=[[1200,()=>{S.push({id:'a2',par:'a',t:'Run visual tests',pr:'Codex',st:'working'});render()}],
+ [2600,()=>set('c',{st:'needs'})],[4000,()=>set('f',{st:'failed'})],[5400,()=>set('a2',{st:'idle'})],
+ [6400,()=>set('a1',{st:'idle'})],[7400,()=>{set('a',{st:'unread',m:0});fade('a')}],[8600,()=>{set('c',{st:'working'})}]];
+window.LOOP=10500; render(true);
+window.start=(speed)=>{for(const [t,f] of TL) setTimeout(f,t/speed); document.getAnimations().forEach(a=>a.playbackRate=speed);
+  const o=Element.prototype.animate; Element.prototype.animate=function(k,opt){const a=o.call(this,k,opt);a.playbackRate=speed;return a};
+  document.documentElement.style.setProperty('--sp',speed);};
+</script></body></html>
