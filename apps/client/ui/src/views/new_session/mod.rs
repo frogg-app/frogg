@@ -1563,12 +1563,6 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                     </button>
                     {(!phone).then(|| view! {
                         <AgentChips f=f />
-                        <input
-                            class="ns-title"
-                            placeholder="Title (optional)"
-                            prop:value=move || f.title.get()
-                            on:input=move |ev| f.title.set(event_target_value(&ev))
-                        />
                     })}
                 </div>
             </div>
@@ -1607,6 +1601,14 @@ fn Fields(f: Form, phone: bool, #[prop(optional)] on_close: Option<Callback<()>>
                 <Show when=many_hosts>{host_select()}</Show>
                 {kind_seg()}
                 <span class="grow1"></span>
+                <Show when=move || f.agent()>
+                    <input
+                        class="ns-title"
+                        placeholder="Title (optional)"
+                        prop:value=move || f.title.get()
+                        on:input=move |ev| f.title.set(event_target_value(&ev))
+                    />
+                </Show>
                 {move || crate::state::keymap::hint(crate::state::keymap::Action::NewSession).map(|k| view! { <span class="t-mono ns-kbd">{k}</span> })}
                 <button class="icon-btn" aria-label="Close" on:click=move |_| on_close.run(())>
                     <Icon ico=Ico::X size=16.0 />
