@@ -112,6 +112,25 @@ describe("minimal transcript", () => {
   });
 });
 
+describe("minimal transcript splits", () => {
+  test("a tool call between assistant rows starts a new reply", () => {
+    const t = (seq: number, item: AgentTimelineRow["item"]): AgentTimelineRow => ({
+      seq,
+      timestamp: `2026-12-01T00:00:0${seq}.000Z`,
+      item,
+    });
+    const s = toMinimalSession({
+      record: rec("a", "x"),
+      timeline: [
+        t(1, { type: "assistant_message", text: "Reading files." }),
+        t(2, { type: "reasoning", text: "hmm" }),
+        t(3, { type: "assistant_message", text: "Now I see it." }),
+      ],
+    });
+    expect(s.messages.map((m) => m.text)).toEqual(["Reading files.", "Now I see it."]);
+  });
+});
+
 describe("archive zip", () => {
   test("holds session data and attachments; restore puts both back", async () => {
     const h = home();

@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
@@ -113,15 +113,22 @@ export const MINIMAL_TRANSCRIPT_FILE = "transcript.json";
  */
 export function toMinimalSession(agent: ArchiveBundleAgent): MinimalSession {
   const messages: MinimalMessage[] = [];
+  // Only rows directly after an assistant row are chunks of it; a tool call in between
+  // starts a new reply.
+  let chunking = false;
   for (const row of agent.timeline) {
     const item = row.item;
-    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+    if (item.type !== "user_message" && item.type !== "assistant_message") {
+      chunking = false;
+      continue;
+    }
     const role = item.type === "user_message" ? "user" : "assistant";
     const last = messages.at(-1);
-    if (role === "assistant" && last?.role === "assistant") {
+    if (role === "assistant" && chunking && last?.role === "assistant") {
       last.text += item.text;
       continue;
     }
+    chunking = role === "assistant";
     messages.push({ role, text: item.text, timestamp: row.timestamp });
   }
   for (const m of messages) m.text = m.text.trim();
@@ -230,6 +237,7 @@ export async function writeArchiveBundle(input: {
   // Read back before anything is deleted on the strength of it.
   unzipSync(new Uint8Array(await readFile(tmp)));
   await rename(tmp, join(dir, ARCHIVE_BUNDLE_FILE));
+  await rm(join(dir, LEGACY_BUNDLE_FILE), { force: true });
   return { dir, transcripts, attachments };
 }
 
@@ -303,7 +311,9 @@ export function ownedUploadDirs(froggHome: string, attachments: ArchiveAttachmen
 
 export async function readMinimalTranscript(dir: string): Promise<MinimalTranscript | null> {
   try {
-    return JSON.parse(await readFile(join(dir, MINIMAL_TRANSCRIPT_FILE), "utf8")) as MinimalTranscript;
+    return JSON.parse(
+      await readFile(join(dir, MINIMAL_TRANSCRIPT_FILE), "utf8"),
+    ) as MinimalTranscript;
   } catch {
     return null;
   }
