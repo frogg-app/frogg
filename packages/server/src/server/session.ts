@@ -282,6 +282,7 @@ import {
   handleWorkspaceSetupStatusRequest as handleWorkspaceSetupStatusRequestMessage,
 } from "./worktree-session.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "./workspace-archive-service.js";
+import { unarchiveSessionsArchivedWithWorkspace } from "./workspace-archive-bundle.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   OWNER_OFFER_MESSAGE_TYPES,
@@ -5671,7 +5672,19 @@ export class Session {
   }
 
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
+    const archivedAt = (await this.workspaceRegistry.get(workspaceId))?.archivedAt ?? null;
     await this.workspaceRecovery.restore(workspaceId);
+    await unarchiveSessionsArchivedWithWorkspace(
+      {
+        listByWorkspace: (id) => this.agentStorage.listByWorkspace(id),
+        unarchive: (agentId) => unarchiveAgentState(this.agentStorage, this.agentManager, agentId),
+      },
+      workspaceId,
+      archivedAt,
+    ).catch((error: unknown) => {
+      this.sessionLogger.warn({ err: error, workspaceId }, "Failed to unarchive restored sessions");
+      return [];
+    });
     const workspace = await this.workspaceRegistry.get(workspaceId);
     if (!workspace) {
       throw new Error(`Recovered workspace record not found: ${workspaceId}`);

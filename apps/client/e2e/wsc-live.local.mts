@@ -151,6 +151,12 @@ try {
     await openTool(page, "Archive");
     const restore = page.locator("button.av-act.primary").filter({ hasText: "Restore" });
     await page.waitForTimeout(2000);
+    await page
+      .getByText(/^Shelved/)
+      .first()
+      .click()
+      .catch(() => undefined);
+    await page.waitForTimeout(800);
     await shot("04-archive-list");
     const n = await restore.count();
     log(`restore buttons: ${n}`);

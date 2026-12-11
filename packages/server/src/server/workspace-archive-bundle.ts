@@ -140,3 +140,29 @@ export async function checkCheckoutSafeToRemove(worktreePath: string): Promise<C
     return { safe: false, reason: "unknown" };
   }
 }
+
+/** Sessions archived within this window of their workspace count as archived with it. */
+const ARCHIVED_WITH_WORKSPACE_MS = 60_000;
+
+/**
+ * Unarchive restores the sessions that were archived together with the workspace. Sessions
+ * archived on their own earlier stay archived. Returns the unarchived agent ids.
+ */
+export async function unarchiveSessionsArchivedWithWorkspace(
+  deps: {
+    listByWorkspace: (workspaceId: string) => Promise<StoredAgentRecord[]>;
+    unarchive: (agentId: string) => Promise<boolean>;
+  },
+  workspaceId: string,
+  workspaceArchivedAt: string | null | undefined,
+): Promise<string[]> {
+  if (!workspaceArchivedAt) return [];
+  const cutoff = Date.parse(workspaceArchivedAt) - ARCHIVED_WITH_WORKSPACE_MS;
+  if (Number.isNaN(cutoff)) return [];
+  const restored: string[] = [];
+  for (const record of await deps.listByWorkspace(workspaceId)) {
+    if (!record.archivedAt || Date.parse(record.archivedAt) < cutoff) continue;
+    if (await deps.unarchive(record.id)) restored.push(record.id);
+  }
+  return restored;
+}

@@ -23,6 +23,7 @@ import {
   archiveBundleDir,
   readArchiveBundle,
   renderChatTranscript,
+  unarchiveSessionsArchivedWithWorkspace,
 } from "./workspace-archive-bundle.js";
 
 const cleanupPaths: string[] = [];
@@ -199,5 +200,35 @@ describe("archive cleanup", () => {
     expect(text.indexOf("You:")).toBeLessThan(text.indexOf("[tool: Edit — completed]"));
     expect(text.indexOf("[tool: Edit")).toBeLessThan(text.indexOf("Agent:"));
     expect(text.startsWith("# Fix the login bug\n")).toBe(true);
+  });
+});
+
+describe("unarchive restores sessions", () => {
+  test("unarchives sessions archived with the workspace, not earlier ones", async () => {
+    const at = "2026-12-10T12:00:00.000Z";
+    const records = [
+      { id: "with", archivedAt: "2026-12-10T12:00:00.500Z" },
+      { id: "earlier", archivedAt: "2026-12-01T00:00:00.000Z" },
+      { id: "live", archivedAt: null },
+    ] as unknown as StoredAgentRecord[];
+    const unarchive = vi.fn(async () => true);
+    const restored = await unarchiveSessionsArchivedWithWorkspace(
+      { listByWorkspace: async () => records, unarchive },
+      "ws-1",
+      at,
+    );
+    expect(restored).toEqual(["with"]);
+    expect(unarchive).toHaveBeenCalledTimes(1);
+  });
+
+  test("no workspace archive time: restores nothing", async () => {
+    const unarchive = vi.fn(async () => true);
+    expect(
+      await unarchiveSessionsArchivedWithWorkspace(
+        { listByWorkspace: async () => [], unarchive },
+        "ws-1",
+        null,
+      ),
+    ).toEqual([]);
   });
 });
