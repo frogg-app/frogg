@@ -6,7 +6,8 @@
 //! - bot token: `DISCORD_BOT_TOKEN`, `plugin.json` `botToken`, plugin `botToken`
 //! - channel: `DISCORD_CHANNEL_ID`, `plugin.json` `channelId`, plugin `channelId`
 //! - allowlist: `plugin.json` `allowedUserIds`, plugin `allowedUserIds`
-//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `plugin.json` `repo`, the current directory
+//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `plugin.json` `repo`, `~/.frogg/discord-triage/repo`
+//!   if it exists, the current directory
 //! - daemon: `plugin.json` `daemon.url`, `FROGG_LISTEN`, `127.0.0.1:9999`
 //! - daemon credential: `plugin.json` `daemon.credential`, `FROGG_PASSWORD`, then a loopback
 //!   daemon's `$FROGG_HOME/local-token`
@@ -298,11 +299,7 @@ impl Settings {
             api_base: env("FROGG_DISCORD_API").unwrap_or_else(|| DISCORD_API.to_owned()),
             repo: env("FROGG_DISCORD_REPO")
                 .or_else(|| cfg.repo.clone().filter(|s| !s.trim().is_empty()))
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .map(|d| d.to_string_lossy().into_owned())
-                        .unwrap_or_else(|_| ".".into())
-                }),
+                .unwrap_or_else(|| default_repo(&home())),
             daemon_url,
             daemon_credential,
             device_name: cfg
@@ -387,6 +384,18 @@ impl Settings {
             .and_then(|a| a["id"].as_str())
             .map(str::to_owned)
     }
+}
+
+/// The agents' cwd when nothing sets it: the dedicated triage checkout discord.mjs ran from
+/// (`~/.frogg/discord-triage/repo`) if it exists, else the current directory.
+pub fn default_repo(home: &Path) -> String {
+    let triage = home.join(".frogg/discord-triage/repo");
+    if triage.is_dir() {
+        return triage.to_string_lossy().into_owned();
+    }
+    std::env::current_dir()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| ".".into())
 }
 
 fn read_trimmed(p: &Path) -> Option<String> {
@@ -511,6 +520,19 @@ mod tests {
         assert!(!serde_json::to_string(&PluginConfig::default())
             .unwrap()
             .contains("repoRefresh"));
+    }
+
+    #[test]
+    fn default_repo_prefers_the_triage_checkout() {
+        let h = tempfile::tempdir().unwrap();
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(default_repo(h.path()), cwd);
+        let r = h.path().join(".frogg/discord-triage/repo");
+        std::fs::create_dir_all(&r).unwrap();
+        assert_eq!(default_repo(h.path()), r.to_string_lossy());
     }
 
     #[test]

@@ -86,7 +86,8 @@ dial override for tests: `FROGG_DISCORD_GATEWAY`.
   paired device credential, else `FROGG_PASSWORD`, else the loopback daemon's `$FROGG_HOME/local-token`.
 - **Agents:** provider `claude`, model `opus`, thinking `low`, mode `bypassPermissions`, on the provider
   account named `paz` in `$FROGG_HOME/config.json` (or a configured account id). Their cwd is
-  `FROGG_DISCORD_REPO`, else `plugin.json` `repo`, else the current directory.
+  `FROGG_DISCORD_REPO`, else `plugin.json` `repo`, else `~/.frogg/discord-triage/repo` if it exists, else the
+  current directory.
 - **Session links:** server id from `FROGG_SERVER_ID`, `$FROGG_HOME/server-id`, or the one the service
   remembers from the daemon's `server_info`.
 
