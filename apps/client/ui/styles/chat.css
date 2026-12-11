@@ -1108,7 +1108,7 @@
   flex-shrink: 0;
 }
 /* Model and mode chips give way (ellipsis) so Send never wraps onto its own line. */
-.composer-bar > .composer-ctl {
+.composer-bar .composer-ctl {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1119,15 +1119,91 @@
   min-width: 0;
   flex: 0 1 auto;
 }
-/* A phone is too narrow for the pickers beside the provider and account chips (they squeezed
-   to empty boxes): give them a row of their own above the send row. */
-.composer.compact .composer-bar {
+/* Desktop: the tray wrapper and the phone-only toggle are invisible. */
+.composer-tray {
+  display: contents;
+}
+.composer-tune,
+.composer-break {
+  display: none;
+}
+/* Phone: one row (attach, input, mic, send). Model, effort, mode, account, usage, expand and
+   clean-cut sit behind the sliders toggle and open as a row above the input, so the box never
+   spends vertical space on them until asked. The bar flattens into the box (display: contents)
+   so its buttons share the input's row; `order` places them around it. */
+.composer.compact .composer-box {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  column-gap: 2px;
   row-gap: 6px;
 }
-.composer.compact .composer-bar > .composer-ctl {
-  order: -1;
+.composer.compact
+  .composer-box
+  > :not(.composer-input-box):not(.composer-bar):not(.composer-break) {
   flex: 1 0 100%;
+}
+.composer.compact .composer-grip {
+  display: none;
+}
+.composer.compact .composer-bar {
+  display: contents;
+}
+.composer.compact .composer-bar > * {
+  order: 5;
+}
+.composer.compact .composer-bar > .icon-btn:first-child {
+  order: 3;
+}
+.composer.compact .composer-input-box {
+  order: 4;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.composer.compact .composer-bar > .spacer {
+  display: none;
+}
+.composer.compact .composer-tune {
+  display: inline-flex;
+  order: 3;
+}
+.composer.compact .composer-tune.on {
+  color: var(--cyan);
+}
+.composer.compact .composer-tray,
+.composer.compact .composer-expand,
+.composer.compact .cut-send-wrap {
+  display: none;
+}
+.composer.compact.tray-open .composer-tray {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  order: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.composer.compact .composer-tray > *,
+.composer.compact .composer-tray .composer-ctl {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+.composer.compact.tray-open .composer-expand,
+.composer.compact.tray-open .cut-send-wrap {
+  display: inline-flex;
+  order: 1;
+}
+.composer.compact.tray-open .composer-break {
+  display: block;
+  order: 2;
+  flex: 1 0 100%;
+  height: 0;
+}
+.composer.compact .composer-tray > .composer-ctl {
+  min-width: 0;
 }
 .composer-ctl .select.chip {
   max-width: 100%;

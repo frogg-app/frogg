@@ -813,8 +813,9 @@ pub fn Composer(
             .clone()
             .unwrap_or_else(|| format!("Message {} — / commands", provider.get()))
     };
+    let tray = RwSignal::new(false);
     view! {
-        <div class="composer" class:compact=compact>
+        <div class="composer" class:compact=compact class:tray-open=move || tray.get()>
             <Show when=move || slash_query.get().is_some()>
                 <div class="slash floating up m-pop-up">
                     {move || {
@@ -1000,6 +1001,7 @@ pub fn Composer(
                     on:paste=on_paste
                 ></textarea>
                 </div>
+                <span class="composer-break" aria-hidden="true"></span>
                 <div class="composer-bar">
                     {if agentless {
                         chips
@@ -1018,10 +1020,23 @@ pub fn Composer(
                             >
                                 <Icon ico=Ico::Plus size=16.0 />
                             </button>
-                            <ProviderChip session=session rows=rows compact=compact />
-                            <AgentControls session=session />
-                            <AccountChip session=session />
-                            <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
+                            <button
+                                class="icon-btn composer-tune"
+                                class:on=move || tray.get()
+                                aria-label=move || if tray.get() { "Hide session settings" } else { "Show session settings" }
+                                aria-expanded=move || tray.get().to_string()
+                                title="Model, effort, mode and account"
+                                on:click=move |_| tray.update(|t| *t = !*t)
+                            >
+                                <Icon ico=Ico::SlidersHorizontal size=16.0 />
+                            </button>
+                            // On a phone these collapse behind `composer-tune` so the box stays one row.
+                            <span class="composer-tray">
+                                <ProviderChip session=session rows=rows compact=compact />
+                                <AgentControls session=session />
+                                <AccountChip session=session />
+                                <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
+                            </span>
                         }
                         .into_any()
                     }}
