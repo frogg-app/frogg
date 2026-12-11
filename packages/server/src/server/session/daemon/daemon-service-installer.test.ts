@@ -159,6 +159,20 @@ describe("DaemonServiceInstaller install hand-off", () => {
     expect(f.spawned[0].args[1]).toMatch(/daemon stop.*daemon install-service/);
   });
 
+  it("shows no last result while the run has only truncated the file", () => {
+    const f = fakeDeps();
+    const s = new DaemonServiceInstaller({
+      froggHome: FROGG_HOME,
+      cliLauncher: "/x/frogg",
+      deps: f.deps,
+    });
+    s.handOff();
+    f.tick(1000);
+    f.put(RESULT, "");
+    expect(s.status().lastInstall).toBeNull();
+    expect(s.status().installing).toBe(true);
+  });
+
   it("reads the result back after the restart", () => {
     const f = fakeDeps();
     const s = new DaemonServiceInstaller({

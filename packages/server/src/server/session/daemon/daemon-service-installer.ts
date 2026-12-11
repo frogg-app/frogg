@@ -236,7 +236,8 @@ export class DaemonServiceInstaller {
   private lastInstall(): DaemonServiceStatus["lastInstall"] {
     const text = this.deps.read(this.resultFile);
     const at = this.deps.mtimeMs(this.resultFile);
-    if (text === null || at === null) return null;
+    // Empty while a run is in flight: the shell redirect truncates it as the CLI starts.
+    if (text === null || at === null || !text.trim()) return null;
     const { ok, message } = parseInstallResult(text);
     return { at: new Date(at).toISOString(), ok, message };
   }
