@@ -178,7 +178,8 @@ impl App {
             let mut ran = !report.is_empty();
             // A catch-up ends with the check-backs; otherwise they run when one is due.
             if check_back && !catch_up_due {
-                let r = ctx.check_back().await;
+                let mut r = ctx.check_back().await;
+                r.extend(ctx.watchdog().await);
                 ran |= !r.is_empty();
                 report.extend(r);
             }

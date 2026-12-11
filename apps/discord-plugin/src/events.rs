@@ -197,11 +197,16 @@ impl Ctx {
         let r = self
             .deliver(&state, &channel, &replies, &answers, false)
             .await;
+        let mut woke = Vec::new();
         if r.is_ok() {
+            woke = self.watchdog().await;
             self.reap_idle().await;
         }
         lock.release();
-        r.map(|(_, report, _)| Some(report))
+        r.map(|(_, mut report, _)| {
+            report.extend(woke);
+            Some(report)
+        })
     }
 }
 

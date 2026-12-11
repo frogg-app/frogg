@@ -103,6 +103,11 @@ impl Ctx {
                 self.println(checked.join("\n"));
                 reports.extend(checked);
             }
+            let woke = self.watchdog().await;
+            if !woke.is_empty() {
+                self.println(woke.join("\n"));
+                reports.extend(woke);
+            }
             self.reap_idle().await;
         }
         Ok((reports, held))

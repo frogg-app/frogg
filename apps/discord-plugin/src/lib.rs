@@ -28,3 +28,4 @@ pub mod serve;
 pub mod state;
 pub mod status;
 pub mod triage;
+pub mod watchdog;

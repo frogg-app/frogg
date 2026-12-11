@@ -406,3 +406,50 @@ async fn reap_keeps_an_idle_parent_whose_worker_is_running() {
     assert!(d.get("parent").unwrap()["archivedAt"].is_null());
     assert!(!d.get("lonely").unwrap()["archivedAt"].is_null());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watchdog_wakes_a_silent_owner_once() {
+    let e = env().await;
+    let post = e.d().say(CHANNEL, PAZ, "Please fix");
+    {
+        let mut d = e.d();
+        let ch = d.channel(&post);
+        ch.thread = true;
+    }
+    {
+        let mut d = e.dm();
+        d.agent("quiet", "idle");
+        d.agent("busy", "running");
+    }
+    let held = "9001";
+    e.write_state(&json!({
+        "cursor": post,
+        "ledger": {
+            post.clone(): { "open": true, "agentId": "quiet", "threadId": post, "authorId": PAZ },
+            held: { "open": true, "agentId": "busy" }
+        },
+        "agent": null
+    }));
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let steers = e.dm().of_type("send_agent_message_request");
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["agentId"], "quiet");
+    assert!(steers[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("[watchdog]"));
+    let notes = e
+        .d()
+        .calls_to("POST", &format!("/channels/{post}/messages"));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1["content"]
+        .as_str()
+        .unwrap()
+        .contains("stopped before replying"));
+    let s = e.state();
+    assert!(s["ledger"][&post]["watchdogAt"].is_string());
+    assert!(s["ledger"][held].get("watchdogAt").is_none());
+    // Fires once.
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    assert_eq!(e.dm().of_type("send_agent_message_request").len(), 1);
+}
