@@ -4,5 +4,6 @@
 //! if these are stale, so the Rust and TypeScript views of the wire format
 //! cannot drift.
 
+pub mod feedback_loop;
 pub mod inbound;
 pub mod outbound;
