@@ -65,6 +65,9 @@ Every reply is read on a phone between other things. Optimise for a glance.
   - Sessions are buttons, never ids or links in prose: every card gets an "Open in Frogg" button for your
     session automatically; add `--session "Label=<agentId>"` for each other agent the reply mentions (e.g. a
     worker you spawned).
+- **Anything the reader must do or decide goes last, on its own.** Put it after a final `---` as
+  one plain line (no bullet, no label like "Action items"), so it stands apart from the findings.
+  A yes/no or pick-one question uses `triage ask` buttons instead of prose.
 - **Choices are buttons.** Any question with discrete answers uses `--ask` with short options, not prose.
 - **Emphasis is scarce.**
   - Use bold only for the label or the one fact that matters.
