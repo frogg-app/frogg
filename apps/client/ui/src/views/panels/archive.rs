@@ -105,6 +105,8 @@ pub fn ArchivePanel() -> impl IntoView {
     // "workspaces" (disk and restore) or "chats" (browse and search archived chats).
     let tab = RwSignal::new("workspaces".to_string());
     let chats = Memo::new(move |_| tab.get() == "chats");
+    // Workspace whose chats the Chats tab should show (set by clicking a workspace row).
+    let chat_ws = RwSignal::new(None::<String>);
 
     let hosts = Memo::new(move |_| {
         app.hosts
@@ -539,6 +541,7 @@ pub fn ArchivePanel() -> impl IntoView {
         let key2 = key.clone();
         let host = r.host.clone();
         let wid = r.entry.workspace_id.clone();
+        let wid_open = wid.clone();
         let e = r.entry.clone();
         let up = online(&r.host);
         let r_restore = r.clone();
@@ -547,7 +550,6 @@ pub fn ArchivePanel() -> impl IntoView {
         let r_del = r.clone();
         let is_sel = Memo::new(move |_| selected.with(|s| s.contains(&key)));
         let is_sel = move || is_sel.get();
-        let any_sel = move || selected.with(|s| !s.is_empty());
         let op = Memo::new(move |_| a.op(&host, &wid));
         let size = e.bytes;
         let build = e.reclaimable();
@@ -596,20 +598,25 @@ pub fn ArchivePanel() -> impl IntoView {
                 class:focus=move || focus.get() == i
                 class:offline=!up
                 class:pending=move || matches!(op.get(), Some(RowOp::Pending(_) | RowOp::Running(_)))
+                title="Click to read its chats · ctrl/shift-click to select"
                 on:mouseenter=move |_| focus.set(i)
-            >
-                <button
-                    class="av-check"
-                    class:show=move || any_sel() || is_sel()
-                    aria-label="Select"
-                    on:click=move |ev| toggle(i, ev.shift_key())
-                >
-                    {move || if is_sel() {
-                        view! { <Icon ico=Ico::Check size=12.0 stroke=2.2 /> }.into_any()
+                on:click=move |ev| {
+                    // Buttons inside the row (actions) handle their own clicks.
+                    if ev
+                        .target()
+                        .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+                        .is_some_and(|el| el.closest("button").ok().flatten().is_some())
+                    {
+                        return;
+                    }
+                    if ev.shift_key() || ev.ctrl_key() || ev.meta_key() {
+                        toggle(i, ev.shift_key());
                     } else {
-                        view! { <Icon ico=Ico::Archive size=14.0 class="faint av-glyph" /> }.into_any()
-                    }}
-                </button>
+                        chat_ws.set(Some(wid_open.clone()));
+                        tab.set("chats".into());
+                    }
+                }
+            >
                 <div class="av-main">
                     <span class="av-title">{e.title.clone()}</span>
                     <span class="t-mono av-meta">{meta}</span>
@@ -784,7 +791,10 @@ pub fn ArchivePanel() -> impl IntoView {
                         ("chats".to_string(), "Chats".to_string()),
                     ]
                     value=tab
-                    on_change=Callback::new(move |v: String| tab.set(v))
+                    on_change=Callback::new(move |v: String| {
+                        chat_ws.set(None);
+                        tab.set(v)
+                    })
                 />
                 <Show when=move || !chats.get()>
                     <button class="av-refresh" title="Refresh sizes" on:click=move |_| a.load_all(true)>
@@ -794,7 +804,7 @@ pub fn ArchivePanel() -> impl IntoView {
             </PanelHead>
             <Show
                 when=move || !chats.get()
-                fallback=|| view! { <ArchivedChats /> }
+                fallback=move || view! { <ArchivedChats workspace=chat_ws /> }
             >
                 {header}
                 <Show when=move || !all_rows.get().is_empty()>
