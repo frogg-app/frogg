@@ -85,6 +85,18 @@ thread_local! {
     static POOL: RefCell<HashMap<String, Pooled>> = RefCell::new(HashMap::new());
     /// SSH host id -> the local tunnel endpoint the shell opened for it this run.
     static SSH_TUNNELS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// Host id -> the latest session-list load; an older load's retries stop when it changes.
+    static LOADS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
+}
+
+/// Tries of the first session-list fetch on a connection before waiting for the next reconnect.
+const LOAD_TRIES: u32 = 6;
+
+/// Wait before retry `attempt` (1-based) of a failed session-list fetch: 1 s, doubling, 15 s cap.
+fn load_retry_ms(attempt: u32) -> u32 {
+    1_000u32
+        .saturating_mul(1 << attempt.saturating_sub(1).min(4))
+        .min(15_000)
 }
 
 #[derive(Clone, Copy)]
@@ -769,10 +781,19 @@ impl Connections {
         }
     }
 
+    /// Loads the host's session list after a (re)connect. A failed fetch is retried while the
+    /// same connection stays up: after a reload the first fetch can fail or time out behind a
+    /// resumed session's backlog, and giving up left the list empty until the next reconnect.
     fn load_sessions(&self, host_id: &str) {
         let Some(client) = self.client_of(host_id) else {
             return;
         };
+        let generation = LOADS.with(|l| {
+            let mut l = l.borrow_mut();
+            let g = l.entry(host_id.to_owned()).or_insert(0);
+            *g += 1;
+            *g
+        });
         let this = *self;
         let host_id = host_id.to_owned();
         spawn_local(async move {
@@ -790,14 +811,37 @@ impl Connections {
                 }),
                 sync: None,
             };
-            let Ok(page) = client.fetch_agents_with(&request).await else {
-                return;
+            // Still this load's connection: not replaced, not reloaded since, and up.
+            let current = || {
+                LOADS.with(|l| l.borrow().get(&host_id).copied()) == Some(generation)
+                    && this.client_of(&host_id).is_some_and(|c| {
+                        c.same_as(&client) && c.state() == ConnectionState::Connected
+                    })
+            };
+            let mut attempt = 0;
+            let page = loop {
+                attempt += 1;
+                match client.fetch_agents_with(&request).await {
+                    Ok(page) => break page,
+                    Err(e) => {
+                        leptos::logging::warn!(
+                            "sessions on {host_id}: fetch {attempt}/{LOAD_TRIES} failed: {e}"
+                        );
+                        if attempt >= LOAD_TRIES || !current() {
+                            return;
+                        }
+                        crate::plugins::sandbox::sleep(load_retry_ms(attempt) as i32).await;
+                        if !current() {
+                            return;
+                        }
+                    }
+                }
             };
             let Ok(payload) = serde_json::to_value(&page) else {
                 return;
             };
-            // Ignore an answer from a connection that was replaced meanwhile.
-            if this.client_of(&host_id).map(|c| c.state()) != Some(ConnectionState::Connected) {
+            // Ignore an answer from a connection that was replaced (or reloaded) meanwhile.
+            if !current() {
                 return;
             }
             let mut sessions = HashMap::new();
@@ -864,6 +908,15 @@ mod start_tests {
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    #[test]
+    fn session_load_retries_back_off_to_a_cap() {
+        let waits: Vec<u32> = (1..=LOAD_TRIES).map(load_retry_ms).collect();
+        assert_eq!(waits, [1_000, 2_000, 4_000, 8_000, 15_000, 15_000]);
+        assert_eq!(load_retry_ms(40), 15_000, "no overflow on a long run");
+        // Every try fits well inside one reconnect grace (90 s on the daemon).
+        assert!(waits[..LOAD_TRIES as usize - 1].iter().sum::<u32>() < 90_000);
+    }
 
     #[test]
     fn picking_redials_only_an_offline_host() {

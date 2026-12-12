@@ -978,6 +978,22 @@ async fn submit(f: Form) {
     }
 }
 
+/// The footer line while a create is in flight, so a slow worktree setup doesn't read as a hang.
+fn progress_text(agent: bool, worktree: Option<&str>, provider: &str) -> String {
+    if !agent {
+        return "Opening a terminal…".to_owned();
+    }
+    let who = if provider.is_empty() {
+        "the agent"
+    } else {
+        provider
+    };
+    match worktree {
+        Some(b) => format!("Creating worktree {b} and starting {who}…"),
+        None => format!("Starting {who}…"),
+    }
+}
+
 /// Makes `host` the active host when it is not already.
 fn focus_host(host: Option<&str>) {
     let app = crate::state::get();
@@ -1128,6 +1144,28 @@ pub fn NewSession() -> impl IntoView {
         }
         parts.join(" · ")
     };
+    let busy = Signal::derive(move || f.busy.get());
+    let foot = move || {
+        if f.busy.get() {
+            let worktree = (f.agent() && f.worktree())
+                .then(|| match f.plan() {
+                    WorktreePlan::Create(_)
+                        if StartMode::parse(&f.start.get()) == StartMode::Checkout =>
+                    {
+                        Some(f.base.get())
+                    }
+                    WorktreePlan::Create(_) => Some(f.branch()),
+                    WorktreePlan::Open(_) => None,
+                })
+                .flatten();
+            let provider = f
+                .entry()
+                .map(|e| e.label.unwrap_or(e.provider))
+                .unwrap_or_default();
+            return progress_text(f.agent(), worktree.as_deref(), &provider);
+        }
+        foot()
+    };
     let label = move || {
         match (f.agent(), f.busy.get()) {
             (true, false) => "Create session",
@@ -1162,6 +1200,7 @@ pub fn NewSession() -> impl IntoView {
                                     label=Signal::derive(label)
                                     kind=ButtonKind::Primary
                                     grow=true
+                                    busy=busy
                                     disabled=Signal::derive(move || !f.can_create())
                                     on_press=Callback::new(move |_| create())
                                 />
@@ -1179,11 +1218,12 @@ pub fn NewSession() -> impl IntoView {
                             <div class=format!("ns-box ns-n3 cut flip {}", if closing { "m-pop-out" } else { "m-rise" }) role="dialog" aria-modal="true">
                                 <Fields f=f phone=false on_close=Callback::new(move |_| close()) />
                                 <div class="ns-foot">
-                                    <span class="t-mono ns-foot-text">{foot}</span>
+                                    <span class="t-mono ns-foot-text" role="status" aria-live="polite">{foot}</span>
                                     <Button label="Cancel" on_press=Callback::new(move |_| close()) />
                                     <Button
                                         label=Signal::derive(label)
                                         kind=ButtonKind::Primary
+                                        busy=busy
                                         disabled=Signal::derive(move || !f.can_create())
                                         on_press=Callback::new(move |_| create())
                                     />
@@ -2000,7 +2040,23 @@ fn AgentChips(f: Form) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{account_choices, account_id_for, Account, ProviderEntry, PRIMARY_ACCOUNT};
+    use super::{
+        account_choices, account_id_for, progress_text, Account, ProviderEntry, PRIMARY_ACCOUNT,
+    };
+
+    #[test]
+    fn progress_names_the_worktree_and_agent() {
+        assert_eq!(
+            progress_text(true, Some("spin-up-a-dev-server"), "Claude"),
+            "Creating worktree spin-up-a-dev-server and starting Claude…"
+        );
+        assert_eq!(progress_text(true, None, "Codex"), "Starting Codex…");
+        assert_eq!(progress_text(true, None, ""), "Starting the agent…");
+        assert_eq!(
+            progress_text(false, Some("x"), "Claude"),
+            "Opening a terminal…"
+        );
+    }
 
     fn acct(id: &str, name: &str) -> Account {
         Account {

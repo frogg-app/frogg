@@ -215,6 +215,16 @@
 :root[data-session-list="clean"] .slist .host-head :is(.host-chev, .host-ico, .group-count) {
   display: none;
 }
+/* A collapsed host keeps its chevron and count: a bare label over nothing read as an empty list. */
+:root[data-session-list="clean"]
+  .slist
+  .host-head[aria-expanded="false"]
+  :is(.host-chev, .group-count) {
+  display: inline-flex;
+}
+:root[data-session-list="clean"] .slist .host-head[aria-expanded="false"] .host-name {
+  margin-right: 6px;
+}
 :root[data-session-list="clean"] .slist .host-head:hover .host-name {
   color: var(--muted);
 }
