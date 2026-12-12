@@ -83,6 +83,7 @@ pub fn defaults() -> Map<String, Value> {
         "railPinned": false,
         "terminalListHidden": false,
         "terminalsAllHosts": true,
+        "allHosts": false,
         "sessionsWithTerminals": false,
         "autoPinTabs": false,
         "scmGraph": true,

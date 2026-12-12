@@ -21,7 +21,7 @@ pub fn HostSheet() -> impl IntoView {
     let close = Callback::new(move |_| open.set(false));
     view! {
         <Sheet open=open on_close=close title="Hosts".to_string() width=520.0>
-            <HostList />
+            {move || (!crate::state::fleet::on()).then(|| view! { <HostList /> })}
             <AddHost />
         </Sheet>
     }

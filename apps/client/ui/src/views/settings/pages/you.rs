@@ -458,6 +458,7 @@ pub fn ChatComposer() -> impl IntoView {
             >
                 <SortSeg />
             </Row>
+            <Row label="All hosts" hint="Projects and sessions from every connected host in one list, grouped by host; hides the host switcher"><PrefToggle key="allHosts" /></Row>
         </Section>
     }
 }

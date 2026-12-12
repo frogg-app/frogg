@@ -12,6 +12,7 @@ use super::ProjectAvatar;
 use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::i18n::{t as tr, t_with};
 use crate::shell::panel_head::PanelHead;
+use crate::state::fleet;
 use crate::state::projects::{self, local, Project};
 use crate::state::scm::Status;
 use crate::state::sessions::{self as list, ago, paths, SessionExt, Sheet};
@@ -22,6 +23,8 @@ use std::collections::HashMap;
 #[derive(Clone, PartialEq)]
 struct Card {
     project: Project,
+    /// The project's host when it is not the active one ("All hosts").
+    host: Option<String>,
     sessions: usize,
     working: usize,
     needs: bool,
@@ -140,8 +143,10 @@ pub fn ProjectsPanel() -> impl IntoView {
                     adds,
                     dels,
                     project: p,
+                    host: None,
                 }
             })
+            .chain(other_cards())
             .collect::<Vec<_>>()
     });
     let shown = Memo::new(move |_| {
@@ -178,7 +183,7 @@ pub fn ProjectsPanel() -> impl IntoView {
                         on:input=move |e| q.set(event_target_value(&e))
                     />
                 </div>
-                <HostFilter />
+                {move || (!fleet::on()).then(|| view! { <HostFilter /> })}
                 <span class="spacer"></span>
                 <Button label=Signal::derive(|| tr("proj.add").to_owned()) kind=ButtonKind::Primary icon=Ico::FolderPlus on_press=add />
             </div>
@@ -196,7 +201,12 @@ pub fn ProjectsPanel() -> impl IntoView {
                         view! {
                             <div class="pj-grid">
                                 {list.into_iter().enumerate().map(|(i, c)| {
-                                    view! { <ProjectCard card=c index=i host=Signal::derive(host_name) /> }
+                                    let other = c.host.clone().map(|h| app.hosts.find(&h).map(|x| x.name).unwrap_or_else(|| "host".into()));
+                                    let host = match other {
+                                        Some(n) => Signal::derive(move || n.clone()),
+                                        None => Signal::derive(host_name),
+                                    };
+                                    view! { <ProjectCard card=c index=i host=host /> }
                                 }).collect_view()}
                             </div>
                         }.into_any()
@@ -244,11 +254,29 @@ fn ProjectCard(card: Card, index: usize, host: Signal<String>) -> impl IntoView 
     let t = terminals::store();
     let p = StoredValue::new(card.project.clone());
     let root = card.project.project_root_path.clone();
-    let terms = Memo::new(move |_| t.groups.with(|g| g.get(&root).map(Vec::len).unwrap_or(0)));
-    let go = move |a: Act| run(a, &p.get_value());
+    // The terminal store is the active host's; another host's card counts none.
+    let mine = card.host.is_none();
+    let terms = Memo::new(move |_| {
+        if mine {
+            t.groups.with(|g| g.get(&root).map(Vec::len).unwrap_or(0))
+        } else {
+            0
+        }
+    });
+    let on_host = StoredValue::new(card.host.clone());
+    let go = move |a: Act| {
+        fleet::target(on_host.get_value().as_deref());
+        run(a, &p.get_value())
+    };
     let at = RwSignal::new(None::<At>);
+    // Another host's card: its menu acts on the active host's stores, so it is left out and the
+    // card's own actions switch host first.
+    let elsewhere = card.host.is_some();
     let entries = Signal::derive(move || project_sheets::project_menu(&p.get_value(), false));
-    let open = move |_| app.ui.open_project_view(p.get_value().project_id);
+    let open = move |_| {
+        fleet::target(on_host.get_value().as_deref());
+        app.ui.open_project_view(p.get_value().project_id)
+    };
     let name = card.project.name();
     let path = paths::tilde(&card.project.project_root_path);
     let state = if card.needs {
@@ -333,14 +361,14 @@ fn ProjectCard(card: Card, index: usize, host: Signal<String>) -> impl IntoView 
                 {quick(Ico::Files, "proj.files", Act::Files)}
                 {quick(Ico::SquareTerminal, "proj.new_terminal", Act::NewTerminal)}
                 {quick(Ico::GitBranch, "proj.scm", Act::Scm)}
-                <button
+                {(!elsewhere).then(|| view! { <button
                     class="icon-btn pj-q"
                     aria-label=move || tr("proj.more")
                     title=move || tr("proj.more")
                     on:click=move |ev| { ev.stop_propagation(); at.set(Some(menus::below(&ev, true, 220.0))) }
                 >
                     <Icon ico=Ico::MoreHorizontal size=14.0 />
-                </button>
+                </button> })}
                 <PopMenu at=at entries=entries width=220.0 />
             </div>
         </div>
@@ -359,4 +387,53 @@ fn Empty(host: Signal<String>, add: Callback<()>) -> impl IntoView {
             <Button label=Signal::derive(|| tr("proj.add").to_owned()) kind=ButtonKind::Primary icon=Ico::FolderPlus on_press=add />
         </div>
     }
+}
+
+/// "All hosts": the other online hosts' projects as cards, figures from the sessions each host
+/// already sent (sessions match a project by its id or key).
+fn other_cards() -> Vec<Card> {
+    if !fleet::on() {
+        return Vec::new();
+    }
+    let app = crate::state::get();
+    fleet::projects()
+        .get()
+        .into_iter()
+        .flat_map(|(host, ps)| {
+            let sessions = app.agents.list(Some(&host));
+            let listed = local::visible(Some(&host), &ps);
+            listed
+                .into_iter()
+                .map(move |p| {
+                    let mine: Vec<_> = sessions
+                        .iter()
+                        .filter(|s| {
+                            s.project.as_ref().is_some_and(|sp| {
+                                sp.project_key == p.project_id
+                                    || p.project_key.as_deref() == Some(sp.project_key.as_str())
+                            })
+                        })
+                        .collect();
+                    let newest = mine
+                        .iter()
+                        .max_by(|a, b| a.agent.updated_at.cmp(&b.agent.updated_at));
+                    Card {
+                        is_git: p.is_git(),
+                        dirty: false,
+                        sessions: mine.len(),
+                        working: mine.iter().filter(|s| s.agent.status == "running").count(),
+                        needs: mine
+                            .iter()
+                            .any(|s| s.agent.requires_attention == Some(true)),
+                        branch: newest.and_then(|s| s.branch()),
+                        last: newest.map(|s| s.agent.updated_at.clone()),
+                        adds: 0,
+                        dels: 0,
+                        host: Some(host.clone()),
+                        project: p,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }

@@ -17,6 +17,7 @@ pub mod disk_clean;
 pub mod disk_job;
 pub mod disk_mock;
 pub mod files;
+pub mod fleet;
 pub mod hosts;
 pub mod hostview;
 pub mod kbd;

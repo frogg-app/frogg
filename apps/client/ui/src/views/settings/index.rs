@@ -70,6 +70,7 @@ pub const ENTRIES: &[Entry] = &[
     e("chat", "Service URLs", "", "links open"),
     e("chat", "Pull requests open in", "", "pr links browser"),
     t("chat", "Show hidden folders in pickers", "", "hiddenFolders"),
+    t("chat", "All hosts", "Projects and sessions from every connected host in one list", "allHosts"),
     // You · Files, editor & terminal
     t("files", "Branch graph column", "This branch's commits on their own lane", "scmGraph"),
     t("files", "Commit hash column", "", "scmSha"),
