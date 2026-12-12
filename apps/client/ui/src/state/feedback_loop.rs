@@ -1703,23 +1703,16 @@ impl Fl {
         }
         let fresh = IMG_LOADING.with(|s| s.borrow_mut().insert(rel.clone()));
         if fresh {
-            if let Some(c) = get().conn.client() {
-                spawn_local(async move {
-                    let (cwd, path) = if rel.starts_with('/') {
-                        ("/".to_owned(), rel.clone())
-                    } else {
-                        (dir, rel.clone())
-                    };
-                    if let Ok(r) = c.read_file(&cwd, &path, Some(MAX_BYTES)).await {
-                        let url = blob_url(&r.bytes, &r.mime);
-                        if !url.is_empty() {
-                            self.images.update(|m| {
-                                m.insert(rel, url);
-                            });
-                        }
+            spawn_local(async move {
+                if let Ok((bytes, mime)) = read_site_file(&rel).await {
+                    let url = blob_url(&bytes, &mime);
+                    if !url.is_empty() {
+                        self.images.update(|m| {
+                            m.insert(rel, url);
+                        });
                     }
-                });
-            }
+                }
+            });
         }
         None
     }
@@ -2009,6 +2002,22 @@ impl Fl {
             self.worker.set(v);
         }
     }
+}
+
+/// Reads a render or upload through the plugin (`feedback_loop.file`): the site lives in the
+/// daemon home, which the generic file reader refuses.
+pub async fn read_site_file(path: &str) -> Result<(Vec<u8>, String), String> {
+    use base64::Engine;
+    let v = call("file", json!({ "path": path })).await?;
+    let mime = v["mime"]
+        .as_str()
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let b64 = v["dataBase64"].as_str().ok_or("empty file")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| e.to_string())?;
+    Ok((bytes, mime))
 }
 
 pub fn blob_url(bytes: &[u8], mime: &str) -> String {

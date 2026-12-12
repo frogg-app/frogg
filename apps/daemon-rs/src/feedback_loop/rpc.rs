@@ -310,6 +310,7 @@ async fn dispatch<N: NodeApi>(
                 base64::engine::general_purpose::STANDARD.decode(req.data_base64.as_bytes())?;
             svc.upload_chunk(&req, &bytes)
         }
+        msg::FILE => read_site_file(&svc.site, str_field(m, "path")?),
         _ => bail!("unknown feedback_loop request {name}"),
     }
 }
@@ -448,5 +449,82 @@ mod tests {
         assert_eq!(move_target("backlog"), Some("open"));
         assert_eq!(move_target("in-progress"), Some("iterating"));
         assert_eq!(move_target("blocked"), None);
+    }
+}
+
+/// Largest file `feedback_loop.file` returns (renders and uploads are capped at 25 MB).
+const FILE_MAX: u64 = 25 * 1024 * 1024;
+
+/// Resolves a store path (relative to the site, `/…/site/img/x.png` from another install, or
+/// `uploads/…`) to a file inside `site`. Anything that escapes the site dir is refused.
+pub fn resolve_site_path(site: &std::path::Path, raw: &str) -> Result<std::path::PathBuf> {
+    let raw = raw.trim().trim_start_matches("./");
+    let rel = if raw.starts_with('/') {
+        // Absolute paths from an adopted or copied page: keep the part from `img/` or `uploads/`.
+        ["/img/", "/uploads/"]
+            .iter()
+            .find_map(|k| raw.rfind(k).map(|i| raw[i + 1..].to_string()))
+            .ok_or_else(|| anyhow!("forbidden: outside the site directory"))?
+    } else {
+        raw.to_string()
+    };
+    let site_c = site.canonicalize()?;
+    let full = site_c
+        .join(&rel)
+        .canonicalize()
+        .map_err(|_| anyhow!("no such file {rel}"))?;
+    if !full.starts_with(&site_c) || !full.is_file() {
+        bail!("forbidden: outside the site directory");
+    }
+    Ok(full)
+}
+
+fn read_site_file(site: &std::path::Path, raw: &str) -> Result<Value> {
+    let full = resolve_site_path(site, raw)?;
+    let size = std::fs::metadata(&full)?.len();
+    if size > FILE_MAX {
+        bail!("file too large");
+    }
+    let bytes = std::fs::read(&full)?;
+    let ext = full
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" | "log" | "md" => "text/plain",
+        "json" => "application/json",
+        _ => "application/octet-stream",
+    };
+    Ok(json!({
+        "mime": mime,
+        "size": size,
+        "dataBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+    }))
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::resolve_site_path;
+
+    #[test]
+    fn site_paths_resolve_and_escapes_are_refused() {
+        let d = std::env::temp_dir().join(format!("fl-f-{}", uuid::Uuid::new_v4().simple()));
+        let site = d.join("site");
+        std::fs::create_dir_all(site.join("img")).unwrap();
+        std::fs::write(site.join("img/a.png"), b"x").unwrap();
+        std::fs::write(d.join("secret"), b"x").unwrap();
+        assert!(resolve_site_path(&site, "img/a.png").is_ok());
+        assert!(resolve_site_path(&site, "/elsewhere/site/img/a.png").is_ok());
+        assert!(resolve_site_path(&site, "../secret").is_err());
+        assert!(resolve_site_path(&site, "/etc/passwd").is_err());
+        assert!(resolve_site_path(&site, "img/../../secret").is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

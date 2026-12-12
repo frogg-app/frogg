@@ -24,7 +24,10 @@ fn ask_slot() -> RwSignal<Option<super::util::Ask>> {
     if let Some(s) = ASK.with(|a| a.get()) {
         return s;
     }
-    let s = state::app_root().with(|| RwSignal::new(None));
+    // App-lifetime slot: the root owner must be forgotten, or dropping it disposes the signal.
+    let owner = state::app_root();
+    let s = owner.with(|| RwSignal::new(None));
+    std::mem::forget(owner);
     ASK.with(|a| a.set(Some(s)));
     s
 }

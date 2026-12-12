@@ -105,9 +105,10 @@ impl RailCtl {
 
     fn item_blur(self) {
         let g = Self::bump(self.blur_gen);
+        // The rail may unmount within the delay (a remount after a settings change).
         after(60, move || {
-            if self.blur_gen.get_value() == g {
-                self.focus.set(false);
+            if self.blur_gen.try_get_value() == Some(g) {
+                self.focus.try_set(false);
             }
         });
     }

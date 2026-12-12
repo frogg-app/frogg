@@ -126,19 +126,11 @@ fn download(src: &str, name: &str) {
         return;
     }
     let (src, name) = (src.to_owned(), name.to_owned());
-    let Some(c) = crate::state::get().conn.client() else {
-        return;
-    };
     spawn_local(async move {
         let rel = fl::site_rel(&src);
-        let (cwd, path) = if rel.starts_with('/') {
-            ("/".to_owned(), rel)
-        } else {
-            (f.site_dir(), rel)
-        };
-        match c.read_file(&cwd, &path, Some(MAX_BYTES)).await {
-            Ok(r) => {
-                let url = fl::blob_url(&r.bytes, &r.mime);
+        match fl::read_site_file(&rel).await {
+            Ok((bytes, mime)) => {
+                let url = fl::blob_url(&bytes, &mime);
                 if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
                     if let Ok(a) = doc.create_element("a") {
                         let _ = a.set_attribute("href", &url);

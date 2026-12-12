@@ -36,6 +36,8 @@ pub mod msg {
     pub const THREAD_APPROVE: &str = "feedback_loop.thread.approve";
     pub const ACTION_DECIDE: &str = "feedback_loop.action.decide";
     pub const UPLOAD: &str = "feedback_loop.upload";
+    /// Reads a render or upload from the site dir: `{path}` → `{mime, dataBase64, size}`.
+    pub const FILE: &str = "feedback_loop.file";
     pub const PEOPLE: &str = "feedback_loop.people";
     pub const WORKER_STATUS: &str = "feedback_loop.worker.status";
     pub const WORKER_RESTART: &str = "feedback_loop.worker.restart";
@@ -59,6 +61,7 @@ pub mod msg {
         THREAD_APPROVE,
         ACTION_DECIDE,
         UPLOAD,
+        FILE,
         PEOPLE,
         WORKER_STATUS,
         WORKER_RESTART,
@@ -69,6 +72,7 @@ pub mod msg {
         SUBSCRIBE,
         UNSUBSCRIBE,
         CONFIG_GET,
+        FILE,
         PEOPLE,
         WORKER_STATUS,
     ];
