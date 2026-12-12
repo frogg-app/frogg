@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import pino from "pino";
 import { generateKeyPair } from "@frogg/relay";
-import { createRelayRuntime } from "./relay-runtime.js";
+import { buildRelayConnectorUrl, createRelayRuntime } from "./relay-runtime.js";
 import { startRelayTransport, type RelayTransportController } from "./relay-transport.js";
 
 describe("RelayRuntime", () => {
@@ -161,5 +161,19 @@ describe("RelayRuntime", () => {
     });
     runtime.setEnabled(true);
     expect(starts).toEqual(["b.example.test:443"]);
+  });
+});
+
+describe("buildRelayConnectorUrl", () => {
+  test("builds the public connector URL only when relay is enabled", () => {
+    expect(
+      buildRelayConnectorUrl(
+        { enabled: true, publicEndpoint: "relay.frogg.app", publicUseTls: true },
+        "srv_1",
+      ),
+    ).toBe("https://relay.frogg.app/d/srv_1/mcp");
+    expect(
+      buildRelayConnectorUrl({ enabled: false, publicEndpoint: "r", publicUseTls: true }, "s"),
+    ).toBeNull();
   });
 });

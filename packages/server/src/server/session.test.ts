@@ -1867,6 +1867,54 @@ describe("daemon status + pairing RPC", () => {
     ]);
   });
 
+  test("daemon.connector.* routes to the connector control", async () => {
+    const messages: unknown[] = [];
+    const status = { enabled: false, url: null, clients: [], pendingConsents: [] };
+    const connector = {
+      getStatus: vi.fn(() => status),
+      setEnabled: vi.fn((enabled: boolean) => {
+        status.enabled = enabled;
+      }),
+      respondToConsent: vi.fn(() => false),
+      revokeClient: vi.fn(() => true),
+    };
+    const session = createSessionForTest({
+      messages,
+      froggHome: makeHome(),
+      daemonRuntimeConfig: { listen: null, getRelayConfig: () => null, connector },
+    });
+    await session.handleMessage({ type: "daemon.connector.get_status.request", requestId: "c1" });
+    await session.handleMessage({
+      type: "daemon.connector.update.request",
+      requestId: "c2",
+      change: { action: "set_enabled", enabled: true },
+    });
+    await session.handleMessage({
+      type: "daemon.connector.update.request",
+      requestId: "c3",
+      change: { action: "respond_consent", consentId: "x", approve: true },
+    });
+    expect(connector.setEnabled).toHaveBeenCalledWith(true);
+    expect(messages).toEqual([
+      {
+        type: "daemon.connector.get_status.response",
+        payload: { requestId: "c1", status, error: null },
+      },
+      {
+        type: "daemon.connector.update.response",
+        payload: { requestId: "c2", status, error: null },
+      },
+      {
+        type: "daemon.connector.update.response",
+        payload: {
+          requestId: "c3",
+          status,
+          error: "That connection request has expired or was already answered",
+        },
+      },
+    ]);
+  });
+
   test("daemon.get_pairing_offer.request returns an empty offer when relay is disabled", async () => {
     const messages: unknown[] = [];
     const session = createSessionForTest({

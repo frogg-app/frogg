@@ -64,6 +64,7 @@ describe("canonical CLI surface", () => {
       "claim",
       "claim-mode",
       "claim-status",
+      "connector",
       "pair",
       "reset-claim",
       "set-password",

@@ -2194,6 +2194,8 @@ export class VoiceAssistantWebSocketServer {
         messageOnBehalfOf: true,
         // COMPAT(securityPosture): added in v1.6.0, remove gate after 2027-09-24.
         ...this.securityPostureFeature(),
+        // COMPAT(claudeConnector): added in v1.6.14, remove gate after 2027-12-12.
+        ...(this.daemonRuntimeConfig?.connector ? { claudeConnector: true } : {}),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.

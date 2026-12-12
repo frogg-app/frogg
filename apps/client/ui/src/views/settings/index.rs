@@ -136,6 +136,9 @@ pub const ENTRIES: &[Entry] = &[
     // Host · Security
     e("security", "Listen address", "Set in config.json; takes effect after a restart", "network bind"),
     e("security", "Daemon password", "", "password auth"),
+    // Host · Claude connector
+    e("connector", "Allow Claude to connect", "Turning it off disconnects every client", "mcp remote duet claude.ai"),
+    e("connector", "Connector URL", "Paste into Claude: Settings → Connectors → Add custom connector", "mcp oauth"),
     // Host · Automation
     e("automation", "Archive sessions when their PR merges", "The worktree is kept; the session leaves the list", "auto archive merged"),
     e("automation", "Resume after a usage limit resets", "Sends the interrupted turn again", "auto resume"),

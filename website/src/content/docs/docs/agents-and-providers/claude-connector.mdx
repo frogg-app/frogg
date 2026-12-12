@@ -1,0 +1,75 @@
+---
+title: Claude connector
+description: Add Frogg to claude.ai, Claude Desktop or Claude Duet as a remote MCP connector, with OAuth consent from a paired device.
+sidebar:
+  order: 5
+---
+
+The Claude connector lets Claude reach your host as a remote MCP server. Claude can check on
+your agents, read your to-dos, and see what is waiting for you. With operate access it can also
+start agents, send prompts and answer approvals. Claude Duet uses the same connector.
+
+It is **off** by default. Only an owner device can turn it on, approve a connection or revoke one.
+
+## Turn it on
+
+- **App:** Settings → Host → **Claude connector** → **Allow Claude to connect**.
+- **CLI:** `frogg auth connector on`
+
+The page shows the **connector URL**. With the [relay](/docs/self-hosting/security/#relay) on, it is:
+
+```text
+https://<relay>/d/<serverId>/mcp
+```
+
+Without the relay, put your own HTTPS tunnel or reverse proxy in front of the daemon's local
+route, `http://<daemon>:9999/connector/mcp`.
+
+## Connect Claude
+
+1. In Claude, open **Settings → Connectors → Add custom connector** and paste the URL.
+2. Claude opens a Frogg page showing a code such as `K7QM-3XRP`.
+3. Approve that code from a paired device: **Settings → Claude connector → Connection requests**,
+   or `frogg auth connector approve K7QM-3XRP`. Choose **Read only** to grant less than Claude
+   asked for.
+4. The browser returns to Claude and the connector is ready.
+
+Only approve a code you can see in your own browser. Requests expire after 10 minutes.
+
+## Scopes
+
+| Scope     | Tools                                                                                                                                                           |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`    | `approvals_inbox`, `changes_since`, `list_agents`, `get_agent_status`, `get_agent_activity`, `list_pending_permissions`, `list_workspaces`, `list_providers`, `list_models`, `list_todos`, `get_todo` |
+| `operate` | Everything in `read`, plus `create_agent`, `send_agent_prompt`, `respond_to_permission`, `cancel_agent`, `create_todo`                                           |
+
+Read tools are annotated read-only. Operate tools are annotated destructive, so Claude asks before
+it calls them. Browser, terminal, workspace archive and plugin tools are never exposed.
+
+### Built for Duet
+
+- `approvals_inbox`: pending permission requests plus agents flagged as needing you.
+- `changes_since`: agents and to-dos that changed since a timestamp. Pass the returned `cursor`
+  on the next call to catch up with no gaps.
+
+## Manage connected clients
+
+- List: the settings page, or `frogg auth connector`.
+- Revoke one: **Revoke** on the page, or `frogg auth connector revoke <id>`.
+- Turn the connector off: all clients are disconnected and must be approved again.
+
+## How it works
+
+- OAuth 2.1 with PKCE (S256 only) and dynamic client registration. Public clients only.
+- Discovery: `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server` under the connector base URL, plus the RFC 8414
+  path-inserted forms.
+- Access tokens last an hour. Refresh tokens last 30 days and rotate on every use.
+- The daemon stores only token hashes, in `connector.json` in the Frogg home directory.
+- MCP runs stateless over Streamable HTTP with JSON responses.
+
+:::caution
+Connector traffic is not end-to-end encrypted. A public HTTPS URL means TLS ends at the relay,
+which forwards requests to your daemon over its control connection. Your app sessions through
+the relay stay end-to-end encrypted.
+:::

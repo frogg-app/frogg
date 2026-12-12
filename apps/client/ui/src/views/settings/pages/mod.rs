@@ -4,6 +4,7 @@ pub mod account_prefs;
 pub mod agents;
 pub mod app;
 pub mod ci;
+pub mod connector;
 pub mod context;
 pub mod design_previews;
 pub mod desktop;
@@ -51,6 +52,7 @@ pub fn body(page: &Page) -> AnyView {
         "context" => view! { <context::ContextCleanCut /> }.into_any(),
         "tools" => host_page(|| view! { <tools::ToolsPrompts /> }.into_any()),
         "security" => host_page(|| view! { <security::Security /> }.into_any()),
+        "connector" => host_page(|| view! { <connector::ClaudeConnector /> }.into_any()),
         "labels" => host_page(|| view! { <labels::SessionLabels /> }.into_any()),
         "onboarding" => view! { <app::GettingStarted /> }.into_any(),
         "privacy" => view! { <app::Privacy /> }.into_any(),

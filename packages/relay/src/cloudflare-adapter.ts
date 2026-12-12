@@ -18,6 +18,14 @@
  */
 
 import { createCutoverProxy } from "./cutover-proxy.js";
+import {
+  HTTP_TUNNEL_TIMEOUT_MS,
+  decodeTunnelResponse,
+  encodeTunnelRequest,
+  parseTunnelResponse,
+  resolveTunnelTarget,
+  type HttpTunnelResponseFrame,
+} from "./http-tunnel.js";
 import type { ConnectionRole, RelaySessionAttachment } from "./types.js";
 
 type RelayProtocolVersion = "1" | "2";
@@ -133,6 +141,7 @@ interface CFResponseInit extends ResponseInit {
 export class RelayDurableObject {
   private state: DurableObjectState;
   private pendingFrames = new Map<string, Array<string | ArrayBuffer>>();
+  private pendingHttp = new Map<string, (frame: HttpTunnelResponseFrame | null) => void>();
 
   constructor(state: DurableObjectState) {
     this.state = state;
@@ -231,7 +240,10 @@ export class RelayDurableObject {
       if (this.hasServerDataSocket(connectionId)) return;
 
       // First nudge: send a full sync list.
-      this.notifyControls({ type: "sync", connectionIds: this.listConnectedConnectionIds() });
+      this.notifyControls({
+        type: "sync",
+        connectionIds: this.listConnectedConnectionIds(),
+      });
 
       setTimeout(() => {
         if (!this.hasClientSocket(connectionId)) return;
@@ -357,7 +369,11 @@ export class RelayDurableObject {
     // - server-control: single per serverId
     // - server-data: single per connectionId
     // - client: many sockets per connectionId are allowed
-    this.closeExistingServerSockets({ isServerControl, isServerData, resolvedConnectionId });
+    this.closeExistingServerSockets({
+      isServerControl,
+      isServerData,
+      resolvedConnectionId,
+    });
 
     const [client, server] = this.createWebSocketPair();
 
@@ -392,7 +408,10 @@ export class RelayDurableObject {
     console.log(`[Relay DO] v2:${role}${roleSuffix} connected to session ${serverId}`);
 
     if (role === "client") {
-      this.notifyControls({ type: "connected", connectionId: resolvedConnectionId });
+      this.notifyControls({
+        type: "connected",
+        connectionId: resolvedConnectionId,
+      });
       this.nudgeOrResetControlForConnection(resolvedConnectionId);
     }
 
@@ -400,7 +419,10 @@ export class RelayDurableObject {
       // Send current connection list so the daemon can attach existing connections.
       try {
         server.send(
-          JSON.stringify({ type: "sync", connectionIds: this.listConnectedConnectionIds() }),
+          JSON.stringify({
+            type: "sync",
+            connectionIds: this.listConnectedConnectionIds(),
+          }),
         );
       } catch {
         // ignore
@@ -414,8 +436,49 @@ export class RelayDurableObject {
     return this.asSwitchingProtocolsResponse(client);
   }
 
+  /**
+   * Tunnel one HTTP request to the daemon over its control socket (Claude connector route).
+   * The DO stays awake while the request is pending, so the in-memory waiter map is safe.
+   */
+  private async fetchHttpTunnel(request: Request): Promise<Response> {
+    const target = resolveTunnelTarget(new URL(request.url));
+    if (!target) return new Response("Not found", { status: 404 });
+    const controls = this.state.getWebSockets("server-control");
+    if (controls.length === 0) {
+      return new Response(JSON.stringify({ error: "daemon_offline" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json", "Retry-After": "5" },
+      });
+    }
+    const id = `http_${crypto.randomUUID().replace(/-/g, "")}`;
+    const frame = await encodeTunnelRequest(request, target, id);
+    if (frame instanceof Response) return frame;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const response = new Promise<HttpTunnelResponseFrame | null>((resolve) => {
+      this.pendingHttp.set(id, resolve);
+      timer = setTimeout(() => this.pendingHttp.get(id)?.(null), HTTP_TUNNEL_TIMEOUT_MS);
+    }).finally(() => {
+      clearTimeout(timer);
+      this.pendingHttp.delete(id);
+    });
+    const text = JSON.stringify(frame);
+    for (const ws of controls) {
+      try {
+        ws.send(text);
+      } catch {
+        // another control socket may still deliver it; the timeout covers total failure
+      }
+    }
+    const result = await response;
+    if (!result) return new Response("Daemon did not respond", { status: 504 });
+    return decodeTunnelResponse(result);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.headers.get("X-Frogg-Relay-Http") === "1") {
+      return this.fetchHttpTunnel(request);
+    }
     const roleRaw = url.searchParams.get("role");
     const role = roleRaw === "server" || roleRaw === "client" ? roleRaw : null;
     const serverId = url.searchParams.get("serverId");
@@ -432,7 +495,9 @@ export class RelayDurableObject {
     }
 
     if (!version) {
-      return new Response("Invalid v parameter (expected 1 or 2)", { status: 400 });
+      return new Response("Invalid v parameter (expected 1 or 2)", {
+        status: 400,
+      });
     }
 
     if (version === LEGACY_RELAY_VERSION) {
@@ -471,8 +536,9 @@ export class RelayDurableObject {
     const role = getString(attachment, "role");
     const connectionId = getString(attachment, "connectionId");
     if (!connectionId) {
-      // Control channel: support simple app-level keepalive.
+      // Control channel: connector HTTP responses, plus simple app-level keepalive.
       if (typeof message === "string") {
+        if (message.includes('"http_response"') && this.resolveHttpResponse(message)) return;
         this.handleControlKeepalive(ws, message);
       }
       return;
@@ -505,6 +571,19 @@ export class RelayDurableObject {
     }
   }
 
+  private resolveHttpResponse(message: string): boolean {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      return false;
+    }
+    const frame = parseTunnelResponse(parsed);
+    if (!frame) return false;
+    this.pendingHttp.get(frame.id)?.(frame);
+    return true;
+  }
+
   /**
    * Called when a WebSocket closes (wakes from hibernation).
    */
@@ -518,7 +597,9 @@ export class RelayDurableObject {
     const connectionId = getString(attachment, "connectionId");
     const serverId = getString(attachment, "serverId");
     console.log(
-      `[Relay DO] v${version}:${role ?? "unknown"}${connectionId ? `(${connectionId})` : ""} disconnected from session ${serverId ?? "unknown"} (${code}: ${reason})`,
+      `[Relay DO] v${version}:${role ?? "unknown"}${
+        connectionId ? `(${connectionId})` : ""
+      } disconnected from session ${serverId ?? "unknown"} (${code}: ${reason})`,
     );
 
     if (version === LEGACY_RELAY_VERSION) {
@@ -587,6 +668,15 @@ export default {
       });
     }
 
+    // Claude connector: public HTTPS route into a daemon's OAuth + MCP endpoints.
+    const tunnelTarget = resolveTunnelTarget(url);
+    if (tunnelTarget) {
+      const id = env.RELAY.idFromName(`relay-v2:${tunnelTarget.serverId}`);
+      const headers = new Headers(request.headers);
+      headers.set("X-Frogg-Relay-Http", "1");
+      return env.RELAY.get(id).fetch(new Request(request, { headers }));
+    }
+
     // Relay endpoint
     if (url.pathname === "/ws") {
       const serverId = url.searchParams.get("serverId");
@@ -596,7 +686,9 @@ export default {
 
       const version = resolveRelayVersion(url.searchParams.get("v"));
       if (!version) {
-        return new Response("Invalid v parameter (expected 1 or 2)", { status: 400 });
+        return new Response("Invalid v parameter (expected 1 or 2)", {
+          status: 400,
+        });
       }
 
       // Route to a version-isolated Durable Object instance.

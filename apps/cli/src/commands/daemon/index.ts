@@ -9,6 +9,7 @@ import { runRestartCommand } from "./restart.js";
 import { runSetPasswordCommand } from "./set-password.js";
 import { runClaimModeCommand } from "./claim-mode.js";
 import { runTrustLanCommand } from "./trust-lan.js";
+import { runConnectorCommand } from "./connector.js";
 import { pairCommand } from "./pair.js";
 import { runDaemonReloadCommand } from "./reload.js";
 import { runClaimStatusCommand, runResetClaimCommand } from "./claim.js";
@@ -209,6 +210,17 @@ export function createAuthCommand(): Command {
   )
     .option("--home <path>", `${brand.name} home directory (default: ~/${brand.homeDir})`)
     .action(withOutput(runClaimModeCommand));
+
+  addJsonAndDaemonHostOptions(
+    auth
+      .command("connector")
+      .description(
+        "Claude connector (remote MCP): show status, turn it on|off, approve|deny a connection code, or revoke a connected client",
+      )
+      .argument("[action]", "status (default), on, off, approve, deny or revoke")
+      .argument("[arg]", "connection code for approve/deny, client id for revoke")
+      .option("--scope <scope>", "approve with read only instead of the requested scope"),
+  ).action(withOutput(runConnectorCommand));
 
   return auth;
 }
