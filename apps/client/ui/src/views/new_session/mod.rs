@@ -1894,6 +1894,7 @@ fn AgentFields(f: Form, phone: bool, extras_only: bool) -> impl IntoView {
 /// Provider, model, mode and thinking as compact chip selects in the prompt footer (wide layouts).
 #[component]
 fn AgentChips(f: Form) -> impl IntoView {
+    let accounts = Memo::new(move |_| f.entry().as_ref().and_then(account_choices));
     let providers = move || {
         opts(
             f.providers
@@ -1953,6 +1954,27 @@ fn AgentChips(f: Form) -> impl IntoView {
                 view! { <Select options=options value=opt_signal(f.provider) on_change=opt_set(f.provider) chip=true /> }.into_any()
             }}
         </div>
+        <Show when=move || accounts.with(Option::is_some)>
+            <div class="ns-chip-sel" title="Account">
+                {move || {
+                    let mut o = opts(accounts.get().map(|c| c.options).unwrap_or_default());
+                    let first = o.first().map(|x| x.value.clone()).unwrap_or_default();
+                    o.push(SelectOption::new(ADD_ACCOUNT, "Add or sign in to another account…"));
+                    let value = Signal::derive(move || f.account.get().unwrap_or_else(|| first.clone()));
+                    let on_change = Callback::new(move |v: String| {
+                        if v == ADD_ACCOUNT {
+                            let ui = crate::state::get().ui;
+                            ui.new_session_open.set(false);
+                            ui.set_tool(Tool::Settings);
+                            ui.open_settings(Some("accounts".to_owned()));
+                        } else {
+                            f.account.set(Some(v))
+                        }
+                    });
+                    view! { <Select options=o value=value on_change=on_change chip=true /> }
+                }}
+            </div>
+        </Show>
         <Show when=move || !models().is_empty()>
             <div class="ns-chip-sel model" title="Model">
                 {move || {
