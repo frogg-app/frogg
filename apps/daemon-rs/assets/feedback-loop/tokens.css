@@ -1,0 +1,65 @@
+/* Frogg FL design tokens: the single palette for the sign-in page (inlined by auth.mjs) and the review page. */
+:root{
+  color-scheme:dark;
+  /* surfaces, darkest to lightest */
+  --fl-bg:#0b1418;--fl-bg2:#0d1a1f;--fl-surface:#0f1d22;--fl-raise:#15282e;--fl-raise2:#1c333a;
+  --fl-line:rgba(127,217,230,.10);--fl-line2:rgba(127,217,230,.18);
+  --fl-wash:rgba(127,217,230,.03);--fl-wash2:rgba(127,217,230,.06);--fl-wash3:rgba(127,217,230,.10);
+  /* text tiers */
+  --fl-text:#eef8f9;--fl-muted:#9fbcc1;--fl-faint:#6b8a90;
+  /* brand */
+  --fl-blue-deep:#045b9d;--fl-blue:#0a78c9;--fl-cyan:#25b5c8;--fl-cyan-bright:#7fd9e6;
+  --fl-grad:linear-gradient(135deg,#0a78c9,#25b5c8);--fl-grad-hero:linear-gradient(150deg,#045b9d 0%,#0a78c9 45%,#25b5c8 100%);
+  --fl-on-grad:#ffffff;--fl-on-cyan:#04222b;
+  --fl-accent:var(--fl-cyan);--fl-accent-wash:rgba(37,181,200,.12);--fl-accent-wash2:rgba(37,181,200,.20);--fl-focus:rgba(37,181,200,.45);
+  --fl-glow:0 10px 26px -12px rgba(37,181,200,.7);
+  /* status */
+  --fl-st-open:#b7cdd1;--fl-st-progress:#f5b84a;--fl-st-review:#7fd9e6;--fl-st-done:#3fcf8e;--fl-st-failed:#f87171;--fl-st-noui:#a99cf8;
+  /* chat */
+  --fl-bub-reviewer:#0a6cb8;--fl-bub-reviewer-text:#f2f9ff;--fl-bub-agent:var(--fl-raise);--fl-bub-agent-name:#a99cf8;
+  --fl-backdrop:rgba(4,10,13,.78);
+}
+
+/* Controls: one definition for every button, chip, tab and input. Page CSS lives in @layer page, so these win. */
+:root{--fl-ctl-r:8px;--fl-ctl-sm:28px;--fl-ctl-md:32px;--fl-ctl-lg:36px;--fl-input-h:40px;--fl-input-r:10px;--fl-ctl-ease:.14s cubic-bezier(.2,.7,.2,1)}
+.fl-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--fl-ctl-md);padding:0 12px;border-radius:var(--fl-ctl-r);border:1px solid transparent;background:transparent;color:var(--fl-text);font:inherit;font-size:13px;font-weight:600;line-height:1;white-space:nowrap;text-decoration:none;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;box-shadow:none;transition:background var(--fl-ctl-ease),border-color var(--fl-ctl-ease),color var(--fl-ctl-ease),filter var(--fl-ctl-ease),transform var(--fl-ctl-ease)}
+.fl-btn:active:not(:disabled){transform:translateY(1px)}
+.fl-btn:focus-visible,.fl-chip:focus-visible,.fl-tab:focus-visible{outline:2px solid var(--fl-cyan-bright);outline-offset:2px}
+.fl-btn:disabled,.fl-btn[aria-disabled=true]{opacity:.45;cursor:default}
+.fl-sm{height:var(--fl-ctl-sm);padding:0 10px;font-size:12px}.fl-lg{height:var(--fl-ctl-lg);padding:0 14px;font-size:14px}
+.fl-icon{width:var(--fl-ctl-md);padding:0;color:var(--fl-muted)}.fl-icon.fl-sm{width:var(--fl-ctl-sm)}.fl-icon.fl-lg{width:var(--fl-ctl-lg)}
+.fl-icon:hover:not(:disabled){background:var(--fl-wash2);color:var(--fl-text)}
+.fl-secondary{background:var(--fl-raise);border-color:var(--fl-line2);color:var(--fl-text)}
+.fl-secondary:hover:not(:disabled){background:var(--fl-raise2);border-color:rgba(127,217,230,.26)}
+.fl-ghost{color:var(--fl-muted)}.fl-ghost:hover:not(:disabled){background:var(--fl-wash2);color:var(--fl-text)}
+.fl-primary{background:var(--fl-grad);color:var(--fl-on-grad);border-color:transparent}
+.fl-primary:hover:not(:disabled){filter:brightness(1.08)}
+.fl-chip,.fl-tab{box-sizing:border-box;display:inline-flex;align-items:center;gap:7px;height:var(--fl-ctl-md);padding:0 12px;border-radius:999px;border:1px solid var(--fl-line);background:transparent;color:var(--fl-muted);font:inherit;font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer;box-shadow:none;transition:background var(--fl-ctl-ease),border-color var(--fl-ctl-ease),color var(--fl-ctl-ease)}
+.fl-chip:hover,.fl-tab:hover{background:var(--fl-wash2);color:var(--fl-text)}
+.fl-chip.sel,.fl-tab.sel{background:var(--fl-cyan);border-color:var(--fl-cyan);color:var(--fl-on-cyan);font-weight:600}
+.fl-chip.sel b,.fl-chip.sel .dot{color:var(--fl-on-cyan)}.fl-chip.sel .dot{background:var(--fl-on-cyan)!important}
+.fl-tab{border:0;border-radius:var(--fl-ctl-r);height:var(--fl-ctl-sm);padding:0 12px}
+.fl-input{box-sizing:border-box;height:var(--fl-input-h);padding:0 12px;border-radius:var(--fl-input-r);border:1px solid var(--fl-line2);background:var(--fl-surface);color:var(--fl-text);font:inherit;font-size:14px;outline:none;box-shadow:none;transition:border-color var(--fl-ctl-ease),box-shadow var(--fl-ctl-ease)}
+textarea.fl-input{height:auto;min-height:var(--fl-input-h);padding:9px 12px;line-height:1.45}
+.fl-input::placeholder{color:var(--fl-faint)}
+.fl-input:focus{border-color:var(--fl-cyan);box-shadow:0 0 0 3px var(--fl-accent-wash2)}
+.fl-btn[hidden],.fl-chip[hidden],.fl-tab[hidden],.fl-input[hidden]{display:none!important}
+/* success: the one Approve action */
+.fl-success{background:var(--fl-st-done);color:#04261a;border-color:transparent}
+.fl-success:hover:not([aria-disabled=true]):not(:disabled){filter:brightness(1.07)}
+:root{--fl-st-todo:#8fb8ff}
+.fl-danger{background:var(--fl-st-failed);color:#2a0707;border-color:transparent}.fl-danger:hover:not(:disabled){filter:brightness(1.07)}
+/* agent working: rotating brand-gradient outline + soft pulse; static under reduced motion */
+@property --fl-a{syntax:'<angle>';inherits:false;initial-value:0deg}
+/* the host element must be positioned (the page does this for .item and .tk) */
+.fl-working::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1.5px;pointer-events:none;z-index:3;
+  background:conic-gradient(from var(--fl-a),#045b9d,#0a78c9 25%,#25b5c8 50%,#7fd9e6 62%,#0a78c9 80%,#045b9d);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
+  animation:fl-spin 4s linear infinite,fl-glow 2.4s ease-in-out infinite}
+@keyframes fl-spin{to{--fl-a:360deg}}
+@keyframes fl-glow{0%,100%{opacity:.75;filter:drop-shadow(0 0 0 rgba(37,181,200,0))}50%{opacity:1;filter:drop-shadow(0 0 6px rgba(37,181,200,.45))}}
+@media (prefers-reduced-motion:reduce){.fl-working::after{animation:none;opacity:.9}}
+.fl-wk{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--fl-cyan-bright);font-variant-numeric:tabular-nums;white-space:nowrap}
+.fl-wk::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--fl-cyan);box-shadow:0 0 0 0 rgba(37,181,200,.5);animation:fl-dot 1.6s ease-out infinite}
+@keyframes fl-dot{70%{box-shadow:0 0 0 6px rgba(37,181,200,0)}100%{box-shadow:0 0 0 0 rgba(37,181,200,0)}}
+@media (prefers-reduced-motion:reduce){.fl-wk::before{animation:none}}

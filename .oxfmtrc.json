@@ -18,6 +18,7 @@
     "**/*.gen.tsx",
     "**/generated/validation/*.aot.ts",
     "**/protocol/generated/*.schema.json",
-    "**/protocol/generated/text-match-fixtures.json"
+    "**/protocol/generated/text-match-fixtures.json",
+    "apps/daemon-rs/assets/**"
   ]
 }

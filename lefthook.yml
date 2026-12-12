@@ -7,6 +7,7 @@ pre-commit:
       glob: "*.{css,js,json,jsonc,jsx,md,mjs,mts,cjs,ts,tsx,yaml,yml}"
       exclude:
         - "package-lock.json"
+        - "apps/daemon-rs/assets/**"
         - "**/package-lock.json"
         - "website/**"
       run: npm run format:files -- {staged_files}
@@ -20,6 +21,7 @@ pre-commit:
       exclude:
         - "website/**"
         - "design-exploration/**"
+        - "apps/daemon-rs/assets/**"
       run: npm run lint -- {staged_files}
     - name: plugin scaffold
       glob: "{templates/plugin/**,apps/cli/scripts/generate-plugin-scaffold.mjs}"

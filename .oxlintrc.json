@@ -7,7 +7,8 @@
     ".dev/**",
     "packages/protocol/src/generated/**",
     "website/**",
-    "design-exploration/**"
+    "design-exploration/**",
+    "apps/daemon-rs/assets/**"
   ],
   "plugins": ["react", "react-perf", "unicorn", "typescript", "oxc", "import", "promise"],
   "categories": {
