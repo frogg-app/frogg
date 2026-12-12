@@ -121,3 +121,5 @@ proj.state.working = {n} trabalhando
 proj.terminals_n = {n} terminais
 proj.terminals_one = {n} terminal
 proj.untitled = Sem título
+hosts.add = Adicionar um host
+hosts.add_sub = Conecte-se a um daemon novo ou existente

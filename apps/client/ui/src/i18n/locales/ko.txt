@@ -121,3 +121,5 @@ proj.state.working = {n}개 작업 중
 proj.terminals_n = 터미널 {n}개
 proj.terminals_one = 터미널 {n}개
 proj.untitled = 제목 없음
+hosts.add = 호스트 추가
+hosts.add_sub = 새 데몬 또는 기존 데몬에 연결

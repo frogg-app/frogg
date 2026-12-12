@@ -92,11 +92,6 @@ fn HostList() -> impl IntoView {
     view! {
         <PanelHead title="Hosts">
             <div class="ph-acts">
-                {crate::native::ssh::available().then(|| view! {
-                    <button class="icon-btn" aria-label="Deploy to host" on:click=move |_| open_deploy(None)>
-                        <Icon ico=Ico::Upload size=15.0 />
-                    </button>
-                })}
                 <Show when=move || online.get()>
                     <button class="icon-btn" aria-label="Pair a device" on:click=move |_| hv.open(HostDialog::PairDevice)>
                         <Icon ico=Ico::QrCode size=15.0 />
@@ -121,19 +116,10 @@ fn HostList() -> impl IntoView {
             <button class="hosts-add" on:click=move |_| open_add_host(false)>
                 <Icon ico=Ico::Plus size=14.0 class="cyan2" />
                 <span class="hosts-add-text">
-                    <span class="hosts-add-t">"Add a host"</span>
-                    <span class="hosts-sub">"Enter an address or paste a pairing link"</span>
+                    <span class="hosts-add-t">{move || crate::i18n::t("hosts.add")}</span>
+                    <span class="hosts-sub">{move || crate::i18n::t("hosts.add_sub")}</span>
                 </span>
             </button>
-            {crate::native::ssh::available().then(|| view! {
-                <button class="hosts-add" on:click=move |_| open_deploy(None)>
-                    <Icon ico=Ico::Upload size=14.0 class="cyan2" />
-                    <span class="hosts-add-text">
-                        <span class="hosts-add-t">"Deploy to host"</span>
-                        <span class="hosts-sub">"Install the daemon over SSH and authorize this app"</span>
-                    </span>
-                </button>
-            })}
         </div>
     }
 }
