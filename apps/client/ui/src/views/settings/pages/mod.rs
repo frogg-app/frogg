@@ -8,6 +8,7 @@ pub mod context;
 pub mod design_previews;
 pub mod desktop;
 pub mod developer;
+pub mod feedback_loop;
 pub mod host;
 pub mod labels;
 pub mod metadata;
@@ -64,6 +65,7 @@ pub fn body(page: &Page) -> AnyView {
         "ci" => view! { <ci::Ci /> }.into_any(),
         "metadata" => view! { <metadata::Metadata /> }.into_any(),
         "plugins" => host_page(|| view! { <plugins::Plugins /> }.into_any()),
+        "feedback-loop" => host_page(|| view! { <feedback_loop::FeedbackLoop /> }.into_any()),
         "developer" => host_page(|| view! { <developer::Developer /> }.into_any()),
         _ => view! { <span class="t-label">"not built yet"</span> }.into_any(),
     }

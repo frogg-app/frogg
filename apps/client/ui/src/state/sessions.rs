@@ -63,6 +63,9 @@ pub struct ListPrefs {
     pub collapsed_projects: Vec<String>,
     /// Plugin-created sessions: "group" (own section, the default) | "hide" | "inline".
     pub plugins: String,
+    /// Hide the Feedback Loop plugin's per-ticket agents (on by default; they are many).
+    #[serde(rename = "hideFl")]
+    pub hide_fl: bool,
 }
 
 impl Default for ListPrefs {
@@ -78,6 +81,7 @@ impl Default for ListPrefs {
             collapsed_hosts: Vec::new(),
             collapsed_projects: Vec::new(),
             plugins: "group".into(),
+            hide_fl: true,
         }
     }
 }

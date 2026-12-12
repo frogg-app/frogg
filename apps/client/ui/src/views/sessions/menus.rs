@@ -453,6 +453,13 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.plugins = v))
                 />
             </div>
+            <div class="pop-line">
+                <span>{move || crate::i18n::t("fl.hide_sessions")}</span>
+                <Toggle
+                    value=Signal::derive(move || l.prefs.with(|p| p.hide_fl))
+                    on_change=Callback::new(move |v| l.prefs.update(|p| p.hide_fl = v))
+                />
+            </div>
             <MenuHead text="Show" class="pop-head" />
             <div class="show-chips">
                 {shows

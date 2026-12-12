@@ -162,6 +162,13 @@ pub const ENTRIES: &[Entry] = &[
     e("metadata", "Commit messages", "", "generated text instructions"),
     e("metadata", "Pull requests", "", "generated text instructions pr"),
     // App
+    e("feedback-loop", "Enabled", "Run the review board, worker and agents on this host", "feedback loop fl review"),
+    e("feedback-loop", "Repository", "Where ticket agents work", "repo cwd worktree"),
+    e("feedback-loop", "Model", "Model for ticket agents", "agent model provider"),
+    e("feedback-loop", "Repository on GitHub", "Open issues become tickets", "github gh sync issues"),
+    e("feedback-loop", "Auto-archive after", "Done tickets move to the Archive", "archive days"),
+    e("feedback-loop", "Public review page", "Serve the reviewer page for people without Frogg", "public page passphrase"),
+    e("feedback-loop", "Hide Feedback Loop sessions", "Ticket agents stay out of the session list", "hide fl sessions list"),
     e("plugins", "Live dev servers", "Adds a Dev server button to each session", "plugin dev server"),
     e("onboarding", "Start over", "Back to the first question; your answers are kept", "walkthrough restart"),
     e("onboarding", "How much to explain", "", "walkthrough"),
