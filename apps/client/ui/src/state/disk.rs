@@ -402,8 +402,9 @@ pub struct Rect {
     pub h: f64,
 }
 
-/// Squarified treemap: lays `values` into `r` in the order given (callers sort largest first,
-/// which keeps aspect ratios near 1:1). Returns one rect per input index; zero values get an empty rect.
+/// Ordered split treemap: keeps `values` in the order given, recursively splitting the list where
+/// the two halves' weights are closest and cutting the box across its longer side, so blocks stay
+/// near 1:1 without a big-to-small spiral. One rect per input index; zero values get an empty rect.
 pub fn squarify(values: &[f64], r: Rect) -> Vec<Rect> {
     let mut out = vec![
         Rect {
@@ -414,69 +415,54 @@ pub fn squarify(values: &[f64], r: Rect) -> Vec<Rect> {
         };
         values.len()
     ];
-    let total: f64 = values.iter().filter(|v| **v > 0.0).sum();
-    if total <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
+    let order: Vec<usize> = (0..values.len()).filter(|i| values[*i] > 0.0).collect();
+    if order.is_empty() || r.w <= 0.0 || r.h <= 0.0 {
         return out;
     }
-    let order: Vec<usize> = (0..values.len()).filter(|i| values[*i] > 0.0).collect();
-    let scale = r.w * r.h / total;
-    let area = |i: usize| values[i] * scale;
-    let mut rest = r;
-    let mut i = 0;
-    while i < order.len() {
-        let side = rest.w.min(rest.h);
-        let worst = |row: &[usize]| {
-            let s: f64 = row.iter().map(|j| area(*j)).sum();
-            let mx = row.iter().map(|j| area(*j)).fold(0.0, f64::max);
-            let mn = row.iter().map(|j| area(*j)).fold(f64::INFINITY, f64::min);
-            ((side * side * mx) / (s * s)).max((s * s) / (side * side * mn))
-        };
-        let mut end = i + 1;
-        while end < order.len() && worst(&order[i..=end]) <= worst(&order[i..end]) {
-            end += 1;
+    fn split(values: &[f64], idx: &[usize], r: Rect, out: &mut [Rect]) {
+        if idx.len() == 1 {
+            out[idx[0]] = r;
+            return;
         }
-        let row = &order[i..end];
-        let s: f64 = row.iter().map(|j| area(*j)).sum();
-        if rest.w >= rest.h {
-            // Column on the left.
-            let cw = if rest.h > 0.0 { s / rest.h } else { 0.0 };
-            let mut y = rest.y;
-            for j in row {
-                let h = if cw > 0.0 { area(*j) / cw } else { 0.0 };
-                out[*j] = Rect {
-                    x: rest.x,
-                    y,
-                    w: cw,
-                    h,
-                };
-                y += h;
+        let total: f64 = idx.iter().map(|i| values[*i]).sum();
+        let mut acc = 0.0;
+        let mut cut = 1;
+        let mut best = f64::INFINITY;
+        for (n, i) in idx[..idx.len() - 1].iter().enumerate() {
+            acc += values[*i];
+            let d = (total / 2.0 - acc).abs();
+            if d < best {
+                best = d;
+                cut = n + 1;
             }
-            rest = Rect {
-                x: rest.x + cw,
-                w: (rest.w - cw).max(0.0),
-                ..rest
-            };
+        }
+        let left: f64 = idx[..cut].iter().map(|i| values[*i]).sum();
+        let f = if total > 0.0 { left / total } else { 0.5 };
+        let (a, b) = if r.w >= r.h {
+            let w = r.w * f;
+            (
+                Rect { w, ..r },
+                Rect {
+                    x: r.x + w,
+                    w: r.w - w,
+                    ..r
+                },
+            )
         } else {
-            let rh = if rest.w > 0.0 { s / rest.w } else { 0.0 };
-            let mut x = rest.x;
-            for j in row {
-                let w = if rh > 0.0 { area(*j) / rh } else { 0.0 };
-                out[*j] = Rect {
-                    x,
-                    y: rest.y,
-                    w,
-                    h: rh,
-                };
-                x += w;
-            }
-            rest = Rect {
-                y: rest.y + rh,
-                h: (rest.h - rh).max(0.0),
-                ..rest
-            };
-        }
-        i = end;
+            let h = r.h * f;
+            (
+                Rect { h, ..r },
+                Rect {
+                    y: r.y + h,
+                    h: r.h - h,
+                    ..r
+                },
+            )
+        };
+        split(values, &idx[..cut], a, out);
+        split(values, &idx[cut..], b, out);
     }
+    split(values, &order, r, &mut out);
     out
 }
 
@@ -660,12 +646,8 @@ pub fn layout(nodes: &[Node], w: f64, h: f64, zoom: Option<&str>) -> Vec<Block> 
             .copied()
             .filter(|k| value(t, *k) > 0.0)
             .collect();
-        // Largest first so squarify can keep blocks near 1:1; name breaks ties for stability.
-        kids.sort_by(|a, b| {
-            value(t, *b)
-                .total_cmp(&value(t, *a))
-                .then_with(|| t[*a].label.to_lowercase().cmp(&t[*b].label.to_lowercase()))
-        });
+        // Name order: sizes stay mixed across the map instead of spiralling big-to-small.
+        kids.sort_by_cached_key(|k| t[*k].label.to_lowercase());
         let frame = !kids.is_empty() && r.w > 46.0 && r.h > 40.0 && d < 5;
         if d > 0 {
             out.push(Block {
@@ -1356,6 +1338,24 @@ mod tests {
             path: None,
             bytes,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn squarify_keeps_blocks_squarish() {
+        let vals = [2.8, 17.0, 0.6, 9.9, 4.8, 2.8, 8.1, 1.4, 5.5, 3.6, 16.0, 2.0];
+        let rs = squarify(
+            &vals,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1200.0,
+                h: 900.0,
+            },
+        );
+        for r in rs {
+            let a = r.w.max(r.h) / r.w.min(r.h);
+            assert!(a < 6.0, "aspect {a}");
         }
     }
 
