@@ -319,6 +319,8 @@ const MATERIAL_CSS: &str = r#"
 :root[data-theme^="material"] .ri.on .ri-label { color: var(--on-accent-container); }
 :root[data-theme^="material"] .rail-glide { width: 3px; border-radius: 0 3px 3px 0; }
 :root[data-theme^="material"] .sheet.phone { box-shadow: var(--elev-3); }
+/* The running-work strip hangs off the header: square top, rounded bottom. */
+:root[data-theme^="material"] .subwork { --cut-r: 0 0 var(--r-card) var(--r-card); border-radius: 0 0 var(--r-card) var(--r-card); }
 /* State layers: hover 8%, press 12% of the content colour, over whatever fill a control has. */
 :root[data-theme^="material"] .btn { overflow: hidden; }
 :root[data-theme^="material"] .btn:not(.cut-stroke)::after {
