@@ -439,7 +439,7 @@ fn UserMessage(
 }
 
 /// The user's own turn: plain text (line breaks kept), right-aligned, cyan edge (a dashed outline with a
-/// "Queued" tag, while it waits for the agent to pick it up). Images written
+/// "Steering…" tag, while it waits for the agent to pick it up). Images written
 /// into the text as markdown render inline (host files through `HostImage`); what this device attached shows under the text,
 /// pictures first, the rest (and pictures after a reload) as name chips.
 #[component]
@@ -465,8 +465,8 @@ fn UserBubble(
     view! {
         <div class="tl-user m-enter" class:wide=wide class:queued=move || queued.get()>
             {move || queued.get().then(|| view! {
-                <span class="tl-user-queued t-mono" title="Sent while the agent works; it reads this at its next step">
-                    "Queued"
+                <span class="tl-user-queued t-mono" title="Steered into the running turn; the agent reads it before its next tool call">
+                    "Steering…"
                 </span>
             })}
             {move || {
