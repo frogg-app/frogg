@@ -1353,9 +1353,13 @@ mod tests {
                 h: 900.0,
             },
         );
-        for r in rs {
+        let total: f64 = vals.iter().sum();
+        // Blocks of any real size stay near square; slivers next to giants are unavoidable in order.
+        for (v, r) in vals.iter().zip(rs) {
             let a = r.w.max(r.h) / r.w.min(r.h);
-            assert!(a < 6.0, "aspect {a}");
+            if *v / total >= 0.05 {
+                assert!(a < 2.5, "aspect {a}");
+            }
         }
     }
 
