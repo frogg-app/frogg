@@ -174,7 +174,9 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
-import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
+import { buildRelayConnectorUrl, createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
+import { ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
+import { createConnectorMcpServer } from "./connector/connector-mcp-server.js";
 import type { PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
@@ -939,6 +941,7 @@ export async function createFroggDaemon(
     logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
   });
   let relayRuntime: RelayRuntime | null = null;
+  let connectorService: ConnectorService | null = null;
 
   const staticDir = config.staticDir;
   const downloadTokenTtlMs = config.downloadTokenTtlMs ?? 60000;
@@ -1133,6 +1136,50 @@ export async function createFroggDaemon(
     }
     next();
   });
+
+  // Claude connector (remote MCP + OAuth 2.1). Does its own OAuth bearer auth, so it is mounted
+  // before the daemon bearer middleware. Disabled (404) until switched on in settings. The relay
+  // tunnels the same handler at https://<relay>/d/<serverId>; this local route serves tunnels and
+  // reverse proxies pointed straight at the daemon.
+  const serveLocalConnector: express.RequestHandler = (req, res) => {
+    void (async () => {
+      const service = connectorService;
+      if (!service) {
+        res.status(503).json({ error: "Connector is starting" });
+        return;
+      }
+      const origin = `${req.protocol}://${req.get("host") ?? "localhost"}`;
+      const baseUrl = `${origin}${LOCAL_CONNECTOR_PREFIX}`;
+      const wellKnown = /^\/\.well-known\/([a-z-]+)\/connector(\/.*)?$/.exec(req.path);
+      const connectorPath = wellKnown
+        ? `/.well-known/${wellKnown[1]}${wellKnown[2] ?? ""}`
+        : req.path.slice(LOCAL_CONNECTOR_PREFIX.length) || "/";
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(key, value);
+      }
+      const body =
+        Buffer.isBuffer(req.body) && req.body.length > 0 ? new Uint8Array(req.body) : undefined;
+      const response = await service.handle(
+        new Request(`${origin}${req.originalUrl}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+        }),
+        baseUrl,
+        connectorPath,
+      );
+      res.status(response.status);
+      response.headers.forEach((value, key) => res.setHeader(key, value));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    })().catch((err: unknown) => {
+      logger.error({ err }, "Connector request failed");
+      if (!res.headersSent) res.status(500).json({ error: "server_error" });
+    });
+  };
+  const connectorRaw = express.raw({ type: () => true, limit: "1mb" });
+  app.all(`${LOCAL_CONNECTOR_PREFIX}/*`, connectorRaw, serveLocalConnector);
+  app.get(/^\/\.well-known\/oauth-[a-z-]+\/connector(\/.*)?$/, serveLocalConnector);
 
   // Local, harmless, and token-gated; deliberately skips daemon auth.
   app.post(
@@ -2029,6 +2076,39 @@ export async function createFroggDaemon(
   agentManager.setFroggToolsEnabled(config.mcpInjectIntoAgents !== false);
   setAgentProviderToolsEnabled(config.mcpEnabled !== false && config.mcpInjectIntoAgents !== false);
 
+  connectorService = new ConnectorService({
+    froggHome: config.froggHome,
+    getPublicUrl: () =>
+      relayRuntime?.getConnectorUrl() ??
+      buildRelayConnectorUrl(
+        {
+          enabled: daemonConfigStore.get().relay?.enabled ?? false,
+          publicEndpoint: config.relayPublicEndpoint ?? "",
+          publicUseTls: config.relayPublicUseTls ?? true,
+        },
+        serverId,
+      ),
+    // A connector client is not an agent: no caller id, so no cwd/mode inheritance, and the
+    // connector toolset never includes browser or terminal tools.
+    createMcpServer: async (grant) =>
+      createConnectorMcpServer({
+        catalog: await createFroggToolCatalog(createAgentToolHostDependencies({})),
+        scopes: grant.scopes,
+        version: daemonVersion,
+        todoHost: {
+          todos: projectTodoService,
+          listProjects: async () =>
+            (await projectRegistry.list())
+              .filter((project) => !project.archivedAt)
+              .map((project) => ({
+                projectId: project.projectId,
+                displayName: project.displayName,
+              })),
+        },
+      }),
+    onError: (err) => logger.error({ err }, "Connector request failed"),
+  });
+
   let mcpEnabled = config.mcpEnabled ?? true;
   let agentMcpBaseUrl: string | null = null;
   {
@@ -2720,6 +2800,10 @@ export async function createFroggDaemon(
               },
               serverId,
               daemonKeyPair: daemonKeyPair.keyPair,
+              handleHttpRequest: (frame) => {
+                if (!connectorService) throw new Error("Connector is not ready");
+                return connectorService.handleRelayFrame(frame);
+              },
             });
             daemonConfigStore.onFieldChange("relay.enabled", (value) => {
               relayRuntime?.setEnabled(value === true);
