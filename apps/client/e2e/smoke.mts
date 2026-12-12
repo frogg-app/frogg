@@ -262,8 +262,12 @@ async function sessionRow(page: Page, title: string) {
     if (await toggle.count()) await toggle.first().click();
   }
   await row.first().waitFor({ timeout: STEP_TIMEOUT });
-  // A long list can leave the row below the fold of its scroller.
-  await row.first().scrollIntoViewIfNeeded();
+  // A long list can leave the row below the fold of its scroller. The list re-lays out when
+  // projects load, replacing the row mid-scroll once; the locator finds the new one.
+  await row
+    .first()
+    .scrollIntoViewIfNeeded()
+    .catch(() => row.first().scrollIntoViewIfNeeded());
   return row.first();
 }
 
@@ -610,6 +614,35 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
   }
 }
 
+/** Archives `title` from its row menu: the row leaves the list and the menu still works. */
+async function archive(page: Page, url: string, title: string) {
+  await step(page, "archive from row menu", async () => {
+    await page.goto(url);
+    await page.mouse.move(900, 700);
+    // A fresh locator, not `sessionRow`: the list re-lays out once projects load, replacing the row.
+    await page.locator(".srow2").filter({ hasText: title }).first().click({ button: "right" });
+    await page.getByText("Archive session…", { exact: true }).click();
+    await page
+      .locator(".sheet-actions")
+      .getByRole("button", { name: "Archive", exact: true })
+      .click();
+    await page
+      .locator(".srow2")
+      .filter({ hasText: title })
+      .first()
+      .waitFor({ state: "detached", timeout: STEP_TIMEOUT });
+    await page
+      .locator(".menu.pop")
+      .filter({ visible: true })
+      .first()
+      .waitFor({ state: "detached", timeout: STEP_TIMEOUT });
+    // The list's menus still open afterwards (the pointer leaves the rail first).
+    await page.mouse.move(900, 700);
+    await page.locator(".slist-scope").first().click();
+    await page.getByText("Manage projects…", { exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+  });
+}
+
 /** Picks `option` in the `index`th select of the new-session row labelled `label`. */
 // Desktop new-session pickers are chips under the prompt, each titled by what it picks.
 async function chip(page: Page, title: string, option: string) {
@@ -777,6 +810,16 @@ try {
     watch(phonePage);
     await phone(phonePage, url, title);
     await phoneCtx.close();
+    // Last, since it removes the session: archive it from the row's context menu (#219).
+    const archCtx = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      storageState: state,
+    });
+    await archCtx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    const archPage = await archCtx.newPage();
+    watch(archPage);
+    await archive(archPage, url, title);
+    await archCtx.close();
   } finally {
     await browser.close();
   }

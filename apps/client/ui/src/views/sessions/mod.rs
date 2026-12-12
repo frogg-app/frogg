@@ -829,7 +829,9 @@ pub fn SessionList() -> impl IntoView {
                     Body::List => {}
                 }
                 // Separate-by-host rebuilds only when the layout changes, not on every agent tick:
-                // rows read their live state from `m` themselves.
+                // rows read their live state from `m` themselves. Read `shape` with `with`, not
+                // `track`: tracking an unread memo never subscribes, so the sections froze at their
+                // first layout and an archived row stayed in the list (#219).
                 let shape = Memo::new(move |_| m.with(|m| m.sections.as_ref().map(|secs| secs.iter().map(section_key).collect::<Vec<_>>())));
                 view! {
                     <Show when=move || !chats()>
@@ -868,7 +870,7 @@ pub fn SessionList() -> impl IntoView {
                         {move || crate::state::keymap::hint(crate::state::keymap::Action::FilterSessions).map(|k| view! { <span class="t-mono kbd">{k}</span> })}
                     </div>
                     <div class="panel-scroll" node_ref=scroll>
-                        {move || match { shape.track(); m.with_untracked(|m| m.sections.clone()) } {
+                        {move || match { shape.with(|_| ()); m.with_untracked(|m| m.sections.clone()) } {
                             Some(secs) => { let n = secs.len(); view! {
                                 <AttentionView m=m on_menu=on_menu />
                                 // `data-n`: the Tech look hides the header of a lone host section.
