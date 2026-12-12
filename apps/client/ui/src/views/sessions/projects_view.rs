@@ -33,6 +33,33 @@ struct Card {
     last: Option<String>,
 }
 
+/// The Projects tool: the cards, or one project's own view when a card was opened.
+#[component]
+pub fn ProjectsTool() -> impl IntoView {
+    let ui = crate::state::get().ui;
+    let open = Memo::new(move |_| ui.project_view.get());
+    move || match open.get() {
+        Some(id) => view! {
+            <div class="fill pj-view">
+                <div class="pj-view-bar">
+                    <button
+                        class="icon-btn"
+                        aria-label=move || tr("tool.projects")
+                        title=move || tr("tool.projects")
+                        on:click=move |_| ui.project_view.set(None)
+                    >
+                        <Icon ico=Ico::ArrowLeft size=15.0 />
+                    </button>
+                    <span class="t-label">{move || tr("tool.projects")}</span>
+                </div>
+                <super::project_home::ProjectHome id=id />
+            </div>
+        }
+        .into_any(),
+        None => view! { <ProjectsPanel /> }.into_any(),
+    }
+}
+
 #[component]
 pub fn ProjectsPanel() -> impl IntoView {
     let app = crate::state::get();
@@ -221,7 +248,7 @@ fn ProjectCard(card: Card, index: usize, host: Signal<String>) -> impl IntoView 
     let go = move |a: Act| run(a, &p.get_value());
     let at = RwSignal::new(None::<At>);
     let entries = Signal::derive(move || project_sheets::project_menu(&p.get_value(), false));
-    let open = move |_| app.ui.open_project(p.get_value().project_id);
+    let open = move |_| app.ui.open_project_view(p.get_value().project_id);
     let name = card.project.name();
     let path = paths::tilde(&card.project.project_root_path);
     let state = if card.needs {

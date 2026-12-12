@@ -32,6 +32,7 @@ pub fn App() -> impl IntoView {
     });
     keys::install();
     crate::shell::back::install();
+    crate::shell::nav_history::install();
     crate::shell::keyboard::install();
     app.conn.start();
     state::background::install(app.conn, app.prefs);

@@ -121,6 +121,10 @@ fn go_back(app: AppState) -> bool {
         send_escape();
         return true;
     }
+    if ui.tool.get_untracked() == Tool::Projects && ui.project_view.get_untracked().is_some() {
+        ui.project_view.set(None);
+        return true;
+    }
     if !app.viewport.phone() {
         // Wide layouts: back leaves the tool, then closes the open session.
         if ui.tool.get_untracked() != Tool::Sessions {

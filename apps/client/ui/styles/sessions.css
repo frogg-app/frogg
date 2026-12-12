@@ -1980,3 +1980,17 @@ button.phome-card:hover {
   cursor: pointer;
   user-select: none;
 }
+
+/* A project opened from the Projects tool: a thin way back over the project's home. */
+.pj-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg2);
+}
+.pj-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 0;
+}
