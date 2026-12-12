@@ -121,6 +121,8 @@ pub struct Ui {
     pub pair_link: RwSignal<Option<String>>,
     /// CI run open in the PRs tool (owned by the panels stream; here so the shell can route it).
     pub open_run: RwSignal<Option<String>>,
+    /// The project the Projects tool shows as its own view instead of the cards.
+    pub project_view: RwSignal<Option<String>>,
 }
 
 impl Ui {
@@ -145,6 +147,7 @@ impl Ui {
             host_sheet_open: RwSignal::new(false),
             pair_link: RwSignal::new(None),
             open_run: RwSignal::new(None),
+            project_view: RwSignal::new(None),
         }
     }
 
@@ -155,6 +158,9 @@ impl Ui {
 
     /// Opens a session's own conversation from its row: selects it and clears sub-work details.
     pub fn open_chat(&self, id: String) {
+        if !self.tool.get_untracked().is_chat_tool() {
+            self.tool.set(Tool::Sessions);
+        }
         self.select(Some(id));
         self.reopened.update(|n| *n += 1);
     }
@@ -176,6 +182,9 @@ impl Ui {
     }
 
     pub fn open_session_terminal(&self, id: Option<String>) {
+        if id.is_some() && self.tool.get_untracked() != Tool::Sessions {
+            self.tool.set(Tool::Sessions);
+        }
         self.sessions_pane.set(if id.is_some() {
             SessionsPane::Terminal
         } else {
@@ -216,6 +225,16 @@ impl Ui {
         self.select(None);
     }
 
+    /// Opens a project's own view in the Projects tool (its sessions, terminals, branch and
+    /// actions). Focuses the project too, so its tools follow the project's root.
+    pub fn open_project_view(&self, id: String) {
+        crate::state::sessions::get().scope.set(id.clone());
+        self.selected.set(None);
+        self.project_view.set(Some(id));
+        self.tool.set(Tool::Projects);
+        self.list_open.set(false);
+    }
+
     /// New session, starting on this project.
     pub fn new_session_in(&self, project_id: String) {
         self.new_session_project.set(Some(project_id));
@@ -242,5 +261,6 @@ impl Ui {
         self.file_path.set(None);
         self.list_open.set(false);
         self.open_run.set(None);
+        self.project_view.set(None);
     }
 }

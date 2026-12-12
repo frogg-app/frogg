@@ -24,6 +24,7 @@ pub mod keymap;
 pub mod look;
 pub mod merge_offer;
 pub mod modes;
+pub mod nav_history;
 pub mod notify;
 pub mod onboarding;
 pub mod pairing;
