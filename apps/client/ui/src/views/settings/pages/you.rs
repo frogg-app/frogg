@@ -276,7 +276,7 @@ fn ThemeSettings() -> impl IntoView {
     let current = Memo::new(move |_| {
         let id = theme.choice.with(|c| c.id.clone());
         if id.is_empty() {
-            "material".to_owned()
+            crate::theme::themes::DEFAULT_THEME_ID.to_owned()
         } else {
             id
         }

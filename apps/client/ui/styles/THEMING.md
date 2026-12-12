@@ -224,6 +224,11 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
   `extends` theme's layouts.
 - Theme CSS is trusted like the plugin itself: it can restyle anything and load `url()`s.
 
+## Default theme
+
+`DEFAULT_THEME_ID` is `clean` for fresh settings. `theme::read_stored` pins `material` for an
+install with saved prefs or hosts but no stored theme (it was on the old default).
+
 ## Session list (#217)
 
 Three component variants, set by a theme's `look.components` (plugins: `components`) and
