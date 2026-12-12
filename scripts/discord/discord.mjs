@@ -39,6 +39,7 @@ import {
   writeFileSync,
   mkdirSync,
   existsSync,
+  realpathSync,
   rmSync,
   renameSync,
   statSync,
@@ -1346,18 +1347,24 @@ function commit(j, agentId) {
   });
 }
 
+// Install root of the frogg-next launcher on PATH (<root>/bin/frogg-next, through symlinks).
+function froggNextRoot() {
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    const bin = join(dir, "frogg-next");
+    if (existsSync(bin)) return dirname(dirname(realpathSync(bin)));
+  }
+  throw new Error("frogg-next CLI not found on PATH; set FROGG_CLI_DIST");
+}
+
 // One shared client per process: importing the CLI client alone costs ~1s. process.exit closes it.
 let client;
 function daemon() {
   client ??= (async () => {
-    const cli =
-      process.env.FROGG_CLI_DIST ??
-      join(homedir(), ".local/share/frogg/current/daemon/apps/cli/dist");
+    // Use the installed frogg-next CLI: it resolves its own daemon (FROGG_HOST, else its home's pid
+    // file) and credentials, so no host or port is pinned here.
+    const cli = process.env.FROGG_CLI_DIST ?? join(froggNextRoot(), "daemon/apps/cli/dist");
     const { connectToDaemon } = await import(join(cli, "utils/client.js"));
-    return connectToDaemon({
-      host: process.env.FROGG_LISTEN ?? "127.0.0.1:9999",
-      timeout: 30000,
-    });
+    return connectToDaemon({ timeout: 30000 });
   })();
   return client;
 }
