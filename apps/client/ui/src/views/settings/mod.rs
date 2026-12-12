@@ -193,6 +193,13 @@ pub const PAGES: &[Page] = &[
     ),
     page("plugins", "Plugins", Ico::Wrench, Scope::App, true),
     page(
+        "feedback-loop",
+        "Feedback Loop",
+        Ico::MessageSquare,
+        Scope::Host,
+        true,
+    ),
+    page(
         "onboarding",
         "Getting started",
         Ico::Sparkles,

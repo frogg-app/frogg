@@ -113,6 +113,49 @@ fn items(q: &str) -> Vec<Item> {
             run: Callback::new(move |_| ui.set_tool(id)),
         });
     }
+    // Feedback Loop: views, the Chat, and every ticket by number.
+    if crate::state::feedback_loop::supported() {
+        use crate::state::feedback_loop::{store as fl, View};
+        let f = fl();
+        for (v, label) in [
+            (View::Board, "Feedback Loop: board"),
+            (View::List, "Feedback Loop: list"),
+            (View::Archive, "Feedback Loop: archive"),
+        ] {
+            list.push(cmd(
+                &format!("fl-{}", v.id()),
+                label,
+                None,
+                None,
+                Callback::new(move |_| {
+                    ui.set_tool(Tool::FeedbackLoop);
+                    f.set_view(v);
+                }),
+            ));
+        }
+        list.push(cmd(
+            "fl-chat",
+            "Feedback Loop: open Chat",
+            Some("page-level orchestrator"),
+            None,
+            Callback::new(move |_| {
+                ui.set_tool(Tool::FeedbackLoop);
+                f.set_lead(true);
+            }),
+        ));
+        for it in f.items.get_untracked() {
+            let id = it.id.clone();
+            list.push(Item {
+                id: format!("fl-item-{}", it.id),
+                group: "Feedback Loop",
+                label: format!("#{} {}", it.reference(), it.title),
+                hint: Some(it.status.clone()),
+                kbd: None,
+                glyph: None,
+                run: Callback::new(move |_| f.open_ticket(&id)),
+            });
+        }
+    }
     // Plugin commands (`contributes.commands`, #187): each calls its plugin RPC with `{}`.
     for c in crate::state::plugin_contrib::store()
         .get_untracked()

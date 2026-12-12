@@ -364,10 +364,28 @@ fn sort_items(
     });
 }
 
+/// The Feedback Loop ticket a session works on (`fl.item` label).
+fn fl_item_of(s: &Session) -> Option<String> {
+    let v = s
+        .agent
+        .raw
+        .get("labels")?
+        .get(crate::state::feedback_loop::ITEM_LABEL)?;
+    let id = match v {
+        serde_json::Value::String(x) => x.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    (!id.is_empty() && id != crate::state::feedback_loop::LEAD).then_some(id)
+}
+
 /// Section header for a plugin's sessions: `frogg.discord` reads "Plugin · discord".
 type Rows = Vec<(usize, Item)>;
 
 fn plugin_label(id: &str) -> String {
+    if id == crate::state::feedback_loop::PLUGIN_ID {
+        return crate::i18n::t("fl.group_label").to_owned();
+    }
     let short = id
         .rsplit('.')
         .next()
@@ -454,6 +472,8 @@ fn model(needle: &str) -> Model {
     let passes = |r: usize| {
         let s = &pool[r].s;
         (prefs.plugins != "hide" || s.plugin_owner().is_none())
+            && !(prefs.hide_fl
+                && s.plugin_owner().as_deref() == Some(crate::state::feedback_loop::PLUGIN_ID))
             && (prefs.show_hidden || !hidden.contains(&s.agent.id))
             && prefs
                 .label
@@ -1401,7 +1421,18 @@ fn Row(
             // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
             <StatusIcon bucket=Signal::derive(move || bucket_of(&it().s.agent)) />
             <div class="sl-mid">
-                <span class="sl-t">{move || it().s.agent.title_or_untitled()}</span>
+                <span class="sl-t">
+                    {move || fl_item_of(&it().s).map(|n| {
+                        let n2 = n.clone();
+                        view! {
+                            <button class="fl-rowchip" title=crate::i18n::t("fl.open_ticket")
+                                on:click=move |e| { e.stop_propagation(); crate::state::feedback_loop::store().open_ticket(&n2) }>
+                                {format!("#{n}")}
+                            </button>
+                        }
+                    })}
+                    {move || it().s.agent.title_or_untitled()}
+                </span>
                 {move || {
                     let x = it();
                     if x.nested {

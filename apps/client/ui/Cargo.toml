@@ -151,3 +151,6 @@ web-sys = { version = "0.3", features = [
   "HtmlMediaElement",
   "console",
 ] }
+
+[dev-dependencies]
+frogg-protocol.workspace = true

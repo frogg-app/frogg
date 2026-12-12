@@ -1643,6 +1643,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "frogg-client-core",
+ "frogg-protocol",
  "frogg-render",
  "futures",
  "js-sys",

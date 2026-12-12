@@ -11,7 +11,7 @@ pub struct ToolMeta {
     pub group: usize,
 }
 
-pub const TOOLS: [ToolMeta; 16] = [
+pub const TOOLS: [ToolMeta; 17] = [
     ToolMeta {
         id: Tool::Projects,
         icon: Ico::FolderOpen,
@@ -58,6 +58,12 @@ pub const TOOLS: [ToolMeta; 16] = [
         id: Tool::Tasks,
         icon: Ico::ListChecks,
         label: "Tasks",
+        group: 0,
+    },
+    ToolMeta {
+        id: Tool::FeedbackLoop,
+        icon: Ico::MessageSquare,
+        label: "Feedback Loop",
         group: 0,
     },
     ToolMeta {
@@ -124,6 +130,7 @@ pub fn key(tool: Tool) -> &'static str {
         Tool::Prs => "tool.prs",
         Tool::Terminals => "tool.terminals",
         Tool::Tasks => "tool.tasks",
+        Tool::FeedbackLoop => "tool.feedback_loop",
         Tool::Archive => "tool.archive",
         Tool::Hosts => "tool.hosts",
         Tool::Usage => "tool.usage",
@@ -161,6 +168,7 @@ pub fn shown(app: &AppState, tool: Tool) -> bool {
         Tool::Terminals => !app.prefs.flag("sessionsWithTerminals"),
         Tool::Companion => app.prefs.flag("companion") && crate::state::config::companion_gate(),
         Tool::Storage => crate::state::disk::available(),
+        Tool::FeedbackLoop => crate::state::feedback_loop::shown(),
         _ => true,
     }
 }

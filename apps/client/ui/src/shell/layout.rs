@@ -34,6 +34,7 @@ fn side_panel(tool: Tool) -> AnyView {
         Tool::Hosts => view! { <p::hosts::HostsPanel /> }.into_any(),
         Tool::Prs => view! { <p::prs::PrsPanel /> }.into_any(),
         Tool::Tasks => view! { <p::tasks::TasksPanel /> }.into_any(),
+        Tool::FeedbackLoop => view! { <p::feedback_loop::FlPanel /> }.into_any(),
         Tool::Plugins => view! { <p::plugins::PluginsPanel /> }.into_any(),
         Tool::Companion => view! { <p::companion::CompanionPanel /> }.into_any(),
     }
@@ -53,6 +54,7 @@ enum Detail {
     Inbox(String),
     Host,
     Tasks,
+    FeedbackLoop,
     /// The session's chat. The host is part of it: `Chat` reads its host once, when it mounts.
     Chat {
         host: Option<String>,
@@ -101,6 +103,9 @@ fn pick_detail(app: AppState, phone: bool) -> Detail {
     }
     if tool == Tool::Tasks && !phone {
         return Detail::Tasks;
+    }
+    if tool == Tool::FeedbackLoop && !phone {
+        return Detail::FeedbackLoop;
     }
     // Nothing of the tool's own is open: the session's chat (chat tools only), else empty.
     if tool != Tool::Sessions && phone {
@@ -166,6 +171,7 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
         }
         Detail::Host => view! { <p::hosts::HostDetail /> }.into_any(),
         Detail::Tasks => view! { <p::tasks::TodoBoard /> }.into_any(),
+        Detail::FeedbackLoop => view! { <p::feedback_loop::FlMain /> }.into_any(),
         Detail::Chat { id, .. } => {
             let on_back = back(Box::new(move || ui.select(None)));
             view! { <views::chat::Chat agent_id=id on_back=on_back /> }.into_any()
@@ -195,14 +201,14 @@ fn has_detail(app: AppState) -> bool {
         Tool::Settings => ui.settings_page.get().is_some(),
         Tool::Files => ui.file_path.get().is_some(),
         Tool::Prs => ui.open_run.get().is_some(),
-        Tool::Tasks => true,
+        Tool::Tasks | Tool::FeedbackLoop => true,
         _ => false,
     }
 }
 
 /// Phone only: whether the main pane shows a view (otherwise the tab's panel does).
 pub(crate) fn has_phone_detail(app: AppState) -> bool {
-    if app.ui.tool.get() == Tool::Tasks {
+    if matches!(app.ui.tool.get(), Tool::Tasks | Tool::FeedbackLoop) {
         return false;
     }
     if app.ui.tool.get() != Tool::Sessions && app.ui.tool.get().is_chat_tool() {
