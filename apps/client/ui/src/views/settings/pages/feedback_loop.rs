@@ -217,7 +217,7 @@ fn People() -> impl IntoView {
     let err = RwSignal::new(None::<String>);
     let save = move |list: Vec<Person>| {
         spawn_local(async move {
-            match fl::call("config.set", json!({ "people": list.clone() })).await {
+            match fl::call("people", json!({ "people": list.clone() })).await {
                 Ok(_) => f.people.set(list),
                 Err(e) => err.set(Some(e)),
             }
@@ -275,7 +275,7 @@ fn Passphrase() -> impl IntoView {
             <Button label="Save" on_press=Callback::new(move |_| {
                 let p = draft.get_untracked();
                 spawn_local(async move {
-                    match fl::call("config.set", json!({ "passphrase": p })).await {
+                    match fl::call("config.set", json!({ "config": {}, "passphrase": p })).await {
                         Ok(_) => { draft.set(String::new()); note.set(Some("Saved".into())); }
                         Err(e) => note.set(Some(e)),
                     }

@@ -52,6 +52,15 @@ fn de_opt_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error
     })
 }
 
+/// A count that may arrive as a flag (`tests: true`).
+fn de_count<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Bool(b) => b as u64,
+        Value::Number(n) => n.as_u64().unwrap_or(0),
+        _ => 0,
+    })
+}
+
 /// Strings, or anything else as its text (labels can be objects).
 fn de_strs<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Ok(match Value::deserialize(d)? {
@@ -367,6 +376,7 @@ pub struct Turn {
     pub steps: u64,
     pub cmds: u64,
     pub reads: u64,
+    #[serde(deserialize_with = "de_count")]
     pub tests: u64,
     #[serde(deserialize_with = "de_strs")]
     pub edits: Vec<String>,
@@ -1050,9 +1060,10 @@ fn list_of<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Vec<T> {
 impl Fl {
     pub fn site_dir(self) -> String {
         self.config.with(|c| {
-            c["siteDir"]
+            c["resolvedSiteDir"]
                 .as_str()
-                .or(c["site_dir"].as_str())
+                .filter(|s| !s.is_empty())
+                .or(c["siteDir"].as_str())
                 .unwrap_or_default()
                 .to_owned()
         })
@@ -1130,6 +1141,12 @@ impl Fl {
             }
             "people" => self.people.set(list_of(data, "people")),
             "config" => {
+                // `PublicConfig`: the config flattened with derived fields.
+                let data = if data["config"].is_object() && data.get("enabled").is_none() {
+                    &data["config"]
+                } else {
+                    data
+                };
                 if let Some(a) = data["appName"].as_str().filter(|a| !a.is_empty()) {
                     if self.app_name.get_untracked().is_empty() {
                         self.app_name.set(a.into());
@@ -1935,35 +1952,36 @@ impl Fl {
         }
     }
 
-    /// Chunked base64 upload; the attachment record the daemon stored.
+    /// Chunked base64 upload (`uploadId`, `offset`, `dataBase64`, `final`); the attachment the
+    /// daemon stored.
     async fn upload(self, scope: &str, f: &Pending) -> Result<Value, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let total = f.bytes.len();
-        let mut upload_id = Value::Null;
+        let upload_id = format!(
+            "up-{}-{}",
+            now_ms() as u64,
+            (js_sys::Math::random() * 1e9) as u64
+        );
         let mut offset = 0usize;
         loop {
             let end = (offset + CHUNK).min(total);
-            let done = end >= total;
+            let last = end >= total;
             let v = call(
                 "upload",
                 json!({
-                    "uploadId": upload_id, "scope": scope, "name": f.name, "type": f.mime,
-                    "size": total, "offset": offset, "data": b64.encode(&f.bytes[offset..end]),
-                    "done": done,
+                    "uploadId": upload_id, "scope": scope, "name": f.name, "mime": f.mime,
+                    "offset": offset, "dataBase64": b64.encode(&f.bytes[offset..end]),
+                    "final": last,
                 }),
             )
             .await
             .map_err(|e| format!("Upload of {} failed: {e}", f.name))?;
-            if upload_id.is_null() {
-                upload_id = v["uploadId"].clone();
-            }
-            if done {
-                let a = if v["attachment"].is_object() {
-                    v["attachment"].clone()
-                } else {
-                    v
-                };
-                return Ok(a);
+            if last {
+                return v
+                    .get("attachment")
+                    .filter(|a| a.is_object())
+                    .cloned()
+                    .ok_or_else(|| format!("Upload of {} failed: no attachment", f.name));
             }
             offset = end;
         }
@@ -1971,8 +1989,13 @@ impl Fl {
 
     pub async fn set_config(self, patch: Value) -> Result<(), String> {
         let v = call("config.set", json!({ "config": patch })).await?;
-        if v["config"].is_object() {
-            self.config.set(v["config"].clone());
+        let c = if v["config"].is_object() {
+            &v["config"]
+        } else {
+            &v
+        };
+        if c.is_object() && !c.as_object().is_some_and(|o| o.is_empty()) {
+            self.apply("config", c);
         }
         Ok(())
     }
@@ -2098,6 +2121,28 @@ mod tests {
         assert_eq!(column_of("no-ui"), 4);
         assert_eq!(column_of("blocked"), COL_BLOCKED);
         assert!(COLUMNS[COL_PROGRESS].to.is_empty());
+    }
+
+    /// The board agrees with the daemon's columns; drops this UI offers the daemon accepts.
+    #[test]
+    fn columns_match_protocol() {
+        use frogg_protocol::feedback_loop as p;
+        assert_eq!(PLUGIN_ID, p::FL_OWNER);
+        assert_eq!(ITEM_LABEL, p::ITEM_LABEL);
+        assert_eq!(LEAD, p::LEAD_ITEM_ID);
+        for st in p::ITEM_STATUSES.iter().chain(["blocked"].iter()) {
+            let mine = column_of(st);
+            let theirs = p::Column::ALL
+                .iter()
+                .position(|c| *c == p::column_of(st))
+                .unwrap();
+            assert_eq!(mine, theirs, "{st}");
+        }
+        for (i, c) in COLUMNS.iter().enumerate() {
+            if !c.to.is_empty() {
+                assert_eq!(p::drop_status(p::Column::ALL[i]), Some(c.to));
+            }
+        }
     }
 
     #[test]
