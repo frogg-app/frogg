@@ -1137,7 +1137,7 @@ export async function createFroggDaemon(
     next();
   });
 
-  // Claude connector (remote MCP + OAuth 2.1). Does its own OAuth bearer auth, so it is mounted
+  // Remote MCP connector (OAuth 2.1). Does its own OAuth bearer auth, so it is mounted
   // before the daemon bearer middleware. Disabled (404) until switched on in settings. The relay
   // tunnels the same handler at https://<relay>/d/<serverId>; this local route serves tunnels and
   // reverse proxies pointed straight at the daemon.
