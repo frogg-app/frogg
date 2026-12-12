@@ -1,6 +1,6 @@
 {
   "name": "@frogg/relay",
-  "version": "1.6.14-next.52",
+  "version": "1.6.14-next.53",
   "description": "Frogg relay for bridging daemon and client connections",
   "files": [
     "dist",
