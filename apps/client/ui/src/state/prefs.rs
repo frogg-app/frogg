@@ -66,7 +66,7 @@ pub fn defaults() -> Map<String, Value> {
         "quietTo": "07:30",
         "companion": true,
         "dictation": true,
-        "defaultMode": "edits",
+        "defaultMode": "auto",
         "allowUnattended": true,
         "unattendedWorktreesOnly": false,
         "shiftTab": "safe",
