@@ -34,6 +34,9 @@ pub fn Button(
     #[prop(optional)] kind: ButtonKind,
     #[prop(optional)] icon: Option<Ico>,
     #[prop(optional, into)] disabled: Signal<bool>,
+    /// Work is in flight: shows a spinner and keeps the button inert without dimming it.
+    #[prop(optional, into)]
+    busy: Signal<bool>,
     #[prop(optional, into)] kbd: Option<String>,
     #[prop(optional)] grow: bool,
     /// Primary look; defaults to the `buttonStyle` pref.
@@ -54,14 +57,21 @@ pub fn Button(
         format!(
             "btn cut {k}{}{}",
             if grow { " grow" } else { "" },
-            if disabled.get() { " disabled" } else { "" }
+            if busy.get() {
+                " busy"
+            } else if disabled.get() {
+                " disabled"
+            } else {
+                ""
+            }
         )
     };
     view! {
         <button
             class=class
             data-intent=kind.intent()
-            disabled=move || disabled.get()
+            disabled=move || disabled.get() || busy.get()
+            aria-busy=move || busy.get().then_some("true")
             on:click=move |_| {
                 if let Some(cb) = on_press {
                     cb.run(());
@@ -69,6 +79,7 @@ pub fn Button(
             }
         >
             <span class="btn-stripe"></span>
+            {move || busy.get().then(|| view! { <span class="spinner" aria-hidden="true"></span> })}
             {icon.map(|i| view! { <Icon ico=i size=12.0 /> })}
             <span class="btn-l">{move || label.get()}</span>
             {kbd.map(|k| view! { <span class="btn-k t-mono">{format_kbd(&k)}</span> })}

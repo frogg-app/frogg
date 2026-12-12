@@ -1637,6 +1637,48 @@ mod tests {
         }
     }
 
+    fn item(id: &str) -> Item {
+        let a =
+            serde_json::json!({"id": id, "provider": "claude", "cwd": "/x", "status": "running"});
+        Item {
+            host: None,
+            s: Session::from_entry(&a, None).unwrap(),
+            nested: false,
+            hid: "h".into(),
+        }
+    }
+
+    #[test]
+    fn a_new_session_changes_the_section_layout_key() {
+        // The separate-by-host list rebuilds only when `section_key` changes. A session created
+        // into an existing project must change it, or the new row never shows up.
+        let mut grp = g("h:frogg", "frogg");
+        grp.list = vec![item("a1")];
+        let sec = |groups: Vec<Group>| Section {
+            key: "h".into(),
+            name: "frogg-dev".into(),
+            count: groups.iter().map(|g| g.list.len()).sum(),
+            groups,
+        };
+        let before = section_key(&sec(vec![grp.clone()]));
+        let mut added = grp.clone();
+        added.list.insert(0, item("a2"));
+        let after = section_key(&sec(vec![added]));
+        assert_ne!(before, after, "a new row must rebuild the sections");
+        assert_ne!(
+            group_key(&grp),
+            group_key(&{
+                let mut x = grp.clone();
+                x.list.push(item("a2"));
+                x
+            })
+        );
+        // An agent tick (same rows) must not rebuild them.
+        let mut ticked = grp.clone();
+        ticked.list[0].s.agent.status = "idle".into();
+        assert_eq!(before, section_key(&sec(vec![ticked])));
+    }
+
     #[test]
     fn body_kind_ignores_row_changes() {
         assert_eq!(body_kind("archived", true, true), Body::Archived);
