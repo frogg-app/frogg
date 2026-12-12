@@ -57,6 +57,20 @@ variant!(
     /// The usage meter's gauges: rings or short bars.
     Meter { Rings = "rings", Bars = "bars" } default Rings
 );
+variant!(
+    /// The session list's look (#217): Clean (v9 baseline: status icon, title over account,
+    /// host and project as plain headers) or Tech (boxed rows, chamfers, mono meta).
+    SessionList { Clean = "clean", Tech = "tech" } default Clean
+);
+variant!(
+    /// Session list row density (#217): two-line Comfortable rows or one-line Compact rows.
+    ListDensity { Comfortable = "comfortable", Compact = "compact" } default Comfortable
+);
+variant!(
+    /// Built-in status icon preset (`--status-icon-*` masks): `bang` = "!" for needs-you,
+    /// `diamond` = the boxed diamond. Single icons stay overridable as tokens.
+    StatusIcons { Bang = "bang", Diamond = "diamond" } default Bang
+);
 
 /// One choice per component; each becomes `data-<attr>` on `<html>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +90,9 @@ pub struct Components {
     pub prose: Prose,
     pub tool_row: ToolRow,
     pub meter: Meter,
+    pub session_list: SessionList,
+    pub list_density: ListDensity,
+    pub status_icons: StatusIcons,
 }
 
 impl Components {
@@ -96,10 +113,13 @@ impl Components {
         prose: Prose::Sans,
         tool_row: ToolRow::Boxed,
         meter: Meter::Rings,
+        session_list: SessionList::Clean,
+        list_density: ListDensity::Comfortable,
+        status_icons: StatusIcons::Bang,
     };
 
     /// `(attribute, value)` for every component, attribute without the `data-` prefix.
-    pub fn attrs(&self) -> [(&'static str, &'static str); 15] {
+    pub fn attrs(&self) -> [(&'static str, &'static str); 18] {
         [
             ("button", self.button.as_str()),
             ("shape", self.shape.as_str()),
@@ -116,6 +136,9 @@ impl Components {
             ("prose", self.prose.as_str()),
             ("tool-row", self.tool_row.as_str()),
             ("meter", self.meter.as_str()),
+            ("session-list", self.session_list.as_str()),
+            ("list-density", self.list_density.as_str()),
+            ("status-icons", self.status_icons.as_str()),
         ]
     }
 
@@ -149,6 +172,9 @@ impl Components {
             "prose" => put!(prose, Prose),
             "tool-row" | "toolRow" => put!(tool_row, ToolRow),
             "meter" => put!(meter, Meter),
+            "session-list" | "sessionList" => put!(session_list, SessionList),
+            "list-density" | "listDensity" => put!(list_density, ListDensity),
+            "status-icons" | "statusIcons" => put!(status_icons, StatusIcons),
             _ => false,
         }
     }
@@ -202,6 +228,8 @@ mod tests {
             assert_eq!(ToolRow::parse(v.as_str()), Some(*v));
         }
         assert_eq!(Shape::parse("blob"), None);
+        assert_eq!(SessionList::default(), SessionList::Clean);
+        assert_eq!(StatusIcons::default(), StatusIcons::Bang);
     }
 
     #[test]

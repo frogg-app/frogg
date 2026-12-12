@@ -1,0 +1,435 @@
+/* Session list looks (#217). `data-session-list` picks the look, `data-list-density` the row
+   preset, `data-status-icons` the icon preset; all values are the tokens below, which built-in
+   and plugin themes can override one by one (`tokens` map, without the leading `--`).
+   Values are the v9/v11/v12 mockups' (docs/renders/projects-tree-vN/src on ui/projects-tree-variants);
+   spacing spec: docs/research/sidebar-ux.md. */
+
+:root {
+  /* Spacing and density (Comfortable preset). */
+  --sl-pad-x: 10px; /* list inset */
+  --sl-row-pad: 12px; /* row inner padding */
+  --sl-row-gap: 12px; /* icon to text */
+  --sl-row-h: 52px; /* two-line row */
+  --sl-row-space: 6px; /* between rows */
+  --sl-radius: 8px;
+  --sl-nest-indent: 20px; /* subagent indent */
+  --sl-nest-h: 30px;
+  --sl-host-space: 38px; /* above a host */
+  --sl-group-space: 20px; /* above a project */
+  --sl-group-space-first: 12px; /* project right under its host */
+  /* Typography. */
+  --sl-title-size: 14px;
+  --sl-title-weight: 400;
+  --sl-sub-size: 12px;
+  --sl-host-size: 10.5px;
+  --sl-host-weight: 600;
+  --sl-host-tracking: 0.14em;
+  --sl-project-size: 12.5px;
+  --sl-project-weight: 600;
+  --sl-nest-title-size: 13px;
+  --sl-icon: 16px;
+  --sl-nest-icon: 14px;
+  --sl-logo: 12px;
+  /* Surfaces. */
+  --sl-unread-tint: color-mix(in srgb, var(--status-unread) 8%, transparent);
+  --sl-selected: color-mix(in srgb, var(--text) 8%, transparent);
+  --sl-hover: color-mix(in srgb, var(--text) 4%, transparent);
+
+  /* Status: one colour per state, everywhere. */
+  --status-working: #38bdf8;
+  --status-needs: #fbbf24;
+  --status-failed: #f87171;
+  --status-unread: #4ade80;
+  --status-idle: #56636d;
+  /* Motion: a keyframe name (spin, blink, pop) or none. */
+  --status-motion-working: spin;
+  --status-motion-needs: blink;
+  --status-motion-failed: none;
+  --status-motion-unread: none;
+  --status-motion-idle: none;
+  /* Icons: SVG masks (apps/client/ui/assets/status-icons, 7e3c36564). Preset "bang". */
+  --status-icon-working: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.5' fill='none' stroke='%23000' stroke-width='2' stroke-dasharray='22 13'/%3E%3C/svg%3E");
+  --status-icon-needs: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='7' y='2' width='2.2' height='8' rx='1'/%3E%3Ccircle cx='8.1' cy='13' r='1.4'/%3E%3C/svg%3E");
+  --status-icon-failed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 4l8 8M12 4l-8 8' fill='none' stroke='%23000' stroke-width='2'/%3E%3C/svg%3E");
+  --status-icon-unread: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3 3 7-7' fill='none' stroke='%23000' stroke-width='2'/%3E%3C/svg%3E");
+  --status-icon-idle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='4.5' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
+}
+:root[data-scheme="light"] {
+  --status-working: #0284c7;
+  --status-needs: #b45309;
+  --status-failed: #dc2626;
+  --status-unread: #16a34a;
+  --status-idle: #94a3b8;
+}
+:root[data-status-icons="diamond"] {
+  --status-icon-needs: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='4' y='4' width='8' height='8' fill='none' stroke='%23000' stroke-width='2' transform='rotate(45 8 8)'/%3E%3Ccircle cx='8' cy='8' r='1.5'/%3E%3C/svg%3E");
+}
+:root[data-list-density="compact"] {
+  --sl-row-h: 32px;
+  --sl-row-space: 2px;
+  --sl-nest-h: 28px;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+@keyframes pop {
+  50% {
+    transform: scale(1.3);
+  }
+}
+@keyframes sl-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* The icon itself (any look). */
+.st-ic {
+  width: var(--sl-icon);
+  height: var(--sl-icon);
+  flex: 0 0 var(--sl-icon);
+  display: block;
+  background: var(--status-idle);
+  -webkit-mask: var(--status-icon-idle) center / contain no-repeat;
+  mask: var(--status-icon-idle) center / contain no-repeat;
+  transition: background-color calc(350ms * var(--motion)) ease;
+}
+.st-ic[data-st="working"] {
+  background: var(--status-working);
+  -webkit-mask-image: var(--status-icon-working);
+  mask-image: var(--status-icon-working);
+  animation: var(--status-motion-working) 1.2s linear infinite;
+  animation-duration: calc(var(--st-dur, 1.2s) * var(--motion));
+}
+.st-ic[data-st="needs"] {
+  background: var(--status-needs);
+  -webkit-mask-image: var(--status-icon-needs);
+  mask-image: var(--status-icon-needs);
+  animation: var(--status-motion-needs) 1.2s ease-in-out infinite;
+  animation-duration: calc(var(--st-dur, 1.2s) * var(--motion));
+}
+.st-ic[data-st="failed"] {
+  background: var(--status-failed);
+  -webkit-mask-image: var(--status-icon-failed);
+  mask-image: var(--status-icon-failed);
+  animation: var(--status-motion-failed) 1.2s ease-in-out infinite;
+  animation-duration: calc(var(--st-dur, 1.2s) * var(--motion));
+}
+.st-ic[data-st="unread"] {
+  background: var(--status-unread);
+  -webkit-mask-image: var(--status-icon-unread);
+  mask-image: var(--status-icon-unread);
+  animation: var(--status-motion-unread) 1.6s ease-in-out infinite;
+  animation-duration: calc(1.6s * var(--motion));
+}
+.st-ic[data-st="idle"] {
+  animation: var(--status-motion-idle) 1.2s ease-in-out infinite;
+  animation-duration: calc(var(--st-dur, 1.2s) * var(--motion));
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-ic {
+    animation: none !important;
+  }
+}
+
+.prov-mark {
+  display: inline-flex;
+  width: var(--sl-logo);
+  height: var(--sl-logo);
+  flex: none;
+  color: var(--text);
+  opacity: 0.45;
+}
+.prov-mark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* ---- Tech: today's rows; the Clean parts stay out. A lone host's header stays hidden. ---- */
+:root:not([data-session-list="clean"]) .srow2 > .st-ic,
+:root:not([data-session-list="clean"]) .srow2 > .sl-mid {
+  display: none;
+}
+:root:not([data-session-list="clean"]) .host-secs[data-n="1"] > .host-sec > .host-head {
+  display: none;
+}
+
+/* ---- Clean (v9 baseline, v12 y5 headers) ---- */
+:root[data-session-list="clean"] .slist .panel-scroll {
+  padding: 0 var(--sl-pad-x) 14px;
+}
+:root[data-session-list="clean"] .slist .summary,
+:root[data-session-list="clean"] .slist .sub-caption {
+  display: none;
+}
+/* The filter folds away until focused ("/") or holding text. */
+:root[data-session-list="clean"]
+  .slist
+  .slist-filter:not(:focus-within):has(.slist-filter-in:placeholder-shown) {
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  overflow: hidden;
+}
+:root[data-session-list="clean"] .slist .slist-head {
+  padding: 18px 22px 6px;
+}
+:root[data-session-list="clean"] .slist .slist-scope-t {
+  font-size: 14px;
+  font-weight: 600;
+  font-family: var(--font-body);
+}
+
+/* Host: the top-level section, a quiet tracked label. */
+:root[data-session-list="clean"] .slist .host-sec {
+  border: 0;
+}
+:root[data-session-list="clean"] .slist .host-head {
+  padding: 0 12px;
+  margin: var(--sl-host-space) 0 0;
+  border: 0;
+  background: none;
+  gap: 0;
+  font-size: var(--sl-host-size);
+  font-weight: var(--sl-host-weight);
+  letter-spacing: var(--sl-host-tracking);
+  text-transform: uppercase;
+  color: var(--faint);
+  min-height: 0;
+  line-height: 1.4;
+}
+:root[data-session-list="clean"] .slist .host-head .host-name {
+  font: inherit;
+  letter-spacing: inherit;
+  color: var(--faint);
+  flex: 0 1 auto;
+}
+:root[data-session-list="clean"] .slist .host-head :is(.host-chev, .host-ico, .group-count) {
+  display: none;
+}
+:root[data-session-list="clean"] .slist .host-head:hover .host-name {
+  color: var(--muted);
+}
+:root[data-session-list="clean"] .slist .host-body {
+  padding: 0;
+}
+
+/* Project: a plain semibold label, no avatar, no count. */
+:root[data-session-list="clean"] .slist :is(.proj-head, .sgroup-head) {
+  padding: 0 12px;
+  margin: var(--sl-group-space) 0 6px;
+  border: 0;
+  background: none;
+  min-height: 0;
+}
+:root[data-session-list="clean"]
+  .slist
+  .host-body
+  > .sgroup:first-child
+  > :is(.proj-head, .sgroup-head) {
+  margin-top: var(--sl-group-space-first);
+}
+:root[data-session-list="clean"] .slist .proj-head .proj-name,
+:root[data-session-list="clean"] .slist .sgroup-head .t-label {
+  font-family: var(--font-body);
+  font-size: var(--sl-project-size);
+  font-weight: var(--sl-project-weight);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+}
+:root[data-session-list="clean"] .slist .proj-head :is(.proj-av, .proj-host, .group-count),
+:root[data-session-list="clean"] .slist .sgroup-head .group-count {
+  display: none;
+}
+:root[data-session-list="clean"] .slist .proj-head .proj-add {
+  opacity: 0;
+}
+:root[data-session-list="clean"] .slist .proj-head:hover .proj-add {
+  opacity: 1;
+}
+:root[data-session-list="clean"] .slist .sgroup {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: none;
+}
+
+/* Rows: icon, then title over provider · account · age. No borders, brackets or chamfers. */
+:root[data-session-list="clean"] .slist .srow2 {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-row-gap);
+  width: auto;
+  margin: 0 0 var(--sl-row-space);
+  padding: 0 var(--sl-row-pad);
+  min-height: var(--sl-row-h);
+  border: 0;
+  border-radius: var(--sl-radius);
+  clip-path: none;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color calc(700ms * var(--motion)) ease;
+  will-change: transform;
+  animation: sl-enter calc(450ms * var(--motion)) ease;
+}
+:root[data-session-list="clean"] .slist .srow2::before,
+:root[data-session-list="clean"] .slist .srow2::after {
+  display: none;
+}
+:root[data-session-list="clean"] .slist .srow2 > :not(.st-ic, .sl-mid) {
+  display: none;
+}
+:root[data-session-list="clean"] .slist .srow2:hover {
+  background: var(--sl-hover);
+}
+:root[data-session-list="clean"] .slist .srow2.unread {
+  background: var(--sl-unread-tint);
+}
+:root[data-session-list="clean"] .slist .srow2.on {
+  background: var(--sl-selected);
+}
+:root[data-session-list="clean"] .slist .srow2:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--text) 30%, transparent);
+  outline-offset: -2px;
+}
+
+.sl-mid {
+  flex: 1;
+  min-width: 0;
+}
+.sl-t {
+  display: block;
+  font-size: var(--sl-title-size);
+  line-height: 20px;
+  font-weight: var(--sl-title-weight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: color-mix(in srgb, var(--text) 82%, transparent);
+}
+.srow2.unread .sl-t {
+  color: var(--text);
+  font-weight: 600;
+}
+.srow2.on .sl-t {
+  color: var(--text);
+}
+.sl-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: var(--sl-sub-size);
+  line-height: 16px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.sl-acct + .sl-ago::before {
+  content: "· ";
+}
+
+/* Subagents: indented, smaller, greyed, their own status. */
+:root[data-session-list="clean"] .slist .srow2.nested {
+  min-height: var(--sl-nest-h);
+  margin: -2px 0 4px var(--sl-nest-indent);
+  gap: 10px;
+  width: auto;
+  border: 0;
+}
+:root[data-session-list="clean"] .slist .srow2.nested .sl-t {
+  font-size: var(--sl-nest-title-size);
+  color: var(--muted);
+}
+:root[data-session-list="clean"] .slist .srow2.nested .st-ic {
+  width: var(--sl-nest-icon);
+  height: var(--sl-nest-icon);
+  flex-basis: var(--sl-nest-icon);
+}
+
+/* Compact: one line, title then provider · account; no age. */
+:root[data-list-density="compact"] .sl-mid {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+:root[data-list-density="compact"] .sl-t {
+  flex: 0 1 auto;
+}
+:root[data-list-density="compact"] .sl-sub {
+  margin: 0;
+  flex: 0 0 auto;
+}
+:root[data-list-density="compact"] .sl-ago {
+  display: none;
+}
+:root[data-session-list="clean"][data-list-density="compact"] .slist .srow2.nested {
+  margin: 0 0 2px var(--sl-nest-indent);
+}
+:root[data-session-list="clean"][data-list-density="compact"] .slist :is(.proj-head, .sgroup-head) {
+  margin-bottom: 4px;
+}
+
+/* Usage rings' tooltips (#217, v11 usage-bar): one per ring, above it. */
+.um-gauge[data-tip] {
+  position: relative;
+}
+.um-gauge[data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 20;
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 12%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  padding: 7px 10px;
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+/* The Clean look's meter (v11): sentence-case labels, 15px rings, 14px apart. */
+:root[data-session-list="clean"] .um-btn {
+  gap: 14px;
+}
+:root[data-session-list="clean"] .um-gauge {
+  gap: 5px;
+  font-size: 12px;
+}
+:root[data-session-list="clean"] .um-gauge .um-ring {
+  width: 15px;
+  height: 15px;
+}
+:root[data-session-list="clean"] .um-label {
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+}
+:root[data-session-list="clean"] .um-pct {
+  font-family: var(--font-body);
+  font-size: 12px;
+  color: var(--faint);
+}
+/* In the header the meter sits at the top edge: its tooltips open below. */
+.um-header .um-gauge[data-tip]:hover::after {
+  bottom: auto;
+  top: calc(100% + 12px);
+}

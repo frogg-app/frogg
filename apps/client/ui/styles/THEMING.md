@@ -223,3 +223,31 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
   name or value is ignored and the `extends` theme's choice stands; no valid layout leaves the
   `extends` theme's layouts.
 - Theme CSS is trusted like the plugin itself: it can restyle anything and load `url()`s.
+
+## Default theme
+
+`DEFAULT_THEME_ID` is `clean` for fresh settings. `theme::read_stored` pins `material` for an
+install with saved prefs or hosts but no stored theme (it was on the old default).
+
+## Session list (#217)
+
+Three component variants, set by a theme's `look.components` (plugins: `components`) and
+pinned per user under Settings › Look › Session list (stored in `ThemeChoice.overrides`):
+
+| Attribute           | Values                     | Default                     |
+| ------------------- | -------------------------- | --------------------------- |
+| `data-session-list` | `clean` \| `tech`          | `clean` (Blue Tech: `tech`) |
+| `data-list-density` | `comfortable` \| `compact` | `comfortable`               |
+| `data-status-icons` | `bang` \| `diamond`        | `bang`                      |
+
+Tokens (defaults in `styles/session-list.css`; override any through a theme's `tokens` map):
+
+- Spacing: `sl-pad-x`, `sl-row-pad`, `sl-row-gap`, `sl-row-h`, `sl-row-space`, `sl-radius`,
+  `sl-nest-indent`, `sl-nest-h`, `sl-host-space`, `sl-group-space`, `sl-group-space-first`.
+- Type: `sl-title-size`, `sl-title-weight`, `sl-sub-size`, `sl-host-size`, `sl-host-weight`,
+  `sl-host-tracking`, `sl-project-size`, `sl-project-weight`, `sl-nest-title-size`, `sl-icon`,
+  `sl-nest-icon`, `sl-logo`.
+- Surfaces: `sl-unread-tint`, `sl-selected`, `sl-hover`.
+- Status, per state `working | needs | failed | unread | idle`: `status-<state>` (colour),
+  `status-icon-<state>` (an SVG `url()` used as a mask), `status-motion-<state>` (`spin`,
+  `blink`, `pop` or `none`).

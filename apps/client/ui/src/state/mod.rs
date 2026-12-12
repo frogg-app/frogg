@@ -1,6 +1,7 @@
 //! Reactive stores the whole app reads. `init()` builds them once in the root component; after
 //! that `state::get()` (or `use_context::<AppState>()`) hands out the same `Copy` handle.
 
+pub mod accounts;
 pub mod agents;
 pub mod archive;
 pub mod background;

@@ -6,8 +6,9 @@
 use std::collections::BTreeMap;
 
 use super::look::{
-    Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle, Meter,
-    MsgAssistant, MsgUser, Prose, RowHover, SelectMenu, SelectVariant, Shape, TabsVariant, ToolRow,
+    self, Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle,
+    Meter, MsgAssistant, MsgUser, Prose, RowHover, SelectMenu, SelectVariant, Shape, TabsVariant,
+    ToolRow,
 };
 
 pub type Pairs = &'static [(&'static str, &'static str)];
@@ -80,6 +81,7 @@ const GRAPHITE_LOOK: Look = Look {
 const BLUE_TECH_LOOK: Look = Look {
     components: Components {
         select_menu: SelectMenu::Cards,
+        session_list: look::SessionList::Tech,
         ..Components::BRACKET
     },
     ..Look::BRACKET
@@ -645,7 +647,9 @@ const CLEAN_LOOK: Look = Look {
         author: Author::None,
         prose: Prose::Sans,
         tool_row: ToolRow::Line,
-        meter: Meter::Bars,
+        // #217 usage bar: three labelled rings (v11).
+        meter: Meter::Rings,
+        ..Components::BRACKET
     },
     density: Density::Comfortable,
     layouts: &[
@@ -793,6 +797,7 @@ const CLAUDE_LOOK: Look = Look {
         prose: Prose::Serif,
         tool_row: ToolRow::Compact,
         meter: Meter::Rings,
+        ..Components::BRACKET
     },
     density: Density::Comfortable,
     layouts: &[
@@ -903,7 +908,8 @@ pub const THEMES: &[&ThemeDef] = &[
     &CLAUDE,
     &CLAUDE_LIGHT,
 ];
-pub const DEFAULT_THEME_ID: &str = "material";
+/// Fresh settings start on Clean (#217); installs from before keep Material (`theme::read_stored`).
+pub const DEFAULT_THEME_ID: &str = "clean";
 
 /// Keys a user can override, in the order Settings lists them.
 pub const OVERRIDABLE: &[&str] = &[
@@ -911,7 +917,23 @@ pub const OVERRIDABLE: &[&str] = &[
     "violet", "amber", "coral", "onAccent",
 ];
 
-/// The stored choice: a theme id plus per-token overrides (`#rrggbb`).
+/// Look choices a user can pin over the theme's, stored in `ThemeChoice::overrides` under these
+/// keys (component attribute names; non-hex values, so colour resolution skips them).
+pub const LOOK_OVERRIDES: &[&str] = &["sessionList", "listDensity", "statusIcons"];
+
+/// The theme's components with the user's valid look overrides over them.
+pub fn components_for(def: &ThemeDef, choice: &ThemeChoice) -> Components {
+    let mut c = def.look.components;
+    for k in LOOK_OVERRIDES {
+        if let Some(v) = choice.overrides.get(*k) {
+            c.set(k, v);
+        }
+    }
+    c
+}
+
+/// The stored choice: a theme id plus per-token overrides (`#rrggbb`) and look overrides
+/// (`LOOK_OVERRIDES`).
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ThemeChoice {
     #[serde(default)]
@@ -921,7 +943,8 @@ pub struct ThemeChoice {
 }
 
 pub fn find_theme(id: &str) -> &'static ThemeDef {
-    all().into_iter().find(|t| t.id == id).unwrap_or(&MATERIAL)
+    let id = if id.is_empty() { DEFAULT_THEME_ID } else { id };
+    all().into_iter().find(|t| t.id == id).unwrap_or(&CLEAN)
 }
 
 thread_local! {
@@ -1269,7 +1292,10 @@ mod tests {
         assert_eq!(r.def.id, "graphite");
         assert_eq!(r.get("line"), "rgba(255,255,255,0.07)");
         assert_eq!(r.get("cyanWash"), "rgba(130,170,255,0.1)");
-        assert_eq!(resolve(&ThemeChoice::default()).def.id, "material");
+        assert_eq!(resolve(&ThemeChoice::default()).def.id, "clean");
+        assert_eq!(find_theme("no-such-theme").id, "clean");
+        assert_eq!(find_theme("material").id, "material");
+        assert_eq!(find_theme("blue-tech").id, "blue-tech");
         let mut c = ThemeChoice {
             id: "blue-tech".into(),
             ..Default::default()
@@ -1328,7 +1354,7 @@ mod tests {
         assert_eq!(find_theme(&id).label, "Paper 2");
         assert!(register("bad owner", &spec).is_none());
         retain_registered(&[]);
-        assert_eq!(find_theme(&id).id, "material");
+        assert_eq!(find_theme(&id).id, DEFAULT_THEME_ID);
     }
 
     #[test]

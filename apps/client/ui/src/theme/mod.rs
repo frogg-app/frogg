@@ -63,7 +63,38 @@ pub fn syntax_for(def: &ThemeDef, from: &str) -> themes::Pairs {
 }
 
 pub fn read_stored() -> ThemeChoice {
-    storage::get_json::<ThemeChoice>(KEY).unwrap_or_default()
+    if let Some(c) = storage::get_json::<ThemeChoice>(KEY) {
+        return c;
+    }
+    let choice = ThemeChoice {
+        id: first_run_theme(storage::get(PREFS_KEY).is_some() || storage::get(HOSTS_KEY).is_some())
+            .to_owned(),
+        ..Default::default()
+    };
+    storage::set_json(KEY, &choice);
+    choice
+}
+
+/// Prefs or saved hosts written by an earlier version mean an existing install that never picked
+/// a theme: it was on Material, so it stays there. Only fresh settings get the new default.
+const PREFS_KEY: &str = "frogg.next.prefs";
+const HOSTS_KEY: &str = "frogg-next.hosts.v1";
+
+pub fn first_run_theme(existing_install: bool) -> &'static str {
+    if existing_install {
+        themes::MATERIAL.id
+    } else {
+        themes::DEFAULT_THEME_ID
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    #[test]
+    fn existing_installs_keep_material() {
+        assert_eq!(super::first_run_theme(true), "material");
+        assert_eq!(super::first_run_theme(false), "clean");
+    }
 }
 
 /// The active theme choice; `set` switches live (no reload, unlike ui-next).
@@ -254,7 +285,7 @@ pub fn apply(choice: &ThemeChoice) {
     };
     let _ = el.set_attribute("data-corners", &token("corners", "cut"));
     let _ = el.set_attribute("data-ornaments", &token("ornaments", "on"));
-    for (k, v) in r.def.look.components.attrs() {
+    for (k, v) in themes::components_for(r.def, choice).attrs() {
         let _ = el.set_attribute(&format!("data-{k}"), v);
     }
     apply_layout(layout_for(r.def.id));

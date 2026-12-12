@@ -83,13 +83,20 @@ fn limits_for(provider: &str, pinned: Option<&Value>) -> Limits {
 
 /// One gauge: a ring and a bar share the markup; the theme's `meter` variant shows one.
 #[component]
-fn Gauge(#[prop(into)] label: String, pct: Option<f64>, tone: Tone) -> impl IntoView {
+fn Gauge(
+    #[prop(into)] label: String,
+    pct: Option<f64>,
+    tone: Tone,
+    /// Hover tooltip (#217): what the ring measures and when it resets.
+    #[prop(into)]
+    tip: String,
+) -> impl IntoView {
     let p = pct.map(|p| p.clamp(0.0, 100.0));
     let text = p
         .map(|p| format!("{}%", p.round()))
         .unwrap_or_else(|| "—".into());
     view! {
-        <span class="um-gauge" data-tone=tone.as_str() style=format!("--p:{}", p.unwrap_or(0.0))>
+        <span class="um-gauge" data-tone=tone.as_str() data-tip=tip style=format!("--p:{}", p.unwrap_or(0.0))>
             <svg class="um-ring" viewBox="0 0 16 16" aria-hidden="true">
                 <circle class="um-track" cx="8" cy="8" r="6.5" pathLength="100" />
                 <circle class="um-arc" cx="8" cy="8" r="6.5" pathLength="100" transform="rotate(-90 8 8)" />
@@ -227,12 +234,42 @@ pub fn UsageMeter(session: Memo<Option<Session>>, place: UsagePlace) -> impl Int
             })
             .unwrap_or(Tone::None);
         let worst = tones.0.worst(tones.1).worst(tones.2).worst(others);
+        // Cost is opt-in (#217): off unless Settings › Usage › Show cost is on.
+        let show_cost: bool = app.prefs.get("meterCost");
+        let pct_text = |p: Option<f64>| p.map_or("—".to_owned(), |p| format!("{}%", p.round()));
+        let ctx_tip = match (f.ctx_used, f.ctx_max) {
+            (Some(u), Some(m)) => format!(
+                "Context window: {} of {} tokens",
+                fmt_tokens(u),
+                fmt_tokens(m)
+            ),
+            _ => format!("Context window: {}", pct_text(ctx)),
+        };
+        let resets = |w: &Option<Window>| {
+            w.as_ref()
+                .and_then(|w| w.resets_at.as_deref())
+                .map(|r| {
+                    let t = js_sys::Date::parse(r);
+                    format!(" · resets {}", fmt_until(t - js_sys::Date::now()))
+                })
+                .unwrap_or_default()
+        };
+        let short_tip = format!(
+            "Session usage: {} of the 5-hour limit{}",
+            pct_text(sp),
+            resets(&short)
+        );
+        let week_tip = format!("Weekly usage: {}{}", pct_text(wp), resets(&weekly));
         let mut aria = vec![ctx.map_or("context unknown".to_owned(), |p| {
             format!("context {}%", p.round())
         })];
         aria.extend(sp.map(|p| format!("5-hour limit {}%", p.round())));
         aria.extend(wp.map(|p| format!("weekly limit {}%", p.round())));
-        aria.extend(f.cost.map(|c| format!("cost {}", fmt_cost(c))));
+        aria.extend(
+            f.cost
+                .filter(|_| show_cost)
+                .map(|c| format!("cost {}", fmt_cost(c))),
+        );
         view! {
             <button
                 class="um-btn"
@@ -249,10 +286,10 @@ pub fn UsageMeter(session: Memo<Option<Session>>, place: UsagePlace) -> impl Int
                     }
                 }
             >
-                <Gauge label="ctx" pct=ctx tone=tones.0 />
-                {short.is_some().then(|| view! { <Gauge label="5h" pct=sp tone=tones.1 /> })}
-                {weekly.is_some().then(|| view! { <Gauge label="wk" pct=wp tone=tones.2 /> })}
-                {f.cost.map(|c| view! { <span class="um-cost t-mono">{fmt_cost(c)}</span> })}
+                <Gauge label="Ctx" pct=ctx tone=tones.0 tip=ctx_tip />
+                {short.is_some().then(|| view! { <Gauge label="Session" pct=sp tone=tones.1 tip=short_tip.clone() /> })}
+                {weekly.is_some().then(|| view! { <Gauge label="Week" pct=wp tone=tones.2 tip=week_tip.clone() /> })}
+                {f.cost.filter(|_| show_cost).map(|c| view! { <span class="um-cost t-mono">{fmt_cost(c)}</span> })}
             </button>
         }
     };
