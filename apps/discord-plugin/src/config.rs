@@ -94,6 +94,9 @@ pub struct PluginConfig {
     /// Required by the web UI for requests that don't come from loopback.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_key: Option<String>,
+    /// Most triage agents running at once; new posts over it queue (⏳). Default 3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_agents: Option<usize>,
     pub daemon: DaemonConfig,
     pub agent: AgentConfig,
 }
@@ -213,7 +216,11 @@ pub struct Settings {
     pub agent: AgentSettings,
     pub ui_listen: String,
     pub ui_key: Option<String>,
+    /// `plugin.json` `maxAgents`: the cap on concurrently running triage agents (at least 1).
+    pub max_agents: usize,
 }
+
+pub const DEFAULT_MAX_AGENTS: usize = 3;
 
 impl Settings {
     /// Resolves from the environment, `plugin.json` and the plugin settings.
@@ -313,6 +320,7 @@ impl Settings {
                 .or_else(|| cfg.ui_listen.clone())
                 .unwrap_or_else(|| DEFAULT_UI_LISTEN.into()),
             ui_key: cfg.ui_key.clone(),
+            max_agents: cfg.max_agents.unwrap_or(DEFAULT_MAX_AGENTS).max(1),
         }
     }
 

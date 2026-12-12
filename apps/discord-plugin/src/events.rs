@@ -94,7 +94,12 @@ fn classify(state: &State, channel_id: &str, allowed: &[String], c: &Carried) ->
     let id = id_of(m);
     let chan = m["channel_id"].as_str().unwrap_or_default();
     if chan == channel_id {
-        return if state.agent_of(id).is_some() {
+        // A queued post is the catch-up's to deliver, once a slot frees.
+        let queued = state
+            .queued
+            .as_ref()
+            .is_some_and(|q| q.iter().any(|x| x == id));
+        return if state.agent_of(id).is_some() || queued {
             Class::Drop
         } else {
             Class::Post

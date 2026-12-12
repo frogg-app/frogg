@@ -4,7 +4,7 @@
 //! into the agent's conversation, and state commits only once delivery succeeded, so a failure is
 //! retried (the service's backoff, or the next catch-up).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -171,6 +171,22 @@ impl Ctx {
             }
         );
         let channel = channel?;
+        if !dry {
+            // A queued post the catch-up no longer reads (deleted) is dropped from the queue.
+            let present: std::collections::HashSet<&str> = channel.iter().map(id_of).collect();
+            let keep: Vec<String> = state
+                .queued
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|q| present.contains(q.as_str()))
+                .collect();
+            if Some(&keep) != state.queued.as_ref() && state.queued.is_some() {
+                self.store
+                    .mutate(move |s| s.queued = (!keep.is_empty()).then_some(keep))?;
+            }
+        }
+        let state = self.store.load()?;
         let (found, report, held) = self
             .deliver(&state, &channel, &replies, &picked, dry)
             .await?;
@@ -226,6 +242,50 @@ impl Ctx {
         .await
         .into_iter()
         .collect();
+        // Jobs that would boot a new agent wait (⏳) while `maxAgents` are running, oldest first.
+        let queued_before: Vec<String> = state.queued.clone().unwrap_or_default();
+        let in_batch: HashSet<&str> = channel.iter().map(id_of).collect();
+        let still_queued: Vec<String> = queued_before
+            .iter()
+            .filter(|q| !in_batch.contains(q.as_str()))
+            .cloned()
+            .collect();
+        let mut fresh: Vec<(String, u128)> = jobs
+            .iter()
+            .filter(|(_, j)| {
+                j.owner
+                    .as_ref()
+                    .and_then(|o| owners.get(o).cloned().flatten())
+                    .is_none()
+            })
+            .map(|(k, j)| {
+                let age = queue_ids(j)
+                    .iter()
+                    .map(|x| snowflake(x))
+                    .min()
+                    .unwrap_or(u128::MAX);
+                (k.clone(), age)
+            })
+            .collect();
+        let mut waiting: Vec<(String, Job)> = Vec::new();
+        if !fresh.is_empty() {
+            fresh.sort_by_key(|(_, age)| *age);
+            let running = match self.running_triage().await {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("count running agents: {e}");
+                    0
+                }
+            };
+            let mut free = queue_slots(self.settings.max_agents, running, still_queued.len());
+            for (k, _) in fresh {
+                if free > 0 {
+                    free -= 1;
+                } else if let Some(j) = jobs.shift_remove(&k) {
+                    waiting.push((k, j));
+                }
+            }
+        }
         let mut sends: IndexMap<String, Vec<&Job>> = IndexMap::new();
         for j in jobs.values() {
             if let Some(o) = &j.owner {
@@ -254,6 +314,8 @@ impl Ctx {
             let owners = &owners;
             let sent = &sent;
             let state = &state;
+            let queued_before = &queued_before;
+            let channel_id = &channel_id;
             async move {
                 let live = j
                     .owner
@@ -308,12 +370,47 @@ impl Ctx {
                 if let Some(Err(e)) = rs.into_iter().find(Result::is_err) {
                     eprintln!("{key}: thinking react failed: {e}");
                 }
+                // A post that waited in the queue but isn't the status head drops its ⏳.
+                for m in &j.posts {
+                    let id = id_of(m);
+                    if queued_before.iter().any(|q| q == id) && !heads.iter().any(|(_, h)| h == id)
+                    {
+                        if let Err(e) = self.set_react(&channel_id, id, "eyes").await {
+                            eprintln!("{key}: unqueue react: {e}");
+                        }
+                    }
+                }
                 Ok(format!("spawned {agent_id} ({key})"))
             }
         }))
         .await;
-        // The channel cursor stops before the first post that wasn't delivered (or is held).
+        // Queued posts keep 👀 and get ⏳ once; the queue is kept in state.
+        let mut queue: Vec<String> = still_queued;
+        let mut queued_report = Vec::new();
+        for (key, j) in &waiting {
+            let ids = queue_ids(j);
+            let new = !ids.iter().any(|x| queued_before.contains(x));
+            if new {
+                for (c, id) in self.all_heads(state, j) {
+                    if let Err(e) = self.queue_react(&c, &id).await {
+                        eprintln!("{key}: queued react: {e}");
+                    }
+                }
+                queued_report.push(format!("queued ({key})"));
+            }
+            queue.extend(ids);
+        }
+        queue.sort_by_key(|x| snowflake(x));
+        queue.dedup();
+        if queue != queued_before {
+            let q = queue.clone();
+            self.store
+                .mutate(move |s| s.queued = (!q.is_empty()).then_some(q))?;
+        }
+        // The channel cursor stops before the first post that wasn't delivered (or is held, or
+        // queued).
         let mut stop: Vec<String> = held.clone();
+        stop.extend(queue.iter().cloned());
         for ((key, j), r) in entries.iter().zip(&results) {
             if let Err(e) = r {
                 eprintln!("{key}: {e}");
@@ -344,7 +441,8 @@ impl Ctx {
                 }
             })?;
         }
-        let done: Vec<String> = results.into_iter().filter_map(Result::ok).collect();
+        let mut done: Vec<String> = results.into_iter().filter_map(Result::ok).collect();
+        done.extend(queued_report);
         let report = if done.is_empty() {
             vec!["nothing new".to_owned()]
         } else {
@@ -357,6 +455,37 @@ impl Ctx {
             .cloned()
             .collect();
         Ok((!done.is_empty(), report, held))
+    }
+
+    /// Triage agents running now (workers they spawned don't count).
+    async fn running_triage(&self) -> Result<usize, String> {
+        let d = self.daemon().await?;
+        Ok(d.fetch_agents()
+            .await?
+            .iter()
+            .filter(|a| {
+                crate::agents::is_triage(a)
+                    && !crate::ledger::has(&a["archivedAt"])
+                    && matches!(a["status"].as_str(), Some("running" | "initializing"))
+                    && a["labels"][crate::watchdog::PARENT_LABEL].is_null()
+            })
+            .count())
+    }
+
+    /// 👀 (unless something is already set) plus ⏳ on a queued post.
+    async fn queue_react(&self, channel: &str, msg_id: &str) -> Result<(), String> {
+        self.seen(channel, msg_id).await?;
+        let m = self.discord.message(channel, msg_id).await?;
+        if crate::cards::is_card(&m) {
+            return self.card_status(channel, &m, "queued").await;
+        }
+        self.discord
+            .put(&format!(
+                "/channels/{channel}/messages/{msg_id}/reactions/{}/@me",
+                discord::enc("⏳")
+            ))
+            .await
+            .map(|_| ())
     }
 
     /// The job's status messages plus the ask cards it answers.
@@ -437,5 +566,32 @@ impl Ctx {
                 },
             );
         })
+    }
+}
+
+/// The ids a queued job is remembered by: its posts, else its thread roots.
+fn queue_ids(j: &Job) -> Vec<String> {
+    if j.posts.is_empty() {
+        j.roots.clone()
+    } else {
+        j.posts.iter().map(|m| id_of(m).to_owned()).collect()
+    }
+}
+
+/// Free triage slots: the cap less what is running and what is queued outside this batch.
+pub fn queue_slots(max: usize, running: usize, queued_elsewhere: usize) -> usize {
+    max.saturating_sub(running + queued_elsewhere)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_slots;
+
+    #[test]
+    fn slots_respect_the_cap_and_the_queue() {
+        assert_eq!(queue_slots(3, 0, 0), 3);
+        assert_eq!(queue_slots(3, 2, 0), 1);
+        assert_eq!(queue_slots(3, 2, 1), 0);
+        assert_eq!(queue_slots(3, 5, 0), 0);
     }
 }

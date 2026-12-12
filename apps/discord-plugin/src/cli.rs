@@ -30,7 +30,7 @@ frogg-discord: Discord triage for #frogg-app. Read posts, reply in per-message t
   reply <msgId> [--title T] [--done id] [--ask \"A|B|!C\"] [--multi] [--status id]
         [--card done|progress|needs|error] [--field N=v]... [--image PATH]... [--session [L=]id]... <text|->
                                           reply in <msgId>'s thread (created as T if missing); \"-\" reads stdin
-  react <msgId> <eyes|thinking|reading|investigating|working|writing|done|error|clear> [--in <rootId>]
+  react <msgId> <eyes|queued|thinking|reading|investigating|working|writing|done|error|clear> [--in <rootId>]
                                           set the bot's single status react; writing also shows typing
   mark <msgId> <done|skip|in-progress|needs-user> [note]
   close <msgId>                           archive <msgId>'s thread (and its idle agent)

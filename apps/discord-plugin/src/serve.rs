@@ -279,6 +279,16 @@ pub fn apply_config(cfg: &mut PluginConfig, p: &Value) -> Result<(), String> {
                     _ => return Err("allowedUserIds: string or array".into()),
                 }
             }
+            "maxAgents" => {
+                cfg.max_agents = match v {
+                    Value::Null => None,
+                    v => Some(
+                        v.as_u64()
+                            .filter(|n| *n >= 1)
+                            .ok_or("maxAgents: positive integer")? as usize,
+                    ),
+                }
+            }
             "repo" => cfg.repo = opt_str(v).ok_or("repo: string")?,
             "daemonUrl" => cfg.daemon.url = opt_str(v).ok_or("daemonUrl: string")?,
             "deviceName" => cfg.daemon.device_name = opt_str(v).ok_or("deviceName: string")?,

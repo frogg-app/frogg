@@ -272,6 +272,7 @@ pub fn card(
 pub fn react_emoji(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "eyes" => "👀",
+        "queued" => "⏳",
         "thinking" => "🤔",
         "reading" => "📖",
         "investigating" => "🕵️",
@@ -283,8 +284,9 @@ pub fn react_emoji(kind: &str) -> Option<&'static str> {
     })
 }
 
-pub const REACT_KINDS: [&str; 8] = [
+pub const REACT_KINDS: [&str; 9] = [
     "eyes",
+    "queued",
     "thinking",
     "reading",
     "investigating",
@@ -298,6 +300,7 @@ pub const REACT_KINDS: [&str; 8] = [
 pub fn card_status_label(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "eyes" => "👀 Seen",
+        "queued" => "⏳ Queued",
         "thinking" => "🤔 Thinking",
         "reading" => "📖 Reading",
         "investigating" => "🕵️ Investigating",

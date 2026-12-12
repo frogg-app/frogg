@@ -2,7 +2,9 @@
 //!
 //! - READY / RESUMED: one catch-up (`dispatch` from the ledger cursor, plus the closed-thread
 //!   sweep), so nothing posted while the service was down is lost. It is the only REST read.
-//! - MESSAGE_CREATE: delivered at once (spawn a triage agent, or steer the thread's owner).
+//! - MESSAGE_CREATE: delivered at once (spawn a triage agent, or steer the thread's owner). Over
+//!   `maxAgents` running triage agents a new post is queued (👀 ⏳) and a catch-up every
+//!   `QUEUE_POLL` dispatches the oldest as slots free.
 //! - INTERACTION_CREATE on an ask: acked at once, the pick recorded on the card, the answer
 //!   delivered like a reply.
 //! - THREAD_UPDATE: a thread archived in Discord is closed in the ledger and its agent archived;
@@ -29,6 +31,9 @@ const RETRY_MIN: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
 /// How often the stall check runs while idle. It only reads the daemon.
 const WATCHDOG_EVERY: Duration = Duration::from_secs(300);
+/// While posts are queued for a triage slot, a catch-up this often dispatches them as agents
+/// finish.
+const QUEUE_POLL: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum Work {
@@ -144,6 +149,10 @@ impl App {
         let mut retry = RETRY_MIN;
         loop {
             let pending = catch_up_due || !carry.is_empty();
+            let queued = Store::new(&self.state_dir)
+                .load()
+                .ok()
+                .is_some_and(|s| s.queued.is_some_and(|q| !q.is_empty()));
             let first = tokio::select! {
                 w = rx.recv() => match w {
                     Some(w) => Some(w),
@@ -151,6 +160,7 @@ impl App {
                 },
                 _ = self.kick.notified() => Some(Work::CatchUp),
                 _ = tokio::time::sleep(retry), if pending => None,
+                _ = tokio::time::sleep(QUEUE_POLL), if queued => Some(Work::CatchUp),
                 _ = tokio::time::sleep(WATCHDOG_EVERY) => Some(Work::Watchdog),
             };
             let retrying = first.is_none();

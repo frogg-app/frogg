@@ -29,6 +29,10 @@ pub struct State {
     pub items: Option<IndexMap<String, ItemRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current: Option<IndexMap<String, Current>>,
+    /// New posts waiting for a triage slot (`maxAgents`), oldest first. The channel cursor stays
+    /// before the oldest, so a restart's catch-up reads them again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued: Option<Vec<String>>,
     #[serde(rename = "progressCard", skip_serializing_if = "Option::is_none")]
     pub progress_card: Option<IndexMap<String, String>>,
     #[serde(rename = "progressLog", skip_serializing_if = "Option::is_none")]

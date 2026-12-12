@@ -364,3 +364,88 @@ async fn screenshots_go_in_as_images() {
         .unwrap()
         .contains(&format!("image: {}", saved.display())));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_post_over_the_cap_queues_then_dispatches_when_a_slot_frees() {
+    let e = env().await;
+    for id in ["busy-1", "busy-2", "busy-3"] {
+        e.dm().agent(id, "running");
+    }
+    let post = e.d().say(CHANNEL, PAZ, "Queued please");
+
+    let r = e.ctx(None);
+    r.ctx.dispatch(false).await.unwrap();
+    assert!(e.dm().of_type("create_agent_request").is_empty());
+    assert_eq!(e.d().my_reacts(CHANNEL, &post), vec!["👀", "⏳"]);
+    let s = e.state();
+    assert_eq!(s["queued"], json!([post]));
+    assert!(s["ledger"].get(&post).is_none());
+    assert!(
+        s["cursor"].is_null(),
+        "the cursor stays before a queued post"
+    );
+    assert!(r.lines().iter().any(|l| l.contains("queued (post:")));
+
+    // Still full: nothing is spawned and ⏳ is not set twice.
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    assert!(e.dm().of_type("create_agent_request").is_empty());
+    assert_eq!(e.d().my_reacts(CHANNEL, &post), vec!["👀", "⏳"]);
+
+    // A triage agent finishes: the queued post is dispatched, ⏳ gives way to 🤔.
+    e.dm().agents[0]["status"] = json!("idle");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    assert_eq!(e.dm().of_type("create_agent_request").len(), 1);
+    assert_eq!(e.d().my_reacts(CHANNEL, &post), vec!["🤔"]);
+    let s = e.state();
+    assert!(s.get("queued").is_none());
+    assert_eq!(s["cursor"], post.as_str());
+    assert_eq!(s["ledger"][&post]["open"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_post_and_its_authors_later_post_go_to_one_agent() {
+    let mut e = env().await;
+    e.settings.max_agents = 1;
+    e.dm().agent("busy-1", "running");
+    let a = e.d().say(CHANNEL, PAZ, "First");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    assert_eq!(e.state()["queued"], json!([a]));
+
+    // A slot frees: the queued post and the author's later one boot one agent together.
+    e.dm().agents[0]["status"] = json!("idle");
+    let b = e.d().say(CHANNEL, PAZ, "Second");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let creates = e.dm().of_type("create_agent_request");
+    assert_eq!(creates.len(), 1, "one slot: one agent");
+    let prompt = creates[0]["initialPrompt"].as_str().unwrap();
+    assert!(prompt.contains(&format!("[post {a}]")));
+    assert!(prompt.contains(&format!("[post {b}]")));
+    assert_eq!(e.d().my_reacts(CHANNEL, &a), vec!["👀"], "⏳ is cleared");
+    assert_eq!(e.d().my_reacts(CHANNEL, &b), vec!["🤔"]);
+    assert!(e.state().get("queued").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replies_to_a_live_owner_are_not_capped() {
+    let e = env().await;
+    let root = e.d().say(CHANNEL, PAZ, "Root post");
+    {
+        let mut d = e.d();
+        let ch = d.channel(&root);
+        ch.thread = true;
+        ch.name = "Root post".into();
+    }
+    let reply = e.d().say(&root, PAZ, "More info");
+    e.dm().agent("owner-1", "running");
+    for id in ["busy-1", "busy-2"] {
+        e.dm().agent(id, "running");
+    }
+    e.write_state(&tracked_state(&root, "owner-1"));
+
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let steers = e.dm().of_type("send_agent_message_request");
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["agentId"], "owner-1");
+    assert_eq!(e.d().my_reacts(&root, &reply), vec!["👀"]);
+    assert!(e.state().get("queued").is_none());
+}

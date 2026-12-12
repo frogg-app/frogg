@@ -269,7 +269,7 @@ async fn phase_moves_the_single_react_and_writing_types() {
     assert!(!typing.exists(), "the reply stops typing");
     assert!(e.d().my_reacts(CHANNEL, &post).is_empty());
     let err = r.ctx.triage(args(&["phase", "dancing"])).await.unwrap_err();
-    assert!(err.starts_with("react must be one of eyes, thinking"));
+    assert!(err.starts_with("react must be one of eyes, queued, thinking"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
