@@ -58,6 +58,9 @@ pub struct ListPrefs {
     /// Host ids whose section is collapsed.
     #[serde(rename = "collapsedHosts")]
     pub collapsed_hosts: Vec<String>,
+    /// Project group keys whose sessions are collapsed.
+    #[serde(rename = "collapsedProjects", default)]
+    pub collapsed_projects: Vec<String>,
     /// Plugin-created sessions: "group" (own section, the default) | "hide" | "inline".
     pub plugins: String,
 }
@@ -73,6 +76,7 @@ impl Default for ListPrefs {
             show_hidden: false,
             by_host: true,
             collapsed_hosts: Vec::new(),
+            collapsed_projects: Vec::new(),
             plugins: "group".into(),
         }
     }

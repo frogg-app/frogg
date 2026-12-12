@@ -1974,3 +1974,9 @@ button.phome-card:hover {
 .rmproj-files {
   font-size: calc(12px * var(--text-scale));
 }
+
+/* Project headers collapse/expand their sessions. */
+.proj-head {
+  cursor: pointer;
+  user-select: none;
+}

@@ -977,8 +977,24 @@ fn GroupView(
     on_menu: Callback<(String, At)>,
 ) -> impl IntoView {
     let n = g.list.len();
+    let l = list::get();
+    let gkey = StoredValue::new(g.key.clone());
+    let open = Signal::derive(move || {
+        l.prefs
+            .with(|p| !p.collapsed_projects.contains(&gkey.get_value()))
+    });
+    let toggle = Callback::new(move |_: ()| {
+        let k = gkey.get_value();
+        l.prefs.update(|p| {
+            if let Some(i) = p.collapsed_projects.iter().position(|x| *x == k) {
+                p.collapsed_projects.remove(i);
+            } else {
+                p.collapsed_projects.push(k);
+            }
+        })
+    });
     let head = match g.project.clone() {
-        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n project_id=g.project_id.clone() /> }.into_any(),
+        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n project_id=g.project_id.clone() open=open toggle=toggle /> }.into_any(),
         None => view! {
             <div class="sgroup-head">
                 <span class="sgroup-text">
@@ -1005,6 +1021,7 @@ fn GroupView(
     view! {
         <div class="sgroup">
             {head}
+            <div style:display=move || (!open.get()).then_some("none")>
             {empty}
             <For
                 each=move || g.list.clone()
@@ -1030,6 +1047,7 @@ fn GroupView(
                     }
                 }
             />
+            </div>
         </div>
     }
 }
@@ -1053,13 +1071,15 @@ fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
 }
 
 /// A project group's header: a chamfered letter avatar in the project's hue, then its name.
-/// The name opens the project's home; + offers the project's own actions.
+/// Clicking the header collapses/expands its sessions; + offers the project's own actions.
 #[component]
 fn ProjectHead(
     name: String,
     host: Option<String>,
     count: usize,
     project_id: Option<String>,
+    open: Signal<bool>,
+    toggle: Callback<()>,
 ) -> impl IntoView {
     let at = RwSignal::new(None::<At>);
     let pid = StoredValue::new(project_id.clone());
@@ -1069,16 +1089,13 @@ fn ProjectHead(
             .map(|p| project_sheets::project_menu(&p, true))
             .unwrap_or_default()
     });
-    let open_home = move |_| {
-        if let Some(id) = pid.get_value() {
-            crate::state::get().ui.open_project(id);
-        }
-    };
     let has_id = project_id.is_some();
     view! {
-        <div class="proj-head" class:linked=has_id role="heading" attr:aria-level="3">
+        <div class="proj-head" class:linked=has_id role="heading" attr:aria-level="3"
+            aria-expanded=move || open.get().to_string() on:click=move |_| toggle.run(())>
+            <span class="host-chev" class:open=move || open.get()><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
             <ProjectAvatar name=name.clone() small=false />
-            <span class="t-display proj-name" on:click=open_home>{name}</span>
+            <span class="t-display proj-name">{name}</span>
             {has_id.then(|| view! {
                 <button
                     class="icon-btn proj-add"
