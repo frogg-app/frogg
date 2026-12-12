@@ -80,7 +80,8 @@ pub fn TitleBar() -> impl IntoView {
             }
         >
             <div class="tb-side tb-left">
-                <Where open=menu />
+                // All hosts: the lists span every host, so there is nothing to switch.
+                {move || (!crate::state::fleet::on()).then(|| view! { <Where open=menu /> })}
             </div>
             <SearchPill />
             <div class="tb-side tb-right">

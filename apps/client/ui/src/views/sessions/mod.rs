@@ -381,7 +381,12 @@ fn model(needle: &str) -> Model {
     let d = projects::get();
     let l = list::get();
     let scope = l.scope.get();
-    let prefs = l.prefs.get();
+    let mut prefs = l.prefs.get();
+    let all_hosts = crate::state::fleet::on();
+    // All hosts: every host's sessions list, one section per host.
+    if all_hosts {
+        prefs.by_host = true;
+    }
     let hidden = l.hidden.get();
     let active = app.active_host();
     let chats = scope == "chats";
