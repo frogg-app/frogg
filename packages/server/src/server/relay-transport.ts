@@ -19,6 +19,27 @@ export interface RelayTransportOptions {
   serverId: string;
   daemonKeyPair?: KeyPair;
   createWebSocket?: RelayWebSocketFactory;
+  /** Serves connector HTTP requests the relay tunnels over the control socket. */
+  handleHttpRequest?: (request: RelayHttpRequestFrame) => Promise<RelayHttpResponseFrame>;
+}
+
+/** Mirrors packages/relay/src/http-tunnel.ts (the relay side of the connector route). */
+export interface RelayHttpRequestFrame {
+  type: "http_request";
+  id: string;
+  method: string;
+  path: string;
+  baseUrl: string;
+  headers: Record<string, string>;
+  bodyBase64: string | null;
+}
+
+export interface RelayHttpResponseFrame {
+  type: "http_response";
+  id: string;
+  status: number;
+  headers: Record<string, string>;
+  bodyBase64: string | null;
 }
 
 export interface RelayTransportController {
@@ -51,12 +72,16 @@ type ControlMessage =
   | { type: "connected"; connectionId: string }
   | { type: "disconnected"; connectionId: string }
   | { type: "ping" }
-  | { type: "pong" };
+  | { type: "pong" }
+  | RelayHttpRequestFrame;
 
 const CONTROL_PING_INTERVAL_MS = 10_000;
 const CONTROL_STALE_TIMEOUT_MS = 30_000;
 const CONTROL_READY_TIMEOUT_MS = 8_000;
-const RELAY_WEBSOCKET_OPTIONS = { handshakeTimeout: 10_000, perMessageDeflate: false } as const;
+const RELAY_WEBSOCKET_OPTIONS = {
+  handshakeTimeout: 10_000,
+  perMessageDeflate: false,
+} as const;
 
 function createDefaultRelayWebSocket(url: string): RelayWebSocketLike {
   return new WebSocket(url, RELAY_WEBSOCKET_OPTIONS);
@@ -80,6 +105,29 @@ function tryParseControlMessage(raw: unknown): ControlMessage | null {
     if (!isRecord(parsed)) return null;
     if (parsed.type === "ping") return { type: "ping" };
     if (parsed.type === "pong") return { type: "pong" };
+    if (
+      parsed.type === "http_request" &&
+      typeof parsed.id === "string" &&
+      typeof parsed.method === "string" &&
+      typeof parsed.path === "string" &&
+      parsed.path.startsWith("/") &&
+      typeof parsed.baseUrl === "string"
+    ) {
+      const headers = Object.fromEntries(
+        Object.entries(isRecord(parsed.headers) ? parsed.headers : {})
+          .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+          .map(([key, value]) => [key.toLowerCase(), value]),
+      );
+      return {
+        type: "http_request",
+        id: parsed.id,
+        method: parsed.method,
+        path: parsed.path,
+        baseUrl: parsed.baseUrl,
+        headers,
+        bodyBase64: typeof parsed.bodyBase64 === "string" ? parsed.bodyBase64 : null,
+      };
+    }
     if (parsed.type === "sync" && Array.isArray(parsed.connectionIds)) {
       const connectionIds = parsed.connectionIds.filter(
         (id: unknown) => typeof id === "string" && id.trim().length > 0,
@@ -114,6 +162,7 @@ export function startRelayTransport({
   serverId,
   daemonKeyPair,
   createWebSocket = createDefaultRelayWebSocket,
+  handleHttpRequest,
 }: RelayTransportOptions): RelayTransportController {
   const relayLogger = logger.child({ module: "relay-transport" });
 
@@ -224,7 +273,12 @@ export function startRelayTransport({
         // hibernated relay Durable Object, so this keepalive does not incur DO CPU billing.
         if (staleForMs > CONTROL_STALE_TIMEOUT_MS) {
           relayLogger.warn(
-            { url, staleForMs, connectionId, staleTimeoutMs: CONTROL_STALE_TIMEOUT_MS },
+            {
+              url,
+              staleForMs,
+              connectionId,
+              staleTimeoutMs: CONTROL_STALE_TIMEOUT_MS,
+            },
             "relay_control_stale_terminating",
           );
           try {
@@ -306,6 +360,38 @@ export function startRelayTransport({
         return;
       }
       if (msg.type === "pong") return;
+      if (msg.type === "http_request") {
+        const request = msg;
+        const respond = (frame: RelayHttpResponseFrame) => {
+          if (controlWs !== socket || socket.readyState !== WebSocket.OPEN) return;
+          try {
+            socket.send(JSON.stringify(frame));
+          } catch (error) {
+            relayLogger.warn({ err: error }, "relay_http_response_send_failed");
+          }
+        };
+        if (!handleHttpRequest) {
+          respond({
+            type: "http_response",
+            id: request.id,
+            status: 404,
+            headers: {},
+            bodyBase64: null,
+          });
+          return;
+        }
+        void handleHttpRequest(request).then(respond, (error: unknown) => {
+          relayLogger.warn({ err: error }, "relay_http_request_failed");
+          respond({
+            type: "http_response",
+            id: request.id,
+            status: 502,
+            headers: {},
+            bodyBase64: null,
+          });
+        });
+        return;
+      }
       if (msg.type === "sync") {
         for (const clientConnectionId of msg.connectionIds) {
           ensureClientDataSocket(clientConnectionId);
@@ -492,7 +578,10 @@ function createRelayTransportAdapter(
 
   socket.on("message", (data, isBinary) => {
     const binary = isBinary === true;
-    relayTransport.onmessage?.({ data: normalizeMessageData(data, binary), isBinary: binary });
+    relayTransport.onmessage?.({
+      data: normalizeMessageData(data, binary),
+      isBinary: binary,
+    });
   });
   socket.on("close", (code, reason) => {
     const closeCode = typeof code === "number" ? code : 1006;
