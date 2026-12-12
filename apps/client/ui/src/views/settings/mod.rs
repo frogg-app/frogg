@@ -141,6 +141,13 @@ pub const PAGES: &[Page] = &[
     ),
     page("security", "Security", Ico::Lock, Scope::Host, true),
     page(
+        "connector",
+        "Claude connector",
+        Ico::Link2,
+        Scope::Host,
+        true,
+    ),
+    page(
         "automation",
         "Automation",
         Ico::RefreshCw,
