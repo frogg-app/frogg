@@ -51,7 +51,36 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const API = "https://discord.com/api/v10";
-const PLUGIN_SETTINGS = join(homedir(), ".frogg-beta/plugins/data/frogg.discord/settings.json");
+// The daemon this runs against is never named here (frogg, frogg-beta, frogg-next, or whatever a merge
+// leaves): FROGG_CLI_DIST pins it (the dispatch unit's drop-in sets it); otherwise it is the daemon
+// install this process descends from (agents run as its children). Its own CLI then resolves the
+// home dir, host and credentials, so this keeps working whatever the daemon is called.
+function cliDist() {
+  if (process.env.FROGG_CLI_DIST) return process.env.FROGG_CLI_DIST;
+  for (let pid = process.ppid; pid > 1; ) {
+    try {
+      const root = dirname(dirname(realpathSync(`/proc/${pid}/exe`)));
+      if (existsSync(join(root, "manifest.json")) && existsSync(join(root, "daemon/apps/cli/dist")))
+        return join(root, "daemon/apps/cli/dist");
+      pid = Number(readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ")[1]);
+    } catch {
+      break;
+    }
+  }
+  throw new Error("no Frogg daemon above this process: set FROGG_CLI_DIST (and FROGG_HOME if needed)");
+}
+let home;
+async function froggHome() {
+  home ??= process.env.FROGG_HOME
+    ? Promise.resolve(process.env.FROGG_HOME)
+    : import(join(cliDist(), "utils/frogg-home.js")).then((m) => m.resolveFroggHomePath());
+  return home;
+}
+let daemonHome;
+function needHome() {
+  if (!daemonHome) throw new Error("no Frogg daemon home: set FROGG_HOME or FROGG_CLI_DIST");
+  return daemonHome;
+}
 const STATE_DIR = process.env.FROGG_DISCORD_STATE_DIR ?? join(homedir(), ".frogg/discord-triage");
 const STATE_FILE = join(STATE_DIR, "state.json");
 // Each Discord thread is owned by one agent, which keeps its context across messages. The daemon sets
@@ -62,8 +91,10 @@ const TYPING_FILE = join(STATE_DIR, `typing-${ME ?? "cli"}.json`);
 const LOCK = join(STATE_DIR, "state.lock");
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
+let cfgFile;
 function settings() {
-  const s = existsSync(PLUGIN_SETTINGS) ? JSON.parse(readFileSync(PLUGIN_SETTINGS, "utf8")) : {};
+  const f = cfgFile;
+  const s = f && existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {};
   const token = process.env.DISCORD_BOT_TOKEN ?? s.botToken;
   if (!token) throw new Error("no bot token: set DISCORD_BOT_TOKEN or configure frogg.discord");
   const ids = (v) =>
@@ -1347,30 +1378,19 @@ function commit(j, agentId) {
   });
 }
 
-// Install root of the frogg-next launcher on PATH (<root>/bin/frogg-next, through symlinks).
-function froggNextRoot() {
-  for (const dir of (process.env.PATH ?? "").split(":")) {
-    const bin = join(dir, "frogg-next");
-    if (existsSync(bin)) return dirname(dirname(realpathSync(bin)));
-  }
-  throw new Error("frogg-next CLI not found on PATH; set FROGG_CLI_DIST");
-}
-
 // One shared client per process: importing the CLI client alone costs ~1s. process.exit closes it.
 let client;
 function daemon() {
   client ??= (async () => {
-    // Use the installed frogg-next CLI: it resolves its own daemon (FROGG_HOST, else its home's pid
-    // file) and credentials, so no host or port is pinned here.
-    const cli = process.env.FROGG_CLI_DIST ?? join(froggNextRoot(), "daemon/apps/cli/dist");
-    const { connectToDaemon } = await import(join(cli, "utils/client.js"));
+    // The daemon's own CLI resolves its host (FROGG_HOST, else its home's pid file) and credentials.
+    const { connectToDaemon } = await import(join(cliDist(), "utils/client.js"));
     return connectToDaemon({ timeout: 30000 });
   })();
   return client;
 }
 
 function paz() {
-  const cfg = JSON.parse(readFileSync(join(homedir(), ".frogg/config.json"), "utf8"));
+  const cfg = JSON.parse(readFileSync(join(needHome(), "config.json"), "utf8"));
   const acct = cfg.providerAccounts?.claude?.accounts?.find((a) => a.name?.toLowerCase() === "paz");
   return acct?.id;
 }
@@ -1528,7 +1548,7 @@ const OPEN_BASE = "https://frogg.app/open";
 function serverId() {
   const env = process.env.FROGG_SERVER_ID?.trim();
   if (env) return env;
-  const file = join(process.env.FROGG_HOME ?? join(homedir(), ".frogg"), "server-id");
+  const file = join(needHome(), "server-id");
   const id = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
   if (!id) throw new Error(`no server id: set FROGG_SERVER_ID or create ${file}`);
   return id;
@@ -1672,6 +1692,10 @@ if (!cmds[cmd]) {
   process.exit(2);
 }
 try {
+  // Resolved once up front so the sync helpers can use it; a run with no daemon (DISCORD_BOT_TOKEN set
+  // by hand) still works for the Discord-only commands.
+  daemonHome = await froggHome().catch(() => null);
+  cfgFile = daemonHome && join(daemonHome, "plugins/data/frogg.discord/settings.json");
   await cmds[cmd]();
   process.exit(0);
 } catch (e) {
