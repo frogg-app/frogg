@@ -68,6 +68,13 @@ export class PluginsSession {
         return { plugin: await service.setEnabled(msg.id, msg.enabled) };
       case "plugins.set_remote_control.request":
         return { plugin: await service.setRemoteControl(msg.id, msg.enabled) };
+      case "plugins.policy.set.request":
+        return {
+          policy: await service.setOwnerPolicy({
+            allowRemoteControl: msg.allowRemoteControl,
+            autoUpdate: msg.autoUpdate,
+          }),
+        };
       case "plugins.update.request":
         return { plugin: await service.update(msg) };
       case "plugins.dev.link.request":
@@ -119,6 +126,7 @@ function emptyFields(type: PluginsRequest["type"]): Record<string, unknown> {
     case "plugins.dev.link.request":
       return { plugin: null };
     case "plugins.dev.set_enabled.request":
+    case "plugins.policy.set.request":
       return {
         policy: {
           enabled: false,

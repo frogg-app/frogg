@@ -31,6 +31,7 @@ describe("PluginsSession", () => {
       { type: "plugins.settings.get.request", id: "a.b" },
       { type: "plugins.dev.set_enabled.request", enabled: true },
       { type: "plugins.repos.add.request", url: "https://x" },
+      { type: "plugins.policy.set.request", autoUpdate: "off" },
     ];
     for (const [i, r] of requests.entries())
       await session.dispatch({ ...r, requestId: `r${i}` } as never);
@@ -74,5 +75,36 @@ describe("PluginsSession", () => {
       type: "plugins.uninstall.response",
       payload: { requestId: "2", error: { code: "not_found", message: "nope" }, success: false },
     });
+  });
+
+  it("routes plugins.policy.set to setOwnerPolicy", async () => {
+    const policy = {
+      enabled: true,
+      allowUserRepos: false,
+      developerMode: "allowed",
+      developerModeEnabled: false,
+      apiVersions: [1, 2],
+      allowRemoteControl: false,
+      autoUpdate: "all",
+    };
+    const seen: unknown[] = [];
+    const { session, out } = harness({
+      setOwnerPolicy: async (input: { allowRemoteControl?: boolean; autoUpdate?: string }) => {
+        seen.push(input);
+        return policy;
+      },
+    });
+    await session.dispatch({
+      type: "plugins.policy.set.request",
+      requestId: "p",
+      allowRemoteControl: false,
+      autoUpdate: "all",
+    });
+    expect(seen).toEqual([{ allowRemoteControl: false, autoUpdate: "all" }]);
+    expect(out[0]).toEqual({
+      type: "plugins.policy.set.response",
+      payload: { requestId: "p", error: null, policy },
+    });
+    expect(SessionOutboundMessageSchema.safeParse(out[0]).success).toBe(true);
   });
 });
