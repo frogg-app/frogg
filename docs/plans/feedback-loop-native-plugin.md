@@ -217,5 +217,50 @@ Data stores (all JSON, atomic writes): `items.json`, `feedback.json`, `activity.
 
 # Part 2 — Native plugin design
 
-See the "Design" section appended below (architecture, client/daemon split, work packages,
-dev-server verification).
+## Findings
+
+- Plugin ownership = agent label `frogg.createdBy = "plugin:<id>"` (`packages/server/src/server/plugins/agent-bridge.ts:123`). Client reads it in `apps/client/ui/src/state/sessions.rs` (`plugin_owner`); list filters at `views/sessions/mod.rs:456` and groups via `plugin_label`. daemon-rs can stamp it through normal create/update RPCs.
+- daemon-rs proxies WS frames to Node and answers some natively (`native_terminal_reply` pattern in `main.rs::handle_text`). `proxy::Upstream::connect` + `local_token::ensure(home)` give a daemon-internal Node link.
+- Client untyped RPCs: `DaemonClient::rpc_frame` (`apps/client/core/src/rpc.rs`); pushes via `Event::Session`. Images via `read_file` → blob URL (works over relay).
+- Pattern to copy: Tasks (`state/tasks.rs`, `views/panels/tasks.rs`); tool registry `state/ui.rs`, `shell/tools.rs`, `shell/layout.rs`.
+- Page CSS already uses client token names, so porting to `ui/styles` is mechanical.
+
+## Data — `$FROGG_HOME/feedback-loop/`
+
+- `config.json` (enabled, siteDir, repoCwd, baseBranch, appName, subtitle, ghRepo, ghSync, ghEveryMs, agent{provider,model,modeId,thinkingOptionId,providerAccountId}, worker native|off, activity, archiveDays, publicPage{enabled,listen,open}); passphrase in `feedback-pass` (0600, never returned).
+- `site/` byte-compatible with today (items/feedback/activity/archive/people.json, img/, uploads/). `tools/` vendored agent scripts. `state/` base.json, rundown.md, worker.json.
+- Same locking as Python tools: flock `<file>.lock`, tmp + rename. `siteDir` can adopt an existing `$VFL_ROOT/site`; "Import existing page" copies one.
+
+## Daemon — `apps/daemon-rs/src/feedback_loop/`
+
+| File             | Role                                                                                                                                                                         |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mod.rs`         | Service in AppState; seed dirs, vendor tools, start tasks, `broadcast<Change>`                                                                                               |
+| `store.rs`       | Typed stores + reviewer mutations ported 1:1 from items.py/feedback.py                                                                                                       |
+| `watch.rs`       | 500 ms mtime poll, 150 ms debounce, broadcast changes made by agents                                                                                                         |
+| `node_link.rs`   | Internal Node client: create/resume/update/send/cancel/fetch agent, timeline                                                                                                 |
+| `fork.rs`        | Base session lifecycle (rundown, Ready., keepalive); fork via `tools/fork-session.mjs` (SDK `forkSession`), then `resume_agent` + labels + item prompt; cold-create fallback |
+| `worker.rs`      | Port of feedback-worker.mjs incl. Lead rules, waiting/failed, follow-ups                                                                                                     |
+| `activity.rs`    | Timeline → one-line steps → activity.json                                                                                                                                    |
+| `gh_sync.rs`     | Runs vendored gh_sync.py on interval                                                                                                                                         |
+| `rpc.rs`         | `feedback_loop.*` handlers, role-gated (Viewer read, Operator write)                                                                                                         |
+| `public_page.rs` | Optional supervised `node tools/server.mjs` for the public reviewer page (sync/activity off; shares stores)                                                                  |
+
+Server info gains `features.feedbackLoop = 1`.
+
+### RPCs (`feedback_loop.` prefix, `.request` → `.response`)
+
+`snapshot`, `subscribe` (push `feedback_loop.changed {store, rev, data}`), `config.get/set`, `item.move {itemId,to,order,cancel}` (returns `needsCancel`), `item.done`, `item.assign`, `item.archive/restore/archive_done`, `thread.post`, `thread.reply`, `thread.approve`, `action.decide`, `upload` (chunked base64), `worker.status`, `worker.restart`.
+Types: hand-written `crates/frogg-protocol/src/feedback_loop.rs` (flattened `extra` to round-trip unknown fields, `Column`/`column_of`).
+
+## Client — `apps/client/ui`
+
+- `Tool::FeedbackLoop` (id `feedback-loop`), shown when `features.feedbackLoop`; panel = List, main pane = Board/ticket; palette commands; `?fl=<id>` deep link.
+- New: `state/feedback_loop.rs`; `views/panels/feedback_loop/{mod,board,ticket,lightbox,thread,lead}.rs`; `views/settings/pages/feedback_loop.rs`; `styles/feedback-loop.css` (theme custom properties only, no hex).
+- Settings sections: General, Agents, GitHub (+ people), Archive, Public page, Session list.
+- Session list: `ListPrefs.hide_fl` (default on) filters `plugin_owner == frogg.feedback-loop`; group label "Feedback Loop"; menu toggle; rows with `fl.item` label get a "#N" chip opening the ticket.
+
+## Work packages
+
+- WP-A protocol types (first) → WP-B daemon-rs and WP-C client in parallel.
+- Dev run: Node daemon upstream on 7941, daemon-rs front on 0.0.0.0:7942 serving `apps/client/ui/dist`, isolated `FROGG_HOME` under `.dev/fl/home`; public page on 7943.
