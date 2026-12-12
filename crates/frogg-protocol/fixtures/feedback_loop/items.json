@@ -1,0 +1,42 @@
+{
+  "appName": "Frogg",
+  "subtitle": "Next client",
+  "items": [
+    {
+      "id": "163",
+      "title": "Rail polish",
+      "area": "ui",
+      "status": "in-review",
+      "statusNote": "",
+      "updatedAt": "2026-11-01T10:00:00Z",
+      "renders": [
+        {
+          "before": "img/rail-before.png",
+          "after": "img/rail-after.png",
+          "caption": "Rail",
+          "beforeCaption": "old",
+          "afterCaption": "new",
+          "w": 800
+        }
+      ],
+      "notes": "",
+      "order": 1.5,
+      "assignees": ["alice"],
+      "github": {
+        "number": 163,
+        "url": "https://github.com/o/r/issues/163",
+        "state": "open",
+        "labels": ["ui"]
+      },
+      "source": "github",
+      "futureField": { "x": [1, 2] }
+    },
+    {
+      "id": 170,
+      "title": "No UI",
+      "status": "no-ui",
+      "renders": [{ "before": null, "after": "img/a.png", "caption": "only after" }],
+      "prevStatus": "todo"
+    }
+  ]
+}

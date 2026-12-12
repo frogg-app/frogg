@@ -1,0 +1,38 @@
+{
+  "163": {
+    "agentId": "ag-1",
+    "fid": "fab12cd34",
+    "steps": 2,
+    "lastSeq": 9,
+    "lines": [
+      {
+        "at": "2026-11-01T09:02:00Z",
+        "seq": 3,
+        "turn": 1,
+        "kind": "tool",
+        "text": "Read src/a.rs",
+        "tool": "read",
+        "status": "completed",
+        "file": "/r/src/a.rs"
+      },
+      { "at": "2026-11-01T09:03:00Z", "seq": 5, "turn": 1, "kind": "say", "text": "ok" }
+    ],
+    "files": [],
+    "startedAt": "2026-11-01T09:01:00Z",
+    "turns": {
+      "1": {
+        "startedAt": "2026-11-01T09:01:00Z",
+        "endedAt": "2026-11-01T09:29:00Z",
+        "steps": 2,
+        "edits": [],
+        "cmds": 0,
+        "tests": false,
+        "reads": 1
+      }
+    },
+    "turn": 1,
+    "live": false,
+    "current": "Read src/a.rs",
+    "updatedAt": "2026-11-01T09:29:00Z"
+  }
+}

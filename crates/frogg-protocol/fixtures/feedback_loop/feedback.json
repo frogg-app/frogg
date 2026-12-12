@@ -1,0 +1,94 @@
+{
+  "feedback": [
+    {
+      "id": "fab12cd34",
+      "itemId": "163",
+      "text": "make it pop",
+      "author": "alice",
+      "createdAt": "2026-11-01T09:00:00Z",
+      "state": "in-review",
+      "agentId": "ag-1",
+      "agentName": "Rail fix",
+      "startedAt": "2026-11-01T09:01:00Z",
+      "reviewAt": "2026-11-01T09:30:00Z",
+      "history": [{ "state": "in-progress", "at": "2026-11-01T09:01:00Z", "agentId": "ag-1" }],
+      "ack": { "text": "working", "at": "2026-11-01T09:02:00Z" },
+      "messages": [
+        {
+          "role": "reviewer",
+          "author": "alice",
+          "text": "make it pop",
+          "at": "2026-11-01T09:00:00Z",
+          "forwarded": true,
+          "origin": "user",
+          "authorId": "alice",
+          "via": "page",
+          "attachments": [
+            {
+              "name": "s.png",
+              "url": "uploads/163/s.png",
+              "path": "/x/site/uploads/163/s.png",
+              "type": "image/png",
+              "size": 1234
+            }
+          ]
+        },
+        {
+          "role": "agent",
+          "author": "status",
+          "status": "in-progress",
+          "agentId": "ag-1",
+          "text": "In progress, agent ag-1",
+          "at": "2026-11-01T09:01:00Z",
+          "origin": "system",
+          "via": "script"
+        },
+        {
+          "role": "agent",
+          "author": "Rail fix",
+          "text": "Done, see renders",
+          "at": "2026-11-01T09:29:00Z",
+          "origin": "agent",
+          "authorId": "ag-1",
+          "via": "script",
+          "mystery": 1
+        }
+      ]
+    },
+    {
+      "id": "f00000001",
+      "itemId": "lead",
+      "text": "hi",
+      "author": "bob",
+      "createdAt": "2026-11-01T09:00:00Z",
+      "state": "waiting",
+      "history": [],
+      "messages": [
+        {
+          "role": "agent",
+          "author": "Chat",
+          "text": "",
+          "at": "2026-11-01T09:05:00Z",
+          "action": {
+            "id": "a1234abcd",
+            "title": "Merge #163",
+            "details": "merge it",
+            "items": ["163"],
+            "state": "confirmed",
+            "proposedAt": "2026-11-01T09:05:00Z",
+            "decidedAt": "2026-11-01T09:06:00Z",
+            "decidedBy": "bob@x"
+          }
+        },
+        {
+          "role": "reviewer",
+          "author": "bob@x",
+          "text": "Confirmed action a1234abcd: Merge #163",
+          "at": "2026-11-01T09:06:00Z",
+          "forwarded": false,
+          "decision": { "id": "a1234abcd", "state": "confirmed" }
+        }
+      ]
+    }
+  ]
+}
