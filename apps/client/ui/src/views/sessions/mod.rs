@@ -1281,7 +1281,13 @@ fn Empty(name: String, chats: bool, all: bool) -> impl IntoView {
 /// Makes the session's host active (when it is another), then opens the session.
 fn open_on_its_host(host: Option<String>, id: String) {
     let app = crate::state::get();
-    if let Some(h) = host {
+    // Only switch when the row's host isn't already active: `activate` on the active host
+    // reconnects it and drops its sessions, so the opened session vanishes and the main pane
+    // falls back to "Start something" (#220). A row can still carry its host after that host
+    // became active (stale prop, or a click landing mid-rebuild).
+    if let Some(h) =
+        host.filter(|h| app.hosts.active_id.get_untracked().as_deref() != Some(h.as_str()))
+    {
         app.conn.activate(&h);
     }
     app.ui.set_tool(crate::state::Tool::Sessions);
