@@ -2722,6 +2722,7 @@ export async function createFroggDaemon(
                 skills: skillCatalog,
                 getStorageAlerts: () => resolveStorageAlerts(daemonConfigStore.get()),
                 getSecurityPosture,
+                connector: connectorService ?? undefined,
                 getTailscaleStatus: () => tailscaleMonitor.get(),
                 setSecurityFindingAcknowledged,
                 getRelayConfig: () =>

@@ -300,6 +300,10 @@ pub enum SessionMessage {
     DaemonGetSecurityPostureResponse(DaemonGetSecurityPostureResponse),
     #[serde(rename = "daemon.set_security_finding_acknowledged.response")]
     DaemonSetSecurityFindingAcknowledgedResponse(DaemonSetSecurityFindingAcknowledgedResponse),
+    #[serde(rename = "daemon.connector.get_status.response")]
+    DaemonConnectorGetStatusResponse(DaemonConnectorGetStatusResponse),
+    #[serde(rename = "daemon.connector.update.response")]
+    DaemonConnectorUpdateResponse(DaemonConnectorUpdateResponse),
     #[serde(rename = "auth.device.set_role.response")]
     AuthDeviceSetRoleResponse(AuthDeviceSetRoleResponse),
     #[serde(rename = "daemon.config.reload.response")]
@@ -8331,6 +8335,34 @@ pub struct DaemonSetSecurityFindingAcknowledgedResponsePayload {
     #[serde(rename = "requestId")]
     pub request_id: String,
     pub posture: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorGetStatusResponse {
+    pub payload: DaemonConnectorGetStatusResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorGetStatusResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub status: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorUpdateResponse {
+    pub payload: DaemonConnectorUpdateResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorUpdateResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub status: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

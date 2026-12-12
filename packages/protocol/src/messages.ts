@@ -1851,6 +1851,60 @@ export const DaemonGetStatusRequestSchema = z.object({
   requestId: z.string(),
 });
 
+/** Claude connector (remote MCP) state: enabled flag, public URL, connected clients, consents. */
+export const ConnectorScopeSchema = z.enum(["read", "operate"]);
+
+export const ConnectorStatusSchema = z.object({
+  enabled: z.boolean(),
+  url: z.string().nullable(),
+  clients: z.array(
+    z.object({
+      grantId: z.string(),
+      clientId: z.string(),
+      clientName: z.string(),
+      scopes: z.array(ConnectorScopeSchema),
+      createdAt: z.number(),
+      lastUsedAt: z.number().nullable(),
+    }),
+  ),
+  pendingConsents: z.array(
+    z.object({
+      consentId: z.string(),
+      userCode: z.string(),
+      clientName: z.string(),
+      scopes: z.array(ConnectorScopeSchema),
+      createdAt: z.number(),
+      expiresAt: z.number(),
+    }),
+  ),
+});
+export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>;
+
+export const DaemonConnectorGetStatusRequestSchema = z.object({
+  type: z.literal("daemon.connector.get_status.request"),
+  requestId: z.string(),
+});
+export type DaemonConnectorGetStatusRequest = z.infer<typeof DaemonConnectorGetStatusRequestSchema>;
+
+/** One change to the connector: switch it on/off, answer a consent, or revoke a client. */
+export const DaemonConnectorUpdateActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("set_enabled"), enabled: z.boolean() }),
+  z.object({
+    action: z.literal("respond_consent"),
+    consentId: z.string(),
+    approve: z.boolean(),
+    scopes: z.array(ConnectorScopeSchema).optional(),
+  }),
+  z.object({ action: z.literal("revoke_client"), grantId: z.string() }),
+]);
+
+export const DaemonConnectorUpdateRequestSchema = z.object({
+  type: z.literal("daemon.connector.update.request"),
+  requestId: z.string(),
+  change: DaemonConnectorUpdateActionSchema,
+});
+export type DaemonConnectorUpdateRequest = z.infer<typeof DaemonConnectorUpdateRequestSchema>;
+
 /** Owner-only: the daemon's security findings (see SecurityPostureSchema). */
 export const DaemonGetSecurityPostureRequestSchema = z.object({
   type: z.literal("daemon.get_security_posture.request"),
@@ -4114,6 +4168,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonGetPairingOfferRequestSchema,
   DaemonGetSecurityPostureRequestSchema,
   DaemonSetSecurityFindingAcknowledgedRequestSchema,
+  DaemonConnectorGetStatusRequestSchema,
+  DaemonConnectorUpdateRequestSchema,
   AuthDeviceSetRoleRequestSchema,
   DaemonConfigReloadRequestSchema,
   DaemonUpdateCheckRequestSchema,
@@ -4918,6 +4974,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(securityAcknowledge): added in v1.5.36, remove gate after 2027-09-24.
         // daemon.set_security_finding_acknowledged is available.
         securityAcknowledge: z.boolean().optional(),
+        // COMPAT(claudeConnector): added in v1.6.14, remove gate after 2027-12-12.
+        // daemon.connector.get_status / daemon.connector.update are available.
+        claudeConnector: z.boolean().optional(),
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.
         // checkout.ci.download_job_log is available.
         ciJobLogs: z.boolean().optional(),
@@ -6561,6 +6620,24 @@ export const DaemonGetPairingOfferResponseSchema = z.object({
       relayEnabled: z.boolean(),
     })
     .passthrough(),
+});
+
+export const DaemonConnectorGetStatusResponseSchema = z.object({
+  type: z.literal("daemon.connector.get_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: ConnectorStatusSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const DaemonConnectorUpdateResponseSchema = z.object({
+  type: z.literal("daemon.connector.update.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: ConnectorStatusSchema.nullable(),
+    error: z.string().nullable(),
+  }),
 });
 
 export const DaemonGetSecurityPostureResponseSchema = z.object({
@@ -9009,6 +9086,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonGetPairingOfferResponseSchema,
   DaemonGetSecurityPostureResponseSchema,
   DaemonSetSecurityFindingAcknowledgedResponseSchema,
+  DaemonConnectorGetStatusResponseSchema,
+  DaemonConnectorUpdateResponseSchema,
   AuthDeviceSetRoleResponseSchema,
   DaemonConfigReloadResponseSchema,
   HubManagementDaemonConnectResponseSchema,
@@ -9350,6 +9429,10 @@ export type DaemonSkillsListResponse = z.infer<typeof DaemonSkillsListResponseSc
 export type DaemonSkillsSetEnabledResponse = z.infer<typeof DaemonSkillsSetEnabledResponseSchema>;
 export type DaemonSkillsGetContentResponse = z.infer<typeof DaemonSkillsGetContentResponseSchema>;
 export type DaemonGetPairingOfferResponse = z.infer<typeof DaemonGetPairingOfferResponseSchema>;
+export type DaemonConnectorGetStatusResponse = z.infer<
+  typeof DaemonConnectorGetStatusResponseSchema
+>;
+export type DaemonConnectorUpdateResponse = z.infer<typeof DaemonConnectorUpdateResponseSchema>;
 export type DaemonGetSecurityPostureResponse = z.infer<
   typeof DaemonGetSecurityPostureResponseSchema
 >;

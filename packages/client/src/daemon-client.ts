@@ -169,6 +169,9 @@ import type {
   DaemonSkillsGetContentResponse,
   DaemonGetPairingOfferResponse,
   DaemonGetSecurityPostureResponse,
+  DaemonConnectorGetStatusResponse,
+  DaemonConnectorUpdateRequest,
+  DaemonConnectorUpdateResponse,
   DaemonSetSecurityFindingAcknowledgedResponse,
   DaemonConfigReloadResponse,
   DaemonUpdateChannel,
@@ -673,6 +676,8 @@ type DaemonSkillsGetContentPayload = DaemonSkillsGetContentResponse["payload"];
 type DaemonStorageCleanPayload = DaemonStorageCleanResponse["payload"];
 type DaemonPairingOfferPayload = DaemonGetPairingOfferResponse["payload"];
 type DaemonSecurityPosturePayload = DaemonGetSecurityPostureResponse["payload"];
+type DaemonConnectorStatusPayload = DaemonConnectorGetStatusResponse["payload"];
+type DaemonConnectorUpdatePayload = DaemonConnectorUpdateResponse["payload"];
 type DaemonSecurityAcknowledgePayload = DaemonSetSecurityFindingAcknowledgedResponse["payload"];
 type CheckoutCiDownloadJobLogPayload = CheckoutCiDownloadJobLogResponse["payload"];
 type CheckoutCiGetJobLogTailPayload = CheckoutCiGetJobLogTailResponse["payload"];
@@ -5966,6 +5971,29 @@ export class DaemonClient {
       },
       responseType: "daemon.get_pairing_offer.response",
       timeout: options?.timeout,
+    });
+  }
+
+  /** Claude connector state (features.claudeConnector). Owner-only. */
+  async getConnectorStatus(options?: {
+    requestId?: string;
+    timeout?: number;
+  }): Promise<DaemonConnectorStatusPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.connector.get_status.response">({
+      requestId: options?.requestId,
+      message: { type: "daemon.connector.get_status.request" },
+      timeout: options?.timeout,
+    });
+  }
+
+  /** Enable/disable the connector, answer a consent, or revoke a client (features.claudeConnector). */
+  async updateConnector(
+    change: DaemonConnectorUpdateRequest["change"],
+    requestId?: string,
+  ): Promise<DaemonConnectorUpdatePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.connector.update.response">({
+      requestId,
+      message: { type: "daemon.connector.update.request", change },
     });
   }
 

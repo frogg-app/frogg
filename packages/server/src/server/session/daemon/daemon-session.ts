@@ -1,7 +1,11 @@
 import { brand } from "@frogg/branding";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import type {
+  ConnectorStatus,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "../../messages.js";
 import { getPidLockInfo } from "../../pid-lock.js";
 import { generateLocalPairingOffer } from "../../pairing-offer.js";
 import {
@@ -28,6 +32,20 @@ import { evaluateStorageAlert } from "../../host/storage-alerts.js";
 import type { SkillCatalog } from "../../skills/catalog.js";
 import type { TailscaleNodeStatus } from "@frogg/protocol/tailscale";
 
+const CONNECTOR_UNAVAILABLE = "The Claude connector is not available on this daemon";
+
+/** The slice of ConnectorService the session needs. */
+export interface DaemonConnectorControl {
+  getStatus(): ConnectorStatus;
+  setEnabled(enabled: boolean): void;
+  respondToConsent(
+    consentId: string,
+    approve: boolean,
+    scopes?: Array<"read" | "operate">,
+  ): boolean;
+  revokeClient(grantId: string): boolean;
+}
+
 export interface DaemonRuntimeConfig {
   listen: string | null;
   worktreesRoot?: string;
@@ -43,6 +61,8 @@ export interface DaemonRuntimeConfig {
   webUi?: WebUiServer;
   /** The daemon machine's Tailscale node (tailscale/node-status.ts); null without Tailscale. */
   getTailscaleStatus?(): TailscaleNodeStatus | null;
+  /** Claude connector (connector/connector-service.ts); absent without bootstrap wiring. */
+  connector?: DaemonConnectorControl;
   /** Live security findings (security-posture.ts); absent without bootstrap wiring. */
   getSecurityPosture?(): SecurityPosture;
   /** Host metrics and owned-storage sizes/cleanup; absent without bootstrap wiring. */
@@ -573,6 +593,45 @@ export class DaemonSession {
         },
       });
     }
+  }
+
+  handleConnectorGetStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.connector.get_status.request" }>,
+  ): Promise<void> {
+    const connector = this.daemonRuntimeConfig?.connector;
+    this.host.emit({
+      type: "daemon.connector.get_status.response",
+      payload: connector
+        ? { requestId: msg.requestId, status: connector.getStatus(), error: null }
+        : { requestId: msg.requestId, status: null, error: CONNECTOR_UNAVAILABLE },
+    });
+    return Promise.resolve();
+  }
+
+  handleConnectorUpdateRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.connector.update.request" }>,
+  ): Promise<void> {
+    const connector = this.daemonRuntimeConfig?.connector;
+    const reply = (error: string | null) =>
+      this.host.emit({
+        type: "daemon.connector.update.response",
+        payload: { requestId: msg.requestId, status: connector?.getStatus() ?? null, error },
+      });
+    if (!connector) {
+      reply(CONNECTOR_UNAVAILABLE);
+      return Promise.resolve();
+    }
+    const change = msg.change;
+    if (change.action === "set_enabled") {
+      connector.setEnabled(change.enabled);
+      reply(null);
+    } else if (change.action === "respond_consent") {
+      const ok = connector.respondToConsent(change.consentId, change.approve, change.scopes);
+      reply(ok ? null : "That connection request has expired or was already answered");
+    } else {
+      reply(connector.revokeClient(change.grantId) ? null : "Unknown connected client");
+    }
+    return Promise.resolve();
   }
 
   handleGetSecurityPostureRequest(

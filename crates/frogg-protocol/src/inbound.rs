@@ -291,6 +291,10 @@ pub enum SessionMessage {
     DaemonGetSecurityPostureRequest(DaemonGetSecurityPostureRequest),
     #[serde(rename = "daemon.set_security_finding_acknowledged.request")]
     DaemonSetSecurityFindingAcknowledgedRequest(DaemonSetSecurityFindingAcknowledgedRequest),
+    #[serde(rename = "daemon.connector.get_status.request")]
+    DaemonConnectorGetStatusRequest(DaemonConnectorGetStatusRequest),
+    #[serde(rename = "daemon.connector.update.request")]
+    DaemonConnectorUpdateRequest(DaemonConnectorUpdateRequest),
     #[serde(rename = "auth.device.set_role.request")]
     AuthDeviceSetRoleRequest(AuthDeviceSetRoleRequest),
     #[serde(rename = "daemon.config.reload.request")]
@@ -1982,6 +1986,19 @@ pub struct DaemonSetSecurityFindingAcknowledgedRequest {
     #[serde(rename = "findingId")]
     pub finding_id: String,
     pub acknowledged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorUpdateRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub change: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

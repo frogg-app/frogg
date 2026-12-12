@@ -4040,6 +4040,105 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.connector.get_status.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.connector.update.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "change": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "set_enabled"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "enabled"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "respond_consent"
+                        },
+                        "consentId": {
+                          "type": "string"
+                        },
+                        "approve": {
+                          "type": "boolean"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "read",
+                              "operate"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "consentId",
+                        "approve"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "revoke_client"
+                        },
+                        "grantId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "grantId"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "change"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "auth.device.set_role.request"
                 },
                 "requestId": {
