@@ -894,6 +894,7 @@ function mark(msgId, status, note) {
       at: new Date().toISOString(),
     };
     delete state.ledger[msgId].open;
+    for (const k of WATCH_KEYS) delete state.ledger[msgId][k];
   });
 }
 
@@ -1011,33 +1012,47 @@ const busyParents = (all) =>
       .filter(Boolean),
   );
 
-// A post whose owner stopped (idle, errored, archived or gone) without `triage done` and with no worker
-// still running has been left silent. Say so in its thread once and wake the owner to finish it.
+// Silent stall checks; nothing is posted to Discord and each owner is woken at most once, so its own
+// card is the outcome.
+// - Open item: the owner stopped without `triage done` and no worker of its is running.
+// - Held item (`triage hold`): its worker was seen running (workerSeen) and has since stopped.
+//   A hold with no worker (a to-do) is left alone.
+// Owners the daemon no longer knows (e.g. from another daemon) are skipped. `mark` resets the keys.
+const WATCH_KEYS = ["watchdogAt", "workerSeen", "heldWokeAt"];
 async function watchdog() {
   try {
     const c = await daemon();
     const all = await agentList(c);
     const byId = new Map(all.map((a) => [a.id, a]));
     const busy = busyParents(all);
-    for (const [rootId, e] of Object.entries(loadState().ledger)) {
-      if (!e.open || e.status || e.closed || e.watchdogAt || !e.agentId) continue;
-      const a = byId.get(e.agentId);
-      if (a && ["running", "initializing"].includes(a.status)) continue;
-      if (busy.has(e.agentId)) continue;
+    const stamp = (rootId, key) =>
       mutate((s) => {
-        s.ledger[rootId] = { ...s.ledger[rootId], watchdogAt: new Date().toISOString() };
+        s.ledger[rootId] = { ...s.ledger[rootId], [key]: new Date().toISOString() };
       });
-      console.error(`watchdog: ${rootId} owner ${e.agentId} stopped without a reply`);
-      if (e.threadId)
-        await reply([rootId, "-# The agent on this stopped before replying. Waking it to finish."]).catch(
-          (x) => console.error(`watchdog note ${rootId}: ${x.message}`),
+    const wake = (agentId, text) =>
+      steer(agentId, [{ text, images: [] }]).catch((x) => console.error(`watchdog wake ${agentId}: ${x.message}`));
+    for (const [rootId, e] of Object.entries(loadState().ledger)) {
+      if (e.closed || !e.agentId) continue;
+      const a = byId.get(e.agentId);
+      if (!a) continue;
+      const ownerBusy = ["running", "initializing"].includes(a.status) || busy.has(e.agentId);
+      if (!e.status && e.open && !ownerBusy && !e.watchdogAt) {
+        stamp(rootId, "watchdogAt");
+        console.error(`watchdog: ${rootId} owner ${e.agentId} stopped without a reply`);
+        await wake(
+          e.agentId,
+          `[watchdog] Your turn on post ${rootId} ended without \`triage done\`. Finish the item and answer with \`scripts/discord/triage done --item ${rootId} -\` (or \`hold\` if a worker still owns it).`,
         );
-      await steer(e.agentId, [
-        {
-          text: `[watchdog] Your turn on post ${rootId} ended without \`triage done\`. Finish the item and answer with \`scripts/discord/triage done --item ${rootId} -\` (or \`hold\` if a worker still owns it).`,
-          images: [],
-        },
-      ]).catch((x) => console.error(`watchdog wake ${e.agentId}: ${x.message}`));
+      } else if (e.status === "in-progress" && busy.has(e.agentId) && !e.workerSeen) {
+        stamp(rootId, "workerSeen");
+      } else if (e.status === "in-progress" && e.workerSeen && !ownerBusy && !e.heldWokeAt) {
+        stamp(rootId, "heldWokeAt");
+        console.error(`watchdog: ${rootId} worker stopped; waking ${e.agentId}`);
+        await wake(
+          e.agentId,
+          `[worker done] The worker on held post ${rootId} has stopped. Check its result and close the item with \`scripts/discord/triage done --item ${rootId} -\` (or \`--card error\` if it failed). One short card; end your turn.`,
+        );
+      }
     }
   } catch (x) {
     console.error(`watchdog: ${x.message}`);
