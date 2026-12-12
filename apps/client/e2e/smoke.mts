@@ -521,6 +521,67 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string, t
     await page.getByText("Nothing archived").waitFor({ timeout: STEP_TIMEOUT });
   });
 
+  await step(page, "feedback loop board", async () => {
+    await openTool(page, "Feedback Loop");
+    await page.getByRole("tab", { name: "Board" }).click();
+    await page.locator(".fl-tk[data-tk='103']").waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".fl-bcol.blockedcol").waitFor({ timeout: STEP_TIMEOUT });
+    if (shots) await page.screenshot({ path: path.join(shots, "fl-board.png") });
+  });
+
+  await step(page, "feedback loop ticket", async () => {
+    await page.locator(".fl-tk[data-tk='104']").click();
+    await page
+      .locator(".fl-modal .fl-thread")
+      .getByText("Raised the muted token")
+      .waitFor({ timeout: STEP_TIMEOUT });
+    await page.keyboard.press("ArrowUp");
+    await page.locator(".fl-modal .fl-ahead").first().waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".fl-modal .fl-ahead").first().click();
+    await page
+      .locator(".fl-modal .fl-atl")
+      .getByText("Edit board.css")
+      .waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".fl-modal .fl-typing").waitFor({ timeout: STEP_TIMEOUT });
+    if (shots) await page.screenshot({ path: path.join(shots, "fl-ticket.png") });
+    await page.locator(".fl-modal .fl-bmst").click();
+    await page.locator(".fl-stmenu").waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".fl-stmenu .fl-sto").filter({ hasText: "To do" }).click();
+    // Moving a card off a working agent asks first.
+    await page.locator(".fl-confirm").waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByRole("button", { name: "Keep working" }).click();
+    await page.keyboard.press("Escape");
+    await page.locator(".fl-modal").waitFor({ state: "detached" });
+  });
+
+  await step(page, "feedback loop lightbox", async () => {
+    await page.getByRole("tab", { name: "List" }).click();
+    await page.locator(".fl-item .fl-ihead").filter({ hasText: "Dark theme contrast" }).click();
+    await page.locator(".fl-cmp").first().click();
+    await page.locator(".fl-lb .fl-seg").waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByRole("tab", { name: "Diff" }).click();
+    await page.keyboard.press("Escape");
+    await page.locator(".fl-lb").waitFor({ state: "detached" });
+  });
+
+  await step(page, "feedback loop chat", async () => {
+    await page.locator(".fl-leadfab").click();
+    await page.locator(".fl-ilead .fl-acard").waitFor({ timeout: STEP_TIMEOUT });
+    const ta = page.locator(".fl-ilead textarea");
+    await ta.fill("#10");
+    await page.locator(".fl-refac").waitFor({ timeout: STEP_TIMEOUT });
+    await ta.press("Escape");
+    if (shots) await page.screenshot({ path: path.join(shots, "fl-chat.png") });
+    await page.locator(".fl-ilead .fl-lclose").click();
+  });
+
+  await step(page, "feedback loop archive", async () => {
+    await page.getByRole("tab", { name: "Archive" }).click();
+    await page.locator(".fl-ac").first().click();
+    await page.getByRole("button", { name: "Restore to board" }).waitFor({ timeout: STEP_TIMEOUT });
+    await page.keyboard.press("Escape");
+  });
+
   await step(page, "files", async () => {
     await openTool(page, "Files");
     await page.getByText("README.md", { exact: true }).click();
@@ -646,10 +707,9 @@ async function phone(page: Page, url: string, title: string) {
 
 /**
  * SMOKE_USAGE_FIXTURE: rewrites `provider.usage.list.response` frames so the mock provider reports
- * a 5-hour and a weekly window (the dev daemon has no real plan to read). Everything else passes
- * through untouched.
+ * a 5-hour and a weekly window (the dev daemon has no real plan to read).
  */
-async function usageFixture(ctx: import("playwright").BrowserContext) {
+function usagePatch(): (v: unknown) => boolean {
   const at = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
   const mock = {
     providerId: "mock",
@@ -677,13 +737,303 @@ async function usageFixture(ctx: import("playwright").BrowserContext) {
     }
     return Object.values(o).some(patch);
   };
+  return patch;
+}
+
+/**
+ * The Feedback Loop plugin, mocked in the socket: `server_info` gains `features.feedbackLoop`, and
+ * `feedback_loop.*` requests are answered here (a snapshot with tickets in every column, a live
+ * agent with activity, a Lead action card; mutations answer ok and push `feedback_loop.changed`).
+ * The dev daemon never sees them.
+ */
+function flMock() {
+  const now = Date.now();
+  const iso = (minAgo: number) => new Date(now - minAgo * 60_000).toISOString();
+  const items = {
+    appName: "Smoke app",
+    subtitle: "Feedback Loop fixture",
+    items: [
+      {
+        id: 101,
+        title: "Header overlaps on narrow screens",
+        status: "open",
+        project: "frogg-app",
+        source: "github",
+        order: 1000,
+        updatedAt: iso(30),
+      },
+      {
+        id: 102,
+        title: "Settings toggle misaligned",
+        status: "todo",
+        project: "frogg-app",
+        assignees: ["Sam"],
+        order: 1000,
+        updatedAt: iso(20),
+        body: "The toggle sits **2px** low. See #101.",
+      },
+      {
+        id: 103,
+        title: "Board cards flicker on drag",
+        status: "iterating",
+        project: "feedback-loop",
+        order: 1000,
+        updatedAt: iso(5),
+        renders: [{ before: "a.png", after: "b.png", caption: "Board" }],
+      },
+      {
+        id: 104,
+        title: "Dark theme contrast",
+        status: "in-review",
+        project: "frogg-app",
+        order: 1000,
+        updatedAt: iso(3),
+        renders: [{ before: "c.png", after: "d.png", caption: "Contrast" }],
+      },
+      {
+        id: 105,
+        title: "Typo in onboarding",
+        status: "done",
+        project: "frogg-app",
+        order: 1000,
+        updatedAt: iso(90),
+      },
+      {
+        id: 106,
+        title: "Agent stuck on fixture",
+        status: "blocked",
+        statusNote: "Needs a decision on the API",
+        project: "frogg-app",
+        order: 1000,
+        updatedAt: iso(9),
+      },
+    ],
+  };
+  const feedback = {
+    feedback: [
+      {
+        id: "f103",
+        itemId: 103,
+        text: "Cards flicker",
+        author: "reviewer",
+        createdAt: iso(10),
+        state: "in-progress",
+        agentId: "agent-fixture-1",
+        agentName: "FL #103",
+        startedAt: iso(6),
+        messages: [
+          {
+            role: "reviewer",
+            origin: "user",
+            author: "reviewer",
+            text: "Cards flicker when I drag them",
+            at: iso(10),
+          },
+          {
+            role: "agent",
+            author: "status",
+            status: "in-progress",
+            text: "Agent started",
+            at: iso(6),
+          },
+          {
+            role: "agent",
+            author: "FL #103",
+            text: "Looking into the transform transition now.",
+            at: iso(4),
+          },
+        ],
+      },
+      {
+        id: "f104",
+        itemId: 104,
+        text: "Contrast",
+        author: "reviewer",
+        createdAt: iso(40),
+        state: "in-review",
+        messages: [
+          {
+            role: "reviewer",
+            origin: "user",
+            author: "reviewer",
+            text: "Text is too dim",
+            at: iso(40),
+          },
+          {
+            role: "agent",
+            author: "FL #104",
+            text: "Raised the muted token; renders attached.",
+            at: iso(3),
+          },
+        ],
+      },
+      {
+        id: "flead",
+        itemId: "lead",
+        text: "",
+        author: "reviewer",
+        createdAt: iso(15),
+        state: "waiting",
+        messages: [
+          {
+            role: "reviewer",
+            origin: "user",
+            author: "reviewer",
+            text: "What is in review?",
+            at: iso(15),
+          },
+          { role: "agent", author: "lead", text: "#104 is in review.", at: iso(14) },
+          {
+            role: "agent",
+            author: "lead",
+            text: "",
+            at: iso(13),
+            action: {
+              id: "act1",
+              title: "Close #105 on GitHub",
+              details: "It shipped.",
+              items: ["105"],
+              state: "proposed",
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const activity = {
+    "103": {
+      agentId: "agent-fixture-1",
+      live: true,
+      current: "Edit board.css",
+      steps: 2,
+      turn: 0,
+      startedAt: iso(6),
+      turns: {
+        "0": { startedAt: iso(6), steps: 2, edits: ["board.css"], cmds: 0, tests: false, reads: 1 },
+      },
+      lines: [
+        { kind: "tool", text: "Read board.rs", at: iso(5), turn: 0 },
+        { kind: "tool", text: "Edit board.css", at: iso(4), turn: 0 },
+      ],
+    },
+  };
+  const archive = {
+    items: [
+      {
+        id: 90,
+        title: "Old archived ticket",
+        status: "done",
+        project: "frogg-app",
+        archivedAt: iso(2000),
+      },
+    ],
+  };
+  const people = { people: [{ name: "Sam", github: "sam" }, { name: "Alex" }] };
+  const config = {
+    enabled: true,
+    appName: "Smoke app",
+    ghRepo: "frogg-app/smoke",
+    ghSync: true,
+    archiveDays: 14,
+    worker: "native",
+    agent: { model: "mock" },
+    hasPassphrase: false,
+    resolvedSiteDir: "/tmp/fl-smoke-site",
+  };
+  const snapshot = {
+    items,
+    feedback,
+    activity,
+    archive,
+    people,
+    config,
+    revs: { items: 1, feedback: 1, activity: 1, archive: 1, people: 1 },
+    worker: { mode: "native", running: true },
+  };
+  const answer = (name: string, req: Record<string, unknown>): Record<string, unknown> => {
+    switch (name) {
+      case "snapshot":
+        return snapshot;
+      case "subscribe":
+        return { subscribed: true, revs: snapshot.revs };
+      case "config.get":
+        return config;
+      case "config.set":
+        return { config };
+      case "item.move": {
+        const it = items.items.find((x) => String(x.id) === String(req.itemId));
+        const working = String(req.itemId) === "103" && !req.cancel && req.to;
+        if (working) return { ok: false, needsCancel: true, agentId: "agent-fixture-1" };
+        if (it && typeof req.to === "string") it.status = req.to;
+        if (it && typeof req.order === "number") it.order = req.order;
+        return { ok: true, item: it };
+      }
+      case "upload":
+        return {
+          received: 0,
+          attachment: {
+            name: String(req.name),
+            url: "uploads/x/" + String(req.name),
+            type: String(req.mime ?? ""),
+            size: 1,
+          },
+        };
+      case "people":
+        return people;
+      case "worker.status":
+        return snapshot.worker;
+      case "item.archive_done":
+        return { moved: [] };
+      default:
+        return { ok: true };
+    }
+  };
+  return { answer, changed: () => ({ store: "items", rev: 2, data: items }) };
+}
+
+async function wsFixtures(ctx: import("playwright").BrowserContext) {
+  const usage = process.env.SMOKE_USAGE_FIXTURE === "1" ? usagePatch() : null;
+  const fl = flMock();
   await ctx.routeWebSocket(/.*/, (ws) => {
     const server = ws.connectToServer();
-    server.onMessage((m) => {
-      if (typeof m === "string" && m.includes("provider.usage.list.response")) {
+    const toClient = (message: Record<string, unknown>) =>
+      ws.send(JSON.stringify({ type: "session", message }));
+    ws.onMessage((m) => {
+      if (typeof m === "string" && m.includes("feedback_loop.")) {
         try {
           const v = JSON.parse(m);
-          if (patch(v)) return ws.send(JSON.stringify(v));
+          const msg = (v?.message ?? v) as Record<string, unknown>;
+          const t = String(msg?.type ?? "");
+          if (t.startsWith("feedback_loop.") && t.endsWith(".request")) {
+            const name = t.slice("feedback_loop.".length, -".request".length);
+            const payload = { requestId: msg.requestId, ...fl.answer(name, msg) };
+            toClient({ type: `feedback_loop.${name}.response`, payload });
+            if (
+              !["snapshot", "subscribe", "people", "worker.status", "config.get"].includes(name)
+            ) {
+              toClient({ type: "feedback_loop.changed", payload: fl.changed() });
+            }
+            return;
+          }
+        } catch {}
+      }
+      server.send(m);
+    });
+    server.onMessage((m) => {
+      if (
+        typeof m === "string" &&
+        (m.includes("server_info") || (usage && m.includes("provider.usage.list.response")))
+      ) {
+        try {
+          const v = JSON.parse(m);
+          let changed = false;
+          const p = v?.message?.payload;
+          if (p && p.status === "server_info") {
+            p.features = { ...p.features, feedbackLoop: true };
+            changed = true;
+          }
+          if (usage && usage(v)) changed = true;
+          if (changed) return ws.send(JSON.stringify(v));
         } catch {}
       }
       ws.send(m);
@@ -758,7 +1108,7 @@ try {
     // The Daemon page lists releases from the GitHub API; unauthenticated CI runners share its
     // rate limit and get 403s, so answer it locally.
     await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
-    if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(ctx);
+    await wsFixtures(ctx);
     const page = await ctx.newPage();
     watch(page);
     await desktop(page, url, pairUrl, userHome, title);
@@ -772,7 +1122,7 @@ try {
       storageState: state,
     });
     await phoneCtx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
-    if (process.env.SMOKE_USAGE_FIXTURE === "1") await usageFixture(phoneCtx);
+    await wsFixtures(phoneCtx);
     const phonePage = await phoneCtx.newPage();
     watch(phonePage);
     await phone(phonePage, url, title);

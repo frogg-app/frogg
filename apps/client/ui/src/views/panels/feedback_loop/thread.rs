@@ -188,20 +188,12 @@ fn pipe_text(t: &str) -> String {
             }
         }
     }
-    if s.starts_with("fl-deploy validation failed for ") {
-        let c = s["fl-deploy validation failed for ".len()..]
-            .split(' ')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+    if let Some(rest) = s.strip_prefix("fl-deploy validation failed for ") {
+        let c = rest.split(' ').next().unwrap_or_default().to_owned();
         return format!("Deploy of {c} failed checks, live page unchanged");
     }
-    if s.starts_with("fl-deploy rolled back ") {
-        let c = s["fl-deploy rolled back ".len()..]
-            .split(' ')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+    if let Some(rest) = s.strip_prefix("fl-deploy rolled back ") {
+        let c = rest.split(' ').next().unwrap_or_default().to_owned();
         return format!("Deploy of {c} rolled back, live page restored");
     }
     if let Some(rest) = s.strip_prefix("deployed ") {

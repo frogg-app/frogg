@@ -312,12 +312,12 @@ pub fn ItemCard(id: String) -> impl IntoView {
                     <div class="fl-ihead" role="button" tabindex="0" aria-expanded=move || open().to_string()
                         on:click={let id = id.clone(); move |_| { let o = !open(); f.toggle_open(&id, o); }}
                         on:keydown={let id = id.clone(); move |e: web_sys::KeyboardEvent| {
-                            if e.key() == "Enter" || e.key() == " " {
-                                if e.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()).is_some_and(|t| t.class_list().contains("fl-ihead")) {
-                                    e.prevent_default();
-                                    let o = !open();
-                                    f.toggle_open(&id, o);
-                                }
+                            if (e.key() == "Enter" || e.key() == " ")
+                                && e.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()).is_some_and(|t| t.class_list().contains("fl-ihead"))
+                            {
+                                e.prevent_default();
+                                let o = !open();
+                                f.toggle_open(&id, o);
                             }
                         }}
                     >
