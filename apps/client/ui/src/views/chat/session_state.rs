@@ -322,7 +322,6 @@ pub fn clock(ms: f64) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Review,
-    Done,
     Waiting,
     Failed,
     Offline,
@@ -332,7 +331,6 @@ impl Kind {
     fn id(self) -> &'static str {
         match self {
             Kind::Review => "review",
-            Kind::Done => "done",
             Kind::Waiting => "waiting",
             Kind::Failed => "failed",
             Kind::Offline => "offline",
@@ -341,7 +339,6 @@ impl Kind {
     fn tag(self) -> &'static str {
         match self {
             Kind::Review => "READY",
-            Kind::Done => "DONE",
             Kind::Waiting => "WAITING",
             Kind::Failed => "FAILED",
             Kind::Offline => "OFFLINE",
@@ -349,7 +346,7 @@ impl Kind {
     }
     fn glyph(self) -> Bucket {
         match self {
-            Kind::Review | Kind::Done => Bucket::Review,
+            Kind::Review => Bucket::Review,
             Kind::Waiting => Bucket::Working,
             Kind::Failed => Bucket::Failed,
             Kind::Offline => Bucket::Idle,
@@ -361,7 +358,6 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq)]
 enum Act {
     Reconnect,
-    Review,
     SignIn(crate::state::signin::SignInTarget),
 }
 
@@ -383,7 +379,6 @@ fn run(act: Act) {
                 app.conn.activate(&h);
             }
         }
-        Act::Review => app.ui.set_tool(crate::state::ui::Tool::Scm),
         Act::SignIn(t) => crate::state::signin::open_sign_in(t),
     }
 }
@@ -474,33 +469,8 @@ pub fn SessionState(
                     action: None,
                 });
             }
-            let live = scm
-                .cwd
-                .with(|c| c.as_deref() == Some(a.cwd.as_str()))
-                .then(|| scm.files.with(|f| f.as_ref().map(Vec::len)))
-                .flatten();
-            let changed = live.unwrap_or_else(|| rows.with(|r| edited_files(r.iter())));
-            if changed == 0 {
-                return Some(Card {
-                    kind: Kind::Done,
-                    title: "Finished".into(),
-                    detail: "No files changed. Send a follow-up below.".into(),
-                    mono: false,
-                    action: None,
-                });
-            }
-            let label = if changed == 1 {
-                "Review 1 file".to_owned()
-            } else {
-                format!("Review {changed} files")
-            };
-            return Some(Card {
-                kind: Kind::Review,
-                title: "Ready to review".into(),
-                detail: "Review the changes or send a follow-up below.".into(),
-                mono: false,
-                action: Some((label, Act::Review)),
-            });
+            // The session list's unread dot covers a finished turn; no end-of-turn card.
+            return None;
         }
         // An older daemon keeps the error a clean cut moved past; the cut marker is the latest word.
         if b != Bucket::Failed || rows.with(|r| ends_at_clean_cut(r)) {

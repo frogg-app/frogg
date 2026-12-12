@@ -85,7 +85,7 @@ fn bucket_text(b: Bucket) -> &'static str {
     match b {
         Bucket::Needs => "Needs you",
         Bucket::Failed => "Failed",
-        Bucket::Review => "Ready to review",
+        Bucket::Review => "Done",
         Bucket::Working => "Working",
         Bucket::Idle => "Idle",
     }
