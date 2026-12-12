@@ -121,3 +121,5 @@ proj.state.working = {n} 件作業中
 proj.terminals_n = {n} ターミナル
 proj.terminals_one = {n} ターミナル
 proj.untitled = 無題
+hosts.add = ホストを追加
+hosts.add_sub = 新規または既存のデーモンに接続

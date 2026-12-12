@@ -121,3 +121,5 @@ proj.state.working = {n} 个进行中
 proj.terminals_n = {n} 个终端
 proj.terminals_one = {n} 个终端
 proj.untitled = 无标题
+hosts.add = 添加主机
+hosts.add_sub = 连接到新的或现有的守护进程
