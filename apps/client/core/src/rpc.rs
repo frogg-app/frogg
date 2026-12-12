@@ -357,6 +357,18 @@ impl DaemonClient {
         .await
     }
 
+    /// `fetchAgent`: one agent by id, archived ones included (`agent` is null when unknown).
+    pub async fn fetch_agent(&self, agent_id: &str) -> Result<outbound::FetchAgentResponsePayload> {
+        let rid = self.new_request_id();
+        self.call(
+            "fetch_agent_request",
+            json!({ "requestId": rid, "agentId": agent_id }),
+            "fetch_agent_response",
+            None,
+        )
+        .await
+    }
+
     pub async fn fetch_agent_history(
         &self,
         req: &inbound::FetchAgentHistoryRequest,
