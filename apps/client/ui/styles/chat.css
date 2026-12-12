@@ -1911,3 +1911,13 @@
   opacity: 1;
   border-color: var(--muted);
 }
+/* Phone: the send row must never wrap. Usage meters give way (clip) so Send stays right. */
+.composer.compact .composer-bar > .usage-slot {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.composer.compact .composer-bar > .usage-slot .um-label,
+.composer.compact .composer-bar > .usage-slot .um-name {
+  display: none;
+}
