@@ -19,6 +19,12 @@ against either. Builds on Linux, macOS and Windows (rustls with bundled roots; n
 dispatch` by hand): reads #frogg-app after the ledger cursor plus every tracked thread and open
   ask, routes them, and sweeps threads closed or reopened while the service was down. It is the only
   REST read of messages.
+- **Stall checks** (`watchdog`, after every dispatch and every 5 minutes under `serve`; daemon
+  reads only, nothing posted to Discord). An open item whose owner stopped without answering, with
+  no worker of its running, wakes the owner once. A held item (`triage hold`) whose worker was seen
+  running and has since stopped wakes the owner once to post the outcome; a hold with no worker
+  (a to-do) is left alone. Idle triage agents with a live worker are not archived. Any new status
+  resets the checks.
 - **Triage CLI** (`frogg-discord triage …`, run by agents through `scripts/discord/triage`): `phase`,
   `say`, `done`, `ask`, `skip`, `hold`, `read`, with `--item`, `--card`, `--plain`, `--title`,
   `--field`, `--session`, `--image`, `--ask`, `--multi`. The lower-level verbs are all there too:

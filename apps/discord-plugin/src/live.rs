@@ -27,10 +27,14 @@ use crate::state::Store;
 
 const RETRY_MIN: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
+/// How often the stall check runs while idle. It only reads the daemon.
+const WATCHDOG_EVERY: Duration = Duration::from_secs(300);
 
 #[derive(Debug)]
 pub enum Work {
     CatchUp,
+    /// The periodic stall check (`watchdog`): daemon reads only, silent unless something stalled.
+    Watchdog,
     Message(Value),
     Answer(Answer),
     Thread(Value),
@@ -147,6 +151,7 @@ impl App {
                 },
                 _ = self.kick.notified() => Some(Work::CatchUp),
                 _ = tokio::time::sleep(retry), if pending => None,
+                _ = tokio::time::sleep(WATCHDOG_EVERY) => Some(Work::Watchdog),
             };
             let retrying = first.is_none();
             let mut batch: Vec<Work> = first.into_iter().collect();
@@ -159,6 +164,9 @@ impl App {
             for w in batch {
                 match w {
                     Work::CatchUp => catch_up_due = true,
+                    Work::Watchdog => {
+                        report.extend(ctx.watchdog().await);
+                    }
                     Work::Message(m) => carry.push_message(m),
                     Work::Answer(a) => carry.push_answer(a),
                     Work::Thread(t) => match ctx.on_thread_update(&t).await {

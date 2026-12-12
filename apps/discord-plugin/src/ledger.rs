@@ -22,6 +22,9 @@ impl Ctx {
             e.note = note;
             e.at = Some(now_iso());
             e.open = None;
+            for k in crate::watchdog::KEYS {
+                e.extra.remove(k);
+            }
         })
     }
 

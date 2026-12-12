@@ -98,6 +98,7 @@ impl Ctx {
             }
         }
         if !dry {
+            reports.extend(self.watchdog().await);
             self.reap_idle().await;
         }
         Ok((reports, held))

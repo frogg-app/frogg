@@ -132,8 +132,10 @@ impl Ctx {
     pub async fn reap_idle(&self) {
         let r: Result<(), String> = async {
             let d = self.daemon().await?;
-            for a in d.fetch_agents().await? {
-                if is_triage(&a) && !has(&a["archivedAt"]) && a["status"] == "idle" {
+            let all = d.fetch_agents().await?;
+            let busy = crate::watchdog::busy_parents(&all);
+            for a in all {
+                if crate::watchdog::reapable(&a, &busy) {
                     if let Some(id) = a["id"].as_str() {
                         d.archive_agent(id).await?;
                     }
