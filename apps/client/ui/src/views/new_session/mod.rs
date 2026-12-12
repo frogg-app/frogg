@@ -1034,13 +1034,23 @@ pub fn NewSession() -> impl IntoView {
         let c2 = c.clone();
         spawn_local(async move {
             match projects::list_projects_on(&c).await {
-                Ok(ps) => {
-                    let ps: Vec<Project> =
-                        ps.into_iter().filter(|p| p.chats != Some(true)).collect();
+                Ok(all) => {
+                    let ps: Vec<Project> = all
+                        .iter()
+                        .filter(|p| p.chats != Some(true))
+                        .cloned()
+                        .collect();
                     // As this device shows the host: pins first, hidden out, local folders in.
                     let host = f.host_id.get_untracked();
-                    let ps = untrack(|| projects::local::visible(host.as_deref(), &ps));
+                    let mut ps = untrack(|| projects::local::visible(host.as_deref(), &ps));
                     let cur = f.project_id.get_untracked();
+                    // Opened from a project's home: keep that project even when the list hides it
+                    // (the chats folder, or a project hidden on this device).
+                    if let Some(p) = all.iter().find(|p| Some(&p.project_id) == cur.as_ref()) {
+                        if !ps.iter().any(|q| q.project_id == p.project_id) {
+                            ps.insert(0, p.clone());
+                        }
+                    }
                     if !ps.iter().any(|p| Some(&p.project_id) == cur.as_ref()) {
                         f.project_id.set(ps.first().map(|p| p.project_id.clone()));
                     }
