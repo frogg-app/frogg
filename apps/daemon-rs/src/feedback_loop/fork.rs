@@ -134,7 +134,8 @@ impl Forker {
                     "feedback-loop project unavailable ({e}); using {}",
                     self.cfg.repo_cwd.display()
                 );
-                self.cfg.repo_cwd.clone()
+                // Not cached: the Node daemon may simply not be up yet.
+                return self.cfg.repo_cwd.clone();
             }
         };
         *g = Some(c.clone());

@@ -473,7 +473,7 @@ impl<N: NodeApi> FeedbackLoop<N> {
 
     pub fn worker_status(&self) -> fl::WorkerStatus {
         let c = self.config();
-        let mode = if c.enabled == Some(false) {
+        let mode = if c.enabled != Some(true) {
             "disabled".to_string()
         } else {
             c.worker.clone().unwrap_or_else(|| "native".into())
@@ -716,7 +716,8 @@ impl FeedbackLoop<NodeLink> {
         t.stop.push(stop.clone());
         t.handles
             .push(tokio::spawn(watch::run(self.clone(), stop.clone())));
-        if c.enabled == Some(false) {
+        // Agents cost tokens: nothing runs until the owner turns the plugin on.
+        if c.enabled != Some(true) {
             return;
         }
         if c.worker.as_deref() != Some("off") {
