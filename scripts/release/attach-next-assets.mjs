@@ -58,6 +58,58 @@ export function sharedFilesCurrent({ feed, currentFeed, sums, currentSums }) {
   return platforms(feed) === platforms(currentFeed) && sums === currentSums;
 }
 
+/** Prefix of the temporary name a shared file is uploaded under before it is swapped into place. */
+export const STAGING_PREFIX = "staging-";
+
+/**
+ * Replaces a shared release file (the feed, the checksum list) without the multi-second gap
+ * `gh release upload --clobber` leaves, which deletes the old asset before uploading the new one:
+ * a reader in that gap (release.yml's verify step, an updater) finds no feed at all. The new bytes
+ * go up under a staging name first; only then is the old asset deleted and the staged one renamed,
+ * so the file is missing for one API call at most. Another uploader may swap its own copy in between
+ * (the rename then conflicts): its copy is replaced once more, and syncSharedFiles re-checks the
+ * result either way. `api` is injected for tests.
+ * @param {{ list: () => { id: number, name: string }[], uploadAs: (file: string, name: string) => void,
+ *   remove: (id: number) => void, rename: (id: number, name: string) => void }} api
+ */
+export function replaceSharedAsset(api, file, token = Math.random().toString(36).slice(2, 10)) {
+  const name = path.basename(file);
+  const staged = `${STAGING_PREFIX}${token}-${name}`;
+  api.uploadAs(file, staged);
+  for (let attempt = 1; ; attempt += 1) {
+    const assets = api.list();
+    const fresh = assets.find((asset) => asset.name === staged);
+    if (!fresh) throw new Error(`staged upload of ${name} is not on the release`);
+    for (const asset of assets) if (asset.name === name) api.remove(asset.id);
+    try {
+      api.rename(fresh.id, name);
+      return;
+    } catch (error) {
+      if (attempt >= 3) {
+        api.remove(fresh.id);
+        throw error;
+      }
+    }
+  }
+}
+
+function sharedAssetApi(repo, tag, work) {
+  return {
+    list: () => releaseAssets(repo, tag),
+    uploadAs: (file, staged) => {
+      const dir = mkdtempSync(path.join(work, "stage-"));
+      const target = path.join(dir, staged);
+      writeFileSync(target, readFileSync(file));
+      upload(tag, target, "true");
+    },
+    remove: (id) => gh(["api", "-X", "DELETE", `repos/${repo}/releases/assets/${id}`]),
+    rename: (id, name) =>
+      gh(["api", "-X", "PATCH", `repos/${repo}/releases/assets/${id}`, "-f", `name=${name}`], {
+        quiet: true,
+      }),
+  };
+}
+
 function gh(args, options = {}) {
   return execFileSync("gh", args, {
     encoding: "utf8",
@@ -183,10 +235,11 @@ async function syncSharedFiles({ repo, tag, version, work }) {
     }
     const out = mkdtempSync(path.join(os.tmpdir(), "next-shared-"));
     writeFileSync(path.join(out, sumsName), sums);
-    upload(tag, path.join(out, sumsName), "true");
+    const api = sharedAssetApi(repo, tag, work);
+    replaceSharedAsset(api, path.join(out, sumsName));
     if (feed) {
       writeFileSync(path.join(out, RUST_CLIENT_FEED), `${JSON.stringify(feed, null, 2)}\n`);
-      upload(tag, path.join(out, RUST_CLIENT_FEED), "true");
+      replaceSharedAsset(api, path.join(out, RUST_CLIENT_FEED));
     }
     await sleep(2_000 + Math.floor(Math.random() * 3_000));
   }

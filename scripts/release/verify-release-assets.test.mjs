@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listReleases } from "./verify-release-assets.mjs";
+import { listReleases, retryTransientMissing } from "./verify-release-assets.mjs";
 
 test("release discovery preserves draft and published entries across paginated output", () => {
   const draft = { id: 1, tag_name: "v0.6.13", draft: true, assets: [] };
@@ -18,4 +18,44 @@ test("empty release discovery does not manufacture a release", () => {
     listReleases(() => "", "frogg-app/frogg"),
     [],
   );
+});
+
+test("a momentarily missing feed is re-read, other failures are not", async () => {
+  let calls = 0;
+  const result = await retryTransientMissing(
+    async () => {
+      calls += 1;
+      if (calls < 3) throw new Error("Frogg Next RS asset is not uploaded: frogg-next-latest.json");
+      return "ok";
+    },
+    { sleep: async () => {} },
+  );
+  assert.equal(result, "ok");
+  assert.equal(calls, 3);
+
+  let mismatches = 0;
+  await assert.rejects(
+    retryTransientMissing(
+      async () => {
+        mismatches += 1;
+        throw new Error("Release identity mismatch");
+      },
+      { sleep: async () => {} },
+    ),
+    /identity mismatch/,
+  );
+  assert.equal(mismatches, 1);
+
+  let gone = 0;
+  await assert.rejects(
+    retryTransientMissing(
+      async () => {
+        gone += 1;
+        throw new Error("No Frogg Next feed is uploaded: x");
+      },
+      { attempts: 4, sleep: async () => {} },
+    ),
+    /No Frogg Next feed/,
+  );
+  assert.equal(gone, 4);
 });
