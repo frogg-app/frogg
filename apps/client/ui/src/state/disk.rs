@@ -402,8 +402,8 @@ pub struct Rect {
     pub h: f64,
 }
 
-/// Ordered squarified treemap: lays `values` into `r` in the order given (callers sort by name),
-/// so blocks keep stable neighbours instead of spiralling largest-to-smallest. Returns one rect per input index; zero values get an empty rect.
+/// Squarified treemap: lays `values` into `r` in the order given (callers sort largest first,
+/// which keeps aspect ratios near 1:1). Returns one rect per input index; zero values get an empty rect.
 pub fn squarify(values: &[f64], r: Rect) -> Vec<Rect> {
     let mut out = vec![
         Rect {
@@ -660,8 +660,12 @@ pub fn layout(nodes: &[Node], w: f64, h: f64, zoom: Option<&str>) -> Vec<Block> 
             .copied()
             .filter(|k| value(t, *k) > 0.0)
             .collect();
-        // Stable, name-ordered layout: a block keeps its place as sizes stream in.
-        kids.sort_by_cached_key(|k| t[*k].label.to_lowercase());
+        // Largest first so squarify can keep blocks near 1:1; name breaks ties for stability.
+        kids.sort_by(|a, b| {
+            value(t, *b)
+                .total_cmp(&value(t, *a))
+                .then_with(|| t[*a].label.to_lowercase().cmp(&t[*b].label.to_lowercase()))
+        });
         let frame = !kids.is_empty() && r.w > 46.0 && r.h > 40.0 && d < 5;
         if d > 0 {
             out.push(Block {
