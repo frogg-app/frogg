@@ -89,7 +89,12 @@ enum List {
 }
 
 #[component]
-pub fn ArchivedChats() -> impl IntoView {
+pub fn ArchivedChats(
+    /// Limits the list to one workspace's chats (opening it straight away when it has one).
+    #[prop(optional)]
+    workspace: Option<RwSignal<Option<String>>>,
+) -> impl IntoView {
+    let workspace = workspace.unwrap_or_else(|| RwSignal::new(None));
     let app = state::get();
     let query = RwSignal::new(String::new());
     let list = RwSignal::new(List::Loading);
@@ -121,7 +126,18 @@ pub fn ArchivedChats() -> impl IntoView {
                 return;
             }
             list.set(match res {
-                Ok(rows) => List::Ready(rows.iter().filter_map(ChatRow::from_json).collect()),
+                Ok(rows) => {
+                    let rows: Vec<ChatRow> = rows.iter().filter_map(ChatRow::from_json).collect();
+                    let mine: Vec<&ChatRow> = workspace.with_untracked(|w| {
+                        rows.iter()
+                            .filter(|r| w.as_deref() == Some(r.workspace_id.as_str()))
+                            .collect()
+                    });
+                    if let [only] = mine.as_slice() {
+                        open.set(Some((*only).clone()));
+                    }
+                    List::Ready(rows)
+                }
                 Err(e) => List::Failed(e.to_string()),
             });
         });
@@ -132,7 +148,7 @@ pub fn ArchivedChats() -> impl IntoView {
         match list.get() {
             List::Loading => view! { <div class="ac-empty t-mono">"Loading archived chats…"</div> }.into_any(),
             List::Failed(e) => view! { <div class="ac-empty">{format!("Couldn't search archived chats: {e}")}</div> }.into_any(),
-            List::Ready(r) if r.is_empty() => {
+            List::Ready(r) if r.is_empty() || workspace.with(|w| w.as_ref().is_some_and(|w| !r.iter().any(|x| &x.workspace_id == w))) => {
                 let msg = if q.trim().is_empty() {
                     "No archived chats yet. Archiving a session saves its chat here."
                 } else {
@@ -140,8 +156,16 @@ pub fn ArchivedChats() -> impl IntoView {
                 };
                 view! { <div class="ac-empty">{msg}</div> }.into_any()
             }
-            List::Ready(r) => view! {
-                <div class="ac-count t-mono">{format!("{} chats", r.len())}</div>
+            List::Ready(r) => {
+                let ws = workspace.get();
+                let r: Vec<ChatRow> = r.into_iter().filter(|x| ws.as_ref().is_none_or(|w| &x.workspace_id == w)).collect();
+                view! {
+                <div class="ac-count t-mono">
+                    {format!("{} chats", r.len())}
+                    {ws.is_some().then(|| view! {
+                        <button class="ac-all" on:click=move |_| workspace.set(None)>" · Show all"</button>
+                    })}
+                </div>
                 {r.into_iter().map(|row| {
                     let q = q.clone();
                     let snippet = row.snippet.clone().unwrap_or_default();
@@ -170,8 +194,9 @@ pub fn ArchivedChats() -> impl IntoView {
                         </button>
                     }
                 }).collect_view()}
+                }
+                .into_any()
             }
-            .into_any(),
         }
     };
 
