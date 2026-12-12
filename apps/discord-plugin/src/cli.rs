@@ -11,8 +11,7 @@ frogg-discord: Discord triage for #frogg-app. Read posts, reply in per-message t
   serve [--listen ADDR] [--offline] [--exit-on-stdin-eof]
                                           the long-lived plugin: holds a Discord gateway session and routes
                                           each post, reply, ask click and thread close as it happens (one
-                                          catch-up from the cursor on connect), wakes held threads' owners
-                                          for check-backs, plus a local web UI (default 127.0.0.1:7464) for
+                                          catch-up from the cursor on connect), plus a local web UI (default 127.0.0.1:7464) for
                                           the token, channel, allowlist, agent settings and daemon pairing.
                                           --offline serves the UI only. --exit-on-stdin-eof exits when
                                           stdin closes, so a supervising host never leaves it orphaned.

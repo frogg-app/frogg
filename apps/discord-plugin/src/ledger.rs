@@ -22,9 +22,6 @@ impl Ctx {
             e.note = note;
             e.at = Some(now_iso());
             e.open = None;
-            // A new status restarts the held-thread check-back clock.
-            e.extra.remove("checkedAt");
-            e.extra.remove("checkBacks");
         })
     }
 

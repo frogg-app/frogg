@@ -7,7 +7,6 @@ pub mod agents;
 pub mod args;
 pub mod card_reply;
 pub mod cards;
-pub mod checkback;
 pub mod cli;
 pub mod click;
 pub mod config;
