@@ -835,6 +835,7 @@ pub fn UsageLimits() -> impl IntoView {
             <Row label="Warning at"><NumField value=num("warnPct") on_change=set_num("warnPct") unit="%" min=1.0 max=100.0 /></Row>
             <Row label="Critical at"><NumField value=num("criticalPct") on_change=set_num("criticalPct") unit="%" min=1.0 max=100.0 /></Row>
             <Row label="Animate changes"><PrefToggle key="meterAnimate" /></Row>
+            <Row label="Show cost" hint="The session's spend next to the rings; off by default"><PrefToggle key="meterCost" /></Row>
         </Section>
         <Note>"Device settings for the rings in the composer and status bar"</Note>
         <LimitHit />

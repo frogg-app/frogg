@@ -43,7 +43,8 @@ impl Default for Show {
 pub struct ListPrefs {
     /// "attention" | "project" | "labels"
     pub group: String,
-    /// "recent" | "created" | "title" | "state"
+    /// "smart" (unread first, then needs you, failed, working, idle; recent first within each,
+    /// #217) | "recent" | "created" | "title" | "state"
     pub sort: String,
     /// "title" | "branch"
     pub title: String,
@@ -64,8 +65,8 @@ pub struct ListPrefs {
 impl Default for ListPrefs {
     fn default() -> Self {
         Self {
-            group: "attention".into(),
-            sort: "recent".into(),
+            group: "project".into(),
+            sort: "smart".into(),
             title: "title".into(),
             show: Show::default(),
             label: None,

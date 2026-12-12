@@ -6,8 +6,9 @@
 use std::collections::BTreeMap;
 
 use super::look::{
-    Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle, Meter,
-    MsgAssistant, MsgUser, Prose, RowHover, SelectMenu, SelectVariant, Shape, TabsVariant, ToolRow,
+    self, Author, ButtonVariant, CardVariant, ChipVariant, Components, Density, Look, MenuStyle,
+    Meter, MsgAssistant, MsgUser, Prose, RowHover, SelectMenu, SelectVariant, Shape, TabsVariant,
+    ToolRow,
 };
 
 pub type Pairs = &'static [(&'static str, &'static str)];
@@ -80,6 +81,7 @@ const GRAPHITE_LOOK: Look = Look {
 const BLUE_TECH_LOOK: Look = Look {
     components: Components {
         select_menu: SelectMenu::Cards,
+        session_list: look::SessionList::Tech,
         ..Components::BRACKET
     },
     ..Look::BRACKET
@@ -645,7 +647,9 @@ const CLEAN_LOOK: Look = Look {
         author: Author::None,
         prose: Prose::Sans,
         tool_row: ToolRow::Line,
-        meter: Meter::Bars,
+        // #217 usage bar: three labelled rings (v11).
+        meter: Meter::Rings,
+        ..Components::BRACKET
     },
     density: Density::Comfortable,
     layouts: &[
@@ -793,6 +797,7 @@ const CLAUDE_LOOK: Look = Look {
         prose: Prose::Serif,
         tool_row: ToolRow::Compact,
         meter: Meter::Rings,
+        ..Components::BRACKET
     },
     density: Density::Comfortable,
     layouts: &[
@@ -911,7 +916,23 @@ pub const OVERRIDABLE: &[&str] = &[
     "violet", "amber", "coral", "onAccent",
 ];
 
-/// The stored choice: a theme id plus per-token overrides (`#rrggbb`).
+/// Look choices a user can pin over the theme's, stored in `ThemeChoice::overrides` under these
+/// keys (component attribute names; non-hex values, so colour resolution skips them).
+pub const LOOK_OVERRIDES: &[&str] = &["sessionList", "listDensity", "statusIcons"];
+
+/// The theme's components with the user's valid look overrides over them.
+pub fn components_for(def: &ThemeDef, choice: &ThemeChoice) -> Components {
+    let mut c = def.look.components;
+    for k in LOOK_OVERRIDES {
+        if let Some(v) = choice.overrides.get(*k) {
+            c.set(k, v);
+        }
+    }
+    c
+}
+
+/// The stored choice: a theme id plus per-token overrides (`#rrggbb`) and look overrides
+/// (`LOOK_OVERRIDES`).
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ThemeChoice {
     #[serde(default)]

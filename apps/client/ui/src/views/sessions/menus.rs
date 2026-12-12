@@ -375,6 +375,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
     let titles = opts(&[("title", "Title"), ("branch", "Branch")]);
     let plugin_modes = opts(&[("group", "Group"), ("hide", "Hide"), ("inline", "Inline")]);
     let sorts = vec![
+        SelectOption::new("smart", "Unread, then status"),
         SelectOption::new("state", "Attention first"),
         SelectOption::new("recent", "Recent activity"),
         SelectOption::new("created", "Created"),

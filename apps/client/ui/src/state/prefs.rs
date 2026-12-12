@@ -77,6 +77,7 @@ pub fn defaults() -> Map<String, Value> {
         "warnPct": 65,
         "criticalPct": 90,
         "meterAnimate": true,
+        "meterCost": false,
         "resumeCountdown": "reset",
         "staleCacheWarning": true,
         "railPinned": false,

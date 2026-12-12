@@ -38,6 +38,7 @@ pub fn Appearance() -> impl IntoView {
     view! {
         <ThemeSettings />
         <LayoutSettings />
+        <SessionListSettings />
         <Section title="Look and feel">
             <Row label="Density" hint="Row height and padding in lists and panels">
                 <Seg
@@ -97,6 +98,56 @@ pub fn Appearance() -> impl IntoView {
             </Row>
         </Section>
         <RailItems />
+    }
+}
+
+/// Session list look, density and status icons (#217), kept in `ThemeChoice::overrides` over
+/// the active theme's own choice ("" = the theme's).
+#[component]
+fn SessionListSettings() -> impl IntoView {
+    let theme = crate::state::get().theme;
+    let get = move |k: &'static str| {
+        Signal::derive(move || {
+            theme
+                .choice
+                .with(|c| c.overrides.get(k).cloned().unwrap_or_default())
+        })
+    };
+    let set = move |k: &'static str| {
+        Callback::new(move |v: String| {
+            let mut c = theme.choice.get_untracked();
+            if v.is_empty() {
+                c.overrides.remove(k);
+            } else {
+                c.overrides.insert(k.to_owned(), v);
+            }
+            theme.set(c);
+        })
+    };
+    view! {
+        <Section title="Session list">
+            <Row label="Style" hint="Clean: status icon, title and account, hosts and projects as plain headers. Tech: boxed rows with mono details">
+                <Seg
+                    options=opts(&[("", "Theme default"), ("clean", "Clean"), ("tech", "Tech")])
+                    value=get("sessionList")
+                    on_change=set("sessionList")
+                />
+            </Row>
+            <Row label="Rows" hint="Comfortable: title over account and age. Compact: one line">
+                <Seg
+                    options=opts(&[("", "Theme default"), ("comfortable", "Comfortable"), ("compact", "Compact")])
+                    value=get("listDensity")
+                    on_change=set("listDensity")
+                />
+            </Row>
+            <Row label="Status icons" hint="How needs-you reads; the other states keep their icons">
+                <Seg
+                    options=opts(&[("", "Theme default"), ("bang", "! Bang"), ("diamond", "◇ Diamond")])
+                    value=get("statusIcons")
+                    on_change=set("statusIcons")
+                />
+            </Row>
+        </Section>
     }
 }
 
@@ -237,7 +288,11 @@ fn ThemeSettings() -> impl IntoView {
             overrides,
         });
     };
-    let count = Memo::new(move |_| theme.choice.with(|c| c.overrides.len()));
+    let count = Memo::new(move |_| {
+        theme
+            .choice
+            .with(|c| c.overrides.values().filter(|v| is_hex(v)).count())
+    });
     view! {
         <Section title="Theme">
             <div class="theme-cards">
@@ -304,8 +359,10 @@ fn ThemeSettings() -> impl IntoView {
                 <Button
                     label="Reset overrides"
                     on_press=Callback::new(move |_| {
-                        let id = theme.choice.with_untracked(|c| c.id.clone());
-                        theme.set(ThemeChoice { id, overrides: Default::default() });
+                        // Colours only: the session list's look choices stay.
+                        let mut c = theme.choice.get_untracked();
+                        c.overrides.retain(|_, v| !is_hex(v));
+                        theme.set(c);
                     })
                 />
             </div>

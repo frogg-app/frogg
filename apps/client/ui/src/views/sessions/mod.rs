@@ -20,7 +20,9 @@ use std::collections::{HashMap, HashSet};
 use leptos::html;
 use leptos::prelude::*;
 
-use crate::components::{Brackets, Button, ButtonKind, Ico, Icon, SkeletonRows, StatusGlyph};
+use crate::components::{
+    Brackets, Button, ButtonKind, Ico, Icon, ProviderMark, SkeletonRows, StatusGlyph, StatusIcon,
+};
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, age_group, ago, parse_ms, ListPrefs, SessionExt};
 use crate::state::{bucket_of, Bucket, Conn, Session};
@@ -297,6 +299,18 @@ fn order_key(key: &str, a: &crate::state::Agent) -> OrderKey {
     })
 }
 
+/// The default sort's rank (#217): unread (ready to review) first, then needs you, failed,
+/// working, idle.
+fn smart_rank(b: Bucket) -> u8 {
+    match b {
+        Bucket::Review => 0,
+        Bucket::Needs => 1,
+        Bucket::Failed => 2,
+        Bucket::Working => 3,
+        Bucket::Idle => 4,
+    }
+}
+
 fn sort_items(
     list: &mut [Item],
     prefs: &ListPrefs,
@@ -327,6 +341,12 @@ fn sort_items(
                     o.as_ref()
                         .map_or_else(|| x.s.agent.updated_at.clone(), |o| o.1.clone())
                 };
+                if sort == "smart" {
+                    let r = smart_rank(bucket(&oa, a)).cmp(&smart_rank(bucket(&ob, b)));
+                    if r != std::cmp::Ordering::Equal {
+                        return r;
+                    }
+                }
                 if sort == "state" {
                     let r = bucket(&oa, a).rank().cmp(&bucket(&ob, b).rank());
                     if r != std::cmp::Ordering::Equal {
@@ -647,9 +667,9 @@ fn model(needle: &str) -> Model {
     let active_id = active.clone().unwrap_or_default();
     let mut sections = (prefs.by_host && !chats)
         .then(|| split_by_host(&groups, &active_id, &host_name))
-        .filter(|s| s.len() > 1);
+        .filter(|s| !s.is_empty());
     let mut attention = Vec::new();
-    if sections.is_some() && prefs.group == "attention" {
+    if sections.as_ref().is_some_and(|s| s.len() > 1) && prefs.group == "attention" {
         let urgent = |g: &Group| g.key == Bucket::Needs.id() || g.key == Bucket::Failed.id();
         attention = groups
             .iter()
@@ -686,6 +706,14 @@ pub fn SessionList() -> impl IntoView {
     let q = RwSignal::new(String::new());
     let needle = Memo::new(move |_| q.get().trim().to_lowercase());
     let m = Memo::new(move |_| model(&needle.get()));
+    // Re-sorts glide (v9, #217): rows that moved slide from where they were.
+    let scroll = NodeRef::<html::Div>::new();
+    let tops = StoredValue::new(HashMap::<String, f64>::new());
+    Effect::new(move |_| {
+        m.track();
+        let animate = crate::state::look::motion(app.prefs);
+        request_animation_frame(move || flip_rows(scroll, tops, animate));
+    });
     let scope_at = RwSignal::new(None::<At>);
     let display_at = RwSignal::new(None::<At>);
     let menu_at = RwSignal::new(None::<At>);
@@ -817,16 +845,19 @@ pub fn SessionList() -> impl IntoView {
                         />
                         {move || crate::state::keymap::hint(crate::state::keymap::Action::FilterSessions).map(|k| view! { <span class="t-mono kbd">{k}</span> })}
                     </div>
-                    <div class="panel-scroll">
+                    <div class="panel-scroll" node_ref=scroll>
                         {move || match { shape.track(); m.with_untracked(|m| m.sections.clone()) } {
-                            Some(secs) => view! {
+                            Some(secs) => { let n = secs.len(); view! {
                                 <AttentionView m=m on_menu=on_menu />
-                                {secs
-                                    .into_iter()
-                                    .map(|sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> })
-                                    .collect_view()}
+                                // `data-n`: the Tech look hides the header of a lone host section.
+                                <div class="host-secs" data-n=n>
+                                    {secs
+                                        .into_iter()
+                                        .map(|sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> })
+                                        .collect_view()}
+                                </div>
                             }
-                            .into_any(),
+                            .into_any() }
                             None => view! {
                                 <For
                                     each=move || m.get().groups
@@ -851,6 +882,54 @@ pub fn SessionList() -> impl IntoView {
             <SessionMenu at=menu_at agent=menu_agent />
         </div>
     }
+}
+
+/// FLIP: measures each row against the scroll content, and slides a row that moved from its old
+/// place. The first measure (and motion off) only records.
+fn flip_rows(scroll: NodeRef<html::Div>, tops: StoredValue<HashMap<String, f64>>, animate: bool) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(box_) = scroll.get_untracked() else {
+        return;
+    };
+    let el: &web_sys::Element = box_.as_ref();
+    let base = el.get_bounding_client_rect().top() - f64::from(el.scroll_top());
+    let Ok(rows) = el.query_selector_all(".srow2[data-k]") else {
+        return;
+    };
+    let old = tops.get_value();
+    let mut now = HashMap::new();
+    for i in 0..rows.length() {
+        let Some(row) = rows
+            .item(i)
+            .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            continue;
+        };
+        let Some(k) = row.get_attribute("data-k") else {
+            continue;
+        };
+        let top = row.get_bounding_client_rect().top() - base;
+        if let (true, Some(was)) = (animate, old.get(&k)) {
+            let d = was - top;
+            if d.abs() > 1.0 && d.abs() < 1200.0 {
+                let frames = js_sys::Array::of2(
+                    &js_sys::JSON::parse(&format!(r#"{{"transform":"translateY({d}px)"}}"#))
+                        .unwrap_or(JsValue::NULL),
+                    &js_sys::JSON::parse(r#"{"transform":"none"}"#).unwrap_or(JsValue::NULL),
+                );
+                let opts =
+                    js_sys::JSON::parse(r#"{"duration":550,"easing":"cubic-bezier(.2,.7,.2,1)"}"#)
+                        .unwrap_or(JsValue::NULL);
+                if let Ok(f) = js_sys::Reflect::get(&row, &"animate".into()) {
+                    if let Some(f) = f.dyn_ref::<js_sys::Function>() {
+                        let _ = f.call2(&row, &frames, &opts);
+                    }
+                }
+            }
+        }
+        now.insert(k, top);
+    }
+    tops.set_value(now);
 }
 
 /// What the session panel shows below its header. The panel rebuilds only when this changes.
@@ -1225,6 +1304,9 @@ fn Row(
     view! {
         <div
             class="srow2"
+            data-k=fallback.with_value(Item::key)
+            data-st=move || crate::components::status_icon::state_of(bucket_of(&it().s.agent))
+            class:unread=move || bucket_of(&it().s.agent) == Bucket::Review
             class:on=move || selected.get()
             class:hidden-row=hidden
             class:nested=move || it().nested
@@ -1298,6 +1380,30 @@ fn Row(
                     </div>
                 }
             })}
+            // Clean (#217): one status icon, the title, then provider mark · account · age. The
+            // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
+            <StatusIcon bucket=Signal::derive(move || bucket_of(&it().s.agent)) />
+            <div class="sl-mid">
+                <span class="sl-t">{move || it().s.agent.title_or_untitled()}</span>
+                {move || {
+                    let x = it();
+                    if x.nested {
+                        return None;
+                    }
+                    let a = &x.s.agent;
+                    let hid = host.get_value().or_else(|| app.active_host()).unwrap_or_default();
+                    let account = crate::state::accounts::of(&hid)
+                        .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")));
+                    let age = ago(&a.updated_at);
+                    Some(view! {
+                        <span class="sl-sub">
+                            <ProviderMark provider=a.provider.clone() />
+                            {account.map(|n| view! { <span class="sl-acct">{n}</span> })}
+                            <span class="sl-ago">{age}</span>
+                        </span>
+                    })
+                }}
+            </div>
             <div class="srow2-top">
                 <span class="srow2-glyph">
                     {move || if chat {

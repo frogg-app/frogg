@@ -254,7 +254,7 @@ pub fn apply(choice: &ThemeChoice) {
     };
     let _ = el.set_attribute("data-corners", &token("corners", "cut"));
     let _ = el.set_attribute("data-ornaments", &token("ornaments", "on"));
-    for (k, v) in r.def.look.components.attrs() {
+    for (k, v) in themes::components_for(r.def, choice).attrs() {
         let _ = el.set_attribute(&format!("data-{k}"), v);
     }
     apply_layout(layout_for(r.def.id));
