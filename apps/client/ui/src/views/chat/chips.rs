@@ -103,7 +103,7 @@ fn chip_menu(open: RwSignal<bool>, rows: Signal<Vec<Row>>, width: u32) -> impl I
                     Row::Item { label, hint, on, disabled, run } => view! {
                         <MenuRow
                             title=label
-                            hint=hint
+                            desc=hint
                             check=Check::Lead
                             selected=on
                             disabled=disabled
