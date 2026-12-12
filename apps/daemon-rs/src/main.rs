@@ -12,6 +12,7 @@ mod cli;
 mod config;
 mod daemon_config;
 mod envelope;
+mod feedback_loop;
 mod frames;
 use frogg_protocol as generated;
 mod generated_tests;
@@ -68,6 +69,8 @@ struct AppState {
     native_terminals: bool,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
+    /// Native Feedback Loop plugin; `None` when off (`FROGG_RS_FEEDBACK_LOOP=0`, no home).
+    feedback_loop: Option<Arc<feedback_loop::FeedbackLoop>>,
 }
 
 impl AppState {
@@ -113,6 +116,8 @@ async fn main() -> anyhow::Result<()> {
     // Re-read so a token the supervisor just created is honoured.
     let persisted = daemon_config::load(home.as_deref());
     let auth_required = persisted.auth.password_hash.is_some() || persisted.auth.is_claimed();
+    let feedback_loop =
+        feedback_loop::boot(home.as_deref(), upstream.clone(), &persisted.server_id);
     let state = Arc::new(AppState {
         server_id: persisted.server_id.clone(),
         started: Instant::now(),
@@ -132,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
         web_ui_dist: config.web_ui_dist.clone(),
         native_terminals: config.native_terminals,
         validate_protocol: config.validate_protocol,
+        feedback_loop,
     });
 
     let app = build_router(state.clone());
@@ -708,6 +714,8 @@ const UPSTREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_PENDING_FRAMES: usize = 1024;
 
 /// The client's path to the Node daemon.
+// One per connection; boxing `Up` would only add an indirection on every frame.
+#[allow(clippy::large_enum_variant)]
 enum Link {
     /// Dialling, or waiting for a supervised worker; frames queue in order.
     Pending(Vec<proxy::Frame>),
@@ -721,6 +729,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let (local_tx, mut local_rx) = mpsc::channel::<Vec<u8>>(256);
     let mut terminals = (state.native_terminals && client.role.is_some())
         .then(|| terminals::Terminals::new(local_tx));
+    // Feedback Loop subscription and caller identity for this connection.
+    let mut fl_conn = feedback_loop::rpc::Conn::default();
 
     // Dial in the background, so ping and other native types are answered while the Node
     // daemon is still starting behind us.
@@ -779,6 +789,19 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     Err(_) => link = Link::Absent,
                 }
             }
+            // Feedback Loop store changes this connection subscribed to.
+            change = recv_change(&mut fl_conn.sub), if fl_conn.sub.is_some() => {
+                match change {
+                    Ok(change) => {
+                        let frame = feedback_loop::rpc::change_frame(&change).to_string();
+                        if socket.send(Message::Text(frame)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => fl_conn.sub = None,
+                }
+            }
             // Frames from natively-owned terminals.
             Some(bytes) = local_rx.recv() => {
                 if socket.send(Message::Binary(bytes)).await.is_err() {
@@ -808,6 +831,15 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     }
                 };
                 let message = match frame {
+                    proxy::Frame::Text(text) if state.feedback_loop.is_some() => {
+                        match feedback_loop::patch_server_info(&text) {
+                            Some((patched, principal)) => {
+                                fl_conn.principal = principal;
+                                Message::Text(patched)
+                            }
+                            None => Message::Text(text),
+                        }
+                    }
                     proxy::Frame::Text(text) => Message::Text(text),
                     proxy::Frame::Binary(bytes) => Message::Binary(bytes),
                 };
@@ -822,7 +854,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        handle_text(&text, &mut socket, &mut link, terminals.as_mut(), client.role).await
+                        let fl = state.feedback_loop.as_ref().map(|svc| (svc, &mut fl_conn));
+                        handle_text(&text, &mut socket, &mut link, terminals.as_mut(), client.role, fl).await
                     }
                     Message::Binary(bytes) => {
                         handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
@@ -876,6 +909,10 @@ async fn handle_text(
     upstream: &mut Link,
     terminals: Option<&mut terminals::Terminals>,
     role: Option<auth::Role>,
+    feedback_loop: Option<(
+        &Arc<feedback_loop::FeedbackLoop>,
+        &mut feedback_loop::rpc::Conn,
+    )>,
 ) -> bool {
     let Some(peeked) = envelope::peek(text) else {
         // Unknown envelope shapes are forwarded rather than rejected: the Node
@@ -893,6 +930,27 @@ async fn handle_text(
         }
         // Only parsed further when a native handler might claim it.
         "session" => {
+            // `feedback_loop.*` is owned here and never forwarded, even when off.
+            if let Some(raw) = peeked
+                .message
+                .filter(|r| r.get().contains("\"feedback_loop."))
+            {
+                if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                    let kind = message
+                        .get("type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or_default();
+                    if feedback_loop::rpc::is_feedback_loop(kind) {
+                        let reply = match (feedback_loop, role) {
+                            (Some((svc, conn)), Some(role)) => {
+                                feedback_loop::rpc::handle(svc, &message, role, conn).await
+                            }
+                            _ => feedback_loop::rpc::unavailable(&message),
+                        };
+                        return socket.send(Message::Text(reply.to_string())).await.is_ok();
+                    }
+                }
+            }
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
                 if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                     let role = role.unwrap_or(auth::Role::Viewer);
@@ -1033,6 +1091,15 @@ async fn handle_binary(
     deliver(upstream, proxy::Frame::Binary(bytes)).await
 }
 
+async fn recv_change(
+    sub: &mut Option<tokio::sync::broadcast::Receiver<frogg_protocol::feedback_loop::Change>>,
+) -> Result<frogg_protocol::feedback_loop::Change, tokio::sync::broadcast::error::RecvError> {
+    match sub {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn recv_upstream(link: &mut Link) -> proxy::Received {
     match link {
         Link::Up(upstream) => upstream.recv().await,
@@ -1122,6 +1189,7 @@ mod tests {
             native_terminals: false,
             http_proxy: http_proxy::HttpProxy::new(),
             validate_protocol: false,
+            feedback_loop: None,
         })
     }
 

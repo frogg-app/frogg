@@ -78,9 +78,11 @@ impl Upstream {
         // The Node daemon is a trusted loopback peer and sends whole snapshots (a big
         // timeline or diff runs past tungstenite's 16 MiB frame default), so its frames
         // are not size-capped here.
-        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-        config.max_message_size = None;
-        config.max_frame_size = None;
+        let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+            max_message_size: None,
+            max_frame_size: None,
+            ..Default::default()
+        };
         // disable_nagle: request/response frames must not wait on delayed ACKs.
         let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
             .await
