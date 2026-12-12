@@ -4,6 +4,7 @@ pub mod archive;
 pub mod archived_chats;
 pub mod ci_timeline;
 pub mod companion;
+pub mod feedback_loop;
 pub mod files;
 pub mod hosts;
 pub mod inbox;

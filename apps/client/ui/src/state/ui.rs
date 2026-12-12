@@ -13,6 +13,7 @@ pub enum Tool {
     Prs,
     Terminals,
     Tasks,
+    FeedbackLoop,
     Archive,
     Hosts,
     Usage,
@@ -24,7 +25,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 17] = [
         Tool::Projects,
         Tool::Sessions,
         Tool::Search,
@@ -33,6 +34,7 @@ impl Tool {
         Tool::Prs,
         Tool::Terminals,
         Tool::Tasks,
+        Tool::FeedbackLoop,
         Tool::Archive,
         Tool::Hosts,
         Tool::Usage,
@@ -53,6 +55,7 @@ impl Tool {
             Tool::Prs => "prs",
             Tool::Terminals => "terminals",
             Tool::Tasks => "tasks",
+            Tool::FeedbackLoop => "feedback-loop",
             Tool::Archive => "archive",
             Tool::Hosts => "hosts",
             Tool::Usage => "usage",
