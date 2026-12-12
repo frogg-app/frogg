@@ -842,6 +842,43 @@ fn TargetStep(w: Wiz) -> impl IntoView {
     }
 }
 
+/// The host refused the key but offers password logins (ssh's `Permission denied (..., password)`).
+pub fn wants_password(err: &str) -> bool {
+    let low = err.to_lowercase();
+    low.contains("permission denied")
+        && (low.contains("password") || low.contains("keyboard-interactive"))
+}
+
+/// Key login failed on a host that takes passwords: ask for it here and retry the probe with it.
+#[component]
+fn PasswordPrompt(w: Wiz, who: Signal<String>, error: String) -> impl IntoView {
+    let tried_password = w.auth.get_untracked() == "password";
+    let reason = error
+        .split(". ")
+        .next()
+        .unwrap_or(&error)
+        .trim_end_matches('.')
+        .to_owned();
+    let submit = Callback::new(move |_| {
+        if w.password.get_untracked().is_empty() {
+            return;
+        }
+        w.auth.set("password".into());
+        w.run_probe();
+    });
+    view! {
+        <div class="dp-sec"><span class="hd-strong">{who}</span><span class="t-mono dp-bad">{if tried_password { "wrong password" } else { "password needed" }}</span></div>
+        <span class="field-err">{format!("{reason}.")}</span>
+        <Field label="SSH password" hint=Signal::derive(|| Some("Used once to install; Frogg then adds this machine's key so later connections need no password".to_string()))>
+            <TextInput value=w.password password=true mono=true on_enter=submit />
+        </Field>
+        <div class="add-actions">
+            <Button label="Back" icon=Ico::ArrowLeft on_press=Callback::new(move |_| w.step.set(1)) />
+            <Button label="Sign in" kind=ButtonKind::Primary icon=Ico::ArrowRight on_press=submit />
+        </div>
+    }
+}
+
 #[component]
 fn ProbeStep(w: Wiz) -> impl IntoView {
     let who = move || w.target.get().map(|t| t.label()).unwrap_or_default();
@@ -853,6 +890,10 @@ fn ProbeStep(w: Wiz) -> impl IntoView {
                     <div class="dp-bar"><i class="dp-indet"></i></div>
                     <div class="add-actions"><Button label="Back" icon=Ico::ArrowLeft on_press=Callback::new(move |_| w.step.set(1)) /></div>
                 }.into_any();
+            }
+            let failed = w.probe.get().map_or_else(|| w.error.get(), |p| if p.reachable { None } else { p.error.clone() });
+            if let Some(e) = failed.filter(|e| wants_password(e)) {
+                return view! { <PasswordPrompt w=w who=Signal::derive(who) error=e /> }.into_any();
             }
             let Some(p) = w.probe.get() else {
                 return view! {
@@ -1101,6 +1142,15 @@ mod tests {
         assert_eq!(default_channel(&p), "next");
         assert_eq!(channel_port("stable"), 9999);
         assert_eq!(channel_port("next"), 9969);
+    }
+
+    #[test]
+    fn password_fallback() {
+        assert!(wants_password(
+            "claude@192.168.1.9: Permission denied (publickey,password).. Load the key"
+        ));
+        assert!(!wants_password("claude@h: Permission denied (publickey)."));
+        assert!(!wants_password("Connection refused"));
     }
 
     #[test]
