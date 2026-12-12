@@ -58,6 +58,12 @@ enum Detail {
         host: Option<String>,
         id: String,
     },
+    /// A session is selected that the active host's live list lacks: archived, deleted, or not
+    /// loaded yet. Fetched by id rather than falling back to Home (#220).
+    Missing {
+        host: String,
+        id: String,
+    },
     ToolEmpty(Tool),
     /// A project's home: the list is scoped to a project and no session is open.
     Project(String),
@@ -115,10 +121,13 @@ fn pick_detail(app: AppState, phone: bool) -> Detail {
             host: app.active_host(),
             id: s.agent.id,
         },
-        None if phone => Detail::Nothing,
-        None => match crate::state::projects::focused() {
-            Some(p) if tool == Tool::Sessions => Detail::Project(p.project_id),
-            _ => Detail::Home,
+        None => match (app.active_host(), ui.selected.get()) {
+            (Some(host), Some(id)) => Detail::Missing { host, id },
+            _ if phone => Detail::Nothing,
+            _ => match crate::state::projects::focused() {
+                Some(p) if tool == Tool::Sessions => Detail::Project(p.project_id),
+                _ => Detail::Home,
+            },
         },
     }
 }
@@ -170,6 +179,10 @@ fn main_detail(app: AppState, detail: Detail, phone: bool, docked: bool) -> AnyV
             let on_back = back(Box::new(move || ui.select(None)));
             view! { <views::chat::Chat agent_id=id on_back=on_back /> }.into_any()
         }
+        Detail::Missing { host, id } => {
+            let on_back = back(Box::new(move || ui.select(None)));
+            view! { <MissingSession host=host id=id on_back=on_back /> }.into_any()
+        }
         Detail::ToolEmpty(tool) => view! { <ToolEmpty tool=tool /> }.into_any(),
         Detail::Project(id) => {
             view! { <views::sessions::project_home::ProjectHome id=id /> }.into_any()
@@ -185,7 +198,7 @@ fn has_detail(app: AppState) -> bool {
     if ui.sessions_terminal().is_some() {
         return true;
     }
-    if tool.is_chat_tool() && app.selected_session().is_some() {
+    if tool.is_chat_tool() && ui.selected.get().is_some() && app.active_host().is_some() {
         return true;
     }
     match tool {
@@ -210,6 +223,82 @@ pub(crate) fn has_phone_detail(app: AppState) -> bool {
         return has_detail(app) && app.selected_session().is_none();
     }
     has_detail(app)
+}
+
+/// What became of a selected session the live list lacks, once `fetch_agent` answered.
+#[derive(Debug, Clone, PartialEq)]
+enum Lookup {
+    Pending,
+    /// Known to the daemon (archived ones included): it joins the host's sessions and opens.
+    Found(Box<crate::state::Session>),
+    Gone,
+    Failed(String),
+}
+
+fn lookup_of(
+    r: Result<frogg_client_core::protocol::outbound::FetchAgentResponsePayload, String>,
+) -> Lookup {
+    match r {
+        Err(e) => Lookup::Failed(e),
+        Ok(p) => match (p.error, p.agent.is_object()) {
+            (_, true) => crate::state::Session::from_entry(&p.agent, p.project.as_ref())
+                .map_or(Lookup::Gone, |s| Lookup::Found(Box::new(s))),
+            (Some(e), false) if !e.to_lowercase().contains("not found") => Lookup::Failed(e),
+            _ => Lookup::Gone,
+        },
+    }
+}
+
+/// Main pane for a selected session the active host's live list lacks (archived or deleted
+/// rows, links to old sessions, or the list still loading). Before #220 this fell back to Home,
+/// so clicking such a row looked like it opened "Start something".
+#[component]
+fn MissingSession(host: String, id: String, on_back: Option<Callback<()>>) -> impl IntoView {
+    let app = crate::state::get();
+    let state = RwSignal::new(Lookup::Pending);
+    let h = host.clone();
+    let loaded = Memo::new(move |_| app.agents.by_host.with(|m| m.contains_key(&h)));
+    // Ask once the host's list is in (it may hold the session after all) and its client is up.
+    Effect::new(move |asked: Option<bool>| {
+        if asked == Some(true) || !loaded.get() {
+            return asked.unwrap_or(false);
+        }
+        let Some(c) = app.conn.client_of(&host) else {
+            return false;
+        };
+        let (host, id) = (host.clone(), id.clone());
+        leptos::task::spawn_local(async move {
+            let r = c.fetch_agent(&id).await.map_err(|e| e.to_string());
+            let found = lookup_of(r);
+            if let Lookup::Found(s) = &found {
+                let s = (**s).clone();
+                app.agents.by_host.update(|m| {
+                    m.entry(host).or_default().entry(id).or_insert(s);
+                });
+            }
+            state.set(found);
+        });
+        true
+    });
+    move || {
+        match state.get() {
+        Lookup::Pending | Lookup::Found(_) => view! {
+            <views::DetailStub ico=crate::components::Ico::MessageSquare title="Opening session…"
+                note="Loading it from the host." on_back=on_back />
+        }
+        .into_any(),
+        Lookup::Gone => view! {
+            <views::DetailStub ico=crate::components::Ico::MessageSquare title="Session not found"
+                note="It was deleted on this host." on_back=on_back />
+        }
+        .into_any(),
+        Lookup::Failed(e) => view! {
+            <views::DetailStub ico=crate::components::Ico::MessageSquare title="Couldn't open this session"
+                note=e on_back=on_back />
+        }
+        .into_any(),
+    }
+    }
 }
 
 /// Main pane for a tool with no detail open.
@@ -368,5 +457,52 @@ pub fn Shell() -> impl IntoView {
             }
             .into_any()
         }
+    }
+}
+
+#[cfg(test)]
+mod missing_tests {
+    use super::{lookup_of, Lookup};
+    use frogg_client_core::protocol::outbound::FetchAgentResponsePayload;
+    use serde_json::{json, Value};
+
+    fn payload(agent: Value, error: Option<&str>) -> FetchAgentResponsePayload {
+        FetchAgentResponsePayload {
+            request_id: "r".into(),
+            agent,
+            project: None,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn an_archived_session_is_found_not_home() {
+        let a = json!({"id":"a1","provider":"claude","cwd":"/x","status":"idle","title":"t",
+            "createdAt":"t","updatedAt":"t","archivedAt":"2026-12-01T00:00:00Z",
+            "pendingPermissions":[],"capabilities":{}});
+        match lookup_of(Ok(payload(a, None))) {
+            Lookup::Found(s) => {
+                assert_eq!(s.agent.id, "a1");
+                assert!(s.agent.archived_at.is_some());
+            }
+            other => panic!("expected Found, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_deleted_session_is_gone() {
+        assert_eq!(lookup_of(Ok(payload(Value::Null, None))), Lookup::Gone);
+        assert_eq!(
+            lookup_of(Ok(payload(Value::Null, Some("Agent not found: a1")))),
+            Lookup::Gone
+        );
+    }
+
+    #[test]
+    fn a_failed_request_says_why() {
+        assert_eq!(
+            lookup_of(Err("timed out".into())),
+            Lookup::Failed("timed out".into())
+        );
     }
 }
