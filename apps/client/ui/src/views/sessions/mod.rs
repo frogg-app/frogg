@@ -35,11 +35,14 @@ pub struct Item {
     pub s: Session,
     /// Listed indented under its parent.
     pub nested: bool,
+    /// The host the session lives on, resolved (the active host's id when `host` is `None`).
+    /// Keys use it so a row keeps its key, its DOM and its place when its host becomes active.
+    pub hid: String,
 }
 
 impl Item {
     fn key(&self) -> String {
-        format!("{}:{}", self.host.as_deref().unwrap_or(""), self.s.agent.id)
+        format!("{}:{}", self.hid, self.s.agent.id)
     }
 }
 
@@ -175,7 +178,14 @@ fn order_label_groups(groups: &mut [Group]) {
 }
 
 /// Splits groups into one section per host, the active host first, then the rest by name.
-fn split_by_host(groups: &[Group], active: &str, name_of: &dyn Fn(&str) -> String) -> Vec<Section> {
+/// `active_first`: the active host's section leads. All hosts mode passes false so opening a
+/// session on another host (which makes it active) doesn't reorder the sections under the pointer.
+fn split_by_host(
+    groups: &[Group],
+    active: &str,
+    name_of: &dyn Fn(&str) -> String,
+    active_first: bool,
+) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     for g in groups {
         let mut parts: Vec<(String, Vec<Item>)> = Vec::new();
@@ -211,8 +221,8 @@ fn split_by_host(groups: &[Group], active: &str, name_of: &dyn Fn(&str) -> Strin
         }
     }
     out.sort_by(|a, b| {
-        (b.key == active)
-            .cmp(&(a.key == active))
+        (active_first && b.key == active)
+            .cmp(&(active_first && a.key == active))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     out
@@ -398,6 +408,7 @@ fn model(needle: &str) -> Model {
             host: None,
             s,
             nested: false,
+            hid: active.clone().unwrap_or_default(),
         })
         .collect();
     if scope == "all" {
@@ -411,6 +422,7 @@ fn model(needle: &str) -> Model {
                     host: Some(h.clone()),
                     s,
                     nested: false,
+                    hid: h.clone(),
                 });
             }
         }
@@ -433,7 +445,7 @@ fn model(needle: &str) -> Model {
         for _ in 0..8 {
             let x = &pool[cur];
             let Some(pid) = x.s.parent_id() else { break };
-            let key = format!("{}:{pid}", x.host.as_deref().unwrap_or(""));
+            let key = format!("{}:{pid}", x.hid);
             match index.get(&key) {
                 // A parent cycle leads back to the start: treat the row as its own root.
                 Some(&p) if p == i => return i,
@@ -572,7 +584,12 @@ fn model(needle: &str) -> Model {
             };
             let extra = Some((name.clone(), header_host));
             match &x.host {
-                Some(h) => push(format!("{h}:{name}"), name, None, x.clone(), extra),
+                Some(_) => push(format!("{}:{name}", x.hid), name, None, x.clone(), extra),
+                // Several hosts: key by host and name like other hosts' groups, so making a host
+                // active (clicking one of its rows) keeps every group's key and DOM.
+                None if multi_host || all_hosts => {
+                    push(format!("{}:{name}", x.hid), name, None, x.clone(), extra)
+                }
                 None => push(
                     menus::project_id_of(&x.s, &d).unwrap_or_else(|| name.clone()),
                     name,
@@ -671,7 +688,7 @@ fn model(needle: &str) -> Model {
     let diff_rows = first_of_workspace(&groups);
     let active_id = active.clone().unwrap_or_default();
     let mut sections = (prefs.by_host && !chats)
-        .then(|| split_by_host(&groups, &active_id, &host_name))
+        .then(|| split_by_host(&groups, &active_id, &host_name, !all_hosts))
         .filter(|s| !s.is_empty());
     let mut attention = Vec::new();
     if sections.as_ref().is_some_and(|s| s.len() > 1) && prefs.group == "attention" {
@@ -683,7 +700,7 @@ fn model(needle: &str) -> Model {
             .collect();
         if !attention.is_empty() {
             let rest: Vec<Group> = groups.iter().filter(|g| !urgent(g)).cloned().collect();
-            sections = Some(split_by_host(&rest, &active_id, &host_name));
+            sections = Some(split_by_host(&rest, &active_id, &host_name, !all_hosts));
         }
     }
     // The host is named once: sections and project headers already say it, so rows repeat it
@@ -1015,8 +1032,9 @@ fn GroupView(
     let empty = (n == 0).then(|| {
         let pid = g.project_id.clone();
         view! {
+            // Stays in Sessions: starts a session on the project rather than leaving for its home.
             <button class="srow-empty" on:click=move |_| if let Some(id) = pid.clone() {
-                crate::state::get().ui.open_project(id);
+                crate::state::get().ui.new_session_in(id);
             }>
                 <span class="srow-empty-t">{move || crate::i18n::t("proj.no_sessions")}</span>
                 <span class="srow-empty-h">{move || crate::i18n::t("proj.no_sessions_hint")}</span>
@@ -1292,21 +1310,24 @@ fn Row(
     let l = list::get();
     let fallback = StoredValue::new(fallback);
     let it = move || item.get().unwrap_or_else(|| fallback.get_value());
-    let elsewhere = host.is_some();
-    let host = StoredValue::new(host);
+    // Read live: the row keeps its key (and DOM) when its host becomes the active one, so the
+    // host it was built with goes stale.
+    let _ = host;
+    let host = move || it().host;
+    let elsewhere = move || host().is_some();
     let id = StoredValue::new(fallback.with_value(|f| f.s.agent.id.clone()));
     let selected = Signal::derive(move || {
-        !elsewhere && app.ui.selected.get().as_deref() == Some(id.get_value().as_str())
+        !elsewhere() && app.ui.selected.get().as_deref() == Some(id.get_value().as_str())
     });
     let ws = move || d.workspace(it().s.workspace_id().as_deref());
     let hidden = move || l.hidden.with(|h| h.contains(&id.get_value()));
-    let open = move || open_on_its_host(host.get_value(), id.get_value());
+    let open = move || open_on_its_host(host(), id.get_value());
     let menu_at = move |at: At| {
         // The menu acts on the active host's stores, so a row from another host makes its host
         // active first (as a click would), then gets its menu like any other row.
         // Read the id first: switching host rebuilds the list and disposes this row.
         let id = id.get_value();
-        if elsewhere {
+        if elsewhere() {
             open();
         }
         on_menu.run((id, at));
@@ -1318,7 +1339,7 @@ fn Row(
         if !row_host.get() {
             return None;
         }
-        match host.get_value() {
+        match host() {
             Some(h) => app.hosts.find(&h).map(|x| x.name),
             None => app.hosts.active().map(|x| x.name),
         }
@@ -1367,9 +1388,8 @@ fn Row(
         >
             <Brackets on=selected />
             {lead.then(|| {
-                let hid = host.get_value().or_else(|| app.active_host()).unwrap_or_default();
-                let name = host
-                    .get_value()
+                let hid = host().or_else(|| app.active_host()).unwrap_or_default();
+                let name = host()
                     .and_then(|h| app.hosts.find(&h))
                     .or_else(|| app.hosts.active())
                     .map(|h| h.name)
@@ -1413,7 +1433,7 @@ fn Row(
                         return None;
                     }
                     let a = &x.s.agent;
-                    let hid = host.get_value().or_else(|| app.active_host()).unwrap_or_default();
+                    let hid = host().or_else(|| app.active_host()).unwrap_or_default();
                     let account = crate::state::accounts::of(&hid)
                         .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")));
                     let age = ago(&a.updated_at);
@@ -1448,7 +1468,7 @@ fn Row(
                 {move || ws().and_then(|w| w.pinned_at).map(|_| view! { <Icon ico=Ico::Pin size=11.0 class="faint" /> })}
                 {move || {
                     // Running sub-work (ui-next SubWorkChip): the active host's sessions only.
-                    let n = if elsewhere { 0 } else { list::subwork::running(&id.get_value()) };
+                    let n = if elsewhere() { 0 } else { list::subwork::running(&id.get_value()) };
                     (n > 0).then(|| view! {
                         <span class="t-mono sub-chip" title="Sub-work running">
                             <span class="sub-chip-mark"></span>
@@ -1535,7 +1555,7 @@ fn Row(
                 let agent_id = x.s.agent.id.clone();
                 let act = move |ev: leptos::ev::MouseEvent| {
                     ev.stop_propagation();
-                    if plan || question || elsewhere {
+                    if plan || question || elsewhere() {
                         open();
                     } else if let Err(e) = projects::answer_permission(&agent_id, &perm_id, true) {
                         menus::toast_err(e);
