@@ -10,75 +10,15 @@ use wasm_bindgen::JsCast;
 
 use super::plugins::{capability_line, describe_capability, PluginPanel};
 use super::util::Ask;
-use crate::components::{Button, ButtonKind, Ico, Icon, Seg};
+use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::plugins::runtime::{self, CatalogEntry, RunState};
 
-fn status_pill(st: Option<RunState>) -> Option<(String, bool)> {
+pub(crate) fn status_pill(st: Option<RunState>) -> Option<(String, bool)> {
     match st? {
         RunState::Active => None,
         RunState::Starting => Some(("starting".into(), false)),
         RunState::Disabled => Some(("disabled".into(), false)),
         RunState::Error(_) => Some(("error".into(), true)),
-    }
-}
-
-/// The client target: Installed and Browse.
-#[component]
-pub fn ClientTarget(ask: RwSignal<Option<Ask>>, query: RwSignal<String>) -> impl IntoView {
-    let tab = RwSignal::new("installed".to_owned());
-    let count = Memo::new(move |_| runtime::store().with(|s| s.records.len()));
-    let tabs = move || {
-        let n = count.get();
-        vec![
-            ("installed".to_owned(), format!("Installed {n}")),
-            ("browse".to_owned(), "Browse".to_owned()),
-        ]
-    };
-    view! {
-        <div class="pn-views">
-            {move || view! { <Seg options=tabs() value=tab on_change=Callback::new(move |v| tab.set(v)) /> }}
-        </div>
-        <span class="faint pn-small pn-client-hint">
-            "Client plugins run on this device only, in a sandbox with no access to the app or your hosts beyond what you grant."
-        </span>
-        {move || match tab.get().as_str() {
-            "browse" => view! { <ClientBrowse ask=ask query=query on_installed=Callback::new(move |_| tab.set("installed".into())) /> }.into_any(),
-            _ => view! { <ClientInstalled ask=ask /> }.into_any(),
-        }}
-    }
-}
-
-#[component]
-fn ClientInstalled(ask: RwSignal<Option<Ask>>) -> impl IntoView {
-    // Only the list's shape: a settings write must not rebuild rows (and reload open views).
-    let ids = Memo::new(move |_| {
-        runtime::store().with(|s| {
-            let mut v: Vec<(String, String)> = s
-                .records
-                .iter()
-                .map(|r| (r.name().to_lowercase(), r.id.clone()))
-                .collect();
-            v.sort();
-            (
-                s.loaded,
-                s.load_error.clone(),
-                v.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
-            )
-        })
-    });
-    move || {
-        let (loaded, load_error, ids) = ids.get();
-        if !loaded {
-            return view! { <span class="t-label">"Loading plugins…"</span> }.into_any();
-        }
-        view! {
-            {load_error.map(|e| view! { <span class="pn-error-inline t-mono">{format!("Could not read this device's plugins: {e}")}</span> })}
-            {ids.is_empty().then(|| view! {
-                <span class="faint" data-testid="plugins-client-empty">"No plugins on this client. Browse to add one."</span>
-            })}
-            {ids.into_iter().map(|id| view! { <ClientRow ask=ask id=id /> }).collect_view()}
-        }
-        .into_any()
     }
 }
 
@@ -115,9 +55,8 @@ fn row_info(id: &str) -> Option<RowInfo> {
     })
 }
 
-/// One installed client plugin: enable, grants, views, panels, reload, uninstall.
 #[component]
-fn ClientRow(ask: RwSignal<Option<Ask>>, id: String) -> impl IntoView {
+pub(crate) fn ClientRow(ask: RwSignal<Option<Ask>>, id: String) -> impl IntoView {
     let id = StoredValue::new(id);
     let info = Memo::new(move |_| row_info(&id.get_value()));
     let active = Memo::new(move |_| {
@@ -267,7 +206,7 @@ fn consent_body(repo: &str, version: &str, caps: &[String]) -> String {
 }
 
 #[component]
-fn ClientBrowse(
+pub(crate) fn ClientBrowse(
     ask: RwSignal<Option<Ask>>,
     query: RwSignal<String>,
     on_installed: Callback<()>,

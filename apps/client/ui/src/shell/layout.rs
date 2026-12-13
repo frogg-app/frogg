@@ -34,7 +34,7 @@ fn side_panel(tool: Tool) -> AnyView {
         Tool::Hosts => view! { <p::hosts::HostsPanel /> }.into_any(),
         Tool::Prs => view! { <p::prs::PrsPanel /> }.into_any(),
         Tool::Tasks => view! { <p::tasks::TasksPanel /> }.into_any(),
-        Tool::Plugins => view! { <p::plugins::PluginsPanel /> }.into_any(),
+        Tool::Plugins => view! { <p::plugins_hub::PluginsPanel /> }.into_any(),
         Tool::Companion => view! { <p::companion::CompanionPanel /> }.into_any(),
     }
 }

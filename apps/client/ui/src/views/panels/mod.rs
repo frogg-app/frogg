@@ -9,6 +9,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod plugins;
 pub mod plugins_client;
+pub mod plugins_hub;
 pub mod prs;
 pub mod scm;
 pub mod search;

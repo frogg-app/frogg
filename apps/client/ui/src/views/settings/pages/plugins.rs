@@ -8,8 +8,9 @@ use leptos::prelude::*;
 use serde_json::{json, Map, Value};
 
 use crate::components::{Button, ButtonKind, Ico, Select, SelectOption};
+use crate::i18n::t;
 use crate::state::config::{self, ago, need, ns, s, Action};
-use crate::state::ui::Tool;
+use crate::views::panels::plugins_hub::{open_plugin, TARGET_PREF};
 use crate::views::settings::kit::*;
 
 /// Per-plugin settings revisions, bumped by `plugins.changed` (reason `settings`).
@@ -55,14 +56,17 @@ pub fn Plugins() -> impl IntoView {
             .and_then(|d| d.get("plugins").and_then(Value::as_array).cloned())
             .unwrap_or_default()
     };
+    let policy = Signal::derive(move || {
+        installed
+            .data
+            .get()
+            .map(|d| d["policy"].clone())
+            .unwrap_or(Value::Null)
+    });
     view! {
-        <Banner
-            ico=Ico::Puzzle
-            title="Manage plugins in the Plugins tool"
-            body="Install, update, sources and permissions live in the rail. Settings for each installed plugin are listed here too."
-        >
-            <Button label="Open Plugins" on_press=Callback::new(move |_| app.ui.set_tool(Tool::Plugins)) />
-        </Banner>
+        <PolicySection policy=policy reload=Callback::new(move |_| installed.reload()) />
+        <SourcesSection />
+        <InstalledLinks list=Signal::derive(list) />
         <Section title="Frogg Development (mock)">
             <Row
                 label="Live dev servers"
@@ -330,6 +334,161 @@ fn SettingRow(
         <Row label=title.clone() hint=s(&field, "description")>
             {control}
         </Row>
+    }
+}
+
+// ----- Policy, sources and links ---------------------------------------------------------------
+
+/// Owner plugin policy (host, `plugins.policy.set`) and this device's default install target.
+#[component]
+fn PolicySection(policy: Signal<Value>, reload: Callback<()>) -> impl IntoView {
+    let app = crate::state::get();
+    let can = config::feature_untracked("pluginPolicy") == Some(true);
+    let act = Action::new();
+    let set = move |patch: Value| {
+        act.run(
+            "policy",
+            async move {
+                let mut body = json!({});
+                if let (Some(b), Some(p)) = (body.as_object_mut(), patch.as_object()) {
+                    b.extend(p.clone());
+                }
+                ns(&need()?, "plugins.policy.set.request", body).await
+            },
+            move |_| reload.run(()),
+        );
+    };
+    let forbidden = Signal::derive(move || policy.with(|p| p["remoteControl"] == "forbidden"));
+    let allow = Signal::derive(move || {
+        policy.with(|p| p["allowRemoteControl"] != false) && !forbidden.get()
+    });
+    let auto = Signal::derive(move || {
+        policy.with(|p| p["autoUpdate"].as_str().unwrap_or("brand-repos").to_owned())
+    });
+    let target = Signal::derive(move || {
+        let v = app.prefs.text(TARGET_PREF);
+        if v.is_empty() {
+            "host".to_owned()
+        } else {
+            v
+        }
+    });
+    view! {
+        <Section title=t("plg.set.policy")>
+            <Row label=Signal::derive(|| t("plg.set.allow_rc").to_owned()) hint=Signal::derive(move || t(if forbidden.get() { "plg.rc.forbidden" } else if can { "plg.set.allow_rc_hint" } else { "plg.set.needs_host" }).to_owned())>
+                <Toggle
+                    value=allow
+                    disabled=Signal::derive(move || !can || forbidden.get() || act.busy())
+                    on_change=Callback::new(move |v: bool| set(json!({ "allowRemoteControl": v })))
+                    label=t("plg.set.allow_rc")
+                />
+            </Row>
+            <Row label=Signal::derive(|| t("plg.set.auto").to_owned()) hint=Signal::derive(move || t(if can { "plg.set.auto_hint" } else { "plg.set.needs_host" }).to_owned())>
+                {move || view! {
+                    <crate::components::Seg
+                        options=vec![
+                            ("off".to_owned(), t("plg.set.auto_off").to_owned()),
+                            ("brand-repos".to_owned(), t("plg.set.auto_brand").to_owned()),
+                            ("all".to_owned(), t("plg.set.auto_all").to_owned()),
+                        ]
+                        value=auto
+                        on_change=Callback::new(move |v: String| if can { set(json!({ "autoUpdate": v })) })
+                    />
+                }}
+            </Row>
+            <Row label=Signal::derive(|| t("plg.set.target").to_owned()) hint=Signal::derive(|| t("plg.set.target_hint").to_owned())>
+                {move || view! {
+                    <crate::components::Seg
+                        options=vec![
+                            ("host".to_owned(), t("plg.filter.host").to_owned()),
+                            ("client".to_owned(), t("plg.target.this_client").to_owned()),
+                            ("ask".to_owned(), t("plg.set.ask").to_owned()),
+                        ]
+                        value=target
+                        on_change=Callback::new(move |v: String| app.prefs.set(TARGET_PREF, v))
+                    />
+                }}
+            </Row>
+            <Block><ErrorLine text=act.error /></Block>
+        </Section>
+    }
+}
+
+#[component]
+fn SourcesSection() -> impl IntoView {
+    use crate::views::panels::plugins::{Lists, Sources};
+    let l = Lists::new();
+    let ask = RwSignal::new(None);
+    Effect::new(move |_| {
+        if crate::state::checkout::online() {
+            l.load_repos();
+        }
+    });
+    view! {
+        <Section title=t("plg.set.sources")>
+            <Block>
+                <div class="pl-set-sources">
+                    <Sources l=l ask=ask />
+                    {move || l.error.get().map(|e| view! { <span class="set-err t-mono">{e}</span> })}
+                </div>
+            </Block>
+        </Section>
+        <crate::views::panels::util::Confirm ask=ask />
+    }
+}
+
+/// Every installed plugin, host and this client, each opening its page in the Plugins tool.
+#[component]
+fn InstalledLinks(list: Signal<Vec<Value>>) -> impl IntoView {
+    view! {
+        <Section title=t("plg.set.installed")>
+            {move || {
+                let host = list.get();
+                let client: Vec<(String, String, bool)> = crate::plugins::runtime::store().with(|s| {
+                    s.records.iter().filter(|r| r.scope() == "client").map(|r| (r.id.clone(), r.name(), r.enabled)).collect()
+                });
+                if host.is_empty() && client.is_empty() {
+                    return view! { <Block><span class="set-muted">{t("plg.none_installed")}</span></Block> }.into_any();
+                }
+                let rows = host
+                    .iter()
+                    .map(|p| ("host", s(p, "id"), s(p, "name"), p["enabled"] == true))
+                    .chain(client.into_iter().map(|(i, n, e)| ("client", i, n, e)))
+                    .map(|(target, id, name, on)| {
+                        let sub = format!("{} · {}", t(if target == "host" { "plg.target.host" } else { "plg.target.client" }), t(if on { "plg.on" } else { "plg.chip.disabled" }));
+                        view! {
+                            <Item ico=Ico::Puzzle title=name sub=sub>
+                                <Button label=t("plg.d.settings") on_press=Callback::new(move |_| open_plugin(target, &id, "settings")) />
+                            </Item>
+                        }
+                    })
+                    .collect_view();
+                view! { {rows} }.into_any()
+            }}
+        </Section>
+    }
+}
+
+/// A plugin's schema-rendered settings form, without a section frame (the plugin page's
+/// Settings tab).
+#[component]
+pub fn PluginSettingsBody(id: String) -> impl IntoView {
+    let pid = id.clone();
+    let rpc = config::use_rpc(
+        move |c: DaemonClient| {
+            let id = pid.clone();
+            async move { ns(&c, "plugins.settings.get.request", json!({ "id": id })).await }
+        },
+        Signal::derive(|| true),
+        None,
+    );
+    let id = StoredValue::new(id);
+    view! {
+        <div class="set-card">
+            <RpcStatus rpc=rpc what="settings">
+                {move || rpc.data.get().map(|d| view! { <PluginForm id=id.get_value() data=d reload=Callback::new(move |_| rpc.reload()) /> })}
+            </RpcStatus>
+        </div>
     }
 }
 
