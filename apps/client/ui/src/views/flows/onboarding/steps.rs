@@ -497,6 +497,9 @@ fn SettingsStep() -> impl IntoView {
                 </button>
             }).collect_view()}
         </div>
+        {move || config::get().config.with(Option::is_some).then(|| view! {
+            <crate::views::settings::pages::tools::AgentTools />
+        })}
         <Para faint=true>{format!("Reopen this walkthrough any time from Settings → Getting started, or {} → Getting started.", crate::state::kbd::kbd("⌘K"))}</Para>
     }
 }
