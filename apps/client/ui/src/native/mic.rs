@@ -46,7 +46,10 @@ impl Mic {
         let devices = window
             .navigator()
             .media_devices()
-            .map_err(|_| "This device cannot record audio here".to_owned())?;
+            .ok()
+            // WKWebView leaves `mediaDevices` undefined when the app lacks microphone access.
+            .filter(|d| !JsValue::from(d.clone()).is_undefined())
+            .ok_or_else(|| "This device cannot record audio here".to_owned())?;
         let constraints = MediaStreamConstraints::new();
         constraints.set_audio(&JsValue::TRUE);
         let promise = devices
