@@ -333,7 +333,7 @@ and builds an ARM64 release APK: release-signed when `FROGG_ANDROID_KEYSTORE` an
 password and alias are set, else debug-signed and named `-unsigned`. Release builds in CI use
 the classic app's keystore, so a build promoted to the stable app id can update the classic
 app in place. The app links the classic `FroggAppInstaller` module (through
-`apps/ui-next/modules`) and checks GitHub releases for a newer APK in **Settings → App
+`apps/ui-next/modules`) and checks GitHub releases for a newer APK in **Settings → System → App
 updates**, then downloads it and hands it to the system installer.
 
 ### Desktop build
@@ -385,7 +385,7 @@ Security.
 **App updates.** Installed builds check the repository's GitHub releases on start and every
 few hours, following prereleases when the installed build is a prerelease. Windows and the
 AppImage download the update in the background and ask to restart. The Mac build and the deb
-cannot replace themselves, so they offer the new installer for download. **Settings → App
+cannot replace themselves, so they offer the new installer for download. **Settings → System → App
 updates** shows the state and has **Check for updates**, **Download** and **Restart to
 update**.
 

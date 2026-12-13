@@ -269,7 +269,7 @@ thread_local! {
     static FOCUS: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
 }
 
-/// The row label a jump is waiting to highlight on the open page.
+/// The CSS selector a jump is waiting to reveal on the open section.
 pub fn focus() -> ArcRwSignal<Option<String>> {
     FOCUS.with(|f| f.clone())
 }
@@ -278,20 +278,39 @@ pub fn focus() -> ArcRwSignal<Option<String>> {
 pub fn jump(page: &str, row: Option<&str>) {
     let ui = crate::state::get().ui;
     ui.set_tool(crate::state::Tool::Settings);
+    focus().set(Some(match row {
+        Some(r) => row_target(page, r),
+        None => page_target(page),
+    }));
     ui.open_settings(Some(page.to_owned()));
-    focus().set(row.map(str::to_owned));
+}
+
+fn esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Selector for a settings row (set by `kit::Row`), scoped to its page within the section.
+pub fn row_target(page: &str, label: &str) -> String {
+    format!("{} [data-set-row=\"{}\"]", page_target(page), esc(label))
+}
+
+/// Selector for a page heading inside a section.
+pub fn page_target(page: &str) -> String {
+    format!("[data-set-page=\"{}\"]", esc(page))
 }
 
 /// Scroll the focused row into view and flash it; retries while a host page is still loading.
 pub fn reveal_focus() {
-    fn attempt(label: String, tries: u32) {
-        let sel = format!(
-            "[data-set-row=\"{}\"]",
-            label.replace('\\', "\\\\").replace('"', "\\\"")
-        );
+    fn attempt(sel: String, tries: u32) {
         match document().query_selector(&sel).ok().flatten() {
             Some(el) => {
-                el.scroll_into_view_with_bool(false);
+                // A page heading aligns to the top; a row just comes into view.
+                let row = sel.contains("data-set-row");
+                el.scroll_into_view_with_bool(!row);
+                if !row {
+                    focus().set(None);
+                    return;
+                }
                 let cl = el.class_list();
                 let _ = cl.remove_1("set-row-hit");
                 let _ = cl.add_1("set-row-hit");
@@ -304,14 +323,14 @@ pub fn reveal_focus() {
                 focus().set(None);
             }
             None if tries > 0 => set_timeout(
-                move || attempt(label, tries - 1),
+                move || attempt(sel, tries - 1),
                 std::time::Duration::from_millis(120),
             ),
             None => focus().set(None),
         }
     }
-    if let Some(label) = focus().get_untracked() {
-        request_animation_frame(move || attempt(label, 25));
+    if let Some(sel) = focus().get_untracked() {
+        request_animation_frame(move || attempt(sel, 25));
     }
 }
 
