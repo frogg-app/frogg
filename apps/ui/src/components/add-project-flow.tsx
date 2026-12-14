@@ -2,7 +2,6 @@ import { ProjectImportDialog } from "@/project-import/dialog";
 import { DirectoryExplorer, type DirectoryExplorerHandle } from "@/components/directory-explorer";
 import { i18n } from "@/localisation/i18next";
 import { router } from "expo-router";
-import type { WorkspaceProjectDescriptorPayload } from "@frogg/protocol/messages";
 import {
   ArrowLeft,
   FolderOpen,
@@ -74,7 +73,6 @@ import { isNative, isWeb } from "@/constants/platform";
 import { pickDirectory } from "@/desktop/pick-directory";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useToast } from "@/contexts/toast-context";
-import { useProjectFirstSidebar } from "@/project-first/use-project-first-sidebar";
 import { useFetchQuery } from "@/data/query";
 import { getOpenProjectFailureReason, registerProjectDescriptor } from "@/hooks/open-project";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -95,7 +93,7 @@ import { useRecommendedProjectPaths } from "@/stores/session-store-hooks";
 import type { AddProjectFlowRequest } from "@/stores/add-project-flow-store";
 import type { Theme } from "@/styles/theme";
 import { shortenPath } from "@/utils/shorten-path";
-import { buildNewWorkspaceRoute, buildSettingsAddHostRoute } from "@/utils/host-routes";
+import { buildSettingsAddHostRoute } from "@/utils/host-routes";
 
 interface AddProjectFlowProps {
   request: AddProjectFlowRequest;
@@ -446,27 +444,12 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     });
   }, [onClose]);
 
-  const projectFirst = useProjectFirstSidebar();
   const toast = useToast();
-  const openNewWorkspaceForProject = useCallback(
-    (serverId: string, project: WorkspaceProjectDescriptorPayload) => {
-      onClose();
-      // Project-first: a project is added on its own; its first session is a separate choice.
-      if (projectFirst) {
-        toast.show(i18n.t("projectFirst.added"));
-        return;
-      }
-      router.push(
-        buildNewWorkspaceRoute({
-          serverId,
-          projectId: project.projectId,
-          sourceDirectory: project.projectRootPath,
-          displayName: project.projectDisplayName,
-        }),
-      );
-    },
-    [onClose, projectFirst, toast],
-  );
+  const finishAddedProject = useCallback(() => {
+    onClose();
+    // A project is added on its own; its first session is a separate choice.
+    toast.show(i18n.t("projectFirst.added"));
+  }, [onClose, toast]);
 
   const openAddedProject = useCallback(
     async (path: string, sourceKind: "directory-search" | "method") => {
@@ -479,7 +462,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       try {
         const result = await openProject(path);
         if (result.ok) {
-          openNewWorkspaceForProject(hostId, result.project);
+          finishAddedProject();
           return;
         }
         const reason = getOpenProjectFailureReason(result);
@@ -499,7 +482,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         submissionInFlightRef.current = false;
       }
     },
-    [hostId, openNewWorkspaceForProject, openProject],
+    [hostId, finishAddedProject, openProject],
   );
 
   const browse = useCallback(async () => {
@@ -554,7 +537,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         );
         if (result.ok) {
           lastCloneParentByHost.set(locationPage.hostId, parentPath);
-          openNewWorkspaceForProject(locationPage.hostId, result.project);
+          finishAddedProject();
           return;
         }
         setState((current) =>
@@ -574,7 +557,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         submissionInFlightRef.current = false;
       }
     },
-    [cloneGithubProject, openNewWorkspaceForProject],
+    [cloneGithubProject, finishAddedProject],
   );
   const rows = useMemo<FlowRowOption[]>(() => {
     if (page.kind === "host") {
@@ -712,7 +695,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
           upsertProject,
           setHasHydratedWorkspaces,
         });
-        openNewWorkspaceForProject(page.hostId, payload.project);
+        finishAddedProject();
       } catch {
         setState((current) =>
           setPageStatus(current, "new-directory-parent", {
@@ -724,7 +707,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         submissionInFlightRef.current = false;
       }
     },
-    [client, openNewWorkspaceForProject, page, setHasHydratedWorkspaces, upsertProject],
+    [client, finishAddedProject, page, setHasHydratedWorkspaces, upsertProject],
   );
   const selectExplorerDirectory = useCallback(
     (path: string) => void openAddedProject(path, "directory-search"),

@@ -78,6 +78,10 @@ export async function expectNewWorkspaceForAddedProject(
     projectPath: string;
   },
 ): Promise<void> {
+  // An added project is listed on its own; its first session starts from the empty row.
+  const emptyRow = page.getByTestId(`project-first-empty-${input.projectId}`);
+  await expect(emptyRow).toBeVisible({ timeout: 30_000 });
+  await emptyRow.click();
   await expect(page).toHaveURL(/\/new\?.*projectId=/u, { timeout: 30_000 });
   const url = new URL(page.url());
   expect(url.pathname).toBe("/new");

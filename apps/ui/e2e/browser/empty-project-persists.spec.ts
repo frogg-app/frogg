@@ -141,9 +141,9 @@ test.describe("Project with no workspaces persists", () => {
       await expect(projectRow).toContainText(path.basename(repo.path));
       await expect(page.getByTestId(`sidebar-workspace-list-${projectId}`)).toHaveCount(0);
 
-      const newWorkspaceRow = page.getByTestId(`sidebar-project-new-workspace-row-${projectId}`);
+      const newWorkspaceRow = page.getByTestId(`project-first-empty-${projectId}`);
       await expect(newWorkspaceRow).toBeVisible({ timeout: 30_000 });
-      await expect(newWorkspaceRow).toContainText("New session");
+      await expect(newWorkspaceRow).toContainText("No sessions yet");
 
       const workspaces = await client.fetchWorkspaces({ filter: { projectId } });
       expect(workspaces.entries).toEqual([]);
@@ -164,9 +164,7 @@ test.describe("Project with no workspaces persists", () => {
     try {
       const projectViewKey = projectEquivalenceViewKey(workspace.projectKey);
       const projectRow = page.getByTestId(`sidebar-project-row-${projectViewKey}`);
-      const newWorkspaceRow = page.getByTestId(
-        `sidebar-project-new-workspace-row-${projectViewKey}`,
-      );
+      const newWorkspaceRow = page.getByTestId(`project-first-empty-${projectViewKey}`);
       const homeButton = page.getByTestId("sidebar-home");
 
       await gotoAppShell(page);
@@ -189,7 +187,7 @@ test.describe("Project with no workspaces persists", () => {
       expect(existsSync(workspace.repoPath)).toBe(true);
       await expect(projectRow).toBeVisible({ timeout: 30_000 });
       await expect(newWorkspaceRow).toBeVisible({ timeout: 30_000 });
-      await expect(newWorkspaceRow).toContainText("New session");
+      await expect(newWorkspaceRow).toContainText("No sessions yet");
       await expect(homeButton).toBeVisible({ timeout: 30_000 });
 
       // The project survives a reload after its last workspace is archived.
@@ -245,9 +243,7 @@ test.describe("Project remove", () => {
       await expect(projectRow).toContainText(workspace.projectDisplayName);
       await expect(projectRow).not.toContainText(workspace.repoPath);
       await expect(
-        page.getByTestId(
-          `sidebar-project-new-workspace-row-${projectEquivalenceViewKey(readdedProjectKey)}`,
-        ),
+        page.getByTestId(`project-first-empty-${projectEquivalenceViewKey(readdedProjectKey)}`),
       ).toBeVisible({ timeout: 30_000 });
     } finally {
       if (readdedProjectId) {

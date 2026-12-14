@@ -4700,12 +4700,6 @@ export const zhCN: TranslationResources = {
     },
   },
   projectFirst: {
-    setting: {
-      section: "侧边栏布局",
-      title: "项目优先侧边栏",
-      description:
-        "项目以自己的标题和操作领起侧边栏，没有会话也会保留在列表中。关闭后恢复经典侧边栏。",
-    },
     actions: "项目操作",
     newSession: "新会话",
     scripts: "脚本和设置",

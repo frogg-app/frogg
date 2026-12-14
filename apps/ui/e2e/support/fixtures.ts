@@ -166,15 +166,6 @@ const test = daemonTest.extend<{
           // Hard-reset anything that could point to a developer's real daemon.
           localStorage.setItem("@frogg:daemon-registry", JSON.stringify([daemon, ...extraHosts]));
           localStorage.removeItem("@frogg:settings");
-          // The suite drives the classic sidebar's controls; pin it unless a test chose a layout.
-          const appSettingsKey = "@frogg:app-settings";
-          const appSettings = JSON.parse(localStorage.getItem(appSettingsKey) ?? "{}");
-          if (!appSettings.sidebarLayout) {
-            localStorage.setItem(
-              appSettingsKey,
-              JSON.stringify({ ...appSettings, sidebarLayout: "classic" }),
-            );
-          }
           localStorage.setItem("@frogg:create-agent-preferences", JSON.stringify(preferences));
         },
         {

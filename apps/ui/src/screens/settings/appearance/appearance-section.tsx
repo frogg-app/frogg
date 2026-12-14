@@ -38,7 +38,6 @@ import {
 import { isNative } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
 import { AppearancePreview } from "./appearance-preview";
-import { ProjectFirstSettingsSection } from "@/project-first/settings-section";
 import { SidebarNavSection } from "./sidebar-nav-section";
 import { UsageMetersSection } from "./usage-meters-section";
 
@@ -676,7 +675,6 @@ export function AppearanceSection() {
           <ReduceMotionRow value={settings.reduceMotion} onChange={handleReduceMotionChange} />
         </View>
       </SettingsSection>
-      <ProjectFirstSettingsSection />
       <SidebarNavSection />
       <UsageMetersSection />
       <SettingsSection title={t("settings.appearance.fonts.title")}>

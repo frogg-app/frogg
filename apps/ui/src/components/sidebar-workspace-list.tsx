@@ -99,7 +99,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
-import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
 import { selectProjectChecksProgress } from "@/utils/sidebar-project-ci-progress";
 import { combineCiWithChecks, type CiAggregate } from "@/ci-monitor/status-aggregate";
 import { useCiAggregate } from "@/ci-monitor/use-ci-aggregate";
@@ -164,7 +163,6 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
-import { useProjectFirstSidebar } from "@/project-first/use-project-first-sidebar";
 import {
   ProjectFirstAddMenu,
   ProjectFirstCount,
@@ -858,78 +856,12 @@ function NewWorktreeButton({
   );
 }
 
-function NewWorkspaceGhostRow({
-  project,
-  displayName,
-  worktreeTarget,
-  onWorkspacePress,
-}: {
-  project: SidebarProjectEntry;
-  displayName: string;
-  worktreeTarget: SidebarProjectHostTarget;
-  onWorkspacePress?: () => void;
-}) {
-  const { t } = useTranslation();
-  const handlePress = useCallback(() => {
-    onWorkspacePress?.();
-    router.navigate(
-      buildNewWorkspaceRoute({
-        serverId: worktreeTarget.serverId,
-        sourceDirectory: worktreeTarget.iconWorkingDir,
-        displayName,
-        projectId: worktreeTarget.projectId,
-      }) as Href,
-    );
-  }, [displayName, onWorkspacePress, worktreeTarget]);
-  const rowStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.newWorkspaceGhostRow,
-      hovered && !pressed && styles.newWorkspaceGhostRowHovered,
-      pressed && styles.newWorkspaceGhostRowPressed,
-    ],
-    [],
-  );
-
-  return (
-    <Pressable
-      accessibilityRole={platformIsWeb ? undefined : "button"}
-      accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
-        projectName: displayName,
-      })}
-      onPress={handlePress}
-      style={rowStyle}
-      testID={`sidebar-project-new-workspace-row-${project.viewKey}`}
-    >
-      {({ hovered, pressed }) => (
-        <>
-          <View style={styles.newWorkspaceGhostIconSlot}>
-            <ThemedPlus
-              size={14}
-              uniProps={hovered || pressed ? foregroundColorMapping : foregroundMutedColorMapping}
-            />
-          </View>
-          <Text
-            style={
-              hovered || pressed
-                ? styles.newWorkspaceGhostTextHovered
-                : styles.newWorkspaceGhostText
-            }
-            numberOfLines={1}
-          >
-            {t("sidebar.workspace.actions.newWorkspace")}
-          </Text>
-        </>
-      )}
-    </Pressable>
-  );
-}
-
 function ProjectHeaderRow({
   project,
   displayName,
-  iconDataUri,
+  iconDataUri: _iconDataUri,
   statusBucket,
-  ciProgress,
+  ciProgress: _ciProgress,
   selected = false,
   chevron,
   onPress,
@@ -941,7 +873,7 @@ function ProjectHeaderRow({
   showShortcutBadge = false,
   drag,
   isDragging,
-  isArchiving = false,
+  isArchiving: _isArchiving = false,
   menuController,
   onRemoveProject,
   removeProjectStatus = "idle",
@@ -949,13 +881,11 @@ function ProjectHeaderRow({
   dragHandleProps,
 }: ProjectHeaderRowProps) {
   const [isHovered, setIsHovered] = useState(false);
-  const [isPressed, setIsPressed] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const isMobileBreakpoint = useIsCompactFormFactor();
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
   const settingsTarget = project.hosts[0] ?? null;
-  const projectFirst = useProjectFirstSidebar();
   const handleBeginWorkspaceSetup = useCallback(() => {
     if (!worktreeTarget) {
       return;
@@ -999,13 +929,11 @@ function ProjectHeaderRow({
   }, []);
   const handleProjectPressIn = useCallback(
     (event: GestureResponderEvent) => {
-      setIsPressed(true);
       interaction.handlePressIn(event);
     },
     [interaction],
   );
   const handleProjectPressOut = useCallback(() => {
-    setIsPressed(false);
     interaction.handlePressOut();
   }, [interaction]);
 
@@ -1023,58 +951,34 @@ function ProjectHeaderRow({
   const rowChildren = (
     <>
       <View style={styles.projectRowLeft}>
-        {projectFirst ? (
-          <ProjectFirstLeading
-            displayName={displayName}
-            chevron={chevron}
-            statusBucket={statusBucket}
-          />
-        ) : (
-          <ProjectLeadingVisual
-            displayName={displayName}
-            iconDataUri={iconDataUri}
-            statusBucket={statusBucket}
-            ciProgress={ciProgress}
-            projectViewKey={project.viewKey}
-            backdrop={getSidebarRowBackdrop({
-              isDragging,
-              isPressed,
-              selected,
-              isHovered,
-            })}
-            chevron={chevron}
-            showChevron={isHovered && chevron !== null}
-            isArchiving={isArchiving}
-          />
-        )}
+        <ProjectFirstLeading
+          displayName={displayName}
+          chevron={chevron}
+          statusBucket={statusBucket}
+        />
 
         <View style={styles.projectTitleGroup}>
-          <Text
-            style={projectFirst ? styles.projectFirstTitle : styles.projectTitle}
-            numberOfLines={1}
-          >
+          <Text style={styles.projectFirstTitle} numberOfLines={1}>
             {displayName}
           </Text>
-          {projectFirst ? <ProjectFirstCount count={project.workspaces.length} /> : null}
+          <ProjectFirstCount count={project.workspaces.length} />
         </View>
       </View>
-      {projectFirst ? (
-        <ProjectFirstAddMenu
-          projectViewKey={project.viewKey}
-          displayName={displayName}
-          newSessionTarget={
-            worktreeTarget ??
-            (project.workspaces.length === 0 ? resolveSidebarProjectIconTarget(project) : null)
-          }
-          settingsTarget={settingsTarget}
-          emphasized={isHovered || platformIsNative || isMobileBreakpoint}
-          onBeforeNavigate={onWorkspacePress}
-        />
-      ) : null}
+      <ProjectFirstAddMenu
+        projectViewKey={project.viewKey}
+        displayName={displayName}
+        newSessionTarget={
+          worktreeTarget ??
+          (project.workspaces.length === 0 ? resolveSidebarProjectIconTarget(project) : null)
+        }
+        settingsTarget={settingsTarget}
+        emphasized={isHovered || platformIsNative || isMobileBreakpoint}
+        onBeforeNavigate={onWorkspacePress}
+      />
       <ProjectRowTrailingActions
         projectViewKey={project.viewKey}
         displayName={displayName}
-        worktreeTarget={projectFirst ? null : worktreeTarget}
+        worktreeTarget={null}
         settingsTarget={settingsTarget}
         projectPath={projectPath}
         isHovered={isHovered}
@@ -1816,7 +1720,6 @@ function ProjectBlock({
   const toast = useToast();
   const { t } = useTranslation();
   const [isRemovingProject, setIsRemovingProject] = useState(false);
-  const projectFirst = useProjectFirstSidebar();
 
   // Delete only when every host can; a host on the old remove keeps today's behaviour.
   // COMPAT(projectDelete): added in v1.6.11, drop the legacy remove branch after 2027-11-20
@@ -1926,22 +1829,13 @@ function ProjectBlock({
           ) : null}
         </>
       );
-    } else if (projectFirst) {
+    } else {
       projectChildren = (
         <ProjectFirstEmptyRow
           projectViewKey={project.viewKey}
           displayName={displayName}
           target={resolveSidebarProjectIconTarget(project)}
           onBeforeNavigate={onWorkspacePress}
-        />
-      );
-    } else if (rowModel.trailingAction.kind === "new_workspace") {
-      projectChildren = (
-        <NewWorkspaceGhostRow
-          project={project}
-          displayName={displayName}
-          worktreeTarget={rowModel.trailingAction.target}
-          onWorkspacePress={onWorkspacePress}
         />
       );
     }
@@ -2863,13 +2757,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     flex: 1,
     minWidth: 0,
-  },
-  projectTitle: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: "400",
-    minWidth: 0,
-    flexShrink: 1,
   },
   projectFirstTitle: {
     color: theme.colors.foreground,
