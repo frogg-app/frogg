@@ -932,6 +932,15 @@ export type WorkspaceArchiveInspectPayload = Extract<
   SessionOutboundMessage,
   { type: "workspace.archive.inspect.response" }
 >["payload"];
+// COMPAT(archivedChats): added in v1.6.15; gate on `features.archivedChats`.
+export type ArchiveChatsSearchPayload = Extract<
+  SessionOutboundMessage,
+  { type: "archive.chats.search.response" }
+>["payload"];
+export type ArchiveChatsGetTranscriptPayload = Extract<
+  SessionOutboundMessage,
+  { type: "archive.chats.get_transcript.response" }
+>["payload"];
 // COMPAT(workspaceDelete): added in v1.6.11; gate on `features.workspaceDelete`.
 export type WorkspaceDeleteInspectPayload = Extract<
   SessionOutboundMessage,
@@ -2737,6 +2746,38 @@ export class DaemonClient {
       message: {
         type: "workspace.archive.inspect.request",
         workspaceId: options.workspaceId,
+      },
+    });
+  }
+
+  /** Searches archived chats without unarchiving; an empty query lists them all. */
+  searchArchivedChats(options: {
+    query?: string;
+    limit?: number;
+    requestId?: string;
+  }): Promise<ArchiveChatsSearchPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"archive.chats.search.response">({
+      requestId: options.requestId,
+      message: {
+        type: "archive.chats.search.request",
+        ...(options.query ? { query: options.query } : {}),
+        ...(options.limit ? { limit: options.limit } : {}),
+      },
+    });
+  }
+
+  /** One archived chat's minimal transcript, read-only. */
+  getArchivedChatTranscript(options: {
+    workspaceId: string;
+    agentId: string;
+    requestId?: string;
+  }): Promise<ArchiveChatsGetTranscriptPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"archive.chats.get_transcript.response">({
+      requestId: options.requestId,
+      message: {
+        type: "archive.chats.get_transcript.request",
+        workspaceId: options.workspaceId,
+        agentId: options.agentId,
       },
     });
   }
@@ -6344,7 +6385,11 @@ export class DaemonClient {
     }
     return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.rebuild.response">({
       requestId,
-      message: { type: "daemon.dev_daemon.rebuild.request", target, ...(cwd ? { cwd } : {}) },
+      message: {
+        type: "daemon.dev_daemon.rebuild.request",
+        target,
+        ...(cwd ? { cwd } : {}),
+      },
     });
   }
 
@@ -6376,7 +6421,10 @@ export class DaemonClient {
     this.requireDaemonChannelControlSupport();
     return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.stop.response">({
       requestId,
-      message: { type: "daemon.dev_daemon.stop.request", ...(cwd ? { cwd } : {}) },
+      message: {
+        type: "daemon.dev_daemon.stop.request",
+        ...(cwd ? { cwd } : {}),
+      },
       timeout: DAEMON_CONTROL_TIMEOUT_MS,
     });
   }

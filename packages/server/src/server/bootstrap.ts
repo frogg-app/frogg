@@ -1,4 +1,5 @@
 import { installManagedProviderPath } from "../executable-resolution/managed-providers.js";
+import { createArchivedChatRecorder } from "./archived-chats.js";
 import { configurePromptImageStore } from "./agent/prompt-image-store.js";
 import { brand } from "@frogg/branding";
 import { brandEnv } from "@frogg/branding/identity";
@@ -1619,7 +1620,19 @@ export async function createFroggDaemon(
     logger: logger.child({ module: "project-todos" }),
   });
   // Archiving an agent releases every to-do claim it holds.
-  agentManager.setAgentArchivedCallback((agentId) => projectTodoService.releaseAgent(agentId));
+  // Archiving an agent also keeps its minimal transcript for Archive › Chats.
+  const recordArchivedChat = createArchivedChatRecorder({
+    froggHome: config.froggHome,
+    getRecord: (agentId) => agentStorage.get(agentId),
+    readRows: (agentId) => agentManager.readRetainedTimelineRows(agentId),
+    getWorkspace: async (workspaceId) => (await workspaceRegistry?.get(workspaceId)) ?? null,
+  });
+  agentManager.setAgentArchivedCallback(async (agentId) => {
+    await recordArchivedChat(agentId).catch((error: unknown) => {
+      logger.warn({ err: error, agentId }, "Failed to keep an archived chat's transcript");
+    });
+    await projectTodoService.releaseAgent(agentId);
+  });
   const teardownArchivedWorkspaceRuntime = (workspaceId: string): void => {
     scriptRuntimeStore.removeForWorkspace(workspaceId);
     releaseWorkspaceServicePortPlan(workspaceId);

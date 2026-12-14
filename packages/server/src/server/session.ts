@@ -76,6 +76,11 @@ import type { DaemonConfigStore } from "./daemon-config-store.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@frogg/protocol/error-utils";
+import {
+  findArchivedChats,
+  readArchivedChat,
+  type ArchivedChatsDependencies,
+} from "./archived-chats.js";
 import { getAgentStatusPriority } from "@frogg/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
 import {
@@ -2607,6 +2612,7 @@ export class Session {
       this.dispatchWorkspaceRecoveryMessage(msg) ??
       this.dispatchDelegatedSessionMessage(msg) ??
       this.dispatchWorkspaceAndProjectMessage(msg) ??
+      this.dispatchArchivedChatsMessage(msg) ??
       this.dispatchWorkspaceFileMessage(msg, source) ??
       this.dispatchProviderMessage(msg) ??
       this.dispatchProviderUpdateMessage(msg) ??
@@ -7603,6 +7609,69 @@ export class Session {
     );
   }
 
+  // COMPAT(archivedChats): added in v1.6.15.
+  private dispatchArchivedChatsMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "archive.chats.search.request":
+        return this.handleArchiveChatsSearchRequest(msg);
+      case "archive.chats.get_transcript.request":
+        return this.handleArchiveChatsGetTranscriptRequest(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private archivedChatsDeps(): ArchivedChatsDependencies {
+    return {
+      froggHome: this.froggHome,
+      isArchived: async (agentId) => Boolean((await this.agentStorage.get(agentId))?.archivedAt),
+    };
+  }
+
+  private async handleArchiveChatsSearchRequest(
+    msg: Extract<SessionInboundMessage, { type: "archive.chats.search.request" }>,
+  ): Promise<void> {
+    try {
+      const chats = await findArchivedChats(
+        this.archivedChatsDeps(),
+        msg.query ?? "",
+        msg.limit ?? 200,
+      );
+      this.emit({
+        type: "archive.chats.search.response",
+        payload: { requestId: msg.requestId, chats, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "archive.chats.search.response",
+        payload: {
+          requestId: msg.requestId,
+          chats: [],
+          error: getErrorMessageOr(error, "Failed to search archived chats"),
+        },
+      });
+    }
+  }
+
+  private async handleArchiveChatsGetTranscriptRequest(
+    msg: Extract<SessionInboundMessage, { type: "archive.chats.get_transcript.request" }>,
+  ): Promise<void> {
+    const found = await readArchivedChat(
+      this.archivedChatsDeps(),
+      msg.workspaceId,
+      msg.agentId,
+    ).catch(() => null);
+    this.emit({
+      type: "archive.chats.get_transcript.response",
+      payload: {
+        requestId: msg.requestId,
+        chat: found?.chat ?? null,
+        messages: found?.messages ?? [],
+        error: found ? null : "Archived chat not found",
+      },
+    });
+  }
+
   private async handleArchiveWorkspaceRequest(
     request: Extract<SessionInboundMessage, { type: "archive_workspace_request" }>,
   ): Promise<void> {
@@ -8164,7 +8233,9 @@ export class Session {
         for (const agentId of clearableAgentIds) {
           // One workspace update for the whole workspace, sent below.
           if (
-            await this.clearAgentAttentionWithoutLoading(agentId, { emitWorkspaceUpdate: false })
+            await this.clearAgentAttentionWithoutLoading(agentId, {
+              emitWorkspaceUpdate: false,
+            })
           ) {
             clearedAgentIds.push(agentId);
           }

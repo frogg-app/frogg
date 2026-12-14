@@ -2334,6 +2334,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceDelete: true,
         // COMPAT(workspaceArchiveInspect): added in v1.6.11, remove gate after 2027-11-20.
         workspaceArchiveInspect: true,
+        // COMPAT(archivedChats): added in v1.6.15, remove gate after 2028-12-14.
+        archivedChats: true,
         // COMPAT(uploadDraftClaims): added in v1.6.11, remove gate after 2027-11-12.
         uploadDraftClaims: true,
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.

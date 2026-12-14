@@ -3842,6 +3842,31 @@ export const WorkspaceArchiveInspectRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// COMPAT(archivedChats): added in v1.6.15, remove gate after 2028-12-14.
+/**
+ * Full-text search over archived chats' minimal transcripts (user and assistant messages),
+ * without unarchiving. An empty query lists every archived chat, newest first.
+ * Gated on `features.archivedChats`.
+ */
+export const ArchiveChatsSearchRequestSchema = z.object({
+  type: z.literal("archive.chats.search.request"),
+  query: z.string().max(500).optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+  requestId: z.string(),
+});
+export type ArchiveChatsSearchRequest = z.infer<typeof ArchiveChatsSearchRequestSchema>;
+
+/** One archived chat's minimal transcript, read-only. Gated on `features.archivedChats`. */
+export const ArchiveChatsGetTranscriptRequestSchema = z.object({
+  type: z.literal("archive.chats.get_transcript.request"),
+  workspaceId: z.string(),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+export type ArchiveChatsGetTranscriptRequest = z.infer<
+  typeof ArchiveChatsGetTranscriptRequestSchema
+>;
+
 // COMPAT(workspaceDelete): added in v1.6.11, remove gate after 2027-11-10.
 // What deleting a workspace would remove, asked before the menu offers it.
 export const WorkspaceDeleteInspectRequestSchema = z.object({
@@ -4672,6 +4697,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectGithubCloneRequestSchema,
   ArchiveWorkspaceRequestSchema,
   WorkspaceArchiveInspectRequestSchema,
+  ArchiveChatsSearchRequestSchema,
+  ArchiveChatsGetTranscriptRequestSchema,
   WorkspaceDeleteInspectRequestSchema,
   WorkspaceDeleteRequestSchema,
   UploadsDraftsSyncRequestSchema,
@@ -5313,6 +5340,9 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceDelete: z.boolean().optional(),
         // COMPAT(workspaceArchiveInspect): added in v1.6.11, remove gate after 2027-11-20.
         workspaceArchiveInspect: z.boolean().optional(),
+        // COMPAT(archivedChats): added in v1.6.15, remove gate after 2028-12-14.
+        // archive.chats.search / get_transcript browse archived chats without unarchiving.
+        archivedChats: z.boolean().optional(),
         // COMPAT(uploadDraftClaims): added in v1.6.11, remove gate after 2027-11-12.
         uploadDraftClaims: z.boolean().optional(),
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
@@ -6333,6 +6363,47 @@ export const UploadsRebuildResponseSchema = z.object({
 export const UploadsReleaseDeviceResponseSchema = z.object({
   type: z.literal("uploads.release_device.response"),
   payload: UploadsReleasedPayloadSchema.extend({ deviceKey: z.string() }),
+});
+
+// COMPAT(archivedChats): added in v1.6.15, remove gate after 2028-12-14.
+export const ArchivedChatSchema = z.object({
+  workspaceId: z.string(),
+  agentId: z.string(),
+  title: z.string().nullable(),
+  provider: z.string(),
+  archivedAt: z.string(),
+  createdAt: z.string(),
+  branch: z.string().nullable(),
+  workspaceTitle: z.string().nullable(),
+  messageCount: z.number(),
+  snippet: z.string().nullable(),
+});
+export type ArchivedChat = z.infer<typeof ArchivedChatSchema>;
+
+export const ArchiveChatsSearchResponseSchema = z.object({
+  type: z.literal("archive.chats.search.response"),
+  payload: z.object({
+    requestId: z.string(),
+    chats: z.array(ArchivedChatSchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ArchivedChatMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  timestamp: z.string(),
+});
+export type ArchivedChatMessage = z.infer<typeof ArchivedChatMessageSchema>;
+
+export const ArchiveChatsGetTranscriptResponseSchema = z.object({
+  type: z.literal("archive.chats.get_transcript.response"),
+  payload: z.object({
+    requestId: z.string(),
+    chat: ArchivedChatSchema.nullable(),
+    messages: z.array(ArchivedChatMessageSchema),
+    error: z.string().nullable(),
+  }),
 });
 
 // COMPAT(workspaceArchiveInspect): added in v1.6.11, remove gate after 2027-11-20.
@@ -9427,6 +9498,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
   WorkspaceArchiveInspectResponseSchema,
+  ArchiveChatsSearchResponseSchema,
+  ArchiveChatsGetTranscriptResponseSchema,
   WorkspaceDeleteInspectResponseSchema,
   WorkspaceDeleteResponseSchema,
   UploadsDraftsSyncResponseSchema,
@@ -9739,6 +9812,10 @@ export type LegacyOpenInEditorResponseMessage = z.infer<
 >;
 export type ArchiveWorkspaceResponseMessage = z.infer<typeof ArchiveWorkspaceResponseMessageSchema>;
 export type WorkspaceArchiveInspectResponse = z.infer<typeof WorkspaceArchiveInspectResponseSchema>;
+export type ArchiveChatsSearchResponse = z.infer<typeof ArchiveChatsSearchResponseSchema>;
+export type ArchiveChatsGetTranscriptResponse = z.infer<
+  typeof ArchiveChatsGetTranscriptResponseSchema
+>;
 export type WorkspaceDeleteInspectResponse = z.infer<typeof WorkspaceDeleteInspectResponseSchema>;
 export type WorkspaceDeleteResponse = z.infer<typeof WorkspaceDeleteResponseSchema>;
 export type UploadsAuditResponse = z.infer<typeof UploadsAuditResponseSchema>;

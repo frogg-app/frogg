@@ -1352,6 +1352,17 @@ export class AgentManager {
     return this.timelineStore.getItems(id);
   }
 
+  /**
+   * The committed rows the daemon still holds for an agent, loaded or not. Empty when it holds
+   * none (an agent that was never loaded this run, with no durable store).
+   */
+  async readRetainedTimelineRows(id: string): Promise<AgentTimelineRow[]> {
+    if (this.durableTimelineStore) {
+      return await this.durableTimelineStore.getCommittedRows(id);
+    }
+    return this.timelineStore.has(id) ? this.timelineStore.getRows(id) : [];
+  }
+
   async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
     this.requireAgent(id);
     if (this.durableTimelineStore) {
@@ -1857,7 +1868,10 @@ export class AgentManager {
       const promise = new Promise<IdleReloadResult>((r) => {
         resolvePending = r;
       });
-      this.pendingIdleReloads.set(agentId, { promise, resolve: resolvePending });
+      this.pendingIdleReloads.set(agentId, {
+        promise,
+        resolve: resolvePending,
+      });
       this.logger.info({ agentId }, "agent.manager.reload_when_idle.queued");
       completions.push(promise);
       immediate.push(Promise.resolve({ agentId, status: "queued" }));
@@ -2603,14 +2617,15 @@ export class AgentManager {
 
     if (this.agents.has(agentId)) {
       this.notifyAgentState(agentId);
-    } else {
-      this.discardRetainedAgentState(agentId);
-      if (!nextRecord.internal) {
-        this.dispatchArchivedStoredAgent(nextRecord);
-      }
+    } else if (!nextRecord.internal) {
+      this.dispatchArchivedStoredAgent(nextRecord);
     }
 
+    // Archive listeners may read the retained timeline, so it is dropped after them.
     await this.fireAgentArchived(agentId);
+    if (!this.agents.has(agentId)) {
+      this.discardRetainedAgentState(agentId);
+    }
     await this.cascadeArchiveChildren(agentId);
 
     return nextRecord;
@@ -4618,7 +4633,12 @@ export class AgentManager {
         {
           type: "timeline",
           provider: marker.provider ?? agent.provider,
-          item: { type: "compaction", status: "completed", trigger: "manual", cleanCut: marker },
+          item: {
+            type: "compaction",
+            status: "completed",
+            trigger: "manual",
+            cleanCut: marker,
+          },
           ...(marker.cutAt ? { timestamp: marker.cutAt } : {}),
         },
       ]);
@@ -6358,7 +6378,9 @@ export class AgentManager {
       );
     } catch (error) {
       gaps.push(
-        `Other ${record.provider} accounts could not be listed, so copies of this conversation there were not checked: ${
+        `Other ${
+          record.provider
+        } accounts could not be listed, so copies of this conversation there were not checked: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
