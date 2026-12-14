@@ -193,6 +193,38 @@ or with `frogg update`; see [updates](/docs/self-hosting/updates/).
   that require pairing use a pairing link instead.
 - Launching the app again focuses the running instance.
 
+## Scripting the desktop app
+
+These flags run the desktop executable as a one-shot command for provisioning tools.
+
+### Pair without a window
+
+`<desktop executable> --redeem "frogg://pair/direct?..."` redeems a direct pairing link (one
+carrying a pairing code) with nothing on screen. It uses the running instance when there is
+one, otherwise a hidden window. On success it prints one JSON line on stdout (`serverId`,
+`hostname`, `endpoint`, `role`); on failure one `error <code>: <message>` line on stderr.
+
+| Exit code | Meaning |
+| --------- | ------- |
+| `0`       | Paired |
+| `1`       | The daemon refused or could not be reached |
+| `2`       | No link, or not a direct pairing link with a pairing code |
+| `3`       | No answer in time |
+
+Only `--redeem` pairs silently. A pairing link passed as a bare argument still asks first.
+
+### Carry client state between channels
+
+After moving sessions with [`frogg migrate`](/docs/desktop-mobile-cli/cli/#daemon-lifecycle),
+these carry the app's tabs, drafts and sidebar state across. Run them with both apps closed.
+
+- `--export-client-state <out.json> [--from-profile <dir>]` writes this app's state, or the
+  state in another channel's profile folder.
+- `--import-client-state <in.json> --map <map.json>` imports it, remapping ids with the map.
+
+Each prints one JSON line on stdout. Exit codes: `0` ok, `1` failed, `2` usage error, `3`
+timeout, `4` the app is running.
+
 ## Notifications
 
 Agents that finish, fail or need a permission raise system notifications. Clicking one

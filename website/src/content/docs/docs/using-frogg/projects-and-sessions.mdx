@@ -210,12 +210,30 @@ else.
   filter is not shown because the view is already tied to one host, and search still
   works within the scope.
 
+## Delete sessions and projects
+
+**Delete** in a session's menu permanently deletes its conversations, including each
+provider's copy, and attached files nothing else uses. The dialog lists worktrees to remove
+or keep and, optionally, branches to delete with how many commits only they hold. If a
+provider cannot delete conversations, archive the session instead.
+
+**Delete project** removes every session in it, imported conversations and the project
+record. Worktrees with work that exists nowhere else are flagged; branches are kept. The CLI
+equivalents are `frogg project delete` and `frogg agent delete --cwd`.
+
+## Read and unread
+
+Sessions waiting for review are marked read once they stay in view for the read delay, 5 seconds by default
+(Settings, **Mark sessions as read** and **Read delay**). Choose **Manually** to mark them
+yourself with **Mark as read** and **Mark as unread** in the session menu.
+
 ## Session IDs and quick actions
 
 - Every session has a short session ID such as `s_1YD3RBMB`. It is derived from the session
   itself, so every surface shows the same value. Session IDs are case-insensitive and avoid
   look-alike letters. Use **Copy session ID** in a session's menu, or copy it from the hover
   card. Subagents have their own session IDs, which you can copy from their rows.
+- **Copy workspace ID** copies the `w_…` id the `frogg workspace` commands accept.
 - **Copy branch name** appears only for sessions that are on a git branch.
 - Hold <kbd>Ctrl</kbd> to turn the menu button on the selected and hovered
   sessions into icon buttons: rename, pin to top, labels, copy session ID, hide and archive. They

@@ -50,7 +50,8 @@ daemon refuses the credential, `frogg auth pair` reports the error and exits 1
 | `frogg restart`           | Stop and start with new flags |
 | `frogg status`            | Home, listen address, PID, log path, versions, LAN trust, detected providers |
 | `frogg reload`            | Reload `config.json` without a restart |
-| `frogg update`            | Update a versioned install from releases, with rollback |
+| `frogg update`            | Update a versioned install from releases, with rollback. Absent when the brand disables updates |
+| `frogg migrate`           | Move sessions, workspaces, projects and worktrees in from the other channel (stable or beta) |
 | `frogg install-service`   | Start the daemon at login (systemd user unit or launchd agent) |
 | `frogg uninstall-service` | Remove that service |
 | `frogg config-format`     | Reformat `config.json` |
@@ -70,6 +71,13 @@ Common `start`/`restart` flags:
 `frogg update` flags: `--check`, `--to <version>`, `--channel <stable|beta>`, `--no-wait`,
 `--install-dir <dir>`, `--verify-timeout <ms>`, `--json`. Exit code `2` means the update
 failed and was rolled back.
+
+`frogg migrate` shows a plan and changes nothing until you pass `--yes`. Pick what moves with
+`--all`, `--chats`, `--project <name|id>` or `--unit <id>` (both repeatable). For a workspace
+whose project is gone, use `--attach <workspace=project>` to move it into a destination project,
+or `--leave-behind <workspace>` to keep it in the source. `--from <channel>` names the source,
+`--accept-older` imports into a build that may be older than the one that wrote the sessions,
+and `--recover` finishes or undoes an interrupted migration.
 
 `frogg daemon <command>` still works as a hidden alias for these.
 
@@ -134,7 +142,7 @@ See [pairing and access](/docs/getting-started/connect-and-pair/). For scripted 
 | ----------------------------------- | ------------ |
 | `frogg agent ls`                      | List agents (`-a` include archived, `-g` all directories, `--label k=v`) |
 | `frogg agent run <prompt>`            | Create and start an agent |
-| `frogg agent send <id> [prompt]`      | Send a message (`--prompt-file`, `--image`, `--no-wait`) |
+| `frogg agent send <id> [prompt]`      | Send a message (`--prompt-file`, `--image`). Waits for the agent to finish by default; `--no-wait` fails at once if the running turn cannot take the message; `--interrupt` stops the running turn first |
 | `frogg agent attach <id>`             | Stream a running agent's output |
 | `frogg agent logs <id>`               | Timeline (`-f`, `--tail <n>`, `--filter tools\|text\|errors\|permissions`, `--since`) |
 | `frogg agent wait <id>`               | Wait until idle (`--timeout`) |
@@ -142,8 +150,9 @@ See [pairing and access](/docs/getting-started/connect-and-pair/). For scripted 
 | `frogg agent mode <id> [mode]`        | Change mode (`--list`) |
 | `frogg agent stop [id]`               | Interrupt (`--all`, `--cwd`) |
 | `frogg agent archive <id>`            | Soft delete |
-| `frogg agent delete [id]`             | Hard delete |
-| `frogg agent reload <id>`             | Restart the provider process |
+| `frogg agent delete [id]`             | Hard delete (`--cwd` for every agent in a directory, `--force-worktrees` to also remove worktrees with uncommitted or unreachable work, `--delete-branches` to remove their branches when nothing else uses them) |
+| `frogg agent reload [id]`             | Restart the provider process. `--when-idle` queues it until the agent is idle; `--all` (needs `--when-idle`) reloads every active agent; `--wait [--timeout <s>]` blocks until queued reloads run |
+| `frogg agent worktree register\|unregister --path <dir>` | Record (or drop) a worktree the agent's provider made so it belongs to the agent. Run from inside the agent; `--provider-session <id>` finds the agent when `FROGG_AGENT_ID` is not set |
 | `frogg agent detach <id>`             | Make a subagent independent |
 | `frogg agent update <id>`             | Rename, change thinking level or labels |
 
@@ -157,6 +166,9 @@ See [pairing and access](/docs/getting-started/connect-and-pair/). For scripted 
 | `--new-workspace <local\|worktree>`  | Create a session first |
 | `--worktree-mode <branch-off\|checkout-branch\|checkout-pr>`, `--new-branch`, `--base`, `--branch`, `--pr-number`, `--forge`, `--worktree-slug` | Worktree options |
 | `-d, --background`                   | Return immediately |
+| `--fork-from <id>`                   | Start as a fork of an idle agent's conversation, inheriting its provider, model, cwd and workspace |
+| `--parent <id>` / `--detached`       | Record a parent (default: the calling agent), or run as a root agent with its own tab |
+| `--group <name>`                     | Sibling agents sharing a group collapse into one sidebar row |
 | `--title`, `--label k=v`, `--env k=v`, `--image <path>` | Metadata, env, attachments |
 | `--wait-timeout <dur>`               | Give up waiting after `30s`, `5m`, `1h` |
 | `--output-schema <file\|json>`       | Ask for JSON output matching a schema |
@@ -186,9 +198,33 @@ Alias `frogg permit`.
 | Command                                   | What it does |
 | ----------------------------------------- | ------------ |
 | `frogg project create [path]`               | Register a directory |
-| `frogg project ls`, `rename <id> [name]`, `delete <id>` | Manage. `delete` also removes its sessions |
+| `frogg project ls`, `rename <id> [name]`, `delete <id>` | Manage. `delete` removes the project everywhere: its sessions, their conversations, imported conversations and icon. Worktrees with uncommitted or unreachable work are kept unless you pass `--force-worktrees` |
 | `frogg workspace create --isolation <local\|worktree>` | `--path`, `--project`, `--title`, worktree flags as for `agent run` |
 | `frogg workspace ls`, `rename <id> [title]`, `archive <id>` | Manage |
+| `frogg workspace inspect <id>`              | List a workspace's sessions with their `s_` IDs (`-a` includes archived) |
+
+Workspace commands take either the `wks_…` id or the `w_…` id shown in the app.
+
+## `frogg ci`
+
+`frogg ci run [--name <name>] [--cwd <path>] -- <command...>` runs a command as a local CI
+run. Output goes to your terminal and to the run's log, the run shows in the CI pane, and its
+exit code is recorded and returned.
+
+```sh
+frogg ci run --name "web build" -- npm run build
+```
+
+## `frogg uploads`
+
+Files attached to unsent drafts stay on the daemon until they are sent or released. The
+host's Resources settings show the same list, with **Release** per device.
+
+| Command                                 | What it does |
+| --------------------------------------- | ------------ |
+| `frogg uploads audit`                     | List each device's draft uploads and when it was last seen |
+| `frogg uploads release-device <device>`   | Delete the files a device's unsent drafts hold. Dry run unless `--yes` |
+| `frogg uploads rebuild`                   | Rebuild the upload record from every conversation and delete files nothing uses. Dry run unless `--yes`; `--accept-unaudited` deletes even when some conversations could not be searched |
 
 ## `frogg terminal` and `frogg script`
 

@@ -90,6 +90,7 @@ that agent's process. The daemon and every other provider keep the real `HOME`.
 | `FROGG_RELEASES_API`   | `https://api.github.com/repos/frogg-app/frogg/releases` | Release discovery |
 | `FROGG_RELEASE_BASE`   | `https://github.com/frogg-app/frogg/releases`       | Download mirror (`<base>/download/v<version>/<asset>`) |
 | `FROGG_GITHUB_TOKEN`   |                                                   | Token for rate limits or a private repository. `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token` are tried after a 403/429 |
+| `FROGG_RELEASES_TOKEN` |                                                   | GitLab read token for a brand whose releases live in a private GitLab project. Sent as `PRIVATE-TOKEN` to that host only; also read by the desktop app's updater |
 
 ## Daemon: voice and Companion
 
@@ -124,14 +125,21 @@ that agent's process. The daemon and every other provider keep the real `HOME`.
 | `FROGG_VERSION`         | latest release              | Release to install. Pin it for repeatable installs |
 | `FROGG_INSTALL_DIR`     | `~/.local/share/frogg`        | Install root |
 | `FROGG_BIN_DIR`         | `~/.local/bin`              | Where `frogg` is linked |
-| `FROGG_RELEASE_BASE`    | GitHub releases             | Download base |
+| `FROGG_RELEASE_BASE`    | GitHub releases             | Download base. A GitLab brand reads its releases API and package registry unless this is set |
 | `FROGG_BUNDLE_URL`      |                             | Exact bundle URL (plus its `.sha256`) |
 | `FROGG_BUNDLE_FILE`     |                             | Install from a local bundle |
+| `FROGG_BUNDLE_FILE_TEMPORARY` |                       | `1` deletes `FROGG_BUNDLE_FILE` and its `.sha256` when done |
+| `FROGG_RELEASES_TOKEN`  |                             | GitLab read token for a private release project; written into the installed service |
+| `FROGG_DOWNLOAD_HEADER_FILE` |                        | File of HTTP header lines sent with downloads from `FROGG_DOWNLOAD_AUTH_ORIGIN` only, never to redirects. Deleted when the installer exits |
+| `FROGG_DOWNLOAD_AUTH_ORIGIN` |                        | `scheme://host[:port]` the header file belongs to |
 | `FROGG_NO_SERVICE`      |                             | `1` skips the systemd/launchd service |
 | `FROGG_NO_MODIFY_PATH`  |                             | `1` leaves shell startup files alone |
 | `FROGG_LISTEN`          | brand bind on the brand port (`0.0.0.0:9999` for `frogg`) | Service listen address |
 | `FROGG_HOME`            | `~/.frogg`                    | Service state directory |
 | `FROGG_HEALTH_TIMEOUT`  | `30`                        | Seconds to wait for the new daemon |
+
+A download refused with 401, 403 or 404 prints one machine-readable line on stderr:
+`FROGG_DOWNLOAD_AUTH_REQUIRED {"status":N,"url":"...","kind":"api|bundle|checksum","bundleUrl":...,"authSent":bool}`.
 
 `install.sh` does not read `FROGG_PASSWORD`; put it in the service's environment instead
 (see [provisioning](/docs/self-hosting/provisioning/#4-pass-a-password-through-the-environment-never-argv)).

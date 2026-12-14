@@ -83,6 +83,14 @@ frogg agent logs <id> --follow --filter tools
 | Delete  | `frogg agent delete <id>`  | Removes the agent |
 | Reload  | `frogg agent reload <id>`  | Restarts the provider process, for example to pick up new skills, MCP servers or a login |
 
+Deleting an agent from the app asks first and removes its conversation from the provider
+too. Worktrees the agent made are listed; ones with uncommitted changes or commits on no
+branch are kept unless you force them (`--force-worktrees` on the CLI).
+
+A failed turn shows **Retry** (put the message back in the composer) and **Remove** (the
+provider never received it). <kbd>Ctrl</kbd>+<kbd>F</kbd> (<kbd>Cmd</kbd>+<kbd>F</kbd> on
+macOS) finds text in the session or open document.
+
 Archiving a parent archives its subagents, except those open elsewhere or in another
 session, which are detached instead.
 
@@ -90,7 +98,9 @@ session, which are detached instead.
 
 Agents can create agents. With the Frogg MCP tools or the `frogg` CLI, an agent runs
 `frogg agent run` (or `create_agent`) and the child is labelled with its parent. Children
-created this way run in the background and notify the parent when they finish. Provider
+created this way run in the background and notify the parent when they finish. Siblings
+started with the same `--group <name>` collapse into one sidebar row, and `--detached` starts
+a root agent with its own tab instead of a child. Provider
 native subagents (for example Claude Code tasks) also appear under their parent.
 
 ### Claude Code workflows

@@ -38,6 +38,7 @@ installations and user state live.
 | `fullName`          | Text, max 160                         | `name`                      | `Acme Studio`                |
 | `description`       | Text, max 160                         | `<name>: run and monitor AI coding agents.` | `Acme Studio: run and monitor AI coding agents.` |
 | `publisher`         | Text, max 160                         | `name`                      | `Acme Studio`                |
+| `publisherEmail`    | Email, max 160                        | none                        | `hello@acme.example`         |
 | `cliName`           | Slug, max 48                          | `id`                        | `acme`                       |
 | `desktopBinaryName` | Slug, max 48                          | `<id>-desktop`              | `acme-desktop`               |
 | `homeDir`           | `^\.[a-z][a-z0-9-]*$`                 | `.<id>`                     | `.acme`                      |
@@ -69,6 +70,7 @@ Where they show up:
 | Key            | Default           | Generated outputs                                                 |
 | -------------- | ----------------- | ----------------------------------------------------------------- |
 | `icon`         | required          | Desktop ICO/ICNS/PNGs, app icon, PWA and Apple touch icons        |
+| `logo`         | none              | Transparent mark. The Android foreground, splash and notification icon fall back to it before `icon` |
 | `ios`          | `icon`            | iOS icon, flattened onto the light background colour              |
 | `foreground`   | `icon`            | Android adaptive icon foreground                                  |
 | `notification` | mask of `icon`    | 96 px white notification icon (Android)                           |
@@ -186,7 +188,8 @@ work.
 | Key                | Rule                         | Default                                  | Meaning                                         |
 | ------------------ | ---------------------------- | ---------------------------------------- | ----------------------------------------------- |
 | `repository`       | `owner/name`                 | none                                     | GitHub repository whose releases feed updates and installers |
-| `updates`          | `disabled`, `github-release`, `tauri-signed` | `github-release` with a repository, else `disabled` | Update mode |
+| `gitlab`           | object, see below            | none                                     | GitLab project whose releases feed updates and installers. Not with `repository` |
+| `updates`          | `disabled`, `github-release`, `gitlab-release`, `tauri-signed` | `github-release` with a repository, `gitlab-release` with `gitlab`, else `disabled` | Update mode. `gitlab-release` requires `gitlab` |
 | `updaterPublicKey` | string                       | none                                     | Only for `tauri-signed`                         |
 | `dockerImage`      | image name without tag       | none                                     | Daemon image, e.g. `acme/studio`                |
 | `pairingImage`     | image name without tag       | none                                     | Pairing page image                              |
@@ -201,6 +204,34 @@ With `repository` set:
 - the desktop app checks `https://github.com/<repository>/releases` for updates,
 - `install.sh` downloads daemon bundles from the same releases,
 - `<cliName> update` on a daemon host (for Acme, `acme update`) uses the same releases.
+
+With `updates: "disabled"` the daemon CLI has no `update` command.
+
+### GitLab releases
+
+```json
+{
+  "distribution": {
+    "gitlab": {
+      "host": "https://gitlab.acme.example",
+      "project": "tools/acme-studio",
+      "packages": { "stable": "acme", "beta": "acme-beta", "updates": "acme-updates" }
+    }
+  }
+}
+```
+
+| Key        | Rule | Default | Meaning |
+| ---------- | ---- | ------- | ------- |
+| `host`     | `https://host[:port]` | `https://gitlab.com` | GitLab instance |
+| `project`  | full path, any group depth | required | Release project |
+| `packages.stable`, `packages.beta` | package name | stable artifact prefix, and that plus `-beta` | Generic package registry package holding each channel's release files |
+| `packages.updates` | package name | stable artifact prefix plus `-updates` | Package holding the desktop update feeds (`<package>/stable/`, `<package>/beta/`) |
+
+Release links point at the project's generic package registry. For a private project, set
+`<ENV_PREFIX>_RELEASES_TOKEN` to a read token (a beta build also reads the stable name). It is
+sent as `PRIVATE-TOKEN` to the GitLab host only, by `install.sh`, the daemon's update checks
+and the desktop app. `install.sh` writes it into the service it installs.
 
 Custom products never fall back to Frogg's releases.
 
@@ -366,6 +397,13 @@ nothing in a daemon's `config.json` can widen it.
   own models, free ones included, run on OpenCode's hosted service. Naming any `opencode` policy
   replaces that default, so `"opencode": {}` turns them back on.
 
+## Discovery and Companion
+
+| Key                     | Rule                    | Default   | Meaning |
+| ----------------------- | ----------------------- | --------- | ------- |
+| `discovery.networkScan` | `enabled`, `disabled`   | `enabled` | Whether the app scans local subnets for daemons it has not been told about |
+| `companion.enabled`     | boolean                 | `true`    | With `false`, the app hides the Companion settings and keeps Companion off |
+
 ## Mobile
 
 | Key       | Rule    | Default | Meaning |
@@ -461,9 +499,11 @@ adds derived values you cannot set directly:
 | ---------------------------- | ------------------------------------------------------- |
 | `daemonArtifactPrefix`       | `<id>-daemon`                                           |
 | `storagePrefix`              | `<applicationId>:` (browser and native storage namespace) |
-| `distribution.releasesApi`   | `https://api.github.com/repos/<repository>/releases`    |
+| `distribution.releasesApi`   | `https://api.github.com/repos/<repository>/releases`, or the GitLab project's `/releases` API |
 | `distribution.releaseBase`   | `https://github.com/<repository>/releases`              |
 | `distribution.updateMode`    | Resolved `updates`                                      |
+| `distribution.packageBase`   | GitLab only: this channel's package, `<packageBase>/<version>/<file>` |
+| `distribution.updateFeedBase` | GitLab only: the desktop update feeds package |
 | `pairing.autoConfirmLocal`   | Resolved `autoConfirmLocal`                             |
 | `legacyFrogg`                  | `true` only for the stable build of `brands/frogg`        |
 | `channel`                    | `"stable"` or `"beta"`                                  |
