@@ -2631,9 +2631,9 @@ export const ko: TranslationResources = {
       connect: "연결",
       connecting: "연결 중…",
       needsPairing: "페어링 필요",
-      originBlocked: "여기서 연결 불가",
+      originBlocked: "이 페이지 차단됨",
       originBlockedHint:
-        "이 서버는 이 페이지의 연결을 허용하지 않습니다. 데스크톱 앱에서 열거나 이 페이지 주소를 데몬의 허용 출처에 추가하세요.",
+        "이 서버는 신뢰하는 주소의 브라우저 연결만 허용하며 {{origin}}은(는) 포함되지 않습니다. 서버 config.json의 daemon.cors.allowedOrigins(또는 FROGG_CORS_ORIGINS)에 {{origin}}을(를) 추가하고 다시 시작한 뒤 다시 검색하세요. 데스크톱 앱은 항상 허용됩니다.",
       needsUpgrade: "데몬 업데이트",
       upgradeHint:
         "이 호스트에서 데몬 {{version}} 버전이 실행 중입니다. 이 앱에는 데몬 0.6.0 이상이 필요합니다. 이 호스트의 데몬을 업데이트하고 서비스를 다시 시작한 후 다시 검색하세요. 이미 업데이트를 설치했다면 이전 데몬이 아직 실행 중입니다.",

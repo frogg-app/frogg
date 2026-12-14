@@ -2655,9 +2655,9 @@ export const ja: TranslationResources = {
       connect: "接続",
       connecting: "接続中…",
       needsPairing: "ペアリングが必要",
-      originBlocked: "ここからは接続不可",
+      originBlocked: "このページを拒否",
       originBlockedHint:
-        "このサーバーはこのページからの接続を受け付けません。デスクトップアプリで開くか、このページのアドレスをデーモンの許可オリジンに追加してください。",
+        "このサーバーは信頼するアドレスからのブラウザー接続のみを受け付け、{{origin}} はそれに含まれていません。サーバーの config.json の daemon.cors.allowedOrigins（または FROGG_CORS_ORIGINS）に {{origin}} を追加して再起動し、もう一度スキャンしてください。デスクトップアプリは常に許可されます。",
       needsUpgrade: "デーモンを更新",
       upgradeHint:
         "このホストではデーモン {{version}} が実行されています。このアプリにはデーモン 0.6.0 以降が必要です。このホストのデーモンを更新してサービスを再起動し、もう一度スキャンしてください。すでに更新をインストールした場合は、古いデーモンがまだ実行されています。",

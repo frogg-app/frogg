@@ -2665,9 +2665,9 @@ export const ptBR: TranslationResources = {
       connect: "Conectar",
       connecting: "Conectando…",
       needsPairing: "Precisa emparelhar",
-      originBlocked: "Inacessível daqui",
+      originBlocked: "Bloqueia esta página",
       originBlockedHint:
-        "Este servidor não aceita conexões desta página. Abra-o no app para desktop ou adicione o endereço desta página às origens permitidas do daemon.",
+        "Este servidor só aceita conexões do navegador de endereços confiáveis, e {{origin}} não é um deles. Adicione {{origin}} a daemon.cors.allowedOrigins no config.json do servidor (ou FROGG_CORS_ORIGINS), reinicie-o e procure novamente. O app para desktop é sempre permitido.",
       needsUpgrade: "Atualizar daemon",
       upgradeHint:
         "Este host está executando o daemon {{version}}. Este aplicativo requer o daemon 0.6.0 ou posterior. Atualize o daemon neste host, reinicie o serviço e busque novamente. Se você já instalou uma atualização, o daemon antigo ainda está em execução.",

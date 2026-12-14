@@ -114,6 +114,13 @@ const HINT_TEST_ID = {
   blocked: "origin",
   pair: "pairing",
 } as const;
+/** This page's origin, as the daemon sees it in the WebSocket `Origin` header. */
+function pageOrigin(): string {
+  return typeof window !== "undefined" && window.location?.origin
+    ? window.location.origin
+    : "this page";
+}
+
 const HINT_KEY = {
   upgrade: "pairing.networkScan.upgradeHint",
   blocked: "pairing.networkScan.originBlockedHint",
@@ -205,7 +212,7 @@ function NetworkServerRow({
             style={styles.rowHint}
             testID={`network-server-${server.endpoint}-${HINT_TEST_ID[connectionAction]}-hint`}
           >
-            {t(HINT_KEY[connectionAction], { version: server.version })}
+            {t(HINT_KEY[connectionAction], { version: server.version, origin: pageOrigin() })}
           </Text>
         </View>
         <View style={styles.badge}>

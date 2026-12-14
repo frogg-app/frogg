@@ -2638,9 +2638,9 @@ export const en = {
       connect: "Connect",
       connecting: "Connecting…",
       needsPairing: "Needs pairing",
-      originBlocked: "Not reachable from here",
+      originBlocked: "Blocks this page",
       originBlockedHint:
-        "This server doesn't accept connections from this page. Open it in the desktop app, or add this page's address to the daemon's allowed origins.",
+        "This server only accepts browser connections from the addresses it trusts, and {{origin}} isn't one of them. Add {{origin}} to daemon.cors.allowedOrigins in the server's config.json (or FROGG_CORS_ORIGINS), restart it, then scan again. The desktop app is always allowed.",
       needsUpgrade: "Update daemon",
       upgradeHint:
         "This host is running daemon {{version}}. This app requires daemon 0.6.0 or later. Update the daemon on this host, restart its service, then scan again. If you already installed an update, the old daemon is still running.",
