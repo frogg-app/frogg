@@ -183,7 +183,7 @@ async function download(m) {
   for (const a of atts) {
     const dir = join(STATE_DIR, "attachments", m.id);
     mkdirSync(dir, { recursive: true });
-    const file = join(dir, a.filename.replace(/[^\w.-]/g, "_"));
+    const file = join(dir, `${a.id}-${a.filename.replace(/[^\w.-]/g, "_")}`);
     if (!existsSync(file)) {
       // A failed fetch (expired CDN link) must not be cached as the file: write to a temp name, then rename.
       const res = await fetch(a.url).catch(() => null);
