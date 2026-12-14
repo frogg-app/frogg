@@ -4868,4 +4868,18 @@ export const ptBR: TranslationResources = {
       },
     },
   },
+  projectFirst: {
+    setting: {
+      section: "Layout da barra lateral",
+      title: "Barra lateral por projetos",
+      description:
+        "Os projetos lideram a barra lateral com cabeçalho e ações próprios, e continuam listados sem sessões. Desative para voltar à barra lateral clássica.",
+    },
+    actions: "Ações do projeto",
+    newSession: "Nova sessão",
+    scripts: "Scripts e configurações",
+    noSessions: "Nenhuma sessão ainda",
+    noSessionsHint: "Comece uma quando quiser",
+    added: "Projeto adicionado",
+  },
 };

@@ -4814,4 +4814,18 @@ export const ko: TranslationResources = {
       },
     },
   },
+  projectFirst: {
+    setting: {
+      section: "사이드바 레이아웃",
+      title: "프로젝트 중심 사이드바",
+      description:
+        "프로젝트가 자체 헤더와 작업으로 사이드바를 이끌며, 세션이 없어도 목록에 남습니다. 끄면 기존 사이드바로 돌아갑니다.",
+    },
+    actions: "프로젝트 작업",
+    newSession: "새 세션",
+    scripts: "스크립트 및 설정",
+    noSessions: "아직 세션이 없습니다",
+    noSessionsHint: "준비되면 시작하세요",
+    added: "프로젝트를 추가했습니다",
+  },
 };

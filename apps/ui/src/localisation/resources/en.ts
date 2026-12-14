@@ -4830,6 +4830,20 @@ export const en = {
       },
     },
   },
+  projectFirst: {
+    setting: {
+      section: "Sidebar layout",
+      title: "Project-first sidebar",
+      description:
+        "Projects lead the sidebar with their own header and actions, and stay listed with no sessions. Turn off for the classic sidebar.",
+    },
+    actions: "Project actions",
+    newSession: "New session",
+    scripts: "Scripts and settings",
+    noSessions: "No sessions yet",
+    noSessionsHint: "Start one when you're ready",
+    added: "Project added",
+  },
 } as const;
 
 type WidenStringLeaves<T> = {

@@ -4861,4 +4861,18 @@ export const ja: TranslationResources = {
       },
     },
   },
+  projectFirst: {
+    setting: {
+      section: "サイドバーのレイアウト",
+      title: "プロジェクト優先のサイドバー",
+      description:
+        "プロジェクトが専用のヘッダーと操作でサイドバーを先導し、セッションがなくても一覧に残ります。オフにすると従来のサイドバーに戻ります。",
+    },
+    actions: "プロジェクトの操作",
+    newSession: "新しいセッション",
+    scripts: "スクリプトと設定",
+    noSessions: "セッションはまだありません",
+    noSessionsHint: "準備ができたら開始できます",
+    added: "プロジェクトを追加しました",
+  },
 } as const;

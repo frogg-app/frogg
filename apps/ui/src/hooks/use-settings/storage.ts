@@ -69,6 +69,7 @@ export const MIN_CODE_FONT_SIZE = 9;
 export const MAX_CODE_FONT_SIZE = 22; // line-height 1.5×22=33 stays safe
 export const MAX_FONT_FAMILY_LENGTH = 200;
 export type SessionReadMode = "automatic" | "manual";
+export type SidebarLayout = "project-first" | "classic";
 export const DEFAULT_SESSION_READ_DELAY_SECONDS = 5;
 export const MAX_SESSION_READ_DELAY_SECONDS = 60;
 
@@ -133,6 +134,8 @@ export interface AppSettings {
   sessionReadMode: SessionReadMode;
   /** In automatic mode, how long a session must stay in view before it counts as read. */
   sessionReadDelaySeconds: number;
+  /** Project-first sidebar (default) or the classic one; see `src/project-first/`. */
+  sidebarLayout: SidebarLayout;
 }
 
 export type AppSettingsUpdate =
@@ -206,6 +209,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   usageMeters: DEFAULT_USAGE_METER_PREFERENCES,
   sessionReadMode: "automatic",
   sessionReadDelaySeconds: DEFAULT_SESSION_READ_DELAY_SECONDS,
+  sidebarLayout: "project-first",
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -377,6 +381,7 @@ const StoredAppSettingsSchema = z
       .min(0)
       .max(MAX_SESSION_READ_DELAY_SECONDS)
       .catch(DEFAULT_SESSION_READ_DELAY_SECONDS),
+    sidebarLayout: z.enum(["project-first", "classic"]).catch("project-first"),
     // COMPAT(explorerSidebarRouting): replaced by source-specific side-pane preferences in v0.6.
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.

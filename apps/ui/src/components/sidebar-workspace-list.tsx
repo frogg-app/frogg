@@ -136,6 +136,7 @@ import { useWorkspaceReadActions } from "@/hooks/use-session-read-actions";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
+  resolveSidebarProjectIconTarget,
   resolveSidebarProjectLocalPath,
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
@@ -163,6 +164,13 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
+import { useProjectFirstSidebar } from "@/project-first/use-project-first-sidebar";
+import {
+  ProjectFirstAddMenu,
+  ProjectFirstCount,
+  ProjectFirstEmptyRow,
+  ProjectFirstLeading,
+} from "@/project-first/sidebar-parts";
 
 const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspace.workspaceKey;
 
@@ -947,6 +955,7 @@ function ProjectHeaderRow({
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
   const settingsTarget = project.hosts[0] ?? null;
+  const projectFirst = useProjectFirstSidebar();
   const handleBeginWorkspaceSetup = useCallback(() => {
     if (!worktreeTarget) {
       return;
@@ -1014,33 +1023,58 @@ function ProjectHeaderRow({
   const rowChildren = (
     <>
       <View style={styles.projectRowLeft}>
-        <ProjectLeadingVisual
-          displayName={displayName}
-          iconDataUri={iconDataUri}
-          statusBucket={statusBucket}
-          ciProgress={ciProgress}
-          projectViewKey={project.viewKey}
-          backdrop={getSidebarRowBackdrop({
-            isDragging,
-            isPressed,
-            selected,
-            isHovered,
-          })}
-          chevron={chevron}
-          showChevron={isHovered && chevron !== null}
-          isArchiving={isArchiving}
-        />
+        {projectFirst ? (
+          <ProjectFirstLeading
+            displayName={displayName}
+            chevron={chevron}
+            statusBucket={statusBucket}
+          />
+        ) : (
+          <ProjectLeadingVisual
+            displayName={displayName}
+            iconDataUri={iconDataUri}
+            statusBucket={statusBucket}
+            ciProgress={ciProgress}
+            projectViewKey={project.viewKey}
+            backdrop={getSidebarRowBackdrop({
+              isDragging,
+              isPressed,
+              selected,
+              isHovered,
+            })}
+            chevron={chevron}
+            showChevron={isHovered && chevron !== null}
+            isArchiving={isArchiving}
+          />
+        )}
 
         <View style={styles.projectTitleGroup}>
-          <Text style={styles.projectTitle} numberOfLines={1}>
+          <Text
+            style={projectFirst ? styles.projectFirstTitle : styles.projectTitle}
+            numberOfLines={1}
+          >
             {displayName}
           </Text>
+          {projectFirst ? <ProjectFirstCount count={project.workspaces.length} /> : null}
         </View>
       </View>
+      {projectFirst ? (
+        <ProjectFirstAddMenu
+          projectViewKey={project.viewKey}
+          displayName={displayName}
+          newSessionTarget={
+            worktreeTarget ??
+            (project.workspaces.length === 0 ? resolveSidebarProjectIconTarget(project) : null)
+          }
+          settingsTarget={settingsTarget}
+          emphasized={isHovered || platformIsNative || isMobileBreakpoint}
+          onBeforeNavigate={onWorkspacePress}
+        />
+      ) : null}
       <ProjectRowTrailingActions
         projectViewKey={project.viewKey}
         displayName={displayName}
-        worktreeTarget={worktreeTarget}
+        worktreeTarget={projectFirst ? null : worktreeTarget}
         settingsTarget={settingsTarget}
         projectPath={projectPath}
         isHovered={isHovered}
@@ -1782,6 +1816,7 @@ function ProjectBlock({
   const toast = useToast();
   const { t } = useTranslation();
   const [isRemovingProject, setIsRemovingProject] = useState(false);
+  const projectFirst = useProjectFirstSidebar();
 
   // Delete only when every host can; a host on the old remove keeps today's behaviour.
   // COMPAT(projectDelete): added in v1.6.11, drop the legacy remove branch after 2027-11-20
@@ -1890,6 +1925,15 @@ function ProjectBlock({
             />
           ) : null}
         </>
+      );
+    } else if (projectFirst) {
+      projectChildren = (
+        <ProjectFirstEmptyRow
+          projectViewKey={project.viewKey}
+          displayName={displayName}
+          target={resolveSidebarProjectIconTarget(project)}
+          onBeforeNavigate={onWorkspacePress}
+        />
       );
     } else if (rowModel.trailingAction.kind === "new_workspace") {
       projectChildren = (
@@ -2824,6 +2868,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: "400",
+    minWidth: 0,
+    flexShrink: 1,
+  },
+  projectFirstTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: "500",
     minWidth: 0,
     flexShrink: 1,
   },

@@ -4901,4 +4901,18 @@ export const es: TranslationResources = {
       },
     },
   },
+  projectFirst: {
+    setting: {
+      section: "Diseño de la barra lateral",
+      title: "Barra lateral por proyectos",
+      description:
+        "Los proyectos encabezan la barra lateral con su propia cabecera y acciones, y siguen listados sin sesiones. Desactívala para volver a la barra lateral clásica.",
+    },
+    actions: "Acciones del proyecto",
+    newSession: "Nueva sesión",
+    scripts: "Scripts y ajustes",
+    noSessions: "Aún no hay sesiones",
+    noSessionsHint: "Empieza una cuando quieras",
+    added: "Proyecto añadido",
+  },
 };

@@ -4912,4 +4912,18 @@ export const fr: TranslationResources = {
       },
     },
   },
+  projectFirst: {
+    setting: {
+      section: "Disposition de la barre latérale",
+      title: "Barre latérale par projets",
+      description:
+        "Les projets mènent la barre latérale avec leur propre en-tête et leurs actions, et restent listés sans session. Désactivez-la pour retrouver la barre latérale classique.",
+    },
+    actions: "Actions du projet",
+    newSession: "Nouvelle session",
+    scripts: "Scripts et réglages",
+    noSessions: "Aucune session pour l'instant",
+    noSessionsHint: "Lancez-en une quand vous voulez",
+    added: "Projet ajouté",
+  },
 };

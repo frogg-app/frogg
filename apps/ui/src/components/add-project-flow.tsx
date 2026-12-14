@@ -73,6 +73,8 @@ import { getIsElectronRuntime } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { pickDirectory } from "@/desktop/pick-directory";
 import { useAppSettings } from "@/hooks/use-settings";
+import { useToast } from "@/contexts/toast-context";
+import { useProjectFirstSidebar } from "@/project-first/use-project-first-sidebar";
 import { useFetchQuery } from "@/data/query";
 import { getOpenProjectFailureReason, registerProjectDescriptor } from "@/hooks/open-project";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -444,9 +446,16 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     });
   }, [onClose]);
 
+  const projectFirst = useProjectFirstSidebar();
+  const toast = useToast();
   const openNewWorkspaceForProject = useCallback(
     (serverId: string, project: WorkspaceProjectDescriptorPayload) => {
       onClose();
+      // Project-first: a project is added on its own; its first session is a separate choice.
+      if (projectFirst) {
+        toast.show(i18n.t("projectFirst.added"));
+        return;
+      }
       router.push(
         buildNewWorkspaceRoute({
           serverId,
@@ -456,7 +465,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         }),
       );
     },
-    [onClose],
+    [onClose, projectFirst, toast],
   );
 
   const openAddedProject = useCallback(
