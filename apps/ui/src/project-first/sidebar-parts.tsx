@@ -2,21 +2,10 @@ import { useCallback, useMemo } from "react";
 import { Platform, Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, ListChecks, Play, Plus } from "lucide-react-native";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
-import {
-  buildNewWorkspaceRoute,
-  buildProjectSettingsRoute,
-  buildProjectTodosRoute,
-} from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { projectHue, projectInitial } from "./hue";
@@ -32,11 +21,6 @@ const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedPlus = withUnistyles(Plus);
-const ThemedPlay = withUnistyles(Play);
-const ThemedListChecks = withUnistyles(ListChecks);
-const newSessionIcon = <ThemedPlus size={14} uniProps={mutedColor} />;
-const scriptsIcon = <ThemedPlay size={14} uniProps={mutedColor} />;
-const todosIcon = <ThemedListChecks size={14} uniProps={mutedColor} />;
 
 function navigateToNewSession(target: ProjectFirstTarget, displayName: string) {
   router.navigate(
@@ -141,83 +125,39 @@ function addButtonStyle({ hovered = false }: PressableStateCallbackType & { hove
   return [styles.addButton, hovered && styles.addButtonHovered];
 }
 
-/** The header's + : the project's own actions, New session first. */
+/** The header's + : starts a new session in the project. Scripts and to-dos live in the ⋮ menu. */
 export function ProjectFirstAddMenu({
   projectViewKey,
   displayName,
   newSessionTarget,
-  settingsTarget,
   emphasized,
   onBeforeNavigate,
 }: {
   projectViewKey: string;
   displayName: string;
   newSessionTarget: ProjectFirstTarget | null;
-  settingsTarget: { serverId: string; projectId: string } | null;
   emphasized: boolean;
   onBeforeNavigate?: () => void;
 }) {
   const { t } = useTranslation();
-  const todosSupported = useSessionStore(
-    (state) =>
-      settingsTarget !== null &&
-      state.sessions[settingsTarget.serverId]?.serverInfo?.features?.projectTodos === true,
-  );
   const handleNewSession = useCallback(() => {
     if (!newSessionTarget) return;
     onBeforeNavigate?.();
     navigateToNewSession(newSessionTarget, displayName);
   }, [displayName, newSessionTarget, onBeforeNavigate]);
-  const handleScripts = useCallback(() => {
-    if (!settingsTarget) return;
-    router.navigate(buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId));
-  }, [settingsTarget]);
-  const handleTodos = useCallback(() => {
-    if (!settingsTarget) return;
-    router.navigate(buildProjectTodosRoute(settingsTarget.serverId, settingsTarget.projectId));
-  }, [settingsTarget]);
-  if (!newSessionTarget && !settingsTarget) return null;
+  if (!newSessionTarget) return null;
   return (
     <View style={emphasized ? null : styles.addButtonQuiet}>
-      <DropdownMenu compactMode="sheet">
-        <DropdownMenuTrigger
-          hitSlop={8}
-          style={addButtonStyle}
-          accessibilityLabel={t("projectFirst.actions")}
-          testID={`project-first-actions-${projectViewKey}`}
-        >
-          <ThemedPlus size={14} uniProps={mutedColor} />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" width={220} sheetTitle={displayName}>
-          {newSessionTarget ? (
-            <DropdownMenuItem
-              testID={`project-first-new-session-${projectViewKey}`}
-              leading={newSessionIcon}
-              onSelect={handleNewSession}
-            >
-              {t("projectFirst.newSession")}
-            </DropdownMenuItem>
-          ) : null}
-          {settingsTarget ? (
-            <DropdownMenuItem
-              testID={`project-first-scripts-${projectViewKey}`}
-              leading={scriptsIcon}
-              onSelect={handleScripts}
-            >
-              {t("projectFirst.scripts")}
-            </DropdownMenuItem>
-          ) : null}
-          {settingsTarget && todosSupported ? (
-            <DropdownMenuItem
-              testID={`project-first-todos-${projectViewKey}`}
-              leading={todosIcon}
-              onSelect={handleTodos}
-            >
-              {t("sidebar.project.actions.openTodos")}
-            </DropdownMenuItem>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <Pressable
+        hitSlop={8}
+        style={addButtonStyle}
+        onPress={handleNewSession}
+        accessibilityRole="button"
+        accessibilityLabel={t("projectFirst.newSession")}
+        testID={`project-first-new-session-${projectViewKey}`}
+      >
+        <ThemedPlus size={14} uniProps={mutedColor} />
+      </Pressable>
     </View>
   );
 }

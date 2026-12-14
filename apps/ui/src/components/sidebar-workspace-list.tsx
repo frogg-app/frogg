@@ -971,7 +971,6 @@ function ProjectHeaderRow({
           worktreeTarget ??
           (project.workspaces.length === 0 ? resolveSidebarProjectIconTarget(project) : null)
         }
-        settingsTarget={settingsTarget}
         emphasized={isHovered || platformIsNative || isMobileBreakpoint}
         onBeforeNavigate={onWorkspacePress}
       />

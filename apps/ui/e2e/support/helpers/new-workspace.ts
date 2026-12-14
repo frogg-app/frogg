@@ -179,9 +179,6 @@ export async function openNewWorkspaceComposer(
   await expect(projectRow).toBeVisible({ timeout: 30_000 });
   await projectRow.hover();
 
-  const actions = page.getByTestId(`project-first-actions-${projectViewKey}`).first();
-  await expect(actions).toBeVisible({ timeout: 30_000 });
-  await actions.click();
   const button = page.getByTestId(`project-first-new-session-${projectViewKey}`).first();
   await expect(button).toBeVisible({ timeout: 30_000 });
   await button.click();
