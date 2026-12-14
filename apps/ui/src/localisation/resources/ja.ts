@@ -148,6 +148,12 @@ export const ja: TranslationResources = {
     addLogToChat: "チャットに追加",
     addingLogToChat: "ログをダウンロード中…",
     addLogToChatFailed: "ログを添付できませんでした: {{message}}",
+    viewLog: "ログを表示",
+    hideLog: "ログを隠す",
+    loadingLog: "ログを読み込み中…",
+    logEmpty: "まだ出力がありません",
+    logTruncated: "長いログの末尾を表示しています",
+    logFailed: "ログを読み込めませんでした: {{message}}",
     unsupportedTitle: "デーモンを更新してください",
     unsupportedDescription: "このホストのデーモンは古いため、CI の実行を表示できません。",
     errorTitle: "CI を読み込めませんでした",
@@ -171,6 +177,7 @@ export const ja: TranslationResources = {
     provider: {
       githubActions: "GitHub Actions",
       jenkins: "Jenkins",
+      local: "ローカル",
       other: "CI",
     },
     status: {
@@ -328,6 +335,18 @@ export const ja: TranslationResources = {
     },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
+      failure: {
+        title: "クリーンカットに失敗しました",
+        authExpired:
+          "{{provider}} の {{account}} のサインインが期限切れです。このアカウントに再度サインインするか、別のアカウントで要約を作成してください。",
+        usageLimit:
+          "{{provider}} の {{account}} は使用量の上限に達しました。別のアカウントで要約を作成するか、後でもう一度お試しください。",
+        openAccounts: "アカウント設定を開く",
+        summariserLabel: "要約を作成するアカウント",
+        summariserPlaceholder: "アカウントを選択",
+        noAlternatives: "要約を作成できる、サインイン済みの別のアカウントがありません。",
+        retry: "再試行",
+      },
       action: "クリーンカット",
       pending: "要約中...",
       progress: "会話を要約中、{{seconds}}秒",
@@ -498,6 +517,18 @@ export const ja: TranslationResources = {
     },
   },
   agentStream: {
+    find: {
+      placeholder: "セッション内を検索",
+      searching: "検索中…",
+      disconnected: "ホストがオフラインです",
+      failed: "検索に失敗しました: {{message}}",
+      noResults: "一致なし",
+      position: "{{current}} / {{total}}",
+      previous: "前の一致",
+      next: "次の一致",
+      close: "検索を閉じる",
+      jumpFailed: "この一致を表示できませんでした",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       title: "クリーンカット: 新しい会話",
@@ -510,11 +541,39 @@ export const ja: TranslationResources = {
       cost: "要約コスト 入力 {{input}}、出力 {{output}}",
       costWithUsd: "要約コスト 入力 {{input}}、出力 {{output}} ({{usd}})",
       fromContext: "{{tokens}} のコンテキストを置き換え",
+      fromContextCold: "{{tokens}} のコンテキストを置き換え(キャッシュ期限切れ)",
+      fromContextWarm: "{{tokens}} のコンテキストを置き換え(キャッシュ有効)",
+      continuationCost: "{{model}} で続行: キャッシュ有効なら ~{{warm}} / 失効なら ~{{cold}}",
+      cutCost: "カット: 要約 {{usd}}({{model}})",
+      cutCostNoModel: "カット: 要約 {{usd}}",
+      cutPreamble: "+ 初回読み込み {{usd}}({{model}})",
+      compact: "コンテキスト {{tokens}} · 継続 ~{{continue}} / カット {{cut}}",
+      compactNoCost: "{{tokens}} のコンテキストを置き換え",
+      details: "詳細",
+      copyTranscript: "トランスクリプトのパスをコピー",
+      transcriptCopied: "トランスクリプトのパスをコピーしました",
     },
     empty: "このエージェントとチャットを始めましょう...",
     scrollToBottom: "下にスクロール",
+    quoteReply: {
+      startSideChat: "サイドチャットを開始",
+      sideChatFailed: "サイドチャットを開けませんでした",
+      button: "返信",
+      accessibilityLabel: "選択したテキストを引用して返信",
+    },
+    contextMenu: {
+      copyAsMarkdown: "Markdown としてコピー",
+    },
     historyLoadFailed: "エージェントの履歴を読み込めませんでした",
     messageCapped: "このメッセージは上限で切り詰められました（{{bytes}}バイト）。",
+    agentMessage: {
+      header: "送信元",
+      unknownSender: "別のセッション",
+      expand: "メッセージ全体を表示",
+      collapse: "メッセージを折りたたむ",
+      from: "{{title}}（{{id}}）からのメッセージ",
+      fromUnnamed: "エージェント {{id}} からのメッセージ",
+    },
     permission: {
       plan: "プラン",
       required: "権限が必要です",
@@ -553,6 +612,10 @@ export const ja: TranslationResources = {
       lost: "{{serverLabel}}との接続が切れました",
       reconnecting: "再接続中 · {{duration}}オフライン",
       reconnected: "{{serverLabel}}に再接続しました",
+      notPaired: "{{serverLabel}}とペアリングされていません",
+      openHostSettingsHint: "このホストの設定を開きます",
+      pairAgain:
+        "デーモンがこのアプリを拒否しました。このホストの設定からもう一度ペアリングしてください。",
       composerOffline: "デーモンがオフラインです。再接続後に送信できます。",
     },
     archived: {
@@ -600,6 +663,11 @@ export const ja: TranslationResources = {
       hostOffline: "ホストオフライン",
       runningAgent: "このエージェントはまだ実行中です。アーカイブするとエージェントが停止します。",
       archive: "アーカイブ",
+      archivedAgent: "アーカイブ済みの会話",
+      cannotDelete: "このプロバイダーは会話を削除できません。",
+      delete: "削除",
+      unarchiveChecking: "セッションを確認しています...",
+      unarchiveUnsupported: "このアプリではアーカイブを解除できません。アプリを更新してください。",
     },
   },
   message: {
@@ -639,6 +707,10 @@ export const ja: TranslationResources = {
       textAttachment: "テキスト添付ファイル",
       text: "テキスト",
       file: "ファイル",
+    },
+    failedTurn: {
+      authTitle: "サインインに失敗しました",
+      turnTitle: "ターンが失敗しました",
     },
     speak: {
       header: "読み上げ済み",
@@ -737,6 +809,7 @@ export const ja: TranslationResources = {
       scriptsAccessibility: "セッションスクリプト",
       copyPath: "パスをコピー",
       copySessionId: "セッションIDをコピー",
+      copyWorkspaceId: "ワークスペースIDをコピー",
       copyBranchName: "ブランチ名をコピー",
       copied: "コピーしました",
     },
@@ -1184,7 +1257,7 @@ export const ja: TranslationResources = {
           failedMergeFromBase: "ベースからのマージに失敗しました",
         },
         archiveWarning: {
-          title: '"{{workspaceName}}"をアーカイブしますか？',
+          title: "「{{workspaceName}}」をアーカイブしますか？",
           confirm: "アーカイブ",
           cancel: "キャンセル",
           consequence:
@@ -1197,6 +1270,11 @@ export const ja: TranslationResources = {
           deletedLines: "{{count}}行削除",
           unpushedCommit: "{{count}}件の未プッシュコミット",
           unpushedCommits: "{{count}}件の未プッシュコミット",
+          inspectFailed: "このセッションを確認できません: {{error}}",
+          keptFolderInUse:
+            "セッションはアーカイブされましたが、フォルダーは残されました: 別のセッションが {{path}} をまだ使用しています。",
+          keptFolderFailed:
+            "セッションはアーカイブされましたが、フォルダーを削除できませんでした: {{path}}。{{error}}",
         },
       },
       diff: {
@@ -1436,6 +1514,12 @@ export const ja: TranslationResources = {
         icon: "アイコンのみ",
         none: "非表示",
       },
+      subagents: {
+        label: "サブエージェント",
+        none: "なし",
+        active: "実行中",
+        all: "すべて",
+      },
       hostFilter: {
         label: "ホスト",
         all: "すべてのホスト",
@@ -1505,13 +1589,29 @@ export const ja: TranslationResources = {
         openFolderFailed: "Couldn't open folder",
         remove: "プロジェクトを削除",
         removing: "削除中...",
+        delete: "プロジェクトを削除",
+        deleting: "削除中...",
       },
-      confirmations: {
-        removeTitle: "プロジェクトを削除しますか？",
-        removeMessage:
-          '"{{projectName}}"をサイドバーから削除しますか？\n\nディスク上のファイルは変更されません。',
-        removeConfirm: "削除",
-        cancel: "キャンセル",
+      delete: {
+        title: "プロジェクト「{{projectName}}」を削除しますか?",
+        message_one:
+          "このプロジェクトのセッションとその会話履歴を、各プロバイダー側のコピーを含めて、このマシンから完全に削除します。",
+        message_other:
+          "このプロジェクトの {{count}} 件のセッションとその会話履歴を、各プロバイダー側のコピーを含めて、このマシンから完全に削除します。",
+        messageNoSessions: "このプロジェクトをこのマシンから完全に削除します。",
+        importedConversations_one: "インポートされた会話 {{count}} 件も削除します。",
+        importedConversations_other: "インポートされた会話 {{count}} 件も削除します。",
+        importedConversationsUnknown: "インポートされた会話も削除されます。",
+        atRiskWorktrees_one:
+          "{{count}} 件のワークツリーに他のどこにも存在しない作業があり、プロジェクトを削除すると失われます。",
+        atRiskWorktrees_other:
+          "{{count}} 件のワークツリーに他のどこにも存在しない作業があり、プロジェクトを削除すると失われます。",
+        branchesKept: "セッションの git ブランチは保持されます。",
+        confirm: "削除",
+        inspectFailed: "このプロジェクトを確認できません: {{error}}",
+        blocked: "{{providers}} は会話を削除できません。このプロジェクトは削除できません。",
+        partial:
+          "{{total}} 件中 {{deleted}} 件のセッションを削除した後、停止しました: {{error}} プロジェクトは残っています。",
       },
       toasts: {
         hostDisconnected: "ホストが接続されていません",
@@ -1546,6 +1646,7 @@ export const ja: TranslationResources = {
         showLess: "表示を減らす",
         createWorkspaceFor: "{{projectName}}の新しいセッションを作成",
         copySessionId: "セッションIDをコピー",
+        copyWorkspaceId: "ワークスペースIDをコピー",
         copyBranchName: "ブランチ名をコピー",
         rename: "セッションの名前を変更",
         pin: "上部に固定",
@@ -1553,8 +1654,52 @@ export const ja: TranslationResources = {
         archive: "アーカイブ",
         archiveWorkspace: "セッションをアーカイブ",
         hideFromSidebar: "サイドバーから非表示",
+        markAsRead: "既読にする",
+        markAsUnread: "未読にする",
         archiving: "アーカイブ中...",
         hiding: "非表示にしています...",
+        delete: "削除",
+      },
+      delete: {
+        checking: "削除される内容を確認しています...",
+        inspectFailed: "このセッションを確認できません: {{error}}",
+        blocked:
+          "{{providers}} は会話を削除できません。代わりにこのセッションをアーカイブしてください。",
+        title: "「{{workspaceName}}」を削除しますか?",
+        message_one: "このセッションの会話を、プロバイダー側のコピーを含めて完全に削除します。",
+        message_other:
+          "このセッションの {{count}} 件の会話を、各プロバイダー側のコピーを含めて完全に削除します。",
+        worktreesToRemove: "削除する worktree(作業が失われる可能性があります):",
+        deleteBranchesOption: "ブランチを削除",
+        listItem: "{{item}} — {{details}}",
+        worktreeMadeBy: "{{path}}(「{{agent}}」が作成)",
+        worktreeMadeByUntitled: "{{path}}(エージェント {{id}} が作成)",
+        refusedWorktrees:
+          "何も削除されませんでした。確認した後、これらの worktree に作業ができました: {{list}}。もう一度削除して確認してください。",
+        attachedFiles_one: "他で使われていない添付ファイル {{count}} 件も削除します。",
+        attachedFiles_other: "他で使われていない添付ファイル {{count}} 件も削除します。",
+        cannotBeUndone: "この操作は元に戻せません。",
+        worktreesToKeep: "残す worktree:",
+        branchesToKeep: "残すブランチ:",
+        branchesToDelete: "削除するブランチ(任意):",
+        sessionFolder: "{{path}}(このセッションのフォルダー)",
+        usedBy: "{{users}} がまだ使用中",
+        branchOnlyCommits_one: "このブランチにだけあるコミット {{count}} 件",
+        branchOnlyCommits_other: "このブランチにだけあるコミット {{count}} 件",
+        branchNoOnlyCommits: "すべてのコミットが他のブランチ、タグ、リモートにもあります",
+        branchCommitsUnknown: "コミットを数えられませんでした",
+        deleteBranchesLoss_one:
+          "他のブランチ、タグ、リモートにないコミット {{count}} 件が失われます。",
+        deleteBranchesLoss_other:
+          "他のブランチ、タグ、リモートにないコミット {{count}} 件が失われます。",
+        deleteBranchesNoLoss:
+          "失われるコミットはありません: すべて他のブランチ、タグ、リモートにもあります。",
+        deleteBranchesLossUnknown:
+          "一部のコミットを数えられませんでした。他のブランチ、タグ、リモートにないものは失われます。",
+        confirm: "削除",
+        partial:
+          "{{total}} 件中 {{deleted}} 件の会話を削除した後、停止しました: {{error}} セッションは残っています。",
+        leftBehind: "削除しましたが、すべては削除できませんでした: {{details}}",
       },
       confirmations: {
         hideTitle: "セッションを非表示にしますか？",
@@ -1570,6 +1715,12 @@ export const ja: TranslationResources = {
       },
       toasts: {
         sessionIdCopied: "セッションIDをコピーしました",
+        nothingToMarkRead: "既読にするものはありません: このセッションはレビュー待ちではありません",
+        nothingToMarkUnread:
+          "未読にするものはありません: このセッションはすでに未読、作業中、または失敗しています",
+        markUnreadUnsupported:
+          "このホストはセッションを未読にできません。使うにはホストを更新してください",
+        workspaceIdCopied: "ワークスペースIDをコピーしました",
         branchNameCopied: "ブランチ名をコピーしました",
         hostDisconnected: "ホストが接続されていません",
         hideFailed: "セッションの非表示に失敗しました",
@@ -1616,6 +1767,11 @@ export const ja: TranslationResources = {
     },
   },
   newWorkspace: {
+    progress: {
+      creatingWorktree: "ワークツリーを作成中…",
+      creatingWorkspace: "ワークスペースを準備中…",
+      startingAgent: "エージェントを起動中…",
+    },
     title: "新しいセッション",
     create: "作成",
     isolation: {
@@ -2338,6 +2494,7 @@ export const ja: TranslationResources = {
   pairing: {
     connectionMethods: {
       title: "接続を追加",
+      desktopOnly: "デスクトップアプリが必要です。ブラウザーでは SSH 接続を開けません。",
       direct: {
         title: "直接接続",
         description: "ローカルネットワークまたはVPN。",
@@ -2414,11 +2571,40 @@ export const ja: TranslationResources = {
         invalidKeyFile: "絶対パスか ~/ で始まるパスを入力してください。",
         userRequired: "SSH ユーザーを入力してください。",
       },
+      sshPassword: {
+        title: "SSH パスワードが必要です",
+        explain:
+          "{{host}} はこのコンピューターの SSH 鍵を受け付けませんでしたが、パスワードは受け付けます。",
+        rejected: "パスワードが拒否されました。もう一度お試しください。",
+        password: "SSH パスワード",
+        privacy:
+          "パスワードはこのデプロイにのみ使われ、アプリを終了するまでメモリに保持されます。保存やログへの表示は一切ありません。",
+        submit: "続行",
+      },
+      downloadAuth: {
+        title: "パッケージのダウンロードに認証情報が必要です",
+        explain:
+          "{{origin}} がデーモンパッケージを拒否しました (HTTP {{status}})。非公開のレジストリまたはリポジトリにある可能性があります。",
+        rejected:
+          "その認証情報は拒否されました。有効であり、下記のスコープがあるか確認してください。",
+        scope: "最小スコープ: {{scope}}",
+        createToken: "トークンを作成",
+        token: "アクセストークン",
+        username: "ユーザー名 (ユーザー名とパスワードでのサインインのみ)",
+        privacy:
+          "トークンはこのデプロイに使われ、アプリを終了するまでメモリに保持されます。ログやコマンドラインには表示されず、インストール後にホストから削除されます。",
+        uploadHint:
+          "または、このコンピューターでパッケージをダウンロードし SSH でホストにコピーできます。その場合ホストはレジストリにアクセスする必要がありません。",
+        retry: "トークンで再試行",
+        upload: "ここでダウンロードしてアップロード",
+      },
       errors: {
         ssh_failed: "SSH で接続できませんでした。{{detail}}",
         unsupported_platform:
           "{{detail}} には対応していません。デーモンは Linux と macOS（x86_64 または arm64）で動作します。",
         install_failed: "インストールに失敗しました。{{detail}}",
+        download_auth_required:
+          "ホストは認証情報なしではデーモンパッケージをダウンロードできませんでした。{{detail}}",
         harden_failed:
           "デーモンはインストールされましたが、ホスト自身のネットワークへの信頼を解除できなかったため、ペアリングを中止しました。{{detail}}",
         pair_code_unavailable:
@@ -2448,6 +2634,9 @@ export const ja: TranslationResources = {
       success: "{{name}} を追加しました。",
       unverified:
         "デーモンはこのデバイスに資格情報を発行しなかったため、接続は SSH ホスト鍵のみに依存し、ホスト側から失効させることができません。",
+    },
+    localDaemon: {
+      title: "このコンピューター",
     },
     networkScan: {
       searching: "検索中…",
@@ -2545,6 +2734,8 @@ export const ja: TranslationResources = {
         hostUnreachable:
           "ホストに到達できません。ネットワークとファイアウォールを確認してください。",
         tlsError: "TLSエラー。直接接続は、デーモンの前にTLS終端がある場合のみSSLを使用します。",
+        passwordRequiredLocal:
+          "このデーモンにはパスワードが必要です。ペアリング済みの状態でこの Web クライアントを開くには、アプリの開発者設定の「Web UI を開く」を使うか、ペアリングリンクを貼り付けてください。",
         unableToConnect: "接続できません。ホスト/ポートとデーモンが到達可能かを確認してください。",
         details: "詳細: {{detail}}",
       },
@@ -2800,6 +2991,18 @@ export const ja: TranslationResources = {
       },
     },
   },
+  sessionNotices: {
+    mcpUnavailable: {
+      title: "このセッションでは一部の MCP サーバーを利用できません",
+      dismiss: "MCP サーバーの通知を閉じる",
+      needsAuth:
+        "{{server}} にサインインが必要です：ターミナルで `claude` を実行し、/mcp を実行してください",
+      failed: "{{server}} に接続できませんでした",
+      failedWithError: "{{server}} に接続できませんでした：{{error}}",
+      dropped:
+        "{{server}} は同じ URL の claude.ai コネクタに置き換えられたため、そのツールは利用できません",
+    },
+  },
   spokenAlerts: {
     notification: {
       title: "{{name}} からの更新",
@@ -2855,6 +3058,10 @@ export const ja: TranslationResources = {
     },
   },
   rewind: {
+    failedMessage: {
+      retry: "再試行：このメッセージを取り除き、入力欄に戻します",
+      remove: "削除：プロバイダーはこのメッセージを受信していません",
+    },
     tooltip: "このメッセージに巻き戻す",
     warning: "この操作は元に戻せません",
     actions: {
@@ -2889,13 +3096,32 @@ export const ja: TranslationResources = {
   menu: {
     backdrop: "メニューの背景",
   },
+  sessionLinks: {
+    open: "{{title}} を開く",
+    kind: {
+      workspace: "ワークスペース",
+      agent: "エージェント",
+      subagent: "サブエージェント",
+    },
+    status: {
+      needsInput: "入力待ち",
+      failed: "失敗",
+      attention: "レビュー待ち",
+      running: "作業中",
+      done: "完了",
+    },
+  },
   subagents: {
-    expandWorkspace: "{{label}} のエージェントを展開",
-    collapseWorkspace: "{{label}} のエージェントを折りたたむ",
-    expand: "{{label}} のサブエージェントを展開",
-    collapse: "{{label}} のサブエージェントを折りたたむ",
     offline: "オフライン · 保存済みのアクティビティ",
+    linked: "リンクされたサブエージェント",
     loadFailedRetry: "サブエージェントを読み込めませんでした · 再試行",
+    group: {
+      summary: "{{group}} · {{total}}",
+      summaryAllRunning: "{{group}} · {{total}} 件実行中",
+      summaryRunning: "{{group}} · {{total}}（{{running}} 件実行中）",
+      expand: "{{group}} のエージェントを表示",
+      collapse: "{{group}} のエージェントを非表示",
+    },
     activityFailedRetry: "アクティビティを読み込めませんでした · 再試行",
     title: "サブエージェント",
     pillLabelOne: "サブエージェント 1 件",
@@ -2913,6 +3139,22 @@ export const ja: TranslationResources = {
     copySessionIdTooltip: "セッションIDをコピー",
     archiveAction: "{{label}}をアーカイブ",
     archiveTooltip: "サブエージェントをアーカイブ",
+    deleteTooltip: "サブエージェントを削除",
+    detachAgentTooltip: "エージェントを切り離す",
+    archiveAgentTooltip: "エージェントをアーカイブ",
+    deleteAgentTooltip: "エージェントを削除",
+    deleteConfirmTitle: "「{{label}}」を削除しますか?",
+    deleteConfirmTitleUnnamed: "このエージェントを削除しますか?",
+    deleteConfirmMessage:
+      "エージェントを停止し、その会話を 「{{provider}}」 と {{brandName}} から完全に削除します。",
+    deleteConfirm: "削除",
+    worktreeRisk: {
+      uncommittedChanges: "未コミットの変更",
+      locked: "ロック中",
+      unreachableCommits: "どのブランチにもないコミット",
+      unknownState: "状態不明",
+      other: "失われる可能性のある作業",
+    },
     archiveFinishedAction: "完了したサブエージェントをアーカイブ",
     actionsMenu: "{{label}} のアクション",
     archiveFinishedRetry: "再試行 ({{failed}}/{{total}})",
@@ -2925,8 +3167,15 @@ export const ja: TranslationResources = {
     file: {
       directoryMissing: "セッションディレクトリが見つかりません。",
       loading: "ファイルを読み込み中...",
+      findPlaceholder: "ドキュメント内を検索",
       noPreview: "プレビューが利用できません",
       binaryPreviewUnavailable: "バイナリプレビューが利用できません",
+      linkTargetNotFound: "{{path}} にファイルまたはフォルダーがありません",
+      linkHeadingNotFound: "このドキュメントに見出し #{{anchor}} はありません",
+      linkCheckFailed: "{{path}} を確認できませんでした: {{message}}",
+      linkUnsupported: "このリンクはここでは開けません: {{href}}",
+      linkFolderOutsideSession:
+        "{{path}} はこのセッションのフォルダーの外にあるため、ファイルビューに表示できません",
       tooLargeToDisplay: "このファイルは大きすぎて表示できません",
       failedToLoad: "ファイルの読み込みに失敗しました",
       failedToLoadPreview: "ファイルプレビューの読み込みに失敗しました",
@@ -3275,6 +3524,19 @@ export const ja: TranslationResources = {
     },
     general: {
       title: "一般",
+      sessionRead: {
+        label: "セッションを既読にする方法",
+        description:
+          "自動: 下の待ち時間のあいだ表示し続けると既読になります。手動: 自分で既読にします。",
+        automatic: "自動",
+        manual: "手動",
+      },
+      sessionReadDelay: {
+        label: "既読までの待ち時間（秒）",
+        description:
+          "セッションを既読にするまでに表示し続ける時間。0 の場合は開いた時点で既読になります。",
+        accessibilityLabel: "セッションが既読になるまでの秒数",
+      },
       hiddenFolders: {
         label: "隠しフォルダを表示",
         description: "フォルダを参照するときに、名前がドットで始まるフォルダを含めます",
@@ -3442,6 +3704,10 @@ export const ja: TranslationResources = {
         starting: "起動中…",
         noCheckouts:
           "このホストのワークスペースに、このリポジトリのソースのチェックアウトがありません。",
+        needsDeps:
+          "依存関係がありません。起動する前にこのチェックアウトで npm ci を実行してください。",
+        noexec:
+          "noexec マウント上にあるため、ここでは実行できません。通常のファイルシステム上のワークツリー(例: {{worktrees}} や /tmp)を使用してください。",
         launch: "起動",
       },
       betaApp: {
@@ -3527,6 +3793,8 @@ export const ja: TranslationResources = {
       title: "アプリ情報",
       appVersion: "アプリバージョン",
       thisDevice: "このデバイス",
+      source: "ソースコード",
+      sourceOpen: "開く",
       connectedHosts: "接続されているホスト",
       updateHost: "更新",
       offline: "オフライン",
@@ -3717,6 +3985,7 @@ export const ja: TranslationResources = {
         toggleVoiceMode: "音声モードを切り替え",
         startStopDictation: "音声入力を開始/停止",
         interruptAgent: "エージェントを中断",
+        findInSession: "セッションまたはドキュメント内を検索",
         sendMessage: "メッセージを送信",
         queueMessage: "メッセージをキューに追加",
         muteUnmuteVoiceMode: "音声モードのミュートを切り替え",
@@ -3816,6 +4085,22 @@ export const ja: TranslationResources = {
         cleanConfirmTitle: "{{category}} をクリーンしますか？",
         cleanConfirmMessage: "ホスト上の {{category}} から約 {{size}} を完全に削除します。",
         cleanSuccess: "{{category}} をクリーンしました: {{size}} を解放 ({{count}} 件削除)。",
+        draftUploads: {
+          title: "未送信の下書きが保持しているファイル",
+          hint: "各デバイスは未送信の下書きが保持するファイルを残します。接続しなくなったデバイスは、解放するまでファイルを保持します。",
+          lastSeen: "最終接続 {{time}}",
+          files: "ファイル: {{count}}",
+          notReporting: "下書きを報告できない古いアプリ",
+          thisDevice: "このデバイスの下書きがまだ使っています",
+          release: "解放",
+          releaseConfirmTitle: "「{{device}}」の下書きが保持するファイルを解放しますか?",
+          releaseConfirmMessage:
+            "ファイル: {{count}} ({{size}}): {{files}}。会話でも使われているファイルは残り、それ以外は完全に削除されます。そのデバイスの下書きからこれらの添付は失われます。",
+          releaseSuccess: "{{device}} を解放しました。削除したファイル: {{count}}。",
+          releaseFailed: "{{device}} を解放できませんでした: {{error}}",
+          unreadable:
+            "アップロード記録を読み取れないため ({{reason}})、ファイルは削除されません。復旧するにはホストで `uploads rebuild --yes` を実行してください。",
+        },
         cleanFailed: "{{category}} をクリーンできませんでした",
         unsupported: "このデーモンは古いため、リソースを報告できません。",
         disconnected: "このホストに接続するとリソースを表示できます。",
@@ -3954,14 +4239,14 @@ export const ja: TranslationResources = {
           docker: {
             label: "Docker",
             available: "利用可能",
-            container: "利用可能、frogg-daemon コンテナあり",
+            container: "利用可能、{{serviceName}} コンテナあり",
             missing: "利用不可",
           },
           curlMissing:
             "ホストに curl がありません。ネイティブインストールはバンドルのダウンロードに curl が必要です。",
           noService:
             "ユーザーサービスマネージャーがないため、再起動後にデーモンは自動で起動しません。",
-          installDir: "ネイティブインストール先: {{home}}/.local/share/frogg",
+          installDir: "ネイティブインストール先: {{home}}/.local/share/{{brandId}}",
           failed: "ホストを確認できませんでした。{{detail}}",
         },
         method: {
@@ -3976,7 +4261,7 @@ export const ja: TranslationResources = {
             "既定値はネットワーク接続用の 0.0.0.0 です。SSH トンネルまたはサーバー自身からのみ接続する場合は 127.0.0.1 を使用してください。",
           version: "バージョン",
           versionHint:
-            "インストールするリリース。既定はこのアプリのバージョンです。リリースにはホストのプラットフォーム用デーモンバンドルが必要です。",
+            "空欄にすると、公開済みならこのアプリのバージョン、なければ最新リリースをインストールします。指定するリリースにはホストのプラットフォーム用デーモンバンドルが必要です。",
         },
         actions: {
           deploy: "デプロイ",
@@ -4294,6 +4579,8 @@ export const ja: TranslationResources = {
       addProvider: "プロバイダーを追加",
       providerDetails: "{{name}}プロバイダーの詳細",
       enableProvider: "{{name}}を有効にする",
+      showHiddenProviders: "非表示のプロバイダーを表示 ({{count}})",
+      hideHiddenProviders: "非表示のプロバイダーを隠す",
       unavailable: "プロバイダーを見るにはこのホストに接続してください",
       loading: "読み込み中...",
       addErrorTitle: "プロバイダーを追加できません",
@@ -4312,6 +4599,26 @@ export const ja: TranslationResources = {
       settingsModal: {
         dangerZoneTitle: "危険ゾーン",
         uninstallTitle: "プロバイダーをアンインストール",
+        inlineLogin: {
+          hint: "サインインするとブラウザで {{provider}} のサインインページが開きます。表示されたコードをここに貼り付けてください。",
+          title: "{{provider}} にサインイン",
+          instructions:
+            "ブラウザで開いたページでサインインし、表示されたコードを下に貼り付けてください。",
+          openInBrowser: "ブラウザで開く",
+          copyLink: "リンクをコピー",
+          linkCopied: "リンクをコピーしました",
+          codePlaceholder: "ここにコードを貼り付け",
+          submit: "送信",
+          starting: "サインインを開始しています…",
+          checking: "{{provider}} でコードを確認しています…",
+          signedIn: "サインインしました。",
+          signedInAs: "{{account}} としてサインインしました。",
+          failed:
+            "サインインが完了しませんでした。もう一度試すか、ターミナルでサインインしてください。",
+          useTerminal: "ターミナルでサインイン",
+          showDetails: "詳細を表示",
+          hideDetails: "詳細を隠す",
+        },
         account: {
           providerSignIn: "プロバイダーのサインイン",
           signedIn: "サインイン済み",

@@ -2,7 +2,6 @@ import { useMemo, type ReactElement } from "react";
 import { Animated, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
-import { useAppSettings } from "@/hooks/use-settings";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -14,9 +13,7 @@ import {
 } from "@/components/sidebar/workspace-quick-actions";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import { resolveTrailingActionVisibility } from "@/components/sidebar/trailing-action-visibility";
-import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { SidebarWorkspaceAccountIndicator } from "@/components/sidebar/workspace-account";
-import { WorkspaceAgentDisclosure } from "@/components/sidebar/agents/workspace-tree";
 import { useFadePresence } from "@/components/sidebar/use-fade-presence";
 import { SIDEBAR_ROW_ACTIONS_COLUMN_WIDTH } from "@/components/sidebar/row-metrics";
 import {
@@ -64,6 +61,7 @@ export function SidebarWorkspaceTrailingActions({
   onCopyBranchName,
   onRename,
   onMarkAsRead,
+  onMarkAsUnread,
   onArchive,
   archiveLabel,
   archiveStatus,
@@ -84,6 +82,7 @@ export function SidebarWorkspaceTrailingActions({
   onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
   onArchive?: () => void;
   archiveLabel?: string;
   archiveStatus?: "idle" | "pending" | "success";
@@ -124,10 +123,6 @@ export function SidebarWorkspaceTrailingActions({
     ],
     [railPresence.progress, showShortcut],
   );
-  const {
-    settings: { workspaceTitleSource },
-  } = useAppSettings();
-  const workspaceLabel = resolveSidebarWorkspacePrimaryLabel({ workspace, workspaceTitleSource });
 
   return (
     <>
@@ -137,7 +132,6 @@ export function SidebarWorkspaceTrailingActions({
         </View>
       ) : null}
       <SidebarWorkspaceAccountIndicator serverId={workspace.serverId} />
-      <WorkspaceAgentDisclosure label={workspaceLabel} />
       {showActionsColumn && onArchive ? (
         <View
           style={styles.actionsColumn}
@@ -155,6 +149,7 @@ export function SidebarWorkspaceTrailingActions({
                 onCopyBranchName={onCopyBranchName}
                 onRename={onRename}
                 onMarkAsRead={onMarkAsRead}
+                onMarkAsUnread={onMarkAsUnread}
                 onArchive={onArchive}
                 archiveLabel={archiveLabel}
                 archiveStatus={archiveStatus}

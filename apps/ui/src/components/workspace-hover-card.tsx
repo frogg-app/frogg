@@ -40,7 +40,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { FloatingSurface } from "@/components/ui/floating";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
-import { toSessionId } from "@frogg/protocol/session-id";
+import { toWorkspaceShortId } from "@frogg/protocol/session-id";
 import {
   COUNTED_CHECK_PRESENTATIONS,
   countCheckPresentations,
@@ -229,7 +229,10 @@ function WorkspaceHoverCardContent({
   contentRef: React.RefObject<View | null>;
 }): ReactElement | null {
   const { t } = useTranslation();
-  const sessionId = useMemo(() => toSessionId(workspace.workspaceId), [workspace.workspaceId]);
+  const workspaceShortId = useMemo(
+    () => toWorkspaceShortId(workspace.workspaceId),
+    [workspace.workspaceId],
+  );
   const bottomSheetInternal = useBottomSheetModalInternal(true);
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
@@ -315,9 +318,9 @@ function WorkspaceHoverCardContent({
           <HostRow serverId={workspace.serverId} />
           <CopyableInfoRow
             icon={ThemedHash}
-            value={sessionId}
-            copyValue={sessionId}
-            copyLabel={t("workspace.hoverCard.copySessionId")}
+            value={workspaceShortId}
+            copyValue={workspaceShortId}
+            copyLabel={t("workspace.hoverCard.copyWorkspaceId")}
             testID="hover-card-workspace-session-id"
           />
           {workspace.currentBranch ? (

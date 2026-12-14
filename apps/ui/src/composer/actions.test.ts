@@ -28,6 +28,7 @@ import {
   queueComposerMessage,
   removeComposerAttachmentAtIndex,
   sendQueuedComposerMessageNow,
+  stopComposerAgent,
   toggleForgeAttachment,
   toggleForgeAttachmentFromPicker,
   type MessageSubmissionWriter,
@@ -180,6 +181,7 @@ interface FakeSendCall {
   options: {
     messageId: string;
     activeTurnBehavior?: "interrupt" | "steer";
+    whenSteerRefused?: "wait" | "reject";
     images: Array<{ data: string; mimeType: string }>;
     attachments: AgentAttachment[];
   };
@@ -354,6 +356,92 @@ describe("cancelComposerAgent", () => {
   });
 });
 
+describe("stopComposerAgent", () => {
+  function stopInput(queue: QueueWriter, draftText = "") {
+    const canceledIds: string[] = [];
+    return {
+      canceledIds,
+      input: {
+        client: {
+          cancelAgent: async (id: string) => {
+            canceledIds.push(id);
+          },
+        },
+        agentId: "agent",
+        isAgentRunning: true,
+        isCancellingAgent: false,
+        isConnected: true,
+        queue,
+        draftText,
+      },
+    };
+  }
+
+  it("returns every queued message to the prompt box instead of leaving it to be sent", async () => {
+    const firstImage = imageWithId("img-stop-first");
+    const secondImage = imageWithId("img-stop-second");
+    const review = reviewWorkspaceAttachment("Queued snapshot.");
+    const queue = createFakeQueue(
+      new Map([
+        [
+          "agent",
+          [
+            {
+              id: "first",
+              text: "first queued",
+              attachments: [{ kind: "image", metadata: firstImage }, review],
+            },
+            { id: "review-only", text: "", attachments: [review] },
+            {
+              id: "second",
+              text: "second queued",
+              attachments: [{ kind: "image", metadata: secondImage }],
+            },
+          ],
+        ],
+        ["other-agent", [{ id: "other", text: "not mine", attachments: [] }]],
+      ]),
+    );
+    const { canceledIds, input } = stopInput(queue, "  what I was typing\n");
+
+    const result = stopComposerAgent(input);
+
+    expect(result).not.toBeNull();
+    await result?.cancellation;
+    expect(canceledIds).toEqual(["agent"]);
+    expect(queue.state.get("agent")).toEqual([]);
+    expect(queue.state.get("other-agent")).toHaveLength(1);
+    expect(result?.returnedDraft).toEqual({
+      text: "first queued\n\nsecond queued\n\nwhat I was typing",
+      attachments: [
+        { kind: "image", metadata: firstImage },
+        { kind: "image", metadata: secondImage },
+      ],
+    });
+  });
+
+  it("leaves the draft alone when nothing is queued", () => {
+    const queue = createFakeQueue();
+    const { input } = stopInput(queue, "draft");
+
+    const result = stopComposerAgent(input);
+
+    expect(result?.returnedDraft).toBeNull();
+    expect(queue.state.get("agent")).toBeUndefined();
+  });
+
+  it("keeps the queue when no stop is sent", () => {
+    const queued = [{ id: "kept", text: "kept", attachments: [] }];
+    const queue = createFakeQueue(new Map([["agent", queued]]));
+    const { canceledIds, input } = stopInput(queue);
+
+    expect(stopComposerAgent({ ...input, isConnected: false })).toBeNull();
+    expect(stopComposerAgent({ ...input, isCancellingAgent: true })).toBeNull();
+    expect(canceledIds).toEqual([]);
+    expect(queue.state.get("agent")).toEqual(queued);
+  });
+});
+
 describe("pickAndPersistImages", () => {
   it("returns [] when the picker yields nothing", async () => {
     const persister = createFakePersister();
@@ -460,6 +548,48 @@ describe("dispatchComposerAgentMessage", () => {
       activeTurnBehavior: "steer",
     });
     expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
+  });
+
+  it("asks the host not to interrupt when a steer is refused", async () => {
+    const client = createFakeSendClient();
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "steer this turn",
+      attachments: [],
+      encodeImages: async () => [],
+      submission: createFakeStream(),
+      activeTurnBehavior: "steer",
+    });
+    expect(client.calls[0]?.options.whenSteerRefused).toBe("reject");
+  });
+
+  it("queues a message the running turn cannot take instead of interrupting it", async () => {
+    const refusal = Object.assign(new Error("busy"), { code: "steer_refused" });
+    const client = createFakeSendClient({ rejection: refusal });
+    const stream = createFakeStream();
+    let queues = new Map<string, QueuedComposerMessage[]>();
+    const queue: QueueWriter = {
+      read: (id) => queues.get(id) ?? [],
+      write: (updater) => {
+        queues = updater(queues);
+      },
+    };
+
+    const result = await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "/compact",
+      attachments: [],
+      encodeImages: async () => [],
+      submission: stream,
+      activeTurnBehavior: "steer",
+      queueOnSteerRefused: queue,
+    });
+
+    expect(result).toBe("queued");
+    expect(queues.get("agent")).toEqual([expect.objectContaining({ text: "/compact" })]);
+    expect(stream.tail.get("agent") ?? []).toEqual([]);
   });
 
   it("removes the submitted prompt when the host rejects it", async () => {

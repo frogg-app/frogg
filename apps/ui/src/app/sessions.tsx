@@ -10,18 +10,18 @@ function firstParam(value: string | string[] | undefined): string | null {
 }
 
 /**
- * `/sessions` is the app-wide history. Given `projectKey` and `serverId` it is
+ * `/sessions` is the app-wide history. Given `projectId` and `serverId` it is
  * the same list scoped to one project on one host — the destination of a
  * project's "Show archived sessions" action.
  */
 export default function SessionsRoute() {
-  const params = useLocalSearchParams<{ projectKey?: string; serverId?: string }>();
-  const projectKey = firstParam(params.projectKey);
+  const params = useLocalSearchParams<{ projectId?: string; serverId?: string }>();
+  const projectId = firstParam(params.projectId);
   const serverId = firstParam(params.serverId);
 
   return (
     <HostRouteBootstrapBoundary>
-      <SessionsScreen projectKey={projectKey} serverId={serverId} />
+      <SessionsScreen projectId={projectId} serverId={serverId} />
     </HostRouteBootstrapBoundary>
   );
 }

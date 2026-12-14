@@ -3,8 +3,8 @@ import {
   DirectTcpHostConnectionSchema,
   type DirectTcpHostConnection,
 } from "@frogg/protocol/host-connection-schema";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 import {
-  DEFAULT_SSH_DAEMON_PORT,
   validatePort,
   validateSshHost,
   validateSshIdentityFile,

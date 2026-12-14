@@ -148,6 +148,12 @@ export const ru: TranslationResources = {
     addLogToChat: "Добавить в чат",
     addingLogToChat: "Загрузка журнала…",
     addLogToChatFailed: "Не удалось прикрепить журнал: {{message}}",
+    viewLog: "Показать журнал",
+    hideLog: "Скрыть журнал",
+    loadingLog: "Загрузка журнала…",
+    logEmpty: "Вывода пока нет",
+    logTruncated: "Показан конец длинного журнала",
+    logFailed: "Не удалось загрузить журнал: {{message}}",
     unsupportedTitle: "Обновите демон",
     unsupportedDescription: "Демон на этом хосте слишком старый, чтобы показывать запуски CI.",
     errorTitle: "Не удалось загрузить CI",
@@ -171,6 +177,7 @@ export const ru: TranslationResources = {
     provider: {
       githubActions: "GitHub Actions",
       jenkins: "Jenkins",
+      local: "Локально",
       other: "CI",
     },
     status: {
@@ -328,6 +335,18 @@ export const ru: TranslationResources = {
     },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
+      failure: {
+        title: "Не удалось сделать чистый срез",
+        authExpired:
+          "Срок входа {{account}} в {{provider}} истёк. Войдите в этот аккаунт снова или напишите сводку другим аккаунтом.",
+        usageLimit:
+          "{{account}} в {{provider}} исчерпал лимит использования. Напишите сводку другим аккаунтом или повторите позже.",
+        openAccounts: "Открыть настройки аккаунтов",
+        summariserLabel: "Написать сводку с помощью",
+        summariserPlaceholder: "Выберите аккаунт",
+        noAlternatives: "Нет другого аккаунта с выполненным входом, который может написать сводку.",
+        retry: "Повторить",
+      },
       action: "Чистый срез",
       pending: "Составляем сводку...",
       progress: "Составляем сводку разговора, {{seconds}} с",
@@ -498,6 +517,18 @@ export const ru: TranslationResources = {
     },
   },
   agentStream: {
+    find: {
+      placeholder: "Найти в сессии",
+      searching: "Поиск…",
+      disconnected: "Хост недоступен",
+      failed: "Ошибка поиска: {{message}}",
+      noResults: "Совпадений нет",
+      position: "{{current}} из {{total}}",
+      previous: "Предыдущее совпадение",
+      next: "Следующее совпадение",
+      close: "Закрыть поиск",
+      jumpFailed: "Не удалось показать это совпадение",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       title: "Чистый срез: новый разговор",
@@ -510,11 +541,39 @@ export const ru: TranslationResources = {
       cost: "Стоимость сводки: {{input}} на входе, {{output}} на выходе",
       costWithUsd: "Стоимость сводки: {{input}} на входе, {{output}} на выходе ({{usd}})",
       fromContext: "Заменено {{tokens}} контекста",
+      fromContextCold: "Заменено {{tokens}} контекста (кэш истёк)",
+      fromContextWarm: "Заменено {{tokens}} контекста (кэш активен)",
+      continuationCost: "Продолжение на {{model}}: ~{{warm}} с активным кэшем / ~{{cold}} без кэша",
+      cutCost: "Обрезка: {{usd}} за сводку ({{model}})",
+      cutCostNoModel: "Обрезка: {{usd}} за сводку",
+      cutPreamble: "+ {{usd}} за первое чтение ({{model}})",
+      compact: "Контекст {{tokens}} · продолжение ~{{continue}} против обрезки {{cut}}",
+      compactNoCost: "Заменено {{tokens}} контекста",
+      details: "Подробнее",
+      copyTranscript: "Копировать путь к записи",
+      transcriptCopied: "Путь к записи скопирован",
     },
     empty: "Начните общаться с этим агентом...",
     scrollToBottom: "Прокрутить вниз",
+    quoteReply: {
+      startSideChat: "Начать побочный чат",
+      sideChatFailed: "Не удалось открыть побочный чат",
+      button: "Ответить",
+      accessibilityLabel: "Ответить с цитатой выделенного текста",
+    },
+    contextMenu: {
+      copyAsMarkdown: "Копировать как Markdown",
+    },
     historyLoadFailed: "Не удалось загрузить историю агента",
     messageCapped: "Это сообщение было обрезано ({{bytes}} байт).",
+    agentMessage: {
+      header: "Сообщение от",
+      unknownSender: "другой сессии",
+      expand: "Показать сообщение полностью",
+      collapse: "Свернуть сообщение",
+      from: "Сообщение от {{title}} ({{id}})",
+      fromUnnamed: "Сообщение от агента {{id}}",
+    },
     permission: {
       plan: "План",
       required: "Требуется разрешение",
@@ -552,6 +611,10 @@ export const ru: TranslationResources = {
       lost: "Соединение с {{serverLabel}} потеряно",
       reconnecting: "Переподключение · нет связи {{duration}}",
       reconnected: "Снова подключено к {{serverLabel}}",
+      notPaired: "Нет сопряжения с {{serverLabel}}",
+      openHostSettingsHint: "Открывает настройки этого хоста",
+      pairAgain:
+        "Демон отклонил это приложение. Выполните сопряжение заново в настройках этого хоста.",
       composerOffline: "Демон недоступен. Отправка станет доступна после переподключения.",
     },
     archived: {
@@ -599,6 +662,11 @@ export const ru: TranslationResources = {
       hostOffline: "Хост не в сети",
       runningAgent: "Этот агент всё ещё работает. Перемещение в архив остановит его.",
       archive: "Архивировать",
+      archivedAgent: "Архивированный разговор",
+      cannotDelete: "Его провайдер не умеет удалять разговоры.",
+      delete: "Удалить",
+      unarchiveChecking: "Проверка его сеанса...",
+      unarchiveUnsupported: "Это приложение не может разархивировать его; обновите приложение.",
     },
   },
   message: {
@@ -638,6 +706,10 @@ export const ru: TranslationResources = {
       textAttachment: "Текстовое вложение",
       text: "Текст",
       file: "Файл",
+    },
+    failedTurn: {
+      authTitle: "Ошибка входа",
+      turnTitle: "Сбой хода",
     },
     speak: {
       header: "Сказал",
@@ -736,6 +808,7 @@ export const ru: TranslationResources = {
       scriptsAccessibility: "Скрипты сессии",
       copyPath: "Копировать путь",
       copySessionId: "Копировать ID сессии",
+      copyWorkspaceId: "Копировать ID рабочего пространства",
       copyBranchName: "Копировать имя ветки",
       copied: "Скопировано",
     },
@@ -1199,6 +1272,11 @@ export const ru: TranslationResources = {
           deletedLines: "Удалено строк: {{count}}",
           unpushedCommit: "Неотправленных коммитов: {{count}}",
           unpushedCommits: "Неотправленных коммитов: {{count}}",
+          inspectFailed: "Не удаётся проверить эту сессию: {{error}}",
+          keptFolderInUse:
+            "Сессия заархивирована, но её папка сохранена: другая сессия всё ещё использует {{path}}.",
+          keptFolderFailed:
+            "Сессия заархивирована, но её папку не удалось удалить: {{path}}. {{error}}",
         },
       },
       diff: {
@@ -1438,6 +1516,12 @@ export const ru: TranslationResources = {
         icon: "Только значок",
         none: "Скрыто",
       },
+      subagents: {
+        label: "Субагенты",
+        none: "Нет",
+        active: "Активные",
+        all: "Все",
+      },
       hostFilter: {
         label: "Хост",
         all: "Все хосты",
@@ -1507,13 +1591,29 @@ export const ru: TranslationResources = {
         openFolderFailed: "Не удалось открыть папку",
         remove: "Удалить проект",
         removing: "Удаление...",
+        delete: "Удалить проект",
+        deleting: "Удаление...",
       },
-      confirmations: {
-        removeTitle: "Удалить проект?",
-        removeMessage:
-          "Удалить проект «{{projectName}}» с боковой панели?\n\nФайлы на диске не будут изменены.",
-        removeConfirm: "Удалить",
-        cancel: "Отмена",
+      delete: {
+        title: "Удалить проект «{{projectName}}»?",
+        message_one:
+          "Это навсегда удалит с этого компьютера сессию проекта и её историю разговоров, включая копию у каждого провайдера.",
+        message_other:
+          "Это навсегда удалит с этого компьютера сессии проекта ({{count}}) и их историю разговоров, включая копию у каждого провайдера.",
+        messageNoSessions: "Это навсегда удалит проект с этого компьютера.",
+        importedConversations_one: "Также будет удалён {{count}} импортированный разговор.",
+        importedConversations_other: "Также будут удалены импортированные разговоры: {{count}}.",
+        importedConversationsUnknown: "Импортированные разговоры проекта также будут удалены.",
+        atRiskWorktrees_one:
+          "{{count}} рабочее дерево содержит работу, которой больше нигде нет; удаление проекта её потеряет.",
+        atRiskWorktrees_other:
+          "Рабочих деревьев с работой, которой больше нигде нет: {{count}}; удаление проекта её потеряет.",
+        branchesKept: "Git-ветки сессий сохраняются.",
+        confirm: "Удалить",
+        inspectFailed: "Не удалось проверить этот проект: {{error}}",
+        blocked: "{{providers}} не может удалять разговоры. Этот проект нельзя удалить.",
+        partial:
+          "Удалено сессий: {{deleted}} из {{total}}, затем удаление остановлено: {{error}} Проект сохранён.",
       },
       toasts: {
         hostDisconnected: "Хост не подключён",
@@ -1548,6 +1648,7 @@ export const ru: TranslationResources = {
         showLess: "Показать меньше",
         createWorkspaceFor: "Создать новую сессию для {{projectName}}",
         copySessionId: "Копировать ID сессии",
+        copyWorkspaceId: "Копировать ID рабочего пространства",
         copyBranchName: "Скопировать имя ветки",
         rename: "Переименовать сессию",
         pin: "Закрепить вверху",
@@ -1555,8 +1656,53 @@ export const ru: TranslationResources = {
         archive: "Архивировать",
         archiveWorkspace: "Архивировать сессию",
         hideFromSidebar: "Скрыть на боковой панели",
+        markAsRead: "Отметить как прочитанное",
+        markAsUnread: "Отметить как непрочитанное",
         archiving: "Архивирование...",
         hiding: "Скрытие...",
+        delete: "Удалить",
+      },
+      delete: {
+        checking: "Проверяем, что будет удалено...",
+        inspectFailed: "Не удалось проверить эту сессию: {{error}}",
+        blocked: "{{providers}} не умеет удалять разговоры. Вместо этого архивируйте сессию.",
+        title: "Удалить «{{workspaceName}}»?",
+        message_one: "Разговор этой сессии будет удалён навсегда, вместе с копией у провайдера.",
+        message_other:
+          "Разговоры этой сессии ({{count}}) будут удалены навсегда, вместе с копиями у провайдеров.",
+        worktreesToRemove: "Worktree для удаления (работа может быть потеряна):",
+        deleteBranchesOption: "Удалить ветки",
+        listItem: "{{item}} — {{details}}",
+        worktreeMadeBy: "{{path}} (создан агентом «{{agent}}»)",
+        worktreeMadeByUntitled: "{{path}} (создан агентом {{id}})",
+        refusedWorktrees:
+          "Ничего не удалено. После вашего подтверждения в этих worktree появилась работа: {{list}}. Удалите снова, чтобы просмотреть их.",
+        attachedFiles_one:
+          "Также удаляется прикреплённый файл ({{count}}), который больше нигде не используется.",
+        attachedFiles_other:
+          "Также удаляются прикреплённые файлы ({{count}}), которые больше нигде не используются.",
+        cannotBeUndone: "Это действие нельзя отменить.",
+        worktreesToKeep: "Worktree, которые сохранятся:",
+        branchesToKeep: "Ветки, которые сохранятся:",
+        branchesToDelete: "Ветки для удаления (по желанию):",
+        sessionFolder: "{{path}} (папка этой сессии)",
+        usedBy: "Всё ещё используется: {{users}}",
+        branchOnlyCommits_one: "{{count}} коммит есть только в этой ветке",
+        branchOnlyCommits_other: "Коммитов только в этой ветке: {{count}}",
+        branchNoOnlyCommits: "Каждый коммит есть и в другой ветке, теге или удалённом репозитории",
+        branchCommitsUnknown: "Не удалось посчитать коммиты",
+        deleteBranchesLoss_one:
+          "Будет потерян {{count}} коммит, которого нет ни в другой ветке, ни в теге, ни в удалённом репозитории.",
+        deleteBranchesLoss_other:
+          "Будут потеряны коммиты, которых нет ни в другой ветке, ни в теге, ни в удалённом репозитории: {{count}}.",
+        deleteBranchesNoLoss:
+          "Коммиты не потеряются: каждый есть и в другой ветке, теге или удалённом репозитории.",
+        deleteBranchesLossUnknown:
+          "Некоторые коммиты не удалось посчитать; те, которых нет ни в другой ветке, ни в теге, ни в удалённом репозитории, будут потеряны.",
+        confirm: "Удалить",
+        partial:
+          "Удалено разговоров: {{deleted}} из {{total}}, затем удаление остановлено: {{error}} Сессия сохранена.",
+        leftBehind: "Удалено, но удалить удалось не всё: {{details}}",
       },
       confirmations: {
         hideTitle: "Скрыть сессию?",
@@ -1572,6 +1718,11 @@ export const ru: TranslationResources = {
       },
       toasts: {
         sessionIdCopied: "ID сессии скопирован",
+        nothingToMarkRead: "Нечего отмечать прочитанным: эта сессия не ждёт проверки",
+        nothingToMarkUnread:
+          "Нечего отмечать непрочитанным: эта сессия уже непрочитана, работает или завершилась ошибкой",
+        markUnreadUnsupported: "Этот хост не умеет отмечать сессии непрочитанными; обновите его",
+        workspaceIdCopied: "ID рабочего пространства скопирован",
         branchNameCopied: "Имя ветки скопировано",
         hostDisconnected: "Хост не подключён",
         hideFailed: "Не удалось скрыть сессию",
@@ -1617,6 +1768,11 @@ export const ru: TranslationResources = {
     },
   },
   newWorkspace: {
+    progress: {
+      creatingWorktree: "Создание worktree…",
+      creatingWorkspace: "Подготовка рабочего пространства…",
+      startingAgent: "Запуск агента…",
+    },
     title: "Новая сессия",
     create: "Создать",
     isolation: {
@@ -2345,6 +2501,7 @@ export const ru: TranslationResources = {
   pairing: {
     connectionMethods: {
       title: "Добавить подключение",
+      desktopOnly: "Нужно настольное приложение. Браузер не может открывать SSH-подключения.",
       direct: {
         title: "Прямое подключение",
         description: "Локальная сеть или VPN.",
@@ -2418,11 +2575,39 @@ export const ru: TranslationResources = {
         invalidKeyFile: "Введите абсолютный путь или путь, начинающийся с ~/.",
         userRequired: "Укажите пользователя SSH.",
       },
+      sshPassword: {
+        title: "Нужен пароль SSH",
+        explain: "{{host}} не принял SSH-ключи этого компьютера, но принимает пароль.",
+        rejected: "Пароль отклонён. Попробуйте ещё раз.",
+        password: "Пароль SSH",
+        privacy:
+          "Пароль используется для этого развёртывания и хранится в памяти до закрытия приложения. Он не сохраняется и не попадает в журнал.",
+        submit: "Продолжить",
+      },
+      downloadAuth: {
+        title: "Для загрузки пакета нужны учётные данные",
+        explain:
+          "{{origin}} отклонил пакет демона (HTTP {{status}}). Скорее всего, он лежит в закрытом реестре или репозитории.",
+        rejected:
+          "Эти учётные данные отклонены. Проверьте, что они действительны и имеют указанную ниже область доступа.",
+        scope: "Минимальная область доступа: {{scope}}",
+        createToken: "Создать токен",
+        token: "Токен доступа",
+        username: "Имя пользователя (только для входа по логину и паролю)",
+        privacy:
+          "Токен используется для этого развёртывания и хранится в памяти до закрытия приложения. Он не попадает в журнал и в командную строку и удаляется с хоста после установки.",
+        uploadHint:
+          "Или пусть этот компьютер скачает пакет и скопирует его на хост по SSH; тогда хосту не нужен доступ к реестру.",
+        retry: "Повторить с токеном",
+        upload: "Скачать здесь и загрузить",
+      },
       errors: {
         ssh_failed: "Не удалось подключиться по SSH. {{detail}}",
         unsupported_platform:
           "{{detail}} не поддерживается. Демон работает в Linux и macOS на x86_64 или arm64.",
         install_failed: "Установка не удалась. {{detail}}",
+        download_auth_required:
+          "Хосту не удалось скачать пакет демона без учётных данных. {{detail}}",
         harden_failed:
           "Демон установлен, но отключить доверие к сети хоста не удалось, поэтому сопряжение остановлено. {{detail}}",
         pair_code_unavailable:
@@ -2452,6 +2637,9 @@ export const ru: TranslationResources = {
       success: "{{name}} добавлен.",
       unverified:
         "Демон не выдал этому устройству учётные данные, поэтому соединение опирается только на ключ хоста SSH и не может быть отозвано со стороны хоста.",
+    },
+    localDaemon: {
+      title: "На этом компьютере",
     },
     networkScan: {
       searching: "Поиск…",
@@ -2549,6 +2737,8 @@ export const ru: TranslationResources = {
         hostUnreachable: "Хост недоступен. Проверьте сеть и брандмауэр.",
         tlsError:
           "Ошибка TLS. Прямые соединения используют SSL только тогда, когда перед демоном находится терминатор TLS.",
+        passwordRequiredLocal:
+          "Этому демону нужен пароль. Чтобы открыть веб-клиент уже сопряжённым, используйте «Открыть веб-интерфейс» в настройках разработчика приложения или вставьте ссылку для сопряжения.",
         unableToConnect:
           "Не удалось подключиться. Проверьте адрес хоста и порт, а также доступность демона.",
         details: "Подробности: {{detail}}",
@@ -2805,6 +2995,16 @@ export const ru: TranslationResources = {
       },
     },
   },
+  sessionNotices: {
+    mcpUnavailable: {
+      title: "Некоторые MCP-серверы недоступны в этом сеансе",
+      dismiss: "Скрыть уведомления MCP-серверов",
+      needsAuth: "{{server}} требует входа: запустите `claude` в терминале, затем /mcp",
+      failed: "Не удалось подключиться к {{server}}",
+      failedWithError: "Не удалось подключиться к {{server}}: {{error}}",
+      dropped: "{{server}} заменён коннектором claude.ai с тем же URL; его инструменты недоступны",
+    },
+  },
   spokenAlerts: {
     notification: {
       title: "Обновление от {{name}}",
@@ -2860,6 +3060,10 @@ export const ru: TranslationResources = {
     },
   },
   rewind: {
+    failedMessage: {
+      retry: "Повторить: убрать это сообщение и вернуть его в поле ввода",
+      remove: "Удалить: провайдер так и не получил это сообщение",
+    },
     tooltip: "Вернуться к этому сообщению",
     warning: "Это действие нельзя отменить.",
     actions: {
@@ -2894,13 +3098,32 @@ export const ru: TranslationResources = {
   menu: {
     backdrop: "Фон меню",
   },
+  sessionLinks: {
+    open: "Открыть {{title}}",
+    kind: {
+      workspace: "Рабочее пространство",
+      agent: "Агент",
+      subagent: "Субагент",
+    },
+    status: {
+      needsInput: "Нужен ввод",
+      failed: "Ошибка",
+      attention: "Готово к проверке",
+      running: "В работе",
+      done: "Готово",
+    },
+  },
   subagents: {
-    expandWorkspace: "Развернуть агентов в {{label}}",
-    collapseWorkspace: "Свернуть агентов в {{label}}",
-    expand: "Развернуть субагентов {{label}}",
-    collapse: "Свернуть субагентов {{label}}",
     offline: "Нет соединения · сохранённая активность",
+    linked: "Связанный субагент",
     loadFailedRetry: "Не удалось загрузить субагентов · Повторить",
+    group: {
+      summary: "{{group}} · {{total}}",
+      summaryAllRunning: "{{group}} · {{total}} выполняется",
+      summaryRunning: "{{group}} · {{total}} (выполняется: {{running}})",
+      expand: "Показать агентов группы {{group}}",
+      collapse: "Скрыть агентов группы {{group}}",
+    },
     activityFailedRetry: "Не удалось загрузить активность · Повторить",
     title: "Субагенты",
     pillLabelOne: "1 субагент",
@@ -2918,6 +3141,22 @@ export const ru: TranslationResources = {
     copySessionIdTooltip: "Копировать ID сессии",
     archiveAction: "Архивировать {{label}}",
     archiveTooltip: "Архивировать субагента",
+    deleteTooltip: "Удалить субагента",
+    detachAgentTooltip: "Отсоединить агента",
+    archiveAgentTooltip: "Архивировать агента",
+    deleteAgentTooltip: "Удалить агента",
+    deleteConfirmTitle: "Удалить «{{label}}»?",
+    deleteConfirmTitleUnnamed: "Удалить этого агента?",
+    deleteConfirmMessage:
+      "Агент будет остановлен, а его разговор навсегда удалён из «{{provider}}» и {{brandName}}.",
+    deleteConfirm: "Удалить",
+    worktreeRisk: {
+      uncommittedChanges: "Незафиксированные изменения",
+      locked: "Заблокирован",
+      unreachableCommits: "Коммиты вне веток",
+      unknownState: "Состояние неизвестно",
+      other: "Работа под угрозой",
+    },
     archiveFinishedAction: "Архивировать завершенные субагенты",
     actionsMenu: "Действия для {{label}}",
     archiveFinishedRetry: "Повторить ({{failed}}/{{total}})",
@@ -2930,8 +3169,15 @@ export const ru: TranslationResources = {
     file: {
       directoryMissing: "Каталог сессии не найден.",
       loading: "Загрузка файла...",
+      findPlaceholder: "Найти в документе",
       noPreview: "Предварительный просмотр недоступен",
       binaryPreviewUnavailable: "Предварительный просмотр двоичного файла недоступен.",
+      linkTargetNotFound: "Нет файла или папки по пути {{path}}",
+      linkHeadingNotFound: "В этом документе нет заголовка #{{anchor}}",
+      linkCheckFailed: "Не удалось проверить {{path}}: {{message}}",
+      linkUnsupported: "Эту ссылку нельзя открыть здесь: {{href}}",
+      linkFolderOutsideSession:
+        "{{path}} находится вне папки этой сессии, поэтому вид «Файлы» не может его показать",
       tooLargeToDisplay: "Этот файл слишком велик для отображения",
       failedToLoad: "Не удалось загрузить файл",
       failedToLoadPreview: "Не удалось загрузить предварительный просмотр файла.",
@@ -3281,6 +3527,19 @@ export const ru: TranslationResources = {
     },
     general: {
       title: "Основные",
+      sessionRead: {
+        label: "Отметка сессий как прочитанных",
+        description:
+          "Автоматически: сессия отмечается прочитанной, когда пробудет на экране заданное ниже время. Вручную: отмечаете вы сами.",
+        automatic: "Автоматически",
+        manual: "Вручную",
+      },
+      sessionReadDelay: {
+        label: "Задержка прочтения (секунды)",
+        description:
+          "Сколько сессия должна быть на экране, прежде чем отметиться прочитанной. 0 — сразу при открытии.",
+        accessibilityLabel: "Секунды до отметки сессии прочитанной",
+      },
       hiddenFolders: {
         label: "Показывать скрытые папки",
         description: "Показывать папки, имена которых начинаются с точки, при выборе папки",
@@ -3454,6 +3713,9 @@ export const ru: TranslationResources = {
         running: "Работает на порту {{port}}",
         starting: "Запускается…",
         noCheckouts: "Среди рабочих пространств этого хоста нет рабочей копии этого репозитория.",
+        needsDeps: "Нет зависимостей: перед запуском выполните npm ci в этой рабочей копии.",
+        noexec:
+          "Находится на точке монтирования noexec, поэтому здесь не запустится. Используйте рабочее дерево на обычной файловой системе (например, в {{worktrees}} или /tmp).",
         launch: "Запустить",
       },
       betaApp: {
@@ -3538,6 +3800,8 @@ export const ru: TranslationResources = {
       title: "О приложении",
       appVersion: "Версия приложения",
       thisDevice: "Это устройство",
+      source: "Исходный код",
+      sourceOpen: "Открыть",
       connectedHosts: "Подключенные хосты",
       updateHost: "Обновить",
       offline: "Оффлайн",
@@ -3731,6 +3995,7 @@ export const ru: TranslationResources = {
         toggleVoiceMode: "Переключить голосовой режим",
         startStopDictation: "Начать/остановить диктовку",
         interruptAgent: "Прервать агента",
+        findInSession: "Найти в сессии или документе",
         sendMessage: "Отправить сообщение",
         queueMessage: "Поставить сообщение в очередь",
         muteUnmuteVoiceMode: "Выключить/включить звук в голосовом режиме",
@@ -3830,6 +4095,22 @@ export const ru: TranslationResources = {
         cleanConfirmMessage:
           "Будет безвозвратно удалено около {{size}} из «{{category}}» на хосте.",
         cleanSuccess: "«{{category}}» очищено: освобождено {{size}} (удалено объектов: {{count}}).",
+        draftUploads: {
+          title: "Файлы в неотправленных черновиках",
+          hint: "Каждое устройство хранит файлы своих неотправленных черновиков. Устройство, которое больше не подключается, хранит их, пока вы его не освободите.",
+          lastSeen: "Был в сети {{time}}",
+          files: "Файлов: {{count}}",
+          notReporting: "приложение слишком старое, чтобы сообщать о черновиках",
+          thisDevice: "черновики на этом устройстве ещё используют их",
+          release: "Освободить",
+          releaseConfirmTitle: "Освободить файлы черновиков «{{device}}»?",
+          releaseConfirmMessage:
+            "Файлов: {{count}} ({{size}}): {{files}}. Файлы, которые использует и разговор, сохранятся; остальные будут удалены навсегда. Черновики на том устройстве потеряют эти вложения.",
+          releaseSuccess: "{{device}} освобождено. Удалено файлов: {{count}}.",
+          releaseFailed: "Не удалось освободить {{device}}: {{error}}",
+          unreadable:
+            "Запись о загрузках не читается ({{reason}}), поэтому файлы не удаляются. Чтобы восстановить, выполните на хосте `uploads rebuild --yes`.",
+        },
         cleanFailed: "Не удалось очистить «{{category}}»",
         unsupported: "Эта служба слишком старая и не сообщает о своих ресурсах.",
         disconnected: "Подключитесь к этому хосту, чтобы увидеть его ресурсы.",
@@ -3968,13 +4249,13 @@ export const ru: TranslationResources = {
           docker: {
             label: "Docker",
             available: "Доступен",
-            container: "Доступен, контейнер frogg-daemon существует",
+            container: "Доступен, контейнер {{serviceName}} существует",
             missing: "Недоступен",
           },
           curlMissing: "На хосте нет curl; нативная установка нуждается в нём для загрузки пакета.",
           noService:
             "Без пользовательского менеджера служб демон не перезапустится после перезагрузки.",
-          installDir: "Нативные установки размещаются в {{home}}/.local/share/frogg",
+          installDir: "Нативные установки размещаются в {{home}}/.local/share/{{brandId}}",
           failed: "Не удалось проверить хост. {{detail}}",
         },
         method: {
@@ -3989,7 +4270,7 @@ export const ru: TranslationResources = {
             "По умолчанию используется 0.0.0.0 для доступа по сети. Укажите 127.0.0.1 для доступа только через SSH-туннель или с самого сервера.",
           version: "Версия",
           versionHint:
-            "Версия для установки. По умолчанию — версия этого приложения; релиз должен содержать пакет демона для платформы хоста.",
+            "Оставьте пустым, чтобы установить версию этого приложения, если она опубликована, иначе самую новую. Указанный релиз должен содержать пакет демона для платформы хоста.",
         },
         actions: {
           deploy: "Развернуть",
@@ -4307,6 +4588,8 @@ export const ru: TranslationResources = {
       addProvider: "Добавить провайдера",
       providerDetails: "Сведения о провайдере {{name}}",
       enableProvider: "Включить {{name}}",
+      showHiddenProviders: "Показать скрытых провайдеров ({{count}})",
+      hideHiddenProviders: "Скрыть скрытых провайдеров",
       unavailable: "Подключитесь к этому хосту, чтобы увидеть провайдеров",
       loading: "Загрузка...",
       addErrorTitle: "Не удалось добавить провайдера",
@@ -4326,6 +4609,25 @@ export const ru: TranslationResources = {
       settingsModal: {
         dangerZoneTitle: "Опасная зона",
         uninstallTitle: "Удалить провайдера",
+        inlineLogin: {
+          hint: "При входе в браузере откроется страница входа {{provider}}. Вставьте сюда код, который она покажет.",
+          title: "Вход в {{provider}}",
+          instructions:
+            "Войдите на странице, открывшейся в браузере, и вставьте ниже показанный код.",
+          openInBrowser: "Открыть в браузере",
+          copyLink: "Копировать ссылку",
+          linkCopied: "Ссылка скопирована",
+          codePlaceholder: "Вставьте код сюда",
+          submit: "Отправить",
+          starting: "Запуск входа…",
+          checking: "Проверка кода в {{provider}}…",
+          signedIn: "Вход выполнен.",
+          signedInAs: "Вход выполнен: {{account}}.",
+          failed: "Вход не завершён. Попробуйте ещё раз или войдите через терминал.",
+          useTerminal: "Войти через терминал",
+          showDetails: "Показать подробности",
+          hideDetails: "Скрыть подробности",
+        },
         account: {
           providerSignIn: "Вход провайдера",
           signedIn: "Выполнен вход",

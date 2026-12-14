@@ -4,7 +4,7 @@ import { ActivityIndicator, ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { Check, Circle, Minus, Rocket, X } from "lucide-react-native";
-import { DEFAULT_SSH_DAEMON_PORT } from "@frogg/protocol/ssh-transport";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 import type { ConnectionOfferV3 } from "@frogg/protocol/connection-offer";
 import type { HostProfile } from "@/types/host-connection";
 import { useHostMutations, useHosts } from "@/runtime/host-runtime";
@@ -26,7 +26,16 @@ import {
   type DeployStepId,
   type DeployStepStatus,
   type DeployToHostDeps,
+  type DownloadAuthAnswer,
+  type SshPasswordRequest,
 } from "@/desktop/ssh-deploy/deploy-to-host";
+import { rememberSessionSshPassword } from "@/desktop/daemon/ssh-session-passwords";
+import { DownloadAuthPrompt } from "./download-auth-prompt";
+import { SshPasswordPrompt } from "./ssh-password-prompt";
+import {
+  rememberDownloadAuth,
+  rememberedDownloadAuth,
+} from "@/desktop/ssh-deploy/download-auth-session";
 import { claimDirectOffer, claimDirectPairingLink } from "@/pairing/claim-offer";
 import { resolveDeviceLabel } from "@/pairing/device-label";
 import {
@@ -38,6 +47,7 @@ import {
   openSshDeployForward,
   probeSshDeploy,
   runSshDeployJob,
+  type SshDeployDownloadAuthFailure,
   type SshDeployProbe,
 } from "@/desktop/ssh-deploy/ssh-deploy";
 
@@ -254,6 +264,8 @@ export function DeployToHostModal({ visible, onClose, onCancel, onSaved }: Deplo
     toggleLog,
     cancel: handleCancelRun,
     formError,
+    authPrompt,
+    passwordPrompt,
   } = run;
   const formErrorText = formError ? t(`pairing.deployHost.formErrors.${formError}`) : undefined;
   const editable = phase === "form";
@@ -303,11 +315,25 @@ export function DeployToHostModal({ visible, onClose, onCancel, onSaved }: Deplo
           lanLockedDown={lanLockedDown}
           network={network}
           name={saved?.hostname ?? saved?.serverId ?? ""}
-          lines={lines}
-          showLog={showLog}
-          onToggleLog={toggleLog}
         />
       )}
+      {passwordPrompt ? (
+        <SshPasswordPrompt request={passwordPrompt.request} onAnswer={passwordPrompt.resolve} />
+      ) : null}
+      {authPrompt ? (
+        <DownloadAuthPrompt failure={authPrompt.failure} onAnswer={authPrompt.resolve} />
+      ) : null}
+      {phase !== "form" && lines.length > 0 ? (
+        // Last, under any prompt: the log is for digging in, not the next step.
+        <>
+          <Button variant="ghost" size="sm" onPress={toggleLog} testID="deploy-host-toggle-log">
+            {showLog
+              ? t("pairing.deployHost.actions.hideLog")
+              : t("pairing.deployHost.actions.showLog")}
+          </Button>
+          {showLog ? <DeployLog lines={lines} /> : null}
+        </>
+      ) : null}
       <DeployActions
         phase={phase}
         onCancelRun={handleCancelRun}
@@ -426,9 +452,6 @@ function DeployProgress({
   lanLockedDown,
   network,
   name,
-  lines,
-  showLog,
-  onToggleLog,
 }: {
   steps: StepStates;
   probe: SshDeployProbe | null;
@@ -439,9 +462,6 @@ function DeployProgress({
   lanLockedDown: boolean;
   network: DeployNetwork;
   name: string;
-  lines: string[];
-  showLog: boolean;
-  onToggleLog: () => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -462,14 +482,6 @@ function DeployProgress({
           {network === "lan" && !lanLockedDown ? ` ${t("pairing.deployHost.lanTrusted")}` : ""}
         </Text>
       ) : null}
-      {lines.length > 0 ? (
-        <Button variant="ghost" size="sm" onPress={onToggleLog} testID="deploy-host-toggle-log">
-          {showLog
-            ? t("pairing.deployHost.actions.hideLog")
-            : t("pairing.deployHost.actions.showLog")}
-        </Button>
-      ) : null}
-      {showLog && lines.length > 0 ? <DeployLog lines={lines} /> : null}
     </>
   );
 }
@@ -855,6 +867,8 @@ interface DeployRunOptions {
   onLog: (text: string) => void;
   onStep: (step: DeployStepId, status: DeployStepStatus) => void;
   onProbe: (probe: SshDeployProbe) => void;
+  requestDownloadAuth: NonNullable<DeployToHostDeps["requestDownloadAuth"]>;
+  requestSshPassword: NonNullable<DeployToHostDeps["requestSshPassword"]>;
 }
 
 /**
@@ -871,7 +885,10 @@ async function claimOverTunnel(
   try {
     const label = resolveDeviceLabel();
     const claimed = pairing.link
-      ? await claimDirectPairingLink(pairing.link, { label, endpointOverride: forward.endpoint })
+      ? await claimDirectPairingLink(pairing.link, {
+          label,
+          endpointOverride: forward.endpoint,
+        })
       : await claimDirectOffer(pairing.offer as ConnectionOfferV3, {
           label,
           endpointOverride: forward.endpoint,
@@ -904,8 +921,19 @@ async function executeDeploy(
 }> {
   let profile: HostProfile | null = null;
   const deps: DeployToHostDeps = {
-    probe: probeSshDeploy,
+    probe: async (target) => {
+      const probed = await probeSshDeploy(target);
+      // A password that got in also serves the tunnel and later deploys this session.
+      if (target.sshPassword)
+        rememberSessionSshPassword(
+          { host: target.host, ...(target.sshPort ? { sshPort: target.sshPort } : {}) },
+          target.sshPassword,
+        );
+      return probed;
+    },
+    requestSshPassword: options.requestSshPassword,
     install: (job, signal) => runSshDeployJob(job, { signal, onLog: options.onLog }),
+    requestDownloadAuth: options.requestDownloadAuth,
     pairCode: fetchSshDeployPairCode,
     harden: hardenSshDeploy,
     tunnelCredential: claimOverTunnel,
@@ -978,6 +1006,14 @@ function useDeployRun() {
   const [lanLockedDown, setLanLockedDown] = useState(true);
   const [lines, setLines] = useState<string[]>([]);
   const [showLog, setShowLog] = useState(false);
+  const [authPrompt, setAuthPrompt] = useState<{
+    failure: SshDeployDownloadAuthFailure;
+    resolve: (answer: DownloadAuthAnswer | null) => void;
+  } | null>(null);
+  const [passwordPrompt, setPasswordPrompt] = useState<{
+    request: SshPasswordRequest;
+    resolve: (password: string | null) => void;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const resultRef = useRef<DeploySavedResult | null>(null);
 
@@ -1023,6 +1059,7 @@ function useDeployRun() {
       setSteps(IDLE_STEPS);
       setDaemonPort(resolved.daemonPort);
       setPhase("running");
+      const triedRemembered = new Set<string>();
       try {
         const deployed = await executeDeploy(
           {
@@ -1041,6 +1078,35 @@ function useDeployRun() {
               setLines((previous) => [...previous.slice(-(MAX_LOG_LINES - 1)), text]),
             onStep: (step, status) => setSteps((previous) => ({ ...previous, [step]: status })),
             onProbe: setProbe,
+            requestSshPassword: (request, signal) =>
+              new Promise((resolve) => {
+                const finish = (password: string | null) => {
+                  signal.removeEventListener("abort", cancelled);
+                  setPasswordPrompt(null);
+                  resolve(password);
+                };
+                const cancelled = () => finish(null);
+                signal.addEventListener("abort", cancelled, { once: true });
+                setShowLog(false);
+                setPasswordPrompt({ request, resolve: finish });
+              }),
+            requestDownloadAuth: (failure, signal) => {
+              // A remembered credential is tried once, silently; a refusal asks again.
+              const remembered = rememberedDownloadAuth(failure, triedRemembered);
+              if (remembered) return Promise.resolve(remembered);
+              return new Promise((resolve) => {
+                const finish = (answer: DownloadAuthAnswer | null) => {
+                  signal.removeEventListener("abort", cancelled);
+                  setAuthPrompt(null);
+                  rememberDownloadAuth(failure, answer);
+                  resolve(answer);
+                };
+                const cancelled = () => finish(null);
+                signal.addEventListener("abort", cancelled, { once: true });
+                setShowLog(false);
+                setAuthPrompt({ failure, resolve: finish });
+              });
+            },
           },
         );
         setVerified(deployed.verified);
@@ -1088,6 +1154,8 @@ function useDeployRun() {
   }, []);
 
   return {
+    authPrompt,
+    passwordPrompt,
     formError,
     phase,
     steps,

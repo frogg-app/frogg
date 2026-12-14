@@ -4,11 +4,14 @@ import {
   formatSshConfigHostDetails,
   parseSshConfigHosts,
 } from "./ssh-config-hosts";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 
 describe("buildSshConfigHostTarget", () => {
   it("uses the alias alone so ssh resolves the rest from the config", () => {
     expect(buildSshConfigHostTarget({ alias: "build-box" })).toBe("ssh://build-box");
-    expect(buildSshConfigHostTarget({ alias: "build-box" }, 9999)).toBe("ssh://build-box");
+    expect(buildSshConfigHostTarget({ alias: "build-box" }, DEFAULT_SSH_DAEMON_PORT)).toBe(
+      "ssh://build-box",
+    );
   });
 
   it("appends a non-default daemon port", () => {

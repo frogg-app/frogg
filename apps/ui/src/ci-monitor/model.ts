@@ -1,7 +1,7 @@
 import { formatTimeAgo } from "@/utils/time";
 import type { CiJob as WireCiJob, CiRun as WireCiRun } from "@frogg/protocol/messages";
 
-export type CiProvider = "githubActions" | "jenkins" | "other";
+export type CiProvider = "githubActions" | "jenkins" | "local" | "other";
 export type CiStatus = "queued" | "running" | "success" | "failure" | "cancelled" | "skipped";
 
 export interface CiStep {
@@ -58,8 +58,13 @@ export function normalizeCiStatus(value: string): CiStatus {
   return (KNOWN_STATUSES as readonly string[]).includes(value) ? (value as CiStatus) : "queued";
 }
 
-function normalizeProvider(value: string): CiProvider {
-  return value === "githubActions" || value === "jenkins" ? value : "other";
+export function normalizeProvider(value: string): CiProvider {
+  return value === "githubActions" || value === "jenkins" || value === "local" ? value : "other";
+}
+
+/** A local run's job: its log lives on the daemon, so it is read from there, not opened by url. */
+export function isLocalCiJob(job: { id: string }): boolean {
+  return job.id.startsWith("local:job:");
 }
 
 function parseTime(value: string | null): number | null {

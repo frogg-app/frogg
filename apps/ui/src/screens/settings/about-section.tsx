@@ -18,8 +18,11 @@ import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { settingsStyles } from "@/styles/settings";
 import { openExternalUrl } from "@/utils/open-external-url";
 
+// Attribution targets: the project each build is based on, not this build's own source.
 const FROGG_URL = "https://github.com/frogg-app/frogg";
 const PASEO_URL = "https://github.com/getpaseo/paseo";
+/** This build's own source: the brand's `links.source`, else its distribution repository. */
+const SOURCE_URL = brand.links.source ?? brand.distribution.repositoryUrl;
 
 export interface AboutSectionProps {
   appVersion: string | null;
@@ -40,17 +43,50 @@ export function AboutSection({ appVersion, appVersionText, isDesktopApp }: About
             </View>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
           </View>
+          {SOURCE_URL ? <SourceRow url={SOURCE_URL} /> : null}
         </View>
       </SettingsSection>
-      {isDesktopApp ? (
-        <DesktopUpdatesSection appVersion={appVersion} />
-      ) : (
-        <MobileUpdatesSection appVersion={appVersion} />
+      {brand.distribution.updateMode === "disabled" ? null : (
+        <UpdatesSection appVersion={appVersion} isDesktopApp={isDesktopApp} />
       )}
       <ConnectedHostsSection clientVersion={appVersion} />
       {isDev ? null : <DeveloperOptionsToggle />}
       <Attribution />
     </>
+  );
+}
+
+function UpdatesSection({
+  appVersion,
+  isDesktopApp,
+}: {
+  appVersion: string | null;
+  isDesktopApp: boolean;
+}) {
+  return isDesktopApp ? (
+    <DesktopUpdatesSection appVersion={appVersion} />
+  ) : (
+    <MobileUpdatesSection appVersion={appVersion} />
+  );
+}
+
+function SourceRow({ url }: { url: string }) {
+  const { t } = useTranslation();
+  const handleOpen = useCallback(() => {
+    void openExternalUrl(url);
+  }, [url]);
+  return (
+    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>{t("settings.about.source")}</Text>
+        <Text style={settingsStyles.rowHint} numberOfLines={1}>
+          {url.replace(/^https:\/\//, "")}
+        </Text>
+      </View>
+      <Button variant="outline" size="sm" onPress={handleOpen} testID="settings-about-source">
+        {t("settings.about.sourceOpen")}
+      </Button>
+    </View>
   );
 }
 

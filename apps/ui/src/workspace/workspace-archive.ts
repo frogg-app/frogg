@@ -11,8 +11,21 @@ export interface WorkspaceArchiveTarget {
   workspaceId: string;
 }
 
+/** The Frogg-owned folder an archive would have removed but kept, for the user to see. */
+export interface KeptArchiveDirectory {
+  path: string;
+  reason: string;
+  error?: string;
+}
+
 interface WorkspaceArchiveClient {
-  archiveWorkspace: (workspaceId: string) => Promise<{ error: string | null }>;
+  archiveWorkspace: (
+    workspaceId: string,
+  ) => Promise<{ error: string | null; keptDirectory?: KeptArchiveDirectory }>;
+}
+
+export interface WorkspaceArchiveOutcome {
+  keptDirectory?: KeptArchiveDirectory;
 }
 
 interface OptimisticWorkspaceArchiveSnapshot {
@@ -71,21 +84,22 @@ function restoreOptimisticallyHiddenWorkspace(input: {
 async function archiveWorkspaceOrThrow(input: {
   client: WorkspaceArchiveClient;
   workspaceId: string;
-}): Promise<void> {
+}): Promise<WorkspaceArchiveOutcome> {
   const payload = await input.client.archiveWorkspace(input.workspaceId);
   if (payload.error) {
     throw new Error(payload.error);
   }
+  return payload.keptDirectory ? { keptDirectory: payload.keptDirectory } : {};
 }
 
 export async function archiveWorkspaceOptimistically(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
-}): Promise<void> {
+}): Promise<WorkspaceArchiveOutcome> {
   const snapshot = hideWorkspaceOptimistically(input.workspace);
 
   try {
-    await archiveWorkspaceOrThrow({
+    return await archiveWorkspaceOrThrow({
       client: input.client,
       workspaceId: input.workspace.workspaceId,
     });

@@ -19,6 +19,7 @@ import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geome
 import { buildNewChatRoute } from "@/utils/host-routes";
 import { toErrorMessage } from "@/utils/error-messages";
 import { archiveWorkspaceOptimistically } from "@/workspace/workspace-archive";
+import { deleteWorkspaceWithConfirmation } from "@/workspace/use-workspace-delete";
 import { groupSidebarChats, toSidebarChatItem, type SidebarChatItem } from "./chat-list-model";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
@@ -106,6 +107,20 @@ export function SidebarChatList({ onBeforeNavigate }: { onBeforeNavigate?: () =>
 
   const handleDelete = useCallback(
     (item: SidebarChatItem) => {
+      // COMPAT(workspaceDelete): a chat's Delete really deletes it, files its agent wrote
+      // included. Daemons without the feature only offer the archive it always was.
+      const canDelete =
+        useSessionStore.getState().sessions[item.serverId]?.serverInfo?.features
+          ?.workspaceDelete === true;
+      if (canDelete) {
+        void deleteWorkspaceWithConfirmation({
+          serverId: item.serverId,
+          workspaceId: item.workspaceId,
+          isActive: `${item.serverId}:${item.workspaceId}` === activeKey,
+          toast,
+        });
+        return;
+      }
       const client = getHostRuntimeStore().getClient(item.serverId);
       if (!client) {
         toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
@@ -116,7 +131,7 @@ export function SidebarChatList({ onBeforeNavigate }: { onBeforeNavigate?: () =>
         workspace: { serverId: item.serverId, workspaceId: item.workspaceId },
       }).catch((error: unknown) => toast.error(toErrorMessage(error)));
     },
-    [t, toast],
+    [activeKey, t, toast],
   );
 
   let body: React.ReactNode;
@@ -203,27 +218,34 @@ const SidebarChatRow = memo(function SidebarChatRow({
   onDelete: (item: SidebarChatItem) => void;
   deleteLabel: string;
 }) {
+  // Hover is tracked on a wrapping View, not the row Pressable: on web a nested Pressable claims
+  // hover from its ancestors, so the row's own `hovered` flips off as the pointer reaches the
+  // delete button, unmounting it before it can be clicked.
+  const [isHovered, setIsHovered] = useState(false);
+  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
+  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const handlePress = useCallback(() => onOpen(item), [item, onOpen]);
   const handleDelete = useCallback(() => onDelete(item), [item, onDelete]);
-  const rowStyle = useCallback(
-    ({ hovered }: HoverState) => [
-      styles.row,
-      isActive && styles.rowActive,
-      !isActive && Boolean(hovered) && styles.rowHovered,
-    ],
-    [isActive],
+  const rowStyle = useMemo(
+    () => [styles.row, isActive && styles.rowActive, !isActive && isHovered && styles.rowHovered],
+    [isActive, isHovered],
   );
-  const renderContent = useCallback(
-    ({ hovered }: HoverState) => (
-      <>
+  return (
+    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+      <Pressable
+        onPress={handlePress}
+        testID={`sidebar-chat-${item.workspaceId}`}
+        accessibilityRole="button"
+        style={rowStyle}
+      >
         <View style={[styles.dot, statusDotStyle(item.status)]} />
         <Text
           numberOfLines={1}
-          style={[styles.rowLabel, (isActive || Boolean(hovered)) && styles.rowLabelActive]}
+          style={[styles.rowLabel, (isActive || isHovered) && styles.rowLabelActive]}
         >
           {item.title}
         </Text>
-        {hovered ? (
+        {isHovered ? (
           <Pressable
             onPress={handleDelete}
             accessibilityRole="button"
@@ -234,19 +256,8 @@ const SidebarChatRow = memo(function SidebarChatRow({
             <ThemedTrash size={14} uniProps={mutedColorMapping} />
           </Pressable>
         ) : null}
-      </>
-    ),
-    [deleteLabel, handleDelete, isActive, item.status, item.title, item.workspaceId],
-  );
-  return (
-    <Pressable
-      onPress={handlePress}
-      testID={`sidebar-chat-${item.workspaceId}`}
-      accessibilityRole="button"
-      style={rowStyle}
-    >
-      {renderContent}
-    </Pressable>
+      </Pressable>
+    </View>
   );
 });
 

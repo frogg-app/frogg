@@ -24,6 +24,7 @@ function froggNode(input: {
     },
     target: { kind: "agent", agentId: input.id },
     providerAccountId: input.providerAccountId,
+    active: false,
     children: [],
   };
 }
@@ -46,6 +47,7 @@ function providerNode(id: string): SidebarAgentNode {
       parentAgentId: "a1",
     },
     target: { kind: "agent", agentId: "a1" },
+    active: true,
     children: [],
   };
 }

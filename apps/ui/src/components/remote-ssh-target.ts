@@ -1,8 +1,5 @@
-import {
-  DEFAULT_SSH_DAEMON_PORT,
-  parseSshTransportUri,
-  type SshTransportTarget,
-} from "@frogg/protocol/ssh-transport";
+import { parseSshTransportUri, type SshTransportTarget } from "@frogg/protocol/ssh-transport";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 import { buildSshConfigHostTarget } from "@/desktop/ssh-config/ssh-config-hosts";
 
 /** Which tab of the Remote SSH sheet the target comes from. */
@@ -68,7 +65,7 @@ export function resolveRemoteSshTarget(input: RemoteSshFormInput): RemoteSshForm
 
 function parseUri(uri: string): RemoteSshFormResult {
   try {
-    return { ok: true, uri, target: parseSshTransportUri(uri) };
+    return { ok: true, uri, target: parseSshTransportUri(uri, DEFAULT_SSH_DAEMON_PORT) };
   } catch {
     return { ok: false, error: "invalidTarget" };
   }

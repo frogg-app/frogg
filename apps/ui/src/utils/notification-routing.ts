@@ -1,4 +1,5 @@
 import type { Href } from "expo-router";
+import type { NavigateToWorkspaceInput } from "@/stores/navigation-active-workspace-store/navigation";
 import {
   buildHostRootRoute,
   buildHostWorkspaceOpenRoute,
@@ -30,6 +31,17 @@ export function resolveNotificationTarget(data: NotificationData): {
     workspaceId: readNonEmptyString(data, "workspaceId"),
     terminalId: readNonEmptyString(data, "terminalId"),
   };
+}
+
+/** A terminal notification opens its terminal tab the way the app does, or null for any other. */
+export function resolveNotificationTerminalNavigation(
+  data: NotificationData,
+): NavigateToWorkspaceInput | null {
+  const { serverId, agentId, workspaceId, terminalId } = resolveNotificationTarget(data);
+  if (agentId || !serverId || !workspaceId || !terminalId) {
+    return null;
+  }
+  return { serverId, workspaceId, target: { kind: "terminal", terminalId } };
 }
 
 export function buildNotificationRoute(data: NotificationData): NotificationRoute {

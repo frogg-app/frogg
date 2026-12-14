@@ -21,7 +21,9 @@ import {
   type SlashCommandRange,
 } from "@/utils/agent-command-autocomplete";
 import {
+  applyDirectoryMentionDrill,
   applyFileMentionReplacement,
+  filterStaleFileSuggestions,
   findActiveFileMention,
   type FileMentionRange,
 } from "@/utils/file-mention-autocomplete";
@@ -29,7 +31,7 @@ import {
 interface UseAgentAutocompleteInput {
   userInput: string;
   cursorIndex: number;
-  setUserInput: (nextValue: string) => void;
+  setUserInput: (nextValue: string, selection?: { start: number; end: number }) => void;
   serverId: string;
   agentId: string;
   draftConfig?: DraftCommandConfig;
@@ -286,6 +288,7 @@ function resolveAutocompleteIsLoading(args: {
   isCommandsLoading: boolean;
   fileSuggestionsIsPending: boolean;
   fileSuggestionsIsLoading: boolean;
+  fileSuggestionsAreStale: boolean;
   optionsLength: number;
 }): boolean {
   if (args.mode === "command") {
@@ -293,7 +296,8 @@ function resolveAutocompleteIsLoading(args: {
   }
   if (args.mode === "file") {
     return (
-      args.fileSuggestionsIsPending || (args.fileSuggestionsIsLoading && args.optionsLength === 0)
+      args.fileSuggestionsIsPending ||
+      ((args.fileSuggestionsIsLoading || args.fileSuggestionsAreStale) && args.optionsLength === 0)
     );
   }
   return false;
@@ -441,6 +445,10 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     placeholderData: keepPreviousData,
   });
 
+  // Results on screen answer an older query while the debounce runs or the new search is in flight.
+  const fileSuggestionsAreStale =
+    fileSuggestionsQuery.isPlaceholderData || debouncedFileFilterQuery !== fileFilterQuery;
+
   const options = useMemo<AgentAutocompleteOption[]>(
     () =>
       buildCommandAutocompleteOptions({
@@ -448,7 +456,11 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
         commandFilterQuery,
         commands,
         activeSlashCommand,
-        fileSuggestions: fileSuggestionsQuery.data ?? [],
+        // Drop stale results the new query rules out (a huge tree on a slow mount can take
+        // seconds), so the old root listing never stands in for a filtered one.
+        fileSuggestions: fileSuggestionsAreStale
+          ? filterStaleFileSuggestions(fileSuggestionsQuery.data ?? [], fileFilterQuery)
+          : (fileSuggestionsQuery.data ?? []),
         isDraftContext,
         isVisible,
         mode,
@@ -460,6 +472,8 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       commandFilterQuery,
       commands,
       fileSuggestionsQuery.data,
+      fileSuggestionsAreStale,
+      fileFilterQuery,
       isDraftContext,
       isVisible,
       mode,
@@ -508,6 +522,18 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       }
 
       if (!current.fileMention) return;
+      if (selected.kind === "directory") {
+        const drill = applyDirectoryMentionDrill({
+          text: current.text,
+          mention: current.fileMention,
+          directoryPath: selected.entryPath,
+        });
+        if (drill) {
+          setUserInput(drill.text, { start: drill.cursorIndex, end: drill.cursorIndex });
+          onAutocompleteApplied?.();
+          return;
+        }
+      }
       const nextInput = applyFileMentionReplacement({
         text: current.text,
         mention: current.fileMention,
@@ -550,6 +576,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     isCommandsLoading,
     fileSuggestionsIsPending: fileSuggestionsQuery.isPending,
     fileSuggestionsIsLoading: fileSuggestionsQuery.isLoading,
+    fileSuggestionsAreStale,
     optionsLength: options.length,
   });
   const errorMessage = resolveAutocompleteErrorMessage({

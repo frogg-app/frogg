@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Hammer, Workflow } from "lucide-react-native";
+import { Hammer, SquareTerminal, Workflow } from "lucide-react-native";
 import { CheckIndicator } from "@/components/sidebar/workspace-meta-row/check-indicator";
 import type { CheckSummary } from "@/components/sidebar/workspace-meta-row/check-summary";
 import { GitHubIcon } from "@/components/icons/github-icon";
@@ -12,6 +12,7 @@ import type { CiJob, CiProvider, CiRun, CiStatus } from "./model";
 const ThemedGitHubIcon = withUnistyles(GitHubIcon);
 const ThemedHammer = withUnistyles(Hammer);
 const ThemedWorkflow = withUnistyles(Workflow);
+const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 function toCheckSummary(status: CiStatus, completedPercent: number): CheckSummary {
@@ -44,6 +45,7 @@ export function CiStatusGlyph({
 export function CiProviderIcon({ provider, size }: { provider: CiProvider; size: number }) {
   if (provider === "githubActions") return <ThemedGitHubIcon size={size} uniProps={mutedColor} />;
   if (provider === "jenkins") return <ThemedHammer size={size} uniProps={mutedColor} />;
+  if (provider === "local") return <ThemedSquareTerminal size={size} uniProps={mutedColor} />;
   return <ThemedWorkflow size={size} uniProps={mutedColor} />;
 }
 

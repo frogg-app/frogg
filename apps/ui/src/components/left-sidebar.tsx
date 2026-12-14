@@ -24,7 +24,10 @@ import {
   SIDEBAR_RESIZE_FAIL_OFFSET,
 } from "@/components/sidebar-resize-handle-layout";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
-import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
+import {
+  SidebarDisplayPreferencesMenu,
+  SidebarSubagentsMenu,
+} from "@/components/sidebar/display-preferences/menu";
 import { SidebarWorkspaceDrafts } from "@/components/sidebar/sidebar-workspace-drafts";
 import { SidebarBrandHeader } from "@/components/sidebar/sidebar-brand-header";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
@@ -603,6 +606,16 @@ function WorkspacesSectionHeader() {
     <View style={styles.workspacesSectionHeader}>
       <Text style={styles.workspacesSectionTitle}>{t("sidebar.sections.projects")}</Text>
       <View style={styles.workspacesSectionActions}>
+        <Tooltip delayDuration={300}>
+          <TooltipTrigger asChild>
+            <View>
+              <SidebarSubagentsMenu />
+            </View>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="center" offset={8}>
+            <IconTooltipContent label={t("sidebar.display.subagents.label")} />
+          </TooltipContent>
+        </Tooltip>
         <Tooltip delayDuration={300}>
           <TooltipTrigger asChild>
             <View>

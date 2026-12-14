@@ -34,5 +34,8 @@ export function resolveWorkspaceCommandCenterShortcuts({
       resolveShortcutKeysForAction("toggle-right-sidebar", overrides, platform) ?? undefined,
     // Workspace management shortcuts
     pinWorkspace: resolveShortcutKeysForAction("pin-workspace", overrides, platform) ?? undefined,
+    markAsRead: resolveShortcutKeysForAction("mark-session-read", overrides, platform) ?? undefined,
+    markAsUnread:
+      resolveShortcutKeysForAction("mark-session-unread", overrides, platform) ?? undefined,
   };
 }

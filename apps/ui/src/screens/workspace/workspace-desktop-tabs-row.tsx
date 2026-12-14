@@ -27,7 +27,7 @@ import {
   X,
 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import Animated from "react-native-reanimated";
+import Animated, { useAnimatedRef } from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 import { SortableInlineList } from "@/components/sortable-inline-list";
 import type {
@@ -50,7 +50,14 @@ import { buttonControlHeight } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
-import { retainWorkspaceTabMeasuredWidth } from "@/screens/workspace/workspace-tab-layout";
+import {
+  WORKSPACE_TAB_CHIP_GAP,
+  WORKSPACE_TAB_ROW_PADDING_HORIZONTAL,
+  computeWorkspaceTabRevealOffset,
+  decideWorkspaceTabReveal,
+  retainWorkspaceTabMeasuredWidth,
+  type WorkspaceTabRevealState,
+} from "@/screens/workspace/workspace-tab-layout";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabIcon,
@@ -79,6 +86,7 @@ import {
 } from "@/components/ui/pane-content-toolbar";
 import { smallIconButtonChromeFrameSize } from "@/components/ui/icon-button-chrome";
 import {
+  HORIZONTAL_SCROLL_SHADE_WIDTH,
   HorizontalScrollBoundaryShades,
   useHorizontalScrollBoundary,
 } from "@/components/ui/horizontal-scroll-boundary";
@@ -99,8 +107,9 @@ const PANE_MAXIMIZE_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false
 // Tabs and the adjacent New Tab trigger are one control family. Keep their outer box and corner
 // token identical; only their horizontal sizing differs (content-width chip versus square icon).
 const TAB_CHIP_HORIZONTAL_PADDING = 8;
-const TAB_CHIP_GAP = 4;
-const TAB_ROW_PADDING_HORIZONTAL = 4;
+const TAB_CHIP_GAP = WORKSPACE_TAB_CHIP_GAP;
+const WHEEL_LINE_HEIGHT = 16;
+const TAB_ROW_PADDING_HORIZONTAL = WORKSPACE_TAB_ROW_PADDING_HORIZONTAL;
 const TAB_ICON_WIDTH = 14;
 const TAB_CONTENT_GAP = 4;
 const TAB_DROP_INDICATOR_WIDTH = 4;
@@ -384,6 +393,13 @@ function TabContextMenuItem({
       {entry.label}
     </ContextMenuItem>
   );
+}
+
+// WheelEvent deltas come in pixels, lines (Firefox) or pages.
+function wheelDeltaScale(deltaMode: number, pageWidth: number): number {
+  if (deltaMode === 1) return WHEEL_LINE_HEIGHT;
+  if (deltaMode === 2) return pageWidth;
+  return 1;
 }
 
 function tabKeyExtractor(tab: WorkspaceDesktopTabRowItem) {
@@ -979,6 +995,16 @@ function ResolvedWorkspaceDesktopTabsRow({
   const [tabsContainerWidth, setTabsContainerWidth] = useState<number>(0);
   const [exitFocusModeWidth, setExitFocusModeWidth] = useState<number>(0);
   const tabScrollBoundary = useHorizontalScrollBoundary();
+  const tabsScrollRef = useAnimatedRef<Animated.ScrollView>();
+  const [tabsScrollWidth, setTabsScrollWidth] = useState(0);
+  const onTabScrollBoundaryLayout = tabScrollBoundary.onLayout;
+  const handleTabsScrollLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onTabScrollBoundaryLayout(event);
+      updateMeasuredWidth(setTabsScrollWidth, event);
+    },
+    [onTabScrollBoundaryLayout],
+  );
   const [labelMeasurements, setLabelMeasurements] = useState(
     () => new Map<string, WorkspaceTabLabelMeasurement>(),
   );
@@ -1138,6 +1164,78 @@ function ResolvedWorkspaceDesktopTabsRow({
     metrics: layoutMetrics,
   });
 
+  const activeTabIndex = displayedTabs.findIndex((tab) => tab.isActive);
+  const activeTabKey = displayedTabs[activeTabIndex]?.tab.key ?? null;
+  const tabScrollOffset = tabScrollBoundary.offset;
+  const tabItemWidthsRef = useRef<number[]>([]);
+  tabItemWidthsRef.current = layout.items.map((item) => item.width);
+  const tabCount = layout.items.length;
+  const hasRevealedTabRef = useRef(false);
+  const tabRevealStateRef = useRef<WorkspaceTabRevealState | null>(null);
+  // When tabs overflow, keep the active tab in view: opening or selecting a tab past either edge
+  // scrolls the strip just far enough to show it. See decideWorkspaceTabReveal for when it runs.
+  useEffect(() => {
+    const next: WorkspaceTabRevealState = {
+      activeTabKey,
+      overflowing: layout.requiresHorizontalScrollFallback,
+      tabCount,
+      viewportWidth: tabsScrollWidth,
+    };
+    const decision = decideWorkspaceTabReveal(
+      tabRevealStateRef.current,
+      next,
+      hasRevealedTabRef.current,
+    );
+    tabRevealStateRef.current = next;
+    if (!decision.reveal) {
+      return;
+    }
+    hasRevealedTabRef.current = true;
+    const nextOffset = computeWorkspaceTabRevealOffset({
+      itemWidths: tabItemWidthsRef.current,
+      index: activeTabIndex,
+      edgeMargin: HORIZONTAL_SCROLL_SHADE_WIDTH,
+      scrollOffset: tabScrollOffset.value,
+      viewportWidth: tabsScrollWidth,
+    });
+    if (nextOffset !== null) {
+      tabsScrollRef.current?.scrollTo({ x: nextOffset, animated: decision.animated });
+    }
+  }, [
+    activeTabIndex,
+    activeTabKey,
+    layout.requiresHorizontalScrollFallback,
+    tabCount,
+    tabScrollOffset,
+    tabsScrollRef,
+    tabsScrollWidth,
+  ]);
+
+  // A mouse wheel only moves vertically, and the strip hides its scrollbar, so on web turn vertical
+  // wheel movement over an overflowing strip into horizontal scrolling.
+  useEffect(() => {
+    if (!isWeb || !layout.requiresHorizontalScrollFallback) {
+      return () => {};
+    }
+    const rawNode: unknown = tabsScrollRef.current?.getScrollableNode();
+    if (!(rawNode instanceof HTMLElement)) {
+      return () => {};
+    }
+    const node = rawNode;
+    const scrollHorizontallyWithWheel = (event: WheelEvent) => {
+      // Ctrl/Cmd+wheel and trackpad pinch are zoom gestures; leave them to the browser.
+      if (event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
+        return;
+      }
+      event.preventDefault();
+      node.scrollLeft += event.deltaY * wheelDeltaScale(event.deltaMode, node.clientWidth);
+    };
+    node.addEventListener("wheel", scrollHorizontallyWithWheel, { passive: false });
+    return () => {
+      node.removeEventListener("wheel", scrollHorizontallyWithWheel);
+    };
+  }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
+
   const handleDragEnd = useCallback(
     (nextTabs: ResolvedWorkspaceDesktopTabRowItem[]) => {
       onReorderTabs(nextTabs.map((tab) => tab.tab));
@@ -1289,13 +1387,14 @@ function ResolvedWorkspaceDesktopTabsRow({
       />
       <View style={styles.tabsScrollContainer}>
         <Animated.ScrollView
+          ref={tabsScrollRef}
           horizontal
           scrollEnabled={layout.requiresHorizontalScrollFallback}
           testID="workspace-tabs-scroll"
           style={tabsScrollStyle}
           contentContainerStyle={styles.tabsContent}
           showsHorizontalScrollIndicator={false}
-          onLayout={tabScrollBoundary.onLayout}
+          onLayout={handleTabsScrollLayout}
           onContentSizeChange={tabScrollBoundary.onContentSizeChange}
           onScroll={tabScrollBoundary.onScroll}
           scrollEventThrottle={16}

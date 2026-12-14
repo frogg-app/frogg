@@ -62,6 +62,12 @@ describe("resolveProvidersToFetch", () => {
     expect(providers).toEqual(["claude", "codex", "z-ai"]);
   });
 
+  it("leaves out providers hidden by config", () => {
+    expect(
+      resolveProvidersToFetch(true, [{ provider: "claude" }, { provider: "pi", hidden: true }]),
+    ).toEqual(["claude"]);
+  });
+
   it("returns an empty array when snapshot has no enabled providers", () => {
     const providers = resolveProvidersToFetch(true, [
       { provider: "claude", enabled: false },

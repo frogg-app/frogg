@@ -5,6 +5,7 @@ export type WorkspacePanelPlacement = "supporting" | "side-pane" | "focused-pane
 
 export type KeyboardActionId =
   | "agent.interrupt"
+  | "agent.find"
   | "message-input.focus"
   | "message-input.send"
   | "message-input.dictation-toggle"
@@ -51,12 +52,15 @@ export type KeyboardActionId =
   | "workspace.project.pick"
   | "worktree.new"
   | "workspace.pin"
+  | "workspace.mark-read"
+  | "workspace.mark-unread"
   // Command-center only: no keybind, so these are absent from route-shortcut.ts.
   | "workspace.rename"
   | "workspace.setup.show";
 
 export type KeyboardActionDefinition =
   | { id: "agent.interrupt"; scope: KeyboardActionScope }
+  | { id: "agent.find"; scope: KeyboardActionScope }
   | { id: "message-input.focus"; scope: KeyboardActionScope }
   | { id: "message-input.send"; scope: KeyboardActionScope }
   | { id: "message-input.dictation-toggle"; scope: KeyboardActionScope }
@@ -108,6 +112,8 @@ export type KeyboardActionDefinition =
   | { id: "workspace.project.pick"; scope: KeyboardActionScope }
   | { id: "worktree.new"; scope: KeyboardActionScope }
   | { id: "workspace.pin"; scope: KeyboardActionScope }
+  | { id: "workspace.mark-read"; scope: KeyboardActionScope }
+  | { id: "workspace.mark-unread"; scope: KeyboardActionScope }
   | { id: "workspace.rename"; scope: KeyboardActionScope }
   | { id: "workspace.setup.show"; scope: KeyboardActionScope };
 

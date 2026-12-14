@@ -69,8 +69,20 @@ export async function writeMarkdownToRichClipboard(
   markdown: string,
   environment: MarkdownClipboardEnvironment,
 ): Promise<void> {
-  if (environment.richWriter?.supportsHtml()) {
-    const content = createMarkdownClipboardContent(markdown);
+  await writeContentToRichClipboard(
+    environment.richWriter?.supportsHtml() ? createMarkdownClipboardContent(markdown) : null,
+    markdown,
+    environment,
+  );
+}
+
+/** Writes both halves of `content`, or `fallbackText` alone when html is unavailable. */
+export async function writeContentToRichClipboard(
+  content: MarkdownClipboardContent | null,
+  fallbackText: string,
+  environment: MarkdownClipboardEnvironment,
+): Promise<void> {
+  if (content && environment.richWriter?.supportsHtml()) {
     try {
       await environment.richWriter.write({
         "text/plain": new Blob([content.plainText], { type: "text/plain" }),
@@ -83,5 +95,5 @@ export async function writeMarkdownToRichClipboard(
     }
   }
 
-  await environment.writePlainText(markdown);
+  await environment.writePlainText(fallbackText);
 }

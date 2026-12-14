@@ -1,4 +1,5 @@
 import { memo, useCallback, useMemo, useState, type Ref } from "react";
+import { sidebarLinkTargetStyles } from "@/components/sidebar/link-target-style";
 import { useTranslation } from "react-i18next";
 import { View, Text, type GestureResponderEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -8,10 +9,9 @@ import type { DraggableListDragHandleProps } from "@/components/draggable-list.t
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { WorkspaceRenameModal } from "@/components/workspace-rename-modal";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
-import { useToast } from "@/contexts/toast-context";
 import { toWorktreeArchiveRisk } from "@/git/worktree-archive-warning";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
-import { useClearWorkspaceAttention } from "@/hooks/use-clear-workspace-attention";
+import { useWorkspaceReadActions } from "@/hooks/use-session-read-actions";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { isNative as platformIsNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -59,7 +59,6 @@ export function SidebarWorkspaceRow({
   dragHandleProps,
 }: SidebarWorkspaceRowProps) {
   const { t } = useTranslation();
-  const toast = useToast();
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
   const isArchiving = workspace.archivingAt !== null || isHidingWorkspace;
@@ -93,7 +92,7 @@ export function SidebarWorkspaceRow({
 
   const clipboard = useWorkspaceClipboardActions();
   const handleCopySessionId = useCallback(() => {
-    clipboard.copySessionId(workspace);
+    clipboard.copyWorkspaceId(workspace);
   }, [clipboard, workspace]);
 
   const handleCopyBranchName = useCallback(() => {
@@ -108,15 +107,10 @@ export function SidebarWorkspaceRow({
     setIsRenameOpen(false);
   }, []);
 
-  const { hasClearableAttention, clearAttention } = useClearWorkspaceAttention({
+  const { onMarkAsRead, onMarkAsUnread } = useWorkspaceReadActions({
     serverId: workspace.serverId,
     workspaceId: workspace.workspaceId,
   });
-  const handleMarkAsRead = useCallback(() => {
-    void clearAttention().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as read");
-    });
-  }, [clearAttention, toast]);
 
   return (
     <>
@@ -139,7 +133,8 @@ export function SidebarWorkspaceRow({
         onCopySessionId={handleCopySessionId}
         onCopyBranchName={canCopyBranchName ? handleCopyBranchName : undefined}
         onRename={handleOpenRename}
-        onMarkAsRead={hasClearableAttention ? handleMarkAsRead : undefined}
+        onMarkAsRead={onMarkAsRead}
+        onMarkAsUnread={onMarkAsUnread}
         archiveShortcutKeys={null}
       />
       <WorkspaceRenameModal
@@ -172,6 +167,7 @@ interface WorkspaceRowBodyProps {
   onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
   archiveShortcutKeys?: ShortcutKey[][] | null;
 }
 
@@ -195,6 +191,7 @@ function WorkspaceRowBody({
   onCopyBranchName,
   onRename,
   onMarkAsRead,
+  onMarkAsUnread,
   archiveShortcutKeys,
 }: WorkspaceRowBodyProps) {
   const { t } = useTranslation();
@@ -237,15 +234,18 @@ function WorkspaceRowBody({
 
   return (
     <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
-      {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
+      {({ isHovered, isLinkTarget, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
-        const workspaceRowStyle = getWorkspaceRowStyle({
-          isDragging,
-          isPressed,
-          selected,
-          isHovered,
-        });
+        const workspaceRowStyle = [
+          getWorkspaceRowStyle({
+            isDragging,
+            isPressed,
+            selected,
+            isHovered,
+          }),
+          isLinkTarget && sidebarLinkTargetStyles.row,
+        ];
         const backdrop = getSidebarRowBackdrop({ isDragging, isPressed, selected, isHovered });
         return (
           <View
@@ -268,6 +268,7 @@ function WorkspaceRowBody({
               onCopyBranchName={onCopyBranchName}
               onRename={onRename}
               onMarkAsRead={onMarkAsRead}
+              onMarkAsUnread={onMarkAsUnread}
               onArchive={onArchive}
               archiveLabel={archiveLabel}
               archiveStatus={archiveStatus}
@@ -296,6 +297,8 @@ function WorkspaceRowBody({
                 isCreating={isCreating}
                 shortcutNumber={shortcutNumber}
                 showShortcutBadge={showShortcutBadge}
+                onMarkAsRead={onMarkAsRead}
+                onMarkAsUnread={onMarkAsUnread}
               >
                 <>
                   {isCreating ? (
@@ -320,6 +323,7 @@ function WorkspaceRowBody({
                     onCopyBranchName={onCopyBranchName}
                     onRename={onRename}
                     onMarkAsRead={onMarkAsRead}
+                    onMarkAsUnread={onMarkAsUnread}
                   />
                 </>
               </SidebarWorkspaceRowContent>

@@ -230,7 +230,9 @@ describe("global routes", () => {
         projectId: "project-1",
         isolation: "worktree",
       }),
-    ).toBe("/new?serverId=local&dir=%2Frepo&projectId=project-1&isolation=worktree");
+    ).toBe(
+      "/new?serverId=local&dir=%2Frepo&projectId=project-1&draftId=project%3A5%3Alocal%3Aproject-1&isolation=worktree",
+    );
   });
 
   it("buildNewWorkspaceRoute accepts initial project context", () => {
@@ -241,7 +243,31 @@ describe("global routes", () => {
         displayName: "Project",
         projectId: "project-1",
       }),
-    ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&name=Project&projectId=project-1");
+    ).toBe(
+      "/new?serverId=local&dir=%2Frepo%2Fproject&name=Project&projectId=project-1&draftId=project%3A5%3Alocal%3Aproject-1",
+    );
+  });
+
+  it("gives each project its own stable new-workspace draft id", () => {
+    const first = buildNewWorkspaceRoute({ serverId: "local", projectId: "project-1" });
+    const again = buildNewWorkspaceRoute({ serverId: "local", projectId: "project-1" });
+    const other = buildNewWorkspaceRoute({ serverId: "local", projectId: "project-2" });
+    const otherHost = buildNewWorkspaceRoute({ serverId: "remote", projectId: "project-1" });
+
+    expect(first).toBe(again);
+    expect(first).not.toBe(other);
+    expect(first).not.toBe(otherHost);
+  });
+
+  it("leaves an explicit draft id untouched", () => {
+    expect(
+      buildNewWorkspaceRoute({ serverId: "local", projectId: "project-1", draftId: "draft_abc" }),
+    ).toBe("/new?serverId=local&projectId=project-1&draftId=draft_abc");
+  });
+
+  it("omits the draft id until a project is picked", () => {
+    expect(buildNewWorkspaceRoute({ serverId: "local" })).not.toContain("draftId");
+    expect(buildNewWorkspaceRoute()).toBe("/new");
   });
 
   it("buildNewWorkspaceRoute carries a draft context id", () => {

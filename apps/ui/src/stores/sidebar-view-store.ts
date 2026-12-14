@@ -23,9 +23,14 @@ export const SIDEBAR_SORT_MODES: readonly SidebarSortMode[] = [
 ];
 export const DEFAULT_SIDEBAR_SORT_MODE: SidebarSortMode = "recent";
 
+/** Which subagents a parent lists: none, only those still working, or finished ones too. */
+export const SIDEBAR_SUBAGENTS_DISPLAYS = ["none", "active", "all"] as const;
+export type SidebarSubagentsDisplay = (typeof SIDEBAR_SUBAGENTS_DISPLAYS)[number];
+export const DEFAULT_SIDEBAR_SUBAGENTS_DISPLAY: SidebarSubagentsDisplay = "active";
+
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
-const SIDEBAR_VIEW_STORE_VERSION = 8;
+const SIDEBAR_VIEW_STORE_VERSION = 9;
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -80,9 +85,12 @@ interface SidebarViewStoreState {
   sortMode: SidebarSortMode;
   /** Flips the primary sort key only; tiebreaks stay ascending so the order stays stable. */
   sortReversed: boolean;
+  /** "active" by default: a parent lists only the subagents still working or waiting on you. */
+  subagentsDisplay: SidebarSubagentsDisplay;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setSortMode: (mode: SidebarSortMode) => void;
   toggleSortReversed: () => void;
+  setSubagentsDisplay: (display: SidebarSubagentsDisplay) => void;
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
   toggleProjectFilter: (viewKey: string) => void;
@@ -100,6 +108,7 @@ interface SidebarViewPersistedState {
   labelFilter: SidebarLabelFilter;
   sortMode: SidebarSortMode;
   sortReversed: boolean;
+  subagentsDisplay: SidebarSubagentsDisplay;
 }
 
 const PersistedSidebarSortModeSchema = z.enum(["recent", "created", "name", "status", "manual"]);
@@ -116,6 +125,10 @@ const SidebarViewPersistedStateSchema = z.strictObject({
   labelFilter: SidebarLabelFilterSchema.optional(),
   sortMode: PersistedSidebarSortModeSchema.optional(),
   sortReversed: z.boolean().optional(),
+  subagentsDisplay: z.enum(SIDEBAR_SUBAGENTS_DISPLAYS).optional(),
+  // COMPAT(sidebarSubagentsDisplay): written by v1.6.10-beta.7, before the three-way choice;
+  // read once into `subagentsDisplay`. Remove after 2027-02-28.
+  showFinishedSubagents: z.boolean().optional(),
   // Written by builds that briefly inferred a sort for upgraded state; read and ignored.
   sortMigrationPending: z.boolean().optional(),
 });
@@ -155,6 +168,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       ...defaultSort(),
+      subagentsDisplay: DEFAULT_SIDEBAR_SUBAGENTS_DISPLAY,
     };
   }
   const state = result.data;
@@ -167,6 +181,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       ...defaultSort(),
+      subagentsDisplay: DEFAULT_SIDEBAR_SUBAGENTS_DISPLAY,
     };
   }
 
@@ -180,7 +195,14 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
     // State saved before sorting existed has no sortMode and starts on the default.
     sortMode: state.sortMode ?? DEFAULT_SIDEBAR_SORT_MODE,
     sortReversed: state.sortReversed ?? false,
+    subagentsDisplay: readSubagentsDisplay(state),
   };
+}
+
+function readSubagentsDisplay(persistedState: SidebarViewStorageState): SidebarSubagentsDisplay {
+  if (persistedState.subagentsDisplay) return persistedState.subagentsDisplay;
+  if (persistedState.showFinishedSubagents === undefined) return DEFAULT_SIDEBAR_SUBAGENTS_DISPLAY;
+  return persistedState.showFinishedSubagents ? "all" : "active";
 }
 
 type PersistedSort = Pick<SidebarViewPersistedState, "sortMode" | "sortReversed">;
@@ -225,9 +247,11 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       ...defaultSort(),
+      subagentsDisplay: DEFAULT_SIDEBAR_SUBAGENTS_DISPLAY,
       setGroupMode: (mode) => set({ groupMode: mode }),
       setSortMode: (mode) => set({ sortMode: mode }),
       toggleSortReversed: () => set((state) => ({ sortReversed: !state.sortReversed })),
+      setSubagentsDisplay: (display) => set({ subagentsDisplay: display }),
       toggleHostFilter: (serverId) =>
         set((state) => ({
           hostFilters: toggleFilterEntry(state.hostFilters, serverId),
@@ -283,6 +307,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         labelFilter: state.labelFilter,
         sortMode: state.sortMode,
         sortReversed: state.sortReversed,
+        subagentsDisplay: state.subagentsDisplay,
       }),
       migrate: migrateSidebarViewState,
     },

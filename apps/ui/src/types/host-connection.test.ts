@@ -9,6 +9,7 @@ import {
   type HostConnection,
   type HostProfile,
 } from "./host-connection";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 
 function makeHost(serverId: string): HostProfile {
   return {
@@ -339,5 +340,18 @@ describe("resolveActiveHostServerId", () => {
         orderedHosts: [makeHost("srv_local"), makeHost("srv_remote")],
       }),
     ).toBe("srv_local");
+  });
+});
+
+describe("remote SSH daemon port", () => {
+  it("stores any port other than this build's default, so it is never re-guessed", () => {
+    const other = DEFAULT_SSH_DAEMON_PORT === 9999 ? 9989 : 9999;
+    expect(createRemoteSshHostConnection({ host: "box", daemonPort: other }).daemonPort).toBe(
+      other,
+    );
+    expect(
+      createRemoteSshHostConnection({ host: "box", daemonPort: DEFAULT_SSH_DAEMON_PORT })
+        .daemonPort,
+    ).toBeUndefined();
   });
 });

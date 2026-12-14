@@ -3,7 +3,13 @@ import { useTranslation } from "react-i18next";
 import { View, Text, Pressable } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useRouter } from "expo-router";
-import { FolderOpen, Inbox, Plug, Smartphone } from "lucide-react-native";
+import { FolderOpen, Inbox, Plug, Rocket, Smartphone, Terminal } from "lucide-react-native";
+import {
+  isDeployAddHostAvailable,
+  isRemoteSshAddHostAvailable,
+  isSshAddHostDesktopOnly,
+} from "@/components/add-host-method-modal";
+import { openAddHostFlow } from "@/hosts/add-host-flow";
 import { BrandLogo } from "@/components/icons/brand-logo";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
@@ -85,6 +91,12 @@ export function OpenProjectScreen() {
     });
   }, [chooseHost, router, t]);
 
+  const handleOpenRemoteSsh = useCallback(() => openAddHostFlow("remote-ssh"), []);
+  const handleOpenDeploy = useCallback(() => openAddHostFlow("deploy"), []);
+  // The web build lists the SSH tiles disabled: a browser cannot spawn `ssh`.
+  const sshDesktopOnly = isSshAddHostDesktopOnly();
+  const desktopOnlyReason = t("pairing.connectionMethods.desktopOnly");
+
   return (
     <View style={styles.container}>
       <MenuHeader borderless />
@@ -116,6 +128,34 @@ export function OpenProjectScreen() {
             onPress={handleOpenProviders}
             testID="open-project-setup-providers"
           />
+          {isRemoteSshAddHostAvailable() || sshDesktopOnly ? (
+            <HomeTile
+              icon={Terminal}
+              title={t("pairing.connectionMethods.remoteSsh.title")}
+              description={
+                sshDesktopOnly
+                  ? desktopOnlyReason
+                  : t("pairing.connectionMethods.remoteSsh.description")
+              }
+              onPress={handleOpenRemoteSsh}
+              disabled={sshDesktopOnly}
+              testID="open-project-remote-ssh"
+            />
+          ) : null}
+          {isDeployAddHostAvailable() || sshDesktopOnly ? (
+            <HomeTile
+              icon={Rocket}
+              title={t("pairing.connectionMethods.deploy.title")}
+              description={
+                sshDesktopOnly
+                  ? desktopOnlyReason
+                  : t("pairing.connectionMethods.deploy.description")
+              }
+              onPress={handleOpenDeploy}
+              disabled={sshDesktopOnly}
+              testID="open-project-deploy"
+            />
+          ) : null}
           {localServerId ? (
             <HomeTile
               icon={Smartphone}
@@ -151,9 +191,22 @@ interface HomeTileProps {
   onPress: () => void;
   testID?: string;
   accent?: boolean;
+  /** Listed but unavailable in this build; the description says why. */
+  disabled?: boolean;
 }
 
-function HomeTile({ icon: Icon, title, description, onPress, testID, accent }: HomeTileProps) {
+const DISABLED_STATE = { disabled: true } as const;
+const ENABLED_STATE = { disabled: false } as const;
+
+function HomeTile({
+  icon: Icon,
+  title,
+  description,
+  onPress,
+  testID,
+  accent,
+  disabled,
+}: HomeTileProps) {
   // useUnistyles is acceptable here: leaf component, off the hot path (home screen renders once).
   const { theme } = useUnistyles();
   const [hovered, setHovered] = useState(false);
@@ -165,15 +218,18 @@ function HomeTile({ icon: Icon, title, description, onPress, testID, accent }: H
   const pressableStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.tile,
-      hovered && styles.tileHovered,
-      pressed && styles.tilePressed,
+      !disabled && hovered && styles.tileHovered,
+      !disabled && pressed && styles.tilePressed,
+      disabled && styles.tileDisabled,
     ],
-    [hovered],
+    [hovered, disabled],
   );
 
   return (
     <Pressable
       onPress={onPress}
+      disabled={disabled}
+      accessibilityState={disabled ? DISABLED_STATE : ENABLED_STATE}
       onHoverIn={handleHoverIn}
       onHoverOut={handleHoverOut}
       testID={testID}
@@ -235,6 +291,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   tilePressed: {
     opacity: 0.85,
+  },
+  tileDisabled: {
+    opacity: 0.5,
   },
   tileText: {
     gap: theme.spacing[1],

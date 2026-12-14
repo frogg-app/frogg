@@ -1,3 +1,4 @@
+import { displayQuotedTitle } from "@/utils/quoted-title";
 import type { AgentSnapshotPayload } from "@frogg/protocol/messages";
 import type { AgentPermissionRequest } from "@frogg/protocol/agent-types";
 import { getParentAgentIdFromLabels } from "@frogg/protocol/agent-labels";
@@ -83,6 +84,9 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
           },
         }
       : {}),
+    ...(agent.sessionNotices && agent.sessionNotices.length > 0
+      ? { sessionNotices: agent.sessionNotices }
+      : {}),
     archivedAt: agent.archivedAt?.toISOString() ?? null,
   };
 }
@@ -122,7 +126,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     lastUsage: snapshot.lastUsage,
     lastUsageAt: snapshot.lastUsageAt ? new Date(snapshot.lastUsageAt) : null,
     lastError: snapshot.lastError ?? null,
-    title: snapshot.title ?? null,
+    title: displayQuotedTitle(snapshot.title ?? null),
     cwd: snapshot.cwd,
     workspaceId: snapshot.workspaceId,
     model: snapshot.model ?? null,
@@ -141,6 +145,8 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
           detectedAt: new Date(snapshot.autoResume.detectedAt),
         }
       : null,
+    // COMPAT(sessionNotices): older daemons omit the field.
+    sessionNotices: snapshot.sessionNotices ?? [],
     archivedAt,
     parentAgentId,
     labels: snapshot.labels,

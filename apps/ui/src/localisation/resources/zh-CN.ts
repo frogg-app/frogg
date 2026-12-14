@@ -144,6 +144,12 @@ export const zhCN: TranslationResources = {
     addLogToChat: "添加到聊天",
     addingLogToChat: "正在下载日志…",
     addLogToChatFailed: "无法附加日志：{{message}}",
+    viewLog: "查看日志",
+    hideLog: "隐藏日志",
+    loadingLog: "正在加载日志…",
+    logEmpty: "暂无输出",
+    logTruncated: "显示较长日志的末尾",
+    logFailed: "无法加载日志：{{message}}",
     unsupportedTitle: "请更新守护进程",
     unsupportedDescription: "此主机的守护进程版本过旧，无法显示 CI 运行。",
     errorTitle: "无法加载 CI",
@@ -167,6 +173,7 @@ export const zhCN: TranslationResources = {
     provider: {
       githubActions: "GitHub Actions",
       jenkins: "Jenkins",
+      local: "本地",
       other: "CI",
     },
     status: {
@@ -324,6 +331,18 @@ export const zhCN: TranslationResources = {
     },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
+      failure: {
+        title: "干净切换失败",
+        authExpired:
+          "{{provider}} 上 {{account}} 的登录已过期。请重新登录该账户，或使用其他账户撰写摘要。",
+        usageLimit:
+          "{{provider}} 上的 {{account}} 已达到使用上限。请使用其他账户撰写摘要，或稍后再试。",
+        openAccounts: "打开账户设置",
+        summariserLabel: "撰写摘要使用",
+        summariserPlaceholder: "选择账户",
+        noAlternatives: "没有其他已登录的账户可以撰写摘要。",
+        retry: "重试",
+      },
       action: "干净切换",
       pending: "正在总结...",
       progress: "正在总结对话，{{seconds}} 秒",
@@ -492,6 +511,18 @@ export const zhCN: TranslationResources = {
     },
   },
   agentStream: {
+    find: {
+      placeholder: "在会话中查找",
+      searching: "正在搜索…",
+      disconnected: "主机已离线",
+      failed: "搜索失败：{{message}}",
+      noResults: "无匹配项",
+      position: "第 {{current}} 项，共 {{total}} 项",
+      previous: "上一个匹配项",
+      next: "下一个匹配项",
+      close: "关闭查找",
+      jumpFailed: "无法显示该匹配项",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       title: "干净切换：新对话",
@@ -504,11 +535,39 @@ export const zhCN: TranslationResources = {
       cost: "摘要成本：输入 {{input}}，输出 {{output}}",
       costWithUsd: "摘要成本：输入 {{input}}，输出 {{output}}（{{usd}}）",
       fromContext: "替换了 {{tokens}} 上下文",
+      fromContextCold: "替换了 {{tokens}} 上下文(缓存已过期)",
+      fromContextWarm: "替换了 {{tokens}} 上下文(缓存仍有效)",
+      continuationCost: "在 {{model}} 上继续:缓存有效约 {{warm}} / 缓存失效约 {{cold}}",
+      cutCost: "清理:摘要 {{usd}}({{model}})",
+      cutCostNoModel: "清理:摘要 {{usd}}",
+      cutPreamble: "+ 首次读取 {{usd}}({{model}})",
+      compact: "上下文 {{tokens}} · 继续约 {{continue}},清理 {{cut}}",
+      compactNoCost: "已替换 {{tokens}} 上下文",
+      details: "详情",
+      copyTranscript: "复制对话记录路径",
+      transcriptCopied: "已复制对话记录路径",
     },
     empty: "开始和这个 Agent 对话...",
     scrollToBottom: "滚动到底部",
+    quoteReply: {
+      startSideChat: "开始旁聊",
+      sideChatFailed: "无法打开旁聊",
+      button: "回复",
+      accessibilityLabel: "引用所选文本回复",
+    },
+    contextMenu: {
+      copyAsMarkdown: "复制为 Markdown",
+    },
     historyLoadFailed: "无法加载智能体历史记录",
     messageCapped: "此消息已被截断（{{bytes}} 字节）。",
+    agentMessage: {
+      header: "消息来自",
+      unknownSender: "另一个会话",
+      expand: "显示完整消息",
+      collapse: "收起消息",
+      from: "来自 {{title}}（{{id}}）的消息",
+      fromUnnamed: "来自代理 {{id}} 的消息",
+    },
     permission: {
       plan: "Plan",
       required: "需要权限",
@@ -544,6 +603,9 @@ export const zhCN: TranslationResources = {
       lost: "与 {{serverLabel}} 的连接已断开",
       reconnecting: "正在重新连接 · 已离线 {{duration}}",
       reconnected: "已重新连接到 {{serverLabel}}",
+      notPaired: "未与 {{serverLabel}} 配对",
+      openHostSettingsHint: "打开此主机的设置",
+      pairAgain: "守护进程拒绝了此应用。请在此主机的设置中重新配对。",
       composerOffline: "守护进程离线。重新连接后即可发送。",
     },
     archived: {
@@ -591,6 +653,11 @@ export const zhCN: TranslationResources = {
       hostOffline: "Host 离线",
       runningAgent: "此 Agent 仍在运行。归档会停止该 Agent。",
       archive: "归档",
+      archivedAgent: "已归档的对话",
+      cannotDelete: "其提供方无法删除对话。",
+      delete: "删除",
+      unarchiveChecking: "正在检查其会话...",
+      unarchiveUnsupported: "此应用无法取消归档;请更新应用。",
     },
   },
   message: {
@@ -630,6 +697,10 @@ export const zhCN: TranslationResources = {
       textAttachment: "文本附件",
       text: "文本",
       file: "文件",
+    },
+    failedTurn: {
+      authTitle: "登录失败",
+      turnTitle: "回合失败",
     },
     speak: {
       header: "已朗读",
@@ -727,6 +798,7 @@ export const zhCN: TranslationResources = {
       scriptsAccessibility: "会话 scripts",
       copyPath: "复制路径",
       copySessionId: "复制会话 ID",
+      copyWorkspaceId: "复制工作区 ID",
       copyBranchName: "复制分支名称",
       copied: "已复制",
     },
@@ -1159,7 +1231,7 @@ export const zhCN: TranslationResources = {
           failedMergeFromBase: "从 base merge 失败",
         },
         archiveWarning: {
-          title: "归档「{{workspaceName}}」？",
+          title: "归档“{{workspaceName}}”？",
           confirm: "归档",
           cancel: "取消",
           consequence: "这会从侧边栏移除该会话。若要稍后恢复，请打开历史记录。",
@@ -1171,6 +1243,9 @@ export const zhCN: TranslationResources = {
           deletedLines: "删除 {{count}} 行",
           unpushedCommit: "{{count}} 个未 push 的 commit",
           unpushedCommits: "{{count}} 个未 push 的 commit",
+          inspectFailed: "无法检查此会话：{{error}}",
+          keptFolderInUse: "会话已归档，但其文件夹被保留：另一个会话仍在使用 {{path}}。",
+          keptFolderFailed: "会话已归档，但其文件夹无法移除：{{path}}。{{error}}",
         },
       },
       diff: {
@@ -1407,6 +1482,12 @@ export const zhCN: TranslationResources = {
         icon: "仅图标",
         none: "隐藏",
       },
+      subagents: {
+        label: "子代理",
+        none: "无",
+        active: "活动",
+        all: "全部",
+      },
       hostFilter: {
         label: "主机",
         all: "所有主机",
@@ -1475,12 +1556,25 @@ export const zhCN: TranslationResources = {
         openFolderFailed: "Couldn't open folder",
         remove: "移除 project",
         removing: "正在移除...",
+        delete: "删除项目",
+        deleting: "正在删除...",
       },
-      confirmations: {
-        removeTitle: "移除 project？",
-        removeMessage: "从侧边栏移除「{{projectName}}」？\n\n磁盘上的文件不会被更改。",
-        removeConfirm: "移除",
-        cancel: "取消",
+      delete: {
+        title: "删除项目“{{projectName}}”?",
+        message_one: "这会从本机永久删除该项目的会话及其对话历史,包括各提供方的副本。",
+        message_other:
+          "这会从本机永久删除该项目的 {{count}} 个会话及其对话历史,包括各提供方的副本。",
+        messageNoSessions: "这会从本机永久移除该项目。",
+        importedConversations_one: "同时删除 {{count}} 个导入的对话。",
+        importedConversations_other: "同时删除 {{count}} 个导入的对话。",
+        importedConversationsUnknown: "其导入的对话也会被删除。",
+        atRiskWorktrees_one: "{{count}} 个工作树包含仅存在于此处的工作;删除项目将丢失这些工作。",
+        atRiskWorktrees_other: "{{count}} 个工作树包含仅存在于此处的工作;删除项目将丢失这些工作。",
+        branchesKept: "会话的 git 分支会保留。",
+        confirm: "删除",
+        inspectFailed: "无法检查此项目:{{error}}",
+        blocked: "{{providers}} 无法删除对话。无法删除此项目。",
+        partial: "已删除 {{total}} 个会话中的 {{deleted}} 个,随后停止:{{error}} 项目已保留。",
       },
       toasts: {
         hostDisconnected: "Host 未连接",
@@ -1515,6 +1609,7 @@ export const zhCN: TranslationResources = {
         showLess: "收起",
         createWorkspaceFor: "为 {{projectName}} 新建会话",
         copySessionId: "复制会话 ID",
+        copyWorkspaceId: "复制工作区 ID",
         copyBranchName: "复制分支名称",
         rename: "重命名会话",
         pin: "置顶",
@@ -1522,8 +1617,45 @@ export const zhCN: TranslationResources = {
         archive: "归档",
         archiveWorkspace: "归档会话",
         hideFromSidebar: "从侧边栏隐藏",
+        markAsRead: "标记为已读",
+        markAsUnread: "标记为未读",
         archiving: "正在归档...",
         hiding: "正在隐藏...",
+        delete: "删除",
+      },
+      delete: {
+        checking: "正在检查将删除的内容...",
+        inspectFailed: "无法检查此会话:{{error}}",
+        blocked: "{{providers}} 无法删除对话。请改为归档此会话。",
+        title: "删除“{{workspaceName}}”?",
+        message_one: "这会永久删除此会话的对话,包括提供方的副本。",
+        message_other: "这会永久删除此会话的 {{count}} 个对话,包括各提供方的副本。",
+        worktreesToRemove: "要删除的 worktree(工作可能丢失):",
+        deleteBranchesOption: "删除分支",
+        listItem: "{{item}} — {{details}}",
+        worktreeMadeBy: "{{path}}(由“{{agent}}”创建)",
+        worktreeMadeByUntitled: "{{path}}(由智能体 {{id}} 创建)",
+        refusedWorktrees:
+          "未删除任何内容。你确认后,这些 worktree 中出现了工作:{{list}}。请再次删除以查看。",
+        attachedFiles_one: "还会删除 {{count}} 个其他地方未使用的附件。",
+        attachedFiles_other: "还会删除 {{count}} 个其他地方未使用的附件。",
+        cannotBeUndone: "此操作无法撤销。",
+        worktreesToKeep: "要保留的 worktree:",
+        branchesToKeep: "要保留的分支:",
+        branchesToDelete: "要删除的分支(可选):",
+        sessionFolder: "{{path}}(此会话的文件夹)",
+        usedBy: "仍被 {{users}} 使用",
+        branchOnlyCommits_one: "仅在此分支上的提交 {{count}} 个",
+        branchOnlyCommits_other: "仅在此分支上的提交 {{count}} 个",
+        branchNoOnlyCommits: "每个提交也在其他分支、标签或远程上",
+        branchCommitsUnknown: "无法统计提交",
+        deleteBranchesLoss_one: "将丢失 {{count}} 个不在任何其他分支、标签或远程上的提交。",
+        deleteBranchesLoss_other: "将丢失 {{count}} 个不在任何其他分支、标签或远程上的提交。",
+        deleteBranchesNoLoss: "不会丢失提交:每个提交也在其他分支、标签或远程上。",
+        deleteBranchesLossUnknown: "部分提交无法统计;不在其他分支、标签或远程上的提交将丢失。",
+        confirm: "删除",
+        partial: "已删除 {{total}} 个对话中的 {{deleted}} 个,随后停止:{{error}} 会话已保留。",
+        leftBehind: "已删除,但并非所有内容都能移除:{{details}}",
       },
       confirmations: {
         hideTitle: "隐藏会话？",
@@ -1538,6 +1670,10 @@ export const zhCN: TranslationResources = {
       },
       toasts: {
         sessionIdCopied: "会话 ID 已复制",
+        nothingToMarkRead: "没有可标记为已读的内容：此会话没有等待审阅",
+        nothingToMarkUnread: "没有可标记为未读的内容：此会话已是未读、正在工作或已失败",
+        markUnreadUnsupported: "此主机无法将会话标记为未读；请更新主机后使用",
+        workspaceIdCopied: "工作区 ID 已复制",
         branchNameCopied: "分支名称已复制",
         hostDisconnected: "Host 未连接",
         hideFailed: "隐藏会话失败",
@@ -1583,6 +1719,11 @@ export const zhCN: TranslationResources = {
     },
   },
   newWorkspace: {
+    progress: {
+      creatingWorktree: "正在创建工作树…",
+      creatingWorkspace: "正在准备工作区…",
+      startingAgent: "正在启动智能体…",
+    },
     title: "新建会话",
     create: "创建",
     isolation: {
@@ -2277,6 +2418,7 @@ export const zhCN: TranslationResources = {
   pairing: {
     connectionMethods: {
       title: "添加连接",
+      desktopOnly: "需要桌面应用。浏览器无法打开 SSH 连接。",
       direct: {
         title: "直接连接",
         description: "本地网络或 VPN。",
@@ -2347,11 +2489,35 @@ export const zhCN: TranslationResources = {
         invalidKeyFile: "请输入绝对路径或以 ~/ 开头的路径。",
         userRequired: "请输入 SSH 用户。",
       },
+      sshPassword: {
+        title: "需要 SSH 密码",
+        explain: "{{host}} 未接受此计算机的 SSH 密钥，但接受密码登录。",
+        rejected: "密码被拒绝，请重试。",
+        password: "SSH 密码",
+        privacy: "密码仅用于本次部署，并在应用退出前保存在内存中，不会被保存或显示在日志中。",
+        submit: "继续",
+      },
+      downloadAuth: {
+        title: "下载软件包需要凭据",
+        explain:
+          "{{origin}} 拒绝了守护进程软件包（HTTP {{status}}）。它可能位于私有注册表或仓库中。",
+        rejected: "该凭据被拒绝。请检查它是否有效并具有下方的权限范围。",
+        scope: "最小权限范围：{{scope}}",
+        createToken: "创建令牌",
+        token: "访问令牌",
+        username: "用户名（仅用于用户名/密码登录）",
+        privacy:
+          "令牌仅用于本次部署，并在应用退出前保存在内存中。它不会显示在日志或命令行中，安装完成后会从主机上删除。",
+        uploadHint: "或者让这台电脑下载软件包并通过 SSH 复制到主机；这样主机无需访问注册表。",
+        retry: "使用令牌重试",
+        upload: "在此下载并上传",
+      },
       errors: {
         ssh_failed: "无法通过 SSH 连接。{{detail}}",
         unsupported_platform:
           "不支持 {{detail}}。守护进程可在 Linux 和 macOS（x86_64 或 arm64）上运行。",
         install_failed: "安装失败。{{detail}}",
+        download_auth_required: "主机在没有凭据的情况下无法下载守护进程软件包。{{detail}}",
         harden_failed:
           "守护进程已安装，但无法关闭它对主机所在网络的信任，因此已停止配对。{{detail}}",
         pair_code_unavailable:
@@ -2378,6 +2544,9 @@ export const zhCN: TranslationResources = {
       },
       success: "已添加 {{name}}。",
       unverified: "守护进程未向本设备签发凭据，因此连接仅依赖 SSH 主机密钥，且无法从主机端吊销。",
+    },
+    localDaemon: {
+      title: "本机",
     },
     networkScan: {
       searching: "正在扫描…",
@@ -2471,6 +2640,8 @@ export const zhCN: TranslationResources = {
         hostNotFound: "未找到 host。请检查主机名后重试。",
         hostUnreachable: "Host 不可达。请检查网络和防火墙。",
         tlsError: "TLS 错误。只有 daemon 前方有 TLS terminator 时，直接连接才使用 SSL。",
+        passwordRequiredLocal:
+          "此 daemon 需要密码。要以已配对状态打开此 Web 客户端，请在应用的开发者设置中使用“打开 Web 界面”，或粘贴配对链接。",
         unableToConnect: "无法连接。请检查 host/port，并确认 daemon 可达。",
         details: "详情：{{detail}}",
       },
@@ -2711,6 +2882,16 @@ export const zhCN: TranslationResources = {
       },
     },
   },
+  sessionNotices: {
+    mcpUnavailable: {
+      title: "此会话中部分 MCP 服务器不可用",
+      dismiss: "关闭 MCP 服务器通知",
+      needsAuth: "{{server}} 需要登录：在终端中运行 `claude`，然后运行 /mcp",
+      failed: "{{server}} 连接失败",
+      failedWithError: "{{server}} 连接失败：{{error}}",
+      dropped: "{{server}} 已被具有相同 URL 的 claude.ai 连接器替换，其工具不可用",
+    },
+  },
   spokenAlerts: {
     notification: {
       title: "来自 {{name}} 的更新",
@@ -2765,6 +2946,10 @@ export const zhCN: TranslationResources = {
     },
   },
   rewind: {
+    failedMessage: {
+      retry: "重试：移出此消息并放回输入框",
+      remove: "移除：提供方从未收到此消息",
+    },
     tooltip: "回退到此消息",
     warning: "此操作无法撤销",
     actions: {
@@ -2799,13 +2984,32 @@ export const zhCN: TranslationResources = {
   menu: {
     backdrop: "菜单背景",
   },
+  sessionLinks: {
+    open: "打开 {{title}}",
+    kind: {
+      workspace: "工作区",
+      agent: "代理",
+      subagent: "子代理",
+    },
+    status: {
+      needsInput: "需要输入",
+      failed: "失败",
+      attention: "待审查",
+      running: "进行中",
+      done: "已完成",
+    },
+  },
   subagents: {
-    expandWorkspace: "展开 {{label}} 中的代理",
-    collapseWorkspace: "折叠 {{label}} 中的代理",
-    expand: "展开 {{label}} 的子代理",
-    collapse: "折叠 {{label}} 的子代理",
     offline: "离线 · 显示已保存的活动",
+    linked: "关联的子代理",
     loadFailedRetry: "无法加载子代理 · 重试",
+    group: {
+      summary: "{{group}} · {{total}}",
+      summaryAllRunning: "{{group}} · {{total}} 个运行中",
+      summaryRunning: "{{group}} · {{total}}（{{running}} 个运行中）",
+      expand: "显示 {{group}} 中的代理",
+      collapse: "隐藏 {{group}} 中的代理",
+    },
     activityFailedRetry: "无法加载活动 · 重试",
     title: "Subagent",
     pillLabelOne: "1 个 subagent",
@@ -2823,6 +3027,22 @@ export const zhCN: TranslationResources = {
     copySessionIdTooltip: "复制会话 ID",
     archiveAction: "归档 {{label}}",
     archiveTooltip: "归档 subagent",
+    deleteTooltip: "删除 subagent",
+    detachAgentTooltip: "分离 agent",
+    archiveAgentTooltip: "归档 agent",
+    deleteAgentTooltip: "删除 agent",
+    deleteConfirmTitle: "删除“{{label}}”?",
+    deleteConfirmTitleUnnamed: "删除此智能体?",
+    deleteConfirmMessage:
+      "这会停止该智能体,并从 “{{provider}}” 和 {{brandName}} 中永久删除其对话。",
+    deleteConfirm: "删除",
+    worktreeRisk: {
+      uncommittedChanges: "未提交的更改",
+      locked: "已锁定",
+      unreachableCommits: "不在任何分支上的提交",
+      unknownState: "状态未知",
+      other: "有丢失风险的工作",
+    },
     archiveFinishedAction: "归档已完成的 subagent",
     actionsMenu: "{{label}} 的操作",
     archiveFinishedRetry: "重试 ({{failed}}/{{total}})",
@@ -2835,8 +3055,14 @@ export const zhCN: TranslationResources = {
     file: {
       directoryMissing: "未找到会话目录。",
       loading: "正在加载文件...",
+      findPlaceholder: "在文档中查找",
       noPreview: "没有可用预览",
       binaryPreviewUnavailable: "二进制预览不可用",
+      linkTargetNotFound: "{{path}} 处没有文件或文件夹",
+      linkHeadingNotFound: "此文档中没有标题 #{{anchor}}",
+      linkCheckFailed: "无法检查 {{path}}：{{message}}",
+      linkUnsupported: "无法在此处打开此链接：{{href}}",
+      linkFolderOutsideSession: "{{path}} 位于此会话的文件夹之外，文件视图无法显示",
       tooLargeToDisplay: "此文件过大，无法显示",
       failedToLoad: "加载文件失败",
       failedToLoadPreview: "加载文件预览失败",
@@ -3177,6 +3403,17 @@ export const zhCN: TranslationResources = {
     },
     general: {
       title: "通用",
+      sessionRead: {
+        label: "将会话标记为已读",
+        description: "自动：会话在屏幕上显示达到下方的延迟时间后标记为已读。手动：由你自己标记。",
+        automatic: "自动",
+        manual: "手动",
+      },
+      sessionReadDelay: {
+        label: "已读延迟（秒）",
+        description: "会话需要显示多久才会被标记为已读。0 表示打开时立即标记。",
+        accessibilityLabel: "会话被标记为已读前的秒数",
+      },
       hiddenFolders: {
         label: "显示隐藏文件夹",
         description: "浏览文件夹时包含名称以点开头的文件夹",
@@ -3341,6 +3578,9 @@ export const zhCN: TranslationResources = {
         running: "正在端口 {{port}} 上运行",
         starting: "正在启动…",
         noCheckouts: "此主机的工作区中没有此仓库的源码检出。",
+        needsDeps: "缺少依赖:启动前请在此检出中运行 npm ci。",
+        noexec:
+          "位于 noexec 挂载点上,无法在此运行。请使用普通文件系统上的工作树(例如 {{worktrees}} 或 /tmp)。",
         launch: "启动",
       },
       betaApp: {
@@ -3424,6 +3664,8 @@ export const zhCN: TranslationResources = {
       title: "关于",
       appVersion: "应用版本",
       thisDevice: "此设备",
+      source: "源代码",
+      sourceOpen: "打开",
       connectedHosts: "已连接的 Host",
       updateHost: "更新",
       offline: "离线",
@@ -3611,6 +3853,7 @@ export const zhCN: TranslationResources = {
         toggleVoiceMode: "切换语音模式",
         startStopDictation: "开始/停止听写",
         interruptAgent: "中断 Agent",
+        findInSession: "在会话或文档中查找",
         sendMessage: "发送消息",
         queueMessage: "消息排队",
         muteUnmuteVoiceMode: "静音/取消静音语音模式",
@@ -3708,6 +3951,22 @@ export const zhCN: TranslationResources = {
         cleanConfirmTitle: "清理{{category}}？",
         cleanConfirmMessage: "这将永久删除主机上{{category}}中约 {{size}} 的数据。",
         cleanSuccess: "已清理{{category}}：释放 {{size}}（删除 {{count}} 项）。",
+        draftUploads: {
+          title: "未发送草稿占用的文件",
+          hint: "每台设备都会保留其未发送草稿占用的文件。不再连接的设备会一直保留，直到你将其释放。",
+          lastSeen: "上次在线 {{time}}",
+          files: "文件:{{count}}",
+          notReporting: "应用版本过旧，无法报告草稿",
+          thisDevice: "此设备上的草稿仍在使用",
+          release: "释放",
+          releaseConfirmTitle: "释放“{{device}}”的草稿占用的文件?",
+          releaseConfirmMessage:
+            "文件:{{count}}({{size}}):{{files}}。对话也在使用的文件会保留，其余将被永久删除。该设备上的草稿会失去这些附件。",
+          releaseSuccess: "已释放 {{device}}。已删除文件:{{count}}。",
+          releaseFailed: "无法释放 {{device}}:{{error}}",
+          unreadable:
+            "无法读取上传记录({{reason}}),因此不会删除任何文件。要恢复，请在主机上运行 `uploads rebuild --yes`。",
+        },
         cleanFailed: "无法清理{{category}}",
         unsupported: "此守护进程版本过旧，无法报告资源。",
         disconnected: "连接到该主机后可查看其资源。",
@@ -3845,12 +4104,12 @@ export const zhCN: TranslationResources = {
           docker: {
             label: "Docker",
             available: "可用",
-            container: "可用，存在 frogg-daemon 容器",
+            container: "可用，存在 {{serviceName}} 容器",
             missing: "不可用",
           },
           curlMissing: "主机上没有 curl；原生安装需要它来下载发布包。",
           noService: "没有用户服务管理器，守护进程在重启后不会自动启动。",
-          installDir: "原生安装位置：{{home}}/.local/share/frogg",
+          installDir: "原生安装位置：{{home}}/.local/share/{{brandId}}",
           failed: "无法检查主机。{{detail}}",
         },
         method: {
@@ -3865,7 +4124,7 @@ export const zhCN: TranslationResources = {
             "默认为 0.0.0.0，允许网络访问。如需仅通过 SSH 隧道或服务器本机访问，请使用 127.0.0.1。",
           version: "版本",
           versionHint:
-            "要安装的发布版本。默认为此应用的版本；该发布必须包含主机平台对应的守护进程包。",
+            "留空则安装本应用的版本（如已发布），否则安装最新版本。指定的版本必须包含适用于主机平台的守护进程包。",
         },
         actions: {
           deploy: "部署",
@@ -4172,6 +4431,8 @@ export const zhCN: TranslationResources = {
       addProvider: "添加 Provider",
       providerDetails: "{{name}} Provider 详情",
       enableProvider: "启用 {{name}}",
+      showHiddenProviders: "显示隐藏的提供商 ({{count}})",
+      hideHiddenProviders: "收起隐藏的提供商",
       unavailable: "连接到这个 Host 以查看 Providers",
       loading: "正在加载...",
       addErrorTitle: "无法添加 Provider",
@@ -4190,6 +4451,24 @@ export const zhCN: TranslationResources = {
       settingsModal: {
         dangerZoneTitle: "危险区域",
         uninstallTitle: "卸载提供方",
+        inlineLogin: {
+          hint: "登录时会在浏览器中打开 {{provider}} 的登录页面。请将页面给出的代码粘贴到这里。",
+          title: "登录 {{provider}}",
+          instructions: "在浏览器打开的页面中登录，然后将显示的代码粘贴到下方。",
+          openInBrowser: "在浏览器中打开",
+          copyLink: "复制链接",
+          linkCopied: "已复制链接",
+          codePlaceholder: "在此粘贴代码",
+          submit: "提交",
+          starting: "正在启动登录…",
+          checking: "正在向 {{provider}} 验证代码…",
+          signedIn: "已登录。",
+          signedInAs: "已以 {{account}} 身份登录。",
+          failed: "登录未完成。请重试，或在终端中登录。",
+          useTerminal: "在终端中登录",
+          showDetails: "显示详情",
+          hideDetails: "隐藏详情",
+        },
         account: {
           providerSignIn: "提供方登录",
           signedIn: "已登录",

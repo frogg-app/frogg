@@ -1,4 +1,5 @@
 import { useSidebarWorkspaceTarget } from "@/components/sidebar/agents/workspace-tree";
+import { sidebarLinkTargetStyles } from "@/components/sidebar/link-target-style";
 import {
   memo,
   useCallback,
@@ -39,14 +40,13 @@ import {
   CircleDot,
   CircleX,
 } from "lucide-react-native";
-import { useToast } from "@/contexts/toast-context";
 import { WorkspaceRenameModal } from "@/components/workspace-rename-modal";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { toWorktreeArchiveRisk } from "@/git/worktree-archive-warning";
 import type { ShortcutKey } from "@/utils/format-shortcut";
-import { useClearWorkspaceAttention } from "@/hooks/use-clear-workspace-attention";
+import { useWorkspaceReadActions } from "@/hooks/use-session-read-actions";
 import {
   SidebarWorkspaceRowFrame,
   SidebarWorkspaceRowContent,
@@ -585,7 +585,6 @@ function StatusWorkspaceRowWithMenu({
   dragHandleProps?: DraggableListDragHandleProps;
 }) {
   const { t } = useTranslation();
-  const toast = useToast();
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
   const isArchiving = workspace.archivingAt !== null || isHidingWorkspace;
@@ -617,7 +616,7 @@ function StatusWorkspaceRowWithMenu({
 
   const clipboard = useWorkspaceClipboardActions();
   const handleCopySessionId = useCallback(() => {
-    clipboard.copySessionId(workspace);
+    clipboard.copyWorkspaceId(workspace);
   }, [clipboard, workspace]);
 
   const handleCopyBranchName = useCallback(() => {
@@ -632,15 +631,10 @@ function StatusWorkspaceRowWithMenu({
   }, [onToggleWorkspacePin, workspace]);
   const onTogglePin = canPin ? handleTogglePin : undefined;
 
-  const { hasClearableAttention, clearAttention } = useClearWorkspaceAttention({
+  const { onMarkAsRead, onMarkAsUnread } = useWorkspaceReadActions({
     serverId: workspace.serverId,
     workspaceId: workspace.workspaceId,
   });
-  const handleMarkAsRead = useCallback(() => {
-    void clearAttention().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as read");
-    });
-  }, [clearAttention, toast]);
 
   return (
     <>
@@ -661,7 +655,8 @@ function StatusWorkspaceRowWithMenu({
         onCopySessionId={handleCopySessionId}
         onCopyBranchName={workspace.projectKind === "git" ? handleCopyBranchName : undefined}
         onRename={handleOpenRename}
-        onMarkAsRead={hasClearableAttention ? handleMarkAsRead : undefined}
+        onMarkAsRead={onMarkAsRead}
+        onMarkAsUnread={onMarkAsUnread}
         archiveShortcutKeys={null}
         isPinned={isPinned}
         onTogglePin={onTogglePin}
@@ -699,6 +694,7 @@ interface StatusWorkspaceRowInnerProps {
   onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
   archiveShortcutKeys?: ShortcutKey[][] | null;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -745,6 +741,7 @@ function StatusWorkspaceRowInnerContent({
   onCopyBranchName,
   onRename,
   onMarkAsRead,
+  onMarkAsUnread,
   archiveShortcutKeys,
   isPinned,
   onTogglePin,
@@ -796,15 +793,18 @@ function StatusWorkspaceRowInnerContent({
 
   return (
     <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
-      {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
+      {({ isHovered, isLinkTarget, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
         const showShortcut = showShortcutBadge && shortcutNumber !== null;
-        const workspaceRowStyle = getStatusWorkspaceRowStyle({
-          isPressed,
-          selected,
-          isHovered,
-          inStatusGroup,
-          isDragging,
-        });
+        const workspaceRowStyle = [
+          getStatusWorkspaceRowStyle({
+            isPressed,
+            selected,
+            isHovered,
+            inStatusGroup,
+            isDragging,
+          }),
+          isLinkTarget && sidebarLinkTargetStyles.row,
+        ];
         const backdrop = getSidebarRowBackdrop({ isDragging, isPressed, selected, isHovered });
         return (
           <View
@@ -826,6 +826,7 @@ function StatusWorkspaceRowInnerContent({
               onCopyBranchName={onCopyBranchName}
               onRename={onRename}
               onMarkAsRead={onMarkAsRead}
+              onMarkAsUnread={onMarkAsUnread}
               onArchive={onArchive}
               archiveLabel={archiveLabel}
               archiveStatus={archiveStatus}
@@ -857,6 +858,8 @@ function StatusWorkspaceRowInnerContent({
                 shortcutNumber={shortcutNumber}
                 showShortcutBadge={showShortcutBadge}
                 reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+                onMarkAsRead={onMarkAsRead}
+                onMarkAsUnread={onMarkAsUnread}
               >
                 <SidebarWorkspaceTrailingActions
                   workspace={workspace}
@@ -872,6 +875,7 @@ function StatusWorkspaceRowInnerContent({
                   onCopyBranchName={onCopyBranchName}
                   onRename={onRename}
                   onMarkAsRead={onMarkAsRead}
+                  onMarkAsUnread={onMarkAsUnread}
                   onArchive={onArchive}
                   archiveLabel={archiveLabel}
                   archiveStatus={archiveStatus}

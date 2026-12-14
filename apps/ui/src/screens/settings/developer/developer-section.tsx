@@ -1,3 +1,4 @@
+import { brand } from "@frogg/branding";
 import { useTranslation } from "react-i18next";
 import { SettingsGroup } from "@/screens/settings/settings-group";
 import { BetaAppCard } from "./beta-app-card";
@@ -25,7 +26,7 @@ export function DeveloperSection() {
         info={t("settings.developer.channels.beta.info")}
         testID="developer-channel-beta"
       >
-        <BetaAppCard />
+        {brand.distribution.updateMode === "disabled" ? null : <BetaAppCard />}
         <HostDeveloperLinksSection testID="developer-beta-daemon-links" />
       </SettingsGroup>
       <SettingsGroup

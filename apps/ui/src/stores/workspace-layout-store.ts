@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { z } from "zod";
 import type { JsonValue } from "@frogg/protocol/agent-types";
+import { CLIENT_STATE_STORE_VERSIONS } from "@frogg/protocol/client-state-migration";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import {
   defaultWorkspaceLayoutIds,
@@ -315,7 +316,8 @@ function firstPersistedWidth(widthByWorkspace: Record<string, number>): number |
 }
 
 const LEGACY_EXPLORER_SIDEBAR_REFERENCE_WIDTH = 1440;
-const WORKSPACE_LAYOUT_PERSIST_VERSION = 3;
+// Shared with the client state import, which carries this store between channels.
+const WORKSPACE_LAYOUT_PERSIST_VERSION = CLIENT_STATE_STORE_VERSIONS["workspace-layout-state"];
 
 function convertLegacyExplorerSidebarRatios(
   ratiosByWorkspace: Record<string, number>,

@@ -27,7 +27,10 @@ import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspac
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import type { HostProfile } from "@/types/host-connection";
-import { openExternalUrl } from "@/utils/open-external-url";
+import {
+  openPairedWebUrl,
+  type WebUiPairingTarget,
+} from "@/screens/settings/developer/open-web-ui-button";
 import { devBuildDotTones } from "./dev-builds/dev-build-dot";
 import {
   devBuildTone,
@@ -55,6 +58,18 @@ function invoke(client: DaemonClient, action: DevAction, cwd: string) {
     case "restartWeb":
       return client.rebuildDevDaemon("web", cwd);
   }
+}
+
+/** Opens a dev build's web app paired with its daemon, minted by the host that launched it. */
+function pairingOf(host: HostProfile, build: DaemonDevBuild, isSelf: boolean) {
+  if (!build.daemonPort) return null;
+  return {
+    host,
+    daemonPort: build.daemonPort,
+    anchorIsTarget: isSelf,
+    viaDevDaemonAnchor: true,
+    devBuildCwd: build.cwd,
+  } satisfies WebUiPairingTarget;
 }
 
 function webUrlOf(host: HostProfile, build: DaemonDevBuild): string | null {
@@ -267,7 +282,12 @@ function CurrentBuild({
         </DropdownMenuItem>
       ))}
       {webUrl ? (
-        <OpenItem url={webUrl} description={webUrl} testID="dev-menu-open-web">
+        <OpenItem
+          url={webUrl}
+          pairing={pairingOf(host, build, isSelf)}
+          description={webUrl}
+          testID="dev-menu-open-web"
+        >
           {t("devBar.openWeb")}
         </OpenItem>
       ) : null}
@@ -351,7 +371,7 @@ function OtherBuild({
   return (
     <>
       {webUrl ? (
-        <OpenItem url={webUrl} description={description}>
+        <OpenItem url={webUrl} pairing={pairingOf(host, build, false)} description={description}>
           {t("devBar.openNamed", { name: build.name })}
         </OpenItem>
       ) : null}
@@ -401,16 +421,18 @@ function ActionItem({
 
 function OpenItem({
   url,
+  pairing,
   description,
   testID,
   children,
 }: {
   url: string;
+  pairing: WebUiPairingTarget | null;
   description?: string;
   testID?: string;
   children: string;
 }) {
-  const handleSelect = useCallback(() => void openExternalUrl(url), [url]);
+  const handleSelect = useCallback(() => void openPairedWebUrl(url, pairing), [pairing, url]);
   return (
     <DropdownMenuItem testID={testID} description={description} onSelect={handleSelect}>
       {children}

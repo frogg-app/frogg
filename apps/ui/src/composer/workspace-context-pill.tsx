@@ -25,9 +25,21 @@ export function WorkspaceContextPills({
       value.workspaceKind === "worktree" || value.worktreeSlug
         ? value.projectRootPath
         : value.workspaceDirectory,
+    // The daemon omits gitRuntime entirely for a directory with no repository in it, and
+    // sends the object (with a possibly-null currentBranch) for every real checkout. That
+    // makes "no repository" distinguishable from "repository, branch not resolvable".
+    hasGitRuntime: value.gitRuntime != null,
+    isGitProject: value.projectKind === "git",
     branch: value.gitRuntime?.currentBranch ?? null,
   }));
   const directory = shortenPath(workspace?.directory || cwd);
+  // Hide the branch pill only where we positively know there is no repository. A workspace we
+  // have no snapshot for yet is unknown, not non-git, so it keeps the pill rather than
+  // flickering one in once git data lands.
+  const hasRepository = !workspace || workspace.hasGitRuntime || workspace.isGitProject;
+  // A repository whose branch will not resolve — detached HEAD, mid-clone, a bare "HEAD" —
+  // still has a branch slot worth showing; the placeholder says "checked out, name unknown",
+  // which is real information that hiding the pill would destroy.
   const branch = normalizeBranch(workspace?.branch) ?? "—";
 
   return (
@@ -43,17 +55,19 @@ export function WorkspaceContextPills({
           {directory}
         </Text>
       </View>
-      <View
-        accessible
-        accessibilityLabel={branch}
-        style={composerPillStyles.body}
-        testID="composer-workspace-branch"
-      >
-        <ThemedGitBranch size={14} uniProps={iconColor} />
-        <Text numberOfLines={1} style={composerPillStyles.label}>
-          {branch}
-        </Text>
-      </View>
+      {hasRepository ? (
+        <View
+          accessible
+          accessibilityLabel={branch}
+          style={composerPillStyles.body}
+          testID="composer-workspace-branch"
+        >
+          <ThemedGitBranch size={14} uniProps={iconColor} />
+          <Text numberOfLines={1} style={composerPillStyles.label}>
+            {branch}
+          </Text>
+        </View>
+      ) : null}
     </>
   );
 }

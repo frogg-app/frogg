@@ -28,11 +28,11 @@ export { resolveWorkspaceAccountAgent } from "./model";
  * why the fetching half is a separate component below.
  */
 export function SidebarWorkspaceAccountIndicator({ serverId }: { serverId: string }) {
-  const { roots, nodes } = useWorkspaceAgentTree();
+  const { roots, visible } = useWorkspaceAgentTree();
   const accountAgent = useMemo(() => resolveWorkspaceAccountAgent(roots), [roots]);
-  // `nodes` is exactly what the disclosure chevron renders rows for, so this hides the
+  // `visible` is exactly the rows the tree renders below the workspace, so this hides the
   // session-level account precisely when per-agent ones appear below it.
-  if (nodes.length > 0) return null;
+  if (visible.length > 0) return null;
   if (!accountAgent) return null;
   return (
     <SidebarAccountIndicator

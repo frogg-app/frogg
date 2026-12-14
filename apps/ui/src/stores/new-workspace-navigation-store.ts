@@ -56,6 +56,8 @@ interface NewWorkspaceNavigationState {
   ) => boolean;
   fail: (generation: string, message: string) => void;
   complete: (key: string, generation: string) => void;
+  /** Drops the draft at `key` if it is still `generation`; a newer draft there is kept. */
+  forget: (key: string, generation: string) => void;
   recordCreatedWorkspace: (
     generation: string,
     workspace: NonNullable<DraftSubmission["createdWorkspace"]>,
@@ -127,6 +129,12 @@ export const useNewWorkspaceNavigationStore = create<NewWorkspaceNavigationState
         [generation]: { ...(state.submissions[generation] ?? EMPTY_SUBMISSION), createdWorkspace },
       },
     })),
+  forget: (key, generation) =>
+    set((state) => {
+      if (state.drafts[key]?.generation !== generation) return state;
+      const { [key]: _removed, ...drafts } = state.drafts;
+      return { drafts };
+    }),
   complete: (key, generation) =>
     set((state) => {
       const submissions = {

@@ -147,6 +147,12 @@ export const ko: TranslationResources = {
     addLogToChat: "채팅에 추가",
     addingLogToChat: "로그 다운로드 중…",
     addLogToChatFailed: "로그를 첨부할 수 없습니다: {{message}}",
+    viewLog: "로그 보기",
+    hideLog: "로그 숨기기",
+    loadingLog: "로그 불러오는 중…",
+    logEmpty: "아직 출력이 없습니다",
+    logTruncated: "긴 로그의 끝부분을 표시합니다",
+    logFailed: "로그를 불러올 수 없습니다: {{message}}",
     unsupportedTitle: "데몬을 업데이트하세요",
     unsupportedDescription: "이 호스트의 데몬이 오래되어 CI 실행을 표시할 수 없습니다.",
     errorTitle: "CI를 불러오지 못했습니다",
@@ -170,6 +176,7 @@ export const ko: TranslationResources = {
     provider: {
       githubActions: "GitHub Actions",
       jenkins: "Jenkins",
+      local: "로컬",
       other: "CI",
     },
     status: {
@@ -327,6 +334,18 @@ export const ko: TranslationResources = {
     },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
+      failure: {
+        title: "클린 컷 실패",
+        authExpired:
+          "{{provider}}의 {{account}} 로그인이 만료되었습니다. 해당 계정에 다시 로그인하거나 다른 계정으로 요약을 작성하세요.",
+        usageLimit:
+          "{{provider}}의 {{account}}이(가) 사용 한도에 도달했습니다. 다른 계정으로 요약을 작성하거나 나중에 다시 시도하세요.",
+        openAccounts: "계정 설정 열기",
+        summariserLabel: "요약을 작성할 계정",
+        summariserPlaceholder: "계정 선택",
+        noAlternatives: "요약을 작성할 수 있는 다른 로그인된 계정이 없습니다.",
+        retry: "다시 시도",
+      },
       action: "클린 컷",
       pending: "요약 중...",
       progress: "대화 요약 중, {{seconds}}초",
@@ -496,6 +515,18 @@ export const ko: TranslationResources = {
     },
   },
   agentStream: {
+    find: {
+      placeholder: "세션에서 찾기",
+      searching: "검색 중…",
+      disconnected: "호스트가 오프라인입니다",
+      failed: "검색 실패: {{message}}",
+      noResults: "일치 항목 없음",
+      position: "{{current}} / {{total}}",
+      previous: "이전 일치 항목",
+      next: "다음 일치 항목",
+      close: "찾기 닫기",
+      jumpFailed: "해당 일치 항목을 표시할 수 없습니다",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       title: "클린 컷: 새 대화",
@@ -508,11 +539,39 @@ export const ko: TranslationResources = {
       cost: "요약 비용 입력 {{input}}, 출력 {{output}}",
       costWithUsd: "요약 비용 입력 {{input}}, 출력 {{output}} ({{usd}})",
       fromContext: "컨텍스트 {{tokens}} 대체",
+      fromContextCold: "컨텍스트 {{tokens}} 대체 (캐시 만료됨)",
+      fromContextWarm: "컨텍스트 {{tokens}} 대체 (캐시 유효)",
+      continuationCost: "{{model}}에서 계속: 캐시 유효 시 ~{{warm}} / 만료 시 ~{{cold}}",
+      cutCost: "컷: 요약 {{usd}} ({{model}})",
+      cutCostNoModel: "컷: 요약 {{usd}}",
+      cutPreamble: "+ 첫 읽기 {{usd}} ({{model}})",
+      compact: "컨텍스트 {{tokens}} · 계속 ~{{continue}} 대 컷 {{cut}}",
+      compactNoCost: "컨텍스트 {{tokens}} 대체됨",
+      details: "세부 정보",
+      copyTranscript: "대화 기록 경로 복사",
+      transcriptCopied: "대화 기록 경로를 복사했습니다",
     },
     empty: "이 에이전트와 대화를 시작하세요...",
     scrollToBottom: "맨 아래로 스크롤",
+    quoteReply: {
+      startSideChat: "사이드 채팅 시작",
+      sideChatFailed: "사이드 채팅을 열 수 없습니다",
+      button: "답장",
+      accessibilityLabel: "선택한 텍스트를 인용하여 답장",
+    },
+    contextMenu: {
+      copyAsMarkdown: "Markdown으로 복사",
+    },
     historyLoadFailed: "에이전트 기록을 로드할 수 없습니다.",
     messageCapped: "이 메시지는 길이 제한으로 잘렸습니다({{bytes}}바이트).",
+    agentMessage: {
+      header: "보낸 세션",
+      unknownSender: "다른 세션",
+      expand: "전체 메시지 보기",
+      collapse: "메시지 접기",
+      from: "{{title}}({{id}})의 메시지",
+      fromUnnamed: "에이전트 {{id}}의 메시지",
+    },
     permission: {
       plan: "계획",
       required: "권한 필요",
@@ -549,6 +608,9 @@ export const ko: TranslationResources = {
       lost: "{{serverLabel}} 연결이 끊어졌습니다",
       reconnecting: "다시 연결 중 · {{duration}} 동안 오프라인",
       reconnected: "{{serverLabel}}에 다시 연결되었습니다",
+      notPaired: "{{serverLabel}}와(과) 페어링되지 않았습니다",
+      openHostSettingsHint: "이 호스트의 설정을 엽니다",
+      pairAgain: "데몬이 이 앱을 거부했습니다. 이 호스트의 설정에서 다시 페어링하세요.",
       composerOffline: "데몬이 오프라인입니다. 다시 연결되면 보낼 수 있습니다.",
     },
     archived: {
@@ -596,6 +658,11 @@ export const ko: TranslationResources = {
       hostOffline: "호스트 오프라인",
       runningAgent: "이 에이전트는 아직 실행 중입니다. 보관하면 에이전트가 중지됩니다.",
       archive: "보관",
+      archivedAgent: "보관된 대화",
+      cannotDelete: "제공자가 대화를 삭제할 수 없습니다.",
+      delete: "삭제",
+      unarchiveChecking: "세션을 확인하는 중...",
+      unarchiveUnsupported: "이 앱에서는 보관을 취소할 수 없습니다. 앱을 업데이트하세요.",
     },
   },
   message: {
@@ -635,6 +702,10 @@ export const ko: TranslationResources = {
       textAttachment: "텍스트 첨부",
       text: "텍스트",
       file: "파일",
+    },
+    failedTurn: {
+      authTitle: "로그인 실패",
+      turnTitle: "턴 실패",
     },
     speak: {
       header: "말함",
@@ -732,6 +803,7 @@ export const ko: TranslationResources = {
       scriptsAccessibility: "세션 스크립트",
       copyPath: "경로 복사",
       copySessionId: "세션 ID 복사",
+      copyWorkspaceId: "워크스페이스 ID 복사",
       copyBranchName: "브랜치 이름 복사",
       copied: "복사됨",
     },
@@ -1178,7 +1250,7 @@ export const ko: TranslationResources = {
           failedMergeFromBase: "기준에서 병합하지 못했습니다",
         },
         archiveWarning: {
-          title: '"{{workspaceName}}"를 보관하시겠습니까?',
+          title: "“{{workspaceName}}”을(를) 보관하시겠습니까?",
           confirm: "보관",
           cancel: "취소",
           consequence: "세션이 사이드바에서 제거됩니다. 나중에 복원하려면 기록을 여세요.",
@@ -1190,6 +1262,10 @@ export const ko: TranslationResources = {
           deletedLines: "삭제된 줄 {{count}}개",
           unpushedCommit: "푸시되지 않은 커밋 {{count}}개",
           unpushedCommits: "푸시되지 않은 커밋 {{count}}개",
+          inspectFailed: "이 세션을 확인할 수 없습니다: {{error}}",
+          keptFolderInUse:
+            "세션은 보관되었지만 폴더는 유지되었습니다. 다른 세션이 아직 {{path}}을(를) 사용 중입니다.",
+          keptFolderFailed: "세션은 보관되었지만 폴더를 제거할 수 없었습니다: {{path}}. {{error}}",
         },
       },
       diff: {
@@ -1429,6 +1505,12 @@ export const ko: TranslationResources = {
         icon: "아이콘만",
         none: "숨김",
       },
+      subagents: {
+        label: "하위 에이전트",
+        none: "없음",
+        active: "활성",
+        all: "모두",
+      },
       hostFilter: {
         label: "호스트",
         all: "모든 호스트",
@@ -1498,13 +1580,29 @@ export const ko: TranslationResources = {
         openFolderFailed: "폴더를 열 수 없습니다.",
         remove: "프로젝트 제거",
         removing: "제거하는 중...",
+        delete: "프로젝트 삭제",
+        deleting: "삭제하는 중...",
       },
-      confirmations: {
-        removeTitle: "프로젝트를 제거할까요?",
-        removeMessage:
-          '"{{projectName}}"을(를) 사이드바에서 제거할까요?\n\n디스크의 파일은 변경되지 않습니다.',
-        removeConfirm: "제거",
-        cancel: "취소",
+      delete: {
+        title: "프로젝트 “{{projectName}}”을(를) 삭제할까요?",
+        message_one:
+          "이 프로젝트의 세션과 그 대화 기록을 각 제공자의 사본을 포함해 이 컴퓨터에서 영구적으로 삭제합니다.",
+        message_other:
+          "이 프로젝트의 세션 {{count}}개와 그 대화 기록을 각 제공자의 사본을 포함해 이 컴퓨터에서 영구적으로 삭제합니다.",
+        messageNoSessions: "이 프로젝트를 이 컴퓨터에서 영구적으로 제거합니다.",
+        importedConversations_one: "가져온 대화 {{count}}개도 삭제합니다.",
+        importedConversations_other: "가져온 대화 {{count}}개도 삭제합니다.",
+        importedConversationsUnknown: "가져온 대화도 함께 삭제됩니다.",
+        atRiskWorktrees_one:
+          "워크트리 {{count}}개에 다른 어디에도 없는 작업이 있어, 프로젝트를 삭제하면 사라집니다.",
+        atRiskWorktrees_other:
+          "워크트리 {{count}}개에 다른 어디에도 없는 작업이 있어, 프로젝트를 삭제하면 사라집니다.",
+        branchesKept: "세션의 git 브랜치는 유지됩니다.",
+        confirm: "삭제",
+        inspectFailed: "이 프로젝트를 확인할 수 없습니다: {{error}}",
+        blocked: "{{providers}}은(는) 대화를 삭제할 수 없습니다. 이 프로젝트는 삭제할 수 없습니다.",
+        partial:
+          "세션 {{total}}개 중 {{deleted}}개를 삭제한 뒤 중단했습니다: {{error}} 프로젝트는 유지되었습니다.",
       },
       toasts: {
         hostDisconnected: "호스트가 연결되어 있지 않습니다",
@@ -1539,6 +1637,7 @@ export const ko: TranslationResources = {
         showLess: "간략히 보기",
         createWorkspaceFor: "{{projectName}}을(를) 위한 새 세션 생성",
         copySessionId: "세션 ID 복사",
+        copyWorkspaceId: "워크스페이스 ID 복사",
         copyBranchName: "브랜치 이름 복사",
         rename: "세션 이름 변경",
         pin: "상단에 고정",
@@ -1546,8 +1645,49 @@ export const ko: TranslationResources = {
         archive: "보관",
         archiveWorkspace: "세션 보관",
         hideFromSidebar: "사이드바에서 숨기기",
+        markAsRead: "읽음으로 표시",
+        markAsUnread: "읽지 않음으로 표시",
         archiving: "보관하는 중...",
         hiding: "숨기는 중...",
+        delete: "삭제",
+      },
+      delete: {
+        checking: "삭제될 항목을 확인하는 중...",
+        inspectFailed: "이 세션을 확인할 수 없습니다: {{error}}",
+        blocked: "{{providers}}은(는) 대화를 삭제할 수 없습니다. 대신 이 세션을 보관하세요.",
+        title: "“{{workspaceName}}”을(를) 삭제할까요?",
+        message_one: "이 세션의 대화를 제공자의 사본까지 포함해 영구적으로 삭제합니다.",
+        message_other:
+          "이 세션의 대화 {{count}}개를 각 제공자의 사본까지 포함해 영구적으로 삭제합니다.",
+        worktreesToRemove: "삭제할 worktree(작업이 사라질 수 있음):",
+        deleteBranchesOption: "브랜치 삭제",
+        listItem: "{{item}} — {{details}}",
+        worktreeMadeBy: "{{path}} (“{{agent}}”이(가) 만듦)",
+        worktreeMadeByUntitled: "{{path}} (에이전트 {{id}}이(가) 만듦)",
+        refusedWorktrees:
+          "아무것도 삭제되지 않았습니다. 확인한 뒤 다음 worktree에 작업이 생겼습니다: {{list}}. 다시 삭제해 확인하세요.",
+        attachedFiles_one: "다른 곳에서 쓰지 않는 첨부 파일 {{count}}개도 삭제합니다.",
+        attachedFiles_other: "다른 곳에서 쓰지 않는 첨부 파일 {{count}}개도 삭제합니다.",
+        cannotBeUndone: "이 작업은 되돌릴 수 없습니다.",
+        worktreesToKeep: "유지할 worktree:",
+        branchesToKeep: "유지할 브랜치:",
+        branchesToDelete: "삭제할 브랜치(선택):",
+        sessionFolder: "{{path}} (이 세션의 폴더)",
+        usedBy: "{{users}}에서 아직 사용 중",
+        branchOnlyCommits_one: "이 브랜치에만 있는 커밋 {{count}}개",
+        branchOnlyCommits_other: "이 브랜치에만 있는 커밋 {{count}}개",
+        branchNoOnlyCommits: "모든 커밋이 다른 브랜치, 태그 또는 원격에도 있습니다",
+        branchCommitsUnknown: "커밋 수를 셀 수 없습니다",
+        deleteBranchesLoss_one: "다른 브랜치, 태그, 원격에 없는 커밋 {{count}}개가 사라집니다.",
+        deleteBranchesLoss_other: "다른 브랜치, 태그, 원격에 없는 커밋 {{count}}개가 사라집니다.",
+        deleteBranchesNoLoss:
+          "사라지는 커밋이 없습니다: 모두 다른 브랜치, 태그 또는 원격에도 있습니다.",
+        deleteBranchesLossUnknown:
+          "일부 커밋 수를 셀 수 없습니다. 다른 브랜치, 태그, 원격에 없는 커밋은 사라집니다.",
+        confirm: "삭제",
+        partial:
+          "대화 {{total}}개 중 {{deleted}}개를 삭제한 뒤 중단했습니다: {{error}} 세션은 유지되었습니다.",
+        leftBehind: "삭제했지만 일부는 제거하지 못했습니다: {{details}}",
       },
       confirmations: {
         hideTitle: "세션을 숨길까요?",
@@ -1563,6 +1703,12 @@ export const ko: TranslationResources = {
       },
       toasts: {
         sessionIdCopied: "세션 ID가 복사되었습니다",
+        nothingToMarkRead: "읽음으로 표시할 항목이 없습니다: 이 세션은 검토 대기 중이 아닙니다",
+        nothingToMarkUnread:
+          "읽지 않음으로 표시할 항목이 없습니다: 이 세션은 이미 읽지 않음이거나 작업 중이거나 실패했습니다",
+        markUnreadUnsupported:
+          "이 호스트는 세션을 읽지 않음으로 표시할 수 없습니다. 사용하려면 호스트를 업데이트하세요",
+        workspaceIdCopied: "워크스페이스 ID가 복사되었습니다",
         branchNameCopied: "브랜치 이름이 복사되었습니다",
         hostDisconnected: "호스트가 연결되어 있지 않습니다",
         hideFailed: "세션을 숨기지 못했습니다",
@@ -1609,6 +1755,11 @@ export const ko: TranslationResources = {
     },
   },
   newWorkspace: {
+    progress: {
+      creatingWorktree: "워크트리 생성 중…",
+      creatingWorkspace: "작업 공간 준비 중…",
+      startingAgent: "에이전트 시작 중…",
+    },
     title: "새 세션",
     create: "생성",
     isolation: {
@@ -2325,6 +2476,7 @@ export const ko: TranslationResources = {
   pairing: {
     connectionMethods: {
       title: "연결 추가",
+      desktopOnly: "데스크톱 앱이 필요합니다. 브라우저에서는 SSH 연결을 열 수 없습니다.",
       direct: {
         title: "직접 연결",
         description: "로컬 네트워크 또는 VPN.",
@@ -2397,11 +2549,38 @@ export const ko: TranslationResources = {
         invalidKeyFile: "절대 경로나 ~/로 시작하는 경로를 입력하세요.",
         userRequired: "SSH 사용자를 입력하세요.",
       },
+      sshPassword: {
+        title: "SSH 비밀번호 필요",
+        explain: "{{host}}이(가) 이 컴퓨터의 SSH 키를 받지 않았지만 비밀번호는 받습니다.",
+        rejected: "비밀번호가 거부되었습니다. 다시 시도하세요.",
+        password: "SSH 비밀번호",
+        privacy:
+          "비밀번호는 이번 배포에만 쓰이며 앱을 종료할 때까지 메모리에만 보관됩니다. 저장되거나 로그에 표시되지 않습니다.",
+        submit: "계속",
+      },
+      downloadAuth: {
+        title: "패키지 다운로드에 자격 증명이 필요합니다",
+        explain:
+          "{{origin}}에서 데몬 패키지를 거부했습니다(HTTP {{status}}). 비공개 레지스트리나 저장소에 있을 가능성이 높습니다.",
+        rejected: "해당 자격 증명이 거부되었습니다. 유효한지, 아래 범위가 있는지 확인하세요.",
+        scope: "최소 범위: {{scope}}",
+        createToken: "토큰 만들기",
+        token: "액세스 토큰",
+        username: "사용자 이름(사용자 이름/비밀번호 로그인에만 해당)",
+        privacy:
+          "토큰은 이번 배포에 사용되며 앱을 종료할 때까지 메모리에만 보관됩니다. 로그나 명령줄에 표시되지 않으며 설치 후 호스트에서 삭제됩니다.",
+        uploadHint:
+          "또는 이 컴퓨터가 패키지를 다운로드해 SSH로 호스트에 복사하게 할 수 있습니다. 그러면 호스트는 레지스트리에 접근할 필요가 없습니다.",
+        retry: "토큰으로 다시 시도",
+        upload: "여기서 다운로드 후 업로드",
+      },
       errors: {
         ssh_failed: "SSH로 연결하지 못했습니다. {{detail}}",
         unsupported_platform:
           "{{detail}}은(는) 지원되지 않습니다. 데몬은 Linux와 macOS(x86_64 또는 arm64)에서 실행됩니다.",
         install_failed: "설치에 실패했습니다. {{detail}}",
+        download_auth_required:
+          "호스트가 자격 증명 없이 데몬 패키지를 다운로드하지 못했습니다. {{detail}}",
         harden_failed:
           "데몬은 설치되었지만 호스트 자체 네트워크에 대한 신뢰를 해제하지 못해 페어링을 중단했습니다. {{detail}}",
         pair_code_unavailable:
@@ -2431,6 +2610,9 @@ export const ko: TranslationResources = {
       success: "{{name}}을(를) 추가했습니다.",
       unverified:
         "데몬이 이 기기에 자격 증명을 발급하지 않아 연결이 SSH 호스트 키에만 의존하며 호스트에서 취소할 수 없습니다.",
+    },
+    localDaemon: {
+      title: "이 컴퓨터",
     },
     networkScan: {
       searching: "검색 중…",
@@ -2526,6 +2708,8 @@ export const ko: TranslationResources = {
         hostNotFound: "호스트를 찾을 수 없습니다. 호스트 이름을 확인하고 다시 시도하세요.",
         hostUnreachable: "호스트에 연결할 수 없습니다. 네트워크와 방화벽을 확인하세요.",
         tlsError: "TLS 오류. 직접 연결은 데몬 앞에 TLS 종단 장치가 있을 때만 SSL을 사용합니다.",
+        passwordRequiredLocal:
+          "이 데몬은 비밀번호가 필요합니다. 이미 페어링된 상태로 이 웹 클라이언트를 열려면 앱의 개발자 설정에서 웹 UI 열기를 사용하거나 페어링 링크를 붙여 넣으세요.",
         unableToConnect: "연결할 수 없습니다. 호스트/포트와 데몬에 접근 가능한지 확인하세요.",
         details: "세부 정보: {{detail}}",
       },
@@ -2779,6 +2963,18 @@ export const ko: TranslationResources = {
       },
     },
   },
+  sessionNotices: {
+    mcpUnavailable: {
+      title: "이 세션에서 일부 MCP 서버를 사용할 수 없습니다",
+      dismiss: "MCP 서버 알림 닫기",
+      needsAuth:
+        "{{server}}에 로그인이 필요합니다: 터미널에서 `claude`를 실행한 다음 /mcp를 실행하세요",
+      failed: "{{server}}에 연결하지 못했습니다",
+      failedWithError: "{{server}}에 연결하지 못했습니다: {{error}}",
+      dropped:
+        "{{server}}이(가) 같은 URL의 claude.ai 커넥터로 대체되어 해당 도구를 사용할 수 없습니다",
+    },
+  },
   spokenAlerts: {
     notification: {
       title: "{{name}}의 새 소식",
@@ -2834,6 +3030,10 @@ export const ko: TranslationResources = {
     },
   },
   rewind: {
+    failedMessage: {
+      retry: "재시도: 이 메시지를 빼서 입력창에 다시 넣습니다",
+      remove: "제거: 제공자가 이 메시지를 받은 적이 없습니다",
+    },
     tooltip: "이 메시지로 되감기",
     warning: "이 작업은 되돌릴 수 없습니다",
     actions: {
@@ -2868,13 +3068,32 @@ export const ko: TranslationResources = {
   menu: {
     backdrop: "메뉴 배경",
   },
+  sessionLinks: {
+    open: "{{title}} 열기",
+    kind: {
+      workspace: "워크스페이스",
+      agent: "에이전트",
+      subagent: "하위 에이전트",
+    },
+    status: {
+      needsInput: "입력 필요",
+      failed: "실패",
+      attention: "검토 준비됨",
+      running: "작업 중",
+      done: "완료",
+    },
+  },
   subagents: {
-    expandWorkspace: "{{label}}의 에이전트 펼치기",
-    collapseWorkspace: "{{label}}의 에이전트 접기",
-    expand: "{{label}}의 하위 에이전트 펼치기",
-    collapse: "{{label}}의 하위 에이전트 접기",
     offline: "오프라인 · 저장된 활동 표시",
+    linked: "연결된 하위 에이전트",
     loadFailedRetry: "하위 에이전트를 불러오지 못했습니다 · 다시 시도",
+    group: {
+      summary: "{{group}} · {{total}}",
+      summaryAllRunning: "{{group}} · {{total}}개 실행 중",
+      summaryRunning: "{{group}} · {{total}} ({{running}}개 실행 중)",
+      expand: "{{group}} 에이전트 표시",
+      collapse: "{{group}} 에이전트 숨기기",
+    },
     activityFailedRetry: "활동을 불러오지 못했습니다 · 다시 시도",
     title: "하위 에이전트",
     pillLabelOne: "하위 에이전트 1개",
@@ -2892,6 +3111,22 @@ export const ko: TranslationResources = {
     copySessionIdTooltip: "세션 ID 복사",
     archiveAction: "{{label}} 보관",
     archiveTooltip: "서브에이전트 보관",
+    deleteTooltip: "서브에이전트 삭제",
+    detachAgentTooltip: "에이전트 분리",
+    archiveAgentTooltip: "에이전트 보관",
+    deleteAgentTooltip: "에이전트 삭제",
+    deleteConfirmTitle: "“{{label}}”을(를) 삭제할까요?",
+    deleteConfirmTitleUnnamed: "이 에이전트를 삭제할까요?",
+    deleteConfirmMessage:
+      "에이전트를 중지하고 “{{provider}}” 및 {{brandName}}에서 대화를 영구적으로 삭제합니다.",
+    deleteConfirm: "삭제",
+    worktreeRisk: {
+      uncommittedChanges: "커밋되지 않은 변경 사항",
+      locked: "잠김",
+      unreachableCommits: "어느 브랜치에도 없는 커밋",
+      unknownState: "알 수 없는 상태",
+      other: "손실 위험이 있는 작업",
+    },
     archiveFinishedAction: "완료된 하위 에이전트 보관",
     actionsMenu: "{{label}} 작업",
     archiveFinishedRetry: "다시 시도 ({{failed}}/{{total}})",
@@ -2904,8 +3139,15 @@ export const ko: TranslationResources = {
     file: {
       directoryMissing: "세션 디렉터리를 찾을 수 없습니다.",
       loading: "파일 불러오는 중...",
+      findPlaceholder: "문서에서 찾기",
       noPreview: "사용 가능한 미리보기가 없습니다",
       binaryPreviewUnavailable: "바이너리 미리보기를 사용할 수 없습니다",
+      linkTargetNotFound: "{{path}}에 파일이나 폴더가 없습니다",
+      linkHeadingNotFound: "이 문서에 #{{anchor}} 제목이 없습니다",
+      linkCheckFailed: "{{path}}을(를) 확인할 수 없습니다: {{message}}",
+      linkUnsupported: "이 링크는 여기에서 열 수 없습니다: {{href}}",
+      linkFolderOutsideSession:
+        "{{path}}은(는) 이 세션 폴더 밖에 있어 파일 보기에 표시할 수 없습니다",
       tooLargeToDisplay: "이 파일은 너무 커서 표시할 수 없습니다",
       failedToLoad: "파일을 불러오지 못했습니다",
       failedToLoadPreview: "파일 미리보기를 불러오지 못했습니다",
@@ -3252,6 +3494,19 @@ export const ko: TranslationResources = {
     },
     general: {
       title: "일반",
+      sessionRead: {
+        label: "세션 읽음 표시",
+        description:
+          "자동: 아래 지연 시간 동안 화면에 표시되면 세션을 읽음으로 표시합니다. 수동: 직접 표시합니다.",
+        automatic: "자동",
+        manual: "수동",
+      },
+      sessionReadDelay: {
+        label: "읽음 지연 시간(초)",
+        description:
+          "세션이 읽음으로 표시되기 전에 화면에 표시되어야 하는 시간입니다. 0이면 열 때 바로 표시합니다.",
+        accessibilityLabel: "세션이 읽음으로 표시되기까지의 초",
+      },
       hiddenFolders: {
         label: "숨김 폴더 표시",
         description: "폴더를 탐색할 때 이름이 점으로 시작하는 폴더를 포함합니다",
@@ -3420,6 +3675,9 @@ export const ko: TranslationResources = {
         running: "포트 {{port}}에서 실행 중",
         starting: "시작하는 중…",
         noCheckouts: "이 호스트의 워크스페이스 중 이 저장소의 소스 체크아웃이 없습니다.",
+        needsDeps: "의존성이 없습니다. 실행하기 전에 이 체크아웃에서 npm ci를 실행하세요.",
+        noexec:
+          "noexec 마운트에 있어 여기서 실행할 수 없습니다. 일반 파일 시스템의 워크트리(예: {{worktrees}} 또는 /tmp)를 사용하세요.",
         launch: "실행",
       },
       betaApp: {
@@ -3504,6 +3762,8 @@ export const ko: TranslationResources = {
       title: "정보",
       appVersion: "앱 버전",
       thisDevice: "이 기기",
+      source: "소스 코드",
+      sourceOpen: "열기",
       connectedHosts: "연결된 호스트",
       updateHost: "업데이트",
       offline: "오프라인",
@@ -3692,6 +3952,7 @@ export const ko: TranslationResources = {
         toggleVoiceMode: "음성 모드 토글",
         startStopDictation: "받아쓰기 시작/중지",
         interruptAgent: "에이전트 중단",
+        findInSession: "세션 또는 문서에서 찾기",
         sendMessage: "메시지 보내기",
         queueMessage: "메시지 대기열에 추가",
         muteUnmuteVoiceMode: "음성 모드 음소거/해제",
@@ -3790,6 +4051,22 @@ export const ko: TranslationResources = {
         cleanConfirmTitle: "{{category}}을(를) 정리할까요?",
         cleanConfirmMessage: "호스트의 {{category}}에서 약 {{size}}를 영구적으로 삭제합니다.",
         cleanSuccess: "{{category}} 정리 완료: {{size}} 확보 (항목 {{count}}개 삭제).",
+        draftUploads: {
+          title: "보내지 않은 초안이 보유한 파일",
+          hint: "각 기기는 보내지 않은 초안이 보유한 파일을 유지합니다. 더 이상 연결하지 않는 기기는 해제할 때까지 파일을 유지합니다.",
+          lastSeen: "마지막 접속 {{time}}",
+          files: "파일: {{count}}",
+          notReporting: "초안을 보고하지 못하는 오래된 앱",
+          thisDevice: "이 기기의 초안이 아직 사용 중",
+          release: "해제",
+          releaseConfirmTitle: '"{{device}}"의 초안이 보유한 파일을 해제할까요?',
+          releaseConfirmMessage:
+            "파일: {{count}} ({{size}}): {{files}}. 대화에서도 쓰는 파일은 유지되고 나머지는 영구 삭제됩니다. 해당 기기의 초안에서 이 첨부가 사라집니다.",
+          releaseSuccess: "{{device}}을(를) 해제했습니다. 삭제한 파일: {{count}}.",
+          releaseFailed: "{{device}}을(를) 해제하지 못했습니다: {{error}}",
+          unreadable:
+            "업로드 기록을 읽을 수 없어({{reason}}) 파일을 삭제하지 않습니다. 복구하려면 호스트에서 `uploads rebuild --yes`를 실행하세요.",
+        },
         cleanFailed: "{{category}}을(를) 정리할 수 없습니다",
         unsupported: "이 데몬은 너무 오래되어 리소스를 보고할 수 없습니다.",
         disconnected: "이 호스트에 연결하면 리소스를 볼 수 있습니다.",
@@ -3927,13 +4204,13 @@ export const ko: TranslationResources = {
           docker: {
             label: "Docker",
             available: "사용 가능",
-            container: "사용 가능, frogg-daemon 컨테이너 있음",
+            container: "사용 가능, {{serviceName}} 컨테이너 있음",
             missing: "사용 불가",
           },
           curlMissing:
             "호스트에 curl이 없습니다. 네이티브 설치는 번들을 내려받는 데 curl이 필요합니다.",
           noService: "사용자 서비스 관리자가 없으면 재부팅 후 데몬이 다시 시작되지 않습니다.",
-          installDir: "네이티브 설치 위치: {{home}}/.local/share/frogg",
+          installDir: "네이티브 설치 위치: {{home}}/.local/share/{{brandId}}",
           failed: "호스트를 확인할 수 없습니다. {{detail}}",
         },
         method: {
@@ -3948,7 +4225,7 @@ export const ko: TranslationResources = {
             "기본값은 네트워크 접속을 위한 0.0.0.0입니다. SSH 터널이나 서버 자체에서만 접속하려면 127.0.0.1을 사용하세요.",
           version: "버전",
           versionHint:
-            "설치할 릴리스입니다. 기본값은 이 앱의 버전이며, 릴리스에 호스트 플랫폼용 데몬 번들이 있어야 합니다.",
+            "비워 두면 게시된 경우 이 앱의 버전을, 아니면 최신 릴리스를 설치합니다. 지정한 릴리스에는 호스트 플랫폼용 데몬 번들이 있어야 합니다.",
         },
         actions: {
           deploy: "배포",
@@ -4261,6 +4538,8 @@ export const ko: TranslationResources = {
       addProvider: "프로바이더 추가",
       providerDetails: "{{name}} 프로바이더 세부 정보",
       enableProvider: "{{name}} 활성화",
+      showHiddenProviders: "숨겨진 공급자 표시 ({{count}})",
+      hideHiddenProviders: "숨겨진 공급자 숨기기",
       unavailable: "프로바이더를 보려면 이 호스트에 연결하세요",
       loading: "불러오는 중...",
       addErrorTitle: "프로바이더를 추가할 수 없습니다",
@@ -4280,6 +4559,25 @@ export const ko: TranslationResources = {
       settingsModal: {
         dangerZoneTitle: "위험 구역",
         uninstallTitle: "프로바이더 제거",
+        inlineLogin: {
+          hint: "로그인하면 브라우저에서 {{provider}} 로그인 페이지가 열립니다. 표시되는 코드를 여기에 붙여 넣으세요.",
+          title: "{{provider}}에 로그인",
+          instructions:
+            "브라우저에서 열린 페이지에서 로그인한 다음, 표시된 코드를 아래에 붙여 넣으세요.",
+          openInBrowser: "브라우저에서 열기",
+          copyLink: "링크 복사",
+          linkCopied: "링크를 복사했습니다",
+          codePlaceholder: "여기에 코드 붙여 넣기",
+          submit: "제출",
+          starting: "로그인을 시작하는 중…",
+          checking: "{{provider}}에서 코드를 확인하는 중…",
+          signedIn: "로그인했습니다.",
+          signedInAs: "{{account}}(으)로 로그인했습니다.",
+          failed: "로그인을 완료하지 못했습니다. 다시 시도하거나 터미널에서 로그인하세요.",
+          useTerminal: "터미널에서 로그인",
+          showDetails: "세부 정보 표시",
+          hideDetails: "세부 정보 숨기기",
+        },
         account: {
           providerSignIn: "프로바이더 로그인",
           signedIn: "로그인됨",

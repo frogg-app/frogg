@@ -28,6 +28,7 @@ import { Switch } from "@/components/ui/switch";
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSessionStore } from "@/stores/session-store";
+import { DraftUploadDevicesCard } from "./draft-upload-devices-card";
 import {
   HOST_METRICS_POLL_MS,
   STORAGE_ALERT_MAX_GIB,
@@ -80,6 +81,7 @@ export function HostResourcesPage({ serverId }: { serverId: string }) {
       >
         <HostMetricsCard serverId={serverId} />
         <OwnedStorageCard serverId={serverId} />
+        <DraftUploadDevicesCard serverId={serverId} />
       </SettingsSection>
       <StorageAlertSettings serverId={serverId} />
     </View>

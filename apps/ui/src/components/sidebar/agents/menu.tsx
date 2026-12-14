@@ -2,13 +2,27 @@ import { useCallback, useMemo, type ComponentProps, type PropsWithChildren } fro
 import { useTranslation } from "react-i18next";
 import { type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Archive, Hash, MoreVertical, Unlink } from "lucide-react-native";
+import {
+  Archive,
+  CircleCheck,
+  CircleDot,
+  Hash,
+  MoreVertical,
+  Trash2,
+  Unlink,
+} from "lucide-react-native";
 import * as Clipboard from "expo-clipboard";
 import { toSessionId, toSubagentSessionId } from "@frogg/protocol/session-id";
 import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
+import { useAgentReadActions } from "@/hooks/use-session-read-actions";
 import { useSessionStore } from "@/stores/session-store";
-import { useArchiveSubagent, useDetachSubagent, type SubagentRow } from "@/subagents";
+import {
+  useArchiveSubagent,
+  useDeleteAgent,
+  useDetachSubagent,
+  type SubagentRow,
+} from "@/subagents";
 import type { Theme } from "@/styles/theme";
 import {
   DropdownMenu,
@@ -25,10 +39,20 @@ const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
 const ThemedHash = withUnistyles(Hash);
+const ThemedTrash = withUnistyles(Trash2);
+const ThemedCircleCheck = withUnistyles(CircleCheck);
+const ThemedCircleDot = withUnistyles(CircleDot);
 
 const sessionIdLeadingIcon = <ThemedHash size={14} uniProps={foregroundMutedColorMapping} />;
 const detachLeadingIcon = <ThemedUnlink size={14} uniProps={foregroundMutedColorMapping} />;
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
+const deleteLeadingIcon = <ThemedTrash size={14} uniProps={foregroundMutedColorMapping} />;
+const markAsReadLeadingIcon = (
+  <ThemedCircleCheck size={14} uniProps={foregroundMutedColorMapping} />
+);
+const markAsUnreadLeadingIcon = (
+  <ThemedCircleDot size={14} uniProps={foregroundMutedColorMapping} />
+);
 
 function renderTriggerIcon({ hovered }: { hovered?: boolean }) {
   return (
@@ -42,10 +66,10 @@ function renderTriggerIcon({ hovered }: { hovered?: boolean }) {
 /**
  * The kebab on a sidebar agent row — the same trigger, in the same column, as the one on the
  * session rows above it, carrying the actions the composer's subagent track already offers:
- * copy the session ID, detach, archive.
+ * copy the session ID, detach, archive, and delete where the agent's provider has a real delete.
  *
  * A provider-reported subagent is not an agent the daemon owns, so it can be identified but
- * not detached or archived; its menu is the copy action alone rather than no menu at all.
+ * not detached, archived or deleted; its menu is the copy action alone rather than no menu at all.
  */
 function useSidebarAgentActions({ serverId, row }: { serverId: string; row: SubagentRow }) {
   const { t } = useTranslation();
@@ -74,12 +98,26 @@ function useSidebarAgentActions({ serverId, row }: { serverId: string; row: Suba
   const onArchive = useCallback(() => {
     archiveSubagent(row.id);
   }, [archiveSubagent, row.id]);
+  const onDelete = useDeleteAgent({
+    serverId,
+    agentId: row.id,
+    provider: row.provider,
+    title: row.title,
+  });
+  const { onMarkAsRead, onMarkAsUnread } = useAgentReadActions({
+    serverId,
+    agentId: row.id,
+  });
+  const isOwnAgent = row.kind === "frogg";
   return {
     onCopySessionId,
+    onMarkAsRead: isOwnAgent ? onMarkAsRead : undefined,
+    onMarkAsUnread: isOwnAgent ? onMarkAsUnread : undefined,
     onDetach,
     onArchive,
+    onDelete,
     canDetach,
-    isOwnAgent: row.kind === "frogg",
+    isOwnAgent,
   };
 }
 
@@ -91,16 +129,25 @@ function SidebarAgentMenuItems({
   row,
   surface,
   onCopySessionId,
+  onMarkAsRead,
+  onMarkAsUnread,
   onDetach,
   onArchive,
+  onDelete,
   canDetach,
   isOwnAgent,
+  isSubagent,
 }: {
   row: SubagentRow;
+  /** False for a session's top-level agent rows, whose actions must not say "subagent". */
+  isSubagent: boolean;
   surface: "kebab" | "context";
   onCopySessionId: () => void;
+  onMarkAsRead: (() => void) | undefined;
+  onMarkAsUnread: (() => void) | undefined;
   onDetach: () => void;
   onArchive: () => void;
+  onDelete: (() => void) | null;
   canDetach: boolean;
   isOwnAgent: boolean;
 }) {
@@ -115,13 +162,31 @@ function SidebarAgentMenuItems({
       >
         {t("sidebar.workspace.actions.copySessionId")}
       </MenuItem>
+      {onMarkAsRead ? (
+        <MenuItem
+          testID={`${prefix}-mark-as-read-${row.id}`}
+          leading={markAsReadLeadingIcon}
+          onSelect={onMarkAsRead}
+        >
+          {t("sidebar.workspace.actions.markAsRead")}
+        </MenuItem>
+      ) : null}
+      {onMarkAsUnread ? (
+        <MenuItem
+          testID={`${prefix}-mark-as-unread-${row.id}`}
+          leading={markAsUnreadLeadingIcon}
+          onSelect={onMarkAsUnread}
+        >
+          {t("sidebar.workspace.actions.markAsUnread")}
+        </MenuItem>
+      ) : null}
       {isOwnAgent && canDetach ? (
         <MenuItem
           testID={`${prefix}-detach-${row.id}`}
           leading={detachLeadingIcon}
           onSelect={onDetach}
         >
-          {t("subagents.detachTooltip")}
+          {t(isSubagent ? "subagents.detachTooltip" : "subagents.detachAgentTooltip")}
         </MenuItem>
       ) : null}
       {isOwnAgent ? (
@@ -130,7 +195,16 @@ function SidebarAgentMenuItems({
           leading={archiveLeadingIcon}
           onSelect={onArchive}
         >
-          {t("subagents.archiveTooltip")}
+          {t(isSubagent ? "subagents.archiveTooltip" : "subagents.archiveAgentTooltip")}
+        </MenuItem>
+      ) : null}
+      {isOwnAgent && onDelete ? (
+        <MenuItem
+          testID={`${prefix}-delete-${row.id}`}
+          leading={deleteLeadingIcon}
+          onSelect={onDelete}
+        >
+          {t(isSubagent ? "subagents.deleteTooltip" : "subagents.deleteAgentTooltip")}
         </MenuItem>
       ) : null}
     </>
@@ -140,12 +214,14 @@ function SidebarAgentMenuItems({
 export function SidebarAgentMenu({
   serverId,
   row,
+  isSubagent,
   label,
   open,
   onOpenChange,
 }: {
   serverId: string;
   row: SubagentRow;
+  isSubagent: boolean;
   label: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -164,7 +240,7 @@ export function SidebarAgentMenu({
         {renderTriggerIcon}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" width={260} sheetTitle={label}>
-        <SidebarAgentMenuItems row={row} surface="kebab" {...actions} />
+        <SidebarAgentMenuItems row={row} isSubagent={isSubagent} surface="kebab" {...actions} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -179,6 +255,7 @@ export function SidebarAgentContextMenu({
   children,
   serverId,
   row,
+  isSubagent,
   open,
   onOpenChange,
   ...triggerProps
@@ -186,6 +263,7 @@ export function SidebarAgentContextMenu({
   Omit<ComponentProps<typeof ContextMenuTrigger>, "children" | "enabledOnMobile"> & {
     serverId: string;
     row: SubagentRow;
+    isSubagent: boolean;
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
   }
@@ -197,7 +275,7 @@ export function SidebarAgentContextMenu({
         {children}
       </ContextMenuTrigger>
       <ContextMenuContent align="start" width={260} testID={`sidebar-agent-context-menu-${row.id}`}>
-        <SidebarAgentMenuItems row={row} surface="context" {...actions} />
+        <SidebarAgentMenuItems row={row} isSubagent={isSubagent} surface="context" {...actions} />
       </ContextMenuContent>
     </ContextMenu>
   );

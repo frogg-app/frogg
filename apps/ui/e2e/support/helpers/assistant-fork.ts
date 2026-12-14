@@ -16,7 +16,10 @@ interface ForkContextResponsePayload {
 function readSessionMessage(message: WebSocketMessage): SessionMessage | null {
   if (typeof message !== "string") return null;
   try {
-    const envelope = JSON.parse(message) as { type?: unknown; message?: SessionMessage };
+    const envelope = JSON.parse(message) as {
+      type?: unknown;
+      message?: SessionMessage;
+    };
     return envelope.type === "session" ? (envelope.message ?? null) : envelope;
   } catch {
     return null;
@@ -100,15 +103,28 @@ export async function forkMostRecentAssistantTurnToNewWorkspace(page: Page): Pro
   await page.getByRole("menuitem", { name: "Fork in a new session" }).click();
 }
 
-export async function expectChatHistoryAttachment(page: Page): Promise<void> {
-  const attachment = page.getByRole("button", { name: "Open chat history attachment" }).first();
-  await expect(attachment).toBeVisible({ timeout: 30_000 });
-  await expect(attachment).toContainText("Chat history");
+/**
+ * A fork reads as continuing the source conversation: the draft previews the
+ * forked messages and the chat history context is sent without a pill.
+ */
+export async function expectForkedConversation(page: Page, text?: string): Promise<void> {
+  const preview = page.getByTestId("fork-draft-preview");
+  await expect(preview).toBeVisible({ timeout: 30_000 });
+  await expect(preview.getByTestId("user-message").first()).toBeVisible({
+    timeout: 30_000,
+  });
+  if (text) {
+    await expect(preview).toContainText(text, { timeout: 30_000 });
+  }
+  await expect(page.getByTestId("composer-chat-history-attachment-pill")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Open chat history attachment" })).toHaveCount(0);
 }
 
 export async function expectLiveAssistantText(page: Page, text: string): Promise<void> {
   await expect(inFlightTurn(page)).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("assistant-message").last()).toContainText(text, {
+  // Retained hidden tab panels (such as the fork's) also render assistant rows.
+  const visibleMessages = page.getByTestId("assistant-message").filter({ visible: true });
+  await expect(visibleMessages.last()).toContainText(text, {
     timeout: 60_000,
   });
 }

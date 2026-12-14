@@ -23,6 +23,12 @@ export interface ProbeOptions {
   onError?: (target: ProbeTarget, message: string) => void;
 }
 
+/** IPv6 literals need brackets in a URL and in a stored `host:port` endpoint. */
+export function formatProbeHost(ip: string): string {
+  if (!ip.includes(":") || ip.startsWith("[")) return ip;
+  return `[${ip}]`;
+}
+
 function readString(record: Record<string, unknown>, key: string): string | null {
   const value = record[key];
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
@@ -117,8 +123,9 @@ export async function probeDaemon(
     timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
     signal: options.signal,
   };
-  const base = `http://${target.ip}:${target.port}`;
-  const endpoint = `${target.ip}:${target.port}`;
+  const host = formatProbeHost(target.ip);
+  const base = `http://${host}:${target.port}`;
+  const endpoint = `${host}:${target.port}`;
 
   const identityResponse = await fetchJson(`${base}/api/identity`, transport);
   if (options.signal?.aborted) return null;

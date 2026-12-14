@@ -42,6 +42,15 @@ function countMatchingEnglishStrings(resource: unknown): number {
     .length;
 }
 
+/** Injected by i18next.ts as defaultVariables; a locale may place or omit them freely. */
+const BRAND_PLACEHOLDERS = new Set([
+  "{{brandName}}",
+  "{{brandFullName}}",
+  "{{cliName}}",
+  "{{brandId}}",
+  "{{serviceName}}",
+]);
+
 function findInterpolationMismatches(resource: unknown): string[] {
   const interpolationPattern = /\{\{[^}]+\}\}/g;
   const englishStrings = flattenStrings(en);
@@ -49,17 +58,11 @@ function findInterpolationMismatches(resource: unknown): string[] {
   return Object.entries(englishStrings).flatMap(([key, value]) => {
     const expected = [...value.matchAll(interpolationPattern)]
       .map((match) => match[0])
-      .filter(
-        (placeholder) =>
-          !["{{brandName}}", "{{brandFullName}}", "{{cliName}}"].includes(placeholder),
-      )
+      .filter((placeholder) => !BRAND_PLACEHOLDERS.has(placeholder))
       .sort();
     const actual = [...(localeStrings[key] ?? "").matchAll(interpolationPattern)]
       .map((match) => match[0])
-      .filter(
-        (placeholder) =>
-          !["{{brandName}}", "{{brandFullName}}", "{{cliName}}"].includes(placeholder),
-      )
+      .filter((placeholder) => !BRAND_PLACEHOLDERS.has(placeholder))
       .sort();
     return expected.join("|") === actual.join("|")
       ? []
@@ -157,6 +160,17 @@ describe("translation resources", () => {
     expect(findInterpolationMismatches(ptBR)).toEqual([]);
     expect(findInterpolationMismatches(ru)).toEqual([]);
     expect(findInterpolationMismatches(zhCN)).toEqual([]);
+  });
+
+  it("derives install names from the brand in every language", () => {
+    for (const resource of [ar, en, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      const probe = resource.settings.host.sshDeploy.probe;
+      expect(probe.installDir).toContain("/.local/share/{{brandId}}");
+      expect(probe.docker.container).toContain("{{serviceName}}");
+      for (const value of [probe.installDir, probe.docker.container]) {
+        expect(value).not.toMatch(/frogg/i);
+      }
+    }
   });
 
   it("keeps reported Spanish settings and scripts labels clean", () => {
@@ -338,7 +352,7 @@ describe("translation resources", () => {
   });
 
   it("includes sidebar and workspace creation keys for the Batch 4C migration", () => {
-    expect(en.sidebar.project.confirmations.removeTitle).toBe("Remove project?");
+    expect(en.sidebar.project.delete.title).toBe('Delete project "{{projectName}}"?');
     expect(en.sidebar.project.toasts.updateHostToRemove).toBe(
       "Update the host to remove projects.",
     );

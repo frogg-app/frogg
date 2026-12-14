@@ -15,6 +15,15 @@ vi.mock("@/network-scan/local-addresses", () => ({
   reverseLookupHostname: async () => null,
 }));
 vi.mock("@/network-scan/probe", () => ({ probeDaemon: mocks.probe }));
+// This suite is about the scan itself, so it must not inherit the ambient
+// brand's `discovery.networkScan`: a brand that ships scanning disabled renders
+// no scan section at all and every assertion below would fail for the wrong
+// reason. `network-servers-list.discovery.test.tsx` covers the disabled case.
+vi.mock("@/network-scan/discovery", () => ({ isNetworkScanEnabled: true }));
+// This suite is about the network scan; the always-on local check has its own.
+vi.mock("@/network-scan/use-local-daemon", () => ({
+  useLocalDaemon: () => ({ status: "absent", server: null, recheck: vi.fn() }),
+}));
 vi.mock("@/network-scan/subnets", () => ({
   resolveCandidateSubnets: () => ["10.0.0"],
   buildProbeTargets: () => [

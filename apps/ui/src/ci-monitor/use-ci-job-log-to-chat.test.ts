@@ -26,3 +26,11 @@ describe("isJobLogAttachable", () => {
     expect(isJobLogAttachable(job("jenkins:job:1", "success"))).toBe(false);
   });
 });
+
+describe("isJobLogAttachable for local jobs", () => {
+  it("offers a local job's log while it runs, on a daemon with local runs", () => {
+    expect(isJobLogAttachable(job("local:job:1", "running"), { localRuns: true })).toBe(true);
+    expect(isJobLogAttachable(job("local:job:1", "failure"), { localRuns: true })).toBe(true);
+    expect(isJobLogAttachable(job("local:job:1", "success"))).toBe(false);
+  });
+});

@@ -8,6 +8,7 @@ import { useSyncExternalStore, useMemo } from "react";
 import AsyncStorage from "@/storage/brand-storage";
 import equal from "fast-deep-equal/es6";
 import {
+  DAEMON_AUTH_RATE_LIMITED_REASON,
   DaemonClient,
   type DaemonClientConfig,
   type DaemonClientErrorInfo,
@@ -50,7 +51,7 @@ import { readLocalNetworkHints } from "@/network-scan/local-addresses";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
 import { DEFAULT_DAEMON_PORT } from "@/constants/daemon-port";
-import { connectToDaemon } from "@/utils/test-daemon-connection";
+import { connectToDaemon, DaemonConnectionTestError } from "@/utils/test-daemon-connection";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedJson, readValidatedString } from "@/storage/validated-storage";
@@ -297,7 +298,7 @@ type HostRuntimeConnectionMachineEvent =
       lastError: string | null;
       lastErrorInfo?: DaemonClientErrorInfo | null;
     }
-  | { type: "connect_failed"; message: string }
+  | { type: "connect_failed"; message: string; errorInfo?: DaemonClientErrorInfo | null }
   | { type: "no_connections" }
   | { type: "stopped" };
 
@@ -399,6 +400,7 @@ function nextConnectionMachineState(input: {
       activeConnectionId: failed.id,
       activeConnection: failed.connection,
       message: event.message,
+      errorInfo: event.errorInfo ?? null,
     };
   }
 
@@ -525,6 +527,20 @@ function probeIntervalForConnection(
   return PROBE_MAX_BACKOFF_MS;
 }
 
+function connectionPassword(connection: HostConnection): string | undefined {
+  return connection.type === "directTcp" || connection.type === "remoteSsh"
+    ? connection.password
+    : undefined;
+}
+
+function isRateLimitedProbeError(error: unknown): boolean {
+  if (!(error instanceof DaemonConnectionTestError)) return false;
+  return (
+    error.reason === DAEMON_AUTH_RATE_LIMITED_REASON ||
+    error.lastError === DAEMON_AUTH_RATE_LIMITED_REASON
+  );
+}
+
 function createDefaultDeps(): HostRuntimeControllerDeps {
   const browserHostAvailable =
     typeof getDesktopHost()?.browser?.executeAutomationCommand === "function";
@@ -539,6 +555,8 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
   const appCapabilities = {
     [CLIENT_CAPS.selectiveAgentTimeline]: true,
     [CLIENT_CAPS.timelineReplacementInvalidation]: true,
+    [CLIENT_CAPS.hiddenProviders]: true,
+    [CLIENT_CAPS.sessionNotices]: true,
     ...browserAutomationCapabilities,
   };
 
@@ -647,6 +665,12 @@ export class HostRuntimeController {
   private host: HostProfile;
   private deps: HostRuntimeControllerDeps;
   private onReconcileServerId: ((oldId: string, newId: string) => void) | null;
+  /**
+   * Stored credentials a probe presented and the daemon rejected, by connection. Probes stop
+   * presenting that value (it would count against the daemon's failure limiter) but it is not
+   * deleted: the probe cannot tell our daemon from another one answering at the same address.
+   */
+  private rejectedProbeCredentialByConnectionId = new Map<string, string>();
   private connectionMachineState: HostRuntimeConnectionMachineState;
   private connectionEpoch = 0;
   private snapshot: HostRuntimeSnapshot;
@@ -658,6 +682,10 @@ export class HostRuntimeController {
   private started = false;
   private connectionFirstSeenAt = new Map<string, number>();
   private connectionLastProbedAt = new Map<string, number>();
+  private probeRefusalByConnectionId = new Map<
+    string,
+    Extract<DaemonClientErrorInfo, { code: "pairing_required" }>
+  >();
   private switchCandidateConnectionId: string | null = null;
   private switchCandidateHitCount = 0;
   private clientIdPromise: Promise<string> | null = null;
@@ -755,8 +783,17 @@ export class HostRuntimeController {
   async updateHost(host: HostProfile): Promise<void> {
     const activeConnectionId = this.snapshot.activeConnectionId;
     const previousActiveConnection = findConnectionById(this.host, activeConnectionId);
+    const previousHost = this.host;
     this.host = host;
     this.trackConnectionFirstSeen();
+    // A changed connection (a new credential after pairing, a dropped stale one) is probed on the
+    // next cycle instead of waiting out its interval.
+    for (const connection of host.connections) {
+      const previous = findConnectionById(previousHost, connection.id);
+      if (previous && !equal(previous, connection)) {
+        this.connectionLastProbedAt.delete(connection.id);
+      }
+    }
     const nextActiveConnection = findConnectionById(this.host, activeConnectionId);
     if (
       activeConnectionId &&
@@ -900,6 +937,8 @@ export class HostRuntimeController {
       this.updateSnapshot({ probeByConnectionId: new Map(probeByConnectionId) });
     };
 
+    const acceptedThisCycle = new Set<string>();
+
     const maybeActivateFirstAvailable = async (
       connectionId: string,
       client: DaemonClient,
@@ -941,6 +980,8 @@ export class HostRuntimeController {
             connectionId: nextConnectionId,
             expectedProbeVersion: requestVersion,
           });
+        } else {
+          this.reportProbeRefusal();
         }
         return;
       }
@@ -962,6 +1003,22 @@ export class HostRuntimeController {
       }
 
       if (!activeProbe || activeProbe.status !== "available") {
+        return;
+      }
+
+      // The active client stopped retrying when the daemon refused it. A probe of it has since
+      // been accepted in this cycle with nothing changed in this app, so connect again instead of
+      // staying refused. An older "available" result predates the refusal and does not count.
+      const state = this.connectionMachineState;
+      if (
+        state.tag === "error" &&
+        state.errorInfo?.code === "pairing_required" &&
+        acceptedThisCycle.has(currentActiveConnectionId)
+      ) {
+        await this.switchToConnection({
+          connectionId: currentActiveConnectionId,
+          expectedProbeVersion: requestVersion,
+        });
         return;
       }
 
@@ -1018,6 +1075,8 @@ export class HostRuntimeController {
       };
 
       for (const connection of connectionsToProbe) {
+        const probeConnection = this.withoutRejectedProbeCredential(connection);
+        const sentPassword = connectionPassword(probeConnection);
         void (async () => {
           let connectedClient: DaemonClient | null = null;
           let shouldCloseClient = false;
@@ -1037,7 +1096,7 @@ export class HostRuntimeController {
                 brand: serverBrand,
               } = await this.deps.connectToDaemon({
                 host: this.host,
-                connection,
+                connection: probeConnection,
               });
               if (serverId !== this.host.serverId) {
                 if (
@@ -1059,6 +1118,7 @@ export class HostRuntimeController {
               shouldCloseClient = true;
             }
 
+            this.probeRefusalByConnectionId.delete(connection.id);
             if (!this.isCurrentProbeRequest(requestVersion)) {
               return;
             }
@@ -1090,9 +1150,11 @@ export class HostRuntimeController {
               status: "available",
               latencyMs: rttMs,
             });
+            acceptedThisCycle.add(connection.id);
             publishProbeState();
-          } catch {
+          } catch (error) {
             if (this.isCurrentProbeRequest(requestVersion)) {
+              this.trackProbeRefusal(connection.id, error, sentPassword);
               probeByConnectionId.set(connection.id, {
                 status: "unavailable",
                 latencyMs: null,
@@ -1107,6 +1169,72 @@ export class HostRuntimeController {
           }
         })();
       }
+    });
+  }
+
+  private withoutRejectedProbeCredential(connection: HostConnection): HostConnection {
+    const rejected = this.rejectedProbeCredentialByConnectionId.get(connection.id);
+    if (rejected === undefined || connectionPassword(connection) !== rejected) return connection;
+    const stripped = withoutConnectionCredential(
+      { ...this.host, connections: [connection] },
+      connection.id,
+    );
+    return stripped?.connections[0] ?? connection;
+  }
+
+  private trackProbeRefusal(
+    connectionId: string,
+    error: unknown,
+    sentPassword: string | undefined,
+  ): void {
+    const info = error instanceof DaemonConnectionTestError ? error.lastErrorInfo : null;
+    if (info?.code === "pairing_required") {
+      this.probeRefusalByConnectionId.set(connectionId, info);
+      // Remember the value this probe sent, not what the connection holds now: a credential
+      // saved while the probe was in flight has not been tried yet and does not match it.
+      if (info.credentialRejected && sentPassword !== undefined) {
+        this.rejectedProbeCredentialByConnectionId.set(connectionId, sentPassword);
+      }
+      return;
+    }
+    // A rate-limited answer says nothing about whether the daemon would accept this app: an
+    // earlier refusal stands until a probe is answered on its merits.
+    if (isRateLimitedProbeError(error)) {
+      return;
+    }
+    this.probeRefusalByConnectionId.delete(connectionId);
+  }
+
+  /**
+   * No connection could be activated. A host that has never been online has no active client to
+   * report why, so a daemon that refuses this app's credential would sit in "connecting" forever:
+   * surface the probe's `pairing_required` instead. Once no probe is refused any more, the stale
+   * refusal gives way to the plain failure.
+   */
+  private reportProbeRefusal(): void {
+    const refusal =
+      this.host.connections
+        .map((connection) => this.probeRefusalByConnectionId.get(connection.id))
+        .find((info) => info !== undefined) ?? null;
+    const state = this.connectionMachineState;
+    if (refusal) {
+      this.applyConnectionEvent({
+        type: "connect_failed",
+        message: refusal.reason,
+        errorInfo: refusal,
+      });
+    } else if (
+      state.tag === "error" &&
+      state.activeConnectionId === null &&
+      state.errorInfo?.code === "pairing_required"
+    ) {
+      this.applyConnectionEvent({ type: "connect_failed", message: "Unable to connect" });
+    } else {
+      return;
+    }
+    this.updateSnapshot({
+      ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
+      ...this.buildAgentDirectoryStatusPatch(),
     });
   }
 
@@ -1351,9 +1479,12 @@ export class HostRuntimeController {
         return;
       }
       const message = toErrorMessage(error);
+      // A refused client reports `pairing_required` through its status before `connect()`
+      // rejects; this failure is the same refusal and must not erase why.
       this.applyConnectionEvent({
         type: "connect_failed",
         message,
+        errorInfo: client.lastErrorInfo,
       });
       this.updateSnapshot({
         ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
@@ -2183,6 +2314,14 @@ export class HostRuntimeStore {
     this.hosts = hosts;
     this.syncHosts(hosts, options);
     this.emitHostList();
+  }
+
+  /**
+   * Writes the host registry now. Upserts persist without waiting; a caller
+   * that exits right after pairing (`--redeem`) awaits this instead.
+   */
+  async flushHostRegistry(): Promise<void> {
+    await this.persistHosts();
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {

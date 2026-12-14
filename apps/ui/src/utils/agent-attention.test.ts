@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Agent } from "@/stores/session-store";
-import { pickAttentionAgent, shouldClearAgentAttention } from "@/utils/agent-attention";
+import {
+  canMarkAgentRead,
+  canMarkAgentUnread,
+  pickAttentionAgent,
+  pickWorkspaceUnreadAgentId,
+  resolveAutoReadDelayMs,
+  shouldClearAgentAttention,
+} from "@/utils/agent-attention";
 
 function createAgent(input: Partial<Agent> & Pick<Agent, "id">): Agent {
   const { id, ...rest } = input;
@@ -93,53 +100,34 @@ describe("shouldClearAgentAttention", () => {
       }),
     ).toBe(false);
   });
+});
 
-  it("returns false for focus entry when clear was deferred while already focused", () => {
-    expect(
-      shouldClearAgentAttention({
-        agentId: "agent-1",
-        isConnected: true,
-        requiresAttention: true,
-        attentionReason: "finished",
-        trigger: "focus-entry",
-        hasDeferredFocusEntryClear: true,
-      }),
-    ).toBe(false);
+describe("resolveAutoReadDelayMs", () => {
+  const base = {
+    mode: "automatic" as const,
+    delaySeconds: 5,
+    isActivelyViewed: true,
+    isUnreadHeld: false,
+  };
+
+  it("waits the read delay while the agent is in view", () => {
+    expect(resolveAutoReadDelayMs(base)).toBe(5000);
   });
 
-  it("returns true for explicit follow-up entrypoints after deferred focus clear", () => {
-    expect(
-      shouldClearAgentAttention({
-        agentId: "agent-1",
-        isConnected: true,
-        requiresAttention: true,
-        attentionReason: "finished",
-        trigger: "input-focus",
-        hasDeferredFocusEntryClear: true,
-      }),
-    ).toBe(true);
+  it("marks read at once with a zero delay", () => {
+    expect(resolveAutoReadDelayMs({ ...base, delaySeconds: 0 })).toBe(0);
+  });
 
-    expect(
-      shouldClearAgentAttention({
-        agentId: "agent-1",
-        isConnected: true,
-        requiresAttention: true,
-        attentionReason: "finished",
-        trigger: "prompt-send",
-        hasDeferredFocusEntryClear: true,
-      }),
-    ).toBe(true);
+  it("never marks read in manual mode", () => {
+    expect(resolveAutoReadDelayMs({ ...base, mode: "manual" })).toBeNull();
+  });
 
-    expect(
-      shouldClearAgentAttention({
-        agentId: "agent-1",
-        isConnected: true,
-        requiresAttention: true,
-        attentionReason: "finished",
-        trigger: "agent-blur",
-        hasDeferredFocusEntryClear: true,
-      }),
-    ).toBe(true);
+  it("does not mark read when the agent is out of view", () => {
+    expect(resolveAutoReadDelayMs({ ...base, isActivelyViewed: false })).toBeNull();
+  });
+
+  it("does not undo a mark-as-unread made while the agent was in view", () => {
+    expect(resolveAutoReadDelayMs({ ...base, isUnreadHeld: true })).toBeNull();
   });
 });
 
@@ -265,5 +253,92 @@ describe("pickAttentionAgent", () => {
         }),
       ]),
     ).toBe("error-agent");
+  });
+});
+
+describe("read actions", () => {
+  it("marks read only an agent waiting for review, not one waiting for an answer", () => {
+    expect(
+      canMarkAgentRead(
+        createAgent({
+          id: "a",
+          requiresAttention: true,
+          attentionReason: "finished",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      canMarkAgentRead(
+        createAgent({
+          id: "a",
+          requiresAttention: true,
+          attentionReason: "permission",
+        }),
+      ),
+    ).toBe(false);
+    expect(canMarkAgentRead(createAgent({ id: "a" }))).toBe(false);
+  });
+
+  it("marks unread only a settled, read, unarchived agent", () => {
+    expect(canMarkAgentUnread(createAgent({ id: "a" }))).toBe(true);
+    expect(canMarkAgentUnread(createAgent({ id: "a", status: "closed" }))).toBe(true);
+    expect(canMarkAgentUnread(createAgent({ id: "a", status: "running" }))).toBe(false);
+    expect(canMarkAgentUnread(createAgent({ id: "a", status: "error" }))).toBe(false);
+    expect(
+      canMarkAgentUnread(createAgent({ id: "a", archivedAt: new Date("2026-01-02T00:00:00Z") })),
+    ).toBe(false);
+    expect(
+      canMarkAgentUnread(
+        createAgent({
+          id: "a",
+          requiresAttention: true,
+          attentionReason: "finished",
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("puts back the session's most recently active top-level agent", () => {
+    const older = createAgent({
+      id: "older",
+      workspaceId: "ws",
+      lastActivityAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    const newer = createAgent({
+      id: "newer",
+      workspaceId: "ws",
+      lastActivityAt: new Date("2026-01-02T00:00:00Z"),
+    });
+    const child = createAgent({
+      id: "child",
+      workspaceId: "ws",
+      parentAgentId: "newer",
+      lastActivityAt: new Date("2026-01-03T00:00:00Z"),
+    });
+    const elsewhere = createAgent({
+      id: "elsewhere",
+      workspaceId: "other",
+      lastActivityAt: new Date("2026-01-04T00:00:00Z"),
+    });
+    expect(pickWorkspaceUnreadAgentId([older, newer, child, elsewhere], "ws")).toBe("newer");
+  });
+
+  it("treats a subagent whose parent lives in another session as that session's own", () => {
+    const delegated = createAgent({
+      id: "delegated",
+      workspaceId: "ws",
+      parentAgentId: "parent",
+    });
+    const parent = createAgent({ id: "parent", workspaceId: "other" });
+    expect(pickWorkspaceUnreadAgentId([parent, delegated], "ws")).toBe("delegated");
+  });
+
+  it("finds nothing to mark unread in a session with no settled agent", () => {
+    const running = createAgent({
+      id: "running",
+      workspaceId: "ws",
+      status: "running",
+    });
+    expect(pickWorkspaceUnreadAgentId([running], "ws")).toBeNull();
   });
 });

@@ -398,6 +398,14 @@ export function HostSettingsPage({
       <DaemonConflictWarning serverId={serverId} />
       <ConnectionsSection host={host} />
 
+      {/* A build without updates has no Updates section; its other cards live here. */}
+      {brand.distribution.updateMode === "disabled" ? (
+        <>
+          {isLocalDaemon ? <LocalDaemonSection /> : null}
+          <HostSshDeploySection host={host} />
+        </>
+      ) : null}
+
       <RemoveHostSection host={host} isLocalDaemon={isLocalDaemon} onRemoved={onHostRemoved} />
     </View>
   );

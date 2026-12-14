@@ -88,7 +88,7 @@ function selectNodeContents(element: Element): Selection {
 }
 
 function copiedMarkdown(selection: Selection): string | null {
-  return createAssistantSelectionClipboardContent(selection)?.plainText ?? null;
+  return createAssistantSelectionClipboardContent(selection)?.markdown ?? null;
 }
 
 afterEach(() => {
@@ -121,7 +121,7 @@ describe("assistant selection copy ranges", () => {
   it("preserves all structure when the complete assistant message is selected", () => {
     const message = mountFixture();
     const content = createAssistantSelectionClipboardContent(selectNodeContents(message));
-    expect(content?.plainText).toBe(
+    expect(content?.markdown).toBe(
       [
         "Prefix **bold text** and `inline code` suffix.",
         "",
@@ -150,7 +150,7 @@ describe("assistant selection copy ranges", () => {
       const content = createAssistantSelectionClipboardContent(
         selectText(element, range[0], range[1]),
       );
-      expect(content?.plainText).toBe(expected);
+      expect(content?.markdown).toBe(expected);
       expect(content?.html).not.toContain(forbiddenHtml);
     },
   );
@@ -164,7 +164,7 @@ describe("assistant selection copy ranges", () => {
       const content = createAssistantSelectionClipboardContent(
         selectText(element, 0, textNode(element).length),
       );
-      expect(content?.plainText).toBe("bold text");
+      expect(content?.markdown).toBe("bold text");
       expect(content?.html).not.toContain(`<${tag}>`);
     },
   );
@@ -175,7 +175,7 @@ describe("assistant selection copy ranges", () => {
     const content = createAssistantSelectionClipboardContent(
       selectText(element, 0, textNode(element).length),
     );
-    expect(content?.plainText).toBe("inline code");
+    expect(content?.markdown).toBe("inline code");
     expect(content?.html).not.toContain("<code>");
   });
 
@@ -192,7 +192,7 @@ describe("assistant selection copy ranges", () => {
     const content = createAssistantSelectionClipboardContent(
       selectText(itemText, 0, textNode(itemText).length),
     );
-    expect(content?.plainText).toBe("First bullet text");
+    expect(content?.markdown).toBe("First bullet text");
     expect(content?.html).toContain("<p>First bullet text</p>");
     expect(content?.html).not.toContain("<li>");
   });
@@ -211,7 +211,7 @@ describe("assistant selection copy ranges", () => {
     const content = createAssistantSelectionClipboardContent(
       selectRange(marker, 0, itemText, textNode(itemText).length),
     );
-    expect(content?.plainText).toBe("- First bullet text");
+    expect(content?.markdown).toBe("- First bullet text");
     expect(content?.html).toContain("<div>- First bullet text</div>");
     expect(content?.html).not.toContain("<ul>");
     expect(content?.html).not.toContain("<li>");
@@ -304,7 +304,7 @@ describe("assistant selection copy ranges", () => {
     );
 
     const content = createAssistantSelectionClipboardContent(selectNodeContents(item));
-    expect(content?.plainText).toBe("- First paragraph\n\n    Second paragraph");
+    expect(content?.markdown).toBe("- First paragraph\n\n    Second paragraph");
     expect(content?.html).toMatch(/<div>-\s*First paragraph\s*<br><br>Second paragraph\s*<\/div>/);
   });
 
@@ -325,7 +325,7 @@ describe("assistant selection copy ranges", () => {
       '[data-frogg-markdown-tag="pre"] [data-frogg-markdown-tag="code"]',
     );
     const content = createAssistantSelectionClipboardContent(selectText(blockCode, 6, 12));
-    expect(content?.plainText).toBe("answer");
+    expect(content?.markdown).toBe("answer");
     expect(content?.html).not.toContain("<code>");
     expect(content?.html).not.toContain("<pre>");
   });
@@ -440,7 +440,7 @@ describe("assistant selection copy inside highlighted code", () => {
 
     const content = copyAcross(message, "const", " {");
 
-    expect(content?.plainText).toBe("const answer = 1;\n  if (answer) {");
+    expect(content?.markdown).toBe("const answer = 1;\n  if (answer) {");
   });
 
   it("keeps multi-line code as a block in the html half so the lines survive", () => {
@@ -458,7 +458,7 @@ describe("assistant selection copy inside highlighted code", () => {
 
     const content = copyBetween([tokenText(message, " = 1;"), 1], [tokenText(message, " = 1;"), 5]);
 
-    expect(content?.plainText).toBe("= 1;");
+    expect(content?.markdown).toBe("= 1;");
   });
 
   it("handles a common ancestor that is an element rather than a text node", () => {
@@ -470,7 +470,7 @@ describe("assistant selection copy inside highlighted code", () => {
       [tokenText(message, " answer"), 4],
     );
 
-    expect(content?.plainText).toBe("onst ans");
+    expect(content?.markdown).toBe("onst ans");
   });
 
   it("drops a trailing line break swept in from the end of a line", () => {
@@ -478,7 +478,7 @@ describe("assistant selection copy inside highlighted code", () => {
 
     const content = copyBetween([tokenText(message, " = 1;"), 1], [lineBreak(message, 0), 1]);
 
-    expect(content?.plainText).toBe("= 1;");
+    expect(content?.markdown).toBe("= 1;");
   });
 
   it("drops a trailing line break together with the indentation after it", () => {
@@ -486,7 +486,7 @@ describe("assistant selection copy inside highlighted code", () => {
 
     const content = copyBetween([tokenText(message, "const"), 0], [tokenText(message, "  if"), 2]);
 
-    expect(content?.plainText).toBe("const answer = 1;");
+    expect(content?.markdown).toBe("const answer = 1;");
   });
 
   it("keeps line breaks that are not at the end of the selection", () => {
@@ -494,7 +494,7 @@ describe("assistant selection copy inside highlighted code", () => {
 
     const content = copyBetween([tokenText(message, "const"), 0], [tokenText(message, "  if"), 4]);
 
-    expect(content?.plainText).toBe("const answer = 1;\n  if");
+    expect(content?.markdown).toBe("const answer = 1;\n  if");
   });
 
   it("leaves the hover copy button out of the copied code", () => {
@@ -502,8 +502,8 @@ describe("assistant selection copy inside highlighted code", () => {
 
     const content = copyAcross(message, " answer", "Copy");
 
-    expect(content?.plainText).toBe(" answer = 1;\n  if (answer) {\n    doThing();");
-    expect(content?.plainText).not.toContain("Copy");
+    expect(content?.markdown).toBe(" answer = 1;\n  if (answer) {\n    doThing();");
+    expect(content?.markdown).not.toContain("Copy");
   });
 
   it("does not treat a selection inside the copy button as code", () => {
@@ -548,7 +548,7 @@ describe("assistant selection copy inside highlighted code", () => {
 
     const content = copyAcross(message, "const", "After the block.");
 
-    expect(content?.plainText).toBe(
+    expect(content?.markdown).toBe(
       "```typescript\nconst answer = 1;\n  if (answer) {\n    doThing();\n```\n\nAfter the block.",
     );
   });

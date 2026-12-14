@@ -36,6 +36,17 @@ describe("combined model selector data", () => {
     };
   }
 
+  it("leaves hidden providers out unless they are the kept provider", () => {
+    const entries = [
+      snapshotEntry({ provider: "claude", label: "Claude" }),
+      snapshotEntry({ provider: "pi", label: "Pi", hidden: true }),
+    ];
+    expect(buildSelectableProviderSelectorProviders(entries).map((p) => p.id)).toEqual(["claude"]);
+    expect(
+      buildSelectableProviderSelectorProviders(entries, { keepProvider: "pi" }).map((p) => p.id),
+    ).toEqual(["claude", "pi"]);
+  });
+
   it("builds selector providers from ready enabled snapshot entries", () => {
     expect(
       buildSelectableProviderSelectorProviders([

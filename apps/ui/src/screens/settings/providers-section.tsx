@@ -277,6 +277,38 @@ function StatusIndicator({ status, compact }: { status: ProviderStatus; compact:
   );
 }
 
+/**
+ * Splits the provider list for Settings: providers hidden by config
+ * (`agents.providers.<id>.hidden`) are left out unless `showHidden` is set.
+ */
+export function partitionHiddenProviderDefinitions(
+  definitions: ProviderDefinition[],
+  entries: ReadonlyArray<Pick<ProviderEntry, "provider" | "hidden">> | undefined,
+  showHidden: boolean,
+): { visibleDefinitions: ProviderDefinition[]; hiddenCount: number } {
+  const hiddenIds = new Set(
+    (entries ?? []).filter((entry) => entry.hidden === true).map((entry) => entry.provider),
+  );
+  return {
+    visibleDefinitions: showHidden
+      ? definitions
+      : definitions.filter((definition) => !hiddenIds.has(definition.id)),
+    hiddenCount: definitions.filter((definition) => hiddenIds.has(definition.id)).length,
+  };
+}
+
+function hiddenToggleStyle({
+  pressed,
+  hovered,
+}: PressableStateCallbackType & { hovered?: boolean }) {
+  return [
+    settingsStyles.rowBorder,
+    styles.hiddenToggle,
+    hovered && styles.rowHovered,
+    pressed && styles.rowPressed,
+  ];
+}
+
 export interface ProvidersSectionProps {
   serverId: string;
 }
@@ -303,6 +335,18 @@ export function ProvidersSection({ serverId }: ProvidersSectionProps) {
   const [settingsModalProviderId, setSettingsModalProviderId] = useState<string | null>(null);
 
   const providerDefinitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
+  const [showHiddenProviders, setShowHiddenProviders] = useState(false);
+  const showHiddenAccessibilityState = useMemo(
+    () => ({ expanded: showHiddenProviders }),
+    [showHiddenProviders],
+  );
+  const { visibleDefinitions, hiddenCount } = useMemo(
+    () => partitionHiddenProviderDefinitions(providerDefinitions, entries, showHiddenProviders),
+    [entries, providerDefinitions, showHiddenProviders],
+  );
+  const handleToggleShowHidden = useCallback(() => {
+    setShowHiddenProviders((current) => !current);
+  }, []);
   const hasServer = serverId.length > 0;
 
   const handleToggleEnabled = useCallback(
@@ -368,7 +412,7 @@ export function ProvidersSection({ serverId }: ProvidersSectionProps) {
         ) : null}
         {hasServer && isConnected && !isLoading && providerDefinitions.length > 0 ? (
           <View style={settingsStyles.card}>
-            {providerDefinitions.map((def, index) => {
+            {visibleDefinitions.map((def, index) => {
               const entry = entries?.find((candidate) => candidate.provider === def.id);
               if (!entry) return null;
               return (
@@ -376,7 +420,7 @@ export function ProvidersSection({ serverId }: ProvidersSectionProps) {
                   key={def.id}
                   def={def}
                   entry={entry}
-                  enabled={entry.enabled ?? true}
+                  enabled={entry.hidden === true ? false : (entry.enabled ?? true)}
                   isToggling={pendingProviderId === def.id}
                   isInstalled={entry.status !== "unavailable"}
                   isFirst={index === 0}
@@ -386,6 +430,21 @@ export function ProvidersSection({ serverId }: ProvidersSectionProps) {
                 />
               );
             })}
+            {hiddenCount > 0 ? (
+              <Pressable
+                onPress={handleToggleShowHidden}
+                style={hiddenToggleStyle}
+                accessibilityRole="button"
+                accessibilityState={showHiddenAccessibilityState}
+                testID="providers-show-hidden-toggle"
+              >
+                <Text style={styles.hiddenToggleText}>
+                  {showHiddenProviders
+                    ? t("settings.providers.hideHiddenProviders")
+                    : t("settings.providers.showHiddenProviders", { count: hiddenCount })}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
       </SettingsSection>
@@ -422,6 +481,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   addProviderSection: {
     marginTop: theme.spacing[4],
+  },
+  hiddenToggle: {
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+    alignItems: "center",
+  },
+  hiddenToggleText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   emptyCard: {
     padding: theme.spacing[4],

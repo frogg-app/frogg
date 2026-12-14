@@ -146,6 +146,12 @@ export const en = {
     addLogToChat: "Add to chat",
     addingLogToChat: "Downloading log…",
     addLogToChatFailed: "Couldn't attach the log: {{message}}",
+    viewLog: "View log",
+    hideLog: "Hide log",
+    loadingLog: "Loading log…",
+    logEmpty: "No output yet",
+    logTruncated: "Showing the end of a longer log",
+    logFailed: "Couldn't load the log: {{message}}",
     unsupportedTitle: "Update the daemon",
     unsupportedDescription: "This host's daemon is too old to report CI runs.",
     errorTitle: "Couldn't load CI",
@@ -169,6 +175,7 @@ export const en = {
     provider: {
       githubActions: "GitHub Actions",
       jenkins: "Jenkins",
+      local: "Local",
       other: "CI",
     },
     status: {
@@ -327,6 +334,18 @@ export const en = {
     },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
+      failure: {
+        title: "Clean cut failed",
+        authExpired:
+          "The sign-in for {{account}} on {{provider}} has expired. Sign in to that account again, or write the summary with another account.",
+        usageLimit:
+          "{{account}} on {{provider}} has reached its usage limit. Write the summary with another account, or try again later.",
+        openAccounts: "Open account settings",
+        summariserLabel: "Write the summary with",
+        summariserPlaceholder: "Choose an account",
+        noAlternatives: "No other signed-in account can write the summary.",
+        retry: "Retry clean cut",
+      },
       action: "Clean cut",
       pending: "Summarising...",
       progress: "Summarising the conversation, {{seconds}}s",
@@ -497,6 +516,18 @@ export const en = {
     },
   },
   agentStream: {
+    find: {
+      placeholder: "Find in session",
+      searching: "Searching…",
+      disconnected: "Host is offline",
+      failed: "Search failed: {{message}}",
+      noResults: "No matches",
+      position: "{{current}} of {{total}}",
+      previous: "Previous match",
+      next: "Next match",
+      close: "Close find",
+      jumpFailed: "Couldn't show that match",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       title: "Clean cut: new conversation",
@@ -509,11 +540,39 @@ export const en = {
       cost: "Summary cost {{input}} in, {{output}} out",
       costWithUsd: "Summary cost {{input}} in, {{output}} out ({{usd}})",
       fromContext: "Replaced {{tokens}} of context",
+      fromContextCold: "Replaced {{tokens}} of context (cache was cold)",
+      fromContextWarm: "Replaced {{tokens}} of context (cache was warm)",
+      continuationCost: "Continuing on {{model}}: ~{{warm}} warm / ~{{cold}} cold",
+      cutCost: "Cut: {{usd}} summary ({{model}})",
+      cutCostNoModel: "Cut: {{usd}} summary",
+      cutPreamble: "+ {{usd}} first read ({{model}})",
+      compact: "{{tokens}} context · continuing ~{{continue}} vs cut {{cut}}",
+      compactNoCost: "Replaced {{tokens}} of context",
+      details: "Details",
+      copyTranscript: "Copy transcript path",
+      transcriptCopied: "Transcript path copied",
     },
     empty: "Start chatting with this agent...",
     scrollToBottom: "Scroll to bottom",
+    quoteReply: {
+      startSideChat: "Start a side chat",
+      sideChatFailed: "Couldn't open a side chat",
+      button: "Reply",
+      accessibilityLabel: "Reply quoting the selected text",
+    },
+    contextMenu: {
+      copyAsMarkdown: "Copy as Markdown",
+    },
     historyLoadFailed: "Couldn't load agent history",
     messageCapped: "This message was capped ({{bytes}} bytes).",
+    agentMessage: {
+      header: "Message from",
+      unknownSender: "another session",
+      expand: "Show full message",
+      collapse: "Collapse message",
+      from: "Message from {{title}} ({{id}})",
+      fromUnnamed: "Message from agent {{id}}",
+    },
     permission: {
       plan: "Plan",
       required: "Permission Required",
@@ -550,6 +609,9 @@ export const en = {
       lost: "Lost connection to {{serverLabel}}",
       reconnecting: "Reconnecting · offline for {{duration}}",
       reconnected: "Reconnected to {{serverLabel}}",
+      notPaired: "Not paired with {{serverLabel}}",
+      openHostSettingsHint: "Opens this host's settings",
+      pairAgain: "The daemon refused this app. Pair again from this host's settings.",
       composerOffline: "Daemon offline. You can send once it reconnects.",
     },
     archived: {
@@ -597,6 +659,11 @@ export const en = {
       hostOffline: "Host offline",
       runningAgent: "This agent is still running. Archiving it will stop the agent.",
       archive: "Archive",
+      archivedAgent: "Archived conversation",
+      cannotDelete: "Its provider can't delete conversations.",
+      delete: "Delete",
+      unarchiveChecking: "Checking its session...",
+      unarchiveUnsupported: "This app can't unarchive it; update the app.",
     },
   },
   message: {
@@ -636,6 +703,10 @@ export const en = {
       textAttachment: "Text attachment",
       text: "Text",
       file: "File",
+    },
+    failedTurn: {
+      authTitle: "Sign-in failed",
+      turnTitle: "Turn failed",
     },
     speak: {
       header: "Spoke",
@@ -733,6 +804,7 @@ export const en = {
       scriptsAccessibility: "Session scripts",
       copyPath: "Copy path",
       copySessionId: "Copy session ID",
+      copyWorkspaceId: "Copy workspace ID",
       copyBranchName: "Copy branch name",
       copied: "Copied",
     },
@@ -1196,6 +1268,11 @@ export const en = {
           deletedLines: "{{count}} deleted lines",
           unpushedCommit: "{{count}} unpushed commit",
           unpushedCommits: "{{count}} unpushed commits",
+          inspectFailed: "Can't check this session: {{error}}",
+          keptFolderInUse:
+            "The session was archived, but its folder was kept: another session still uses {{path}}.",
+          keptFolderFailed:
+            "The session was archived, but its folder could not be removed: {{path}}. {{error}}",
         },
       },
       diff: {
@@ -1432,6 +1509,12 @@ export const en = {
         icon: "Icon only",
         none: "Hidden",
       },
+      subagents: {
+        label: "Subagents",
+        none: "None",
+        active: "Active",
+        all: "All",
+      },
       hostFilter: {
         label: "Host",
         all: "All hosts",
@@ -1501,13 +1584,29 @@ export const en = {
         openFolderFailed: "Couldn't open folder",
         remove: "Remove project",
         removing: "Removing...",
+        delete: "Delete project",
+        deleting: "Deleting...",
       },
-      confirmations: {
-        removeTitle: "Remove project?",
-        removeMessage:
-          'Remove "{{projectName}}" from the sidebar?\n\nFiles on disk will not be changed.',
-        removeConfirm: "Remove",
-        cancel: "Cancel",
+      delete: {
+        title: 'Delete project "{{projectName}}"?',
+        message_one:
+          "This permanently deletes the project's session and its conversation history from this machine, including each provider's copy.",
+        message_other:
+          "This permanently deletes the project's {{count}} sessions and their conversation history from this machine, including each provider's copy.",
+        messageNoSessions: "This permanently removes the project from this machine.",
+        importedConversations_one: "It also deletes {{count}} imported conversation.",
+        importedConversations_other: "It also deletes {{count}} imported conversations.",
+        importedConversationsUnknown: "Its imported conversations are also deleted.",
+        atRiskWorktrees_one:
+          "{{count}} worktree holds work that exists nowhere else; deleting the project loses it.",
+        atRiskWorktrees_other:
+          "{{count}} worktrees hold work that exists nowhere else; deleting the project loses it.",
+        branchesKept: "The sessions' git branches are kept.",
+        confirm: "Delete",
+        inspectFailed: "Can't check this project: {{error}}",
+        blocked: "{{providers}} can't delete conversations. This project can't be deleted.",
+        partial:
+          "Deleted {{deleted}} of {{total}} sessions, then stopped: {{error}} The project was kept.",
       },
       toasts: {
         hostDisconnected: "Host is not connected",
@@ -1542,6 +1641,7 @@ export const en = {
         showLess: "Show less",
         createWorkspaceFor: "Create a new session for {{projectName}}",
         copySessionId: "Copy session ID",
+        copyWorkspaceId: "Copy workspace ID",
         copyBranchName: "Copy branch name",
         rename: "Rename session",
         pin: "Pin to top",
@@ -1549,8 +1649,51 @@ export const en = {
         archive: "Archive",
         archiveWorkspace: "Archive session",
         hideFromSidebar: "Hide from sidebar",
+        markAsRead: "Mark as read",
+        markAsUnread: "Mark as unread",
         archiving: "Archiving...",
         hiding: "Hiding...",
+        delete: "Delete",
+      },
+      delete: {
+        checking: "Checking what would be deleted...",
+        inspectFailed: "Can't check this session: {{error}}",
+        blocked: "{{providers}} can't delete conversations. Archive this session instead.",
+        title: 'Delete "{{workspaceName}}"?',
+        message_one:
+          "This permanently deletes this session's conversation, including the provider's copy.",
+        message_other:
+          "This permanently deletes this session's {{count}} conversations, including each provider's copy.",
+        worktreesToRemove: "Worktrees to remove (work may be lost):",
+        deleteBranchesOption: "Delete branches",
+        listItem: "{{item}} — {{details}}",
+        worktreeMadeBy: '{{path}} (made by "{{agent}}")',
+        worktreeMadeByUntitled: "{{path}} (made by agent {{id}})",
+        refusedWorktrees:
+          "Nothing was deleted. These worktrees started holding work after you confirmed: {{list}}. Delete again to review them.",
+        attachedFiles_one: "It also deletes {{count}} attached file that nothing else uses.",
+        attachedFiles_other: "It also deletes {{count}} attached files that nothing else uses.",
+        cannotBeUndone: "This cannot be undone.",
+        worktreesToKeep: "Worktrees to keep:",
+        branchesToKeep: "Branches to keep:",
+        branchesToDelete: "Branches to delete (optional):",
+        sessionFolder: "{{path}} (this session's folder)",
+        usedBy: "Still used by {{users}}",
+        branchOnlyCommits_one: "{{count}} commit only on this branch",
+        branchOnlyCommits_other: "{{count}} commits only on this branch",
+        branchNoOnlyCommits: "Every commit is also on another branch, tag or remote",
+        branchCommitsUnknown: "Commits could not be counted",
+        deleteBranchesLoss_one:
+          "{{count}} commit that no other branch, tag or remote has will be lost.",
+        deleteBranchesLoss_other:
+          "{{count}} commits that no other branch, tag or remote has will be lost.",
+        deleteBranchesNoLoss: "No commits are lost: each is also on another branch, tag or remote.",
+        deleteBranchesLossUnknown:
+          "Some commits could not be counted; any that no other branch, tag or remote has will be lost.",
+        confirm: "Delete",
+        partial:
+          "Deleted {{deleted}} of {{total}} conversations, then stopped: {{error}} The session was kept.",
+        leftBehind: "Deleted, but not everything could be removed: {{details}}",
       },
       confirmations: {
         hideTitle: "Hide session?",
@@ -1566,6 +1709,11 @@ export const en = {
       },
       toasts: {
         sessionIdCopied: "Session ID copied",
+        nothingToMarkRead: "Nothing to mark read: this session is not waiting for review",
+        nothingToMarkUnread:
+          "Nothing to mark unread: this session is already unread, working or failed",
+        markUnreadUnsupported: "This host can't mark sessions unread; update it to use this",
+        workspaceIdCopied: "Workspace ID copied",
         branchNameCopied: "Branch name copied",
         hostDisconnected: "Host is not connected",
         hideFailed: "Failed to hide session",
@@ -1611,6 +1759,11 @@ export const en = {
     },
   },
   newWorkspace: {
+    progress: {
+      creatingWorktree: "Creating worktree…",
+      creatingWorkspace: "Setting up workspace…",
+      startingAgent: "Starting agent…",
+    },
     title: "New session",
     create: "Create",
     isolation: {
@@ -2329,6 +2482,7 @@ export const en = {
   pairing: {
     connectionMethods: {
       title: "Add connection",
+      desktopOnly: "Needs the desktop app. A browser can't open SSH connections.",
       direct: {
         title: "Direct connection",
         description: "Local network or VPN.",
@@ -2403,11 +2557,38 @@ export const en = {
         invalidKeyFile: "Enter an absolute path or one starting with ~/.",
         userRequired: "Enter the SSH user.",
       },
+      sshPassword: {
+        title: "SSH password",
+        explain: "{{host}} did not accept this computer's SSH keys, but it accepts a password.",
+        rejected: "That password was refused. Try again.",
+        password: "SSH password",
+        privacy:
+          "The password is used for this deploy and kept in memory until the app quits. It is never saved or shown in the log.",
+        submit: "Continue",
+      },
+      downloadAuth: {
+        title: "Package download needs credentials",
+        explain:
+          "{{origin}} refused the daemon package (HTTP {{status}}). It is probably in a private registry or repository.",
+        rejected: "That credential was refused. Check that it is valid and has the scope below.",
+        scope: "Minimum scope: {{scope}}",
+        createToken: "Create a token",
+        token: "Access token",
+        username: "User name (only for user/password sign-in)",
+        privacy:
+          "The token is used for this deploy and kept in memory until the app quits. It is never shown in the log, never put on a command line, and removed from the host after the install.",
+        uploadHint:
+          "Or let this computer download the package and copy it to the host over SSH; the host then needs no registry access.",
+        retry: "Retry with token",
+        upload: "Download here and upload",
+      },
       errors: {
         ssh_failed: "Could not connect over SSH. {{detail}}",
         unsupported_platform:
           "{{detail}} is not supported. The daemon runs on Linux and macOS, x86_64 or arm64.",
         install_failed: "The install failed. {{detail}}",
+        download_auth_required:
+          "The host could not download the daemon package without credentials. {{detail}}",
         harden_failed:
           "The daemon was installed but its trust of the host's own network could not be turned off, so pairing was stopped. {{detail}}",
         pair_code_unavailable:
@@ -2436,6 +2617,9 @@ export const en = {
       success: "{{name}} was added.",
       unverified:
         "The daemon issued this device no credential, so the connection relies on the SSH host key alone and cannot be revoked from the host.",
+    },
+    localDaemon: {
+      title: "On this computer",
     },
     networkScan: {
       searching: "Scanning…",
@@ -2533,6 +2717,8 @@ export const en = {
         hostUnreachable: "Host is unreachable. Check your network and firewall.",
         tlsError:
           "TLS error. Direct connections use SSL only when a TLS terminator is in front of the daemon.",
+        passwordRequiredLocal:
+          "This daemon needs a password. To open this web client already paired, use Open web UI in the app's Developer settings, or paste a pairing link.",
         unableToConnect: "Unable to connect. Check the host/port and that the daemon is reachable.",
         details: "Details: {{detail}}",
       },
@@ -2786,6 +2972,17 @@ export const en = {
       },
     },
   },
+  sessionNotices: {
+    mcpUnavailable: {
+      title: "Some MCP servers are unavailable in this session",
+      dismiss: "Dismiss MCP server notices",
+      needsAuth: "{{server}} needs sign-in: run `claude` in a terminal, then /mcp",
+      failed: "{{server}} failed to connect",
+      failedWithError: "{{server}} failed to connect: {{error}}",
+      dropped:
+        "{{server}} was replaced by a claude.ai connector with the same URL; its tools are unavailable",
+    },
+  },
   spokenAlerts: {
     notification: {
       title: "Update from {{name}}",
@@ -2841,6 +3038,10 @@ export const en = {
     },
   },
   rewind: {
+    failedMessage: {
+      retry: "Retry: take this message out and put it back in the composer",
+      remove: "Remove: the provider never received this message",
+    },
     tooltip: "Rewind to this message",
     warning: "This action cannot be undone",
     actions: {
@@ -2875,13 +3076,32 @@ export const en = {
   menu: {
     backdrop: "Menu backdrop",
   },
+  sessionLinks: {
+    open: "Open {{title}}",
+    kind: {
+      workspace: "Workspace",
+      agent: "Agent",
+      subagent: "Subagent",
+    },
+    status: {
+      needsInput: "Needs input",
+      failed: "Failed",
+      attention: "Ready to review",
+      running: "Working",
+      done: "Done",
+    },
+  },
   subagents: {
-    expandWorkspace: "Expand agents in {{label}}",
-    collapseWorkspace: "Collapse agents in {{label}}",
-    expand: "Expand subagents for {{label}}",
-    collapse: "Collapse subagents for {{label}}",
     offline: "Offline · showing saved activity",
+    linked: "Linked subagent",
     loadFailedRetry: "Could not load subagents · Retry",
+    group: {
+      summary: "{{group}} · {{total}}",
+      summaryAllRunning: "{{group}} · {{total}} running",
+      summaryRunning: "{{group}} · {{total}} ({{running}} running)",
+      expand: "Show agents in {{group}}",
+      collapse: "Hide agents in {{group}}",
+    },
     activityFailedRetry: "Could not load activity · Retry",
     title: "Subagents",
     pillLabelOne: "1 subagent",
@@ -2899,6 +3119,22 @@ export const en = {
     copySessionIdTooltip: "Copy session ID",
     archiveAction: "Archive {{label}}",
     archiveTooltip: "Archive subagent",
+    deleteTooltip: "Delete subagent",
+    detachAgentTooltip: "Detach agent",
+    archiveAgentTooltip: "Archive agent",
+    deleteAgentTooltip: "Delete agent",
+    deleteConfirmTitle: 'Delete "{{label}}"?',
+    deleteConfirmTitleUnnamed: "Delete this agent?",
+    deleteConfirmMessage:
+      'This stops the agent and permanently deletes its conversation from "{{provider}}" and from {{brandName}}.',
+    deleteConfirm: "Delete",
+    worktreeRisk: {
+      uncommittedChanges: "Uncommitted changes",
+      locked: "Locked",
+      unreachableCommits: "Commits on no branch",
+      unknownState: "State unknown",
+      other: "Work at risk",
+    },
     archiveFinishedAction: "Archive finished subagents",
     actionsMenu: "Actions for {{label}}",
     archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
@@ -2911,8 +3147,15 @@ export const en = {
     file: {
       directoryMissing: "Session directory not found.",
       loading: "Loading file...",
+      findPlaceholder: "Find in document",
       noPreview: "No preview available",
       binaryPreviewUnavailable: "Binary preview unavailable",
+      linkTargetNotFound: "No file or folder at {{path}}",
+      linkHeadingNotFound: "No heading #{{anchor}} in this document",
+      linkCheckFailed: "Couldn't check {{path}}: {{message}}",
+      linkUnsupported: "This link can't be opened here: {{href}}",
+      linkFolderOutsideSession:
+        "{{path}} is outside this session's folder, so the Files view cannot show it",
       tooLargeToDisplay: "This file is too large to display",
       failedToLoad: "Failed to load file",
       failedToLoadPreview: "Failed to load file preview",
@@ -3260,6 +3503,19 @@ export const en = {
     },
     general: {
       title: "General",
+      sessionRead: {
+        label: "Mark sessions as read",
+        description:
+          "Automatically marks a session read once it has stayed in view for the delay below. Manually leaves that to you.",
+        automatic: "Automatically",
+        manual: "Manually",
+      },
+      sessionReadDelay: {
+        label: "Read delay (seconds)",
+        description:
+          "How long a session must stay in view before it is marked read. 0 marks it read when opened.",
+        accessibilityLabel: "Seconds before a session is marked read",
+      },
       hiddenFolders: {
         label: "Show hidden folders",
         description: "Include folders whose names start with a dot when browsing for a folder",
@@ -3427,6 +3683,9 @@ export const en = {
         running: "Running on port {{port}}",
         starting: "Starting…",
         noCheckouts: "No source checkout of this repo among this host's workspaces.",
+        needsDeps: "Missing dependencies: run npm ci in this checkout before launching.",
+        noexec:
+          "On a noexec mount, so it cannot run here. Use a worktree on a normal filesystem (for example under {{worktrees}} or /tmp).",
         launch: "Launch",
       },
       betaApp: {
@@ -3511,6 +3770,8 @@ export const en = {
       title: "About",
       appVersion: "App version",
       thisDevice: "This device",
+      source: "Source code",
+      sourceOpen: "Open",
       connectedHosts: "Connected hosts",
       updateHost: "Update",
       offline: "Offline",
@@ -3699,6 +3960,7 @@ export const en = {
         toggleVoiceMode: "Toggle voice mode",
         startStopDictation: "Start/stop dictation",
         interruptAgent: "Interrupt agent",
+        findInSession: "Find in session or document",
         sendMessage: "Send message",
         queueMessage: "Queue message",
         muteUnmuteVoiceMode: "Mute/unmute voice mode",
@@ -3798,6 +4060,22 @@ export const en = {
         cleanConfirmMessage:
           "This permanently deletes about {{size}} from {{category}} on the host.",
         cleanSuccess: "Cleaned {{category}}: freed {{size}} ({{count}} items removed).",
+        draftUploads: {
+          title: "Files held by unsent drafts",
+          hint: "Each device keeps the files its unsent drafts hold. A device that no longer connects keeps them until you release it.",
+          lastSeen: "Last seen {{time}}",
+          files: "Files: {{count}}",
+          notReporting: "app too old to report its drafts",
+          thisDevice: "drafts on this device still hold them",
+          release: "Release",
+          releaseConfirmTitle: 'Release files held by drafts on "{{device}}"?',
+          releaseConfirmMessage:
+            "Files: {{count}} ({{size}}): {{files}}. Files a conversation also uses are kept; the rest are deleted for good. Drafts on that device lose these attachments.",
+          releaseSuccess: "Released {{device}}. Files deleted: {{count}}.",
+          releaseFailed: "Couldn't release {{device}}: {{error}}",
+          unreadable:
+            "The upload record can't be read ({{reason}}), so no file is deleted. Run `uploads rebuild --yes` on the host to recover.",
+        },
         cleanFailed: "Could not clean {{category}}",
         unsupported: "This daemon is too old to report its resources.",
         disconnected: "Connect to this host to see its resources.",
@@ -3936,13 +4214,13 @@ export const en = {
           docker: {
             label: "Docker",
             available: "Available",
-            container: "Available, frogg-daemon container present",
+            container: "Available, {{serviceName}} container present",
             missing: "Not available",
           },
           curlMissing:
             "curl is missing on the host; the native install needs it to download the bundle.",
           noService: "Without a user service manager the daemon will not restart after a reboot.",
-          installDir: "Native installs go to {{home}}/.local/share/frogg",
+          installDir: "Native installs go to {{home}}/.local/share/{{brandId}}",
           failed: "Could not inspect the host. {{detail}}",
         },
         method: {
@@ -3957,7 +4235,7 @@ export const en = {
             "Defaults to 0.0.0.0 for network access. Use 127.0.0.1 for access only through the SSH tunnel or from the server itself.",
           version: "Version",
           versionHint:
-            "Release to install. Defaults to this app's version; the release must carry a daemon bundle for the host's platform.",
+            "Leave empty to install this app's version if it is published, otherwise the newest release. A pinned release must carry a daemon bundle for the host's platform.",
         },
         actions: {
           deploy: "Deploy",
@@ -4273,6 +4551,8 @@ export const en = {
 
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
+      showHiddenProviders: "Show hidden providers ({{count}})",
+      hideHiddenProviders: "Hide hidden providers",
       unavailable: "Connect to this host to see providers",
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
@@ -4291,6 +4571,25 @@ export const en = {
       settingsModal: {
         dangerZoneTitle: "Danger zone",
         uninstallTitle: "Uninstall provider",
+        inlineLogin: {
+          hint: "Signing in opens {{provider}}'s sign-in page in your browser. Paste the code it gives you here.",
+          title: "Sign in to {{provider}}",
+          instructions:
+            "Sign in on the page that opened in your browser, then paste the code it shows below.",
+          openInBrowser: "Open in browser",
+          copyLink: "Copy link",
+          linkCopied: "Link copied",
+          codePlaceholder: "Paste the code here",
+          submit: "Submit",
+          starting: "Starting the sign-in…",
+          checking: "Checking the code with {{provider}}…",
+          signedIn: "Signed in.",
+          signedInAs: "Signed in as {{account}}.",
+          failed: "The sign-in did not complete. Try again, or sign in in a terminal.",
+          useTerminal: "Sign in in a terminal",
+          showDetails: "Show details",
+          hideDetails: "Hide details",
+        },
         account: {
           providerSignIn: "Provider sign-in",
           signedIn: "Signed in",

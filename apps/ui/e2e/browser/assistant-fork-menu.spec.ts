@@ -1,7 +1,8 @@
+import type { Page } from "@playwright/test";
 import { expect, test as base } from "../support/fixtures";
 import { awaitAssistantMessage } from "../support/helpers/agent-stream";
 import {
-  expectChatHistoryAttachment,
+  expectForkedConversation,
   expectInFlightForkAvailable,
   expectLiveAssistantText,
   forkInFlightTurnToNewTab,
@@ -35,6 +36,24 @@ const test = base.extend<{
   },
 });
 
+/**
+ * After submitting a fork that carries only the chat history, the new agent's
+ * timeline keeps showing the forked messages and never renders the context as
+ * a pill or an empty user bubble.
+ */
+async function expectForkedSubmissionContinuesConversation(page: Page): Promise<void> {
+  await expect(page.getByTestId("fork-draft-preview")).toHaveCount(0, {
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId("assistant-message").filter({ visible: true }).first()).toBeVisible(
+    {
+      timeout: 30_000,
+    },
+  );
+  await expect(page.getByTestId("user-message").filter({ hasText: "Chat history" })).toHaveCount(0);
+  await expect(page.getByText("Source agent:")).toHaveCount(0);
+}
+
 test.describe("Assistant fork menu", () => {
   test.describe.configure({ timeout: 180_000 });
 
@@ -56,7 +75,7 @@ test.describe("Assistant fork menu", () => {
     });
 
     await forkMostRecentAssistantTurnToNewTab(page);
-    await expectChatHistoryAttachment(page);
+    await expectForkedConversation(page);
   });
 
   test("forks a streaming assistant turn without interrupting it", async ({
@@ -82,7 +101,7 @@ test.describe("Assistant fork menu", () => {
     await expectLiveAssistantText(page, visibleBeforeFork);
 
     await forkInFlightTurnToNewTab(page);
-    await expectChatHistoryAttachment(page);
+    await expectForkedConversation(page, visibleBeforeFork);
     expect(await forkAttachment.waitForText()).toContain(visibleBeforeFork);
 
     await page.getByRole("button", { name: sourceAgentTitle }).click();
@@ -122,7 +141,7 @@ test.describe("Assistant fork menu", () => {
       timeout: 30_000,
     });
     await expect(agentTab).toHaveAttribute("aria-selected", "false");
-    await expectChatHistoryAttachment(page);
+    await expectForkedConversation(page);
   });
 
   test("keeps the fork attachment after submitting an existing-workspace draft tab", async ({
@@ -142,13 +161,11 @@ test.describe("Assistant fork menu", () => {
     await session.client.waitForFinish(session.agentId, 45_000);
 
     await forkMostRecentAssistantTurnToNewTab(page);
-    await expectChatHistoryAttachment(page);
+    await expectForkedConversation(page);
 
     await submitMessage(page, "");
 
-    const userMessage = page.getByTestId("user-message").filter({ hasText: "Chat history" }).last();
-    await expect(userMessage).toBeVisible({ timeout: 30_000 });
-    await expect(userMessage).not.toContainText("Source agent:");
+    await expectForkedSubmissionContinuesConversation(page);
   });
 
   test("forks an assistant turn into New Workspace and keeps the attachment across host changes", async ({
@@ -185,13 +202,13 @@ test.describe("Assistant fork menu", () => {
     await forkMostRecentAssistantTurnToNewWorkspace(page);
 
     await expect(page).toHaveURL(/\/new\?.*draftId=/, { timeout: 30_000 });
-    await expectChatHistoryAttachment(page);
+    await expectForkedConversation(page);
 
     await page.getByTestId("host-picker-trigger").click();
     await page
       .getByTestId("new-workspace-host-picker-option-secondary-assistant-fork-host")
       .click();
-    await expectChatHistoryAttachment(page);
+    await expectForkedConversation(page);
   });
 
   test("keeps the fork attachment after the new agent receives its user message", async ({
@@ -211,12 +228,10 @@ test.describe("Assistant fork menu", () => {
     await session.client.waitForFinish(session.agentId, 45_000);
 
     await forkMostRecentAssistantTurnToNewWorkspace(page);
-    await expectChatHistoryAttachment(page);
+    await expectForkedConversation(page);
 
     await submitNewWorkspaceEmpty(page);
 
-    const userMessage = page.getByTestId("user-message").filter({ hasText: "Chat history" }).last();
-    await expect(userMessage).toBeVisible({ timeout: 30_000 });
-    await expect(userMessage).not.toContainText("Source agent:");
+    await expectForkedSubmissionContinuesConversation(page);
   });
 });

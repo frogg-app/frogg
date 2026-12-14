@@ -8,6 +8,7 @@ import {
   sshDeployServiceKind,
   type SshDeployProbe,
 } from "./ssh-deploy";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 
 const probe: SshDeployProbe = {
   os: "Linux",
@@ -68,16 +69,35 @@ describe("parseSshDeployEvent", () => {
       stream: "stdout",
     });
     expect(
-      parseSshDeployEvent({ jobId: "deploy-1", kind: "log", text: "warn", stream: "stderr" }),
+      parseSshDeployEvent({
+        jobId: "deploy-1",
+        kind: "log",
+        text: "warn",
+        stream: "stderr",
+      }),
     ).toMatchObject({ stream: "stderr" });
     expect(parseSshDeployEvent({ jobId: "deploy-1", kind: "done" })).toEqual({
       jobId: "deploy-1",
       kind: "done",
       text: null,
+      listen: null,
     });
     expect(
-      parseSshDeployEvent({ jobId: "deploy-1", kind: "error", detail: "boom", cancelled: true }),
-    ).toEqual({ jobId: "deploy-1", kind: "error", detail: "boom", cancelled: true });
+      parseSshDeployEvent({ jobId: "deploy-1", kind: "done", listen: "127.0.0.1:9989" }),
+    ).toMatchObject({ listen: "127.0.0.1:9989" });
+    expect(
+      parseSshDeployEvent({
+        jobId: "deploy-1",
+        kind: "error",
+        detail: "boom",
+        cancelled: true,
+      }),
+    ).toEqual({
+      jobId: "deploy-1",
+      kind: "error",
+      detail: "boom",
+      cancelled: true,
+    });
   });
 
   it("drops events without a job id or with an unknown kind", () => {
@@ -89,7 +109,7 @@ describe("parseSshDeployEvent", () => {
 
 describe("deploy card helpers", () => {
   it("defaults the listen address to all interfaces on the saved daemon port", () => {
-    expect(defaultSshDeployListen()).toBe("0.0.0.0:9999");
+    expect(defaultSshDeployListen()).toBe(`0.0.0.0:${DEFAULT_SSH_DAEMON_PORT}`);
     expect(defaultSshDeployListen(7000)).toBe("0.0.0.0:7000");
   });
 
@@ -116,5 +136,40 @@ describe("deploy card helpers", () => {
         "1",
       ),
     ).toBe("deploy");
+  });
+});
+
+describe("download auth failure events", () => {
+  it("parses a refused package download off an error event", () => {
+    expect(
+      parseSshDeployEvent({
+        jobId: "j",
+        kind: "error",
+        detail: "refused",
+        cancelled: false,
+        failure: {
+          kind: "download-auth",
+          status: 404,
+          url: "https://h/x.tgz",
+          origin: "https://h",
+          host: "generic",
+          authSent: false,
+          tokenUrl: null,
+          scope: null,
+          scheme: "bearer",
+          clientTransfer: true,
+        },
+      }),
+    ).toMatchObject({
+      downloadAuth: { status: 404, origin: "https://h", clientTransfer: true },
+    });
+    expect(
+      parseSshDeployEvent({
+        jobId: "j",
+        kind: "error",
+        detail: "x",
+        failure: { kind: "ssh-auth" },
+      }),
+    ).not.toHaveProperty("downloadAuth");
   });
 });

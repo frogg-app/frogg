@@ -1,4 +1,11 @@
 import { formatTokenCount } from "@/components/context-window-meter.utils";
+import { useComposerSessionLinkHighlight } from "@/session-links/use-composer-session-link-highlight";
+import { useSessionLinkIndex } from "@/session-links/use-session-link-index";
+import {
+  findSessionLinkMentions,
+  hasSessionLinkCandidate,
+  type SessionLinkIndex,
+} from "@/session-links";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   View,
@@ -58,6 +65,8 @@ import { isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
+import { hasQuoteLines, resolveQuoteKeyEdit, type QuoteEdit } from "@/composer/quote/text";
+import { ComposerQuoteEditor } from "@/composer/quote/editor";
 import { useComposerHeight } from "./height";
 import { isComposerBackgroundPress } from "./background-press";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
@@ -72,6 +81,15 @@ import {
 
 const ComposerTextInput = withUnistyles(EditingTextInput, (theme) => ({
   placeholderTextColor: theme.colors.surface4,
+}));
+// Web only: replaces the textarea while the text has quote lines or resolvable session IDs
+// (see the editor's notes).
+const ThemedComposerQuoteEditor = withUnistyles(ComposerQuoteEditor, (theme) => ({
+  linkColor: theme.colors.accentBright,
+  fontSize: theme.fontSize.content,
+  lineHeight: Math.round(theme.fontSize.content * 1.4),
+  color: theme.colors.foreground,
+  mutedColor: theme.colors.foregroundMuted,
 }));
 import {
   resolveSendTooltipLabel,
@@ -428,6 +446,7 @@ interface DesktopKeyPressContext {
   disabled: boolean;
   handleAlternateSendAction: () => void;
   handleDefaultSendAction: () => void;
+  applyQuoteEdit: (edit: QuoteEdit) => void;
 }
 
 function handleDesktopKeyPressImpl(
@@ -446,6 +465,22 @@ function handleDesktopKeyPressImpl(
   }
 
   const { shiftKey, metaKey, ctrlKey } = event.nativeEvent;
+
+  // Quote lines own Enter, Shift+Enter and Backspace-at-start; everything else is unchanged.
+  const quoteEdit = resolveQuoteKeyEdit(
+    {
+      key: event.nativeEvent.key,
+      shiftKey: Boolean(shiftKey),
+      modifierKey: Boolean(metaKey || ctrlKey),
+    },
+    ctx.input.text,
+    ctx.input.selection,
+  );
+  if (quoteEdit) {
+    event.preventDefault();
+    ctx.applyQuoteEdit(quoteEdit);
+    return;
+  }
 
   if (event.nativeEvent.key !== "Enter") return;
   if (!ctx.submitOnEnter) return;
@@ -476,6 +511,8 @@ interface PasteImagesEffectArgs {
   isDictating: boolean;
   isRealtimeVoiceForCurrentAgent: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  /** Changes when the input element is swapped, so the listener moves to the new one. */
+  surfaceKey: boolean;
 }
 
 function usePasteImagesEffect(args: PasteImagesEffectArgs): void {
@@ -486,6 +523,7 @@ function usePasteImagesEffect(args: PasteImagesEffectArgs): void {
     isDictating,
     isRealtimeVoiceForCurrentAgent,
     onAddImages,
+    surfaceKey,
   } = args;
 
   useEffect(() => {
@@ -537,6 +575,7 @@ function usePasteImagesEffect(args: PasteImagesEffectArgs): void {
     isDictating,
     isRealtimeVoiceForCurrentAgent,
     onAddImages,
+    surfaceKey,
   ]);
 }
 
@@ -558,6 +597,19 @@ function useAutoFocusOnWebEffect(
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus, autoFocusKey]);
+}
+
+function findComposerLinkRanges(
+  text: string,
+  index: SessionLinkIndex,
+): { start: number; end: number }[] {
+  if (!hasSessionLinkCandidate(text)) return [];
+  return findSessionLinkMentions(text, index).map(({ start, end }) => ({ start, end }));
+}
+
+/** Web: quote lines and resolvable session IDs need the quote editor rather than the textarea. */
+function needsQuoteEditor(text: string, index: SessionLinkIndex): boolean {
+  return isWeb && (hasQuoteLines(text) || findComposerLinkRanges(text, index).length > 0);
 }
 
 /**
@@ -725,6 +777,13 @@ interface ComposerTextSurfaceProps {
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
+  /** Web: the text has quote lines or session IDs, so the quote editor stands in for the textarea. */
+  quoteMode: boolean;
+  findLinks: (text: string) => readonly { start: number; end: number }[];
+  /** Live text and caret to start a freshly swapped-in editor from. */
+  liveText: string;
+  liveSelection: { start: number; end: number };
+  heightStyle: { height?: unknown; minHeight?: unknown; maxHeight?: unknown };
 }
 
 /**
@@ -742,12 +801,32 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
       </View>
     );
   }
+  if (props.quoteMode) {
+    return (
+      <View style={styles.textInputScrollWrapper}>
+        <ThemedComposerQuoteEditor
+          ref={props.textInputRef}
+          initialValue={props.liveText}
+          initialSelection={props.liveSelection}
+          onChangeText={props.onChangeText}
+          accessibilityLabel={props.accessibilityLabel}
+          onFocus={props.onFocus}
+          onBlur={props.onBlur}
+          editable={props.editable}
+          onKeyPress={props.onKeyPress as never}
+          onSelectionChange={props.onSelectionChange as never}
+          boxStyle={toPixelBox(props.heightStyle)}
+          findLinks={props.findLinks}
+        />
+      </View>
+    );
+  }
   return (
     <View style={styles.textInputScrollWrapper}>
       <ComposerTextInput
         ref={props.textInputRef}
         dataSet={COMPOSER_INPUT_DATASET}
-        initialValue={props.value}
+        initialValue={props.liveText}
         onChangeText={props.onChangeText}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
@@ -770,6 +849,15 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
       />
     </View>
   );
+}
+
+function toPixelBox(style: ComposerTextSurfaceProps["heightStyle"]) {
+  const pick = (value: unknown) => (typeof value === "number" ? value : undefined);
+  return {
+    height: pick(style.height),
+    minHeight: pick(style.minHeight),
+    maxHeight: pick(style.maxHeight),
+  };
 }
 
 function VoiceButtonTooltip({
@@ -1366,6 +1454,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       textReplacement,
       submitLabel: submitLabelProp,
     } = resolveMessageInputProps(props);
+    const { isActiveComposer } = useComposerKeyboardScope();
+    useComposerSessionLinkHighlight(value, isActiveComposer);
     const mode = resolveComposerInputMode(inputMode);
     const { t } = useTranslation();
     // COMPAT(agentCleanCut): a send during a cut waits for the fresh conversation.
@@ -1409,12 +1499,37 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [onHeightChange],
     );
 
+    // The quote editor also draws resolvable session IDs as links, which a textarea cannot.
+    const sessionLinkIndex = useSessionLinkIndex();
+    const sessionLinkIndexRef = useRef(sessionLinkIndex);
+    sessionLinkIndexRef.current = sessionLinkIndex;
+    const findLinks = useCallback(
+      (text: string) => findComposerLinkRanges(text, sessionLinkIndex),
+      [sessionLinkIndex],
+    );
+    const [quoteMode, setQuoteMode] = useState(() =>
+      needsQuoteEditor(value, sessionLinkIndexRef.current),
+    );
+    const quoteModeRef = useRef(quoteMode);
+    const refocusAfterSwapRef = useRef(false);
+    const renderedQuoteModeRef = useRef(quoteMode);
     const updateLiveTextPresence = useCallback((text: string) => {
+      const nextQuoteMode = needsQuoteEditor(text, sessionLinkIndexRef.current);
+      if (quoteModeRef.current !== nextQuoteMode) {
+        quoteModeRef.current = nextQuoteMode;
+        refocusAfterSwapRef.current = isInputFocusedRef.current;
+        setQuoteMode(nextQuoteMode);
+      }
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
       hasLiveTextRef.current = nextHasLiveText;
       setHasLiveText(nextHasLiveText);
     }, []);
+
+    // An ID typed before its agent or workspace loaded starts resolving later.
+    useEffect(() => {
+      updateLiveTextPresence(valueRef.current);
+    }, [sessionLinkIndex, updateLiveTextPresence]);
 
     const replaceText = useCallback(
       (nextText: string, selection?: { start: number; end: number }) => {
@@ -1436,6 +1551,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     useImperativeHandle(ref, () => ({
       submit: () => sendMessageRef.current?.(),
       focus: () => {
+        // A text change may have just scheduled a swap to or from the quote editor; focus
+        // whichever input is mounted once it lands, with the caret where the change left it.
+        if (quoteModeRef.current !== renderedQuoteModeRef.current) {
+          refocusAfterSwapRef.current = true;
+          return;
+        }
         textInputRef.current?.focus();
       },
       blur: () => {
@@ -1479,6 +1600,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       appliedTextReplacementKeyRef.current = textReplacement.key;
       updateComposerHeightForText?.(valueRef.current, textReplacement.text);
       valueRef.current = textReplacement.text;
+      selectionRef.current = {
+        start: textReplacement.text.length,
+        end: textReplacement.text.length,
+      };
       updateLiveTextPresence(textReplacement.text);
       textInputRef.current?.replaceText(textReplacement.text);
     }, [textReplacement, updateComposerHeightForText, updateLiveTextPresence]);
@@ -1740,7 +1865,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       if (isWeb) {
         webTextareaRef.current = getWebTextArea() as HTMLElement | null;
       }
-    }, [getWebTextArea]);
+    }, [getWebTextArea, quoteMode]);
+
+    // Swapping between the textarea and the quote editor keeps focus and the caret.
+    useLayoutEffect(() => {
+      renderedQuoteModeRef.current = quoteMode;
+      if (!refocusAfterSwapRef.current) return;
+      refocusAfterSwapRef.current = false;
+      const handle = textInputRef.current;
+      handle?.focus();
+      handle?.replaceText(valueRef.current, selectionRef.current);
+    }, [quoteMode]);
 
     usePasteImagesEffect({
       getWebTextArea,
@@ -1749,6 +1884,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isDictating,
       isRealtimeVoiceForCurrentAgent,
       onAddImages,
+      surfaceKey: quoteMode,
     });
 
     const handleSelectionChange = useCallback(
@@ -1781,6 +1917,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         disabled,
         handleAlternateSendAction,
         handleDefaultSendAction,
+        applyQuoteEdit: (edit) => replaceText(edit.text, edit.selection),
       });
     }
 
@@ -1841,10 +1978,19 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       (nextValue: string) => {
         updateComposerHeightForText?.(valueRef.current, nextValue);
         valueRef.current = nextValue;
+        // The web textarea reports its selection after the change, so a swap to the link
+        // editor scheduled by this change would restore a stale caret. Read it from the DOM.
+        if (isWeb && !renderedQuoteModeRef.current) {
+          const textArea = getWebTextArea();
+          if (typeof textArea?.selectionStart === "number") {
+            const start = textArea.selectionStart;
+            selectionRef.current = { start, end: textArea.selectionEnd ?? start };
+          }
+        }
         updateLiveTextPresence(nextValue);
         onChangeText(nextValue);
       },
-      [onChangeText, updateComposerHeightForText, updateLiveTextPresence],
+      [getWebTextArea, onChangeText, updateComposerHeightForText, updateLiveTextPresence],
     );
 
     const handleInputFocus = useCallback(() => {
@@ -2009,6 +2155,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               onPasteImages={onPasteImages}
               onPasteError={handlePasteError}
               focusHintVisible={isWeb && !isInputFocused && !value}
+              quoteMode={quoteMode}
+              findLinks={findLinks}
+              liveText={valueRef.current}
+              liveSelection={selectionRef.current}
+              heightStyle={composerHeightStyle}
               focusInputKeys={focusInputKeys}
               focusHintLabel={t("composer.input.focusHint", {
                 shortcut: focusInputKeys ? formatShortcut(focusInputKeys[0], getShortcutOs()) : "",

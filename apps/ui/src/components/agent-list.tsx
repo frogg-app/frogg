@@ -25,6 +25,8 @@ import { HighlightedText } from "@/components/ui/highlighted-text";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import type { AgentSearchMatch } from "@frogg/protocol/messages";
 import type { MatchRange } from "@frogg/protocol/search/text-match";
+import { nestAgentsUnderParents, type NestedAgentGroup } from "./agent-list-nesting";
+import { ArchivedAgentMenu, ArchivedAgentSheetActions } from "./archived-agent-actions";
 
 interface AgentListProps {
   agents: AggregatedAgent[];
@@ -62,7 +64,7 @@ const DATE_SECTION_ORDER = [
 
 type FlatListItem =
   | { type: "header"; key: string; section: DateSectionKey }
-  | { type: "agent"; key: string; agent: AggregatedAgent };
+  | { type: "agent"; key: string; agent: AggregatedAgent; depth: number };
 
 function deriveDateSectionKey(lastActivityAt: Date): DateSectionKey {
   const now = new Date();
@@ -207,6 +209,7 @@ function SessionRowTrailingAttention({
 
 function SessionRow({
   agent,
+  depth,
   searchMatches,
   isMobile,
   selectedAgentId,
@@ -216,6 +219,8 @@ function SessionRow({
   onLongPress,
 }: {
   agent: AggregatedAgent;
+  /** Nesting under the parent session; 0 for a top-level session. */
+  depth: number;
   searchMatches?: readonly AgentSearchMatch[];
   isMobile: boolean;
   selectedAgentId?: string;
@@ -243,11 +248,12 @@ function SessionRow({
   const pressableStyle = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.row,
+      depth > 0 && { paddingLeft: theme.spacing[3] + depth * theme.spacing[4] },
       isSelected && styles.rowSelected,
       Boolean(hovered) && styles.rowHovered,
       pressed && styles.rowPressed,
     ],
-    [isSelected],
+    [depth, isSelected, theme.spacing],
   );
 
   const handlePress = useCallback(() => onPress(agent), [onPress, agent]);
@@ -362,6 +368,7 @@ function SessionRow({
           </Text>
         </View>
       ) : null}
+      {!isMobile && agent.archivedAt ? <ArchivedAgentMenu agent={agent} /> : null}
       <SessionRowTrailingAttention
         isMobile={isMobile}
         showAttentionIndicator={showAttentionIndicator}
@@ -369,6 +376,18 @@ function SessionRow({
       />
     </Pressable>
   );
+}
+
+function resolveActionSheetTitleKey(
+  agent: AggregatedAgent | null,
+  isDaemonUnavailable: boolean,
+):
+  | "agentList.archiveSheet.hostOffline"
+  | "agentList.archiveSheet.archivedAgent"
+  | "agentList.archiveSheet.runningAgent" {
+  if (isDaemonUnavailable) return "agentList.archiveSheet.hostOffline";
+  if (agent?.archivedAt) return "agentList.archiveSheet.archivedAgent";
+  return "agentList.archiveSheet.runningAgent";
 }
 
 export function AgentList({
@@ -419,6 +438,11 @@ export function AgentList({
 
   const handleAgentLongPress = useCallback(
     (agent: AggregatedAgent) => {
+      // Archiving again would do nothing; an archived conversation's sheet offers Delete.
+      if (agent.archivedAt) {
+        setActionAgent(agent);
+        return;
+      }
       const isRunning = agent.status === "running";
       if (isRunning) {
         setActionAgent(agent);
@@ -449,19 +473,24 @@ export function AgentList({
   }, [actionAgent, actionClient, archiveAgent]);
 
   const flatItems = useMemo((): FlatListItem[] => {
-    if (flat) {
-      return agents.map((agent) => ({
+    const toItems = (group: NestedAgentGroup<AggregatedAgent>): FlatListItem[] =>
+      group.rows.map(({ agent, depth }) => ({
         type: "agent" as const,
         key: `${agent.serverId}:${agent.id}`,
         agent,
+        depth,
       }));
+    const groups = nestAgentsUnderParents(agents);
+    if (flat) {
+      return groups.flatMap(toItems);
     }
 
-    const buckets = new Map<DateSectionKey, AggregatedAgent[]>();
-    for (const agent of agents) {
-      const section = deriveDateSectionKey(agent.lastActivityAt);
+    // A family is dated by its first member, so children stay under their parent's heading.
+    const buckets = new Map<DateSectionKey, NestedAgentGroup<AggregatedAgent>[]>();
+    for (const group of groups) {
+      const section = deriveDateSectionKey(group.lead.lastActivityAt);
       const existing = buckets.get(section) ?? [];
-      existing.push(agent);
+      existing.push(group);
       buckets.set(section, existing);
     }
 
@@ -472,8 +501,8 @@ export function AgentList({
         continue;
       }
       result.push({ type: "header", key: `header:${section}`, section });
-      for (const agent of data) {
-        result.push({ type: "agent", key: `${agent.serverId}:${agent.id}`, agent });
+      for (const group of data) {
+        result.push(...toItems(group));
       }
     }
     return result;
@@ -491,6 +520,7 @@ export function AgentList({
       return (
         <SessionRow
           agent={item.agent}
+          depth={item.depth}
           searchMatches={searchMatchesByAgentKey?.[item.key]}
           isMobile={isMobile}
           selectedAgentId={selectedAgentId}
@@ -566,10 +596,11 @@ export function AgentList({
           <View style={sheetContainerStyle}>
             <View style={styles.sheetHandle} />
             <Text style={styles.sheetTitle}>
-              {isActionDaemonUnavailable
-                ? t("agentList.archiveSheet.hostOffline")
-                : t("agentList.archiveSheet.runningAgent")}
+              {t(resolveActionSheetTitleKey(actionAgent, isActionDaemonUnavailable))}
             </Text>
+            {actionAgent?.archivedAt && !isActionDaemonUnavailable ? (
+              <ArchivedAgentSheetActions agent={actionAgent} onClose={handleCloseActionSheet} />
+            ) : null}
             <View style={styles.sheetButtonRow}>
               <Pressable
                 style={[styles.sheetButton, styles.sheetCancelButton]}
@@ -578,14 +609,16 @@ export function AgentList({
               >
                 <Text style={styles.sheetCancelText}>{t("common.actions.cancel")}</Text>
               </Pressable>
-              <Pressable
-                disabled={isActionDaemonUnavailable}
-                style={[styles.sheetButton, styles.sheetArchiveButton]}
-                onPress={handleArchiveAgent}
-                testID="agent-action-archive"
-              >
-                <Text style={sheetArchiveTextStyle}>{t("agentList.archiveSheet.archive")}</Text>
-              </Pressable>
+              {actionAgent?.archivedAt ? null : (
+                <Pressable
+                  disabled={isActionDaemonUnavailable}
+                  style={[styles.sheetButton, styles.sheetArchiveButton]}
+                  onPress={handleArchiveAgent}
+                  testID="agent-action-archive"
+                >
+                  <Text style={sheetArchiveTextStyle}>{t("agentList.archiveSheet.archive")}</Text>
+                </Pressable>
+              )}
             </View>
           </View>
         </View>

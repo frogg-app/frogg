@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
-import { toSessionId } from "@frogg/protocol/session-id";
+import { toWorkspaceShortId } from "@frogg/protocol/session-id";
 import { useToast } from "@/contexts/toast-context";
 
 // Everything the copy actions actually need. Kept narrower than SidebarWorkspaceEntry so the
@@ -13,10 +13,10 @@ export interface CopyableWorkspace {
 
 export interface WorkspaceClipboardActions {
   /**
-   * The session's short ID. This is the primary way to name a session: every session has one,
-   * whereas a branch name only exists when the session happens to be a git worktree.
+   * The workspace's `w_…` ID. Every workspace has one, whereas a branch name only exists when
+   * the workspace happens to be a git worktree. The sessions inside it have their own `s_…` IDs.
    */
-  copySessionId: (workspace: CopyableWorkspace) => void;
+  copyWorkspaceId: (workspace: CopyableWorkspace) => void;
   copyBranchName: (workspace: CopyableWorkspace) => void;
 }
 
@@ -24,12 +24,12 @@ export function useWorkspaceClipboardActions(): WorkspaceClipboardActions {
   const { t } = useTranslation();
   const toast = useToast();
 
-  const copySessionId = useCallback(
+  const copyWorkspaceId = useCallback(
     (workspace: CopyableWorkspace) => {
       // Derived, never stored. Going through the one helper is what makes the ID copied here
       // the same ID every other surface shows for the same session.
-      void Clipboard.setStringAsync(toSessionId(workspace.workspaceId));
-      toast.copied(t("sidebar.workspace.toasts.sessionIdCopied"));
+      void Clipboard.setStringAsync(toWorkspaceShortId(workspace.workspaceId));
+      toast.copied(t("sidebar.workspace.toasts.workspaceIdCopied"));
     },
     [t, toast],
   );
@@ -45,5 +45,5 @@ export function useWorkspaceClipboardActions(): WorkspaceClipboardActions {
     [t, toast],
   );
 
-  return useMemo(() => ({ copySessionId, copyBranchName }), [copyBranchName, copySessionId]);
+  return useMemo(() => ({ copyWorkspaceId, copyBranchName }), [copyBranchName, copyWorkspaceId]);
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { brand } from "@frogg/branding";
 import { QueryClient } from "@tanstack/react-query";
 import {
   APP_SETTINGS_KEY,
@@ -210,6 +211,26 @@ describe("loadAppSettingsFromStorage", () => {
       }),
     });
     expect((await loadAppSettingsFromStorage(deps)).showHiddenFolders).toBe(true);
+  });
+
+  it("marks sessions read automatically after five seconds by default", async () => {
+    const result = await loadAppSettingsFromStorage(makeDeps());
+    expect(result.sessionReadMode).toBe("automatic");
+    expect(result.sessionReadDelaySeconds).toBe(5);
+  });
+
+  it("loads manual read mode and falls back from an out-of-range delay", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({
+          sessionReadMode: "manual",
+          sessionReadDelaySeconds: 600,
+        }),
+      }),
+    });
+    const result = await loadAppSettingsFromStorage(deps);
+    expect(result.sessionReadMode).toBe("manual");
+    expect(result.sessionReadDelaySeconds).toBe(5);
   });
 
   it("enables the chat outline by default", async () => {
@@ -1018,7 +1039,10 @@ describe("parseClampedFontSize", () => {
 it("does not enable Companion when migrating the old auto-start preference", async () => {
   const { normalizeAppSettings } = await import("./storage");
   expect(normalizeAppSettings({ companionAutoStart: true }).companionEnabled).toBe(false);
-  expect(normalizeAppSettings({ companionEnabled: true }).companionEnabled).toBe(true);
+  // A brand with the Companion disabled forces it off regardless of what was stored.
+  expect(normalizeAppSettings({ companionEnabled: true }).companionEnabled).toBe(
+    brand.companion.enabled,
+  );
   expect(normalizeAppSettings({}).companionNativeVoice).toBe(false);
 });
 

@@ -11,7 +11,8 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 
 const EDGE_EPSILON = 1;
-const SHADE_WIDTH = 24;
+export const HORIZONTAL_SCROLL_SHADE_WIDTH = 24;
+const SHADE_WIDTH = HORIZONTAL_SCROLL_SHADE_WIDTH;
 
 function ScrollBoundaryShadeSvg({ side, color }: { side: "left" | "right"; color: string }) {
   const gradientId = `horizontal-scroll-boundary-${side}-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -65,7 +66,14 @@ export function useHorizontalScrollBoundary() {
   const rightShadeStyle = useAnimatedStyle(() => ({
     opacity: Number(offset.value + viewportWidth.value < contentWidth.value - EDGE_EPSILON),
   }));
-  return { onLayout, onContentSizeChange, onScroll, leftShadeStyle, rightShadeStyle };
+  return {
+    offset,
+    onLayout,
+    onContentSizeChange,
+    onScroll,
+    leftShadeStyle,
+    rightShadeStyle,
+  };
 }
 
 export function HorizontalScrollBoundaryShades({

@@ -10,11 +10,14 @@ import { useTranslation } from "react-i18next";
 import { View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
+  Activity,
   ArrowDownAZ,
   ArrowUpDown,
+  Bot,
   CircleAlert,
   GripVertical,
   History,
+  ListTree,
   CalendarPlus,
   Captions,
   Circle,
@@ -57,9 +60,12 @@ import type { Theme } from "@/styles/theme";
 import {
   hasActiveSidebarLabelFilter,
   SIDEBAR_SORT_MODES,
+  SIDEBAR_SUBAGENTS_DISPLAYS,
+  useSidebarViewStore,
   SIDEBAR_UNLABELLED_LABEL_KEY,
   type SidebarGroupMode,
   type SidebarSortMode,
+  type SidebarSubagentsDisplay,
 } from "@/stores/sidebar-view-store";
 import { workspaceLabelKey, type WorkspaceLabelColor } from "@frogg/protocol/workspace-labels";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
@@ -96,6 +102,7 @@ type OptionIcon = ComponentType<{
 }>;
 
 const SHOW_HIDDEN_ICON: OptionIcon = withUnistyles(Eye);
+const SUBAGENTS_ICON: OptionIcon = withUnistyles(Bot);
 
 // Options carry icons; the root rows deliberately do not. The root is four labels with their
 // current values, and a column of icons there would be decoration competing with the values.
@@ -141,6 +148,12 @@ const CHECKS_DISPLAY_ICONS: Record<SidebarChecksDisplay, OptionIcon> = {
   none: withUnistyles(EyeOff),
 };
 
+const SUBAGENTS_DISPLAY_ICONS: Record<SidebarSubagentsDisplay, OptionIcon> = {
+  none: withUnistyles(EyeOff),
+  active: withUnistyles(Activity),
+  all: withUnistyles(ListTree),
+};
+
 const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   diff: withUnistyles(Diff),
   timestamp: withUnistyles(Clock),
@@ -184,6 +197,12 @@ const CHECKS_DISPLAY_LABEL_KEYS: Record<SidebarChecksDisplay, string> = {
   none: "sidebar.display.checks.none",
 };
 
+const SUBAGENTS_DISPLAY_LABEL_KEYS: Record<SidebarSubagentsDisplay, string> = {
+  none: "sidebar.display.subagents.none",
+  active: "sidebar.display.subagents.active",
+  all: "sidebar.display.subagents.all",
+};
+
 const TRAILING_LABEL_KEYS: Record<SidebarTrailingChoice, string> = {
   diff: "sidebar.display.show.diff",
   timestamp: "sidebar.display.show.timestamp",
@@ -209,6 +228,8 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
     () => setShowHidden(!showHidden),
     [setShowHidden, showHidden],
   );
+  const subagentsDisplay = useSidebarViewStore((state) => state.subagentsDisplay);
+  const setSubagentsDisplay = useSidebarViewStore((state) => state.setSubagentsDisplay);
   const { labels } = useWorkspaceLabelProjection();
   const [managerOpen, setManagerOpen] = useState(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
@@ -284,6 +305,20 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
           />
         ),
       },
+      {
+        id: "subagents",
+        title: t("sidebar.display.subagents.label"),
+        content: (
+          <OptionList
+            values={SIDEBAR_SUBAGENTS_DISPLAYS}
+            icons={SUBAGENTS_DISPLAY_ICONS}
+            labelKeys={SUBAGENTS_DISPLAY_LABEL_KEYS}
+            selectedValue={subagentsDisplay}
+            onSelect={setSubagentsDisplay}
+            testIDPrefix="sidebar-subagents-display"
+          />
+        ),
+      },
     ];
 
     if (showHostFilter) {
@@ -319,6 +354,8 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   }, [
     t,
     preferences,
+    subagentsDisplay,
+    setSubagentsDisplay,
     hosts,
     showHostFilter,
     showProjectFilter,
@@ -689,6 +726,7 @@ function ShowPage({ preferences }: { preferences: Preferences }): ReactElement {
         />
       ))}
       <ChecksSubTrigger />
+      <SubagentsSubTrigger />
       <MenuSeparator />
       {TRAILING_CHOICES.map((choice) => (
         <OptionItem
@@ -720,6 +758,20 @@ function ChecksSubTrigger(): ReactElement {
   return (
     <MenuSubTrigger id="checks" leading={leading} testID="sidebar-display-checks">
       {t("sidebar.display.show.checks")}
+    </MenuSubTrigger>
+  );
+}
+
+/** Built like Checks: a chevron into a one-of page, the answer ticked there. */
+function SubagentsSubTrigger(): ReactElement {
+  const { t } = useTranslation();
+  const leading = useMemo(
+    () => <SUBAGENTS_ICON size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+    [],
+  );
+  return (
+    <MenuSubTrigger id="subagents" leading={leading} testID="sidebar-display-subagents">
+      {t("sidebar.display.subagents.label")}
     </MenuSubTrigger>
   );
 }
@@ -874,6 +926,51 @@ function HostFilterItem({
     >
       {label}
     </MenuItem>
+  );
+}
+
+/**
+ * The Subagents page of the display menu, on its own button beside it. The mode lives three levels
+ * deep in that menu, and people who have not found it do not know subagents can be shown at all.
+ */
+export function SidebarSubagentsMenu(): ReactElement {
+  const { t } = useTranslation();
+  const subagentsDisplay = useSidebarViewStore((state) => state.subagentsDisplay);
+  const setSubagentsDisplay = useSidebarViewStore((state) => state.setSubagentsDisplay);
+  const triggerStyle = useCallback(
+    ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.trigger,
+      hovered && styles.triggerHovered,
+    ],
+    [],
+  );
+
+  return (
+    <MenuRoot compactMode="sheet">
+      <MenuTrigger
+        style={triggerStyle}
+        accessibilityRole={isWeb ? undefined : "button"}
+        accessibilityLabel={t("sidebar.display.subagents.label")}
+        testID="sidebar-subagents-menu"
+      >
+        <SUBAGENTS_ICON size={14} uniProps={mutedIconMapping} />
+      </MenuTrigger>
+      <MenuSurface
+        align="end"
+        width={MENU_WIDTH}
+        sheetTitle={t("sidebar.display.subagents.label")}
+        testID="sidebar-subagents-menu-content"
+      >
+        <OptionList
+          values={SIDEBAR_SUBAGENTS_DISPLAYS}
+          icons={SUBAGENTS_DISPLAY_ICONS}
+          labelKeys={SUBAGENTS_DISPLAY_LABEL_KEYS}
+          selectedValue={subagentsDisplay}
+          onSelect={setSubagentsDisplay}
+          testIDPrefix="sidebar-subagents-quick"
+        />
+      </MenuSurface>
+    </MenuRoot>
   );
 }
 

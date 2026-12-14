@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
+import {
+  buildHostWorkspaceOpenRoute,
+  parseHostWorkspaceRouteFromPathname,
+} from "@/utils/host-routes";
 import {
   navigateToLastWorkspace,
   navigateToWorkspace,
@@ -10,6 +13,7 @@ import {
   type NavigateToWorkspaceDeps,
 } from "./navigation";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
+import type { SidebarSection } from "@/stores/sidebar-section-store";
 
 interface RecordedTab {
   workspaceKey: string;
@@ -21,6 +25,7 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
   const navigations: string[] = [];
   const remembered: ActiveWorkspaceSelection[] = [];
   const openedTabs: RecordedTab[] = [];
+  const sections: SidebarSection[] = [];
   const deps: NavigateToWorkspaceDeps = {
     getSessionWorkspaces: () => null,
     getSessionAgents: () => [] as Agent[],
@@ -31,9 +36,10 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
     },
     rememberLastWorkspace: (selection) => remembered.push(selection),
     navigateToRoute: (route) => navigations.push(route),
+    showSidebarSection: (section) => sections.push(section),
     ...overrides,
   };
-  return { deps, navigations, remembered, openedTabs };
+  return { deps, navigations, remembered, openedTabs, sections };
 }
 
 function createLastSelectionDeps(
@@ -245,5 +251,56 @@ describe("workspace navigation", () => {
 
     expect(navigateToLastWorkspace(deps)).toBe(true);
     expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
+  });
+});
+
+describe("navigateToWorkspace sidebar section", () => {
+  function depsWith(workspace: WorkspaceDescriptor) {
+    return createFakeDeps({ getSessionWorkspaces: () => new Map([[workspace.id, workspace]]) });
+  }
+
+  it("shows the Chats view for a chat workspace", () => {
+    const { deps, sections } = depsWith({ id: "chat-a", chat: true } as WorkspaceDescriptor);
+    navigateToWorkspace({ serverId: "server-1", workspaceId: "chat-a" }, deps);
+    expect(sections).toEqual(["chats"]);
+  });
+
+  it("shows the Projects view for a project workspace", () => {
+    const { deps, sections } = depsWith({
+      id: "workspace-a",
+      workspaceDirectory: "/repo/workspace-a",
+    } as WorkspaceDescriptor);
+    navigateToWorkspace({ serverId: "server-1", workspaceId: "workspace-a" }, deps);
+    expect(sections).toEqual(["projects"]);
+  });
+
+  it("leaves the view alone for a workspace that is not loaded", () => {
+    const { deps, sections } = createFakeDeps();
+    navigateToWorkspace({ serverId: "server-1", workspaceId: "unknown" }, deps);
+    expect(sections).toEqual([]);
+  });
+});
+
+describe("navigateToWorkspace terminal target", () => {
+  it("defers a terminal tab to the open route while the layout is not hydrated", () => {
+    const workspace = { id: "workspace-a" } as WorkspaceDescriptor;
+    const { deps, navigations, openedTabs } = createFakeDeps({
+      getSessionWorkspaces: () => new Map([[workspace.id, workspace]]),
+      isWorkspaceLayoutHydrated: () => false,
+    });
+
+    navigateToWorkspace(
+      {
+        serverId: "server-1",
+        workspaceId: "workspace-a",
+        target: { kind: "terminal", terminalId: "terminal-1" },
+      },
+      deps,
+    );
+
+    expect(openedTabs).toEqual([]);
+    expect(navigations).toEqual([
+      buildHostWorkspaceOpenRoute("server-1", "workspace-a", "terminal:terminal-1"),
+    ]);
   });
 });

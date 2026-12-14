@@ -1,4 +1,5 @@
 import { AttachmentSizeError, MAX_FILE_SIZE_BYTES } from "@/attachments/file-size";
+import { releaseRemovedDraftUpload } from "@/uploads/draft-upload-sync";
 import { useCompanionStore } from "@/companion/store";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { CONNECTION_NOTICE_SHOW_DELAY_MS } from "@/components/connection-notice-model";
@@ -64,7 +65,6 @@ import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
 import { encodeImages } from "@/utils/encode-images";
 import { focusWithRetries } from "@/utils/web-focus";
 import {
-  cancelComposerAgent,
   dispatchComposerAgentMessage,
   editQueuedComposerMessage,
   findForgeItemByOption,
@@ -74,6 +74,7 @@ import {
   queueComposerMessage,
   removeComposerAttachmentAtIndex,
   sendQueuedComposerMessageNow,
+  stopComposerAgent,
   toggleForgeAttachmentFromPicker,
   uploadFileAttachments,
   type AttachmentPersister,
@@ -157,6 +158,8 @@ import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import { appendQuoteBlock } from "@/composer/quote/text";
+import { useQuoteReplyListener } from "@/composer/quote/reply-bus";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -166,6 +169,7 @@ import {
   resolveWorkspaceFileDrop,
   type WorkspaceFileDragPayload,
 } from "@/attachments/workspace-file-drag";
+import { queuedMessagePreview } from "./queued-message-preview";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -456,18 +460,24 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
     handleRemoveAttachment,
     labels,
   } = args;
-  if (selectedAttachments.length === 0) return null;
+  // Indices stay those of `selectedAttachments`: removal is index-based.
+  const hasVisibleAttachment = selectedAttachments.some(
+    (attachment) => !composerWorkspaceAttachment.isHiddenPill(attachment),
+  );
+  if (!hasVisibleAttachment) return null;
   return (
     <View style={styles.attachmentTray} testID="composer-attachment-tray">
       {selectedAttachments.map((attachment, index) =>
-        renderComposerAttachmentPill({
-          attachment,
-          index,
-          disabled: isComposerLocked,
-          onOpen: handleOpenAttachment,
-          onRemove: handleRemoveAttachment,
-          labels,
-        }),
+        composerWorkspaceAttachment.isHiddenPill(attachment)
+          ? null
+          : renderComposerAttachmentPill({
+              attachment,
+              index,
+              disabled: isComposerLocked,
+              onOpen: handleOpenAttachment,
+              onRemove: handleRemoveAttachment,
+              labels,
+            }),
       )}
     </View>
   );
@@ -748,7 +758,7 @@ function QueuedMessageRow({
   return (
     <View style={styles.queueItem}>
       <Text style={styles.queueText} numberOfLines={2} ellipsizeMode="tail">
-        {item.text}
+        {queuedMessagePreview(item.text)}
       </Text>
       <View style={styles.queueActions}>
         <Pressable
@@ -1381,6 +1391,13 @@ function ComposerContentImpl({
       },
     });
   }, [isActiveComposer, replaceUserInput]);
+  useQuoteReplyListener(serverId, agentId, (markdown) => {
+    const current = messageInputRef.current?.getInputSnapshot().text ?? userInput;
+    const edit = appendQuoteBlock(current, markdown);
+    if (!edit) return;
+    replaceUserInput(edit.text, edit.selection);
+    messageInputRef.current?.focus();
+  });
 
   const runClientSlashCommand = useCallback(
     (command: ClientSlashCommand): boolean => {
@@ -1539,6 +1556,12 @@ function ComposerContentImpl({
     agentIdRef.current = agentId;
   }, [agentId]);
 
+  // Read at Stop without re-creating the Stop handler on every keystroke.
+  const userInputRef = useRef(userInput);
+  useEffect(() => {
+    userInputRef.current = userInput;
+  }, [userInput]);
+
   useEffect(() => {
     sendAgentMessageRef.current = async (
       targetAgentId: string,
@@ -1560,6 +1583,11 @@ function ComposerContentImpl({
         encodeImages,
         submission: createMessageSubmissionWriter(serverId),
         activeTurnBehavior,
+        queueOnSteerRefused: {
+          read: (id) =>
+            useSessionStore.getState().sessions[serverId]?.queuedMessages?.get(id) ?? [],
+          write: (updater) => useSessionStore.getState().setQueuedMessages(serverId, updater),
+        },
         activeTurnId:
           activeTurnBehavior === "steer"
             ? (useSessionStore.getState().sessions[serverId]?.agents.get(targetAgentId)?.activeTurn
@@ -1856,6 +1884,10 @@ function ComposerContentImpl({
   const handleRemoveAttachment = useCallback(
     (index: number) => {
       forgeAutoAttach.markForgeAttachmentRemoved(selectedAttachments[index]);
+      const removed = selectedAttachments[index];
+      if (removed?.kind === "file") {
+        releaseRemovedDraftUpload(serverId, removed.attachment.id);
+      }
       const didRemoveWorkspaceAttachment = removeAttachment({
         selectedAttachments,
         index,
@@ -1871,7 +1903,7 @@ function ComposerContentImpl({
         }),
       );
     },
-    [forgeAutoAttach, removeAttachment, selectedAttachments, setSelectedAttachments],
+    [forgeAutoAttach, removeAttachment, selectedAttachments, serverId, setSelectedAttachments],
   );
 
   const handleOpenAttachment = useCallback(
@@ -1890,16 +1922,26 @@ function ComposerContentImpl({
 
   const handleCancelAgent = useCallback(() => {
     const targetAgentId = agentIdRef.current;
-    const cancellation = cancelComposerAgent({
+    const stop = stopComposerAgent({
       client,
       agentId: targetAgentId,
       isAgentRunning,
       isCancellingAgent,
       isConnected,
+      queue: queueWriter,
+      draftText: messageInputRef.current?.getInputSnapshot().text ?? userInputRef.current,
     });
-    if (!cancellation) return;
+    if (!stop) return;
+    // Messages queued here are not sent by the stop; they return to the prompt box.
+    const { returnedDraft } = stop;
+    if (returnedDraft) {
+      replaceUserInput(returnedDraft.text);
+      if (returnedDraft.attachments.length > 0) {
+        setSelectedAttachments((prev) => [...prev, ...returnedDraft.attachments]);
+      }
+    }
     const requestId = beginAgentCancellation(serverId, targetAgentId);
-    void cancellation
+    void stop.cancellation
       .catch((error) => {
         const message = resolveErrorMessage(error);
         if (message && message.trim().length > 0) {
@@ -1916,7 +1958,10 @@ function ComposerContentImpl({
     isAgentRunning,
     isCancellingAgent,
     isConnected,
+    queueWriter,
+    replaceUserInput,
     serverId,
+    setSelectedAttachments,
     settleAgentCancellation,
   ]);
 

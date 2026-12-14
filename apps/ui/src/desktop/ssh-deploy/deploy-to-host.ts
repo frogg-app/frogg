@@ -5,13 +5,21 @@ import {
 } from "@frogg/protocol/connection-offer";
 import { parseDirectPairingDeepLink, type DirectPairingLink } from "@frogg/protocol/device-access";
 import { brand } from "@frogg/branding";
+import { parseSshAuthMethods } from "@/components/remote-ssh-failure";
+import { downloadAuthRetryInput, type DownloadAuthAnswer } from "./download-auth-session";
 import type {
+  SshDeployDownloadAuthFailure,
   SshDeployHardenResult,
   SshDeployPairCode,
   SshDeployProbe,
   SshDeployStartInput,
   SshDeployTarget,
 } from "./ssh-deploy";
+import {
+  abortableSleep,
+  CONNECT_RETRY_HINT,
+  isSshConnectFailureText,
+} from "@frogg/protocol/ssh-deploy/connect-retry";
 
 /**
  * "Deploy to host": connect over SSH, detect the platform, install the daemon
@@ -45,6 +53,7 @@ export type DeployErrorCode =
   | "ssh_failed"
   | "unsupported_platform"
   | "install_failed"
+  | "download_auth_required"
   | "harden_failed"
   | "pair_code_unavailable"
   | "invalid_pair_code"
@@ -89,9 +98,36 @@ export interface DeployedHost {
   probe: SshDeployProbe;
 }
 
+export type { DownloadAuthAnswer } from "./download-auth-session";
+
+/** What the SSH password prompt shows; `rejected` when a password was already refused. */
+export interface SshPasswordRequest {
+  host: string;
+  rejected: boolean;
+}
+
 export interface DeployToHostDeps {
+  /**
+   * Asks the user for the SSH password after the host refused the keys but
+   * offers password sign-in; null gives up. Called again if it is refused.
+   */
+  requestSshPassword?(request: SshPasswordRequest, signal: AbortSignal): Promise<string | null>;
+  /**
+   * Asks the user for registry credentials after a refused download; null
+   * gives up. Called again if the credential is refused too.
+   */
+  requestDownloadAuth?(
+    failure: SshDeployDownloadAuthFailure,
+    signal: AbortSignal,
+  ): Promise<DownloadAuthAnswer | null>;
   probe(target: SshDeployTarget): Promise<SshDeployProbe>;
-  install(input: SshDeployStartInput, signal: AbortSignal): Promise<void>;
+  /** Waits before a retry; tests replace it. */
+  sleep?(ms: number, signal: AbortSignal): Promise<void>;
+  /** Resolves with where the installer verified the daemon, when it said. */
+  install(
+    input: SshDeployStartInput,
+    signal: AbortSignal,
+  ): Promise<{ listen: string | null } | void>;
   pairCode(target: SshDeployTarget): Promise<SshDeployPairCode>;
   /** Turns trusted LAN off on the deployed daemon; see `harden.ts`. */
   harden(target: SshDeployTarget): Promise<SshDeployHardenResult>;
@@ -110,7 +146,10 @@ export interface DeployToHostDeps {
    * null when the daemon offered nothing redeemable.
    */
   tunnelCredential(
-    pairing: { offer: AnyConnectionOffer | null; link: DirectPairingLink | null },
+    pairing: {
+      offer: AnyConnectionOffer | null;
+      link: DirectPairingLink | null;
+    },
     input: { target: SshDeployTarget; daemonPort: number },
   ): Promise<string | null>;
   /** Redeems a v3 claim offer; the device label is recorded by the daemon. */
@@ -442,24 +481,38 @@ async function performPairing(
     offer: AnyConnectionOffer | null;
     link: DirectPairingLink | null;
   },
-): Promise<{ serverId: string; hostname: string | null; credentialed: boolean }> {
+): Promise<{
+  serverId: string;
+  hostname: string | null;
+  credentialed: boolean;
+}> {
   try {
     if (input.network === "tunnel") {
       // Pair over the tunnel rather than trusting the loopback socket: the
       // credential is what makes revocation, roles and presence work here.
-      const credential = await deps.tunnelCredential(pairing, {
-        target: input.target,
-        daemonPort: input.daemonPort,
-      });
-      const connected = await deps.connectTunnel({
-        host: input.target.host,
-        ...(input.target.sshPort === undefined ? {} : { sshPort: input.target.sshPort }),
-        ...(input.target.identityFile === undefined
-          ? {}
-          : { identityFile: input.target.identityFile }),
-        daemonPort: input.daemonPort,
-        ...(credential ? { password: credential } : {}),
-      });
+      const credential = await retryOnConnectFailure(
+        context.signal,
+        () =>
+          deps.tunnelCredential(pairing, {
+            target: input.target,
+            daemonPort: input.daemonPort,
+          }),
+        deps.sleep,
+      );
+      const connected = await retryOnConnectFailure(
+        context.signal,
+        () =>
+          deps.connectTunnel({
+            host: input.target.host,
+            ...(input.target.sshPort === undefined ? {} : { sshPort: input.target.sshPort }),
+            ...(input.target.identityFile === undefined
+              ? {}
+              : { identityFile: input.target.identityFile }),
+            daemonPort: input.daemonPort,
+            ...(credential ? { password: credential } : {}),
+          }),
+        deps.sleep,
+      );
       return { ...connected, credentialed: credential !== null };
     }
     const { code, offer, link } = pairing;
@@ -490,8 +543,127 @@ function claimErrorCode(error: unknown): DeployErrorCode {
   }
 }
 
-export async function runDeployToHost(
+const MAX_DOWNLOAD_AUTH_ATTEMPTS = 4;
+
+function downloadAuthFailureOf(error: unknown): SshDeployDownloadAuthFailure | null {
+  return typeof error === "object" && error !== null && "downloadAuth" in error
+    ? ((error as { downloadAuth?: SshDeployDownloadAuthFailure }).downloadAuth ?? null)
+    : null;
+}
+
+/**
+ * Runs the installer; when the package download is refused, asks for a
+ * credential (or for the app to download it and upload it over SSH) and runs
+ * it again, until it gets through or the user gives up.
+ */
+async function installWithDownloadAuth(
   input: DeployToHostInput,
+  deps: DeployToHostDeps,
+  context: StepContext,
+): Promise<string | null> {
+  const base: SshDeployStartInput = {
+    ...input.target,
+    method: "native",
+    listen: deployListenAddress(input.network, input.daemonPort),
+    ...(input.version ? { version: input.version } : {}),
+  };
+  let extra: Partial<SshDeployStartInput> = {};
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const result = await deps.install({ ...base, ...extra }, context.signal);
+      return result?.listen ?? null;
+    } catch (error) {
+      if (isCancelled(error, context.signal)) throw error;
+      const failure = downloadAuthFailureOf(error);
+      if (!failure) return context.fail("install_failed", message(error));
+      if (!deps.requestDownloadAuth || attempt >= MAX_DOWNLOAD_AUTH_ATTEMPTS)
+        return context.fail("download_auth_required", message(error));
+      const answer = await deps.requestDownloadAuth(failure, context.signal);
+      context.signal.throwIfAborted();
+      if (!answer) return context.fail("download_auth_required", message(error));
+      extra = downloadAuthRetryInput(failure, answer);
+    }
+  }
+}
+
+/** `127.0.0.1:9989` → 9989; null when it is not a host:port. */
+export function portOfListen(listen: string | null): number | null {
+  const port = Number(listen?.slice(listen.lastIndexOf(":") + 1));
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
+}
+
+/**
+ * The pairing forward and the saved connection each open a new SSH
+ * connection. A host that limits them (`ufw limit`: 6 per 30 s) drops one
+ * silently; wait out the window once and try again.
+ */
+export const TUNNEL_CONNECT_RETRY_MS = 30_000;
+async function retryOnConnectFailure<T>(
+  signal: AbortSignal,
+  run: () => Promise<T>,
+  sleep: (ms: number, signal: AbortSignal) => Promise<void> = abortableSleep,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (signal.aborted || !isSshConnectFailureText(message(error))) throw error;
+    await sleep(TUNNEL_CONNECT_RETRY_MS, signal);
+    try {
+      return await run();
+    } catch (retryError) {
+      if (!isSshConnectFailureText(message(retryError))) throw retryError;
+      throw new Error(`${message(retryError)} ${CONNECT_RETRY_HINT}`, { cause: retryError });
+    }
+  }
+}
+
+const MAX_SSH_PASSWORD_ATTEMPTS = 3;
+
+/** True when ssh refused us but the server would take a password. */
+function wantsSshPassword(error: unknown): boolean {
+  const methods = parseSshAuthMethods(message(error)) ?? [];
+  return methods.some((method) => method === "password" || method === "keyboard-interactive");
+}
+
+/**
+ * Probes the host; when ssh is refused and the server offers password
+ * sign-in, asks for the password and probes again, until it gets in or the
+ * user gives up. Returns the target that worked, so later steps reuse it.
+ */
+async function probeWithSshPassword(
+  input: DeployToHostInput,
+  deps: DeployToHostDeps,
+  context: StepContext,
+): Promise<{ probe: SshDeployProbe; target: SshDeployTarget }> {
+  let password: string | undefined;
+  for (let attempt = 0; ; attempt += 1) {
+    const target = password ? { ...input.target, sshPassword: password } : input.target;
+    try {
+      return { probe: await deps.probe(target), target };
+    } catch (error) {
+      if (isCancelled(error, context.signal)) throw error;
+      if (
+        !deps.requestSshPassword ||
+        !wantsSshPassword(error) ||
+        attempt >= MAX_SSH_PASSWORD_ATTEMPTS
+      )
+        return context.fail("ssh_failed", message(error));
+      const answer = await deps.requestSshPassword(
+        {
+          host: target.host,
+          rejected: attempt > 0 || Boolean(target.sshPassword),
+        },
+        context.signal,
+      );
+      context.signal.throwIfAborted();
+      if (!answer) return context.fail("ssh_failed", message(error));
+      password = answer;
+    }
+  }
+}
+
+export async function runDeployToHost(
+  requested: DeployToHostInput,
   deps: DeployToHostDeps,
   options: {
     signal: AbortSignal;
@@ -514,12 +686,10 @@ export async function runDeployToHost(
 
   try {
     begin("connect");
-    let probe: SshDeployProbe;
-    try {
-      probe = await deps.probe(input.target);
-    } catch (error) {
-      return fail("ssh_failed", message(error));
-    }
+    const connected = await probeWithSshPassword(requested, deps, context);
+    const probe = connected.probe;
+    // Later steps reuse the target that got in, password included.
+    const input = { ...requested, target: connected.target };
     options.onProbe?.(probe);
     if (!SUPPORTED_OS.has(probe.os) || !SUPPORTED_ARCH.has(probe.arch)) {
       fail("unsupported_platform", [probe.os, probe.arch].filter(Boolean).join(" "));
@@ -527,20 +697,11 @@ export async function runDeployToHost(
     onStep("connect", "done");
 
     begin("install");
-    try {
-      await deps.install(
-        {
-          ...input.target,
-          method: "native",
-          listen: deployListenAddress(input.network, input.daemonPort),
-          ...(input.version ? { version: input.version } : {}),
-        },
-        signal,
-      );
-    } catch (error) {
-      if (isCancelled(error, signal)) throw error;
-      fail("install_failed", message(error));
-    }
+    const listen = await installWithDownloadAuth(input, deps, context);
+    // Connect where the daemon really answered, not where we asked it to
+    // listen: an upgrade can keep a port, and an older app can disagree.
+    const verifiedPort = portOfListen(listen);
+    if (verifiedPort !== null) input.daemonPort = verifiedPort;
     onStep("install", "done");
 
     // Lock the box down before a pairing code exists, so the window in which

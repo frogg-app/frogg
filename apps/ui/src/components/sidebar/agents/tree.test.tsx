@@ -7,7 +7,9 @@ import { I18nextProvider } from "react-i18next";
 import { createInstance } from "i18next";
 import { ProviderSubagentHistoryStatus } from "@/subagents/provider-history";
 import { SidebarAgentBranch, SidebarWorkspaceAgents } from "./tree";
-import { WorkspaceAgentTreeState, WorkspaceAgentDisclosure } from "./workspace-tree";
+import { WorkspaceAgentTreeState } from "./workspace-tree";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useLinkedHighlightStore } from "./linked-highlight";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Pressable, Text } from "react-native";
 import type { SidebarAgentNode } from "./model";
@@ -70,6 +72,7 @@ const child: SidebarAgentNode = {
     requiresAttention: false,
     createdAt: new Date(),
   },
+  active: true,
   children: [],
 };
 const parent: SidebarAgentNode = {
@@ -129,6 +132,7 @@ describe("sidebar subagent interaction", () => {
     render(
       <I18nextProvider i18n={i18n}>
         <SidebarAgentBranch
+          shownIn="workspace"
           node={namedParent}
           discovery={new Map()}
           connectionStatus="online"
@@ -155,6 +159,7 @@ describe("sidebar subagent interaction", () => {
     render(
       <I18nextProvider i18n={i18n}>
         <SidebarAgentBranch
+          shownIn="workspace"
           node={parent}
           discovery={new Map()}
           connectionStatus="online"
@@ -164,12 +169,9 @@ describe("sidebar subagent interaction", () => {
       </I18nextProvider>,
     );
     const row = screen.getByTestId("sidebar-agent-frogg-parent");
-    const count = screen.getByTestId("sidebar-agent-child-count-parent");
     const account = row.querySelector('[data-testid="sidebar-workspace-account"]');
     expect(account).not.toBeNull();
-    expect(row.contains(count)).toBe(true);
-    // DOCUMENT_POSITION_FOLLOWING: the account comes after (to the right of) the count.
-    expect(count.compareDocumentPosition(account!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByTestId("sidebar-agent-child-count-parent")).toBeNull();
     expect(row.lastElementChild).toBe(account);
   });
 
@@ -179,6 +181,7 @@ describe("sidebar subagent interaction", () => {
         <QueryClientProvider client={new QueryClient()}>
           <I18nextProvider i18n={i18n}>
             <SidebarAgentBranch
+              shownIn="workspace"
               node={leafParent}
               discovery={new Map()}
               connectionStatus="online"
@@ -204,6 +207,7 @@ describe("sidebar subagent interaction", () => {
   it("opens the agent's own menu on right click rather than the platform edit menu", () => {
     render(
       <SidebarAgentBranch
+        shownIn="workspace"
         node={leafParent}
         discovery={new Map()}
         connectionStatus="online"
@@ -217,11 +221,44 @@ describe("sidebar subagent interaction", () => {
     expect(screen.getByTestId("sidebar-agent-context-menu-archive-parent")).toBeTruthy();
   });
 
-  it("opens the child's own runtime and preserves the tree when collapsing and reopening", () => {
+  it("words a top-level agent's actions as an agent and a subagent's as a subagent", () => {
+    const renderRow = (node: SidebarAgentNode) =>
+      render(
+        <SidebarAgentBranch
+          shownIn="workspace"
+          node={node}
+          discovery={new Map()}
+          connectionStatus="online"
+          selectedTarget={null}
+          onOpen={vi.fn()}
+        />,
+      );
+    renderRow(leafParent);
+    fireEvent.contextMenu(screen.getByTestId("sidebar-agent-frogg-parent"), {
+      clientX: 10,
+      clientY: 10,
+    });
+    const archive = screen.getByTestId("sidebar-agent-context-menu-archive-parent");
+    expect(archive.textContent).toContain("Archive agent");
+    expect(archive.textContent).not.toContain("subagent");
+    cleanup();
+
+    renderRow({ ...leafParent, parentAgentId: "launcher" });
+    fireEvent.contextMenu(screen.getByTestId("sidebar-agent-frogg-parent"), {
+      clientX: 10,
+      clientY: 10,
+    });
+    expect(screen.getByTestId("sidebar-agent-context-menu-archive-parent").textContent).toContain(
+      "Archive subagent",
+    );
+  });
+
+  it("opens the child's own runtime and has no per-parent disclosure", () => {
     const onOpen = vi.fn();
     render(
       <I18nextProvider i18n={i18n}>
         <SidebarAgentBranch
+          shownIn="workspace"
           node={parent}
           discovery={new Map()}
           connectionStatus="online"
@@ -234,26 +271,15 @@ describe("sidebar subagent interaction", () => {
     expect(childButton.getAttribute("aria-selected")).toBe("true");
     fireEvent.click(childButton);
     expect(onOpen).toHaveBeenCalledWith(child);
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Collapse subagents for Build the sidebar",
-      }),
-    );
-    expect(screen.queryByRole("button", { name: "Worker" })).toBeNull();
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Expand subagents for Build the sidebar",
-      }),
-    );
-    expect(screen.getAllByRole("button", { name: "Worker" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Collapse|Expand/ })).toBeNull();
   });
 
-  it("reveals a newly spawned child unless the parent was explicitly collapsed", () => {
+  it("reveals a newly spawned child", () => {
     const onOpen = vi.fn();
     const renderBranch = (node: SidebarAgentNode) => (
       <I18nextProvider i18n={i18n}>
         <SidebarAgentBranch
+          shownIn="workspace"
           node={node}
           discovery={new Map()}
           connectionStatus="online"
@@ -266,25 +292,16 @@ describe("sidebar subagent interaction", () => {
     expect(screen.queryByRole("button", { name: "Worker" })).toBeNull();
     view.rerender(renderBranch(parent));
     expect(screen.getAllByRole("button", { name: "Worker" })).toHaveLength(1);
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Collapse subagents for Build the sidebar",
-      }),
-    );
-    view.rerender(renderBranch({ ...parent, children: [] }));
-    view.rerender(renderBranch(parent));
-    expect(screen.queryByRole("button", { name: "Worker" })).toBeNull();
   });
 
   it("exposes discovery failure and retries without opening another session", () => {
     const retry = vi.fn();
     const onOpen = vi.fn();
-    const discovery = new Map([
-      [parent.key, { pending: false, failed: true, retry, discover: vi.fn() }],
-    ]);
+    const discovery = new Map([[parent.key, { pending: false, failed: true, retry }]]);
     render(
       <I18nextProvider i18n={i18n}>
         <SidebarAgentBranch
+          shownIn="workspace"
           node={parent}
           discovery={discovery}
           connectionStatus="online"
@@ -302,6 +319,7 @@ describe("sidebar subagent interaction", () => {
     render(
       <I18nextProvider i18n={i18n}>
         <SidebarAgentBranch
+          shownIn="workspace"
           node={parent}
           discovery={new Map()}
           connectionStatus="offline"
@@ -328,7 +346,6 @@ describe("workspace agent disclosure", () => {
                 accessibilityLabel="Workspace"
                 onPress={onWorkspacePress}
               >
-                <WorkspaceAgentDisclosure label="Workspace" />
                 <Text>Workspace</Text>
               </Pressable>
               <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
@@ -348,34 +365,23 @@ describe("workspace agent disclosure", () => {
     expect(open).toHaveBeenCalledOnce();
   });
 
-  it("puts live children directly below a singleton workspace and removes its disclosure when they finish", () => {
+  it("puts live children directly below a singleton workspace and drops them when they finish", () => {
     const view = render(workspaceTree([parent]));
     expect(screen.queryByTestId("sidebar-agent-frogg-parent")).toBeNull();
     expect(screen.getAllByRole("button", { name: "Worker" })).toHaveLength(1);
-    expect(
-      screen
-        .getByRole("button", { name: "Collapse agents in Workspace" })
-        .getAttribute("aria-expanded"),
-    ).toBe("true");
     view.rerender(workspaceTree([{ ...parent, children: [] }]));
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(screen.queryByTestId("sidebar-agents-workspace")).toBeNull();
   });
 
-  it("collapses multiple agents from the workspace without selecting it", () => {
-    const open = vi.fn();
+  it("lists every root agent of a multi-agent workspace", () => {
     const second = {
       ...parent,
       key: "second",
       row: { ...parent.row, id: "second", title: "Second agent" },
       children: [],
     };
-    render(workspaceTree([parent, second], open));
-    expect(screen.getAllByRole("button", { name: "Second agent" })).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Collapse agents in Workspace" }));
-    expect(screen.queryByRole("button", { name: "Second agent" })).toBeNull();
-    expect(open).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Expand agents in Workspace" }));
+    render(workspaceTree([parent, second]));
     expect(screen.getAllByRole("button", { name: "Second agent" })).toHaveLength(1);
   });
 
@@ -390,13 +396,13 @@ describe("workspace agent disclosure", () => {
             pending: status === "pending",
             failed: status === "failed",
             retry: vi.fn(),
-            discover: vi.fn(),
           },
         ],
       ]);
       render(
         <I18nextProvider i18n={i18n}>
           <SidebarAgentBranch
+            shownIn="workspace"
             node={node}
             discovery={discovery}
             connectionStatus="online"
@@ -408,6 +414,170 @@ describe("workspace agent disclosure", () => {
       expect(screen.getAllByRole("button")).toHaveLength(1);
     },
   );
+});
+
+const finished: SidebarAgentNode = {
+  ...child,
+  key: "host\0provider\0parent\0done",
+  target: {
+    kind: "provider_subagent",
+    parentAgentId: "parent",
+    subagentId: "done",
+  },
+  row: { ...child.row, id: "done", title: "Reviewer", status: "completed" },
+  active: false,
+} as SidebarAgentNode;
+const mixedParent: SidebarAgentNode = {
+  ...parent,
+  children: [child, finished],
+};
+const mixedRoots = [mixedParent];
+const finishedRoots = [{ ...parent, children: [finished] }];
+
+describe("Show > Subagents", () => {
+  afterEach(() => {
+    useSidebarViewStore.setState({ subagentsDisplay: "active" });
+  });
+
+  function rows() {
+    return {
+      worker: screen.queryAllByRole("button", { name: "Worker" }).length,
+      reviewer: screen.queryAllByRole("button", { name: "Reviewer" }).length,
+    };
+  }
+
+  function renderBranch() {
+    render(
+      <SidebarAgentBranch
+        shownIn="workspace"
+        node={mixedParent}
+        discovery={new Map()}
+        connectionStatus="online"
+        selectedTarget={null}
+        onOpen={vi.fn()}
+      />,
+    );
+  }
+
+  it("lists only active children by default, with no toggle rows", () => {
+    renderBranch();
+    expect(rows()).toEqual({ worker: 1, reviewer: 0 });
+    expect(screen.queryByRole("button", { name: /finished/i })).toBeNull();
+  });
+
+  it("lists finished children when the display preference is All", () => {
+    useSidebarViewStore.setState({ subagentsDisplay: "all" });
+    renderBranch();
+    expect(rows()).toEqual({ worker: 1, reviewer: 1 });
+  });
+
+  it("lists no children, and no discovery status, when the display preference is None", () => {
+    useSidebarViewStore.setState({ subagentsDisplay: "none" });
+    render(
+      <SidebarAgentBranch
+        shownIn="workspace"
+        node={mixedParent}
+        discovery={new Map([[mixedParent.key, { pending: true, failed: false, retry: vi.fn() }]])}
+        connectionStatus="online"
+        selectedTarget={null}
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(rows()).toEqual({ worker: 0, reviewer: 0 });
+    expect(screen.queryByText(/Loading/)).toBeNull();
+    cleanup();
+    const { container } = render(
+      <WorkspaceAgentTreeState roots={mixedRoots}>
+        <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+      </WorkspaceAgentTreeState>,
+    );
+    expect(container.textContent).toBe("");
+  });
+
+  it("says nothing about the connection under a workspace that lists no subagents", () => {
+    // No provider, so the host reads as connecting: the line must still not appear with no rows.
+    const { container } = render(
+      <WorkspaceAgentTreeState roots={finishedRoots}>
+        <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+      </WorkspaceAgentTreeState>,
+    );
+    expect(container.textContent).toBe("");
+  });
+
+  it("applies the same filter to a singleton workspace's subagents", () => {
+    render(
+      <WorkspaceAgentTreeState roots={finishedRoots}>
+        <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+      </WorkspaceAgentTreeState>,
+    );
+    expect(rows()).toEqual({ worker: 0, reviewer: 0 });
+    cleanup();
+    useSidebarViewStore.setState({ subagentsDisplay: "all" });
+    render(
+      <WorkspaceAgentTreeState roots={mixedRoots}>
+        <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+      </WorkspaceAgentTreeState>,
+    );
+    expect(rows()).toEqual({ worker: 1, reviewer: 1 });
+  });
+});
+
+describe("linked subagents", () => {
+  afterEach(() => useLinkedHighlightStore.setState({ key: null }));
+
+  // The demo agent lives in its own workspace and is also listed under its launcher here.
+  const elsewhere = {
+    ...child,
+    key: "host\0agent\0demo",
+    workspaceId: "other",
+    target: { kind: "agent", agentId: "demo" },
+    row: { ...parent.row, id: "demo", title: "Demo" },
+  } as SidebarAgentNode;
+
+  it("does not mark subagents that live in the workspace they are listed in", () => {
+    render(
+      <WorkspaceAgentTreeState roots={[parent]}>
+        <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+      </WorkspaceAgentTreeState>,
+    );
+    expect(screen.getAllByRole("button", { name: "Worker" })).toHaveLength(1);
+    expect(screen.queryByTestId("sidebar-agent-linked-child")).toBeNull();
+  });
+
+  it("marks an agent listed away from its own workspace and lights its home row on hover", () => {
+    render(
+      <WorkspaceAgentTreeState roots={[{ ...parent, children: [elsewhere] }]}>
+        <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+      </WorkspaceAgentTreeState>,
+    );
+    expect(screen.getByTestId("sidebar-agent-linked-demo")).toBeTruthy();
+    const row = screen.getByRole("button", { name: "Demo" }).parentElement!;
+    fireEvent.pointerEnter(row);
+    expect(useLinkedHighlightStore.getState().key).toBe("host\0agent\0demo");
+    fireEvent.pointerLeave(row);
+    expect(useLinkedHighlightStore.getState().key).toBeNull();
+  });
+
+  it("lists nothing under a linked row, and promotes nothing through it", () => {
+    const grandchild = {
+      ...child,
+      key: "host\0agent\0grand",
+      row: { ...child.row, id: "grand", title: "Grandchild" },
+      workspaceId: "other",
+    } as SidebarAgentNode;
+    const linkedActive = { ...elsewhere, children: [grandchild] };
+    const linkedIdle = { ...elsewhere, active: false, children: [grandchild] };
+    for (const linked of [linkedActive, linkedIdle]) {
+      render(
+        <WorkspaceAgentTreeState roots={[{ ...parent, children: [linked] }]}>
+          <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+        </WorkspaceAgentTreeState>,
+      );
+      expect(screen.queryByRole("button", { name: "Grandchild" })).toBeNull();
+      expect(screen.queryByTestId("sidebar-agent-child-count-demo")).toBeNull();
+      cleanup();
+    }
+  });
 });
 
 const pendingHistory = {
@@ -442,5 +612,113 @@ describe("provider transcript attachment feedback", () => {
       </I18nextProvider>,
     );
     expect(view.container.textContent).toBe("");
+  });
+});
+
+describe("agent groups", () => {
+  afterEach(() => {
+    useSidebarViewStore.setState({ subagentsDisplay: "active" });
+  });
+
+  function member(id: string, active: boolean): SidebarAgentNode {
+    return {
+      ...leafParent,
+      key: `host\0agent\0${id}`,
+      target: { kind: "agent", agentId: id },
+      parentAgentId: "parent",
+      group: "scaffold",
+      active,
+      row: {
+        ...leafParent.row,
+        id,
+        title: `Member ${id}`,
+        status: active ? "running" : "idle",
+      },
+    } as SidebarAgentNode;
+  }
+
+  function groupedParent(): SidebarAgentNode {
+    return {
+      ...parent,
+      children: [member("a", true), member("b", false), member("c", false)],
+    };
+  }
+
+  function renderGrouped() {
+    render(
+      <SidebarAgentBranch
+        shownIn="workspace"
+        node={groupedParent()}
+        discovery={new Map()}
+        connectionStatus="online"
+        selectedTarget={null}
+        onOpen={vi.fn()}
+      />,
+    );
+  }
+
+  it("collapses grouped siblings into one closed row that expands on press", () => {
+    useSidebarViewStore.setState({ subagentsDisplay: "all" });
+    renderGrouped();
+    expect(screen.getByText("scaffold · 3 (1 running)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Member a" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show agents in scaffold" }));
+    expect(screen.getAllByRole("button", { name: /^Member / })).toHaveLength(3);
+  });
+
+  it("counts only active members under Active", () => {
+    renderGrouped();
+    expect(screen.getByText("scaffold · 1 running")).toBeTruthy();
+  });
+});
+
+describe("subagents whose parent lives in another workspace", () => {
+  afterEach(() => {
+    useSidebarViewStore.setState({ subagentsDisplay: "active" });
+  });
+
+  function remoteChild(id: string, active: boolean): SidebarAgentNode {
+    return {
+      ...parent,
+      key: `host\0agent\0${id}`,
+      target: { kind: "agent", agentId: id },
+      parentAgentId: "elsewhere",
+      parentElsewhere: true,
+      active,
+      children: [],
+      row: {
+        ...parent.row,
+        id,
+        title: `Remote ${id}`,
+        status: active ? "running" : "idle",
+      },
+    } as SidebarAgentNode;
+  }
+  const owner = { ...parent, children: [] } as SidebarAgentNode;
+
+  function renderTree(roots: SidebarAgentNode[]) {
+    return render(
+      <WorkspaceAgentTreeState roots={roots}>
+        <SidebarWorkspaceAgents serverId="host" workspaceId="workspace" />
+      </WorkspaceAgentTreeState>,
+    );
+  }
+
+  function remoteRows() {
+    return screen.queryAllByRole("button", { name: /^Remote / }).length;
+  }
+
+  it("follows the filter instead of counting as another root", () => {
+    renderTree([owner, remoteChild("a", true), remoteChild("b", false)]);
+    expect(remoteRows()).toBe(1);
+    expect(screen.queryByRole("button", { name: "Build the sidebar" })).toBeNull();
+    cleanup();
+    useSidebarViewStore.setState({ subagentsDisplay: "all" });
+    renderTree([owner, remoteChild("a", true), remoteChild("b", false)]);
+    expect(remoteRows()).toBe(2);
+    cleanup();
+    useSidebarViewStore.setState({ subagentsDisplay: "none" });
+    const { container } = renderTree([owner, remoteChild("a", true)]);
+    expect(container.textContent).toBe("");
   });
 });

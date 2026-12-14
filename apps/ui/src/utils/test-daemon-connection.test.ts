@@ -1,15 +1,20 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DaemonClientConfig } from "@frogg/client/internal/daemon-client";
+import type {
+  DaemonClientConfig,
+  DaemonClientErrorInfo,
+} from "@frogg/client/internal/daemon-client";
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
 
 class FakeDaemonClient implements DaemonProbeClient {
   readonly lastError: string | null;
+  readonly lastErrorInfo: DaemonClientErrorInfo | null;
 
   constructor(
     private readonly probe: FakeDaemonProbe,
     readonly config: DaemonClientConfig,
   ) {
     this.lastError = probe.nextLastError;
+    this.lastErrorInfo = probe.nextLastErrorInfo;
   }
 
   async connect(): Promise<void> {
@@ -36,6 +41,7 @@ class FakeDaemonProbe {
   clientIdsRequested = 0;
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
+  nextLastErrorInfo: DaemonClientErrorInfo | null = null;
 
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
     getClientId: async () => {
@@ -331,6 +337,27 @@ describe("test-daemon-connection connectToDaemon", () => {
       ).rejects.toMatchObject({ message: "Transport closed (code 1006)" });
     },
   );
+
+  it("carries the client's refusal detail on the failure", async () => {
+    const info: DaemonClientErrorInfo = {
+      code: "pairing_required",
+      credentialRejected: false,
+      reason: "Password required",
+    };
+    probe.failNextConnection(new Error("Password required"), "Password required");
+    probe.nextLastErrorInfo = info;
+    await expect(
+      connectToDaemon(
+        {
+          id: "direct:lan:9999",
+          type: "directTcp",
+          endpoint: "lan:9999",
+        },
+        undefined,
+        { ...probe.deps, readDirectDaemonVersion: async () => null },
+      ),
+    ).rejects.toMatchObject({ message: "Password required", lastErrorInfo: info });
+  });
 
   it("does not probe identity on a successful direct connection", async () => {
     const urls: string[] = [];

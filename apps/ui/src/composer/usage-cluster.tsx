@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { QuotaRing } from "@/components/quota-ring";
 import { COMPOSER_METER_RING_SIZE } from "@/composer/meter-geometry";
 import { resolveWindowGlyph } from "@/composer/meter-glyph";
-import { buildProviderUsageColumns } from "@/provider-usage/account-summary";
+import {
+  buildProviderUsageColumns,
+  type ProviderUsageColumn,
+} from "@/provider-usage/account-summary";
 import { useUsageMeterPreferences } from "@/provider-usage/use-meter-preferences";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { useRefreshUsageOnAgentResponse } from "@/provider-usage/use-refresh-on-agent-response";
@@ -26,7 +29,7 @@ interface ComposerUsageClusterProps {
  * single capsule. Grouping them is what says these three rings are one kind of thing, distinct
  * from the icon buttons either side of them.
  *
- * Quota rings are dropped entirely when the host reports no windows, so hosts without usage
+ * Quota rings are dropped entirely when the host has never reported windows for this scope, so hosts without usage
  * reporting keep today's lone context ring rather than showing two empty circles.
  */
 export function ComposerUsageCluster({
@@ -48,13 +51,27 @@ export function ComposerUsageCluster({
     enabled: preferences.refreshOnAgentResponse,
     refresh,
   });
-  const columns = useMemo(
+  const readyColumns = useMemo(
     () =>
       view.kind === "ready"
         ? buildProviderUsageColumns(view.payload.providers, provider ?? undefined)
-        : [],
+        : null,
     [provider, view],
   );
+  // All three rings share one lifecycle: once quota rings have shown for this
+  // provider scope, a failed read, a reconnect or an empty answer keeps the last
+  // figures on screen instead of collapsing the cluster to the context ring.
+  const scopeKey = `${serverId}\u0000${provider ?? ""}\u0000${providerAccountId ?? ""}`;
+  const lastColumns = useRef<{ scopeKey: string; columns: ProviderUsageColumn[] } | null>(null);
+  if (readyColumns && readyColumns.length > 0) {
+    lastColumns.current = { scopeKey, columns: readyColumns };
+  }
+  let columns: ProviderUsageColumn[] = [];
+  if (readyColumns && readyColumns.length > 0) {
+    columns = readyColumns;
+  } else if (lastColumns.current?.scopeKey === scopeKey) {
+    columns = lastColumns.current.columns;
+  }
 
   if (columns.length === 0) {
     return <View style={styles.contextOnly}>{children}</View>;

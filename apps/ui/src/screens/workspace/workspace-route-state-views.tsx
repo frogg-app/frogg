@@ -1,5 +1,6 @@
+import { useCallback } from "react";
 import { Text, View } from "react-native";
-import { ArrowLeftToLine, RotateCw, Settings } from "lucide-react-native";
+import { ArrowLeftToLine, RotateCw, Settings, Trash2 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,8 @@ interface WorkspaceRouteStateActions {
   onDismissMissingWorkspace: () => void;
   onRecoverWorkspace: () => void;
   onRetryRecoveryInspection: () => void;
+  /** COMPAT(workspaceDelete): delete an archived workspace for good; absent when unsupported. */
+  onDeleteArchivedWorkspace?: (workspaceName: string) => void;
 }
 
 export function renderWorkspaceRouteGate(input: {
@@ -42,6 +45,7 @@ export function renderWorkspaceRouteGate(input: {
         <ArchivedWorkspaceRecovery
           state={input.state}
           onRecover={input.actions.onRecoverWorkspace}
+          onDelete={input.actions.onDeleteArchivedWorkspace}
         />
       );
     case "needsHostUpgrade":
@@ -112,13 +116,17 @@ function WorkspaceConnecting({ hostName }: { hostName: string }) {
 function ArchivedWorkspaceRecovery({
   state,
   onRecover,
+  onDelete,
 }: {
   state: Extract<WorkspaceRouteState, { kind: "archived" }>;
   onRecover: () => void;
+  onDelete?: (workspaceName: string) => void;
 }) {
   const { t } = useTranslation();
   const { recovery } = state;
   const isRestoring = recovery.phase === "restoring";
+  const workspaceName = recovery.recovery.workspaceName;
+  const handleDelete = useCallback(() => onDelete?.(workspaceName), [onDelete, workspaceName]);
   let actionLabel = t("workspace.route.recovery.unarchiveAction");
   if (recovery.recovery.action === "restore") {
     actionLabel = t("workspace.route.recovery.restoreAction");
@@ -165,6 +173,18 @@ function ArchivedWorkspaceRecovery({
         >
           {isRestoring ? t("workspace.route.recovery.restoringAction") : actionLabel}
         </Button>
+        {onDelete ? (
+          <Button
+            size="sm"
+            variant="outline"
+            leftIcon={Trash2}
+            onPress={handleDelete}
+            disabled={isRestoring}
+            testID="workspace-recovery-delete"
+          >
+            {t("sidebar.workspace.actions.delete")}
+          </Button>
+        ) : null}
       </View>
     </View>
   );

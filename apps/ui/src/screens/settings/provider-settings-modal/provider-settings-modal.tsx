@@ -22,6 +22,7 @@ import { parseProviderAccountDefaultId } from "@frogg/protocol/provider-accounts
 import { selectProviderAccounts } from "@/provider-accounts/model";
 import { useProviderAccounts } from "@/provider-accounts/use-provider-accounts";
 import { useAuthenticateProviderAccount } from "@/provider-accounts/use-authenticate-account";
+import { useInlineProviderLogin } from "@/provider-accounts/use-inline-login";
 import { useCreateAccountFlow } from "@/provider-accounts/use-create-account-flow";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import type { Theme } from "@/styles/theme";
@@ -231,6 +232,7 @@ export function ProviderSettingsModal({
   const { entries } = useProvidersSnapshot(serverId);
   const accounts = useProviderAccounts(serverId);
   const auth = useAuthenticateProviderAccount(serverId);
+  const inlineLogin = useInlineProviderLogin(serverId, accounts.refresh);
   const createFlow = useCreateAccountFlow(serverId, providerId);
   const [selectedTab, setSelectedTab] = useState<string | null>(null);
 
@@ -334,6 +336,7 @@ export function ProviderSettingsModal({
         models={models}
         accounts={accounts}
         auth={auth}
+        inlineLogin={inlineLogin}
         canManage={canManage}
         canRestrictModels={canRestrictModels}
         canSetPreferences={canSetPreferences}

@@ -31,6 +31,7 @@ import {
   type DirectoryTransaction,
 } from "./transaction";
 import { workspaceLabels } from "@/workspace-labels";
+import { agentHistoryLiveRefresh } from "@/hooks/agent-history-live-refresh";
 import type {
   CachedDirectory,
   CachedWorkspace,
@@ -175,6 +176,11 @@ export class DirectorySync {
       }),
       client.on("workspace_update", (message) => {
         if (message.type !== "workspace_update" || !this.isCurrent(client, source)) return;
+        // Archived, restored or deleted: what its Unarchive/Restore can do changes with it.
+        agentHistoryLiveRefresh.workspaceChanged(
+          this.serverId,
+          message.payload.kind === "remove" ? message.payload.id : message.payload.workspace.id,
+        );
         this.revision += 1;
         this.workspaceRevision += 1;
         const recorded = this.workspaceTransactions.record(source, message.payload);

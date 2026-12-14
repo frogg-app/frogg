@@ -54,6 +54,8 @@ export interface WorkspaceCommandCenterLabels {
   copyBranchName: string;
   pin: string;
   unpin: string;
+  markAsRead: string;
+  markAsUnread: string;
   showSetup: string;
   labelsGroup: string;
 }
@@ -81,6 +83,8 @@ export interface WorkspaceCommandCenterIcons {
   copyBranchName?: CommandCenterIcon;
   pin?: CommandCenterIcon;
   unpin?: CommandCenterIcon;
+  markAsRead?: CommandCenterIcon;
+  markAsUnread?: CommandCenterIcon;
   showSetup?: CommandCenterIcon;
   toggleFocusMode?: CommandCenterIcon;
   label?: CommandCenterIcon;
@@ -99,6 +103,8 @@ export interface WorkspaceCommandCenterShortcuts {
   toggleFocusMode?: ShortcutKey[][];
   toggleExplorerSidebar?: ShortcutKey[][];
   pinWorkspace?: ShortcutKey[][];
+  markAsRead?: ShortcutKey[][];
+  markAsUnread?: ShortcutKey[][];
 }
 
 export interface WorkspaceCommandCenterSource {
@@ -114,6 +120,10 @@ export interface WorkspaceCommandCenterSource {
     canPin: boolean;
     /** The workspace has setup commands or a setup error — same gate as the header menu. */
     canShowSetup: boolean;
+    /** The session is "ready to review" (or failed), so it can be marked read. */
+    canMarkRead: boolean;
+    /** The session is settled and read, and its host can mark it unread again. */
+    canMarkUnread: boolean;
   };
   activeTabKind: WorkspaceTabTarget["kind"] | null;
   activeTabIndex: number;
@@ -593,6 +603,37 @@ export function buildWorkspaceCommandCenterContributions(
         shortcutKeys: source.shortcuts.pinWorkspace,
         action: { id: "workspace.pin", scope: "sidebar" },
         visibility: "always",
+      }),
+    );
+  }
+
+  if (source.capabilities.canMarkRead) {
+    contributions.push(
+      buildWorkspaceAction({
+        source,
+        id: "workspace:mark-read",
+        rank: 22,
+        title: source.labels.markAsRead,
+        keywords: ["read", "reviewed", "seen"],
+        icon: source.icons.markAsRead,
+        shortcutKeys: source.shortcuts.markAsRead,
+        action: { id: "workspace.mark-read", scope: "sidebar" },
+        visibility: "query",
+      }),
+    );
+  }
+  if (source.capabilities.canMarkUnread) {
+    contributions.push(
+      buildWorkspaceAction({
+        source,
+        id: "workspace:mark-unread",
+        rank: 22,
+        title: source.labels.markAsUnread,
+        keywords: ["unread", "review", "ready to review"],
+        icon: source.icons.markAsUnread,
+        shortcutKeys: source.shortcuts.markAsUnread,
+        action: { id: "workspace.mark-unread", scope: "sidebar" },
+        visibility: "query",
       }),
     );
   }

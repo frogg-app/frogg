@@ -16,6 +16,8 @@ import {
   Move,
   PanelRight,
   Pencil,
+  CircleCheck,
+  CircleDot,
   Pin,
   PinOff,
   RotateCw,
@@ -30,6 +32,7 @@ import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { useGitActionRunner, useGitActions } from "@/git/use-actions";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
+import { useWorkspaceReadActions } from "@/hooks/use-session-read-actions";
 import { useToast } from "@/contexts/toast-context";
 import { type ShortcutOverrides } from "@/keyboard/keyboard-shortcuts";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
@@ -85,6 +88,8 @@ const WORKSPACE_COMMAND_CENTER_ICONS = {
   copyBranchName: getCommandCenterIcon(GitBranch),
   pin: getCommandCenterIcon(Pin),
   unpin: getCommandCenterIcon(PinOff),
+  markAsRead: getCommandCenterIcon(CircleCheck),
+  markAsUnread: getCommandCenterIcon(CircleDot),
   showSetup: getCommandCenterIcon(ListChecks),
   toggleFocusMode: getCommandCenterIcon(Focus),
 };
@@ -194,6 +199,12 @@ export function useWorkspaceCommandCenterActions(): void {
   const isPinned = fields?.pinnedAt != null;
   const isCompact = useIsCompactFormFactor();
   const canPin = useHostFeature(serverId, "workspacePinning");
+  const readActions = useWorkspaceReadActions({
+    serverId: serverId ?? "",
+    workspaceId: fields?.id ?? "",
+  });
+  const canMarkRead = readActions.onMarkAsRead !== undefined;
+  const canMarkUnread = readActions.onMarkAsUnread !== undefined;
   const persistenceKey =
     serverId && fields
       ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId: fields.id })
@@ -260,6 +271,8 @@ export function useWorkspaceCommandCenterActions(): void {
           copyBranchName: t("workspace.header.actions.copyBranchName"),
           pin: t("sidebar.workspace.actions.pin"),
           unpin: t("sidebar.workspace.actions.unpin"),
+          markAsRead: t("sidebar.workspace.actions.markAsRead"),
+          markAsUnread: t("sidebar.workspace.actions.markAsUnread"),
           showSetup: t("workspace.header.actions.showSetup"),
           labelsGroup: t("workspaceLabels.title"),
         },
@@ -274,6 +287,8 @@ export function useWorkspaceCommandCenterActions(): void {
           isGit,
           canPin,
           canShowSetup,
+          canMarkRead,
+          canMarkUnread,
         },
         activeTabKind,
         activeTabIndex,
@@ -292,6 +307,8 @@ export function useWorkspaceCommandCenterActions(): void {
     [
       activeTabIndex,
       activeTabKind,
+      canMarkRead,
+      canMarkUnread,
       canPin,
       canShowSetup,
       copyBranchName,

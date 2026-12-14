@@ -277,7 +277,13 @@ function BetaDaemonHostManager({ host }: { host: HostProfile }) {
             </Button>
           )}
           {webUrl ? (
-            <OpenWebUiButton url={webUrl} testID={`developer-beta-daemon-open-${serverId}`} />
+            <OpenWebUiButton
+              url={webUrl}
+              host={host}
+              daemonPort={status.port}
+              anchorIsTarget={status.selfIsBeta}
+              testID={`developer-beta-daemon-open-${serverId}`}
+            />
           ) : null}
         </View>
       ) : null}

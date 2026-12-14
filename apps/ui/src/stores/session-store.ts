@@ -1,3 +1,4 @@
+import { displayQuotedTitle } from "@/utils/quoted-title";
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -34,6 +35,7 @@ import type {
   AgentPersistenceHandle,
 } from "@frogg/protocol/agent-types";
 import type {
+  AgentSessionNotice,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -118,6 +120,8 @@ export interface Agent {
   attentionTimestamp?: Date | null;
   /** A daemon-queued resume after a provider usage limit; null when none is pending. */
   autoResume?: AgentAutoResume | null;
+  /** Active non-transcript session notices (e.g. unavailable MCP servers); empty when none. */
+  sessionNotices?: AgentSessionNotice[];
   archivedAt?: Date | null;
   parentAgentId: string | null;
   labels: Record<string, string>;
@@ -188,7 +192,7 @@ export function normalizeWorkspaceDescriptor(
     projectKind: payload.projectKind,
     workspaceKind: payload.workspaceKind,
     name: payload.name,
-    title: payload.title ?? null,
+    title: displayQuotedTitle(payload.title ?? null),
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],

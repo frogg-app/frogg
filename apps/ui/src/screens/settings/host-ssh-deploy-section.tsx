@@ -6,7 +6,7 @@ import {
   SSH_DEPLOY_RECONNECT_GRACE_MS,
   type SshDeployTarget,
 } from "@/desktop/ssh-deploy/ssh-deploy";
-import { DEFAULT_SSH_DAEMON_PORT } from "@frogg/protocol/ssh-transport";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 import { useSshDeployProbe } from "@/desktop/ssh-deploy/use-ssh-deploy-probe";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { SettingsSection } from "@/screens/settings/settings-section";

@@ -18,6 +18,12 @@ describe("host settings section visibility", () => {
     expect(resolveHiddenHostSections(undefined)).toEqual(brand.hostSettings.hiddenSections);
   });
 
+  it("hides Updates in a build without updates, whatever the daemon says", () => {
+    expect(resolveHiddenHostSections([], true)).toEqual(["updates"]);
+    expect(resolveHiddenHostSections(["agents"], true)).toEqual(["agents", "updates"]);
+    expect(resolveHiddenHostSections([], false)).toEqual([]);
+  });
+
   it("drops hidden sections from the nav and keeps the rest in order", () => {
     const items = visibleHostSectionItems(["terminals", "agents"]);
     expect(items.map((item) => item.id)).toEqual(

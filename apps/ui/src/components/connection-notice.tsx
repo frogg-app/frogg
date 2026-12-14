@@ -1,12 +1,19 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { router, usePathname } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Animated, Easing, Text, View } from "react-native";
+import { Animated, Easing, Pressable, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import {
+  HEADER_INNER_HEIGHT_MOBILE,
+  HEADER_TOP_PADDING_MOBILE,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { buildSettingsHostRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import {
   formatOfflineDuration,
   reconcileConnectionNotices,
@@ -17,19 +24,21 @@ import {
 const TICK_MS = 1_000;
 
 /**
- * Wide-layout daemon connection feedback: a card in the bottom-right corner per host that dropped
- * after being online, ticking the offline duration, then a brief "Reconnected" confirmation.
- * Compact layouts keep the agent panel's top toast.
+ * Daemon connection feedback outside any one screen. Wide layouts: a card in the bottom-right
+ * corner per host that dropped after being online, ticking the offline duration, then a brief
+ * "Reconnected" confirmation. A host whose daemon refuses this app's credential gets a card that
+ * stays until it is paired again, on every layout and platform: compact layouts and native show
+ * only that card, under the header, and keep the agent panel's top toast for a dropped connection.
  */
 export function ConnectionNoticeHost() {
   const isCompact = useIsCompactFormFactor();
-  if (isCompact || !isWeb || typeof document === "undefined") {
-    return null;
-  }
-  return <ConnectionNoticeStack />;
+  const isCorner = !isCompact && isWeb && typeof document !== "undefined";
+  return <ConnectionNoticeStack placement={isCorner ? "corner" : "top"} />;
 }
 
-function ConnectionNoticeStack() {
+function ConnectionNoticeStack({ placement }: { placement: "corner" | "top" }) {
+  const insets = useSafeAreaInsets();
+  const pathname = usePathname();
   const hosts = useHosts();
   const store = getHostRuntimeStore();
   const version = useSyncExternalStore(
@@ -43,12 +52,16 @@ function ConnectionNoticeStack() {
 
   const inputs = useMemo<ConnectionNoticeHostInput[]>(() => {
     void version;
-    return hosts.map((host) => ({
-      serverId: host.serverId,
-      label: host.label,
-      status: store.getSnapshot(host.serverId)?.connectionStatus ?? "connecting",
-      statusSince: store.getConnectionStatusSince(host.serverId),
-    }));
+    return hosts.map((host) => {
+      const snapshot = store.getSnapshot(host.serverId);
+      return {
+        serverId: host.serverId,
+        label: host.label,
+        status: snapshot?.connectionStatus ?? "connecting",
+        statusSince: store.getConnectionStatusSince(host.serverId),
+        pairingRequired: snapshot?.lastErrorInfo?.code === "pairing_required",
+      };
+    });
   }, [hosts, store, version]);
 
   const notices = reconcileConnectionNotices({
@@ -68,26 +81,72 @@ function ConnectionNoticeStack() {
     return () => clearInterval(timer);
   }, [hasNotices]);
 
-  const visible = notices.filter((notice) => now >= notice.showAt);
+  const topStackStyle = useMemo(
+    () => [
+      styles.topStack,
+      { paddingTop: insets.top + HEADER_TOP_PADDING_MOBILE + HEADER_INNER_HEIGHT_MOBILE },
+    ],
+    [insets.top],
+  );
+
+  // Under the header the card would cover the settings it points at, and those already say why
+  // the host is refused.
+  const visible = notices.filter(
+    (notice) =>
+      now >= notice.showAt &&
+      (placement === "corner" ||
+        (notice.kind === "unpaired" &&
+          !isHostSettingsPath(pathname, buildSettingsHostRoute(notice.serverId)))),
+  );
   if (visible.length === 0) {
     return null;
   }
 
-  return createPortal(
-    <View style={styles.stack} pointerEvents="box-none" testID="connection-notice-stack">
-      {visible.map((notice) => (
-        <ConnectionNoticeCard key={notice.serverId} notice={notice} now={now} />
-      ))}
-    </View>,
-    getOverlayRoot(),
+  const cards = visible.map((notice) => (
+    <ConnectionNoticeCard
+      key={notice.serverId}
+      notice={notice}
+      now={now}
+      isCompact={placement === "top"}
+    />
+  ));
+  if (placement === "corner") {
+    return createPortal(
+      <View style={styles.stack} pointerEvents="box-none" testID="connection-notice-stack">
+        {cards}
+      </View>,
+      getOverlayRoot(),
+    );
+  }
+  const content = (
+    <View style={topStackStyle} pointerEvents="box-none" testID="connection-notice-stack">
+      {cards}
+    </View>
   );
+  return isWeb && typeof document !== "undefined"
+    ? createPortal(content, getOverlayRoot())
+    : content;
 }
 
-function ConnectionNoticeCard({ notice, now }: { notice: ConnectionNotice; now: number }) {
+function isHostSettingsPath(pathname: string, hostRoute: string): boolean {
+  return pathname === hostRoute || pathname.startsWith(`${hostRoute}/`);
+}
+
+function ConnectionNoticeCard({
+  notice,
+  now,
+  isCompact,
+}: {
+  notice: ConnectionNotice;
+  now: number;
+  isCompact: boolean;
+}) {
   const { t } = useTranslation();
   const enter = useRef(new Animated.Value(0)).current;
   const pulse = useRef(new Animated.Value(1)).current;
   const isOffline = notice.kind === "offline";
+  const isUnpaired = notice.kind === "unpaired";
+  const isProblem = isOffline || isUnpaired;
 
   useEffect(() => {
     Animated.timing(enter, {
@@ -116,7 +175,7 @@ function ConnectionNoticeCard({ notice, now }: { notice: ConnectionNotice; now: 
   const cardStyle = useMemo(
     () => [
       styles.card,
-      isOffline ? styles.cardOffline : styles.cardOnline,
+      isProblem ? styles.cardOffline : styles.cardOnline,
       {
         opacity: enter,
         transform: [
@@ -124,12 +183,49 @@ function ConnectionNoticeCard({ notice, now }: { notice: ConnectionNotice; now: 
         ],
       },
     ],
-    [enter, isOffline],
+    [enter, isProblem],
   );
   const dotStyle = useMemo(
-    () => [styles.dot, isOffline ? styles.dotOffline : styles.dotOnline, { opacity: pulse }],
-    [isOffline, pulse],
+    () => [styles.dot, isProblem ? styles.dotOffline : styles.dotOnline, { opacity: pulse }],
+    [isProblem, pulse],
   );
+
+  const openHostSettings = useCallback(() => {
+    // Compact settings open on the section list; go straight to the page with Pair again.
+    router.push(
+      isCompact
+        ? buildSettingsHostSectionRoute(notice.serverId, "host")
+        : buildSettingsHostRoute(notice.serverId),
+    );
+  }, [isCompact, notice.serverId]);
+
+  if (isUnpaired) {
+    return (
+      <Animated.View
+        style={cardStyle}
+        accessibilityRole="alert"
+        testID="connection-notice-unpaired"
+      >
+        <Pressable
+          style={styles.pressable}
+          accessibilityRole="button"
+          accessibilityHint={t("agentPanel.connectionNotice.openHostSettingsHint")}
+          onPress={openHostSettings}
+          testID="connection-notice-unpaired-open"
+        >
+          <View style={styles.iconSlot}>
+            <Animated.View style={dotStyle} />
+          </View>
+          <View style={styles.body}>
+            <Text style={styles.title} numberOfLines={2}>
+              {t("agentPanel.connectionNotice.notPaired", { serverLabel: notice.label })}
+            </Text>
+            <Text style={styles.subtitle}>{t("agentPanel.connectionNotice.pairAgain")}</Text>
+          </View>
+        </Pressable>
+      </Animated.View>
+    );
+  }
 
   return (
     <Animated.View
@@ -166,6 +262,23 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: OVERLAY_Z.toast,
     alignItems: "flex-end",
     gap: theme.spacing[2],
+  },
+  topStack: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    marginTop: theme.spacing[2],
+    zIndex: OVERLAY_Z.toast,
+    alignItems: "center",
+    paddingHorizontal: theme.spacing[4],
+    gap: theme.spacing[2],
+  },
+  pressable: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    flexShrink: 1,
   },
   card: {
     flexDirection: "row",

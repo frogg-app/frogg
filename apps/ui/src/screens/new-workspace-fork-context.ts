@@ -1,17 +1,14 @@
 import type { AgentAttachment } from "@frogg/protocol/messages";
+import { withoutChatHistoryTextAttachments } from "@/attachments/chat-history";
 
 function isLikelyWindowsPath(path: string): boolean {
   return /^[a-zA-Z]:\//.test(path);
 }
 
-function isChatHistoryTextAttachment(attachment: AgentAttachment): boolean {
-  return attachment.type === "text" && attachment.contextKind === "chat_history";
-}
-
 export function getWorkspaceNamingAttachments(
   attachments: readonly AgentAttachment[],
 ): AgentAttachment[] {
-  return attachments.filter((attachment) => !isChatHistoryTextAttachment(attachment));
+  return withoutChatHistoryTextAttachments(attachments);
 }
 
 export function remapDraftCwdToWorkspace(input: {

@@ -1,5 +1,8 @@
 import { DaemonClient } from "@frogg/client/internal/daemon-client";
-import type { DaemonClientConfig } from "@frogg/client/internal/daemon-client";
+import type {
+  DaemonClientConfig,
+  DaemonClientErrorInfo,
+} from "@frogg/client/internal/daemon-client";
 import type { HostConnection } from "@/types/host-connection";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
@@ -25,6 +28,7 @@ export interface ProbeServerInfo {
 
 export interface DaemonProbeClient {
   readonly lastError: string | null;
+  readonly lastErrorInfo?: DaemonClientErrorInfo | null;
   connect(): Promise<void>;
   close(): Promise<void>;
   getLastServerInfoMessage(): ProbeServerInfo | null;
@@ -125,12 +129,22 @@ function isIncorrectPasswordFailure(input: {
 export class DaemonConnectionTestError extends Error {
   reason: string | null;
   lastError: string | null;
+  /** The client's structured failure, e.g. `pairing_required` when the daemon refused the credential. */
+  lastErrorInfo: DaemonClientErrorInfo | null;
 
-  constructor(message: string, details: { reason: string | null; lastError: string | null }) {
+  constructor(
+    message: string,
+    details: {
+      reason: string | null;
+      lastError: string | null;
+      lastErrorInfo?: DaemonClientErrorInfo | null;
+    },
+  ) {
     super(message);
     this.name = "DaemonConnectionTestError";
     this.reason = details.reason;
     this.lastError = details.lastError;
+    this.lastErrorInfo = details.lastErrorInfo ?? null;
   }
 }
 
@@ -233,6 +247,7 @@ export function connectAndProbe(
         new DaemonConnectionTestError("Connection timed out", {
           reason: "Connection timed out",
           lastError: client.lastError ?? null,
+          lastErrorInfo: client.lastErrorInfo ?? null,
         }),
       );
     }, timeoutMs);
@@ -269,8 +284,9 @@ export function connectAndProbe(
         const message = isIncorrectPasswordFailure({ config, reason, lastError })
           ? "Incorrect password"
           : pickBestReason(reason, lastError);
+        const lastErrorInfo = client.lastErrorInfo ?? null;
         void client.close().catch(() => undefined);
-        reject(new DaemonConnectionTestError(message, { reason, lastError }));
+        reject(new DaemonConnectionTestError(message, { reason, lastError, lastErrorInfo }));
       });
   });
 }

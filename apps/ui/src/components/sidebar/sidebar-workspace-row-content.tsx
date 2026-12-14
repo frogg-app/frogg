@@ -1,5 +1,6 @@
 import { memo, useMemo, useCallback, useEffect, useState, type ReactNode } from "react";
-import { Animated, Text, View, type ViewStyle } from "react-native";
+import { Animated, Pressable, Text, View, type ViewStyle } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MOTION_SWAP_DURATION_MS, MOTION_SWAP_EASING } from "@/styles/motion";
 import { CircleAlert, Folder, FolderGit2, Monitor } from "lucide-react-native";
@@ -10,6 +11,8 @@ import {
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
 import { WorkspaceHoverCard } from "@/components/workspace-hover-card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isWeb } from "@/constants/platform";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -28,7 +31,12 @@ import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sideba
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 
 import { SidebarWorkspaceAgents } from "./agents/tree";
-import { WorkspaceAgentTreeScope } from "./agents/workspace-tree";
+import { WorkspaceAgentTreeScope, useSidebarWorkspaceRootKey } from "./agents/workspace-tree";
+import { useLinkedHighlighted } from "./agents/linked-highlight";
+import {
+  useScrollSidebarRowIntoView,
+  useSessionLinkWorkspaceHighlighted,
+} from "@/session-links/highlight-store";
 
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
@@ -52,12 +60,21 @@ export function SidebarWorkspaceRowFrame({
   isDragging?: boolean;
   children: (input: {
     isHovered: boolean;
+    /** A session-ID link in the chat or composer points at this row. */
+    isLinkTarget: boolean;
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
     hoverHandlers: { onPointerEnter: () => void; onPointerLeave: () => void };
   }) => ReactNode;
 }) {
   const [isHovered, setIsHovered] = useState(false);
+  const rootKey = useSidebarWorkspaceRootKey(workspace);
+  const sessionLinkHighlighted = useSessionLinkWorkspaceHighlighted(workspace, rootKey);
+  const linkedHighlighted = useLinkedHighlighted(rootKey) || sessionLinkHighlighted;
+  useScrollSidebarRowIntoView(
+    `sidebar-workspace-row-${workspace.workspaceKey}`,
+    sessionLinkHighlighted,
+  );
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const handlePointerEnter = useCallback(() => {
     if (!contextMenuOpen) setIsHovered(true);
@@ -84,7 +101,9 @@ export function SidebarWorkspaceRowFrame({
         disabled={contextMenuOpen}
       >
         {children({
-          isHovered: isHovered && !contextMenuOpen && !isDragging,
+          // A hovered linked row elsewhere lights this row when it is the agent it links to.
+          isHovered: (isHovered || linkedHighlighted) && !contextMenuOpen && !isDragging,
+          isLinkTarget: sessionLinkHighlighted && !isDragging,
           contextMenuOpen,
           onContextMenuOpenChange: handleContextMenuOpenChange,
           hoverHandlers,
@@ -110,6 +129,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   shortcutNumber = null,
   showShortcutBadge = false,
   reserveIdleStatusIndicatorSpace = true,
+  onMarkAsRead,
+  onMarkAsUnread,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
@@ -127,6 +148,9 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   showShortcutBadge?: boolean;
   /** Keep the empty leading slot when the workspace has no active status. */
   reserveIdleStatusIndicatorSpace?: boolean;
+  /** Clicking a "ready to review" dot marks the session read, and a done dot marks it unread. */
+  onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
   children?: ReactNode;
 }) {
   const {
@@ -162,12 +186,20 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
           />
         ) : (
-          <WorkspaceStatusIndicator
+          <WorkspaceReadToggle
             bucket={workspace.statusBucket}
-            workspaceKind={workspace.workspaceKind}
             loading={isLoading}
-            reserveIdleSpace={reserveIdleStatusIndicatorSpace}
-          />
+            workspaceKey={workspace.workspaceKey}
+            onMarkAsRead={onMarkAsRead}
+            onMarkAsUnread={onMarkAsUnread}
+          >
+            <WorkspaceStatusIndicator
+              bucket={workspace.statusBucket}
+              workspaceKind={workspace.workspaceKind}
+              loading={isLoading}
+              reserveIdleSpace={reserveIdleStatusIndicatorSpace}
+            />
+          </WorkspaceReadToggle>
         )}
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
@@ -200,6 +232,63 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     </View>
   );
 });
+
+/**
+ * The dot as a read toggle, like the unread marker in a mail list: green ("ready to review")
+ * marks the session read, the idle dot marks it unread. Only where there is a pointer to hover
+ * with; a dot is too small a touch target, and the row's menu offers the same two actions.
+ */
+function WorkspaceReadToggle({
+  bucket,
+  loading,
+  workspaceKey,
+  onMarkAsRead,
+  onMarkAsUnread,
+  children,
+}: {
+  bucket: SidebarWorkspaceEntry["statusBucket"];
+  loading: boolean;
+  workspaceKey: string;
+  onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  let onPress: (() => void) | undefined;
+  let label = "";
+  if (!loading && bucket === "attention" && onMarkAsRead) {
+    onPress = onMarkAsRead;
+    label = t("sidebar.workspace.actions.markAsRead");
+  } else if (!loading && bucket === "done" && onMarkAsUnread) {
+    onPress = onMarkAsUnread;
+    label = t("sidebar.workspace.actions.markAsUnread");
+  }
+  if (!isWeb || !onPress) {
+    return children;
+  }
+  return (
+    <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          testID={`sidebar-workspace-read-toggle-${workspaceKey}`}
+          onPress={onPress}
+          style={readToggleStyle}
+        >
+          {children}
+        </Pressable>
+      </TooltipTrigger>
+      <TooltipContent side="top" align="center" offset={8}>
+        <Text style={styles.readToggleTooltipText}>{label}</Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function readToggleStyle({ hovered }: { hovered?: boolean }) {
+  return [styles.readToggle, hovered && styles.readToggleHovered];
+}
 
 function WorkspaceStatusIndicator({
   bucket,
@@ -386,6 +475,16 @@ const styles = StyleSheet.create((theme) => ({
     position: "absolute",
     top: 1,
     right: 0,
+  },
+  readToggle: {
+    borderRadius: theme.borderRadius.full,
+  },
+  readToggleHovered: {
+    backgroundColor: theme.colors.surface2,
+  },
+  readToggleTooltipText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
   },
   workspaceStatusDot: {
     position: "relative",

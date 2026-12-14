@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient, FetchAgentsEntry } from "@frogg/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@frogg/protocol/messages";
 import { useSessionStore } from "@/stores/session-store";
+import { agentHistoryLiveRefresh } from "@/hooks/agent-history-live-refresh";
 import { AgentDirectoryReplica } from "./agent-replica";
 
 function payload(title: string): AgentSnapshotPayload {
@@ -122,5 +123,62 @@ describe("AgentDirectoryReplica", () => {
       useSessionStore.getState().sessions[serverId]?.agents.get("agent")?.projectPlacement,
     ).toEqual(directoryPlacement);
     store.clearSession(serverId);
+  });
+
+  describe("keeps History in step with the host", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function setup(serverId: string) {
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null as unknown as DaemonClient);
+      const replica = new AgentDirectoryReplica(serverId, () => undefined);
+      replica.applyDelta({ kind: "upsert", agent: payload("live") });
+      const historyChanged = vi.spyOn(agentHistoryLiveRefresh, "historyChanged");
+      return { replica, historyChanged, done: () => store.clearSession(serverId) };
+    }
+
+    it("refreshes on archive and unarchive through agent updates, not on other changes", () => {
+      const { replica, historyChanged, done } = setup("replica-history-updates");
+
+      replica.applyDelta({ kind: "upsert", agent: { ...payload("renamed"), status: "running" } });
+      expect(historyChanged).not.toHaveBeenCalled();
+
+      replica.applyDelta({
+        kind: "upsert",
+        agent: { ...payload("renamed"), archivedAt: "2026-11-01T00:00:00.000Z" },
+      });
+      replica.applyDelta({ kind: "upsert", agent: { ...payload("renamed"), archivedAt: null } });
+      expect(historyChanged).toHaveBeenCalledTimes(2);
+      expect(historyChanged).toHaveBeenCalledWith("replica-history-updates");
+      done();
+    });
+
+    it("refreshes on an archive event, a removal and a delete", () => {
+      const { replica, historyChanged, done } = setup("replica-history-events");
+
+      replica.archive("agent", "2026-11-01T00:00:00.000Z");
+      replica.applyDelta({ kind: "remove", agentId: "agent" });
+      replica.applyDelta({ kind: "upsert", agent: payload("back") });
+      historyChanged.mockClear();
+      replica.remove("agent");
+
+      expect(historyChanged).toHaveBeenCalledTimes(1);
+      done();
+    });
+
+    it("refreshes when a reconnect snapshot shows a conversation archived meanwhile", () => {
+      const { replica, historyChanged, done } = setup("replica-history-snapshot");
+
+      replica.commitSnapshot([entry(payload("live"))], []);
+      expect(historyChanged).not.toHaveBeenCalled();
+      replica.commitSnapshot(
+        [entry({ ...payload("live"), archivedAt: "2026-11-01T00:00:00.000Z" })],
+        [],
+      );
+      expect(historyChanged).toHaveBeenCalled();
+      done();
+    });
   });
 });

@@ -14,7 +14,13 @@ function user(id: string, second: number, turnId: string): StreamItem {
 }
 
 function assistant(id: string, second: number, turnId: string): StreamItem {
-  return { kind: "assistant_message", id, text: id, timestamp: at(second), turnId };
+  return {
+    kind: "assistant_message",
+    id,
+    text: id,
+    timestamp: at(second),
+    turnId,
+  };
 }
 
 function runningTool(id: string, second: number, turnId: string): StreamItem {
@@ -49,7 +55,10 @@ function layoutFor(items: StreamItem[], isTurnActive: boolean) {
   return {
     model,
     layout: layoutStream({
-      strategy: resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false }),
+      strategy: resolveStreamRenderStrategy({
+        platform: "web",
+        isMobileBreakpoint: false,
+      }),
       isTurnActive,
       history: model.segments.historyMounted,
       liveHead: model.segments.liveHead,
@@ -145,7 +154,10 @@ describe("clean cut boundaries", () => {
     timestamp: new Date(0),
     cleanCut: { summary: "s" },
   } as unknown as StreamItem;
-  const plainCompaction = { ...cut, cleanCut: undefined } as unknown as StreamItem;
+  const plainCompaction = {
+    ...cut,
+    cleanCut: undefined,
+  } as unknown as StreamItem;
 
   it("ends the turn and response before a clean cut", () => {
     expect(continuesTurn(turnReply, cut)).toBe(false);
@@ -154,5 +166,60 @@ describe("clean cut boundaries", () => {
 
   it("leaves an ordinary compaction inside the response", () => {
     expect(continuesResponse(turnReply, plainCompaction)).toBe(true);
+  });
+});
+
+describe("task notification boundaries", () => {
+  function notification(
+    id: string,
+    second: number,
+    turnId: string | undefined,
+    name = "task_notification",
+  ): StreamItem {
+    const item = runningTool(id, second, turnId ?? "") as Extract<
+      StreamItem,
+      { kind: "tool_call" }
+    >;
+    if (item.payload.source !== "agent") throw new Error("expected agent tool call");
+    return {
+      ...item,
+      turnId,
+      payload: {
+        ...item.payload,
+        data: { ...item.payload.data, name, status: "completed" },
+      },
+    };
+  }
+
+  it("ends the response before a notification that opens a new turn", () => {
+    const reply = assistant("reply", 2, "t1");
+    expect(continuesResponse(reply, notification("n", 3, "t2"))).toBe(false);
+    expect(continuesResponse(reply, notification("n", 3, "t1"))).toBe(true);
+  });
+
+  it("keeps the footer on the reply before an injected notification turn", () => {
+    const items = [
+      user("prompt", 1, "t1"),
+      assistant("reply", 2, "t1"),
+      notification("notice", 3, "t2"),
+      assistant("follow-up", 4, "t2"),
+    ];
+    const { layout } = layoutFor(items, false);
+    const footers = [...layout.history, ...layout.liveHead]
+      .map((entry) => entry.completedFooter?.itemId)
+      .filter(Boolean);
+    expect(footers).toContain("reply");
+    expect([...footers, layout.auxiliaryTurnFooter?.itemId]).toContain("follow-up");
+  });
+
+  it("ends the response before a peer message, even without turn IDs", () => {
+    const reply = {
+      ...assistant("reply", 2, "t1"),
+      turnId: undefined,
+    } as StreamItem;
+    expect(continuesResponse(reply, notification("p", 3, undefined, "peer_message"))).toBe(false);
+    expect(
+      continuesResponse(assistant("r", 2, "t1"), notification("p", 3, "t1", "peer_message")),
+    ).toBe(true);
   });
 });

@@ -14,6 +14,11 @@
  */
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  CleanCutRejectedError,
+  type CleanCutFailure,
+  type CleanCutSummariser,
+} from "@frogg/client/internal/daemon-client";
 import { create } from "zustand";
 import { summarizeCleanCutSubagents } from "@/composer/clean-cut-summary";
 import { useToast } from "@/contexts/toast-context";
@@ -26,11 +31,18 @@ export interface CleanCutTarget {
   providerAccountId?: string | null;
   model?: string | null;
   thinkingOptionId?: string | null;
+  /**
+   * COMPAT(agentCleanCutSummariser): added in v1.6.9. Writes only the summary
+   * elsewhere; send only when `summariserSupported`.
+   */
+  summariser?: CleanCutSummariser;
 }
 
 interface CleanCutEntry {
   pending: boolean;
   error: string | null;
+  /** Why the summary step failed, when the daemon said. */
+  failure: CleanCutFailure | null;
   /** When the running cut started, for the composer's elapsed time. */
   startedAt: number | null;
   /** A cut finished and nothing has been sent into the fresh conversation yet. */
@@ -42,7 +54,13 @@ interface CleanCutStore {
   set: (key: string, entry: CleanCutEntry) => void;
 }
 
-const IDLE: CleanCutEntry = { pending: false, error: null, startedAt: null, ready: false };
+const IDLE: CleanCutEntry = {
+  pending: false,
+  error: null,
+  failure: null,
+  startedAt: null,
+  ready: false,
+};
 
 const useCleanCutStore = create<CleanCutStore>((set) => ({
   entries: {},
@@ -58,6 +76,9 @@ export interface CleanCutControl {
   available: boolean;
   pending: boolean;
   error: string | null;
+  failure: CleanCutFailure | null;
+  /** COMPAT(agentCleanCutSummariser): the daemon takes a summariser override. */
+  summariserSupported: boolean;
   startedAt: number | null;
   ready: boolean;
   /** Clears `ready`, once something has been sent into the fresh conversation. */
@@ -71,6 +92,7 @@ export function useCleanCut(serverId: string, agentId: string | null | undefined
   const toast = useToast();
   const client = useHostRuntimeClient(serverId);
   const supported = useHostFeature(serverId, "agentCleanCut");
+  const summariserSupported = useHostFeature(serverId, "agentCleanCutSummariser");
   const key = entryKey(serverId, agentId ?? "");
   const entry = useCleanCutStore((state) => state.entries[key] ?? IDLE);
   const setEntry = useCleanCutStore((state) => state.set);
@@ -103,7 +125,8 @@ export function useCleanCut(serverId: string, agentId: string | null | undefined
       } catch (cause: unknown) {
         const error =
           cause instanceof Error && cause.message ? cause.message : t("composer.cleanCut.failed");
-        setEntry(key, { ...IDLE, error });
+        const failure = cause instanceof CleanCutRejectedError ? cause.failure : null;
+        setEntry(key, { ...IDLE, error, failure });
         return error;
       }
     },
@@ -118,6 +141,8 @@ export function useCleanCut(serverId: string, agentId: string | null | undefined
     available: supported && client !== null && Boolean(agentId),
     pending: entry.pending,
     error: entry.error,
+    failure: entry.failure,
+    summariserSupported,
     startedAt: entry.startedAt,
     ready: entry.ready,
     acknowledge,

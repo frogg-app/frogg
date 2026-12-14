@@ -281,7 +281,11 @@ function assistantTimeline(
   return {
     type: "timeline",
     provider,
-    item: { type: "assistant_message", text, ...(messageId ? { messageId } : {}) },
+    item: {
+      type: "assistant_message",
+      text,
+      ...(messageId ? { messageId } : {}),
+    },
   };
 }
 
@@ -1135,28 +1139,53 @@ describe("stream reducer canonical tool calls", () => {
     const state = hydrateStreamState([
       {
         event: todoTimeline([
-          { id: "a", text: "Inspect provider", completed: false, status: "pending" },
+          {
+            id: "a",
+            text: "Inspect provider",
+            completed: false,
+            status: "pending",
+          },
           { id: "b", text: "Ship fix", completed: false, status: "pending" },
         ]),
         timestamp: new Date("2025-01-01T10:50:00Z"),
       },
       {
         event: todoTimeline([
-          { id: "a", text: "Inspect provider", completed: false, status: "in_progress" },
+          {
+            id: "a",
+            text: "Inspect provider",
+            completed: false,
+            status: "in_progress",
+          },
           { id: "b", text: "Ship fix", completed: false, status: "pending" },
         ]),
         timestamp: new Date("2025-01-01T10:50:01Z"),
       },
       {
         event: todoTimeline([
-          { id: "a", text: "Inspect provider", completed: true, status: "completed" },
-          { id: "b", text: "Ship fix", completed: false, status: "in_progress" },
+          {
+            id: "a",
+            text: "Inspect provider",
+            completed: true,
+            status: "completed",
+          },
+          {
+            id: "b",
+            text: "Ship fix",
+            completed: false,
+            status: "in_progress",
+          },
         ]),
         timestamp: new Date("2025-01-01T10:50:02Z"),
       },
       {
         event: todoTimeline([
-          { id: "a", text: "Inspect provider", completed: true, status: "completed" },
+          {
+            id: "a",
+            text: "Inspect provider",
+            completed: true,
+            status: "completed",
+          },
           { id: "b", text: "Ship fix", completed: true, status: "completed" },
         ]),
         timestamp: new Date("2025-01-01T10:50:03Z"),
@@ -1176,15 +1205,35 @@ describe("stream reducer canonical tool calls", () => {
     const state = hydrateStreamState([
       {
         event: todoTimeline([
-          { id: "0", text: "Finish old work", completed: true, status: "completed" },
-          { id: "1", text: "Verify old work", completed: true, status: "completed" },
+          {
+            id: "0",
+            text: "Finish old work",
+            completed: true,
+            status: "completed",
+          },
+          {
+            id: "1",
+            text: "Verify old work",
+            completed: true,
+            status: "completed",
+          },
         ]),
         timestamp: new Date("2025-01-01T10:50:00Z"),
       },
       {
         event: todoTimeline([
-          { id: "0", text: "Investigate unrelated bug", completed: false, status: "in_progress" },
-          { id: "1", text: "Write unrelated test", completed: false, status: "pending" },
+          {
+            id: "0",
+            text: "Investigate unrelated bug",
+            completed: false,
+            status: "in_progress",
+          },
+          {
+            id: "1",
+            text: "Write unrelated test",
+            completed: false,
+            status: "pending",
+          },
         ]),
         timestamp: new Date("2025-01-01T10:51:00Z"),
       },
@@ -1200,7 +1249,14 @@ describe("stream reducer canonical tool calls", () => {
     const state = hydrateStreamState([
       {
         event: todoTimeline(
-          [{ id: "a", text: "Inspect provider", completed: false, status: "pending" }],
+          [
+            {
+              id: "a",
+              text: "Inspect provider",
+              completed: false,
+              status: "pending",
+            },
+          ],
           "claude",
         ),
         timestamp: new Date("2025-01-01T10:50:00Z"),
@@ -1208,7 +1264,12 @@ describe("stream reducer canonical tool calls", () => {
       {
         event: todoTimeline(
           [
-            { id: "a", text: "Inspect provider", completed: false, status: "pending" },
+            {
+              id: "a",
+              text: "Inspect provider",
+              completed: false,
+              status: "pending",
+            },
             { id: "b", text: "Ship fix", completed: false, status: "pending" },
           ],
           "claude",
@@ -1255,6 +1316,30 @@ describe("stream reducer canonical tool calls", () => {
       state.some((item) => item.kind === "compaction" && item.status === "loading"),
       false,
     );
+  });
+
+  it("keeps a clean cut as its own divider after an interrupted compaction", () => {
+    const cleanCut = { summary: "Earlier work", cutAt: "2025-01-01T10:51:00.000Z" };
+    const state = hydrateStreamState([
+      {
+        event: compactionTimeline("loading"),
+        timestamp: new Date("2025-01-01T10:50:00Z"),
+      },
+      {
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "compaction", status: "completed", trigger: "manual", cleanCut },
+        },
+        timestamp: new Date("2025-01-01T10:51:00Z"),
+      },
+    ]);
+
+    const last = state[state.length - 1];
+    assert.strictEqual(last?.kind, "compaction");
+    invariant(last?.kind === "compaction");
+    expect(last.cleanCut).toEqual(cleanCut);
+    assert.strictEqual(state.filter((item) => item.kind === "compaction").length, 2);
   });
 
   it("renders Claude TodoWrite as todo_list and suppresses tool call badge", () => {
@@ -1440,7 +1525,11 @@ describe("turn lifecycle events", () => {
     let state = reduceStreamUpdate([], { type: "turn_started", provider: "claude" }, startedAt);
     state = reduceStreamUpdate(
       state,
-      { type: "timeline", provider: "claude", item: { type: "assistant_message", text: "ok" } },
+      {
+        type: "timeline",
+        provider: "claude",
+        item: { type: "assistant_message", text: "ok" },
+      },
       new Date("2025-01-01T12:00:02Z"),
     );
     state = reduceStreamUpdate(state, { type: "turn_completed", provider: "claude" }, completedAt);
@@ -1488,7 +1577,10 @@ describe("turn lifecycle events", () => {
         },
         timestamp: new Date("2025-01-01T13:59:59Z"),
       },
-      { event: { type: "turn_started", provider: "claude" }, timestamp: startedAt },
+      {
+        event: { type: "turn_started", provider: "claude" },
+        timestamp: startedAt,
+      },
       {
         event: assistantTimeline("ok", "claude", "msg-1"),
         timestamp: new Date("2025-01-01T14:00:02Z"),
@@ -1672,7 +1764,10 @@ describe("turn lifecycle events", () => {
     assert.strictEqual(userMessage.messageId, "provider-owned-canonical");
     assert.strictEqual(userMessage.text, "Analyze this");
     assert.strictEqual(userMessage.timestamp.getTime(), submittedTimestamp.getTime());
-    assert.deepStrictEqual(userMessage.timelineCursor, { epoch: "epoch-1", seq: 42 });
+    assert.deepStrictEqual(userMessage.timelineCursor, {
+      epoch: "epoch-1",
+      seq: 42,
+    });
     assert.deepStrictEqual(userMessage.images, [image]);
     assert.deepStrictEqual(userMessage.attachments, [attachment]);
   });
@@ -1873,7 +1968,10 @@ describe("turn lifecycle events", () => {
       "user_message",
     ]);
     expect(replacement.head).toEqual([
-      expect.objectContaining({ kind: "assistant_message", text: "new answer" }),
+      expect.objectContaining({
+        kind: "assistant_message",
+        text: "new answer",
+      }),
     ]);
   });
 
@@ -2034,7 +2132,11 @@ describe("turn lifecycle events", () => {
           event: {
             type: "timeline",
             provider: "codex",
-            item: { type: "user_message", text: "repeat", messageId: "native-1" },
+            item: {
+              type: "user_message",
+              text: "repeat",
+              messageId: "native-1",
+            },
           },
           timestamp: new Date("2025-01-01T15:03:00Z"),
         },
@@ -2042,7 +2144,11 @@ describe("turn lifecycle events", () => {
           event: {
             type: "timeline",
             provider: "codex",
-            item: { type: "user_message", text: "repeat", messageId: "native-2" },
+            item: {
+              type: "user_message",
+              text: "repeat",
+              messageId: "native-2",
+            },
           },
           timestamp: new Date("2025-01-01T15:03:01Z"),
         },
@@ -2056,5 +2162,152 @@ describe("turn lifecycle events", () => {
       userMessages.map((item) => item.id),
       ["native-1", "native-2"],
     );
+  });
+});
+
+describe("turn-failure assistant messages", () => {
+  const failure = { kind: "auth", code: "authentication_failed" } as const;
+
+  function failureTimeline(text: string, messageId?: string): AgentStreamEventPayload {
+    return {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "assistant_message",
+        text,
+        ...(messageId ? { messageId } : {}),
+        failure,
+      },
+    };
+  }
+
+  it("carries the failure onto the stream item", () => {
+    const state = hydrateStreamState([
+      {
+        event: failureTimeline("authentication_failed", "msg-fail"),
+        timestamp: new Date("2025-01-01T16:00:00Z"),
+      },
+    ]);
+
+    const message = state.find((item) => item.kind === "assistant_message");
+    invariant(message?.kind === "assistant_message");
+    assert.deepStrictEqual(message.failure, failure);
+  });
+
+  it("does not merge a failure report into a preceding reply even without message ids", () => {
+    const state = hydrateStreamState([
+      {
+        event: assistantTimeline("A real reply."),
+        timestamp: new Date("2025-01-01T16:01:00Z"),
+      },
+      {
+        event: failureTimeline("[System Error] turn failed"),
+        timestamp: new Date("2025-01-01T16:01:01Z"),
+      },
+    ]);
+
+    const messages = state.filter((item) => item.kind === "assistant_message");
+    assert.strictEqual(messages.length, 2);
+    const reply = messages[0];
+    const report = messages[1];
+    invariant(reply?.kind === "assistant_message");
+    invariant(report?.kind === "assistant_message");
+    assert.strictEqual(reply.failure, undefined);
+    assert.deepStrictEqual(report.failure, failure);
+  });
+
+  it("does not extend a failure report with a later healthy reply", () => {
+    const state = hydrateStreamState([
+      {
+        event: failureTimeline("authentication_failed"),
+        timestamp: new Date("2025-01-01T16:02:00Z"),
+      },
+      {
+        event: assistantTimeline("Recovered reply."),
+        timestamp: new Date("2025-01-01T16:02:01Z"),
+      },
+    ]);
+
+    const messages = state.filter((item) => item.kind === "assistant_message");
+    assert.strictEqual(messages.length, 2);
+    const recovered = messages[1];
+    invariant(recovered?.kind === "assistant_message");
+    assert.strictEqual(recovered.text, "Recovered reply.");
+    assert.strictEqual(recovered.failure, undefined);
+  });
+});
+
+describe("user message stored images", () => {
+  const stored = [{ path: "/home/u/.frogg/prompt-images/abc.png", mimeType: "image/png" }];
+  const local = {
+    id: "att-local",
+    mimeType: "image/png",
+    storageType: "web-indexeddb" as const,
+    storageKey: "att-local",
+    createdAt: 0,
+  };
+
+  it("keeps the daemon's stored images on a history row with no local copy", () => {
+    const state = reduceStreamUpdate(
+      [],
+      {
+        type: "timeline",
+        provider: "claude",
+        item: { type: "user_message", text: "", messageId: "m1", images: stored },
+      },
+      new Date("2025-01-01T00:00:00Z"),
+    );
+    const message = state.find((item) => item.kind === "user_message");
+    assert.ok(message);
+    assert.deepStrictEqual(message.storedImages, stored);
+  });
+
+  it("keeps both local and stored images when the canonical row replaces the optimistic one", () => {
+    const optimistic = createUserMessage({
+      clientMessageId: "c1",
+      text: "look",
+      timestamp: new Date("2025-01-01T00:00:00Z"),
+      images: [local],
+    });
+    const state = reduceStreamUpdate(
+      [optimistic],
+      {
+        type: "timeline",
+        provider: "claude",
+        item: { type: "user_message", text: "look", clientMessageId: "c1", images: stored },
+      },
+      new Date("2025-01-01T00:00:01Z"),
+    );
+    const message = state.find((item) => item.kind === "user_message");
+    assert.ok(message);
+    assert.deepStrictEqual(message.images, [local]);
+    assert.deepStrictEqual(message.storedImages, stored);
+  });
+
+  it("an incoming-presentation upsert does not drop the optimistic row's images", () => {
+    const optimistic = createUserMessage({
+      clientMessageId: "c2",
+      text: "look",
+      timestamp: new Date("2025-01-01T00:00:00Z"),
+      images: [local],
+    });
+    const canonical = createUserMessage({
+      clientMessageId: "c2",
+      messageId: "m2",
+      text: "look",
+      timestamp: new Date("2025-01-01T00:00:01Z"),
+      storedImages: stored,
+    });
+    const result = upsertUserMessageAcrossStream({
+      tail: [optimistic],
+      head: [],
+      message: canonical,
+      insert: "tail",
+      presentation: "incoming",
+    });
+    const message = result.tail.find((item) => item.kind === "user_message");
+    assert.ok(message);
+    assert.deepStrictEqual(message.images, [local]);
+    assert.deepStrictEqual(message.storedImages, stored);
   });
 });

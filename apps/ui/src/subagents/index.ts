@@ -9,3 +9,4 @@ export {
   type ArchiveFinishedStatus,
   type UseArchiveFinishedSubagentsInput,
 } from "./use-archive-finished";
+export { useDeleteAgent, type UseDeleteAgentInput } from "./use-delete-agent";

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { buildNotificationRoute, resolveNotificationTarget } from "./notification-routing";
+import {
+  buildNotificationRoute,
+  resolveNotificationTarget,
+  resolveNotificationTerminalNavigation,
+} from "./notification-routing";
 
 describe("resolveNotificationTarget", () => {
   it("extracts non-empty server and agent ids", () => {
@@ -100,5 +104,35 @@ describe("buildNotificationRoute", () => {
         agentId: "agent with space",
       }),
     ).toBe("/h/srv%2Fwith%2Fslash/workspace/workspace-1?open=agent%3Aagent%20with%20space");
+  });
+});
+
+describe("resolveNotificationTerminalNavigation", () => {
+  it("opens the terminal tab of a terminal notification", () => {
+    expect(
+      resolveNotificationTerminalNavigation({
+        serverId: "server-1",
+        workspaceId: "workspace-1",
+        terminalId: "terminal-1",
+      }),
+    ).toEqual({
+      serverId: "server-1",
+      workspaceId: "workspace-1",
+      target: { kind: "terminal", terminalId: "terminal-1" },
+    });
+  });
+
+  it("returns null for agent notifications and incomplete terminal ones", () => {
+    expect(
+      resolveNotificationTerminalNavigation({
+        serverId: "server-1",
+        workspaceId: "workspace-1",
+        agentId: "agent-1",
+        terminalId: "terminal-1",
+      }),
+    ).toBeNull();
+    expect(
+      resolveNotificationTerminalNavigation({ serverId: "server-1", terminalId: "terminal-1" }),
+    ).toBeNull();
   });
 });

@@ -1,8 +1,9 @@
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import { sidebarLinkTargetStyles } from "@/components/sidebar/link-target-style";
 import { sidebarConnectionMessage } from "./connection";
-import { memo, useState, useMemo, useCallback } from "react";
+import { memo, useEffect, useState, useMemo, useCallback } from "react";
 import { Text, View, type PressableStateCallbackType } from "react-native";
-import { ChevronDown, ChevronRight } from "lucide-react-native";
+import { Link2 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -24,23 +25,28 @@ import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/work
 import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
-import {
-  SIDEBAR_ROW_ACTIONS_COLUMN_WIDTH,
-  SIDEBAR_ROW_DISCLOSURE_WIDTH,
-} from "@/components/sidebar/row-metrics";
+import { SIDEBAR_ROW_ACTIONS_COLUMN_WIDTH } from "@/components/sidebar/row-metrics";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import { SidebarAgentContextMenu, SidebarAgentMenu } from "./menu";
 import { usePanelStore } from "@/stores/panel-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useSettings } from "@/hooks/use-settings";
 import { SidebarAccountIndicator } from "@/components/sidebar/workspace-account";
 import { useSidebarAgents, type ChildDiscovery } from "./provider";
 import type { Theme } from "@/styles/theme";
 import type { SidebarAgentNode } from "./model";
+import { useVisibleSubagents } from "./subagent-group";
+import { groupSidebarAgentRows, type SidebarAgentGroup } from "./group-model";
+import { SidebarAgentGroupRow } from "./group-row";
 import { useWorkspaceAgentTree } from "./workspace-tree";
+import { useLinkedHighlighted, useLinkedHighlightStore } from "./linked-highlight";
+import {
+  useScrollSidebarRowIntoView,
+  useSessionLinkNodeHighlighted,
+} from "@/session-links/highlight-store";
 
-const ThemedChevronDown = withUnistyles(ChevronDown);
-const ThemedChevronRight = withUnistyles(ChevronRight);
-const chevronProps = (theme: Theme) => ({
+const ThemedLink = withUnistyles(Link2);
+const linkIconProps = (theme: Theme) => ({
   size: theme.iconSize.sm,
   color: theme.colors.foregroundMuted,
 });
@@ -53,7 +59,8 @@ export function SidebarWorkspaceAgents({
   workspaceId: string;
 }) {
   const { discovery, connections } = useSidebarAgents();
-  const { nodes, expanded, singleRootKey } = useWorkspaceAgentTree();
+  const { nodes, visible, singleRootKey } = useWorkspaceAgentTree();
+  const showSubagents = useSidebarViewStore((state) => state.subagentsDisplay !== "none");
   const workspaceKey = buildWorkspaceTabPersistenceKey({
     serverId,
     workspaceId,
@@ -90,27 +97,86 @@ export function SidebarWorkspaceAgents({
     },
     [isCompact, preferences],
   );
-  if (!expanded || nodes.length === 0) return null;
+  if (nodes.length === 0) return null;
+  // A single root's rows are all subagents, so with subagents off there is nothing to list.
+  if (singleRootKey && !showSubagents) return null;
+  const connectionStatus = connections.get(serverId) ?? "connecting";
+  const load = singleRootKey ? discovery.get(singleRootKey) : undefined;
+  // A tree with no rows and no status line would still add its bottom margin under the row.
+  if (visible.length === 0 && !hasChildDiscoveryStatus(connectionStatus, load, false)) return null;
   return (
     <View style={styles.tree} testID={`sidebar-agents-${workspaceId}`}>
       {singleRootKey ? (
         <ChildDiscoveryStatus
-          connectionStatus={connections.get(serverId) ?? "connecting"}
-          load={discovery.get(singleRootKey)}
+          connectionStatus={connectionStatus}
+          load={load}
+          listed={visible.length > 0}
         />
       ) : null}
-      {nodes.map((node) => (
-        <SidebarAgentBranch
-          key={node.key}
-          node={node}
-          discovery={discovery}
-          connectionStatus={connections.get(serverId) ?? "connecting"}
-          selectedTarget={selectedTarget}
-          onOpen={open}
-        />
-      ))}
+      <SidebarAgentRows
+        nodes={visible}
+        shownIn={workspaceId}
+        discovery={discovery}
+        connectionStatus={connectionStatus}
+        selectedTarget={selectedTarget}
+        onOpen={open}
+      />
     </View>
   );
+}
+
+const EMPTY_CHILDREN: SidebarAgentNode[] = [];
+
+interface SidebarAgentRowsProps {
+  nodes: readonly SidebarAgentNode[];
+  discovery: ReadonlyMap<string, ChildDiscovery>;
+  connectionStatus: HostRuntimeConnectionStatus;
+  selectedTarget: WorkspaceTabTarget | null;
+  onOpen: (node: SidebarAgentNode) => void;
+  shownIn: string;
+}
+
+/** Sibling rows, with those sharing an `agent run --group` name collapsed into one row. */
+function SidebarAgentRows({ nodes, ...branch }: SidebarAgentRowsProps) {
+  const items = useMemo(() => groupSidebarAgentRows(nodes), [nodes]);
+  return (
+    <>
+      {items.map((item) =>
+        item.kind === "agent" ? (
+          <SidebarAgentBranch key={item.node.key} node={item.node} {...branch} />
+        ) : (
+          <SidebarAgentGroupItem key={item.key} group={item} {...branch} />
+        ),
+      )}
+    </>
+  );
+}
+
+/** A collapsed group row whose members render as ordinary branches once it is expanded. */
+function SidebarAgentGroupItem({
+  group,
+  discovery,
+  connectionStatus,
+  selectedTarget,
+  onOpen,
+  shownIn,
+}: Omit<SidebarAgentRowsProps, "nodes"> & { group: SidebarAgentGroup }) {
+  const renderMembers = useCallback(
+    () =>
+      group.members.map((member) => (
+        <SidebarAgentBranch
+          key={member.key}
+          node={member}
+          discovery={discovery}
+          connectionStatus={connectionStatus}
+          selectedTarget={selectedTarget}
+          onOpen={onOpen}
+          shownIn={shownIn}
+        />
+      )),
+    [group.members, discovery, connectionStatus, selectedTarget, onOpen, shownIn],
+  );
+  return <SidebarAgentGroupRow group={group} renderMembers={renderMembers} />;
 }
 
 export const SidebarAgentBranch = memo(function SidebarAgentBranch({
@@ -119,16 +185,23 @@ export const SidebarAgentBranch = memo(function SidebarAgentBranch({
   connectionStatus,
   selectedTarget,
   onOpen,
+  shownIn,
 }: {
   node: SidebarAgentNode;
   discovery: ReadonlyMap<string, ChildDiscovery>;
   connectionStatus: HostRuntimeConnectionStatus;
   selectedTarget: WorkspaceTabTarget | null;
   onOpen: (node: SidebarAgentNode) => void;
+  /** The workspace whose rows this one is listed among. */
+  shownIn: string;
 }) {
   const { t } = useTranslation();
-  const [expandedOverride, setExpanded] = useState<boolean | null>(null);
-  const expanded = expandedOverride ?? node.children.length > 0;
+  // A linked row points at an agent that lives elsewhere; its subagents are listed there.
+  const linked = node.workspaceId !== shownIn;
+  const visibleChildren = useVisibleSubagents(linked ? EMPTY_CHILDREN : node.children, {
+    shownIn,
+  });
+  const showSubagents = useSidebarViewStore((state) => state.subagentsDisplay !== "none");
   const data = buildSubagentRowPresentationData(node.row);
   const label = data.titleState === "loading" ? t("common.states.loading") : data.label;
   const statusBucket =
@@ -145,15 +218,11 @@ export const SidebarAgentBranch = memo(function SidebarAgentBranch({
   );
   const selected = selectedTarget !== null && workspaceTabTargetsEqual(selectedTarget, node.target);
   const load = discovery.get(node.key);
-  const hasChildren = node.children.length > 0;
-  const canExpand = hasChildren;
-  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
-  const disclosureState = useMemo(() => ({ expanded }), [expanded]);
+  const hasChildren = !linked && node.children.length > 0;
+  // Top-level agent rows share this menu once a session has several agents; only a row that was
+  // launched by another agent is a subagent.
+  const isSubagent = node.row.kind === "provider" || !!node.parentAgentId;
   const selectionState = useMemo(() => ({ selected }), [selected]);
-  const toggle = useCallback(() => {
-    if (!expanded) load?.discover();
-    setExpanded(!expanded);
-  }, [expanded, load]);
   const open = useCallback(() => onOpen(node), [node, onOpen]);
   // The kebab is revealed by hover on desktop and is permanent where there is no hover.
   const isCompact = useIsCompactFormFactor();
@@ -161,17 +230,41 @@ export const SidebarAgentBranch = memo(function SidebarAgentBranch({
   const [rowHovered, setRowHovered] = useState(false);
   // A right-click menu takes the pointer off the row, so the kebab stays put while it is open.
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
-  const onPointerEnter = useCallback(() => setRowHovered(true), []);
-  const onPointerLeave = useCallback(() => setRowHovered(false), []);
+  const setHighlight = useLinkedHighlightStore((state) => state.setKey);
+  const linkedTo = linked ? node.key : null;
+  // Only the home row lights up, not the other stand-ins for the same agent.
+  const linkHighlighted = useLinkedHighlighted(linked ? undefined : node.key);
+  // A session-ID link in the chat or composer points at this row.
+  const sessionLinkHighlighted = useSessionLinkNodeHighlighted(linked ? undefined : node.key);
+  const highlighted = linkHighlighted || sessionLinkHighlighted;
+  useScrollSidebarRowIntoView(
+    `sidebar-agent-${node.row.kind}-${node.row.id}`,
+    sessionLinkHighlighted,
+  );
+  const onPointerEnter = useCallback(() => {
+    setRowHovered(true);
+    if (linkedTo) setHighlight(linkedTo);
+  }, [linkedTo, setHighlight]);
+  const onPointerLeave = useCallback(() => {
+    setRowHovered(false);
+    if (linkedTo) setHighlight(null);
+  }, [linkedTo, setHighlight]);
+  // A row that goes away under the pointer gets no pointer-leave; don't leave its agent lit.
+  useEffect(() => {
+    if (!linkedTo) return;
+    return () => {
+      if (useLinkedHighlightStore.getState().key === linkedTo) setHighlight(null);
+    };
+  }, [linkedTo, setHighlight]);
   const kebab = useOpenKebabMenuVisibility(rowHovered || isTouchPlatform || contextMenuOpen);
   const rowStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.link,
-      hovered && styles.hovered,
-      pressed && styles.hovered,
+      (hovered || pressed || highlighted) && styles.hovered,
       selected && styles.selected,
+      sessionLinkHighlighted && sidebarLinkTargetStyles.row,
     ],
-    [selected],
+    [selected, highlighted, sessionLinkHighlighted],
   );
   return (
     <View>
@@ -179,6 +272,7 @@ export const SidebarAgentBranch = memo(function SidebarAgentBranch({
         <SidebarAgentContextMenu
           serverId={node.serverId}
           row={node.row}
+          isSubagent={isSubagent}
           open={contextMenuOpen}
           onOpenChange={setContextMenuOpen}
           accessibilityRole="button"
@@ -194,6 +288,14 @@ export const SidebarAgentBranch = memo(function SidebarAgentBranch({
             backdrop={selected ? "surfaceSidebarSelected" : "surfaceSidebar"}
           />
           <View style={styles.labels}>
+            {linked ? (
+              <View
+                accessibilityLabel={t("subagents.linked")}
+                testID={`sidebar-agent-linked-${node.row.id}`}
+              >
+                <ThemedLink uniProps={linkIconProps} />
+              </View>
+            ) : null}
             <Text numberOfLines={1} style={styles.label}>
               {label}
             </Text>
@@ -203,13 +305,6 @@ export const SidebarAgentBranch = memo(function SidebarAgentBranch({
               </Text>
             ) : null}
           </View>
-          {/* Right to left: the account, then any other metadata. The disclosure beside
-              the row is a control, not metadata, and stays outermost. */}
-          {hasChildren ? (
-            <Text style={styles.detail} testID={`sidebar-agent-child-count-${node.row.id}`}>
-              {node.children.length}
-            </Text>
-          ) : null}
           <SidebarAccountIndicator
             serverId={node.serverId}
             provider={node.row.provider}
@@ -217,62 +312,66 @@ export const SidebarAgentBranch = memo(function SidebarAgentBranch({
           />
         </SidebarAgentContextMenu>
         {/* The actions column is held open whether or not it has a kebab in it, so nothing
-            shifts on hover. The disclosure is not: workspace rows stopped reserving it, and an
-            agent row that reserved one would end its metadata 16px short of the session row
-            above it. */}
-        {canExpand ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            style={styles.disclosure}
-            accessibilityLabel={t(expanded ? "subagents.collapse" : "subagents.expand", { label })}
-            accessibilityState={disclosureState}
-            aria-expanded={expanded}
-            onPress={toggle}
-          >
-            <Chevron uniProps={chevronProps} />
-          </Button>
-        ) : null}
+            shifts on hover. */}
         <View style={styles.actionsColumn} testID={`sidebar-agent-actions-${node.row.id}`}>
           {kebab.showKebab ? (
             <SidebarAgentMenu
               {...kebab.menuProps}
               serverId={node.serverId}
               row={node.row}
+              isSubagent={isSubagent}
               label={label}
             />
           ) : null}
         </View>
       </View>
-      {expanded && canExpand ? (
+      {hasChildren && showSubagents ? (
         <View style={styles.children}>
-          <ChildDiscoveryStatus connectionStatus={connectionStatus} load={load} />
-          {node.children.map((child) => (
-            <SidebarAgentBranch
-              key={child.key}
-              node={child}
-              discovery={discovery}
-              connectionStatus={connectionStatus}
-              selectedTarget={selectedTarget}
-              onOpen={onOpen}
-            />
-          ))}
+          <ChildDiscoveryStatus
+            connectionStatus={connectionStatus}
+            load={load}
+            listed={visibleChildren.length > 0}
+          />
+          <SidebarAgentRows
+            nodes={visibleChildren}
+            discovery={discovery}
+            connectionStatus={connectionStatus}
+            selectedTarget={selectedTarget}
+            onOpen={onOpen}
+            shownIn={shownIn}
+          />
         </View>
       ) : null}
     </View>
   );
 });
 
+/**
+ * One line above a parent's subagents. The connection state qualifies the rows below it, so it
+ * shows only when there are rows; with none it would repeat under every parent in the sidebar.
+ */
+function hasChildDiscoveryStatus(
+  connectionStatus: HostRuntimeConnectionStatus,
+  load: ChildDiscovery | undefined,
+  listed: boolean,
+) {
+  return Boolean(
+    (sidebarConnectionMessage(connectionStatus) && listed) || load?.pending || load?.failed,
+  );
+}
+
 function ChildDiscoveryStatus({
   connectionStatus,
   load,
+  listed,
 }: {
   connectionStatus: HostRuntimeConnectionStatus;
   load: ChildDiscovery | undefined;
+  listed: boolean;
 }) {
   const { t } = useTranslation();
   const message = sidebarConnectionMessage(connectionStatus);
-  if (message) return <Text style={styles.detail}>{t(message)}</Text>;
+  if (message && listed) return <Text style={styles.detail}>{t(message)}</Text>;
   if (load?.pending) return <Text style={styles.detail}>{t("common.states.loading")}</Text>;
   if (load?.failed)
     return (
@@ -295,7 +394,6 @@ const styles = StyleSheet.create((theme) => ({
   // The same gap a workspace row keeps between its account, its chevron and its kebab, so the
   // two row shapes end on one rail.
   row: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  disclosure: { width: SIDEBAR_ROW_DISCLOSURE_WIDTH, paddingHorizontal: 0, flexShrink: 0 },
   actionsColumn: {
     width: SIDEBAR_ROW_ACTIONS_COLUMN_WIDTH,
     height: 20,

@@ -131,7 +131,7 @@ export function SidebarWorkspaceQuickActions({
         workspaceLabels={workspaceLabels}
       />
       <QuickAction
-        label={t("sidebar.workspace.actions.copySessionId")}
+        label={t("sidebar.workspace.actions.copyWorkspaceId")}
         testID={`sidebar-workspace-quick-action-copy-session-id-${workspaceKey}`}
         onPress={onCopySessionId}
         Icon={ThemedHash}

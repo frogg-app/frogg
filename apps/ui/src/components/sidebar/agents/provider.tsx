@@ -1,10 +1,11 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useFetchQueries } from "@/data/query";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useShallow } from "zustand/react/shallow";
 import type { DaemonClient } from "@frogg/client/internal/daemon-client";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import {
   getHostRuntimeStore,
   useHostRuntimeConnectionStatuses,
@@ -22,7 +23,6 @@ export interface ChildDiscovery {
   pending: boolean;
   failed: boolean;
   retry: () => void;
-  discover: () => void;
 }
 
 interface SidebarAgentsContextValue {
@@ -48,7 +48,8 @@ export function SidebarAgentsProvider({
   children: ReactNode;
 }) {
   const selection = useActiveWorkspaceSelection();
-  const [requestedParents, setRequestedParents] = useState<ReadonlySet<string>>(new Set());
+  // With subagents off nothing lists the children, so there is nothing to discover.
+  const discoverChildren = useSidebarViewStore((state) => state.subagentsDisplay !== "none");
   const hosts = useStoreWithEqualityFn(
     useSessionStore,
     (state): HostSource[] =>
@@ -100,9 +101,10 @@ export function SidebarAgentsProvider({
       },
       enabled:
         active &&
+        discoverChildren &&
         connections.get(host.serverId) === "online" &&
-        (requestedParents.has(`${host.serverId}\0agent\0${agentId}`) ||
-          (selection?.serverId === host.serverId && selection.workspaceId === workspaceId)),
+        selection?.serverId === host.serverId &&
+        selection.workspaceId === workspaceId,
       dataShape: "value",
       staleTimeMs: 60_000,
       retry: 1,
@@ -117,13 +119,9 @@ export function SidebarAgentsProvider({
     parents.forEach(({ host, agentId }, index) => {
       const query = queries[index];
       discovery.set(`${host.serverId}\0agent\0${agentId}`, {
-        discover: () =>
-          setRequestedParents((previous) => {
-            const key = `${host.serverId}\0agent\0${agentId}`;
-            if (previous.has(key)) return previous;
-            return new Set([...previous, key]);
-          }),
-        pending: query.isPending,
+        // isLoading, not isPending: a disabled query (any workspace but the selected one) is
+        // pending forever, and that is not a load anyone is waiting on.
+        pending: query.isLoading,
         failed: query.isError,
         retry: () => {
           void query.refetch();

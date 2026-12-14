@@ -1,4 +1,5 @@
 import { useSidebarWorkspaceTarget } from "@/components/sidebar/agents/workspace-tree";
+import { sidebarLinkTargetStyles } from "@/components/sidebar/link-target-style";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   View,
@@ -61,9 +62,10 @@ import {
   type ToggleSidebarWorkspacePin,
 } from "@/hooks/use-sidebar-workspace-pin";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
-import { useHostFeatureMap } from "@/runtime/host-features";
+import { selectHostFeature, useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useProjectIcons } from "@/projects/icons";
+import { useSessionLinkHighlightedWorkspace } from "@/session-links/highlight-store";
 import {
   buildNewWorkspaceRoute,
   buildProjectSettingsRoute,
@@ -99,7 +101,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
 import { selectProjectChecksProgress } from "@/utils/sidebar-project-ci-progress";
-import type { ChecksProgress } from "@/git/checks-progress";
+import { combineCiWithChecks, type CiAggregate } from "@/ci-monitor/status-aggregate";
+import { useCiAggregate } from "@/ci-monitor/use-ci-aggregate";
 import { useToast } from "@/contexts/toast-context";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { toWorktreeArchiveRisk } from "@/git/worktree-archive-warning";
@@ -129,7 +132,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shortcut } from "@/components/ui/shortcut";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
-import { useClearWorkspaceAttention } from "@/hooks/use-clear-workspace-attention";
+import { useWorkspaceReadActions } from "@/hooks/use-session-read-actions";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
@@ -144,6 +147,9 @@ import {
   getCurrentProjectRemoveReadiness,
   removeProjectFromHosts,
 } from "@/projects/project-remove";
+import { requestProjectDelete } from "@/projects/project-delete";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import { purgeArchivedWorkspaceState } from "@/workspace/use-workspace-archive";
 import {
   isWeb as platformIsWeb,
   isNative as platformIsNative,
@@ -249,8 +255,8 @@ interface ProjectHeaderRowProps {
   displayName: string;
   iconDataUri: string | null;
   statusBucket: SidebarStateBucket | null;
-  /** CI across the project's open change requests, for the ring around its icon. */
-  ciProgress: ChecksProgress;
+  /** CI runs and open change-request checks for the project, for the ring around its icon. */
+  ciProgress: CiAggregate;
   selected?: boolean;
   chevron: "expand" | "collapse" | null;
   onPress: () => void;
@@ -266,6 +272,7 @@ interface ProjectHeaderRowProps {
   menuController: ReturnType<typeof useContextMenu> | null;
   onRemoveProject?: () => void;
   removeProjectStatus?: "idle" | "pending";
+  projectRemoveAction?: "remove" | "delete";
   dragHandleProps?: DraggableListDragHandleProps;
 }
 
@@ -292,6 +299,7 @@ interface WorkspaceRowInnerProps {
   onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
   archiveShortcutKeys?: ShortcutKey[][] | null;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -413,7 +421,6 @@ function ProjectRowTrailingActions({
   displayName,
   worktreeTarget,
   settingsTarget,
-  archivedSessionsTarget,
   projectPath,
   isHovered,
   isMobileBreakpoint,
@@ -421,12 +428,12 @@ function ProjectRowTrailingActions({
   onBeginWorkspaceSetup,
   onRemoveProject,
   removeProjectStatus,
+  projectRemoveAction,
 }: {
   projectViewKey: string;
   displayName: string;
   worktreeTarget: SidebarProjectHostTarget | null;
   settingsTarget: { serverId: string; projectId: string } | null;
-  archivedSessionsTarget: { serverId: string; projectKey: string } | null;
   projectPath: string;
   isHovered: boolean;
   isMobileBreakpoint: boolean;
@@ -434,6 +441,7 @@ function ProjectRowTrailingActions({
   onBeginWorkspaceSetup: () => void;
   onRemoveProject?: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
+  projectRemoveAction: "remove" | "delete";
 }) {
   const actionsVisible = isHovered || platformIsNative || isMobileBreakpoint;
   return (
@@ -455,10 +463,10 @@ function ProjectRowTrailingActions({
           <ProjectKebabMenu
             projectViewKey={projectViewKey}
             settingsTarget={settingsTarget}
-            archivedSessionsTarget={archivedSessionsTarget}
             projectPath={projectPath}
             onRemoveProject={onRemoveProject}
             removeProjectStatus={removeProjectStatus}
+            projectRemoveAction={projectRemoveAction}
           />
         </View>
       ) : null}
@@ -491,17 +499,17 @@ function renderKebabTriggerIcon({ hovered }: { hovered?: boolean }) {
 function ProjectKebabMenu({
   projectViewKey,
   settingsTarget,
-  archivedSessionsTarget,
   projectPath,
   onRemoveProject,
   removeProjectStatus,
+  projectRemoveAction,
 }: {
   projectViewKey: string;
   settingsTarget: { serverId: string; projectId: string } | null;
-  archivedSessionsTarget: { serverId: string; projectKey: string } | null;
   projectPath: string;
   onRemoveProject: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
+  projectRemoveAction: "remove" | "delete";
 }) {
   const { t } = useTranslation();
   return (
@@ -520,10 +528,10 @@ function ProjectKebabMenu({
           surface="dropdown"
           projectViewKey={projectViewKey}
           settingsTarget={settingsTarget}
-          archivedSessionsTarget={archivedSessionsTarget}
           projectPath={projectPath}
           onRemoveProject={onRemoveProject}
           removeProjectStatus={removeProjectStatus}
+          projectRemoveAction={projectRemoveAction}
         />
       </DropdownMenuContent>
     </DropdownMenu>
@@ -537,7 +545,9 @@ function ProjectMenuItem({
   children,
   ...props
 }: PropsWithChildren<
-  Omit<ComponentProps<typeof DropdownMenuItem>, "children"> & { surface: ProjectMenuSurface }
+  Omit<ComponentProps<typeof DropdownMenuItem>, "children"> & {
+    surface: ProjectMenuSurface;
+  }
 >) {
   if (surface === "context") {
     return <ContextMenuItem {...props}>{children}</ContextMenuItem>;
@@ -549,18 +559,18 @@ function ProjectMenuItems({
   surface,
   projectViewKey,
   settingsTarget,
-  archivedSessionsTarget,
   projectPath,
   onRemoveProject,
   removeProjectStatus,
+  projectRemoveAction,
 }: {
   surface: ProjectMenuSurface;
   projectViewKey: string;
   settingsTarget: { serverId: string; projectId: string } | null;
-  archivedSessionsTarget: { serverId: string; projectKey: string } | null;
   projectPath: string;
   onRemoveProject: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
+  projectRemoveAction: "remove" | "delete";
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -578,15 +588,17 @@ function ProjectMenuItems({
     router.navigate(buildProjectTodosRoute(settingsTarget.serverId, settingsTarget.projectId));
   }, [settingsTarget]);
   const handleShowArchivedSessions = useCallback(() => {
-    if (!archivedSessionsTarget) return;
+    if (!settingsTarget) return;
+    // History scopes by the host's projectId; the cross-host projectKey is a
+    // different string and would match nothing.
     router.navigate({
       pathname: "/sessions",
       params: {
-        projectKey: archivedSessionsTarget.projectKey,
-        serverId: archivedSessionsTarget.serverId,
+        projectId: settingsTarget.projectId,
+        serverId: settingsTarget.serverId,
       },
     });
-  }, [archivedSessionsTarget]);
+  }, [settingsTarget]);
   const isHidden = useSidebarHiddenStore((state) => state.hiddenProjectKeys.has(projectViewKey));
   const { toggleProject } = useSidebarHideToggles();
   const handleToggleHidden = useCallback(
@@ -627,7 +639,7 @@ function ProjectMenuItems({
           {t("sidebar.project.actions.openTodos")}
         </ProjectMenuItem>
       ) : null}
-      {archivedSessionsTarget ? (
+      {settingsTarget ? (
         <ProjectMenuItem
           surface={surface}
           testID={`sidebar-project-menu-show-archived-${projectViewKey}`}
@@ -665,10 +677,18 @@ function ProjectMenuItems({
         testID={`sidebar-project-menu-remove-${projectViewKey}`}
         leading={trash2LeadingIcon}
         status={removeProjectStatus}
-        pendingLabel={t("sidebar.project.actions.removing")}
+        pendingLabel={t(
+          projectRemoveAction === "delete"
+            ? "sidebar.project.actions.deleting"
+            : "sidebar.project.actions.removing",
+        )}
         onSelect={onRemoveProject}
       >
-        {t("sidebar.project.actions.remove")}
+        {t(
+          projectRemoveAction === "delete"
+            ? "sidebar.project.actions.delete"
+            : "sidebar.project.actions.remove",
+        )}
       </ProjectMenuItem>
     </>
   );
@@ -689,6 +709,7 @@ function WorkspaceRowRightGroup({
   archiveShortcutKeys,
   onArchive,
   onMarkAsRead,
+  onMarkAsUnread,
   onCopySessionId,
   onCopyBranchName,
   onRename,
@@ -709,6 +730,7 @@ function WorkspaceRowRightGroup({
   archiveShortcutKeys?: ShortcutKey[][] | null;
   onArchive?: () => void;
   onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
   onCopySessionId?: () => void;
   onCopyBranchName?: () => void;
   onRename?: () => void;
@@ -738,6 +760,7 @@ function WorkspaceRowRightGroup({
         onCopyBranchName={onCopyBranchName}
         onRename={onRename}
         onMarkAsRead={onMarkAsRead}
+        onMarkAsUnread={onMarkAsUnread}
         onArchive={onArchive}
         archiveLabel={archiveLabel}
         archiveStatus={archiveStatus}
@@ -914,6 +937,7 @@ function ProjectHeaderRow({
   menuController,
   onRemoveProject,
   removeProjectStatus = "idle",
+  projectRemoveAction = "remove",
   dragHandleProps,
 }: ProjectHeaderRowProps) {
   const [isHovered, setIsHovered] = useState(false);
@@ -923,13 +947,6 @@ function ProjectHeaderRow({
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
   const settingsTarget = project.hosts[0] ?? null;
-  const archivedSessionsTarget = useMemo(
-    () =>
-      settingsTarget && project.projectKey
-        ? { serverId: settingsTarget.serverId, projectKey: project.projectKey }
-        : null,
-    [project.projectKey, settingsTarget],
-  );
   const handleBeginWorkspaceSetup = useCallback(() => {
     if (!worktreeTarget) {
       return;
@@ -1003,7 +1020,12 @@ function ProjectHeaderRow({
           statusBucket={statusBucket}
           ciProgress={ciProgress}
           projectViewKey={project.viewKey}
-          backdrop={getSidebarRowBackdrop({ isDragging, isPressed, selected, isHovered })}
+          backdrop={getSidebarRowBackdrop({
+            isDragging,
+            isPressed,
+            selected,
+            isHovered,
+          })}
           chevron={chevron}
           showChevron={isHovered && chevron !== null}
           isArchiving={isArchiving}
@@ -1020,7 +1042,6 @@ function ProjectHeaderRow({
         displayName={displayName}
         worktreeTarget={worktreeTarget}
         settingsTarget={settingsTarget}
-        archivedSessionsTarget={archivedSessionsTarget}
         projectPath={projectPath}
         isHovered={isHovered}
         isMobileBreakpoint={isMobileBreakpoint}
@@ -1028,6 +1049,7 @@ function ProjectHeaderRow({
         onBeginWorkspaceSetup={handleBeginWorkspaceSetup}
         onRemoveProject={onRemoveProject}
         removeProjectStatus={removeProjectStatus}
+        projectRemoveAction={projectRemoveAction}
       />
       {showShortcutBadge && shortcutNumber !== null ? (
         <View style={styles.projectShortcutBadgeOverlay} pointerEvents="none">
@@ -1094,10 +1116,10 @@ function ProjectHeaderRow({
           surface="context"
           projectViewKey={project.viewKey}
           settingsTarget={settingsTarget}
-          archivedSessionsTarget={archivedSessionsTarget}
           projectPath={projectPath}
           onRemoveProject={onRemoveProject}
           removeProjectStatus={removeProjectStatus}
+          projectRemoveAction={projectRemoveAction}
         />
       </ContextMenuContent>
     </ContextMenu>
@@ -1127,6 +1149,7 @@ function WorkspaceRowInner({
   onCopyBranchName,
   onRename,
   onMarkAsRead,
+  onMarkAsUnread,
   archiveShortcutKeys,
   isPinned,
   onTogglePin,
@@ -1169,16 +1192,24 @@ function WorkspaceRowInner({
 
   return (
     <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
-      {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
+      {({ isHovered, isLinkTarget, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
-        const workspaceRowStyle = getProjectWorkspaceRowStyle({
+        const workspaceRowStyle = [
+          getProjectWorkspaceRowStyle({
+            isDragging,
+            isPressed,
+            selected,
+            isHovered,
+          }),
+          isLinkTarget && sidebarLinkTargetStyles.row,
+        ];
+        const backdrop = getSidebarRowBackdrop({
           isDragging,
           isPressed,
           selected,
           isHovered,
         });
-        const backdrop = getSidebarRowBackdrop({ isDragging, isPressed, selected, isHovered });
         return (
           <View
             {...dragAttributes}
@@ -1230,6 +1261,8 @@ function WorkspaceRowInner({
                 shortcutNumber={shortcutNumber}
                 showShortcutBadge={showShortcutBadge}
                 reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+                onMarkAsRead={onMarkAsRead}
+                onMarkAsUnread={onMarkAsUnread}
               >
                 <WorkspaceRowRightGroup
                   workspace={workspace}
@@ -1249,6 +1282,7 @@ function WorkspaceRowInner({
                   onCopyBranchName={onCopyBranchName}
                   onRename={onRename}
                   onMarkAsRead={onMarkAsRead}
+                  onMarkAsUnread={onMarkAsUnread}
                   isPinned={isPinned}
                   onTogglePin={onTogglePin}
                 />
@@ -1297,7 +1331,6 @@ function WorkspaceRowWithMenu({
   isCreating?: boolean;
 }) {
   const { t } = useTranslation();
-  const toast = useToast();
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const [isRenameOpen, setIsRenameOpen] = useState(false);
   const isArchiving = workspace.archivingAt !== null || isHidingWorkspace;
@@ -1328,7 +1361,7 @@ function WorkspaceRowWithMenu({
 
   const clipboard = useWorkspaceClipboardActions();
   const handleCopySessionId = useCallback(() => {
-    clipboard.copySessionId(workspace);
+    clipboard.copyWorkspaceId(workspace);
   }, [clipboard, workspace]);
 
   const handleCopyBranchName = useCallback(() => {
@@ -1349,15 +1382,10 @@ function WorkspaceRowWithMenu({
   }, [onToggleWorkspacePin, workspace]);
   const onTogglePin = canPin ? handleTogglePin : undefined;
 
-  const { hasClearableAttention, clearAttention } = useClearWorkspaceAttention({
+  const { onMarkAsRead, onMarkAsUnread } = useWorkspaceReadActions({
     serverId: workspace.serverId,
     workspaceId: workspace.workspaceId,
   });
-  const handleMarkAsRead = useCallback(() => {
-    void clearAttention().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as read");
-    });
-  }, [clearAttention, toast]);
 
   return (
     <>
@@ -1383,7 +1411,8 @@ function WorkspaceRowWithMenu({
         onCopySessionId={handleCopySessionId}
         onCopyBranchName={canCopyBranchName ? handleCopyBranchName : undefined}
         onRename={handleOpenRename}
-        onMarkAsRead={hasClearableAttention ? handleMarkAsRead : undefined}
+        onMarkAsRead={onMarkAsRead}
+        onMarkAsUnread={onMarkAsUnread}
         archiveShortcutKeys={null}
         isPinned={isPinned}
         onTogglePin={onTogglePin}
@@ -1657,12 +1686,24 @@ function ProjectBlock({
   // The CI ring, unlike the status badge above, shows whether the project row is collapsed
   // or not: a build running under an expanded project is still something the user wants to
   // spot without reading every child row.
-  const ciProgress = useMemo(
+  const checksProgress = useMemo(
     () =>
       selectProjectChecksProgress(
         project.workspaces.map((placement) => workspaceEntriesByKey.get(placement.workspaceKey)),
       ),
     [project.workspaces, workspaceEntriesByKey],
+  );
+  // CI runs are listed repo-wide, so the project's primary host checkout stands for the
+  // whole project. Same query key as the CI pane, so an open CI tab shares the request.
+  const primaryHost = project.hosts[0] ?? null;
+  const ciRuns = useCiAggregate({
+    serverId: primaryHost?.serverId,
+    cwd: primaryHost?.iconWorkingDir ?? project.iconWorkingDir,
+    enabled: primaryHost !== null,
+  });
+  const ciProgress = useMemo(
+    () => combineCiWithChecks(ciRuns, checksProgress),
+    [ciRuns, checksProgress],
   );
 
   const active = isProjectSelectedByRoute({
@@ -1742,8 +1783,45 @@ function ProjectBlock({
   const { t } = useTranslation();
   const [isRemovingProject, setIsRemovingProject] = useState(false);
 
+  // Delete only when every host can; a host on the old remove keeps today's behaviour.
+  // COMPAT(projectDelete): added in v1.6.11, drop the legacy remove branch after 2027-11-20
+  // (daemon floor >= v1.6.11).
+  const canDeleteProject = useSessionStore(
+    (state) =>
+      project.hosts.length > 0 &&
+      project.hosts.every((host) => selectHostFeature(state, host.serverId, "projectDelete")),
+  );
+
   const handleRemoveProject = useCallback(() => {
     if (isRemovingProject) {
+      return;
+    }
+
+    if (canDeleteProject) {
+      setIsRemovingProject(true);
+      void requestProjectDelete(
+        {
+          projectName: project.projectName,
+          targets: project.hosts.map(({ serverId, projectId }) => ({
+            serverId,
+            projectId,
+          })),
+        },
+        {
+          getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
+          confirm: confirmDialog,
+          onStarted: () => {},
+          onDeleted: (serverId, deletedWorkspaceIds) => {
+            for (const workspaceId of deletedWorkspaceIds) {
+              purgeArchivedWorkspaceState({ serverId, workspaceId });
+            }
+          },
+          reportError: (message) => toast.error(message),
+          reportGaps: (message) => toast.show(message, { variant: "warning", durationMs: null }),
+        },
+      ).finally(() => {
+        setIsRemovingProject(false);
+      });
       return;
     }
 
@@ -1779,7 +1857,7 @@ function ProjectBlock({
       .finally(() => {
         setIsRemovingProject(false);
       });
-  }, [isRemovingProject, t, toast, project.hosts]);
+  }, [canDeleteProject, isRemovingProject, t, toast, project.hosts, project.projectName]);
 
   const handleToggleCollapsed = useCallback(() => {
     onToggleCollapsed(project.viewKey);
@@ -1852,6 +1930,7 @@ function ProjectBlock({
         menuController={null}
         onRemoveProject={handleRemoveProject}
         removeProjectStatus={isRemovingProject ? "pending" : "idle"}
+        projectRemoveAction={canDeleteProject ? "delete" : "remove"}
         dragHandleProps={dragHandleProps}
       />
 
@@ -1988,7 +2067,9 @@ export function SidebarWorkspaceList({
   // One fetch, one map, every mode — project mode paints icons on its headers and status mode
   // paints them on each row, all keyed by `projectViewKey`. The targets come from the projection
   // that produced the rows, so the question "what is on screen" is answered once.
-  const projectIconByProjectViewKey = useProjectIcons({ projects: projectIconTargets });
+  const projectIconByProjectViewKey = useProjectIcons({
+    projects: projectIconTargets,
+  });
 
   // A filter that matches nothing swaps the list's body and nothing above it. It used to replace
   // this whole subtree, which unmounted the header — and the header is where the display menu's
@@ -2159,6 +2240,22 @@ function ProjectModeList({
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
+  // A session-ID link pointing into a collapsed project opens it for as long as it is
+  // highlighted, without changing the persisted collapsed state.
+  const sessionLinkWorkspace = useSessionLinkHighlightedWorkspace();
+  const sessionLinkServerId = sessionLinkWorkspace?.serverId;
+  const sessionLinkWorkspaceId = sessionLinkWorkspace?.workspaceId;
+  const sessionLinkProjectViewKey = useMemo(() => {
+    if (!sessionLinkServerId || !sessionLinkWorkspaceId) return null;
+    const project = projects.find((entry) =>
+      entry.workspaces.some(
+        (placement) =>
+          placement.serverId === sessionLinkServerId &&
+          placement.workspaceId === sessionLinkWorkspaceId,
+      ),
+    );
+    return project?.viewKey ?? null;
+  }, [projects, sessionLinkServerId, sessionLinkWorkspaceId]);
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
   const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
@@ -2409,7 +2506,9 @@ function ProjectModeList({
           key={item.viewKey}
           project={item}
           workspaceEntriesByKey={workspaceEntriesByKey}
-          collapsed={collapsedProjectKeys.has(item.viewKey)}
+          collapsed={
+            collapsedProjectKeys.has(item.viewKey) && item.viewKey !== sessionLinkProjectViewKey
+          }
           displayName={item.projectName}
           iconDataUri={projectIconByProjectViewKey.get(item.viewKey) ?? null}
           selectionEnabled={selectionEnabled}
@@ -2436,6 +2535,7 @@ function ProjectModeList({
     },
     [
       collapsedProjectKeys,
+      sessionLinkProjectViewKey,
       activeWorkspaceSelection,
       handleWorktreeCreated,
       handleWorkspaceReorder,

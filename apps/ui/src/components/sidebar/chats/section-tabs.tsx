@@ -18,7 +18,10 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
+import {
+  SidebarDisplayPreferencesMenu,
+  SidebarSubagentsMenu,
+} from "@/components/sidebar/display-preferences/menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSessionStore } from "@/stores/session-store";
 import { type SidebarSection, useSidebarSectionStore } from "@/stores/sidebar-section-store";
@@ -115,6 +118,16 @@ export function SidebarSectionBar() {
         />
       </View>
       <View style={menuSlotStyle} pointerEvents={isProjects ? "auto" : "none"}>
+        <Tooltip delayDuration={300}>
+          <TooltipTrigger asChild>
+            <View>
+              <SidebarSubagentsMenu />
+            </View>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="center" offset={8}>
+            <Text style={styles.tooltipText}>{t("sidebar.display.subagents.label")}</Text>
+          </TooltipContent>
+        </Tooltip>
         <Tooltip delayDuration={300}>
           <TooltipTrigger asChild>
             <View>
@@ -313,6 +326,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   menuSlot: {
     flexShrink: 0,
+    flexDirection: "row",
   },
   menuSlotHidden: {
     opacity: 0,
