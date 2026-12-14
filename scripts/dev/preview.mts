@@ -788,7 +788,7 @@ async function main(): Promise<void> {
     });
     if (paired) {
       console.log(`  Paired:   ${paired}`);
-      console.log("            (single-use, 120 s; npm run dev:live:pair for a fresh one)");
+      console.log("            (single-use, 10 min; npm run dev:live:pair for a fresh one)");
     }
     console.log("  In an installed app: Add host → the daemon endpoint above.");
     console.log("  UI edits hot-reload; the daemon restarts on server edits.");

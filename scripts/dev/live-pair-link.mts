@@ -1,7 +1,7 @@
 // Mints a single-use pairing code on the `dev:live` daemon and prints the web client URL with it
 // as a `#pair/direct?…` fragment, so the browser lands already paired.
 //
-//   npm run dev:live:pair    # a fresh link; codes are single-use and expire after 120 s
+//   npm run dev:live:pair    # a fresh link; codes are single-use and expire after 10 min
 //
 // The daemon only issues codes on loopback to whoever presents the launcher's control token
 // (`.dev/live/control.json`, mode 0600), so this must run on the VM that runs `dev:live`.

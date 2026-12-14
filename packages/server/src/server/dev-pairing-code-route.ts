@@ -18,7 +18,7 @@ import { extractHttpBearerToken } from "./auth.js";
 
 export const DEV_PAIRING_CODE_PATH = "/api/dev/pairing-code";
 /** The same lifetime the app asks `auth.pairing_code.create` for when it opens a web client. */
-export const DEV_PAIRING_CODE_TTL_SECONDS = 120;
+export const DEV_PAIRING_CODE_TTL_SECONDS = 600;
 
 export interface DevPairingCode {
   code: string;
