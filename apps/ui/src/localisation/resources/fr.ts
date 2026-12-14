@@ -3455,6 +3455,18 @@ export const fr: TranslationResources = {
     sessionCost: "Coût de la séance{{cost}}",
     accessibility: "Fenêtre contextuelle{{percentage}}% utilisé",
   },
+  usageMeter: {
+    thisSession: "Cette session",
+    thisSessionTurns_one: "Cette session · {{count}} tour",
+    thisSessionTurns_other: "Cette session · {{count}} tours",
+    lastTurn: "Dernier tour",
+    tokens: "Jetons",
+    input: "Entrée",
+    cached: "En cache",
+    output: "Sortie",
+    cost: "Coût",
+    costAccessibility: "Coût de la session {{cost}}",
+  },
   review: {
     comment: {
       add: "Ajouter un commentaire",
@@ -3970,6 +3982,10 @@ export const fr: TranslationResources = {
         animate: {
           label: "Animer les changements",
           description: "Faire glisser l’anneau et sa couleur au lieu de sauter",
+        },
+        showCost: {
+          label: "Afficher le coût de la session",
+          description: "Affiche ce que la session a dépensé à côté des jauges du compositeur",
         },
       },
       sidebar: {

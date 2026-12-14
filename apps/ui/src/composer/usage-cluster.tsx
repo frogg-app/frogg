@@ -12,6 +12,7 @@ import {
 import { useUsageMeterPreferences } from "@/provider-usage/use-meter-preferences";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { useRefreshUsageOnAgentResponse } from "@/provider-usage/use-refresh-on-agent-response";
+import { SessionCostLabel } from "@/usage-meter/session-cost-label";
 
 interface ComposerUsageClusterProps {
   serverId: string;
@@ -19,6 +20,8 @@ interface ComposerUsageClusterProps {
   providerAccountId?: string | null;
   /** The agent whose turns should refresh these figures, when that trigger is on. */
   agentId?: string | null;
+  /** The session's spend, written after the rings when the "Show session cost" preference is on. */
+  costUsd?: number | null;
   /** The context-window meter, rendered as the cluster's rightmost ring. */
   children: ReactNode;
 }
@@ -37,6 +40,7 @@ export function ComposerUsageCluster({
   provider,
   providerAccountId,
   agentId,
+  costUsd = null,
   children,
 }: ComposerUsageClusterProps) {
   const preferences = useUsageMeterPreferences();
@@ -74,7 +78,12 @@ export function ComposerUsageCluster({
   }
 
   if (columns.length === 0) {
-    return <View style={styles.contextOnly}>{children}</View>;
+    return (
+      <View style={styles.row}>
+        <View style={styles.contextOnly}>{children}</View>
+        <SessionCostLabel costUsd={costUsd} />
+      </View>
+    );
   }
 
   return (
@@ -90,6 +99,7 @@ export function ComposerUsageCluster({
         />
       ))}
       {children}
+      <SessionCostLabel costUsd={costUsd} />
     </View>
   );
 }
@@ -103,6 +113,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[0.5],
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface2,
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 0,
   },
   contextOnly: {
     width: 28,

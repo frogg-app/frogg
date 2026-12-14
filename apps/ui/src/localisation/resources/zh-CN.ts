@@ -3293,6 +3293,18 @@ export const zhCN: TranslationResources = {
     sessionCost: "会话费用 {{cost}}",
     accessibility: "上下文窗口已使用 {{percentage}}%",
   },
+  usageMeter: {
+    thisSession: "本次会话",
+    thisSessionTurns_one: "本次会话 · {{count}} 轮",
+    thisSessionTurns_other: "本次会话 · {{count}} 轮",
+    lastTurn: "上一轮",
+    tokens: "令牌",
+    input: "输入",
+    cached: "缓存",
+    output: "输出",
+    cost: "费用",
+    costAccessibility: "会话费用 {{cost}}",
+  },
   review: {
     comment: {
       add: "添加 review 评论",
@@ -3788,6 +3800,10 @@ export const zhCN: TranslationResources = {
         animate: {
           label: "动画过渡",
           description: "让圆环与颜色平滑过渡，而不是突变",
+        },
+        showCost: {
+          label: "显示会话费用",
+          description: "在编辑器的用量指示旁显示本次会话的花费",
         },
       },
       sidebar: {

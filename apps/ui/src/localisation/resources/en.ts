@@ -3390,6 +3390,18 @@ export const en = {
     sessionCost: "Session cost {{cost}}",
     accessibility: "Context window {{percentage}}% used",
   },
+  usageMeter: {
+    thisSession: "This session",
+    thisSessionTurns_one: "This session · {{count}} turn",
+    thisSessionTurns_other: "This session · {{count}} turns",
+    lastTurn: "Last turn",
+    tokens: "Tokens",
+    input: "Input",
+    cached: "Cached",
+    output: "Output",
+    cost: "Cost",
+    costAccessibility: "Session cost {{cost}}",
+  },
   review: {
     comment: {
       add: "Add review comment",
@@ -3896,6 +3908,10 @@ export const en = {
         animate: {
           label: "Animate changes",
           description: "Ease the ring and its colour instead of snapping",
+        },
+        showCost: {
+          label: "Show session cost",
+          description: "Show what the session has spent beside the composer's meters",
         },
       },
       sidebar: {

@@ -15,12 +15,15 @@ import {
 import { ProviderUsageTooltipSection } from "@/provider-usage/tooltip-section";
 import { useUsageMeterPreferences } from "@/provider-usage/use-meter-preferences";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
+import type { SessionFigures } from "@/usage-meter/session-figures";
+import { SessionSpendSection } from "@/usage-meter/session-spend-section";
 import { formatTokenCount } from "./context-window-meter.utils";
 
 interface ContextWindowMeterProps {
   maxTokens: number | null;
   usedTokens: number | null;
-  totalCostUsd?: number | null;
+  /** The session's tokens and spend, shown under the context figures. */
+  sessionFigures?: SessionFigures | null;
   showPercentage?: boolean;
   serverId?: string;
   /** The Frogg provider key, e.g. "claude", "gemini", "codex" */
@@ -77,16 +80,6 @@ function getUsagePercentage(maxTokens: number, usedTokens: number): number | nul
 
 function clampPercentage(value: number): number {
   return Math.max(0, Math.min(100, value));
-}
-
-function formatSessionCost(value: number): string | null {
-  if (!Number.isFinite(value) || value <= 0) {
-    return null;
-  }
-  if (value < 0.01) {
-    return `$${value.toFixed(4)}`;
-  }
-  return `$${value.toFixed(2)}`;
 }
 
 function getMeterColors(
@@ -217,7 +210,7 @@ function MeterArc({
 export function ContextWindowMeter({
   maxTokens,
   usedTokens,
-  totalCostUsd,
+  sessionFigures,
   showPercentage = false,
   serverId,
   provider,
@@ -289,8 +282,6 @@ export function ContextWindowMeter({
   const roundedPercentage = Math.round(percentage);
   const { svgSize, center, radius, strokeWidth, circumference, containerStyle } = geometry;
   const colors = getMeterColors(clampedPercentage, preferences, theme);
-  const formattedSessionCost =
-    typeof totalCostUsd === "number" ? formatSessionCost(totalCostUsd) : null;
 
   return (
     <Tooltip
@@ -337,11 +328,7 @@ export function ContextWindowMeter({
               max: formatTokenCount(maxTokens),
             })}
           </Text>
-          {formattedSessionCost ? (
-            <Text style={styles.tooltipDetail}>
-              {t("contextWindow.sessionCost", { cost: formattedSessionCost })}
-            </Text>
-          ) : null}
+          {sessionFigures ? <SessionSpendSection figures={sessionFigures} /> : null}
           <ProviderUsageTooltipSection view={providerUsageView} activeProviderId={provider} />
         </View>
       </TooltipContent>

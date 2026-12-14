@@ -388,6 +388,14 @@ the Keychain fallback is used only for the primary directory, so an account whos
 file is missing shows as unavailable instead of borrowing another sign-in's figures. The
 host-wide Usage section still reports the primary directory.
 
+The composer's usage meter sits beside the prompt: the plan's session and weekly limit rings
+and the context ring. Hovering or pressing the context ring also shows what the session has
+spent: tokens (input, cached, output), cost and turn count, summed over the whole session.
+Cost counts each increase once, so it keeps adding up after the provider process restarts.
+A daemon older than 1.6.15 reports the last turn's figures only, labelled **Last turn**.
+**Settings → Appearance → Usage meters → Show session cost** also writes the cost beside the
+rings; it is off by default.
+
 A provider sheet's account tab reports the same per-account figures: the usage shown on a tab
 is read from that account's own config directory, whether or not it is the account in use.
 

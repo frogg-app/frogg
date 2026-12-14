@@ -3413,6 +3413,18 @@ export const ja: TranslationResources = {
     sessionCost: "セッションコスト: {{cost}}",
     accessibility: "コンテキストウィンドウ{{percentage}}%使用",
   },
+  usageMeter: {
+    thisSession: "このセッション",
+    thisSessionTurns_one: "このセッション · {{count}} ターン",
+    thisSessionTurns_other: "このセッション · {{count}} ターン",
+    lastTurn: "直近のターン",
+    tokens: "トークン",
+    input: "入力",
+    cached: "キャッシュ",
+    output: "出力",
+    cost: "コスト",
+    costAccessibility: "セッションコスト: {{cost}}",
+  },
   review: {
     comment: {
       add: "レビューコメントを追加",
@@ -3921,6 +3933,10 @@ export const ja: TranslationResources = {
         animate: {
           label: "変化をアニメーション",
           description: "リングと色を瞬時に切り替えず滑らかに変化させます",
+        },
+        showCost: {
+          label: "セッションのコストを表示",
+          description: "コンポーザーのメーターの横にセッションの利用額を表示します",
         },
       },
       sidebar: {

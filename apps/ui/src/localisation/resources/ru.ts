@@ -3415,6 +3415,18 @@ export const ru: TranslationResources = {
     sessionCost: "Стоимость сессии: {{cost}}",
     accessibility: "Использовано {{percentage}}% контекстного окна",
   },
+  usageMeter: {
+    thisSession: "Этот сеанс",
+    thisSessionTurns_one: "Этот сеанс · ходов: {{count}}",
+    thisSessionTurns_other: "Этот сеанс · ходов: {{count}}",
+    lastTurn: "Последний ход",
+    tokens: "Токены",
+    input: "Ввод",
+    cached: "В кэше",
+    output: "Вывод",
+    cost: "Стоимость",
+    costAccessibility: "Стоимость сеанса: {{cost}}",
+  },
   review: {
     comment: {
       add: "Добавить комментарий к ревью",
@@ -3930,6 +3942,10 @@ export const ru: TranslationResources = {
         animate: {
           label: "Анимировать изменения",
           description: "Плавно менять кольцо и его цвет вместо резкого скачка",
+        },
+        showCost: {
+          label: "Показывать стоимость сеанса",
+          description: "Показывает расходы сеанса рядом с индикаторами редактора",
         },
       },
       sidebar: {

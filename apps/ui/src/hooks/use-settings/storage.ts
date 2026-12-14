@@ -368,6 +368,7 @@ const StoredAppSettingsSchema = z
           .max(MAX_USAGE_THRESHOLD_PCT)
           .catch(DEFAULT_USAGE_METER_PREFERENCES.criticalThresholdPct),
         animate: z.boolean().catch(DEFAULT_USAGE_METER_PREFERENCES.animate),
+        showCost: z.boolean().catch(DEFAULT_USAGE_METER_PREFERENCES.showCost),
       })
       // A crossed or out-of-range pair is repaired rather than discarded, so hand-edited
       // storage lands on working thresholds instead of silently reverting every field.

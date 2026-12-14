@@ -3350,6 +3350,18 @@ export const ar: TranslationResources = {
     sessionCost: "تكلفة الجلسة{{cost}}",
     accessibility: "تم استخدام نافذة السياق{{percentage}}%",
   },
+  usageMeter: {
+    thisSession: "هذه الجلسة",
+    thisSessionTurns_one: "هذه الجلسة · {{count}} دور",
+    thisSessionTurns_other: "هذه الجلسة · {{count}} أدوار",
+    lastTurn: "الدور الأخير",
+    tokens: "الرموز",
+    input: "الإدخال",
+    cached: "المخزّنة مؤقتًا",
+    output: "الإخراج",
+    cost: "التكلفة",
+    costAccessibility: "تكلفة الجلسة {{cost}}",
+  },
   review: {
     comment: {
       add: "إضافة تعليق المراجعة",
@@ -3855,6 +3867,10 @@ export const ar: TranslationResources = {
         animate: {
           label: "تحريك التغييرات",
           description: "انتقال سلس للحلقة ولونها بدلاً من القفز",
+        },
+        showCost: {
+          label: "إظهار تكلفة الجلسة",
+          description: "إظهار ما أنفقته الجلسة بجانب عدادات محرر الرسائل",
         },
       },
       sidebar: {

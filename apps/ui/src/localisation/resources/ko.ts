@@ -3383,6 +3383,18 @@ export const ko: TranslationResources = {
     sessionCost: "세션 비용 {{cost}}",
     accessibility: "컨텍스트 윈도우 {{percentage}}% 사용됨",
   },
+  usageMeter: {
+    thisSession: "이 세션",
+    thisSessionTurns_one: "이 세션 · {{count}}턴",
+    thisSessionTurns_other: "이 세션 · {{count}}턴",
+    lastTurn: "마지막 턴",
+    tokens: "토큰",
+    input: "입력",
+    cached: "캐시됨",
+    output: "출력",
+    cost: "비용",
+    costAccessibility: "세션 비용 {{cost}}",
+  },
   review: {
     comment: {
       add: "리뷰 댓글 추가",
@@ -3889,6 +3901,10 @@ export const ko: TranslationResources = {
         animate: {
           label: "변화 애니메이션",
           description: "링과 색이 튀지 않고 부드럽게 변하도록 합니다",
+        },
+        showCost: {
+          label: "세션 비용 표시",
+          description: "작성기 미터 옆에 세션이 사용한 비용을 표시합니다",
         },
       },
       sidebar: {

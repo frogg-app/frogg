@@ -3421,6 +3421,18 @@ export const ptBR: TranslationResources = {
     sessionCost: "Custo da sessão {{cost}}",
     accessibility: "Janela de contexto {{percentage}}% usada",
   },
+  usageMeter: {
+    thisSession: "Esta sessão",
+    thisSessionTurns_one: "Esta sessão · {{count}} turno",
+    thisSessionTurns_other: "Esta sessão · {{count}} turnos",
+    lastTurn: "Último turno",
+    tokens: "Tokens",
+    input: "Entrada",
+    cached: "Em cache",
+    output: "Saída",
+    cost: "Custo",
+    costAccessibility: "Custo da sessão {{cost}}",
+  },
   review: {
     comment: {
       add: "Adicionar comentário de revisão",
@@ -3931,6 +3943,10 @@ export const ptBR: TranslationResources = {
         animate: {
           label: "Animar as mudanças",
           description: "Suavizar o anel e a cor em vez de saltar",
+        },
+        showCost: {
+          label: "Mostrar o custo da sessão",
+          description: "Mostra quanto a sessão gastou ao lado dos medidores do editor",
         },
       },
       sidebar: {

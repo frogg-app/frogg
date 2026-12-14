@@ -100,7 +100,8 @@ import {
   persistAttachmentFromDataUrl,
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
-import type { AgentUsage } from "@frogg/protocol/agent-types";
+import type { AgentUsage, AgentUsageTotals } from "@frogg/protocol/agent-types";
+import { sessionFiguresOf, type SessionFigures } from "@/usage-meter/session-figures";
 import { resolveStaleContextWarning, type StaleContextWarning } from "@/composer/stale-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useCleanCut } from "@/composer/clean-cut";
@@ -276,13 +277,16 @@ function buildRealtimeVoiceButtonStyle(
   );
 }
 
-/** The usage figures the composer reads, flattened out of the agent's last turn. */
-function selectAgentUsage(agent: { lastUsage?: AgentUsage } | null) {
+/** The usage figures the composer reads: the context from the last turn, spend for the session. */
+function selectAgentUsage(
+  agent: { lastUsage?: AgentUsage; usageTotals?: AgentUsageTotals } | null,
+) {
   const usage = agent?.lastUsage;
   return {
     contextWindowMaxTokens: usage?.contextWindowMaxTokens ?? null,
     contextWindowUsedTokens: usage?.contextWindowUsedTokens ?? null,
-    totalCostUsd: usage?.totalCostUsd ?? null,
+    lastUsage: usage ?? null,
+    usageTotals: agent?.usageTotals ?? null,
   };
 }
 
@@ -356,7 +360,7 @@ function useStaleContextWarning(
 function renderContextWindowMeter(
   contextWindowMaxTokens: number | null,
   contextWindowUsedTokens: number | null,
-  totalCostUsd: number | null,
+  sessionFigures: SessionFigures,
   showPercentage: boolean,
   serverId: string,
   provider: string | null,
@@ -373,7 +377,7 @@ function renderContextWindowMeter(
     <ContextWindowMeter
       maxTokens={contextWindowMaxTokens}
       usedTokens={contextWindowUsedTokens}
-      totalCostUsd={totalCostUsd}
+      sessionFigures={sessionFigures}
       showPercentage={showPercentage}
       serverId={serverId}
       provider={provider}
@@ -395,6 +399,7 @@ function resolveContextWindowPlacement(
     provider: string | null;
     providerAccountId: string | null | undefined;
     agentId: string | null;
+    costUsd: number | null;
   },
 ): ReactNode {
   if (!reserveSlot) return null;
@@ -404,6 +409,7 @@ function resolveContextWindowPlacement(
       provider={cluster.provider}
       providerAccountId={cluster.providerAccountId}
       agentId={cluster.agentId}
+      costUsd={cluster.costUsd}
     >
       {meter}
     </ComposerUsageCluster>
@@ -2116,12 +2122,16 @@ function ComposerContentImpl({
   // than the toolbar's icon size — the three rings have to match.
   const contextWindowMeterGlyphSize = COMPOSER_METER_RING_SIZE;
 
+  const sessionFigures = useMemo(
+    () => sessionFiguresOf(agentState.lastUsage, agentState.usageTotals),
+    [agentState.lastUsage, agentState.usageTotals],
+  );
   const contextWindowMeter = useMemo(
     () =>
       renderContextWindowMeter(
         contextWindowMaxTokens,
         contextWindowUsedTokens,
-        agentState.totalCostUsd,
+        sessionFigures,
         false,
         serverId,
         agentState.provider,
@@ -2133,7 +2143,7 @@ function ComposerContentImpl({
     [
       contextWindowMaxTokens,
       contextWindowUsedTokens,
-      agentState.totalCostUsd,
+      sessionFigures,
       serverId,
       agentState.provider,
       agentState.providerAccountId,
@@ -2149,6 +2159,7 @@ function ComposerContentImpl({
           provider: agentState.provider,
           providerAccountId: agentState.providerAccountId,
           agentId,
+          costUsd: sessionFigures.costUsd,
         })}
         {hasAgent && agentId ? (
           <ComposerAutoResumeButton serverId={serverId} agentId={agentId} />
@@ -2169,6 +2180,7 @@ function ComposerContentImpl({
       agentState.provider,
       agentState.providerAccountId,
       contextWindowMeter,
+      sessionFigures.costUsd,
       hasAgent,
       mode.showAgentControls,
       serverId,
