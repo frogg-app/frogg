@@ -631,6 +631,7 @@ function toCompanionCapability(companion: CompanionRuntime | undefined): ServerC
 export class VoiceAssistantWebSocketServer {
   private readonly logger: pino.Logger;
   private readonly wss: WebSocketServer;
+  private readonly wsConfig: WebSocketServerConfig;
   private readonly pendingConnections: Map<WebSocketLike, PendingConnection> = new Map();
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
@@ -705,6 +706,17 @@ export class VoiceAssistantWebSocketServer {
   private readonly advertiseDaemonStatusRpc: boolean;
 
   /** Unique authenticated client sessions currently backed by a live socket. */
+  /** Whether a WebSocket upgrade from `origin` to `requestHost` would pass the origin check. */
+  acceptsOrigin(origin: string | undefined, requestHost: string | null): boolean {
+    const wsConfig = this.wsConfig;
+    return isWebSocketOriginAccepted(
+      origin,
+      requestHost,
+      wsConfig.getAllowedOrigins?.() ?? wsConfig.allowedOrigins ?? new Set(),
+      wsConfig.isTrustedOrigin,
+    );
+  }
+
   getConnectedClientCount(): number {
     return new Set(this.sessions.values()).size;
   }
@@ -858,6 +870,7 @@ export class VoiceAssistantWebSocketServer {
     this.providerAutoUpdater.start();
 
     this.auth = auth;
+    this.wsConfig = wsConfig;
     this.wss = this.createWebSocketServer(server, wsConfig, auth);
     this.startRuntimeMetricsInterval();
     this.startApplicationSocketLeaseInterval();
@@ -1013,15 +1026,7 @@ export class VoiceAssistantWebSocketServer {
       callback(false, 403, "Host not allowed");
       return;
     }
-    const sameOrigin = isWebSocketSameOrigin(origin, requestHost);
-
-    if (
-      !origin ||
-      allowedOrigins.has("*") ||
-      allowedOrigins.has(origin) ||
-      sameOrigin ||
-      isTrustedOrigin?.(origin, requestHost) === true
-    ) {
+    if (isWebSocketOriginAccepted(origin, requestHost, allowedOrigins, isTrustedOrigin)) {
       callback(true);
     } else {
       this.incrementRuntimeCounter("originRejected");
@@ -2069,13 +2074,19 @@ export class VoiceAssistantWebSocketServer {
     if (!rising || !isAtOrAbove(alert.level, notifyAt)) return;
     const notification = formatStorageAlertNotification(alert, getHostname() ?? this.serverId);
     void this.pushNotificationSender
-      .send({ ...notification, data: { serverId: this.serverId, kind: "storage_alert" } })
+      .send({
+        ...notification,
+        data: { serverId: this.serverId, kind: "storage_alert" },
+      })
       .catch((err) => {
         this.logger.warn({ err }, "Failed to send storage alert push notification");
       });
   }
 
-  private securityPostureFeature(): { securityPosture?: true; securityAcknowledge?: true } {
+  private securityPostureFeature(): {
+    securityPosture?: true;
+    securityAcknowledge?: true;
+  } {
     const runtime = this.daemonRuntimeConfig;
     return {
       ...(runtime?.getSecurityPosture ? { securityPosture: true } : {}),
@@ -3509,6 +3520,22 @@ function isLoopbackAlias(hostname: string): boolean {
     return true;
   }
   return /^127(?:\.\d{1,3}){3}$/.test(normalized);
+}
+
+/** The upgrade's origin rule: no origin (non-browser), allowlisted, same-origin, or trusted. */
+export function isWebSocketOriginAccepted(
+  origin: string | undefined,
+  requestHost: string | null,
+  allowedOrigins: Set<string>,
+  isTrustedOrigin?: (origin: string, requestHost: string | null) => boolean,
+): boolean {
+  return (
+    !origin ||
+    allowedOrigins.has("*") ||
+    allowedOrigins.has(origin) ||
+    isWebSocketSameOrigin(origin, requestHost) ||
+    isTrustedOrigin?.(origin, requestHost) === true
+  );
 }
 
 export function isWebSocketSameOrigin(

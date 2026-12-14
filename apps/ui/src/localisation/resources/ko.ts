@@ -2631,6 +2631,9 @@ export const ko: TranslationResources = {
       connect: "연결",
       connecting: "연결 중…",
       needsPairing: "페어링 필요",
+      originBlocked: "여기서 연결 불가",
+      originBlockedHint:
+        "이 서버는 이 페이지의 연결을 허용하지 않습니다. 데스크톱 앱에서 열거나 이 페이지 주소를 데몬의 허용 출처에 추가하세요.",
       needsUpgrade: "데몬 업데이트",
       upgradeHint:
         "이 호스트에서 데몬 {{version}} 버전이 실행 중입니다. 이 앱에는 데몬 0.6.0 이상이 필요합니다. 이 호스트의 데몬을 업데이트하고 서비스를 다시 시작한 후 다시 검색하세요. 이미 업데이트를 설치했다면 이전 데몬이 아직 실행 중입니다.",

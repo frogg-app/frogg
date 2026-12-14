@@ -1262,6 +1262,7 @@ export async function createFroggDaemon(
       isClaimed: () => isDaemonClaimed(claimStore, authConfig.password),
       trustLan: () => authConfig.access?.trustLan() ?? DEFAULT_TRUST_LAN,
       needsCredential: (req) => requestNeedsBearer(authConfig, req),
+      acceptsOrigin: (origin, host) => wsServer?.acceptsOrigin(origin, host) ?? true,
     }),
   );
   // Presence and the device-access RPCs share the stores the HTTP pairing

@@ -2655,6 +2655,9 @@ export const ja: TranslationResources = {
       connect: "接続",
       connecting: "接続中…",
       needsPairing: "ペアリングが必要",
+      originBlocked: "ここからは接続不可",
+      originBlockedHint:
+        "このサーバーはこのページからの接続を受け付けません。デスクトップアプリで開くか、このページのアドレスをデーモンの許可オリジンに追加してください。",
       needsUpgrade: "デーモンを更新",
       upgradeHint:
         "このホストではデーモン {{version}} が実行されています。このアプリにはデーモン 0.6.0 以降が必要です。このホストのデーモンを更新してサービスを再起動し、もう一度スキャンしてください。すでに更新をインストールした場合は、古いデーモンがまだ実行されています。",

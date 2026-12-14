@@ -17,7 +17,9 @@ import { useDirectConnectionErrorLabels } from "./use-direct-connection-error-la
 import type { Theme } from "@/styles/theme";
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);
-const mutedSpinnerMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const mutedSpinnerMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
 
 export interface NetworkServerConnectedResult {
   profile: HostProfile;
@@ -107,7 +109,26 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-function describeServer(server: DiscoveredServer): { title: string; subtext: string } {
+const HINT_TEST_ID = {
+  upgrade: "upgrade",
+  blocked: "origin",
+  pair: "pairing",
+} as const;
+const HINT_KEY = {
+  upgrade: "pairing.networkScan.upgradeHint",
+  blocked: "pairing.networkScan.originBlockedHint",
+  pair: "pairing.networkScan.pairingHint",
+} as const;
+const BADGE_KEY = {
+  upgrade: "pairing.networkScan.needsUpgrade",
+  blocked: "pairing.networkScan.originBlocked",
+  pair: "pairing.networkScan.needsPairing",
+} as const;
+
+function describeServer(server: DiscoveredServer): {
+  title: string;
+  subtext: string;
+} {
   const details = [server.endpoint];
   if (server.version) details.push(`v${server.version}`);
   return {
@@ -182,21 +203,13 @@ function NetworkServerRow({
           </Text>
           <Text
             style={styles.rowHint}
-            testID={`network-server-${server.endpoint}-${connectionAction === "pair" ? "pairing" : "upgrade"}-hint`}
+            testID={`network-server-${server.endpoint}-${HINT_TEST_ID[connectionAction]}-hint`}
           >
-            {connectionAction === "upgrade"
-              ? t("pairing.networkScan.upgradeHint", { version: server.version })
-              : t("pairing.networkScan.pairingHint")}
+            {t(HINT_KEY[connectionAction], { version: server.version })}
           </Text>
         </View>
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>
-            {t(
-              connectionAction === "upgrade"
-                ? "pairing.networkScan.needsUpgrade"
-                : "pairing.networkScan.needsPairing",
-            )}
-          </Text>
+          <Text style={styles.badgeText}>{t(BADGE_KEY[connectionAction])}</Text>
         </View>
       </View>
     );

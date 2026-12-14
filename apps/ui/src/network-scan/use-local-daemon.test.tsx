@@ -21,6 +21,7 @@ function answer(target: ProbeTarget): DiscoveredServer {
     serverId: "srv_local",
     source: "identity",
     pairingRequired: false,
+    originAllowed: null,
   };
 }
 
@@ -38,7 +39,10 @@ describe("useLocalDaemon", () => {
     await waitFor(() => expect(result.current.status).toBe("found"));
     expect(result.current.server).toMatchObject({ endpoint: "127.0.0.1:4321" });
     expect(mocks.probe).toHaveBeenCalledTimes(1);
-    expect(mocks.probe.mock.calls[0][0]).toEqual({ ip: "127.0.0.1", port: 4321 });
+    expect(mocks.probe.mock.calls[0][0]).toEqual({
+      ip: "127.0.0.1",
+      port: 4321,
+    });
   });
 
   it("finds a daemon on the IPv6 wildcard bind, which only answers on [::1]", async () => {
@@ -49,7 +53,10 @@ describe("useLocalDaemon", () => {
     );
     const { result } = renderHook(() => useLocalDaemon());
     await waitFor(() => expect(result.current.status).toBe("found"));
-    expect(result.current.server).toMatchObject({ endpoint: "[::1]:4321", ip: "::1" });
+    expect(result.current.server).toMatchObject({
+      endpoint: "[::1]:4321",
+      ip: "::1",
+    });
     expect(mocks.probe.mock.calls.map((call) => call[0].ip)).toEqual(["127.0.0.1", "::1"]);
   });
 

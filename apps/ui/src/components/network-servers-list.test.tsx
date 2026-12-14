@@ -33,7 +33,9 @@ vi.mock("@/network-scan/subnets", () => ({
   subnetOf: () => "10.0.0",
   parseIpv4: (ip: string) => ip.split(".").map(Number),
 }));
-vi.mock("./add-host-connection-errors", () => ({ formatConnectionFailureMessage: vi.fn() }));
+vi.mock("./add-host-connection-errors", () => ({
+  formatConnectionFailureMessage: vi.fn(),
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [],
   useHostMutations: () => ({ probeAndUpsertDirectConnection: vi.fn() }),
@@ -43,7 +45,9 @@ vi.mock("react-native-unistyles", () => ({
   withUnistyles: (component: unknown) => component,
 }));
 vi.mock("lucide-react-native", () => ({ RefreshCw: () => null }));
-vi.mock("@/components/ui/loading-spinner", () => ({ LoadingSpinner: () => null }));
+vi.mock("@/components/ui/loading-spinner", () => ({
+  LoadingSpinner: () => null,
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, onPress }: React.PropsWithChildren<{ onPress: () => void }>) => (
     <button type="button" onClick={onPress}>
@@ -61,6 +65,7 @@ const found: DiscoveredServer = {
   serverId: "srv",
   source: "identity",
   pairingRequired: false,
+  originAllowed: null,
 };
 const i18n = createInstance();
 await i18n.init({

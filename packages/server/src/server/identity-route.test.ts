@@ -59,12 +59,40 @@ describe("GET /api/identity", () => {
       connectedClients: 2,
       pairingRequired: true,
       credentialRequired: true,
+      originAllowed: true,
       lanTrusted: true,
     });
     claimed = true;
     expect(describeDaemonIdentity(deps, PUBLIC_REQUEST).pairingRequired).toBe(false);
     // Claimed (or password-protected): no pairing prompt, but still a credential.
     expect(describeDaemonIdentity(deps, PUBLIC_REQUEST).credentialRequired).toBe(true);
+  });
+
+  test("reports whether this requester's origin would pass the WebSocket origin check", () => {
+    const deps = {
+      serverId: "srv_test",
+      version: "1.2.3",
+      hostname: () => "devbox",
+      listen: () => null,
+      isClaimed: () => true,
+      connectedClients: () => 0,
+      trustLan: () => false,
+      needsCredential: () => false,
+      acceptsOrigin: (origin: string | undefined, host: string | null) =>
+        !origin || origin === `http://${host}`,
+    };
+    const request = (origin?: string) =>
+      ({
+        headers: { host: "192.168.1.17:9999", ...(origin ? { origin } : {}) },
+        socket: { remoteAddress: "192.168.1.10" },
+      }) as unknown as IncomingMessage;
+    expect(describeDaemonIdentity(deps, request("http://192.168.1.17:41127")).originAllowed).toBe(
+      false,
+    );
+    expect(describeDaemonIdentity(deps, request("http://192.168.1.17:9999")).originAllowed).toBe(
+      true,
+    );
+    expect(describeDaemonIdentity(deps, request()).originAllowed).toBe(true);
   });
 
   test("serves JSON with no-store caching", async () => {
@@ -98,6 +126,7 @@ describe("GET /api/identity", () => {
       connectedClients: 0,
       pairingRequired: true,
       credentialRequired: true,
+      originAllowed: true,
       lanTrusted: false,
     });
   });

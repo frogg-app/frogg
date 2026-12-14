@@ -2638,6 +2638,9 @@ export const en = {
       connect: "Connect",
       connecting: "Connecting…",
       needsPairing: "Needs pairing",
+      originBlocked: "Not reachable from here",
+      originBlockedHint:
+        "This server doesn't accept connections from this page. Open it in the desktop app, or add this page's address to the daemon's allowed origins.",
       needsUpgrade: "Update daemon",
       upgradeHint:
         "This host is running daemon {{version}}. This app requires daemon 0.6.0 or later. Update the daemon on this host, restart its service, then scan again. If you already installed an update, the old daemon is still running.",

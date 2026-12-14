@@ -2687,6 +2687,9 @@ export const es: TranslationResources = {
       connect: "Conectar",
       connecting: "Conectando…",
       needsPairing: "Necesita emparejamiento",
+      originBlocked: "No accesible desde aquí",
+      originBlockedHint:
+        "Este servidor no acepta conexiones desde esta página. Ábrelo en la app de escritorio o añade la dirección de esta página a los orígenes permitidos del daemon.",
       needsUpgrade: "Actualizar daemon",
       upgradeHint:
         "Este equipo está ejecutando el daemon {{version}}. Esta aplicación requiere la versión 0.6.0 o posterior del daemon. Actualiza el daemon en este equipo, reinicia su servicio y vuelve a buscar. Si ya instalaste una actualización, el daemon antiguo sigue ejecutándose.",

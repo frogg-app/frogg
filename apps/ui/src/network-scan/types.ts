@@ -19,6 +19,11 @@ export interface DiscoveredServer {
    * (`frogg daemon pair` on the host) before it can connect. Null when unknown.
    */
   pairingRequired: boolean | null;
+  /**
+   * False when the daemon reports it would refuse a WebSocket from this page's origin, so
+   * a connect would fail. Null when unknown (older daemons, or `/api/health` only).
+   */
+  originAllowed: boolean | null;
 }
 
 export interface ScanProgress {
@@ -45,4 +50,5 @@ export interface DaemonIdentity {
   version: string | null;
   product: string | null;
   pairingRequired: boolean | null;
+  originAllowed: boolean | null;
 }

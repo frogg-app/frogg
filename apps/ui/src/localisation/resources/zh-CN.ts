@@ -2565,6 +2565,9 @@ export const zhCN: TranslationResources = {
       connect: "连接",
       connecting: "连接中…",
       needsPairing: "需要配对",
+      originBlocked: "无法从此处连接",
+      originBlockedHint:
+        "此服务器不接受来自此页面的连接。请在桌面应用中打开，或将此页面地址添加到守护进程的允许来源。",
       needsUpgrade: "更新守护进程",
       upgradeHint:
         "此主机正在运行守护进程 {{version}}。此应用需要 0.6.0 或更高版本的守护进程。请更新此主机上的守护进程，重启其服务，然后重新扫描。如果您已安装更新，则说明旧的守护进程仍在运行。",

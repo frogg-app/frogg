@@ -10,9 +10,15 @@ import type { DiscoveredServer } from "@/network-scan/types";
 const mocks = vi.hoisted(() => ({ scan: vi.fn(), local: vi.fn() }));
 // A brand that turned local-network scanning off at build time.
 vi.mock("@/network-scan/discovery", () => ({ isNetworkScanEnabled: false }));
-vi.mock("@/network-scan/use-network-scan", () => ({ useNetworkScan: mocks.scan }));
-vi.mock("@/network-scan/use-local-daemon", () => ({ useLocalDaemon: mocks.local }));
-vi.mock("./add-host-connection-errors", () => ({ formatConnectionFailureMessage: vi.fn() }));
+vi.mock("@/network-scan/use-network-scan", () => ({
+  useNetworkScan: mocks.scan,
+}));
+vi.mock("@/network-scan/use-local-daemon", () => ({
+  useLocalDaemon: mocks.local,
+}));
+vi.mock("./add-host-connection-errors", () => ({
+  formatConnectionFailureMessage: vi.fn(),
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [],
   useHostMutations: () => ({ probeAndUpsertDirectConnection: vi.fn() }),
@@ -22,7 +28,9 @@ vi.mock("react-native-unistyles", () => ({
   withUnistyles: (component: unknown) => component,
 }));
 vi.mock("lucide-react-native", () => ({ RefreshCw: () => null }));
-vi.mock("@/components/ui/loading-spinner", () => ({ LoadingSpinner: () => null }));
+vi.mock("@/components/ui/loading-spinner", () => ({
+  LoadingSpinner: () => null,
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, onPress }: React.PropsWithChildren<{ onPress: () => void }>) => (
     <button type="button" onClick={onPress}>
@@ -42,6 +50,7 @@ const localDaemon: DiscoveredServer = {
   serverId: "srv_local",
   source: "identity",
   pairingRequired: false,
+  originAllowed: null,
 };
 
 const i18n = createInstance();
@@ -66,7 +75,11 @@ afterEach(() => {
 
 describe("NetworkServersList with network scanning disabled by the brand", () => {
   it("never scans and never invites the user to scan", async () => {
-    mocks.local.mockReturnValue({ status: "absent", server: null, recheck: vi.fn() });
+    mocks.local.mockReturnValue({
+      status: "absent",
+      server: null,
+      recheck: vi.fn(),
+    });
     const { container } = renderList();
     await waitFor(() => expect(container.textContent).toBe(""));
     expect(mocks.scan).not.toHaveBeenCalled();
@@ -80,7 +93,11 @@ describe("NetworkServersList with network scanning disabled by the brand", () =>
   });
 
   it("still finds a daemon on this machine and offers to connect to it", async () => {
-    mocks.local.mockReturnValue({ status: "found", server: localDaemon, recheck: vi.fn() });
+    mocks.local.mockReturnValue({
+      status: "found",
+      server: localDaemon,
+      recheck: vi.fn(),
+    });
     renderList();
     expect(await screen.findByText("On this computer")).toBeTruthy();
     expect(screen.getByText("this-machine")).toBeTruthy();

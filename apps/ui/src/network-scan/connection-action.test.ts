@@ -29,4 +29,21 @@ describe("discovered daemon connection action", () => {
       expect(resolveDiscoveredConnectionAction({ version, pairingRequired: true })).toBe("pair");
     },
   );
+
+  it("blocks a daemon that would refuse this page's origin, before pairing", () => {
+    expect(
+      resolveDiscoveredConnectionAction({
+        version: "1.7.0",
+        pairingRequired: true,
+        originAllowed: false,
+      }),
+    ).toBe("blocked");
+    expect(
+      resolveDiscoveredConnectionAction({
+        version: "1.7.0",
+        pairingRequired: false,
+        originAllowed: null,
+      }),
+    ).toBe("connect");
+  });
 });

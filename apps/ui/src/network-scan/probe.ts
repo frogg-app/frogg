@@ -47,6 +47,7 @@ export function parseDaemonIdentity(payload: unknown): DaemonIdentity | null {
     version: readString(record, "version"),
     product: readString(record, "product"),
     pairingRequired: typeof record.pairingRequired === "boolean" ? record.pairingRequired : null,
+    originAllowed: typeof record.originAllowed === "boolean" ? record.originAllowed : null,
   };
   if (!identity.serverId && !identity.hostname && !identity.version) return null;
   return identity;
@@ -146,6 +147,7 @@ export async function probeDaemon(
         serverId: identity.serverId,
         source: "identity",
         pairingRequired: identity.pairingRequired,
+        originAllowed: identity.originAllowed,
       };
     }
   }
@@ -166,6 +168,7 @@ export async function probeDaemon(
       serverId: null,
       source: "health",
       pairingRequired: null,
+      originAllowed: null,
     };
   }
   return null;

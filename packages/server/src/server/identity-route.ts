@@ -33,6 +33,12 @@ export interface DaemonIdentity {
    * credential first".
    */
   credentialRequired: boolean;
+  /**
+   * Whether a WebSocket from *this requester's* `Origin` would be accepted. A browser page
+   * served from another origin can read this route but not connect, so scanners use it to
+   * avoid offering a connect that will fail. Requests without an `Origin` report true.
+   */
+  originAllowed: boolean;
   /** The daemon's `daemon.auth.trustLan` mode: private-network clients connect without pairing. */
   lanTrusted: boolean;
 }
@@ -49,6 +55,8 @@ export interface IdentityRouteDependencies {
   trustLan: () => boolean;
   /** This requester needs a bearer (see `requestNeedsBearer` in auth.ts). */
   needsCredential: (req: RequestLike) => boolean;
+  /** The WebSocket upgrade's origin check, for this request's `Origin` and `Host`. */
+  acceptsOrigin?: (origin: string | undefined, host: string | null) => boolean;
 }
 
 export function describeDaemonIdentity(
@@ -66,8 +74,15 @@ export function describeDaemonIdentity(
     // Every device registers, whatever its network, so an unclaimed daemon asks everyone.
     pairingRequired: !deps.isClaimed(),
     credentialRequired: deps.needsCredential(req),
+    originAllowed:
+      deps.acceptsOrigin?.(readHeader(req, "origin"), readHeader(req, "host") ?? null) ?? true,
     lanTrusted: deps.trustLan(),
   };
+}
+
+function readHeader(req: RequestLike, name: string): string | undefined {
+  const value = req.headers[name];
+  return Array.isArray(value) ? value[0] : value;
 }
 
 /**
