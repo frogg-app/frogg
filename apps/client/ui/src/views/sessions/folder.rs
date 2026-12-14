@@ -162,6 +162,7 @@ pub fn FolderBrowser(
     let show_hidden = RwSignal::new(prefs.get_untracked::<bool>("hiddenFolders"));
     let drive_list = RwSignal::new(Vec::<FolderEntry>::new());
     let filter_ref = NodeRef::<html::Input>::new();
+    let scroll_ref = NodeRef::<html::Div>::new();
     let root_ref = NodeRef::<html::Div>::new();
     let seq = StoredValue::new(0u32);
 
@@ -366,6 +367,10 @@ pub fn FolderBrowser(
         }
         new_text.set(String::new());
         new_open.set(true);
+        // The row sits at the top of the list: bring it into view however far down the list is scrolled.
+        if let Some(el) = scroll_ref.get_untracked() {
+            el.set_scroll_top(0);
+        }
     };
     let submit_filter = move || {
         if path_mode() {
@@ -580,7 +585,7 @@ pub fn FolderBrowser(
                         <span class="fb-kbd t-mono">"Ctrl+Shift+N"</span>
                     </button>
                 </div>
-                <div class="fb-scroll" role="listbox" aria-label="Folders">
+                <div class="fb-scroll" node_ref=scroll_ref role="listbox" aria-label="Folders">
                     <Show when=move || !query().is_empty() && entries.with(Option::is_some) && err.with(Option::is_none)>
                         <div class="fb-count t-mono">
                             {move || format!("{} of {} match \"{}\"", visible.with(Vec::len), unhidden.with(Vec::len), filter.get().trim())}
