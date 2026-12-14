@@ -6,11 +6,11 @@ and redirects back with a signed `assertion`. Protocol: `docs/plans/feedback-loo
 
 ## One-off provider registration
 
-| Provider | Register | Redirect / return URL |
-| --- | --- | --- |
-| Google | Cloud Console > OAuth client, type "Web application" | `https://auth.frogg.app/callback/google` |
-| Apple | Services ID (Sign in with Apple enabled) + a Sign in with Apple key (.p8); verify domain `auth.frogg.app` | `https://auth.frogg.app/callback/apple` |
-| GitHub | OAuth App | `https://auth.frogg.app/callback/github` |
+| Provider  | Register                                                                                                                        | Redirect / return URL                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Google    | Cloud Console > OAuth client, type "Web application"                                                                            | `https://auth.frogg.app/callback/google`    |
+| Apple     | Services ID (Sign in with Apple enabled) + a Sign in with Apple key (.p8); verify domain `auth.frogg.app`                       | `https://auth.frogg.app/callback/apple`     |
+| GitHub    | OAuth App                                                                                                                       | `https://auth.frogg.app/callback/github`    |
 | Microsoft | Entra app registration, "Accounts in any organizational directory and personal Microsoft accounts", Web platform, client secret | `https://auth.frogg.app/callback/microsoft` |
 
 A provider shows in the picker only when all its secrets are set.
@@ -41,8 +41,15 @@ Rotating `AUTH_SIGNING_KEY` changes `/pubkey`; every page server must re-pin.
 bytes of the first (b64url) part, as in JWS.
 
 ```json
-{"iss":"https://auth.frogg.app","email":"lowercased@example.com","provider":"google",
- "aud":"https://page.example.com","nonce":"<from /start>","iat":1700000000,"exp":1700000300}
+{
+  "iss": "https://auth.frogg.app",
+  "email": "lowercased@example.com",
+  "provider": "google",
+  "aud": "https://page.example.com",
+  "nonce": "<from /start>",
+  "iat": 1700000000,
+  "exp": 1700000300
+}
 ```
 
 Verify: Ed25519 with the raw 32-byte key from `GET /pubkey` (b64url), then `exp > now`,

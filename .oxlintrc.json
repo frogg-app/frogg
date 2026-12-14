@@ -4,6 +4,7 @@
     "typeAware": false
   },
   "ignorePatterns": [
+    ".claude/skills/feedback-loop/**",
     ".dev/**",
     "packages/protocol/src/generated/**",
     "website/**",
