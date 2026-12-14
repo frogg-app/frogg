@@ -2699,7 +2699,7 @@ export const fr: TranslationResources = {
       needsPairing: "Appairage requis",
       originBlocked: "Bloque cette page",
       originBlockedHint:
-        "Ce serveur n'accepte les connexions de navigateur que depuis les adresses qu'il approuve, et {{origin}} n'en fait pas partie. Ajoutez {{origin}} à daemon.cors.allowedOrigins dans le config.json du serveur (ou FROGG_CORS_ORIGINS), redémarrez-le, puis relancez la recherche. L'application de bureau est toujours autorisée.",
+        "Les paramètres de sécurité du serveur bloquent les connexions depuis cette adresse. Ajoutez-la comme origine de confiance dans le fichier de configuration du serveur.",
       needsUpgrade: "Mettre à jour le daemon",
       upgradeHint:
         "Cet hôte exécute le daemon {{version}}. Cette application nécessite la version 0.6.0 ou ultérieure du daemon. Mettez à jour le daemon sur cet hôte, redémarrez son service, puis relancez la recherche. Si vous avez déjà installé une mise à jour, l’ancien daemon est toujours en cours d’exécution.",

@@ -2689,7 +2689,7 @@ export const es: TranslationResources = {
       needsPairing: "Necesita emparejamiento",
       originBlocked: "Bloquea esta página",
       originBlockedHint:
-        "Este servidor solo acepta conexiones del navegador desde las direcciones en las que confía, y {{origin}} no es una de ellas. Añade {{origin}} a daemon.cors.allowedOrigins en el config.json del servidor (o FROGG_CORS_ORIGINS), reinícialo y vuelve a buscar. La app de escritorio siempre está permitida.",
+        "La configuración de seguridad del servidor bloquea las conexiones desde esta dirección. Añádela como origen de confianza en el archivo de configuración del servidor.",
       needsUpgrade: "Actualizar daemon",
       upgradeHint:
         "Este equipo está ejecutando el daemon {{version}}. Esta aplicación requiere la versión 0.6.0 o posterior del daemon. Actualiza el daemon en este equipo, reinicia su servicio y vuelve a buscar. Si ya instalaste una actualización, el daemon antiguo sigue ejecutándose.",

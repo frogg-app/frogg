@@ -2567,7 +2567,7 @@ export const zhCN: TranslationResources = {
       needsPairing: "需要配对",
       originBlocked: "拒绝此页面",
       originBlockedHint:
-        "此服务器只接受来自其信任地址的浏览器连接，而 {{origin}} 不在其中。请将 {{origin}} 添加到服务器 config.json 的 daemon.cors.allowedOrigins（或 FROGG_CORS_ORIGINS），重启后重新扫描。桌面应用始终被允许。",
+        "服务器的安全设置阻止来自此地址的连接。请在服务器配置文件中将其添加为受信任来源。",
       needsUpgrade: "更新守护进程",
       upgradeHint:
         "此主机正在运行守护进程 {{version}}。此应用需要 0.6.0 或更高版本的守护进程。请更新此主机上的守护进程，重启其服务，然后重新扫描。如果您已安装更新，则说明旧的守护进程仍在运行。",
