@@ -1464,6 +1464,25 @@ export const ar: TranslationResources = {
       addHost: "إضافة مضيف",
       hosts: "مضيفوك",
       noHosts: "لا يوجد مضيفون بعد",
+      active: "نشط",
+      remove: "إزالة {{name}}",
+      options: {
+        address: {
+          title: "العنوان",
+          tag: "اتصال فقط",
+          description: "اتصل بخادم يعمل عبر host:port. امنح التفويض لاحقًا برمز إقران.",
+        },
+        pairLink: {
+          title: "رابط الإقران",
+          tag: "اتصال + تفويض",
+          description: "الصق رابطًا من جهاز آخر. يضيف المضيف ويفوّض هذا التطبيق في خطوة واحدة.",
+        },
+        deploy: {
+          title: "النشر على مضيف",
+          tag: "تثبيت + تفويض",
+          description: "يثبّت الخادم ويشغّله عبر SSH. يُضاف متصلًا ومفوَّضًا.",
+        },
+      },
     },
     display: {
       trigger: "تفضيلات العرض",
@@ -4811,9 +4830,7 @@ export const ar: TranslationResources = {
     },
   },
   projectFirst: {
-    actions: "إجراءات المشروع",
     newSession: "جلسة جديدة",
-    scripts: "البرامج النصية والإعدادات",
     noSessions: "لا توجد جلسات بعد",
     noSessionsHint: "ابدأ واحدة عندما تكون جاهزًا",
     added: "تمت إضافة المشروع",

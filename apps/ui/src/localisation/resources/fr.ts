@@ -1504,6 +1504,27 @@ export const fr: TranslationResources = {
       addHost: "Ajouter un hôte",
       hosts: "Vos hôtes",
       noHosts: "Aucun hôte pour le moment",
+      active: "actif",
+      remove: "Retirer {{name}}",
+      options: {
+        address: {
+          title: "Adresse",
+          tag: "connexion seule",
+          description:
+            "Joignez un daemon en cours d'exécution via hôte:port. Autorisez plus tard avec un code d'appairage.",
+        },
+        pairLink: {
+          title: "Lien d'appairage",
+          tag: "connexion + autorisation",
+          description:
+            "Collez un lien venu d'un autre appareil. Ajoute l'hôte et autorise cette app en une seule étape.",
+        },
+        deploy: {
+          title: "Déployer sur un hôte",
+          tag: "installation + autorisation",
+          description: "Installe et démarre le daemon via SSH. Arrive connecté et autorisé.",
+        },
+      },
     },
     display: {
       trigger: "Préférences d'affichage",
@@ -4945,9 +4966,7 @@ export const fr: TranslationResources = {
     },
   },
   projectFirst: {
-    actions: "Actions du projet",
     newSession: "Nouvelle session",
-    scripts: "Scripts et réglages",
     noSessions: "Aucune session pour l'instant",
     noSessionsHint: "Lancez-en une quand vous voulez",
     added: "Projet ajouté",

@@ -1479,6 +1479,26 @@ export const en = {
       addHost: "Add a host",
       hosts: "Your hosts",
       noHosts: "No hosts yet",
+      active: "active",
+      remove: "Remove {{name}}",
+      options: {
+        address: {
+          title: "Address",
+          tag: "connect only",
+          description: "Reach a running daemon by host:port. Authorize later with a pairing code.",
+        },
+        pairLink: {
+          title: "Pairing link",
+          tag: "connect + authorize",
+          description:
+            "Paste a link from another device. Adds the host and authorizes this app in one step.",
+        },
+        deploy: {
+          title: "Deploy to host",
+          tag: "install + authorize",
+          description: "Install and start the daemon over SSH. Lands connected and authorized.",
+        },
+      },
     },
     display: {
       trigger: "Display preferences",
@@ -4863,9 +4883,7 @@ export const en = {
     },
   },
   projectFirst: {
-    actions: "Project actions",
     newSession: "New session",
-    scripts: "Scripts and settings",
     noSessions: "No sessions yet",
     noSessionsHint: "Start one when you're ready",
     added: "Project added",

@@ -1451,6 +1451,25 @@ export const zhCN: TranslationResources = {
       addHost: "添加主机",
       hosts: "你的主机",
       noHosts: "还没有主机",
+      active: "当前",
+      remove: "移除 {{name}}",
+      options: {
+        address: {
+          title: "地址",
+          tag: "仅连接",
+          description: "通过 host:port 连接正在运行的守护进程。稍后用配对码授权。",
+        },
+        pairLink: {
+          title: "配对链接",
+          tag: "连接 + 授权",
+          description: "粘贴来自其他设备的链接。一步完成添加主机并授权此应用。",
+        },
+        deploy: {
+          title: "部署到主机",
+          tag: "安装 + 授权",
+          description: "通过 SSH 安装并启动守护进程。添加后即已连接并授权。",
+        },
+      },
     },
     display: {
       trigger: "显示偏好",
@@ -4731,9 +4750,7 @@ export const zhCN: TranslationResources = {
     },
   },
   projectFirst: {
-    actions: "项目操作",
     newSession: "新会话",
-    scripts: "脚本和设置",
     noSessions: "还没有会话",
     noSessionsHint: "准备好后即可开始",
     added: "已添加项目",

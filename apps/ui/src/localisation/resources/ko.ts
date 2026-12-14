@@ -1475,6 +1475,27 @@ export const ko: TranslationResources = {
       addHost: "호스트 추가",
       hosts: "내 호스트",
       noHosts: "아직 호스트가 없습니다",
+      active: "활성",
+      remove: "{{name}} 제거",
+      options: {
+        address: {
+          title: "주소",
+          tag: "연결만",
+          description:
+            "host:port로 실행 중인 데몬에 연결합니다. 인증은 나중에 페어링 코드로 합니다.",
+        },
+        pairLink: {
+          title: "페어링 링크",
+          tag: "연결 + 인증",
+          description:
+            "다른 기기의 링크를 붙여 넣습니다. 호스트 추가와 이 앱 인증을 한 번에 합니다.",
+        },
+        deploy: {
+          title: "호스트에 배포",
+          tag: "설치 + 인증",
+          description: "SSH로 데몬을 설치하고 시작합니다. 연결되고 인증된 상태로 추가됩니다.",
+        },
+      },
     },
     display: {
       trigger: "표시 설정",
@@ -4847,9 +4868,7 @@ export const ko: TranslationResources = {
     },
   },
   projectFirst: {
-    actions: "프로젝트 작업",
     newSession: "새 세션",
-    scripts: "스크립트 및 설정",
     noSessions: "아직 세션이 없습니다",
     noSessionsHint: "준비되면 시작하세요",
     added: "프로젝트를 추가했습니다",

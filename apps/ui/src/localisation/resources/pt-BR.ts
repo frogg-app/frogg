@@ -1494,6 +1494,27 @@ export const ptBR: TranslationResources = {
       addHost: "Adicionar host",
       hosts: "Seus hosts",
       noHosts: "Nenhum host ainda",
+      active: "ativo",
+      remove: "Remover {{name}}",
+      options: {
+        address: {
+          title: "Endereço",
+          tag: "só conectar",
+          description:
+            "Acesse um daemon em execução por host:porta. Autorize depois com um código de pareamento.",
+        },
+        pairLink: {
+          title: "Link de pareamento",
+          tag: "conectar + autorizar",
+          description:
+            "Cole um link de outro dispositivo. Adiciona o host e autoriza este app em uma única etapa.",
+        },
+        deploy: {
+          title: "Implantar no host",
+          tag: "instalar + autorizar",
+          description: "Instala e inicia o daemon via SSH. Já chega conectado e autorizado.",
+        },
+      },
     },
     display: {
       trigger: "Preferências de exibição",
@@ -4901,9 +4922,7 @@ export const ptBR: TranslationResources = {
     },
   },
   projectFirst: {
-    actions: "Ações do projeto",
     newSession: "Nova sessão",
-    scripts: "Scripts e configurações",
     noSessions: "Nenhuma sessão ainda",
     noSessionsHint: "Comece uma quando quiser",
     added: "Projeto adicionado",

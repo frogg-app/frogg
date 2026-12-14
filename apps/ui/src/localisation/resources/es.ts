@@ -1504,6 +1504,27 @@ export const es: TranslationResources = {
       addHost: "Agregar anfitrión",
       hosts: "Tus anfitriones",
       noHosts: "Aún no hay anfitriones",
+      active: "activo",
+      remove: "Quitar {{name}}",
+      options: {
+        address: {
+          title: "Dirección",
+          tag: "solo conectar",
+          description:
+            "Conecta con un daemon en marcha por host:puerto. Autoriza después con un código de emparejamiento.",
+        },
+        pairLink: {
+          title: "Enlace de emparejamiento",
+          tag: "conectar + autorizar",
+          description:
+            "Pega un enlace de otro dispositivo. Añade el host y autoriza esta app en un solo paso.",
+        },
+        deploy: {
+          title: "Desplegar en un host",
+          tag: "instalar + autorizar",
+          description: "Instala e inicia el daemon por SSH. Queda conectado y autorizado.",
+        },
+      },
     },
     display: {
       trigger: "Preferencias de visualización",
@@ -4934,9 +4955,7 @@ export const es: TranslationResources = {
     },
   },
   projectFirst: {
-    actions: "Acciones del proyecto",
     newSession: "Nueva sesión",
-    scripts: "Scripts y ajustes",
     noSessions: "Aún no hay sesiones",
     noSessionsHint: "Empieza una cuando quieras",
     added: "Proyecto añadido",

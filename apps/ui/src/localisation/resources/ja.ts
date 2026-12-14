@@ -1484,6 +1484,28 @@ export const ja: TranslationResources = {
       addHost: "ホストを追加",
       hosts: "ホスト一覧",
       noHosts: "ホストはまだありません",
+      active: "アクティブ",
+      remove: "{{name}} を削除",
+      options: {
+        address: {
+          title: "アドレス",
+          tag: "接続のみ",
+          description:
+            "host:port で稼働中のデーモンに接続します。認可は後でペアリングコードで行います。",
+        },
+        pairLink: {
+          title: "ペアリングリンク",
+          tag: "接続 + 認可",
+          description:
+            "別のデバイスのリンクを貼り付けます。ホストの追加とこのアプリの認可を一度に行います。",
+        },
+        deploy: {
+          title: "ホストにデプロイ",
+          tag: "インストール + 認可",
+          description:
+            "SSH でデーモンをインストールして起動します。接続・認可済みの状態で追加されます。",
+        },
+      },
     },
     display: {
       trigger: "表示設定",
@@ -4894,9 +4916,7 @@ export const ja: TranslationResources = {
     },
   },
   projectFirst: {
-    actions: "プロジェクトの操作",
     newSession: "新しいセッション",
-    scripts: "スクリプトと設定",
     noSessions: "セッションはまだありません",
     noSessionsHint: "準備ができたら開始できます",
     added: "プロジェクトを追加しました",

@@ -35,7 +35,7 @@ import { useAppSettings, useSettings } from "@/hooks/use-settings";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import type { WorkspacePanelTarget } from "@/keyboard/keyboard-action-dispatcher";
 import { usePluginsEntryVisible } from "@/plugins/sidebar-entry";
-import { HostsMenu, HostsMenuTrigger } from "@/components/sidebar/hosts-menu";
+import { HostsDialog } from "@/components/hosts/hosts-dialog";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { openPluginsModal } from "@/plugins/modal-store";
 import { useHosts } from "@/runtime/host-runtime";
@@ -280,6 +280,8 @@ export const AppRail = memo(function AppRail() {
   const hostId = selection?.serverId ?? hosts[0]?.serverId ?? null;
   const explorerOpen = useWorkspaceLayoutStore(selectIsExplorerSidebarVisible);
   const [lastPanelTool, setLastPanelTool] = useState<RailPanelToolId | null>(null);
+  const [hostsOpen, setHostsOpen] = useState(false);
+  const closeHosts = useCallback(() => setHostsOpen(false), []);
   const active = resolveActiveRailTool({
     pathname,
     hasWorkspace: workspace !== null && onWorkspaceScreen,
@@ -338,7 +340,7 @@ export const AppRail = memo(function AppRail() {
           }
           return;
         case "hosts":
-          // A menu: the rail item is its trigger.
+          setHostsOpen(true);
           return;
         case "usage":
         case "storage":
@@ -480,45 +482,22 @@ export const AppRail = memo(function AppRail() {
     }
   }, [pinned, updateSettings]);
 
-  const hostsActive = active === "hosts";
-  const hostsTrigger = useMemo(
-    () => (
+  const items = (g: number) =>
+    groups[g].map((tool) => (
       <RailItem
-        id="hosts"
-        label={t("rail.tools.hosts")}
-        on={hostsActive}
+        key={tool.id}
+        id={tool.id}
+        label={t(tool.labelKey)}
+        on={active === tool.id}
         open={open}
         kbd={focus}
-        disabled={false}
-        menuTrigger
+        disabled={!isEnabled(tool.id)}
         onPick={onPick}
         onHover={onItemHover}
         onFocus={onItemFocus}
         onBlur={onItemBlur}
       />
-    ),
-    [focus, hostsActive, onItemBlur, onItemFocus, onItemHover, onPick, open, t],
-  );
-  const items = (g: number) =>
-    groups[g].map((tool) =>
-      tool.id === "hosts" ? (
-        <HostsMenu key={tool.id} side="right" align="end" trigger={hostsTrigger} />
-      ) : (
-        <RailItem
-          key={tool.id}
-          id={tool.id}
-          label={t(tool.labelKey)}
-          on={active === tool.id}
-          open={open}
-          kbd={focus}
-          disabled={!isEnabled(tool.id)}
-          onPick={onPick}
-          onHover={onItemHover}
-          onFocus={onItemFocus}
-          onBlur={onItemBlur}
-        />
-      ),
-    );
+    ));
 
   const pinLabel = t(pinned ? "rail.collapse" : "rail.keepOpen");
   const PinIcon = pinned ? PanelLeftClose : PanelLeftOpen;
@@ -559,6 +538,7 @@ export const AppRail = memo(function AppRail() {
           )}
         </Pressable>
       </View>
+      <HostsDialog visible={hostsOpen} onClose={closeHosts} activeServerId={hostId} />
     </View>
   );
 });
@@ -570,7 +550,6 @@ const RailItem = memo(function RailItem({
   open,
   kbd,
   disabled,
-  menuTrigger = false,
   onPick,
   onHover,
   onFocus,
@@ -582,8 +561,6 @@ const RailItem = memo(function RailItem({
   open: boolean;
   kbd: boolean;
   disabled: boolean;
-  /** Render as a MenuTrigger (Hosts opens the hosts menu). */
-  menuTrigger?: boolean;
   onPick: (id: RailToolId) => void;
   onHover: (id: RailToolId) => void;
   onFocus: () => void;
@@ -616,24 +593,6 @@ const RailItem = memo(function RailItem({
       </View>
     );
   };
-  if (menuTrigger) {
-    return (
-      <View style={s.itemWrap}>
-        <HostsMenuTrigger
-          onHoverIn={onHoverIn}
-          onFocus={onFocus}
-          onBlur={onBlur}
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          testID={testID}
-          nativeID={testID}
-          style={s.press}
-        >
-          {(state) => renderItem(state)}
-        </HostsMenuTrigger>
-      </View>
-    );
-  }
   return (
     <View style={s.itemWrap}>
       <Pressable
