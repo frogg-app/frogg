@@ -1,18 +1,20 @@
 /**
  * COMPAT(devDaemonRebuild): added in v1.6.7.
  *
- * Dev builds at a glance, for developer options: a "Dev" menu in the main panel's top bar,
- * scoped to the session in view. When that session's worktree is a source checkout it offers to
- * launch a dev build there; once one runs, the trigger carries its daemon and web app status and
- * the menu opens, rebuilds, restarts and stops it. Dev builds running for other sessions are
- * listed below. In a dev build's own web app it manages that build.
+ * Dev builds at a glance, for developer options: a "Dev" menu at the top of the main panel whose
+ * trigger carries a status dot each for the dev daemon and its web app (running, out of date,
+ * rebuilding, stopped). Its sections show and rebuild the daemon and web app of the dev build for
+ * the session in view, and one block starts or stops that build. Dev builds running for other
+ * sessions are listed below. In a dev build's own web app it manages that build.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import { brand } from "@frogg/branding";
 import type { DaemonClient } from "@frogg/client/internal/daemon-client";
-import type { DaemonDevBuild } from "@frogg/protocol/messages";
+import type { DaemonDevBuild, DaemonDevDaemonCheckout } from "@frogg/protocol/messages";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,6 +40,16 @@ import {
   useDevBuildsEnabled,
   type DevBuildTone,
 } from "./dev-builds/use-dev-builds";
+
+type Tone = DevBuildTone | "stopped";
+
+interface DevMenuItem {
+  id: string;
+  label: string;
+  description?: string;
+  disabled?: boolean;
+  onSelect?: () => void;
+}
 
 type DevAction = "launch" | "stop" | "rebuildDaemon" | "restartWeb";
 type Perform = (action: DevAction, cwd: string) => void;
@@ -129,43 +141,144 @@ function DevMenuForHost({ host, cwd }: { host: HostProfile; cwd: string | null }
     [client, refresh],
   );
 
-  if (!snapshot?.status.supported || !client) return null;
-  const { status, instances } = snapshot;
+  const status = snapshot?.status ?? null;
+  const instances = useMemo(() => snapshot?.instances ?? [], [snapshot]);
   // In a dev build's web app, the session in view belongs to it; manage the build itself.
-  const scope = status.selfCwd ?? cwd;
+  const scope = status?.selfCwd ?? cwd;
   const current = instances.find((instance) => instance.cwd === scope) ?? null;
-  const launchCwd =
-    !current && scope && status.checkouts.some((checkout) => checkout.cwd === scope) ? scope : null;
+  const isSelf = Boolean(current && status?.selfCwd === current.cwd);
   const others = instances.filter((instance) => instance !== current);
-  if (!current && !launchCwd && others.length === 0) return null;
+
+  // dev:live runs the daemon and its web app together, so one block starts and stops both.
+  const lifecycleItems = useMemo<DevMenuItem[]>(() => {
+    if (!status) return [];
+    if (current) {
+      if (isSelf) return [];
+      return [
+        {
+          id: "stop",
+          label: t("devBar.stop"),
+          disabled: pending !== null,
+          onSelect: () => perform("stop", current.cwd),
+        },
+      ];
+    }
+    const running = new Set(instances.map((instance) => instance.cwd));
+    const startable = status.checkouts
+      .filter((checkout) => !running.has(checkout.cwd))
+      .toSorted((a, b) => Number(b.cwd === scope) - Number(a.cwd === scope));
+    if (startable.length === 0) {
+      return status.checkouts.length === 0
+        ? [{ id: "no-checkouts", label: t("devBar.noCheckouts"), disabled: true }]
+        : [];
+    }
+    return startable.map((checkout) => ({
+      id: `start-${checkout.cwd}`,
+      label: t("devBar.startIn", { name: checkout.name }),
+      description: blockedHint(checkout, t) ?? checkout.branch ?? checkout.cwd,
+      disabled: pending !== null || blockedHint(checkout, t) !== null,
+      onSelect: () => perform("launch", checkout.cwd),
+    }));
+  }, [current, instances, isSelf, pending, perform, scope, status, t]);
+
+  const daemonItems = useMemo<DevMenuItem[]>(() => {
+    if (!current?.canRebuild) return [];
+    return [
+      {
+        id: "rebuild-daemon",
+        label: t("devBar.rebuildDaemon"),
+        disabled: Boolean(current.busy),
+        onSelect: () => perform("rebuildDaemon", current.cwd),
+      },
+    ];
+  }, [current, perform, t]);
+
+  const webItems = useMemo<DevMenuItem[]>(() => {
+    if (!current) return [];
+    const items: DevMenuItem[] = [];
+    const webUrl = webUrlOf(host, current);
+    if (webUrl) {
+      const pairing = pairingOf(host, current, isSelf);
+      items.push({
+        id: "open-web",
+        label: t("devBar.openWeb"),
+        description: webUrl,
+        onSelect: () => void openPairedWebUrl(webUrl, pairing),
+      });
+    }
+    if (current.canRebuild) {
+      items.push({
+        id: "restart-web",
+        label: t("devBar.restartWeb"),
+        disabled: Boolean(current.busy),
+        onSelect: () => perform("restartWeb", current.cwd),
+      });
+    }
+    return items;
+  }, [current, host, isSelf, perform, t]);
+
+  if (!status?.supported || !client) return null;
+
+  const tones: { daemon: Tone; web: Tone } = current
+    ? tonesOf(current, pending)
+    : { daemon: "stopped", web: "stopped" };
+  const notes = [
+    ...(current?.lastError ? [t("devBar.lastError", { error: current.lastError })] : []),
+    ...(actionError ? [actionError] : []),
+    ...(current?.behindMain ? [t("devBar.behindMain", { count: current.behindMain })] : []),
+  ];
+  const daemonDotStyle = [styles.dot, devBuildDotTones[tones.daemon]];
+  const webDotStyle = [styles.dot, devBuildDotTones[tones.web]];
 
   return (
     <DropdownMenu>
-      <DevMenuTrigger build={current} pending={pending} />
+      <DropdownMenuTrigger
+        accessibilityRole="button"
+        accessibilityLabel={`${t("devBar.daemon")}: ${t(`devBar.tone.${tones.daemon}`)}, ${t("devBar.web")}: ${t(`devBar.tone.${tones.web}`)}`}
+        testID="dev-menu"
+        style={styles.trigger}
+      >
+        <View style={daemonDotStyle} />
+        <View style={webDotStyle} />
+        <Text style={styles.triggerText} numberOfLines={1}>
+          {t("devBar.menu")}
+        </Text>
+      </DropdownMenuTrigger>
       <DropdownMenuContent align="end" offset={6} minWidth={260} sheetTitle={t("devBar.menu")}>
-        {launchCwd ? (
-          <LaunchItem
-            cwd={launchCwd}
-            pending={pending}
-            actionError={actionError}
-            perform={perform}
-          />
-        ) : null}
-        {current ? (
-          <CurrentBuild
-            host={host}
-            build={current}
-            isSelf={status.selfCwd === current.cwd}
-            pending={pending}
-            actionError={actionError}
-            perform={perform}
-          />
-        ) : null}
+        <DevMenuSection
+          testID="dev-menu-daemon"
+          label={current?.branch ? `${t("devBar.daemon")} · ${current.branch}` : t("devBar.daemon")}
+          tone={tones.daemon}
+          stale={current?.daemonStale ?? []}
+          notes={notes}
+          items={daemonItems}
+        />
+        <DropdownMenuSeparator />
+        <DevMenuSection
+          testID="dev-menu-web"
+          label={t("devBar.web")}
+          tone={tones.web}
+          stale={current?.webStale ?? []}
+          notes={[]}
+          items={webItems}
+        />
+        {lifecycleItems.length > 0 ? <DropdownMenuSeparator /> : null}
+        {lifecycleItems.map((item) => (
+          <DropdownMenuItem
+            key={item.id}
+            testID={`dev-menu-${item.id}`}
+            disabled={item.disabled}
+            description={item.description}
+            onSelect={item.onSelect}
+          >
+            {item.label}
+          </DropdownMenuItem>
+        ))}
         <OtherBuilds
           host={host}
           builds={others}
           selfCwd={status.selfCwd ?? null}
-          separate={Boolean(current || launchCwd)}
+          separate
           perform={perform}
         />
       </DropdownMenuContent>
@@ -173,10 +286,16 @@ function DevMenuForHost({ host, cwd }: { host: HostProfile; cwd: string | null }
   );
 }
 
-function tonesOf(
-  build: DaemonDevBuild,
-  pending: Pending,
-): { daemon: DevBuildTone; web: DevBuildTone } {
+/** Why a checkout cannot start a dev build, or null when it can (or the host doesn't say). */
+function blockedHint(checkout: DaemonDevDaemonCheckout, t: TFunction): string | null {
+  if (checkout.readiness === "needs_deps") return t("settings.developer.devDaemon.needsDeps");
+  if (checkout.readiness === "noexec") {
+    return t("settings.developer.devDaemon.noexec", { worktrees: `~/${brand.homeDir}/worktrees` });
+  }
+  return null;
+}
+
+function tonesOf(build: DaemonDevBuild, pending: Pending): { daemon: Tone; web: Tone } {
   const pendingTarget = pending?.action === "restartWeb" ? "web" : "daemon";
   const busy = build.busy ?? (pending?.cwd === build.cwd ? pendingTarget : null);
   return {
@@ -193,131 +312,44 @@ function tonesOf(
   };
 }
 
-function DevMenuTrigger({ build, pending }: { build: DaemonDevBuild | null; pending: Pending }) {
-  const { t } = useTranslation();
-  const tones = build ? tonesOf(build, pending) : null;
-  const label = tones
-    ? `${t("devBar.daemon")}: ${t(`devBar.tone.${tones.daemon}`)}, ${t("devBar.web")}: ${t(`devBar.tone.${tones.web}`)}`
-    : t("devBar.menu");
-  return (
-    <DropdownMenuTrigger
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      testID="dev-menu"
-      style={styles.trigger}
-    >
-      {tones ? <View style={[styles.dot, devBuildDotTones[tones.daemon]]} /> : null}
-      {tones ? <View style={[styles.dot, devBuildDotTones[tones.web]]} /> : null}
-      <Text style={styles.triggerText} numberOfLines={1}>
-        {t("devBar.menu")}
-      </Text>
-    </DropdownMenuTrigger>
-  );
-}
-
-function LaunchItem({
-  cwd,
-  pending,
-  actionError,
-  perform,
+function DevMenuSection({
+  testID,
+  label,
+  tone,
+  stale,
+  notes,
+  items,
 }: {
-  cwd: string;
-  pending: Pending;
-  actionError: string | null;
-  perform: Perform;
+  testID: string;
+  label: string;
+  tone: Tone;
+  stale: string[];
+  notes: string[];
+  items: DevMenuItem[];
 }) {
   const { t } = useTranslation();
   return (
     <>
-      <ActionItem
-        action="launch"
-        cwd={cwd}
-        perform={perform}
-        testID="dev-menu-launch"
-        description={t("devBar.launchHint")}
-        disabled={pending !== null}
-      >
-        {pending?.cwd === cwd ? t("devBar.launching") : t("devBar.launch")}
-      </ActionItem>
-      {actionError ? <DropdownMenuItem disabled>{actionError}</DropdownMenuItem> : null}
-    </>
-  );
-}
-
-function CurrentBuild({
-  host,
-  build,
-  isSelf,
-  pending,
-  actionError,
-  perform,
-}: {
-  host: HostProfile;
-  build: DaemonDevBuild;
-  isSelf: boolean;
-  pending: Pending;
-  actionError: string | null;
-  perform: Perform;
-}) {
-  const { t } = useTranslation();
-  const tones = tonesOf(build, pending);
-  const webUrl = webUrlOf(host, build);
-  const stale = [...new Set([...build.daemonStale, ...build.webStale])].join(" · ");
-  const notes = [
-    ...(build.lastError ? [t("devBar.lastError", { error: build.lastError })] : []),
-    ...(actionError ? [actionError] : []),
-    ...(build.behindMain ? [t("devBar.behindMain", { count: build.behindMain })] : []),
-  ];
-  return (
-    <>
-      <DropdownMenuLabel testID="dev-menu-current">
-        {build.branch ? `${t("devBar.title")} · ${build.branch}` : t("devBar.title")}
-      </DropdownMenuLabel>
-      <DropdownMenuItem disabled description={stale || undefined}>
-        {`${t("devBar.daemon")}: ${t(`devBar.tone.${tones.daemon}`)} · ${t("devBar.web")}: ${t(`devBar.tone.${tones.web}`)}`}
+      <DropdownMenuLabel testID={testID}>{label}</DropdownMenuLabel>
+      <DropdownMenuItem disabled description={stale.join(" · ") || undefined}>
+        {t(`devBar.tone.${tone}`)}
       </DropdownMenuItem>
       {notes.map((note) => (
         <DropdownMenuItem key={note} disabled>
           {note}
         </DropdownMenuItem>
       ))}
-      {webUrl ? (
-        <OpenItem
-          url={webUrl}
-          pairing={pairingOf(host, build, isSelf)}
-          description={webUrl}
-          testID="dev-menu-open-web"
+      {items.map((item) => (
+        <DropdownMenuItem
+          key={item.id}
+          testID={`${testID}-${item.id}`}
+          disabled={item.disabled}
+          description={item.description}
+          onSelect={item.onSelect}
         >
-          {t("devBar.openWeb")}
-        </OpenItem>
-      ) : null}
-      {build.canRebuild ? (
-        <ActionItem
-          action="rebuildDaemon"
-          cwd={build.cwd}
-          perform={perform}
-          testID="dev-menu-rebuild-daemon"
-          disabled={Boolean(build.busy)}
-        >
-          {t("devBar.rebuildDaemon")}
-        </ActionItem>
-      ) : null}
-      {build.canRebuild ? (
-        <ActionItem
-          action="restartWeb"
-          cwd={build.cwd}
-          perform={perform}
-          testID="dev-menu-restart-web"
-          disabled={Boolean(build.busy)}
-        >
-          {t("devBar.restartWeb")}
-        </ActionItem>
-      ) : null}
-      {isSelf ? null : (
-        <ActionItem action="stop" cwd={build.cwd} perform={perform} testID="dev-menu-stop">
-          {t("devBar.stop")}
-        </ActionItem>
-      )}
+          {item.label}
+        </DropdownMenuItem>
+      ))}
     </>
   );
 }

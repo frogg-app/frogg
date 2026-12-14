@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const ru: TranslationResources = {
   devBar: {
-    title: "Dev-сборка",
-    launch: "Запустить dev-сборку",
-    launching: "Запуск dev-сборки…",
-    launchHint: "Запускает демон и веб-приложение этого worktree на собственных портах",
     others: "Другие dev-сборки",
     openNamed: "Открыть {{name}}",
     stopNamed: "Остановить {{name}}",
@@ -19,6 +15,9 @@ export const ru: TranslationResources = {
     restartWeb: "Перезапустить с очисткой кэша",
     openWeb: "Открыть",
     stop: "Остановить dev-сборку",
+    startIn: "Запустить в {{name}}",
+    noCheckouts:
+      "На этом хосте нет checkout исходников {{brandName}}. Добавьте репозиторий как проект, чтобы запустить его здесь.",
     lastError: "Последняя сборка не удалась: {{error}}",
     behindMain_one: "Коммитов позади main: {{count}}",
     behindMain_other: "Коммитов позади main: {{count}}",
@@ -27,6 +26,7 @@ export const ru: TranslationResources = {
       stale: "Устарел",
       busy: "Сборка…",
       starting: "Запуск…",
+      stopped: "Остановлен",
     },
   },
   releaseStreams: {

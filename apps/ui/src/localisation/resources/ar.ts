@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const ar: TranslationResources = {
   devBar: {
-    title: "بناء التطوير",
-    launch: "تشغيل بناء التطوير",
-    launching: "جارٍ تشغيل بناء التطوير…",
-    launchHint: "يشغّل خادم هذه الشجرة وتطبيق الويب الخاص بها على منافذ خاصة بهما",
     others: "أبنية تطوير أخرى",
     openNamed: "فتح {{name}}",
     stopNamed: "إيقاف {{name}}",
@@ -19,6 +15,9 @@ export const ar: TranslationResources = {
     restartWeb: "إعادة التشغيل مع مسح الذاكرة المؤقتة",
     openWeb: "فتح",
     stop: "إيقاف بناء التطوير",
+    startIn: "التشغيل في {{name}}",
+    noCheckouts:
+      "لا توجد نسخة من مصدر {{brandName}} على هذا المضيف. أضف المستودع كمشروع لتشغيله هنا.",
     lastError: "فشلت آخر إعادة بناء: {{error}}",
     behindMain_one: "إيداعات متأخرة عن main: {{count}}",
     behindMain_other: "إيداعات متأخرة عن main: {{count}}",
@@ -27,6 +26,7 @@ export const ar: TranslationResources = {
       stale: "قديم",
       busy: "جارٍ إعادة البناء…",
       starting: "جارٍ البدء…",
+      stopped: "متوقف",
     },
   },
   releaseStreams: {

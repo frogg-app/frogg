@@ -91,9 +91,11 @@ the host that is such a checkout, with its branch. **Launch** starts that checko
 web app on free ports; each checkout runs its own, so several can run at once. **Stop** ends
 one, and **Open web UI** opens its web app once it answers.
 
-The quicker way is the **Dev** menu in the top bar, which follows the session in view: when its
-worktree is a source checkout it offers **Launch dev build**, and once that runs it shows the
-daemon and web app status and rebuilds, restarts, opens and stops it. Dev builds running for
+The quicker way is the **Dev** menu in the top bar, which follows the session in view. Its
+trigger carries a status dot each for the dev daemon and its web app (running, out of date,
+rebuilding, stopped). Its **Dev daemon** and **Dev web** sections show their status and rebuild,
+restart and open them; below, one block offers **Start in** for each source checkout not yet
+running (the session's worktree first), or **Stop dev build** once the session's build runs. Dev builds running for
 other sessions are listed below, and their sidebar rows carry a **Dev** badge.
 
 A dev build names itself `<hostname>-DEV-<checkout folder>` and starts with a copy of the

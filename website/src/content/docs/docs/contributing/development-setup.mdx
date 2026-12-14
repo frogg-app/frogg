@@ -213,8 +213,9 @@ The repo's own `frogg.json` configures worktrees created by a Frogg daemon. See
 Its only script is `typecheck` (`npm run typecheck`). To try a branch with real providers, run
 `npm run dev:live` in the worktree (it picks free ports for its daemon and web app and prints
 them), or launch it from the app: with [developer options](/docs/using-frogg/developer-options/)
-on, the **Dev** menu in the top bar offers **Launch dev build** for the session's worktree, then
-shows its daemon and web app status and rebuilds, restarts, opens and stops it. Each worktree
+on, the **Dev** menu in the top bar shows a status dot each for the dev daemon and its web app,
+offers **Start in** for each source checkout (the session's worktree first), then rebuilds,
+restarts, opens and stops the session's dev build. Each worktree
 runs its own dev build, so several can run at once; sidebar rows with one running carry a
 **Dev** badge.
 

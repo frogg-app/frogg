@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const fr: TranslationResources = {
   devBar: {
-    title: "Build de dév",
-    launch: "Lancer un build de dév",
-    launching: "Lancement du build de dév…",
-    launchHint: "Exécute le daemon et l'app web de ce worktree sur leurs propres ports",
     others: "Autres builds de dév",
     openNamed: "Ouvrir {{name}}",
     stopNamed: "Arrêter {{name}}",
@@ -19,6 +15,9 @@ export const fr: TranslationResources = {
     restartWeb: "Redémarrer avec un cache vide",
     openWeb: "Ouvrir",
     stop: "Arrêter le build de dév",
+    startIn: "Démarrer dans {{name}}",
+    noCheckouts:
+      "Aucun checkout des sources de {{brandName}} sur cet hôte. Ajoutez le dépôt comme projet pour en démarrer un ici.",
     lastError: "La dernière recompilation a échoué : {{error}}",
     behindMain_one: "{{count}} commit de retard sur main",
     behindMain_other: "{{count}} commits de retard sur main",
@@ -27,6 +26,7 @@ export const fr: TranslationResources = {
       stale: "Obsolète",
       busy: "Recompilation…",
       starting: "Démarrage…",
+      stopped: "Arrêté",
     },
   },
   releaseStreams: {

@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const es: TranslationResources = {
   devBar: {
-    title: "Build de desarrollo",
-    launch: "Lanzar build de desarrollo",
-    launching: "Lanzando build de desarrollo…",
-    launchHint: "Ejecuta el daemon y la app web de este worktree en sus propios puertos",
     others: "Otros builds de desarrollo",
     openNamed: "Abrir {{name}}",
     stopNamed: "Detener {{name}}",
@@ -19,6 +15,9 @@ export const es: TranslationResources = {
     restartWeb: "Reiniciar con la caché vacía",
     openWeb: "Abrir",
     stop: "Detener build de desarrollo",
+    startIn: "Iniciar en {{name}}",
+    noCheckouts:
+      "No hay ningún checkout del código de {{brandName}} en este host. Añade el repositorio como proyecto para iniciar uno aquí.",
     lastError: "La última recompilación falló: {{error}}",
     behindMain_one: "{{count}} commit por detrás de main",
     behindMain_other: "{{count}} commits por detrás de main",
@@ -27,6 +26,7 @@ export const es: TranslationResources = {
       stale: "Desactualizado",
       busy: "Recompilando…",
       starting: "Iniciando…",
+      stopped: "Detenido",
     },
   },
   releaseStreams: {

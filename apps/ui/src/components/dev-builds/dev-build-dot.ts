@@ -5,4 +5,5 @@ export const devBuildDotTones = StyleSheet.create((theme) => ({
   stale: { backgroundColor: theme.colors.statusDotWarning },
   busy: { backgroundColor: theme.colors.statusDotRunning },
   starting: { backgroundColor: theme.colors.foregroundMuted },
+  stopped: { backgroundColor: theme.colors.foregroundMuted },
 }));

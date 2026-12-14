@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const zhCN: TranslationResources = {
   devBar: {
-    title: "开发构建",
-    launch: "启动开发构建",
-    launching: "正在启动开发构建…",
-    launchHint: "在独立端口上运行此工作树的守护进程和 Web 应用",
     others: "其他开发构建",
     openNamed: "打开 {{name}}",
     stopNamed: "停止 {{name}}",
@@ -19,6 +15,8 @@ export const zhCN: TranslationResources = {
     restartWeb: "清除缓存后重启",
     openWeb: "打开",
     stop: "停止开发构建",
+    startIn: "在 {{name}} 中启动",
+    noCheckouts: "此主机上没有 {{brandName}} 源码检出。将仓库添加为项目即可在此启动。",
     lastError: "上次构建失败：{{error}}",
     behindMain_one: "落后 main {{count}} 个提交",
     behindMain_other: "落后 main {{count}} 个提交",
@@ -27,6 +25,7 @@ export const zhCN: TranslationResources = {
       stale: "已过时",
       busy: "正在构建…",
       starting: "正在启动…",
+      stopped: "已停止",
     },
   },
   releaseStreams: {

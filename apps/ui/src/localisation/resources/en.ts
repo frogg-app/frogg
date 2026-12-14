@@ -2,10 +2,6 @@ import { projectImportCopies } from "./project-import";
 import { pluginsCopies } from "./plugins";
 export const en = {
   devBar: {
-    title: "Dev build",
-    launch: "Launch dev build",
-    launching: "Launching dev build…",
-    launchHint: "Runs this worktree's daemon and web app on their own ports",
     others: "Other dev builds",
     openNamed: "Open {{name}}",
     stopNamed: "Stop {{name}}",
@@ -17,6 +13,9 @@ export const en = {
     restartWeb: "Restart with a clear cache",
     openWeb: "Open",
     stop: "Stop dev build",
+    startIn: "Start in {{name}}",
+    noCheckouts:
+      "No {{brandName}} source checkout on this host. Add the repo as a project to start one here.",
     lastError: "Last rebuild failed: {{error}}",
     behindMain_one: "{{count}} commit behind main",
     behindMain_other: "{{count}} commits behind main",
@@ -25,6 +24,7 @@ export const en = {
       stale: "Out of date",
       busy: "Rebuilding…",
       starting: "Starting…",
+      stopped: "Stopped",
     },
   },
   releaseStreams: {

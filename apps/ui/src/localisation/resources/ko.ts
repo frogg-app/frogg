@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const ko: TranslationResources = {
   devBar: {
-    title: "개발 빌드",
-    launch: "개발 빌드 실행",
-    launching: "개발 빌드 실행 중…",
-    launchHint: "이 워크트리의 데몬과 웹 앱을 자체 포트에서 실행합니다",
     others: "다른 개발 빌드",
     openNamed: "{{name}} 열기",
     stopNamed: "{{name}} 중지",
@@ -19,6 +15,9 @@ export const ko: TranslationResources = {
     restartWeb: "캐시를 지우고 재시작",
     openWeb: "열기",
     stop: "개발 빌드 중지",
+    startIn: "{{name}}에서 시작",
+    noCheckouts:
+      "이 호스트에 {{brandName}} 소스 체크아웃이 없습니다. 여기서 시작하려면 저장소를 프로젝트로 추가하세요.",
     lastError: "마지막 빌드 실패: {{error}}",
     behindMain_one: "main보다 커밋 {{count}}개 뒤처짐",
     behindMain_other: "main보다 커밋 {{count}}개 뒤처짐",
@@ -27,6 +26,7 @@ export const ko: TranslationResources = {
       stale: "오래됨",
       busy: "빌드 중…",
       starting: "시작 중…",
+      stopped: "중지됨",
     },
   },
   releaseStreams: {

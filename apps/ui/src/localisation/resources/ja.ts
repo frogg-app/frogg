@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const ja: TranslationResources = {
   devBar: {
-    title: "開発ビルド",
-    launch: "開発ビルドを起動",
-    launching: "開発ビルドを起動中…",
-    launchHint: "このワークツリーのデーモンと Web アプリを専用ポートで実行します",
     others: "その他の開発ビルド",
     openNamed: "{{name}} を開く",
     stopNamed: "{{name}} を停止",
@@ -19,6 +15,9 @@ export const ja: TranslationResources = {
     restartWeb: "キャッシュを消して再起動",
     openWeb: "開く",
     stop: "開発ビルドを停止",
+    startIn: "{{name}} で起動",
+    noCheckouts:
+      "このホストに {{brandName}} のソースのチェックアウトがありません。ここで起動するにはリポジトリをプロジェクトとして追加してください。",
     lastError: "前回のビルドに失敗しました: {{error}}",
     behindMain_one: "main より {{count}} コミット遅れています",
     behindMain_other: "main より {{count}} コミット遅れています",
@@ -27,6 +26,7 @@ export const ja: TranslationResources = {
       stale: "古くなっています",
       busy: "ビルド中…",
       starting: "起動中…",
+      stopped: "停止中",
     },
   },
   releaseStreams: {
