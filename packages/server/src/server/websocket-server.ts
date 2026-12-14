@@ -2187,6 +2187,8 @@ export class VoiceAssistantWebSocketServer {
         agentCleanCut: true,
         // COMPAT(agentCleanCutSummariser): added in v1.6.9, remove after 2027-10-26.
         agentCleanCutSummariser: true,
+        // COMPAT(agentShellEscape): added in v1.6.15, remove after 2027-11-02.
+        agentShellEscape: true,
         // COMPAT(plugins): added in v1.6.2, remove gate after 2027-09-27.
         ...this.pluginFeatureFlags(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.

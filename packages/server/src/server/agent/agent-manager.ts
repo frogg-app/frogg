@@ -3,6 +3,13 @@ import { resolveAgentCliEnv } from "./agent-cli-env.js";
 import { AgentTurnFailedError } from "./provider-account-failure.js";
 import { addTurnUsage } from "./usage-totals.js";
 import { randomUUID } from "node:crypto";
+import {
+  emitShellEscapeRefusal,
+  parseShellEscape,
+  prependShellContext,
+  shellEscape,
+  shellEscapeRefusal,
+} from "./shell-escape.js";
 import type { SkillLaunchPolicy } from "../skills/catalog.js";
 import { withBrandEnvAliases } from "../frogg-env.js";
 import { resolve } from "node:path";
@@ -890,6 +897,8 @@ export class AgentManager {
   private readonly providerEnabled = new Map<AgentProvider, boolean>();
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
+  /** Output of `!cmd` runs not yet handed to the model; it rides along with the next turn. */
+  private readonly pendingShellContext = new Map<string, string[]>();
   private readonly timelineStore = new InMemoryAgentTimelineStore();
   private readonly providerSubagents = new ProviderSubagentStore();
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
@@ -2756,10 +2765,21 @@ export class AgentManager {
    * accepted the prompt as a side-effect command (e.g. /goal pause). Events
    * emitted by the handler flow through dispatchStream so they persist and
    * broadcast like normal timeline events.
+   *
+   * A `!cmd` prompt runs as a shell command only with `allowShellEscape`, which callers set for
+   * the user's own input from a client that may open a terminal; see shell-escape.ts.
    */
-  tryRunOutOfBand(agentId: string, prompt: AgentPromptInput, options?: AgentRunOptions): boolean {
+  tryRunOutOfBand(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+    outOfBand?: { allowShellEscape?: boolean },
+  ): boolean {
     const agent = this.requireSessionAgent(agentId);
-    const handler = agent.session.tryHandleOutOfBand?.(prompt);
+    const shellCommand = outOfBand?.allowShellEscape ? parseShellEscape(prompt) : null;
+    const handler = shellCommand
+      ? this.shellEscapeHandler(agent, shellCommand)
+      : agent.session.tryHandleOutOfBand?.(prompt);
     if (!handler) {
       return false;
     }
@@ -2798,6 +2818,46 @@ export class AgentManager {
       }
     })();
     return true;
+  }
+
+  /** `!cmd`: runs on the daemon for every provider, since none takes Claude Code's bash mode. */
+  private shellEscapeHandler(
+    agent: ActiveManagedAgent,
+    command: string,
+  ): {
+    run: (ctx: { emit: (event: AgentStreamEvent) => void }) => Promise<void>;
+  } {
+    const refusal = shellEscapeRefusal({
+      modeId: agent.currentModeId,
+      chat: isChatCwd(this.chatsRoot, agent.cwd),
+    });
+    return {
+      run: async ({ emit }) => {
+        if (refusal) {
+          emitShellEscapeRefusal(
+            { command, cwd: agent.cwd, provider: agent.provider, emit },
+            refusal,
+          );
+          return;
+        }
+        const context = await shellEscape({
+          command,
+          cwd: agent.cwd,
+          provider: agent.provider,
+          emit,
+        });
+        const pending = this.pendingShellContext.get(agent.id) ?? [];
+        this.pendingShellContext.set(agent.id, [...pending, context]);
+      },
+    };
+  }
+
+  /** The prompt with any pending `!cmd` output ahead of it; the output is then handed over. */
+  private takeShellContext(agentId: string, prompt: AgentPromptInput): AgentPromptInput {
+    const pending = this.pendingShellContext.get(agentId);
+    if (!pending?.length) return prompt;
+    this.pendingShellContext.delete(agentId);
+    return prependShellContext(prompt, pending);
   }
 
   async appendTimelineItem(
@@ -2846,7 +2906,7 @@ export class AgentManager {
     try {
       const claim = this.recordPromptUploads(agentId, prompt);
       if (claim) await claim;
-      const result = await agent.session.startTurn(prompt, options);
+      const result = await agent.session.startTurn(this.takeShellContext(agentId, prompt), options);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }

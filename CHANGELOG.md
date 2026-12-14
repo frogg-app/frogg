@@ -10,6 +10,11 @@
   registering a project (`registerProject: false`); a host too old for that says to update it.
   This replaces Search for directory and New directory.
 
+- **`!command` in the composer.** A message starting with `!` runs as a shell command on the host
+  in the agent's folder, shows as a shell tool call, and its output goes to the agent with the
+  next message, as in Claude Code's bash mode. Needs a device that may open a terminal; refused in
+  plan and read-only modes and in chats; never run for messages from other agents, schedules or
+  plugins. Advertised as `server_info.features.agentShellEscape`.
 - **Plugin API v2.** A strict superset of v1 for plugins that bridge Frogg to chat and office
   tools. It adds agent timelines with a resume cursor (and the item on every timeline event),
   attention events that follow push suppression, diff stats, providers, model, branch, PR and usage

@@ -8809,6 +8809,21 @@ export class Session {
     }
   }
 
+  /**
+   * A `!cmd` from this client runs on the host, so it needs what opening a terminal needs, and
+   * only the user's own message qualifies: never one another agent sends through this client.
+   */
+  private mayRunShellEscape(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+  ): boolean {
+    if (msg.senderAgentId !== undefined || this.terminalManager === null) return false;
+    return this.authorization.allowsInbound({
+      type: "create_terminal_request",
+      cwd: "",
+      requestId: msg.requestId,
+    });
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -8859,6 +8874,8 @@ export class Session {
           // Only the user's own message answers the user's pending question or approval;
           // sendPromptToAgent ignores this for a message from another agent.
           clearPendingPermissions: true,
+          // `!cmd` runs a shell command: only for a client that may open a terminal itself.
+          allowShellEscape: this.mayRunShellEscape(msg),
           ...(msg.senderAgentId !== undefined ? { senderAgentId: msg.senderAgentId } : {}),
           logger: this.sessionLogger,
         });

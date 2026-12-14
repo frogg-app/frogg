@@ -348,6 +348,10 @@ export const es: TranslationResources = {
       warning: "Caché caducada: enviar vuelve a cobrar {{tokens}} tokens de entrada",
       warningUnknown: "Caché caducada: enviar reenvía toda la conversación",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "Comando de shell: se ejecuta en {{cwd}} y la salida llega al agente con tu próximo mensaje",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

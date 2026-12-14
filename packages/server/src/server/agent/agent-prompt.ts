@@ -45,6 +45,11 @@ export interface StartAgentRunOptions {
    * gone away, or given up on its request, must not have the message arrive later.
    */
   signal?: AbortSignal;
+  /**
+   * Run a `!cmd` prompt as a shell command (see shell-escape.ts). Set only for the user's own
+   * input from a client allowed to open a terminal; any other prompt starting with `!` is text.
+   */
+  allowShellEscape?: boolean;
 }
 
 /** The running turn could not take the message and the sender asked not to wait. */
@@ -243,7 +248,11 @@ export async function startAgentRun(
   // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
-  if (agentManager.tryRunOutOfBand(agentId, prompt, options?.runOptions)) {
+  if (
+    agentManager.tryRunOutOfBand(agentId, prompt, options?.runOptions, {
+      allowShellEscape: options?.allowShellEscape === true,
+    })
+  ) {
     return { disposition: "out_of_band" };
   }
   if (options?.activeTurnBehavior === "steer" && options.whenSteerRefused) {
@@ -368,6 +377,8 @@ export interface SendPromptToAgentParams {
    * set: only the user may answer the user's pending question or approval.
    */
   clearPendingPermissions?: boolean;
+  /** See {@link StartAgentRunOptions.allowShellEscape}. Ignored when `senderAgentId` is set. */
+  allowShellEscape?: boolean;
   /**
    * The agent that sent this prompt, when another agent sent it. The prompt is then framed as
    * that agent's message (see agent-message-envelope.ts) and never reaches the model as user
@@ -529,6 +540,7 @@ export async function sendPromptToAgent(
     ...(params.signal ? { signal: params.signal } : {}),
     clearPendingPermissions:
       params.senderAgentId === undefined ? params.clearPendingPermissions : false,
+    allowShellEscape: params.senderAgentId === undefined && params.allowShellEscape === true,
     runOptions,
   });
 }

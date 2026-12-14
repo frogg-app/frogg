@@ -5856,6 +5856,45 @@ describe("session device roles", () => {
     expect(messages).toEqual(streamedInput.map((msg, index) => denied(`t-${index + 1}`, msg.type)));
   });
 
+  test("a !cmd runs as a shell command only for a client that may open a terminal", async () => {
+    const terminalManager = {
+      subscribeTerminalsChanged: vi.fn(() => () => {}),
+      subscribeTerminalWorkspaceContributionChanged: vi.fn(() => () => {}),
+    } as unknown as SessionOptions["terminalManager"];
+    const message = {
+      type: "send_agent_message_request",
+      requestId: "s-1",
+      agentId: "agent-1",
+      text: "!ls",
+    } as Extract<SessionInboundMessage, { type: "send_agent_message_request" }>;
+    const mayRun = (session: Session, msg = message) =>
+      asSessionInternalsHelper<{
+        mayRunShellEscape: (m: typeof message) => boolean;
+      }>(session).mayRunShellEscape(msg);
+
+    const operator = createSessionForTest({
+      role: "operator",
+      terminalManager,
+    });
+    expect(mayRun(operator)).toBe(true);
+    // Another agent's message is never run, whoever relays it.
+    expect(mayRun(operator, { ...message, senderAgentId: "agent-2" })).toBe(false);
+    operator.setRole("viewer");
+    expect(mayRun(operator)).toBe(false);
+    await operator.cleanup();
+
+    const readOnly = createSessionForTest({
+      permissions: ["workspace.read"],
+      terminalManager,
+    });
+    expect(mayRun(readOnly)).toBe(false);
+    await readOnly.cleanup();
+
+    const noTerminals = createSessionForTest({});
+    expect(mayRun(noTerminals)).toBe(false);
+    await noTerminals.cleanup();
+  });
+
   test("a viewer's terminal stdin never reaches the terminal controller", async () => {
     const session = createSessionForTest({ role: "viewer" });
     const controller = asSessionInternalsHelper<{

@@ -341,6 +341,10 @@ export const zhCN: TranslationResources = {
       warning: "缓存已过期：发送将重新计费 {{tokens}} 个输入 token",
       warningUnknown: "缓存已过期：发送将重新发送整个对话",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "Shell 命令：在 {{cwd}} 中运行，输出会随你的下一条消息发送给智能体",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

@@ -346,6 +346,10 @@ export const ru: TranslationResources = {
       warning: "Кэш истёк: отправка снова оплатит {{tokens}} входных токенов",
       warningUnknown: "Кэш истёк: отправка заново отправит весь разговор",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "Команда оболочки: выполняется в {{cwd}}, а вывод уходит агенту вместе со следующим сообщением",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

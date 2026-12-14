@@ -222,6 +222,8 @@ export interface MessageInputProps {
   presenceWarning?: PresenceWarning | null;
   /** Who else is here, pinned at the top inside the input box. */
   presenceSlot?: React.ReactNode;
+  /** An in-flow note above the text, such as where a `!cmd` runs. Hidden while offline. */
+  noticeSlot?: React.ReactNode;
   /** Command issued when application state must replace native-owned text. */
   textReplacement: TextReplacement;
   /** Replaces the submit icon with this label, still inside the composer's own toolbar row. */
@@ -1215,6 +1217,7 @@ interface ResolvedMessageInputProps {
   cleanCutReady: boolean;
   presenceWarning: PresenceWarning | null;
   presenceSlot: React.ReactNode;
+  noticeSlot: React.ReactNode;
   textReplacement: TextReplacement;
   submitLabel: string | undefined;
 }
@@ -1276,6 +1279,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     // resolving it here keeps the render paths from combining the two.
     presenceWarning: props.offline ? null : (props.presenceWarning ?? null),
     presenceSlot: props.offline ? null : props.presenceSlot,
+    noticeSlot: props.offline ? null : props.noticeSlot,
     textReplacement: props.textReplacement,
     submitLabel: props.submitLabel,
   };
@@ -1451,6 +1455,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       cleanCutReady,
       presenceWarning,
       presenceSlot,
+      noticeSlot,
       textReplacement,
       submitLabel: submitLabelProp,
     } = resolveMessageInputProps(props);
@@ -2133,6 +2138,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             cleanCutStartedAt={cleanCutStartedAt}
             cleanCutReady={cleanCutReady}
           />
+          {noticeSlot}
           {attachmentSlot}
           {/* Text input */}
           <RenderProfile id="ComposerTextSurface">

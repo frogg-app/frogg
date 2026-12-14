@@ -103,6 +103,7 @@ import {
 import type { AgentUsage, AgentUsageTotals } from "@frogg/protocol/agent-types";
 import { sessionFiguresOf, type SessionFigures } from "@/usage-meter/session-figures";
 import { resolveStaleContextWarning, type StaleContextWarning } from "@/composer/stale-context";
+import { isShellEscapeDraft, ShellEscapeNotice } from "@/composer/shell-escape-notice";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useCleanCut } from "@/composer/clean-cut";
 import { useComposerPresenceWarning } from "@/presence/composer-presence";
@@ -1338,6 +1339,20 @@ function ComposerContentImpl({
   });
   const setSelectedAttachments = onChangeAttachments;
   const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
+  // COMPAT(agentShellEscape): added in v1.6.15.
+  const supportsShellEscape = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.agentShellEscape === true,
+  );
+  const shellEscapeNotice = useMemo(
+    () =>
+      supportsShellEscape &&
+      inputMode === "chat" &&
+      cwd.trim().length > 0 &&
+      isShellEscapeDraft(userInput, selectedAttachments.length) ? (
+        <ShellEscapeNotice cwd={cwd} />
+      ) : null,
+    [cwd, inputMode, selectedAttachments.length, supportsShellEscape, userInput],
+  );
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
   );
@@ -2551,6 +2566,7 @@ function ComposerContentImpl({
                   cleanCutReady={cleanCut.ready}
                   presenceWarning={presenceWarning}
                   presenceSlot={presenceSlot}
+                  noticeSlot={shellEscapeNotice}
                   attachmentSlot={attachmentTray}
                   inputMode={inputMode}
                   readOnly={readOnly}

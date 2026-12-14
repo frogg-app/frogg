@@ -345,6 +345,10 @@ export const ko: TranslationResources = {
       warning: "캐시 만료: 전송하면 입력 토큰 {{tokens}}개가 다시 청구됩니다",
       warningUnknown: "캐시 만료: 전송하면 대화 전체가 다시 전송됩니다",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "셸 명령: {{cwd}}에서 실행되며, 출력은 다음 메시지와 함께 에이전트에 전달됩니다",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

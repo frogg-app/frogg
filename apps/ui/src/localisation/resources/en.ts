@@ -345,6 +345,10 @@ export const en = {
       warning: "Cache expired: sending re-bills {{tokens}} input tokens",
       warningUnknown: "Cache expired: sending re-sends the whole conversation",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "Shell command: runs in {{cwd}}, and the output goes to the agent with your next message",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

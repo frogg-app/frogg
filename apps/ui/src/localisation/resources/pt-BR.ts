@@ -347,6 +347,10 @@ export const ptBR: TranslationResources = {
       warning: "Cache expirado: enviar recobra {{tokens}} tokens de entrada",
       warningUnknown: "Cache expirado: enviar reenvia toda a conversa",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "Comando de shell: roda em {{cwd}}, e a saída vai para o agente com sua próxima mensagem",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

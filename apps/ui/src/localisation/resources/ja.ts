@@ -346,6 +346,10 @@ export const ja: TranslationResources = {
       warning: "キャッシュ期限切れ: 送信すると入力 {{tokens}} トークンが再課金されます",
       warningUnknown: "キャッシュ期限切れ: 送信すると会話全体が再送されます",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "シェルコマンド: {{cwd}} で実行され、出力は次のメッセージと一緒にエージェントへ送られます",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

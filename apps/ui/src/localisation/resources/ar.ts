@@ -345,6 +345,10 @@ export const ar: TranslationResources = {
       warning: "انتهت صلاحية التخزين المؤقت: الإرسال يعيد احتساب {{tokens}} من رموز الإدخال",
       warningUnknown: "انتهت صلاحية التخزين المؤقت: الإرسال يعيد إرسال المحادثة كاملة",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "أمر صدفة: يُنفَّذ في {{cwd}}، ويُرسَل الناتج إلى الوكيل مع رسالتك التالية",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {

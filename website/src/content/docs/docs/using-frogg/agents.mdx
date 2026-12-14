@@ -61,6 +61,19 @@ Default send**.
 If another device is on the same agent, the composer says so and outlines itself in amber.
 It stays usable; see [shared sessions](/docs/using-frogg/shared-sessions/).
 
+## Run a shell command
+
+A message that starts with `!`, such as `!git status`, runs as a shell command on the host in
+the agent's folder, as Claude Code's bash mode does. It shows in the timeline as a shell tool
+call without starting a turn, and its output goes to the agent with your next message. The
+composer says where the command runs while you type one. Commands stop after two minutes and the
+last 30,000 characters of output are kept. This works with every provider and needs a daemon
+that supports it.
+
+Only a device that may open a terminal on the host can run one. Agents in plan or read-only mode,
+and chats, refuse it, and a `!` message from another agent, a schedule or a plugin is sent as
+plain text.
+
 ## The timeline
 
 The timeline shows messages, tool calls (reads, edits, shell commands), diffs, permission

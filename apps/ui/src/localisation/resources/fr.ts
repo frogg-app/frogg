@@ -349,6 +349,10 @@ export const fr: TranslationResources = {
       warning: "Cache expiré : l'envoi refacture {{tokens}} jetons d'entrée",
       warningUnknown: "Cache expiré : l'envoi renvoie toute la conversation",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "Commande shell : s'exécute dans {{cwd}}, et la sortie part à l'agent avec votre prochain message",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       failure: {
