@@ -133,6 +133,8 @@ export interface AppSettings {
   sessionReadMode: SessionReadMode;
   /** In automatic mode, how long a session must stay in view before it counts as read. */
   sessionReadDelaySeconds: number;
+  /** Whether the left rail stays expanded in flow instead of opening on hover. */
+  railPinned: boolean;
 }
 
 export type AppSettingsUpdate =
@@ -206,6 +208,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   usageMeters: DEFAULT_USAGE_METER_PREFERENCES,
   sessionReadMode: "automatic",
   sessionReadDelaySeconds: DEFAULT_SESSION_READ_DELAY_SECONDS,
+  railPinned: false,
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -377,6 +380,7 @@ const StoredAppSettingsSchema = z
       .min(0)
       .max(MAX_SESSION_READ_DELAY_SECONDS)
       .catch(DEFAULT_SESSION_READ_DELAY_SECONDS),
+    railPinned: z.boolean().catch(false),
     // COMPAT(explorerSidebarRouting): replaced by source-specific side-pane preferences in v0.6.
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.

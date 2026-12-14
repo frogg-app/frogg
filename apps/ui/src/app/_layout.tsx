@@ -43,6 +43,7 @@ import { PluginCommandCenterActions } from "@/plugins/command-center-actions";
 import { PluginEventsHost } from "@/plugins/events-host";
 import { ClientPluginRuntimeHost } from "@/plugins/client-runtime/runtime-host";
 import { PluginsModalHost } from "@/plugins/plugins-modal";
+import { AppRail } from "@/app-rail/app-rail";
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/menu-header";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
@@ -627,11 +628,19 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     </View>
   );
 
-  const content = isCompactLayout ? (
-    <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>
-  ) : (
-    surface
-  );
+  // Frogg Next's left rail sits outside the window chrome, at the far left; phones have none.
+  const showRail = !isCompactLayout && chromeEnabled && !isWorkspaceFocusModeEnabled;
+  let content: ReactNode = surface;
+  if (isCompactLayout) {
+    content = <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>;
+  } else if (showRail) {
+    content = (
+      <View style={layoutStyles.railRow}>
+        <AppRail />
+        {surface}
+      </View>
+    );
+  }
 
   return <CommandCenterProvider>{content}</CommandCenterProvider>;
 }
@@ -987,6 +996,11 @@ export default function RootLayout() {
 }
 
 const layoutStyles = StyleSheet.create((theme) => ({
+  railRow: {
+    flex: 1,
+    flexDirection: "row",
+    backgroundColor: theme.colors.surface0,
+  },
   surfaceFill: {
     flex: 1,
     backgroundColor: theme.colors.surface0,
