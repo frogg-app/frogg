@@ -10,6 +10,7 @@ import {
   daemonAssetName,
   parseTarget,
 } from "./build-daemon-bundle.mjs";
+import { loadBrand } from "../dev/branding/load.cjs";
 import { nodeArchiveName, nodeBinaryPath } from "./daemon-bundle-node-runtime.mjs";
 import { createZipFromDirectory, extractZipStripped, findSymlinks } from "./daemon-bundle-zip.mjs";
 
@@ -46,7 +47,10 @@ test("daemon assets use platform-first public names", () => {
 test("Windows launcher keeps the CLI launch contract", () => {
   const lines = WINDOWS_LAUNCHER.split("\r\n");
   assert.equal(lines[0], "@echo off");
-  assert.ok(lines.includes('if not defined FROGG_NODE_ENV set "FROGG_NODE_ENV=production"'));
+  const prefix = loadBrand().envPrefix;
+  assert.ok(
+    lines.includes(`if not defined ${prefix}_NODE_ENV set "${prefix}_NODE_ENV=production"`),
+  );
   const exec = lines.find((line) => line.includes("node.exe"));
   assert.ok(exec, "launcher runs node.exe");
   assert.match(exec, /--disable-warning=DEP0040/);
@@ -82,7 +86,6 @@ test("zip helpers round-trip a tree and refuse symlinks", async () => {
 
 test("daemon archives preserve their internal layout and publish owned legacy aliases", async () => {
   const { packBundle } = await import("./build-daemon-bundle.mjs");
-  const { loadBrand } = await import("../dev/branding/load.cjs");
   const { readdir } = await import("node:fs/promises");
   const brand = loadBrand();
   const dir = await mkdtemp(path.join(os.tmpdir(), "brand-daemon-alias-"));

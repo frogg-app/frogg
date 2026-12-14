@@ -5,6 +5,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { loadBrand } from "../dev/branding/load.cjs";
 
 function validate(options) {
   if (!options.serial?.trim() || !options.apk?.trim()) {
@@ -31,12 +32,13 @@ export function isAppForeground(activity, appId) {
 /** Two cold launches verify that the packaged app stays alive and foreground without Metro. */
 export async function smokeAndroidApk(options, dependencies = {}) {
   const config = {
-    appId: "app.frogg.frogg",
     seconds: 30,
     adb: "adb",
     outDir: "dist/android-startup-smoke",
     ...options,
   };
+  // The installed app is the brand's; loading the brand prepares it, so only when needed.
+  config.appId ??= (dependencies.loadBrand ?? loadBrand)().applicationId;
   validate(config);
   const run = dependencies.spawn ?? spawnSync;
   const wait = dependencies.sleep ?? sleep;
@@ -145,7 +147,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     options: {
       serial: { type: "string" },
       apk: { type: "string" },
-      "app-id": { type: "string", default: "app.frogg.frogg" },
+      "app-id": { type: "string" },
       adb: { type: "string", default: "adb" },
       "out-dir": { type: "string", default: "dist/android-startup-smoke" },
       seconds: { type: "string", default: "30" },
@@ -154,7 +156,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   if (values.help) {
     console.log(
-      "Usage: node scripts/release/smoke-android-apk.mjs --serial DEVICE --apk FILE [--app-id ID] [--adb PATH] [--out-dir DIR] [--seconds 30]",
+      "Usage: node scripts/release/smoke-android-apk.mjs --serial DEVICE --apk FILE [--app-id ID (default: the brand's applicationId)] [--adb PATH] [--out-dir DIR] [--seconds 30]",
     );
   } else {
     try {

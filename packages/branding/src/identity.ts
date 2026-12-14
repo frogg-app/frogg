@@ -52,3 +52,18 @@ export function brandEnv(
 export function storageKey(brand: Brand, key: string): string {
   return `${brand.storagePrefix}${key}`;
 }
+
+/**
+ * The GitLab read token for a private release project (`<PREFIX>_RELEASES_TOKEN`). Every channel
+ * reads the same project, so a beta build falls back to the stable channel's name: one
+ * machine-wide `ACME_RELEASES_TOKEN` serves both. The value is a secret; never log it.
+ */
+export function releasesToken(
+  brand: Brand,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  const own = brandEnv(brand, env, "RELEASES_TOKEN");
+  if (own || brand.channel !== "beta") return own;
+  const stable = brand.channels.stable.envPrefix.replace(/_+$/, "");
+  return env[`${stable}_RELEASES_TOKEN`]?.trim() || undefined;
+}

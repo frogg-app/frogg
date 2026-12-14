@@ -9,7 +9,7 @@
 #   scripts/release/build-docker.sh --platform linux/arm64
 #
 # Environment:
-#   FROGG_IMAGE_REPO   image repository (default: froggapp/frogg)
+#   FROGG_IMAGE_REPO   image repository (default: the brand's distribution.dockerImage)
 #   FROGG_PLATFORMS    platforms for --push builds (default: linux/amd64,linux/arm64)
 set -euo pipefail
 

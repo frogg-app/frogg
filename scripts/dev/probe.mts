@@ -26,6 +26,7 @@ Steps
   click <sel>                 click (waits 300ms after)
   hover <sel> | park          pointer over an element | pointer to the corner
   press <key>                 keyboard, e.g. Control+E
+  type <text>                 type into the focused element, key by key (click it first)
   wait <ms> | waitfor <sel>
   viewport <w>x<h>
   drag <sel> <dx> [dy] [hold] drag from an element's centre; "hold" keeps the button down
@@ -162,6 +163,9 @@ async function main(): Promise<void> {
           break;
         case "press":
           await page.keyboard.press(args[0]!);
+          break;
+        case "type":
+          await page.keyboard.type(rest, { delay: 20 });
           break;
         case "wait":
           await page.waitForTimeout(Number(args[0]));

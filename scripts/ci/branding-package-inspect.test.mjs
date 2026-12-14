@@ -39,8 +39,13 @@ test("macOS inspection accepts stable bundle names and rejects missing executabl
       '#!/usr/bin/env bash\ncase "$2" in CFBundleExecutable) echo acme ;; CFBundleIdentifier) echo "${TEST_APP_ID:-com.acme.studio}" ;; *) exit 1 ;; esac\n',
       { mode: 0o755 },
     );
+    const {
+      FROGG_EXPECTED_BRAND_ID: _expected,
+      FROGG_BRAND_REQUIRED: _required,
+      ...ambient
+    } = process.env;
     const env = {
-      ...process.env,
+      ...ambient,
       PATH: `${cwd}/bin:${process.env.PATH}`,
     };
     const args = [
@@ -57,6 +62,22 @@ test("macOS inspection accepts stable bundle names and rejects missing executabl
     }
     assert.match(run().toString(), /verified/);
     assert.throws(() => run({ TEST_APP_ID: "wrong.identity" }));
+    // A release knows the brand it expects; the generated brand alone cannot catch a stock build.
+    assert.match(run({ FROGG_EXPECTED_BRAND_ID: "acme" }).toString(), /verified/);
+    assert.throws(
+      () => run({ FROGG_EXPECTED_BRAND_ID: "other-brand" }),
+      /packaged brand is the release's brand/,
+    );
+    writeFileSync(
+      path.join(cwd, "scripts/dev/branding/load.cjs"),
+      'exports.loadBrand = () => ({id:"frogg", applicationId:"com.acme.studio", artifactPrefix:"acme", name:"Frogg"});',
+    );
+    writeFileSync(
+      path.join(contents, "Resources/brand.json"),
+      JSON.stringify({ id: "frogg", applicationId: "com.acme.studio" }),
+    );
+    assert.match(run().toString(), /verified/);
+    assert.throws(() => run({ FROGG_BRAND_REQUIRED: "1" }), /must not package stock Frogg/);
     rmSync(path.join(contents, "MacOS/acme"));
     assert.throws(() => run(), /selected desktop executable was produced/);
   } finally {

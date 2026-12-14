@@ -27,8 +27,24 @@ export function resolveChannel(value?: string): ReleaseChannel {
   return selected as ReleaseChannel;
 }
 
+/**
+ * The brand directory to build: the argument, else FROGG_BRAND_DIR, else stock Frogg for
+ * development. Release builds set FROGG_BRAND_REQUIRED=1, which turns a missing selection into
+ * an error instead of a silent stock-Frogg build.
+ */
+export function selectBrandDirectory(directory?: string, env = process.env): string {
+  const chosen = directory ?? env.FROGG_BRAND_DIR;
+  if (!chosen?.trim() && ["1", "true"].includes(env.FROGG_BRAND_REQUIRED?.trim() ?? "")) {
+    throw new Error(
+      "FROGG_BRAND_REQUIRED is set but no brand was selected; set FROGG_BRAND_DIR " +
+        "(for example brands/acme). Refusing to fall back to stock Frogg.",
+    );
+  }
+  return chosen ?? "brands/frogg";
+}
+
 export function resolveBrand(directory?: string, channelOption?: string) {
-  const selected = path.resolve(root, directory ?? process.env.FROGG_BRAND_DIR ?? "brands/frogg");
+  const selected = path.resolve(root, selectBrandDirectory(directory));
   const manifest = BrandManifestSchema.parse(
     JSON.parse(readFileSync(path.join(selected, "brand.json"), "utf8")),
   );

@@ -8,6 +8,7 @@ import {
   writeFileSync,
   readFileSync,
   existsSync,
+  statSync,
   rmSync,
   symlinkSync,
 } from "node:fs";
@@ -120,9 +121,15 @@ test("the native installer listens on every network interface and starts without
   f.env.PATH = `${shimDir}:/usr/bin:/bin`;
   const service = await daemonFixture(t);
   f.env.FROGG_LISTEN = `0.0.0.0:${service.port}`;
+  f.env.FROGG_RELEASES_TOKEN = "glpat-test-read";
   const { stdout: output } = await promisify(execFile)("bash", [installer], { env: f.env });
-  const unit = readFileSync(path.join(f.home, ".config/systemd/user/frogg-daemon.service"), "utf8");
+  const unitFile = path.join(f.home, ".config/systemd/user/frogg-daemon.service");
+  const unit = readFileSync(unitFile, "utf8");
   assert.ok(unit.includes(`Environment=FROGG_LISTEN=0.0.0.0:${service.port}`));
+  // The release token rides into the service, which only this user can read, and is never logged.
+  assert.ok(unit.includes('Environment="FROGG_RELEASES_TOKEN=glpat-test-read"'));
+  assert.equal(statSync(unitFile).mode & 0o777, 0o600);
+  assert.ok(!output.includes("glpat-test-read"));
   const addresses = Object.values(networkInterfaces())
     .flat()
     .filter((entry) => !entry.internal && entry.family === "IPv4");
@@ -165,7 +172,9 @@ for (const [version, health, expected] of [
     const service = await daemonFixture(t, version, health);
     const f = fixture(t, "bash", {
       FROGG_NO_SERVICE: "0",
-      FROGG_HEALTH_TIMEOUT: "0.1",
+      // The installer's per-request timeout is the time left, so on a slow or busy runner a 0.1s
+      // budget runs out on the first request and the message becomes "timed out".
+      FROGG_HEALTH_TIMEOUT: "2",
       FROGG_LISTEN: `0.0.0.0:${service.port}`,
     });
     const shimDir = path.join(f.home, "shim");

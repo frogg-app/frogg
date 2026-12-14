@@ -111,8 +111,8 @@ while [ -L "$self" ]; do
   esac
 done
 root="$(cd "$(dirname "$self")/.." && pwd)"
-FROGG_NODE_ENV="\${FROGG_NODE_ENV:-production}"
-export FROGG_NODE_ENV
+${brand.envPrefix}_NODE_ENV="\${${brand.envPrefix}_NODE_ENV:-production}"
+export ${brand.envPrefix}_NODE_ENV
 exec "$root/node/bin/node" --disable-warning=DEP0040 "$root/daemon/apps/cli/dist/index.js" "$@"
 `;
 
@@ -123,7 +123,7 @@ export const WINDOWS_LAUNCHER = [
   "@echo off",
   "setlocal",
   'set "FROGG_ROOT=%~dp0.."',
-  'if not defined FROGG_NODE_ENV set "FROGG_NODE_ENV=production"',
+  `if not defined ${brand.envPrefix}_NODE_ENV set "${brand.envPrefix}_NODE_ENV=production"`,
   '"%FROGG_ROOT%\\node\\node.exe" --disable-warning=DEP0040 "%FROGG_ROOT%\\daemon\\apps\\cli\\dist\\index.js" %*',
   "",
 ].join("\r\n");
