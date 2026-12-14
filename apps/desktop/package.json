@@ -1,6 +1,6 @@
 {
   "name": "@frogg/desktop",
-  "version": "1.6.15-beta.0",
+  "version": "1.6.15-beta.1",
   "private": true,
   "description": "Electron desktop shell; electron-builder.cjs sets the brand's package metadata",
   "license": "Apache-2.0",
