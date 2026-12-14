@@ -78,9 +78,6 @@ const lanIp =
   Object.values(os.networkInterfaces())
     .flat()
     .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address ?? "127.0.0.1";
-// dev:live always runs on the machine the user browses from, so it advertises loopback; the
-// preview is opened from other machines. Both still listen on every interface.
-const advertisedHost = live ? "127.0.0.1" : lanIp;
 // Per checkout, so an app holding several dev builds as hosts keeps them apart.
 const serverId = live
   ? `srv_live_${createHash("sha256").update(root).digest("hex").slice(0, 10)}`
@@ -214,7 +211,7 @@ function startWeb(clearCache = false): void {
     {
       BROWSER: "none",
       APP_VARIANT: "development",
-      EXPO_PUBLIC_LOCAL_DAEMON: `${advertisedHost}:${daemonPort}`,
+      EXPO_PUBLIC_LOCAL_DAEMON: `${lanIp}:${daemonPort}`,
       EXPO_PUBLIC_FROGG_DEV_BUILD_LABEL: live ? currentBranch() : "preview",
     },
     path.join(root, "apps/ui"),
@@ -764,9 +761,9 @@ async function main(): Promise<void> {
   await fetch(`http://127.0.0.1:${webPort}`).catch(() => undefined);
 
   const state = {
-    webUrl: `http://${advertisedHost}:${webPort}`,
+    webUrl: `http://${lanIp}:${webPort}`,
     localWebUrl: `http://127.0.0.1:${webPort}`,
-    daemonEndpoint: `${advertisedHost}:${daemonPort}`,
+    daemonEndpoint: `${lanIp}:${daemonPort}`,
     serverId,
     home,
     repo,
@@ -783,7 +780,7 @@ async function main(): Promise<void> {
     );
     const paired = await mintPairedWebUrl({
       webUrl: state.webUrl,
-      daemonHost: advertisedHost,
+      daemonHost: lanIp,
       daemonPort,
     }).catch((error: unknown) => {
       log(`could not mint a pairing link: ${error instanceof Error ? error.message : error}`);
