@@ -97,6 +97,8 @@ export interface AppSettings {
   vimKeybindings: boolean;
   /** Show folders whose names start with "." in folder pickers. */
   showHiddenFolders: boolean;
+  /** Archiving a workspace's last live session archives the workspace too. On by default. */
+  archiveWorkspaceWithLastSession: boolean;
   /** Show the Developer settings section (beta app and beta daemons). Off by default. */
   developerOptions: boolean;
   /** Hold animations still. Off by default; the OS reduced-motion setting is ignored. */
@@ -185,6 +187,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   chatOutlineEnabled: true,
   vimKeybindings: false,
   showHiddenFolders: false,
+  archiveWorkspaceWithLastSession: true,
   developerOptions: false,
   reduceMotion: false,
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
@@ -303,6 +306,7 @@ const StoredAppSettingsSchema = z
     chatOutlineEnabled: z.boolean().catch(true),
     vimKeybindings: z.boolean().catch(false),
     showHiddenFolders: z.boolean().catch(false),
+    archiveWorkspaceWithLastSession: z.boolean().catch(true),
     developerOptions: z.boolean().catch(false),
     reduceMotion: z.boolean().catch(false),
     openInSidePane: z

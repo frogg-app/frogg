@@ -238,6 +238,13 @@ else.
   scoped to that one project on its own host: the header names the project, the host
   filter is not shown because the view is already tied to one host, and search still
   works within the scope.
+- Archiving a workspace's last open session archives the workspace too, so it does not stay
+  behind empty. The workspace is kept when removing its folder would lose work. Turn this off
+  in **Settings › General › Archive the workspace with its last session**.
+- **Archived chats** in the History header opens **Archive › Chats**: browse and full-text
+  search archived chats without unarchiving them. Opening one shows its prompts and replies
+  read-only. The host keeps this transcript when a session is archived, so chats archived
+  before the host was updated do not appear. Needs a daemon with `archivedChats`.
 
 ## Delete sessions and projects
 

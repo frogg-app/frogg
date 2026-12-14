@@ -635,6 +635,24 @@ export const ko: TranslationResources = {
       unarchive: "보관 해제",
     },
   },
+  archive: {
+    title: "보관함",
+    chats: {
+      title: "채팅",
+      searchPlaceholder: "보관된 채팅 검색",
+      empty: "아직 보관된 채팅이 없습니다",
+      noMatches: "일치하는 보관된 채팅이 없습니다",
+      loadFailed: "보관된 채팅을 불러오지 못했습니다: {{error}}",
+      unsupported:
+        "이 호스트의 데몬은 아직 보관된 채팅을 탐색할 수 없습니다. 보관함을 사용하려면 업데이트하세요.",
+      untitled: "제목 없는 채팅",
+      back: "보관된 채팅으로 돌아가기",
+      readOnly: "보관됨 · 읽기 전용",
+      you: "나",
+      assistant: "어시스턴트",
+      open: "보관된 채팅",
+    },
+  },
   sessions: {
     title: "기록",
     projectTitle: "{{project}} 기록",
@@ -3559,6 +3577,11 @@ export const ko: TranslationResources = {
         description:
           "세션이 읽음으로 표시되기 전에 화면에 표시되어야 하는 시간입니다. 0이면 열 때 바로 표시합니다.",
         accessibilityLabel: "세션이 읽음으로 표시되기까지의 초",
+      },
+      archiveWithLastSession: {
+        label: "마지막 세션과 함께 워크스페이스 보관",
+        description:
+          "워크스페이스의 마지막 열린 세션을 보관하면 워크스페이스도 보관됩니다. 폴더를 삭제하면 작업이 사라지는 경우는 제외합니다.",
       },
       hiddenFolders: {
         label: "숨김 폴더 표시",

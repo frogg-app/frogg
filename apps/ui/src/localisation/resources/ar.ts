@@ -634,6 +634,23 @@ export const ar: TranslationResources = {
       unarchive: "إلغاء الأرشفة",
     },
   },
+  archive: {
+    title: "الأرشيف",
+    chats: {
+      title: "المحادثات",
+      searchPlaceholder: "البحث في المحادثات المؤرشفة",
+      empty: "لا توجد محادثات مؤرشفة بعد",
+      noMatches: "لا توجد محادثات مؤرشفة مطابقة",
+      loadFailed: "تعذّر تحميل المحادثات المؤرشفة: {{error}}",
+      unsupported: "لا يستطيع خادم هذا المضيف تصفح المحادثات المؤرشفة بعد. حدّثه لاستخدام الأرشيف.",
+      untitled: "محادثة بلا عنوان",
+      back: "العودة إلى المحادثات المؤرشفة",
+      readOnly: "مؤرشفة · للقراءة فقط",
+      you: "أنت",
+      assistant: "المساعد",
+      open: "المحادثات المؤرشفة",
+    },
+  },
   sessions: {
     title: "السجل",
     projectTitle: "سجل {{project}}",
@@ -3526,6 +3543,11 @@ export const ar: TranslationResources = {
         description:
           "المدة التي يجب أن تبقى فيها الجلسة معروضة قبل تعليمها كمقروءة. القيمة 0 تعلّمها عند فتحها.",
         accessibilityLabel: "عدد الثواني قبل تعليم الجلسة كمقروءة",
+      },
+      archiveWithLastSession: {
+        label: "أرشفة مساحة العمل مع آخر جلسة فيها",
+        description:
+          "أرشفة آخر جلسة مفتوحة في مساحة العمل تؤرشف مساحة العمل أيضًا، إلا إذا كان حذف مجلدها سيضيّع عملًا.",
       },
       hiddenFolders: {
         label: "إظهار المجلدات المخفية",

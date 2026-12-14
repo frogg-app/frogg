@@ -640,6 +640,24 @@ export const ja: TranslationResources = {
       unarchive: "アーカイブ解除",
     },
   },
+  archive: {
+    title: "アーカイブ",
+    chats: {
+      title: "チャット",
+      searchPlaceholder: "アーカイブ済みチャットを検索",
+      empty: "アーカイブ済みのチャットはまだありません",
+      noMatches: "一致するアーカイブ済みチャットはありません",
+      loadFailed: "アーカイブ済みチャットを読み込めませんでした: {{error}}",
+      unsupported:
+        "このホストのデーモンはまだアーカイブ済みチャットを閲覧できません。アーカイブを使うには更新してください。",
+      untitled: "無題のチャット",
+      back: "アーカイブ済みチャットに戻る",
+      readOnly: "アーカイブ済み · 読み取り専用",
+      you: "あなた",
+      assistant: "アシスタント",
+      open: "アーカイブ済みチャット",
+    },
+  },
   sessions: {
     title: "履歴",
     projectTitle: "{{project}} の履歴",
@@ -3590,6 +3608,11 @@ export const ja: TranslationResources = {
         description:
           "セッションを既読にするまでに表示し続ける時間。0 の場合は開いた時点で既読になります。",
         accessibilityLabel: "セッションが既読になるまでの秒数",
+      },
+      archiveWithLastSession: {
+        label: "最後のセッションと一緒にワークスペースをアーカイブ",
+        description:
+          "ワークスペースの最後の開いているセッションをアーカイブすると、ワークスペースもアーカイブされます。フォルダの削除で作業が失われる場合は除きます。",
       },
       hiddenFolders: {
         label: "隠しフォルダを表示",

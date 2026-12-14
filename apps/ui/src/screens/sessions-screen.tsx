@@ -17,6 +17,7 @@ import { type AgentHistoryHostError, useAgentHistory } from "@/hooks/use-agent-h
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { ArchivedChatsLink } from "@/archive/archived-chats-link";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 
 /** Long enough that a typed word is one request, short enough to feel live. */
@@ -281,6 +282,10 @@ function SessionsScreenContent({ projectId = null, serverId = null }: SessionsSc
   }, []);
 
   const handleClearSearch = useCallback(() => setSearchInput(""), []);
+  const archivedChatsLink = useMemo(
+    () => <ArchivedChatsLink serverId={scopedServerId} />,
+    [scopedServerId],
+  );
 
   const listFooterComponent = useMemo(() => {
     // A ranked result set has no next page — reaching a weaker match means
@@ -306,7 +311,7 @@ function SessionsScreenContent({ projectId = null, serverId = null }: SessionsSc
 
   return (
     <View style={styles.container}>
-      <MenuHeader title={resolveTitle(t, projectLabel)} />
+      <MenuHeader title={resolveTitle(t, projectLabel)} rightContent={archivedChatsLink} />
       {showFilterRow ? (
         <SessionsFilterRow
           showSearch={isSearchSupported}

@@ -639,6 +639,24 @@ export const ptBR: TranslationResources = {
       unarchive: "Desarquivar",
     },
   },
+  archive: {
+    title: "Arquivo",
+    chats: {
+      title: "Chats",
+      searchPlaceholder: "Pesquisar chats arquivados",
+      empty: "Nenhum chat arquivado ainda",
+      noMatches: "Nenhum chat arquivado corresponde",
+      loadFailed: "Não foi possível carregar os chats arquivados: {{error}}",
+      unsupported:
+        "O daemon deste host ainda não consegue navegar por chats arquivados. Atualize-o para usar o Arquivo.",
+      untitled: "Chat sem título",
+      back: "Voltar aos chats arquivados",
+      readOnly: "Arquivado · somente leitura",
+      you: "Você",
+      assistant: "Assistente",
+      open: "Chats arquivados",
+    },
+  },
   sessions: {
     title: "Histórico de agentes",
     projectTitle: "Histórico de {{project}}",
@@ -3599,6 +3617,11 @@ export const ptBR: TranslationResources = {
         description:
           "Quanto tempo a sessão precisa ficar visível antes de ser marcada como lida. 0 marca ao abrir.",
         accessibilityLabel: "Segundos até a sessão ser marcada como lida",
+      },
+      archiveWithLastSession: {
+        label: "Arquivar o workspace com a última sessão",
+        description:
+          "Arquivar a última sessão aberta de um workspace também arquiva o workspace, a menos que remover a pasta faça perder trabalho.",
       },
       hiddenFolders: {
         label: "Mostrar pastas ocultas",

@@ -642,6 +642,24 @@ export const fr: TranslationResources = {
       unarchive: "Désarchiver",
     },
   },
+  archive: {
+    title: "Archives",
+    chats: {
+      title: "Discussions",
+      searchPlaceholder: "Rechercher dans les discussions archivées",
+      empty: "Aucune discussion archivée pour l'instant",
+      noMatches: "Aucune discussion archivée ne correspond",
+      loadFailed: "Impossible de charger les discussions archivées : {{error}}",
+      unsupported:
+        "Le daemon de cet hôte ne peut pas encore parcourir les discussions archivées. Mettez-le à jour pour utiliser les archives.",
+      untitled: "Discussion sans titre",
+      back: "Retour aux discussions archivées",
+      readOnly: "Archivée · lecture seule",
+      you: "Vous",
+      assistant: "Assistant",
+      open: "Discussions archivées",
+    },
+  },
   sessions: {
     title: "Historique",
     projectTitle: "Historique de {{project}}",
@@ -3633,6 +3651,11 @@ export const fr: TranslationResources = {
         description:
           "Durée pendant laquelle une session doit rester affichée avant d'être marquée comme lue. 0 la marque dès l'ouverture.",
         accessibilityLabel: "Secondes avant qu'une session soit marquée comme lue",
+      },
+      archiveWithLastSession: {
+        label: "Archiver l'espace de travail avec sa dernière session",
+        description:
+          "Archiver la dernière session ouverte d'un espace de travail archive aussi l'espace, sauf si supprimer son dossier ferait perdre du travail.",
       },
       hiddenFolders: {
         label: "Afficher les dossiers masqués",

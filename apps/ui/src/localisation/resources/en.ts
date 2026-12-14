@@ -636,6 +636,23 @@ export const en = {
       unarchive: "Unarchive",
     },
   },
+  archive: {
+    title: "Archive",
+    chats: {
+      title: "Chats",
+      searchPlaceholder: "Search archived chats",
+      empty: "No archived chats yet",
+      noMatches: "No archived chats match",
+      loadFailed: "Couldn't load archived chats: {{error}}",
+      unsupported: "This host's daemon can't browse archived chats yet. Update it to use Archive.",
+      untitled: "Untitled chat",
+      back: "Back to archived chats",
+      readOnly: "Archived · read only",
+      you: "You",
+      assistant: "Assistant",
+      open: "Archived chats",
+    },
+  },
   sessions: {
     title: "History",
     projectTitle: "{{project}} history",
@@ -3567,6 +3584,11 @@ export const en = {
         description:
           "How long a session must stay in view before it is marked read. 0 marks it read when opened.",
         accessibilityLabel: "Seconds before a session is marked read",
+      },
+      archiveWithLastSession: {
+        label: "Archive the workspace with its last session",
+        description:
+          "Archiving a workspace's last open session archives the workspace too, unless removing its folder would lose work.",
       },
       hiddenFolders: {
         label: "Show hidden folders",

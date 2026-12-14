@@ -629,6 +629,23 @@ export const zhCN: TranslationResources = {
       unarchive: "取消归档",
     },
   },
+  archive: {
+    title: "归档",
+    chats: {
+      title: "聊天",
+      searchPlaceholder: "搜索已归档的聊天",
+      empty: "还没有已归档的聊天",
+      noMatches: "没有匹配的已归档聊天",
+      loadFailed: "无法加载已归档的聊天：{{error}}",
+      unsupported: "此主机的守护进程暂不支持浏览已归档的聊天。请更新后使用归档。",
+      untitled: "未命名聊天",
+      back: "返回已归档的聊天",
+      readOnly: "已归档 · 只读",
+      you: "你",
+      assistant: "助手",
+      open: "已归档的聊天",
+    },
+  },
   sessions: {
     title: "历史",
     projectTitle: "{{project}} 历史",
@@ -3463,6 +3480,11 @@ export const zhCN: TranslationResources = {
         label: "已读延迟（秒）",
         description: "会话需要显示多久才会被标记为已读。0 表示打开时立即标记。",
         accessibilityLabel: "会话被标记为已读前的秒数",
+      },
+      archiveWithLastSession: {
+        label: "与最后一个会话一起归档工作区",
+        description:
+          "归档工作区最后一个打开的会话时，也会归档该工作区，除非删除其文件夹会丢失工作。",
       },
       hiddenFolders: {
         label: "显示隐藏文件夹",

@@ -851,6 +851,7 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
       pathname === "/new" ||
       pathname === "/new-chat" ||
       pathname === "/sessions" ||
+      pathname === "/archive" ||
       routeHasKnownHost);
 
   return <AppContainer chromeEnabled={shouldShowAppChrome}>{children}</AppContainer>;
@@ -879,6 +880,7 @@ function RootStack() {
         <Stack.Screen name="new-chat" />
         <Stack.Screen name="open-project" />
         <Stack.Screen name="sessions" />
+        <Stack.Screen name="archive" />
         <Stack.Screen name="pair-scan" />
         <Stack.Screen name="pair-offer" />
         <Stack.Screen name="host-add" />

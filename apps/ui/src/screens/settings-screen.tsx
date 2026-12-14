@@ -412,9 +412,38 @@ function GeneralSection({
           />
         </View>
         <ShowHiddenFoldersRow />
+        <ArchiveWithLastSessionRow />
         <SessionReadRows />
       </View>
     </SettingsSection>
+  );
+}
+
+function ArchiveWithLastSessionRow() {
+  const { t } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
+  const handleChange = useCallback(
+    (archiveWorkspaceWithLastSession: boolean) =>
+      void updateSettings({ archiveWorkspaceWithLastSession }),
+    [updateSettings],
+  );
+  return (
+    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>
+          {t("settings.general.archiveWithLastSession.label")}
+        </Text>
+        <Text style={settingsStyles.rowHint}>
+          {t("settings.general.archiveWithLastSession.description")}
+        </Text>
+      </View>
+      <Switch
+        value={settings.archiveWorkspaceWithLastSession}
+        onValueChange={handleChange}
+        accessibilityLabel={t("settings.general.archiveWithLastSession.label")}
+        testID="archive-workspace-with-last-session-toggle"
+      />
+    </View>
   );
 }
 

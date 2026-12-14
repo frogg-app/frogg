@@ -641,6 +641,24 @@ export const es: TranslationResources = {
       unarchive: "Desarchivar",
     },
   },
+  archive: {
+    title: "Archivo",
+    chats: {
+      title: "Chats",
+      searchPlaceholder: "Buscar chats archivados",
+      empty: "Aún no hay chats archivados",
+      noMatches: "Ningún chat archivado coincide",
+      loadFailed: "No se pudieron cargar los chats archivados: {{error}}",
+      unsupported:
+        "El daemon de este host aún no puede explorar chats archivados. Actualízalo para usar Archivo.",
+      untitled: "Chat sin título",
+      back: "Volver a los chats archivados",
+      readOnly: "Archivado · solo lectura",
+      you: "Tú",
+      assistant: "Asistente",
+      open: "Chats archivados",
+    },
+  },
   sessions: {
     title: "Historial",
     projectTitle: "Historial de {{project}}",
@@ -3622,6 +3640,11 @@ export const es: TranslationResources = {
         description:
           "Cuánto tiempo debe estar una sesión a la vista antes de marcarse como leída. 0 la marca al abrirla.",
         accessibilityLabel: "Segundos antes de marcar una sesión como leída",
+      },
+      archiveWithLastSession: {
+        label: "Archivar el espacio de trabajo con su última sesión",
+        description:
+          "Al archivar la última sesión abierta de un espacio de trabajo, también se archiva el espacio, salvo que eliminar su carpeta haga perder trabajo.",
       },
       hiddenFolders: {
         label: "Mostrar carpetas ocultas",
