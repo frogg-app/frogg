@@ -54,6 +54,12 @@ export const ProviderOverrideSchema = z.object({
   additionalModels: z.array(ProviderProfileModelSchema).optional(),
   disallowedTools: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
+  /**
+   * Leaves the provider out of client provider lists unless `enabled` is
+   * explicitly `true`, so a studio can switch off providers it does not use
+   * without them cluttering Settings or the new-agent picker.
+   */
+  hidden: z.boolean().optional(),
   order: z.number().optional(),
 });
 

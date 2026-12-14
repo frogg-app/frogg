@@ -52,6 +52,7 @@ import {
   SessionInboundMessageSchema,
   type ActiveTurnBehavior,
   type NotificationAudio,
+  type SteerRefusedBehavior,
   type ServerInfoStatusPayload,
 } from "@frogg/protocol/messages";
 import type { AuthDeviceSetRoleResponse } from "@frogg/protocol/messages";
@@ -66,7 +67,11 @@ import type {
   PluginsNotifyMessage,
   PluginsEventMessage,
 } from "@frogg/protocol/messages";
-import type { AgentCleanCutSubagentResult } from "@frogg/protocol/messages";
+import type {
+  AgentCleanCutFailure,
+  AgentCleanCutRequestMessage,
+  AgentCleanCutSubagentResult,
+} from "@frogg/protocol/messages";
 import { validateWSOutboundMessage } from "@frogg/protocol/validation/ws-outbound";
 import type {
   CompanionNotebook,
@@ -99,9 +104,13 @@ import type {
   CheckoutPrMergeResponse,
   CheckoutPrMergeMethod,
   CheckoutForgeSetAutoMergeResponse,
+  AgentReloadWhenIdleResponse,
   CheckoutCiListRunsResponse,
   CheckoutStreamsGetGraphResponse,
   CheckoutCiDownloadJobLogResponse,
+  CheckoutCiStartLocalRunResponse,
+  CheckoutCiUpdateLocalRunResponse,
+  CheckoutCiGetLocalRunLogResponse,
   CheckoutGithubSetAutoMergeResponse,
   CheckoutForgeGetCheckDetailsResponse,
   CheckoutGithubGetCheckDetailsResponse,
@@ -154,6 +163,9 @@ import type {
   ProviderAccountImportResponseMessage,
   ProviderAccountSetAllowedModelsResponseMessage,
   ProviderAccountSetPreferencesResponseMessage,
+  ProviderAccountLoginStartResponseMessage,
+  ProviderAccountLoginSubmitResponseMessage,
+  ProviderAccountLoginCancelResponseMessage,
   DaemonGetStatusResponse,
   DaemonHostGetMetricsResponse,
   DaemonStorageCleanResponse,
@@ -172,12 +184,20 @@ import type {
   DaemonBetaChannelInstallResponse,
   DaemonBetaChannelUninstallResponse,
   DaemonBetaChannelStartResponse,
+  DaemonDevDaemonCreatePairingCodeResponse,
   DaemonDevDaemonGetStatusResponse,
   DaemonDevDaemonStartResponse,
   DaemonWebUiGetStatusResponse,
   DaemonUpdateStartResponse,
   DiagnosticsResponse,
   AgentRewindResponseMessage,
+  AgentDismissFailedPromptResponseMessage,
+  AgentBranchResponseMessage,
+  AgentDeleteResponseMessage,
+  WorktreeAtRisk,
+  AgentDataListResponseMessage,
+  AgentWorktreeRegisterResponseMessage,
+  AgentWorktreeUnregisterResponseMessage,
   ListTerminalsResponse,
   CreateTerminalResponse,
   SubscribeTerminalResponse,
@@ -193,6 +213,7 @@ import type {
   FroggConfigRevision,
   WorkspaceCreateRequest,
   WorkspaceRecoveryState,
+  SessionReferenceTargetPayload,
 } from "@frogg/protocol/messages";
 import type {
   AgentPermissionRequest,
@@ -244,6 +265,8 @@ import type {
 
 export type DaemonBetaChannelStatusPayload = DaemonBetaChannelGetStatusResponse["payload"];
 export type DaemonDevDaemonStatusPayload = DaemonDevDaemonGetStatusResponse["payload"];
+/** A pairing code minted on the development daemon; `error` is set instead on failure. */
+export type DaemonDevDaemonPairingCodePayload = DaemonDevDaemonCreatePairingCodeResponse["payload"];
 /** Web client status; every web client action answers with it and its own `error`. */
 export type DaemonWebUiStatusPayload = DaemonWebUiGetStatusResponse["payload"];
 /** Start/stop of the beta or development daemon: `error` is null on success. */
@@ -372,7 +395,7 @@ export type DaemonClientErrorInfo =
 /** WS close code the daemon uses when it refuses a connection's credentials. */
 export const DAEMON_AUTH_FAILED_CLOSE_CODE = 4401;
 /** Close reason for a rate-limited 4401; transient, so reconnecting is right. */
-const DAEMON_AUTH_RATE_LIMITED_REASON = "Too many failed attempts";
+export const DAEMON_AUTH_RATE_LIMITED_REASON = "Too many failed attempts";
 
 export type ConnectionState =
   | { status: "idle" }
@@ -479,7 +502,18 @@ export interface SendMessageOptions {
   activeTurnBehavior?: ActiveTurnBehavior;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
+  /** The sending agent's ID when an agent sends this; see SendAgentMessageRequest. */
+  senderAgentId?: string;
+  /**
+   * For a steer the running turn cannot take now. `wait` holds the request until the message is
+   * delivered, with no RPC timeout; `reject` fails at once with an error whose `code` is
+   * `"steer_refused"`. A host without the feature ignores it and keeps its older behaviour.
+   */
+  whenSteerRefused?: SteerRefusedBehavior;
 }
+
+/** Message delivery can take as long as the turn the message waits out. */
+const WAITING_SEND_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 export interface AgentAttentionRequiredNotification {
   agentId: string;
@@ -498,6 +532,10 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   env?: CreateAgentRequestMessage["env"];
   workspaceId?: string;
   callerAgentId?: string;
+  // COMPAT(agentCreateDetached): ignored by daemons without the feature.
+  detached?: boolean;
+  // COMPAT(agentGroups): ignored by daemons without the feature.
+  group?: string;
   initialPrompt?: string;
   clientMessageId?: string;
   outputSchema?: Record<string, unknown>;
@@ -506,6 +544,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   git?: GitSetupOptions;
   worktree?: CreateAgentRequestMessage["worktree"];
   autoArchive?: CreateAgentRequestMessage["autoArchive"];
+  // COMPAT(agentForkTimelineSeed): ignored by daemons without the feature.
+  forkSource?: CreateAgentRequestMessage["forkSource"];
   // COMPAT(createAgentWorktree): low-level old callers may still send the
   // create-agent worktree field. Added in v0.2.0; remove after 2027-01-17.
   worktreeName?: string;
@@ -540,6 +580,7 @@ type CheckoutRefreshPayload = CheckoutRefreshResponse["payload"];
 type CheckoutPrCreatePayload = CheckoutPrCreateResponse["payload"];
 type CheckoutPrMergePayload = CheckoutPrMergeResponse["payload"];
 type CheckoutForgeSetAutoMergePayload = CheckoutForgeSetAutoMergeResponse["payload"];
+type AgentReloadWhenIdlePayload = AgentReloadWhenIdleResponse["payload"];
 
 /** A plugins.* RPC that answered with `payload.error`. `code` is one of the contract codes. */
 export class PluginRequestError extends Error {
@@ -645,6 +686,9 @@ type ProviderAccountImportPayload = ProviderAccountImportResponseMessage["payloa
 type ProviderAccountSetAllowedModelsPayload =
   ProviderAccountSetAllowedModelsResponseMessage["payload"];
 type ProviderAccountSetPreferencesPayload = ProviderAccountSetPreferencesResponseMessage["payload"];
+type ProviderAccountLoginStartPayload = ProviderAccountLoginStartResponseMessage["payload"];
+type ProviderAccountLoginSubmitPayload = ProviderAccountLoginSubmitResponseMessage["payload"];
+type ProviderAccountLoginCancelPayload = ProviderAccountLoginCancelResponseMessage["payload"];
 type DaemonStatusPayload = DaemonGetStatusResponse["payload"];
 type DaemonHostMetricsPayload = DaemonHostGetMetricsResponse["payload"];
 type DaemonStorageListPayload = DaemonStorageListResponse["payload"];
@@ -656,6 +700,9 @@ type DaemonPairingOfferPayload = DaemonGetPairingOfferResponse["payload"];
 type DaemonSecurityPosturePayload = DaemonGetSecurityPostureResponse["payload"];
 type DaemonSecurityAcknowledgePayload = DaemonSetSecurityFindingAcknowledgedResponse["payload"];
 type CheckoutCiDownloadJobLogPayload = CheckoutCiDownloadJobLogResponse["payload"];
+type CheckoutCiStartLocalRunPayload = CheckoutCiStartLocalRunResponse["payload"];
+type CheckoutCiUpdateLocalRunPayload = CheckoutCiUpdateLocalRunResponse["payload"];
+type CheckoutCiGetLocalRunLogPayload = CheckoutCiGetLocalRunLogResponse["payload"];
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
   SessionOutboundMessage,
@@ -726,6 +773,11 @@ export type AgentTimelinePromptIndexPayload = Extract<
   { type: "agent.timeline.list_prompts.response" }
 >["payload"];
 
+export type AgentTimelineSearchPayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.timeline.search.response" }
+>["payload"];
+
 export type ProviderAgentDefinitionsListPayload = Extract<
   SessionOutboundMessage,
   { type: "agent.provider_definitions.list.response" }
@@ -774,6 +826,16 @@ function normalizeListCommandsOptions(
   }
   return { agentId: input, ...legacyOptions };
 }
+// COMPAT(agentBranchLaunch): daemons without the feature ignore everything but workspaceId.
+export interface AgentBranchLaunchOptions {
+  workspaceId?: string;
+  title?: string;
+  modeId?: string;
+  labels?: Record<string, string>;
+  env?: Record<string, string>;
+  requireIdle?: boolean;
+}
+
 export interface AgentForkContextOptions {
   boundaryCursor?: FetchAgentTimelineCursor;
   boundaryMessageId?: string;
@@ -864,6 +926,51 @@ export type WorkspaceLabelDeletePayload = Extract<
 export type WorkspaceLabelDeleteInspectPayload = Extract<
   SessionOutboundMessage,
   { type: "workspace.label.delete.inspect.response" }
+>["payload"];
+// COMPAT(workspaceArchiveInspect): added in v1.6.11; gate on `features.workspaceArchiveInspect`.
+export type WorkspaceArchiveInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workspace.archive.inspect.response" }
+>["payload"];
+// COMPAT(workspaceDelete): added in v1.6.11; gate on `features.workspaceDelete`.
+export type WorkspaceDeleteInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workspace.delete.inspect.response" }
+>["payload"];
+export type WorkspaceDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "workspace.delete.response" }
+>["payload"];
+// COMPAT(projectDelete): added in v1.6.11; gate on `features.projectDelete`.
+export type ProjectDeleteInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "project.delete.inspect.response" }
+>["payload"];
+export type ProjectDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "project.delete.response" }
+>["payload"];
+// COMPAT(agentDeleteBranches): added in v1.6.11; gate on `features.agentDeleteBranches`.
+export type AgentDeleteInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.delete.inspect.response" }
+>["payload"];
+// COMPAT(uploadDraftClaims): added in v1.6.11; gate on `features.uploadDraftClaims`.
+export type UploadsReleasedPayload = Extract<
+  SessionOutboundMessage,
+  { type: "uploads.drafts.sync.response" }
+>["payload"];
+export type UploadsAuditPayload = Extract<
+  SessionOutboundMessage,
+  { type: "uploads.audit.response" }
+>["payload"];
+export type UploadsRebuildPayload = Extract<
+  SessionOutboundMessage,
+  { type: "uploads.rebuild.response" }
+>["payload"];
+export type UploadsReleaseDevicePayload = Extract<
+  SessionOutboundMessage,
+  { type: "uploads.release_device.response" }
 >["payload"];
 type ProjectTodoOperation =
   | "list"
@@ -1016,6 +1123,66 @@ export class CompanionMessageRejectedError extends Error {
     super(`Companion rejected the message${params.reasonCode ? ` (${params.reasonCode})` : ""}`);
     this.name = "CompanionMessageRejectedError";
     this.reasonCode = params.reasonCode;
+  }
+}
+
+/**
+ * COMPAT(agentCleanCutSummariser): added in v1.6.9. Why a clean cut's summary
+ * step failed, with the wire's open `code` narrowed to the codes this client
+ * knows; anything else reads as "unknown". Older daemons send only `error`.
+ */
+export type CleanCutFailureCode =
+  | "auth_expired"
+  | "usage_limit"
+  | "schema_mismatch"
+  | "unavailable"
+  | "unknown";
+
+export type CleanCutFailure = Omit<AgentCleanCutFailure, "code"> & {
+  code: CleanCutFailureCode;
+};
+
+/** Runs only the clean cut's summary elsewhere; the cut's destination is unchanged. */
+export type CleanCutSummariser = NonNullable<AgentCleanCutRequestMessage["summariser"]>;
+
+const CLEAN_CUT_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "auth_expired",
+  "usage_limit",
+  "schema_mismatch",
+  "unavailable",
+]);
+
+function toCleanCutFailure(failure: AgentCleanCutFailure | undefined): CleanCutFailure | null {
+  if (!failure) return null;
+  const code = CLEAN_CUT_FAILURE_CODES.has(failure.code)
+    ? (failure.code as CleanCutFailureCode)
+    : "unknown";
+  return { ...failure, code };
+}
+
+/** A clean cut the daemon refused; `failure` is set when its summary step failed. */
+export class CleanCutRejectedError extends Error {
+  readonly failure: CleanCutFailure | null;
+
+  constructor(message: string, failure: CleanCutFailure | null) {
+    super(message);
+    this.name = "CleanCutRejectedError";
+    this.failure = failure;
+  }
+}
+
+/**
+ * COMPAT(agentDeleteWorktrees): a delete the daemon refused, deleting nothing, because these
+ * worktrees its agents made hold work it would lose. Ask the user, then delete again with
+ * `forceWorktrees`.
+ */
+export class WorktreesAtRiskError extends Error {
+  readonly worktrees: WorktreeAtRisk[];
+
+  constructor(message: string, worktrees: WorktreeAtRisk[]) {
+    super(message);
+    this.name = "WorktreesAtRiskError";
+    this.worktrees = worktrees;
   }
 }
 
@@ -2414,7 +2581,10 @@ export class DaemonClient {
       `project.todo.${TOp}.response` & CorrelatedResponseType
     >({
       requestId,
-      message: { ...(fields as Record<string, unknown>), type: `project.todo.${op}.request` },
+      message: {
+        ...(fields as Record<string, unknown>),
+        type: `project.todo.${op}.request`,
+      },
     });
   }
 
@@ -2482,6 +2652,132 @@ export class DaemonClient {
         type: "workspace.label.delete.inspect.request",
         name: options.name,
       },
+    });
+  }
+
+  /**
+   * Tell the host every upload this client's drafts hold (read from durable storage, never one
+   * tab's memory). The host releases this client's earlier draft uploads that are not listed.
+   */
+  syncUploadDrafts(uploadIds: string[]): Promise<UploadsReleasedPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"uploads.drafts.sync.response">({
+      message: { type: "uploads.drafts.sync.request", uploadIds },
+    });
+  }
+
+  /** This client's drafts no longer hold these uploads. */
+  releaseUploadDrafts(uploadIds: string[]): Promise<UploadsReleasedPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"uploads.drafts.release.response">({
+      message: { type: "uploads.drafts.release.request", uploadIds },
+    });
+  }
+
+  /** Every device's draft uploads and when it was last seen. */
+  auditUploads(): Promise<UploadsAuditPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"uploads.audit.response">({
+      message: { type: "uploads.audit.request" },
+    });
+  }
+
+  /**
+   * Plan (apply false) or apply a rebuild of the upload record from what is on the host.
+   * Applying deletes the uploads nothing mentions or holds; ask the person first.
+   */
+  rebuildUploads(options: {
+    apply: boolean;
+    acceptUnaudited?: boolean;
+  }): Promise<UploadsRebuildPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"uploads.rebuild.response">({
+      message: {
+        type: "uploads.rebuild.request",
+        apply: options.apply,
+        ...(options.acceptUnaudited ? { acceptUnaudited: true } : {}),
+      },
+      // A rebuild searches every conversation on the host.
+      timeout: 600_000,
+    });
+  }
+
+  /** Release every upload a device's drafts hold. Destructive; ask the person first. */
+  releaseUploadDevice(deviceKey: string): Promise<UploadsReleaseDevicePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"uploads.release_device.response">({
+      message: { type: "uploads.release_device.request", deviceKey },
+    });
+  }
+
+  /** What deleting the workspace would remove, and whether any provider blocks it. */
+  /**
+   * COMPAT(agentDeleteBranches): what deleting the agent would do to its registered worktrees
+   * and their branches, for the delete dialog. Gate on `features.agentDeleteBranches`.
+   */
+  inspectAgentDelete(options: {
+    agentId: string;
+    requestId?: string;
+  }): Promise<AgentDeleteInspectPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.delete.inspect.response">({
+      requestId: options.requestId,
+      message: {
+        type: "agent.delete.inspect.request",
+        agentId: options.agentId,
+      },
+    });
+  }
+
+  /**
+   * What archiving the workspace would take from disk: the Frogg-owned folder it removes with
+   * the reasons removing it loses work, or null when it keeps everything. Warn only when
+   * `directory` is set with reasons; everything else about an archive is restorable.
+   */
+  inspectWorkspaceArchive(options: {
+    workspaceId: string;
+    requestId?: string;
+  }): Promise<WorkspaceArchiveInspectPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.inspect.response">({
+      requestId: options.requestId,
+      message: {
+        type: "workspace.archive.inspect.request",
+        workspaceId: options.workspaceId,
+      },
+    });
+  }
+
+  inspectWorkspaceDelete(options: {
+    workspaceId: string;
+    requestId?: string;
+  }): Promise<WorkspaceDeleteInspectPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.delete.inspect.response">({
+      requestId: options.requestId,
+      message: {
+        type: "workspace.delete.inspect.request",
+        workspaceId: options.workspaceId,
+      },
+    });
+  }
+
+  /**
+   * Deletes every conversation in the workspace through its provider, tears it down like an
+   * archive and removes its record; the branch only when `deleteBranch` is true. The payload
+   * reports partial progress: check `error`, `workspaceDeleted` and `deletedAgentIds`.
+   */
+  deleteWorkspace(options: {
+    workspaceId: string;
+    deleteBranch: boolean;
+    /** The user confirmed losing the work in the inspect response's worktreesAtRisk. */
+    forceWorktrees?: boolean;
+    /** The branch option also covers the inspect response's agentBranches. */
+    deleteAgentBranches?: boolean;
+    requestId?: string;
+  }): Promise<WorkspaceDeletePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.delete.response">({
+      requestId: options.requestId,
+      message: {
+        type: "workspace.delete.request",
+        workspaceId: options.workspaceId,
+        deleteBranch: options.deleteBranch,
+        ...(options.forceWorktrees ? { forceWorktrees: true } : {}),
+        ...(options.deleteAgentBranches ? { deleteAgentBranches: true } : {}),
+      },
+      timeout: 300_000,
     });
   }
 
@@ -2621,7 +2917,7 @@ export class DaemonClient {
   }
 
   async createProjectDirectory(
-    input: { parentPath: string; name: string },
+    input: { parentPath: string; name: string; registerProject?: boolean },
     requestId?: string,
   ): Promise<ProjectCreateDirectoryPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"project.create_directory.response">({
@@ -2630,6 +2926,7 @@ export class DaemonClient {
         type: "project.create_directory.request",
         parentPath: input.parentPath,
         name: input.name,
+        ...(input.registerProject === false ? { registerProject: false } : {}),
       },
     });
   }
@@ -2869,6 +3166,8 @@ export class DaemonClient {
       ...(options.env ? { env: options.env } : {}),
       ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
       ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
+      ...(options.detached ? { detached: true } : {}),
+      ...(options.group ? { group: options.group } : {}),
       ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
@@ -2879,6 +3178,7 @@ export class DaemonClient {
       ...(options.git ? { git: options.git } : {}),
       ...(options.worktree ? { worktree: options.worktree } : {}),
       ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
+      ...(options.forkSource ? { forkSource: options.forkSource } : {}),
       ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
       ...(options.labels && Object.keys(options.labels).length > 0
         ? { labels: options.labels }
@@ -2911,25 +3211,94 @@ export class DaemonClient {
     return status.agent;
   }
 
-  async deleteAgent(agentId: string): Promise<void> {
+  /**
+   * COMPAT(agentDelete): deletes the conversation everywhere (create_agent descendants, the
+   * provider's copy, uploads, registered worktrees, a chat's memory, then the record). Rejects,
+   * leaving the agent, when the delete refuses or fails; `gaps` lists what it had to leave
+   * behind. Gate on `features.agentDelete`: older daemons only drop Frogg's record.
+   * Throws `WorktreesAtRiskError` when worktrees hold work and `forceWorktrees` is not set.
+   */
+  async deleteAgent(
+    agentId: string,
+    options: { forceWorktrees?: boolean; deleteBranches?: boolean } = {},
+  ): Promise<{ gaps: string[] }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
-      type: "delete_agent_request",
+      type: "agent.delete.request",
       agentId,
       requestId,
+      ...(options.forceWorktrees ? { forceWorktrees: true } : {}),
+      ...(options.deleteBranches ? { deleteBranches: true } : {}),
     });
-    await this.sendRequest({
+    const payload: AgentDeleteResponseMessage["payload"] = await this.sendRequest({
       requestId,
       message,
+      timeout: 60_000,
       options: { skipQueue: true },
       select: (msg) => {
-        if (msg.type !== "agent_deleted") {
+        if (msg.type !== "agent.delete.response") {
           return null;
         }
         if (msg.payload.requestId !== requestId) {
           return null;
         }
         return msg.payload;
+      },
+    });
+    if (payload.worktreesAtRisk && payload.worktreesAtRisk.length > 0) {
+      throw new WorktreesAtRiskError(
+        payload.error ?? "Worktrees hold work the delete would lose.",
+        payload.worktreesAtRisk,
+      );
+    }
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return { gaps: payload.gaps ?? [] };
+  }
+
+  /** COMPAT(agentSessionData): what the agent's session owns on disk. Gate on `features.agentSessionData`. */
+  listAgentData(
+    agentId: string,
+    options?: { requestId?: string },
+  ): Promise<AgentDataListResponseMessage["payload"]> {
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.data.list.response">({
+      requestId: options?.requestId,
+      message: { type: "agent.data.list.request", agentId },
+    });
+  }
+
+  /**
+   * COMPAT(agentSessionData): records a provider-made worktree against the agent named by
+   * `agentId`, or else by its provider session id. Gate on `features.agentSessionData`.
+   */
+  registerAgentWorktree(options: {
+    path: string;
+    agentId?: string;
+    providerSessionId?: string;
+    requestId?: string;
+  }): Promise<AgentWorktreeRegisterResponseMessage["payload"]> {
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.worktree.register.response">({
+      requestId: options.requestId,
+      message: {
+        type: "agent.worktree.register.request",
+        ...worktreeRegistrant(options),
+      },
+    });
+  }
+
+  /** COMPAT(agentSessionData): drops a registration made by {@link registerAgentWorktree}. */
+  unregisterAgentWorktree(options: {
+    path: string;
+    agentId?: string;
+    providerSessionId?: string;
+    requestId?: string;
+  }): Promise<AgentWorktreeUnregisterResponseMessage["payload"]> {
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.worktree.unregister.response">({
+      requestId: options.requestId,
+      message: {
+        type: "agent.worktree.unregister.request",
+        ...worktreeRegistrant(options),
       },
     });
   }
@@ -2967,6 +3336,20 @@ export class DaemonClient {
     });
     if (!payload.accepted) {
       throw new Error(payload.error ?? "detachAgent rejected");
+    }
+  }
+
+  async markAgentUnread(agentId: string): Promise<void> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.mark_unread.response">(
+      {
+        message: {
+          type: "agent.mark_unread.request",
+          agentId,
+        },
+      },
+    );
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "markAgentUnread rejected");
     }
   }
 
@@ -3051,7 +3434,7 @@ export class DaemonClient {
   async removeProject(
     projectId: string,
     requestId?: string,
-  ): Promise<{ removedWorkspaceIds: string[] }> {
+  ): Promise<{ removedWorkspaceIds: string[]; gaps: string[] }> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.remove.response">({
       requestId,
       message: {
@@ -3062,7 +3445,47 @@ export class DaemonClient {
     if (!payload.accepted) {
       throw new Error(payload.error ?? "removeProject rejected");
     }
-    return { removedWorkspaceIds: payload.removedWorkspaceIds };
+    return {
+      removedWorkspaceIds: payload.removedWorkspaceIds,
+      gaps: payload.gaps ?? [],
+    };
+  }
+
+  // COMPAT(projectDelete): added in v1.6.11; gate on `features.projectDelete`.
+  inspectProjectDelete(options: {
+    projectId: string;
+    requestId?: string;
+  }): Promise<ProjectDeleteInspectPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"project.delete.inspect.response">({
+      requestId: options.requestId,
+      message: {
+        type: "project.delete.inspect.request",
+        projectId: options.projectId,
+      },
+    });
+  }
+
+  /**
+   * Deletes the project: every one of its sessions (archived ones included) the way
+   * deleteWorkspace does, then its imported conversations, icon and record. Branches are
+   * always kept. The payload reports partial progress: check `error`, `projectDeleted` and
+   * `deletedWorkspaceIds`; `gaps` is what the delete left behind, for the user to see.
+   */
+  deleteProject(options: {
+    projectId: string;
+    /** The user confirmed losing the work counted in the inspect's atRiskWorktreeCount. */
+    forceWorktrees?: boolean;
+    requestId?: string;
+  }): Promise<ProjectDeletePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"project.delete.response">({
+      requestId: options.requestId,
+      message: {
+        type: "project.delete.request",
+        projectId: options.projectId,
+        ...(options.forceWorktrees ? { forceWorktrees: true } : {}),
+      },
+      timeout: 600_000,
+    });
   }
 
   async setWorkspaceTitle(
@@ -3103,6 +3526,20 @@ export class DaemonClient {
       throw new Error(payload.error ?? "setWorkspacePinned rejected");
     }
     return { pinnedAt: payload.pinnedAt };
+  }
+
+  /** What an `s_…` or `w_…` ID names on this host, archived items included; null when nothing. */
+  async resolveSessionReference(
+    reference: string,
+    requestId?: string,
+  ): Promise<SessionReferenceTargetPayload | null> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"session.reference.resolve.response">({
+        requestId,
+        message: { type: "session.reference.resolve.request", reference },
+      });
+    if (payload.error) throw new Error(payload.error);
+    return payload.target;
   }
 
   async inspectWorkspaceRecovery(
@@ -3211,6 +3648,23 @@ export class DaemonClient {
     return status.agent;
   }
 
+  /** Reload agents when each is idle; never cancels a run. Gate on `features.reloadWhenIdle`. */
+  async reloadAgentsWhenIdle(
+    input: { agentIds?: string[]; wait?: boolean; timeoutMs?: number } = {},
+    requestId?: string,
+  ): Promise<AgentReloadWhenIdlePayload> {
+    const waitTimeout = input.timeoutMs ?? 10 * 60_000;
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.reload_when_idle.response">({
+      requestId,
+      message: {
+        type: "agent.reload_when_idle.request",
+        ...(input.agentIds ? { agentIds: input.agentIds } : {}),
+        ...(input.wait ? { wait: true, timeoutMs: waitTimeout } : {}),
+      },
+      timeout: input.wait ? waitTimeout + 30_000 : 120_000,
+    });
+  }
+
   async refreshAgent(agentId: string, requestId?: string): Promise<AgentRefreshedStatusPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
@@ -3291,6 +3745,35 @@ export class DaemonClient {
       options: { skipQueue: true },
       select: (response) =>
         response.type === "agent.timeline.list_prompts.response" &&
+        response.payload.requestId === requestId
+          ? response.payload
+          : null,
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return payload;
+  }
+
+  async searchAgentTimeline(
+    agentId: string,
+    query: string,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<AgentTimelineSearchPayload> {
+    const requestId = this.createRequestId(options.requestId);
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.timeline.search.request",
+      agentId,
+      requestId,
+      query,
+    });
+    const payload = await this.sendRequest({
+      requestId,
+      message,
+      timeout: options.timeout,
+      options: { skipQueue: true },
+      select: (response) =>
+        response.type === "agent.timeline.search.response" &&
         response.payload.requestId === requestId
           ? response.payload
           : null,
@@ -3434,21 +3917,33 @@ export class DaemonClient {
     text: string,
     options?: SendMessageOptions,
   ): Promise<void> {
+    if (options?.senderAgentId !== undefined) {
+      // An older daemon drops the sender and would deliver the text as the user's own message.
+      this.requireAgentMessageSenderSupport();
+    }
     const requestId = this.createRequestId();
     const messageId = options?.messageId ?? crypto.randomUUID();
+    // COMPAT(agentMessageDelivery): added in v1.6.10, remove gate after 2027-12-03.
+    const whenSteerRefused =
+      this.lastServerInfoMessage?.features?.agentMessageDelivery === true
+        ? options?.whenSteerRefused
+        : undefined;
     const message = SessionInboundMessageSchema.parse({
       type: "send_agent_message_request",
       requestId,
       agentId,
       text,
+      ...(options?.senderAgentId !== undefined ? { senderAgentId: options.senderAgentId } : {}),
       ...(messageId ? { messageId } : {}),
       ...(options?.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
+      ...(whenSteerRefused ? { whenSteerRefused } : {}),
       ...(options?.images ? { images: options.images } : {}),
       ...(options?.attachments ? { attachments: options.attachments } : {}),
     });
     const payload = await this.sendRequest({
       requestId,
       message,
+      ...(whenSteerRefused === "wait" ? { timeout: WAITING_SEND_TIMEOUT_MS } : {}),
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "send_agent_message_response") {
@@ -3461,7 +3956,9 @@ export class DaemonClient {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "sendAgentMessage rejected");
+      const error = new Error(payload.error ?? "sendAgentMessage rejected");
+      if (payload.errorCode) Object.assign(error, { code: payload.errorCode });
+      throw error;
     }
   }
 
@@ -3500,6 +3997,85 @@ export class DaemonClient {
       throw new Error(payload.error ?? "Agent rewind failed");
     }
     return payload;
+  }
+
+  /** Removes a failed prompt the provider never recorded, with its failure reports. */
+  async dismissFailedPrompt(
+    agentId: string,
+    messageId: string,
+  ): Promise<AgentDismissFailedPromptResponseMessage["payload"]> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.dismiss_failed_prompt.request",
+      requestId,
+      agentId,
+      messageId,
+    });
+    const payload = await this.sendRequest({
+      requestId,
+      message,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "agent.dismiss_failed_prompt.response") {
+          return null;
+        }
+        if (msg.payload.requestId !== requestId) {
+          return null;
+        }
+        return msg.payload;
+      },
+    });
+    if (!payload.ok) {
+      throw new Error(payload.error ?? "Dismissing the prompt failed");
+    }
+    return payload;
+  }
+
+  /**
+   * Branches an agent through its provider's native fork. Resolves with the new
+   * agent's id, or `null` when the provider cannot fork natively so the caller
+   * can fall back to a chat-history attachment.
+   */
+  async branchAgent(
+    agentId: string,
+    options: AgentForkContextOptions & AgentBranchLaunchOptions = {},
+  ): Promise<string | null> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.branch.request",
+      requestId,
+      agentId,
+      ...(options.boundaryCursor ? { boundaryCursor: options.boundaryCursor } : {}),
+      ...(options.boundaryMessageId ? { boundaryMessageId: options.boundaryMessageId } : {}),
+      ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+      ...(options.title ? { title: options.title } : {}),
+      ...(options.modeId ? { modeId: options.modeId } : {}),
+      ...(options.labels ? { labels: options.labels } : {}),
+      ...(options.env ? { env: options.env } : {}),
+      ...(options.requireIdle ? { requireIdle: true } : {}),
+    });
+    const payload: AgentBranchResponseMessage["payload"] = await this.sendRequest({
+      requestId,
+      message,
+      timeout: 120_000,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "agent.branch.response") {
+          return null;
+        }
+        if (msg.payload.requestId !== requestId) {
+          return null;
+        }
+        return msg.payload;
+      },
+    });
+    if (payload.unsupported) {
+      return null;
+    }
+    if (!payload.branchedAgentId) {
+      throw new Error(payload.error ?? "Agent branch failed");
+    }
+    return payload.branchedAgentId;
   }
 
   async cancelAgent(agentId: string): Promise<void> {
@@ -3738,6 +4314,8 @@ export class DaemonClient {
       providerAccountId?: string | null;
       model?: string | null;
       thinkingOptionId?: string | null;
+      /** COMPAT(agentCleanCutSummariser): send only when the daemon advertises it. */
+      summariser?: CleanCutSummariser;
     } = {},
   ): Promise<{ subagents: AgentCleanCutSubagentResult[] }> {
     const requestId = this.createRequestId();
@@ -3763,7 +4341,11 @@ export class DaemonClient {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "cleanCutAgent rejected");
+      const failure = toCleanCutFailure(payload.failure);
+      throw new CleanCutRejectedError(
+        payload.error ?? failure?.message ?? "cleanCutAgent rejected",
+        failure,
+      );
     }
     // COMPAT(agentCleanCutSubagents): older daemons omit the list.
     return { subagents: payload.subagents ?? [] };
@@ -4546,6 +5128,54 @@ export class DaemonClient {
       message: { type: "checkout.ci.download_job_log.request", ...input },
       // A long job's log can take a while for GitHub to serve.
       timeout: 60_000,
+    });
+  }
+
+  /** Register a local build run for the checkout (features.ciLocalRuns). */
+  async checkoutCiStartLocalRun(
+    input: {
+      cwd: string;
+      name: string;
+      command?: string;
+      pid?: number;
+      host?: string;
+    },
+    requestId?: string,
+  ): Promise<CheckoutCiStartLocalRunPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.start_local_run.response">({
+      requestId,
+      message: { type: "checkout.ci.start_local_run.request", ...input },
+      timeout: 30_000,
+    });
+  }
+
+  /** Append to a local run's log and, with `status`, finish it (features.ciLocalRuns). */
+  async checkoutCiUpdateLocalRun(
+    input: {
+      cwd: string;
+      runId: string;
+      log?: string;
+      status?: "success" | "failure" | "cancelled";
+      exitCode?: number | null;
+    },
+    requestId?: string,
+  ): Promise<CheckoutCiUpdateLocalRunPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.update_local_run.response">({
+      requestId,
+      message: { type: "checkout.ci.update_local_run.request", ...input },
+      timeout: 30_000,
+    });
+  }
+
+  /** The tail of a local run's log (features.ciLocalRuns). */
+  async checkoutCiGetLocalRunLog(
+    input: { cwd: string; jobId: string; maxBytes?: number },
+    requestId?: string,
+  ): Promise<CheckoutCiGetLocalRunLogPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.get_local_run_log.response">({
+      requestId,
+      message: { type: "checkout.ci.get_local_run_log.request", ...input },
+      timeout: 30_000,
     });
   }
 
@@ -5718,6 +6348,29 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * Asks this daemon to mint a single-use owner pairing code on a dev build it runs (the one in
+   * `cwd`, else the only one), so that build's web client can open already paired.
+   */
+  async createDevDaemonPairingCode(
+    cwd?: string,
+    requestId?: string,
+  ): Promise<DaemonDevDaemonPairingCodePayload> {
+    // COMPAT(devDaemonPairingCode): added in v1.6.9, remove gate after 2027-09-30.
+    if (this.lastServerInfoMessage?.features?.devDaemonPairingCode !== true) {
+      throw new Error("Update the host to pair the development web client from the app.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.create_pairing_code.response">(
+      {
+        requestId,
+        message: {
+          type: "daemon.dev_daemon.create_pairing_code.request",
+          ...(cwd ? { cwd } : {}),
+        },
+      },
+    );
+  }
+
   /** Stops the dev build in `cwd`; every one when omitted (all an older host can do). */
   async stopDevDaemon(cwd?: string, requestId?: string): Promise<DaemonControlResultPayload> {
     this.requireDaemonChannelControlSupport();
@@ -5922,7 +6575,11 @@ export class DaemonClient {
   ): Promise<DaemonSkillsSetEnabledPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.set_enabled.response">({
       requestId: options?.requestId,
-      message: { type: "daemon.skills.set_enabled.request", skillId, enabled },
+      message: {
+        type: "daemon.skills.set_enabled.request",
+        skillId,
+        enabled,
+      },
       timeout: options?.timeout ?? 30_000,
     });
   }
@@ -6418,6 +7075,52 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * Starts a terminal-free sign-in for the account. Progress arrives as
+   * `provider.account.login.event` frames carrying the returned `loginId`.
+   */
+  async startProviderAccountLogin(input: {
+    accountId: string;
+    requestId?: string;
+  }): Promise<ProviderAccountLoginStartPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: input.requestId,
+      message: {
+        type: "provider.account.login.start.request",
+        accountId: input.accountId,
+      },
+    });
+  }
+
+  /** Sends the code the user copied from the browser to the running sign-in. */
+  async submitProviderAccountLogin(input: {
+    loginId: string;
+    code: string;
+    requestId?: string;
+  }): Promise<ProviderAccountLoginSubmitPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: input.requestId,
+      message: {
+        type: "provider.account.login.submit.request",
+        loginId: input.loginId,
+        code: input.code,
+      },
+    });
+  }
+
+  async cancelProviderAccountLogin(input: {
+    loginId: string;
+    requestId?: string;
+  }): Promise<ProviderAccountLoginCancelPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: input.requestId,
+      message: {
+        type: "provider.account.login.cancel.request",
+        loginId: input.loginId,
+      },
+    });
+  }
+
   async listCommands(options: ListCommandsOptions): Promise<ListCommandsPayload>;
   async listCommands(agentId: string, requestId?: string): Promise<ListCommandsPayload>;
   async listCommands(
@@ -6895,6 +7598,15 @@ export class DaemonClient {
     // COMPAT(daemonChannelControl): added in v1.6.7, remove gate after 2027-09-29.
     if (this.lastServerInfoMessage?.features?.daemonChannelControl !== true) {
       throw new Error("Update the host to start and stop the beta and development daemons.");
+    }
+  }
+
+  private requireAgentMessageSenderSupport(): void {
+    // COMPAT(agentMessageSender): added in v1.6.10, remove gate after 2027-10-26.
+    if (this.lastServerInfoMessage?.features?.agentMessageSender !== true) {
+      throw new Error(
+        "This host cannot mark a message as sent by an agent, so it would arrive as the user's. Update the host.",
+      );
     }
   }
 
@@ -7675,6 +8387,9 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     cwd,
     env: _env,
     workspaceId: _workspaceId,
+    callerAgentId: _callerAgentId,
+    detached: _detached,
+    group: _group,
     initialPrompt: _initialPrompt,
     images: _images,
     git: _git,
@@ -7700,5 +8415,17 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     ...merged,
     provider: merged.provider,
     cwd: merged.cwd,
+  };
+}
+
+function worktreeRegistrant(options: {
+  path: string;
+  agentId?: string;
+  providerSessionId?: string;
+}): { path: string; agentId?: string; providerSessionId?: string } {
+  return {
+    path: options.path,
+    ...(options.agentId ? { agentId: options.agentId } : {}),
+    ...(options.providerSessionId ? { providerSessionId: options.providerSessionId } : {}),
   };
 }

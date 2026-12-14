@@ -82,4 +82,13 @@ describe("provider snapshot codec", () => {
 
     expect(compactBytes).toBeLessThan(legacyBytes * 0.5);
   });
+
+  it("keeps the hidden flag through a compact round trip", () => {
+    const entries: ProviderSnapshotEntry[] = [
+      { provider: "pi", status: "ready", enabled: true, hidden: true },
+      { provider: "codex", status: "ready", enabled: true, hidden: true, models: [] },
+    ];
+
+    expect(expandProviderSnapshot(compactProviderSnapshot(entries))).toEqual(entries);
+  });
 });

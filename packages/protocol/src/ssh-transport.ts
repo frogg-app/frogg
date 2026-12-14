@@ -52,7 +52,11 @@ export function validateSshIdentityFile(value: string): string {
   return path;
 }
 
-export function parseSshTransportUri(value: string): SshTransportTarget {
+/** `defaultDaemonPort`: the build's own port when the URI names none. */
+export function parseSshTransportUri(
+  value: string,
+  defaultDaemonPort: number = DEFAULT_SSH_DAEMON_PORT,
+): SshTransportTarget {
   let url: URL;
   try {
     url = new URL(value);
@@ -84,7 +88,7 @@ export function parseSshTransportUri(value: string): SshTransportTarget {
     ...(url.port ? { sshPort: validatePort(url.port, "SSH port") } : {}),
     daemonPort:
       daemonPorts[0] === undefined
-        ? DEFAULT_SSH_DAEMON_PORT
+        ? defaultDaemonPort
         : validatePort(daemonPorts[0], "Daemon port"),
   };
 }

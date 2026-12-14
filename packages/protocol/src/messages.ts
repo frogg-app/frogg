@@ -617,6 +617,12 @@ export const ProviderSnapshotEntrySchema = z.object({
   label: z.string().optional(),
   description: z.string().optional(),
   defaultModeId: z.string().nullable().optional(),
+  /**
+   * COMPAT(hiddenProviders): added in v1.6.10. The provider is hidden by config
+   * (`agents.providers.<id>.hidden`) and not explicitly enabled. Only sent to
+   * clients advertising `hidden_providers`; other clients never see the entry.
+   */
+  hidden: z.boolean().optional(),
   // COMPAT(perAgentProviderAccounts): added in v1.3.6, remove after 2027-09-17.
   accounts: z.array(ProviderSnapshotAccountSchema).optional(),
   /**
@@ -624,6 +630,11 @@ export const ProviderSnapshotEntrySchema = z.object({
    * active account). `null`/absent means the provider's primary config dir.
    */
   defaultAccountId: z.string().nullable().optional(),
+  /**
+   * COMPAT(agentDelete): added in v1.6.11. The provider can delete its own
+   * conversations, so `agent.delete.request` works for its agents.
+   */
+  supportsSessionDelete: z.boolean().optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -670,10 +681,19 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
 const AgentUsageSchema: z.ZodType<AgentUsage> = z.object({
   inputTokens: z.number().optional(),
   cachedInputTokens: z.number().optional(),
+  cacheCreationInputTokens: z.number().optional(),
   outputTokens: z.number().optional(),
   totalCostUsd: z.number().optional(),
   contextWindowMaxTokens: z.number().optional(),
   contextWindowUsedTokens: z.number().optional(),
+});
+
+export const AgentUsageTotalsSchema = z.object({
+  turns: z.number(),
+  inputTokens: z.number(),
+  cachedInputTokens: z.number(),
+  cacheCreationInputTokens: z.number(),
+  outputTokens: z.number(),
 });
 
 const McpStdioServerConfigSchema = z.object({
@@ -961,11 +981,22 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     text: z.string(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
+    // COMPAT(userMessageImages): added 2026-11-23. Older clients strip it and show text only.
+    images: z.array(z.object({ path: z.string(), mimeType: z.string() })).optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
     text: z.string(),
     messageId: z.string().optional(),
+    // COMPAT(messageFailure): added in v1.6.11, remove after 2027-11-20. Present on
+    // turn-failure reports; older clients strip it and render an ordinary reply.
+    failure: z
+      .object({
+        kind: z.enum(["auth", "turn"]),
+        code: z.string().optional(),
+        unrecorded: z.boolean().optional(),
+      })
+      .optional(),
   }),
   z.object({
     type: z.literal("reasoning"),
@@ -1018,6 +1049,15 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
         // daemon cut automatically because the prompt cache had expired). A
         // string rather than an enum so a future reason cannot fail the item.
         reason: z.string().optional(),
+        // COMPAT(cleanCutMetadata): added in v1.6.11, remove after 2027-11-23.
+        cutAt: z.string().optional(),
+        previousTranscriptPath: z.string().optional(),
+        previousIdleMs: z.number().optional(),
+        previousCacheState: z.string().optional(),
+        // COMPAT(cleanCutCost): added in v1.6.11, remove after 2027-11-23.
+        previousContinuationCostUsd: z.object({ warm: z.number(), cold: z.number() }).optional(),
+        summaryCostUsd: z.number().optional(),
+        nextPreambleCostUsd: z.number().optional(),
       })
       .optional(),
   }),
@@ -1134,6 +1174,28 @@ const AgentActiveTurnPayloadSchema = z.object({
   startedAt: z.string().nullable(),
 });
 
+// COMPAT(sessionNotices): added in v1.6.11, remove gate after 2027-11-23.
+// Structured, non-transcript notices about the agent's session (for example MCP servers that
+// are unavailable). Clients that advertise the session_notices capability render them as a
+// dismissible banner; older clients get an equivalent assistant_message timeline item instead.
+export const AgentSessionNoticeItemSchema = z.object({
+  server: z.string(),
+  issue: z.enum(["needs-auth", "failed", "dropped"]),
+  error: z.string().optional(),
+});
+
+export const AgentSessionNoticeSchema = z.object({
+  type: z.literal("session_notice"),
+  // Stable per issue kind and server, so re-reports are idempotent and dismissals stick.
+  id: z.string(),
+  severity: z.enum(["info", "warning", "error"]),
+  kind: z.literal("mcp_unavailable"),
+  items: z.array(AgentSessionNoticeItemSchema),
+});
+
+export type AgentSessionNoticeItem = z.infer<typeof AgentSessionNoticeItemSchema>;
+export type AgentSessionNotice = z.infer<typeof AgentSessionNoticeSchema>;
+
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -1155,6 +1217,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   persistence: AgentPersistenceHandleSchema.nullable(),
   runtimeInfo: AgentRuntimeInfoSchema.optional(),
   lastUsage: AgentUsageSchema.optional(),
+  // COMPAT(agentUsageTotals): added in v1.6.10. Older daemons omit it.
+  usageTotals: AgentUsageTotalsSchema.optional(),
   // COMPAT(lastUsageAt): added in v1.5.44. When `lastUsage` was reported, i.e.
   // when the provider last sent this conversation's context to the model.
   // Unlike `updatedAt` it is not bumped by restarts, reloads or metadata edits,
@@ -1168,6 +1232,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   attentionTimestamp: z.string().nullable().optional(),
   archivedAt: z.string().nullable().optional(),
   providerUnavailable: z.boolean().optional(),
+  // COMPAT(sessionNotices): added in v1.6.11. Active session notices; absent when none.
+  sessionNotices: z.array(AgentSessionNoticeSchema).optional(),
   /**
    * COMPAT(perAgentProviderAccounts): added in v1.3.6, remove after 2027-09-17.
    * The account this agent launched with, echoed back so the composer can show
@@ -1312,6 +1378,8 @@ export const CompanionNotebookFetchRequestSchema = z.object({
 
 const AgentDirectoryFilterSchema = z.object({
   labels: z.record(z.string(), z.string()).optional(),
+  // Matched against a placement's `projectKey`, which carries the host's
+  // projectId, not the project descriptor's cross-host `projectKey`.
   projectKeys: z.array(z.string()).optional(),
   statuses: z.array(AgentStatusSchema).optional(),
   includeArchived: z.boolean().optional(),
@@ -1371,6 +1439,27 @@ export const ProjectIconSetRequestSchema = z.object({
 export const ProjectRemoveRequestSchema = z.object({
   type: z.literal("project.remove.request"),
   projectId: z.string(),
+  requestId: z.string(),
+});
+
+// COMPAT(projectDelete): added in v1.6.11, remove gate after 2027-11-20. What deleting the
+// project would remove, in counts: the dialog warns in general terms, it does not list.
+export const ProjectDeleteInspectRequestSchema = z.object({
+  type: z.literal("project.delete.inspect.request"),
+  projectId: z.string(),
+  requestId: z.string(),
+});
+
+// Deletes the project properly: every one of its sessions, archived ones included, through
+// the workspace delete (conversations via their providers, folders, records), then its
+// imported conversations, icon and record. Sessions' branches are always kept. Replaces
+// project.remove, which archived the sessions unrestorably and left their folders.
+export const ProjectDeleteRequestSchema = z.object({
+  type: z.literal("project.delete.request"),
+  projectId: z.string(),
+  // The user confirmed losing the work the inspect counted in atRiskWorktreeCount. Without it
+  // a project whose sessions' worktrees hold work is refused before anything is deleted.
+  forceWorktrees: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -1438,6 +1527,13 @@ export const WorkspaceLabelDeleteInspectRequestSchema = z.object({
 export const WorkspaceRecoveryInspectRequestSchema = z.object({
   type: z.literal("workspace.recovery.inspect.request"),
   workspaceId: z.string(),
+  requestId: z.string(),
+});
+
+/** Looks up what an `s_…` or `w_…` ID names, archived items included. Read-only. */
+export const SessionReferenceResolveRequestSchema = z.object({
+  type: z.literal("session.reference.resolve.request"),
+  reference: z.string().max(64),
   requestId: z.string(),
 });
 
@@ -1606,6 +1702,15 @@ const ImageAttachmentSchema = z.object({
 export const ActiveTurnBehaviorSchema = z.enum(["interrupt", "steer"]);
 export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
 
+/**
+ * What happens to a message that is to steer a running turn when the turn cannot take it (a slash
+ * command, compaction, or a provider that cannot steer). `wait` holds the request until the turn
+ * ends and then starts a new turn with the message; `reject` answers at once with
+ * `errorCode: "steer_refused"`. Never turned into an interrupt.
+ */
+export const SteerRefusedBehaviorSchema = z.enum(["wait", "reject"]);
+export type SteerRefusedBehavior = z.infer<typeof SteerRefusedBehaviorSchema>;
+
 export const SendAgentMessageSchema = z.object({
   type: z.literal("send_agent_message"),
   agentId: z.string(),
@@ -1767,6 +1872,17 @@ export const SendAgentMessageRequestSchema = z.object({
   activeTurnBehavior: ActiveTurnBehaviorSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
+  /**
+   * Set when another agent sends this (its stable agent ID): the daemon frames the text as that
+   * agent's message instead of user input. Omit for the user's own messages.
+   * COMPAT(agentMessageSender): ignored by daemons without the feature flag; senders check it.
+   */
+  senderAgentId: z.string().optional(),
+  /**
+   * Only for `activeTurnBehavior: "steer"`, which is also the default when this is set.
+   * COMPAT(agentMessageDelivery): ignored by daemons without the feature flag; senders check it.
+   */
+  whenSteerRefused: SteerRefusedBehaviorSchema.optional(),
 });
 
 export const WaitForFinishRequestSchema = z.object({
@@ -1957,6 +2073,19 @@ export const DaemonDevDaemonRebuildRequestSchema = z.object({
   cwd: z.string().optional(),
 });
 export type DaemonDevDaemonRebuildRequest = z.infer<typeof DaemonDevDaemonRebuildRequestSchema>;
+/**
+ * Asks this (launching) daemon to mint a pairing code on a dev build it runs, so the
+ * app can open the dev web client already paired without a session to the dev daemon itself.
+ */
+export const DaemonDevDaemonCreatePairingCodeRequestSchema = z.object({
+  type: z.literal("daemon.dev_daemon.create_pairing_code.request"),
+  /** The dev build to pair with; the only one running when omitted. */
+  cwd: z.string().optional(),
+  requestId: z.string(),
+});
+export type DaemonDevDaemonCreatePairingCodeRequest = z.infer<
+  typeof DaemonDevDaemonCreatePairingCodeRequestSchema
+>;
 
 // Web client: the daemon's own web server for the browser app, on its own port.
 export const DaemonWebUiGetStatusRequestSchema = z.object({
@@ -2109,6 +2238,12 @@ export const CreateAgentRequestMessageSchema = z.object({
   // Optional caller context lets managed CLI invocations use the same daemon-owned
   // workspace and parentage policy as agent-scoped MCP creation.
   callerAgentId: z.string().optional(),
+  // COMPAT(agentCreateDetached): added in v1.6.10. Keep the caller's workspace but do not
+  // record the caller as parent. Older daemons ignore it; clients gate on the feature.
+  detached: z.boolean().optional(),
+  // COMPAT(agentGroups): added in v1.6.10. Stored as the frogg.agent-group label. Older
+  // daemons ignore it; clients gate on the feature.
+  group: z.string().optional(),
   worktreeName: z.string().optional(),
   initialPrompt: z.string().optional(),
   clientMessageId: z.string().optional(),
@@ -2119,6 +2254,14 @@ export const CreateAgentRequestMessageSchema = z.object({
   worktree: CreateAgentWorktreeTargetSchema.optional(),
   autoArchive: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
+  // COMPAT(agentForkTimelineSeed): added in v1.6.9-beta.13. Older daemons ignore it.
+  forkSource: z
+    .object({
+      agentId: z.string().min(1),
+      boundaryMessageId: z.string().nullable().optional(),
+      boundaryCursor: z.object({ epoch: z.string(), seq: z.number().int() }).nullable().optional(),
+    })
+    .optional(),
   requestId: z.string(),
 });
 
@@ -2330,6 +2473,34 @@ export const ProviderAccountSetPreferencesRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+/**
+ * COMPAT(providerAccountInlineLogin): added in v1.6.9, remove after 2027-10-26.
+ * Signs an account in without a terminal: the daemon runs the provider CLI's
+ * sign-in-only subcommand (`claude auth login`) under a pty it owns and streams
+ * `provider.account.login.event` frames carrying the output, the authorize URL
+ * once it appears and the final account status. One sign-in per session;
+ * starting another cancels the previous one.
+ */
+export const ProviderAccountLoginStartRequestMessageSchema = z.object({
+  type: z.literal("provider.account.login.start.request"),
+  accountId: z.string(),
+  requestId: z.string(),
+});
+
+/** Writes the code the user pasted from the browser to the sign-in's stdin. */
+export const ProviderAccountLoginSubmitRequestMessageSchema = z.object({
+  type: z.literal("provider.account.login.submit.request"),
+  loginId: z.string(),
+  code: z.string(),
+  requestId: z.string(),
+});
+
+export const ProviderAccountLoginCancelRequestMessageSchema = z.object({
+  type: z.literal("provider.account.login.cancel.request"),
+  loginId: z.string(),
+  requestId: z.string(),
+});
+
 export const ResumeAgentRequestMessageSchema = z.object({
   type: z.literal("resume_agent_request"),
   handle: AgentPersistenceHandleSchema,
@@ -2352,6 +2523,21 @@ export const ImportAgentRequestMessageSchema = z.object({
 export const RefreshAgentRequestMessageSchema = z.object({
   type: z.literal("refresh_agent_request"),
   agentId: z.string(),
+  requestId: z.string(),
+});
+
+/**
+ * Reload agents "when safe": each idle agent reloads now, each busy agent
+ * (running turn, pending permission, running provider subagents) is queued
+ * and reloads once it next goes idle. Never cancels a run. Omit `agentIds`
+ * for every active agent. `wait` holds the response until queued reloads
+ * finish or `timeoutMs` elapses.
+ */
+export const AgentReloadWhenIdleRequestSchema = z.object({
+  type: z.literal("agent.reload_when_idle.request"),
+  agentIds: z.array(z.string()).optional(),
+  wait: z.boolean().optional(),
+  timeoutMs: z.number().int().positive().optional(),
   requestId: z.string(),
 });
 
@@ -2400,6 +2586,13 @@ export const AgentTimelineListPromptsRequestMessageSchema = z.object({
   type: z.literal("agent.timeline.list_prompts.request"),
   agentId: z.string(),
   requestId: z.string(),
+});
+
+export const AgentTimelineSearchRequestMessageSchema = z.object({
+  type: z.literal("agent.timeline.search.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+  query: z.string(),
 });
 
 export const ProviderSubagentListRequestMessageSchema = z.object({
@@ -2574,7 +2767,36 @@ export const AgentCleanCutRequestMessageSchema = z.object({
    * own provider and model. Omitted means true; false cuts only this agent.
    */
   includeSubagents: z.boolean().optional(),
+  /**
+   * COMPAT(agentCleanCutSummariser): added in v1.6.9, remove after 2027-10-26.
+   * Writes the summary on this provider, account and model instead of the
+   * usual candidates, without changing where the conversation lands. Used to
+   * retry a cut whose summary failed. `providerAccountId: null` is that
+   * provider's default account.
+   */
+  summariser: z
+    .object({
+      provider: z.string(),
+      providerAccountId: z.string().nullable().optional(),
+      model: z.string().nullable().optional(),
+      thinkingOptionId: z.string().nullable().optional(),
+    })
+    .optional(),
   requestId: z.string(),
+});
+
+/**
+ * COMPAT(agentCleanCutSummariser): added in v1.6.9, remove after 2027-10-26.
+ * Why the summary step of a clean cut failed. `code` is one of `auth_expired`,
+ * `usage_limit`, `schema_mismatch`, `unavailable` or `unknown`; it is a plain
+ * string so a client treats a code it does not know as `unknown`.
+ */
+export const AgentCleanCutFailureSchema = z.object({
+  code: z.string(),
+  provider: z.string().nullable(),
+  providerAccountId: z.string().nullable(),
+  accountName: z.string().nullable(),
+  message: z.string(),
 });
 
 /**
@@ -2596,6 +2818,9 @@ export const AgentCleanCutResponseMessageSchema = z.object({
     // COMPAT(agentCleanCutSubagents): added in v1.6.2. Present when the
     // parent's cut succeeded and its child agents were considered.
     subagents: z.array(AgentCleanCutSubagentResultSchema).optional(),
+    // COMPAT(agentCleanCutSummariser): added in v1.6.9. Present when the cut
+    // was refused because its summary could not be written.
+    failure: AgentCleanCutFailureSchema.optional(),
   }),
 });
 
@@ -2607,6 +2832,18 @@ export const AgentDetachRequestMessageSchema = z.object({
 
 export const AgentDetachResponseMessageSchema = z.object({
   type: z.literal("agent.detach.response"),
+  payload: AgentActionResponsePayloadSchema,
+});
+
+// COMPAT(agentMarkUnread): added in v1.6.10. Puts an agent back into "ready to review".
+export const AgentMarkUnreadRequestMessageSchema = z.object({
+  type: z.literal("agent.mark_unread.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentMarkUnreadResponseMessageSchema = z.object({
+  type: z.literal("agent.mark_unread.response"),
   payload: AgentActionResponsePayloadSchema,
 });
 
@@ -2637,6 +2874,230 @@ export const AgentRewindResponseMessageSchema = z.object({
     requestId: z.string(),
     agentId: z.string(),
     ok: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
+// Removes a failed prompt the provider never recorded (and its failure reports) from the
+// agent's timeline. Only offered on failures marked `unrecorded`; recorded prompts rewind.
+// No feature gate: `failure.unrecorded` only comes from daemons that handle this request.
+export const AgentDismissFailedPromptRequestMessageSchema = z.object({
+  type: z.literal("agent.dismiss_failed_prompt.request"),
+  agentId: z.string(),
+  messageId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentDismissFailedPromptResponseMessageSchema = z.object({
+  type: z.literal("agent.dismiss_failed_prompt.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    ok: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
+// COMPAT(agentDelete): added in v1.6.11, remove gate after 2027-11-10.
+// The one agent delete: create_agent descendants, the provider's conversation, the record,
+// registered worktrees, uploads and a chat's memory. Fails without touching anything when
+// the provider has no delete or its delete fails; what it had to leave is in `gaps`.
+// delete_agent_request runs the same delete for older clients but answers agent_deleted or
+// rpc_error, with no room for gaps (the daemon logs them); Frogg's own clients send this.
+export const AgentDeleteRequestMessageSchema = z.object({
+  type: z.literal("agent.delete.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+  // COMPAT(agentDeleteWorktrees): added in v1.6.11, remove note after 2027-11-18. The user
+  // confirmed losing the work in the worktrees a refused delete listed (worktreesAtRisk); they
+  // are then removed whatever they hold. Without it such a delete is refused untouched.
+  forceWorktrees: z.boolean().optional(),
+  // COMPAT(agentDeleteBranches): added in v1.6.11, remove note after 2027-11-18. The user
+  // turned on the inspect dialog's branch option: delete the branches the removed worktrees
+  // had checked out, except any something else still uses (checked again, then kept).
+  deleteBranches: z.boolean().optional(),
+});
+
+// COMPAT(agentDeleteBranches): added in v1.6.11, remove gate after 2027-11-18.
+// What deleting an agent (with its create_agent descendants) would do to its registered
+// worktrees and their branches, asked before the delete dialog opens.
+export const AgentDeleteInspectRequestMessageSchema = z.object({
+  type: z.literal("agent.delete.inspect.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
+// A branch a delete can also remove, offered the way a session delete offers its own.
+// usedBy: what else still uses it (a checkout, or a session on it or restorable from it); a
+// branch with any is not offered and is kept.
+export const DeletableBranchSchema = z.object({
+  name: z.string(),
+  // Commits that exist only on this branch, which deleting it would lose; null when git could
+  // not count them.
+  uniqueCommitCount: z.number().int().nonnegative().nullable(),
+  usedBy: z.array(z.string()).optional(),
+});
+
+// COMPAT(agentDeleteBranches): a registered worktree a delete keeps because something that
+// stays (another agent, a session or a project) still uses it.
+export const KeptWorktreeSchema = z.object({
+  path: z.string(),
+  usedBy: z.array(z.string()),
+});
+
+// A worktree an agent's provider made and registered against it that a delete removes. In
+// worktreesAtRisk its removal would lose work; in worktrees, reasons is empty when it would
+// not. reasons: uncommitted_changes, locked, unreachable_commits (a detached HEAD no ref
+// holds), unknown_state; clients show values they do not know generically.
+export const WorktreeAtRiskSchema = z.object({
+  agentId: z.string(),
+  // COMPAT(agentDeleteBranches): the title of the agent that made it, to name it; null when
+  // the agent has none.
+  agentTitle: z.string().nullable().optional(),
+  path: z.string(),
+  branch: z.string().nullable(),
+  reasons: z.array(z.string()),
+});
+
+export const AgentDeleteResponseMessageSchema = z.object({
+  type: z.literal("agent.delete.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    error: z.string().nullable(),
+    // What the delete had to leave behind, for the user to acknowledge (for example a copy
+    // in a provider account whose folder is gone). Absent when nothing was left.
+    gaps: z.array(z.string()).optional(),
+    // COMPAT(agentDeleteWorktrees): set, with error, when the delete was refused and nothing
+    // deleted because these worktrees hold work; resend with forceWorktrees once confirmed.
+    worktreesAtRisk: z.array(WorktreeAtRiskSchema).optional(),
+  }),
+});
+
+export const AgentDeleteInspectResponseMessageSchema = z.object({
+  type: z.literal("agent.delete.inspect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    // Registered worktrees whose removal would lose work; the delete needs forceWorktrees.
+    worktreesAtRisk: z.array(WorktreeAtRiskSchema),
+    // Branches the removed worktrees have checked out, for the dialog's branch option.
+    branches: z.array(DeletableBranchSchema),
+    // Every registered worktree the delete removes (reasons empty when nothing is lost), and
+    // those it keeps because something else uses them.
+    worktrees: z.array(WorktreeAtRiskSchema).optional(),
+    keptWorktrees: z.array(KeptWorktreeSchema).optional(),
+    // Attached files only this agent and its deleted descendants hold, which the delete
+    // removes; files another conversation or a draft also holds are kept.
+    uploadCount: z.number().int().nonnegative().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+// COMPAT(agentSessionData): added in v1.6.11, remove gate after 2027-11-17.
+// What the agent's session owns on disk: record, provider session files, uploads, worktrees,
+// chat memory. Kinds are stable ids; clients must ignore kinds they do not know.
+export const AgentDataEntrySchema = z.object({
+  kind: z.string(),
+  path: z.string(),
+  exists: z.boolean(),
+  label: z.string().optional(),
+  shared: z.boolean().optional(),
+});
+
+export const AgentDataListRequestMessageSchema = z.object({
+  type: z.literal("agent.data.list.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentDataListResponseMessageSchema = z.object({
+  type: z.literal("agent.data.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    entries: z.array(AgentDataEntrySchema),
+    // Parts that could not be listed, so the entries may be incomplete.
+    gaps: z.array(z.string()),
+    error: z.string().nullable(),
+  }),
+});
+
+// A worktree the agent's provider made (Claude Code Agent-tool isolation, EnterWorktree),
+// registered against the agent named by agentId or, failing that, by its provider session id.
+export const ProviderWorktreeSchema = z.object({
+  path: z.string(),
+  branch: z.string().nullable(),
+  repoRoot: z.string().nullable(),
+  createdAt: z.string(),
+  providerSessionId: z.string().optional(),
+});
+
+export const AgentWorktreeRegisterRequestMessageSchema = z.object({
+  type: z.literal("agent.worktree.register.request"),
+  agentId: z.string().optional(),
+  providerSessionId: z.string().optional(),
+  path: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentWorktreeRegisterResponseMessageSchema = z.object({
+  type: z.literal("agent.worktree.register.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string().nullable(),
+    worktree: ProviderWorktreeSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentWorktreeUnregisterRequestMessageSchema = z.object({
+  type: z.literal("agent.worktree.unregister.request"),
+  agentId: z.string().optional(),
+  providerSessionId: z.string().optional(),
+  path: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentWorktreeUnregisterResponseMessageSchema = z.object({
+  type: z.literal("agent.worktree.unregister.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string().nullable(),
+    removed: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
+// COMPAT(agentBranch): added in v1.6.10, remove gate after 2027-10-26.
+export const AgentBranchRequestMessageSchema = z.object({
+  type: z.literal("agent.branch.request"),
+  agentId: z.string(),
+  // Same boundary as agent.fork_context.request; omit both to branch the whole conversation.
+  boundaryCursor: AgentTimelineCursorSchema.optional(),
+  boundaryMessageId: z.string().optional(),
+  // Workspace to place the branch in; defaults to the source agent's workspace.
+  workspaceId: z.string().optional(),
+  // COMPAT(agentBranchLaunch): added in v1.6.10. Older daemons ignore these fields.
+  title: z.string().optional(),
+  modeId: z.string().optional(),
+  labels: z.record(z.string(), z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  // Fail instead of branching while the source is running or awaiting a permission.
+  requireIdle: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentBranchResponseMessageSchema = z.object({
+  type: z.literal("agent.branch.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    // The new agent, null on failure.
+    branchedAgentId: z.string().nullable(),
+    // True when the provider has no native fork, so the client should fall back to
+    // a chat-history attachment.
+    unsupported: z.boolean().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -2675,11 +3136,66 @@ export const ProjectRemoveResponsePayloadSchema = z.object({
   accepted: z.boolean(),
   removedWorkspaceIds: z.array(z.string()).default([]),
   error: z.string().nullable(),
+  // What the removal had to leave behind, for the user to acknowledge (for example imported
+  // conversations whose folder is a symlink). Absent when nothing was left.
+  gaps: z.array(z.string()).optional(),
 });
 
 export const ProjectRemoveResponseSchema = z.object({
   type: z.literal("project.remove.response"),
   payload: ProjectRemoveResponsePayloadSchema,
+});
+
+// COMPAT(projectDelete): added in v1.6.11, remove gate after 2027-11-20.
+export const ProjectDeleteInspectResponseSchema = z.object({
+  type: z.literal("project.delete.inspect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    projectId: z.string(),
+    // Every session of the project, archived ones included.
+    sessionCount: z.number().int().nonnegative(),
+    // Every conversation across those sessions, archived ones included.
+    conversationCount: z.number().int().nonnegative(),
+    // The project's imported conversations the delete removes; null when their folder could
+    // not be counted (the delete will then report what it leaves behind).
+    importedConversationCount: z.number().int().nonnegative().nullable(),
+    // Attached files only the project's conversations hold, which the delete removes.
+    uploadCount: z.number().int().nonnegative(),
+    // Worktrees the sessions' agents made whose removal would lose work; the delete removes
+    // them only with forceWorktrees.
+    atRiskWorktreeCount: z.number().int().nonnegative(),
+    // Conversations whose provider has no delete; any at all blocks the project delete.
+    undeletableAgents: z.array(
+      z.object({
+        agentId: z.string(),
+        title: z.string().nullable(),
+        provider: z.string(),
+      }),
+    ),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProjectDeleteResponseSchema = z.object({
+  type: z.literal("project.delete.response"),
+  payload: z.object({
+    requestId: z.string(),
+    projectId: z.string(),
+    // Sessions fully deleted before the request finished or stopped.
+    deletedWorkspaceIds: z.array(z.string()),
+    // The session whose delete failed; nothing after it ran and the project record is kept.
+    failedWorkspaceId: z.string().nullable(),
+    projectDeleted: z.boolean(),
+    error: z.string().nullable(),
+    // What the delete had to leave behind, for the user to acknowledge.
+    gaps: z.array(z.string()).optional(),
+    // Set, with error, when the delete was refused and nothing deleted because these
+    // worktrees hold work; resend with forceWorktrees once confirmed.
+    worktreesAtRisk: z.array(WorktreeAtRiskSchema).optional(),
+    // True for any refusal forceWorktrees remedies, including one caused only by a
+    // session's own folder, which lists no worktreesAtRisk.
+    refusedForWorktrees: z.boolean().optional(),
+  }),
 });
 
 export const WorkspaceTitleSetResponsePayloadSchema = z.object({
@@ -2729,6 +3245,28 @@ export const WorkspaceRecoveryInspectResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     state: WorkspaceRecoveryStateSchema,
+  }),
+});
+
+export const SessionReferenceTargetPayloadSchema = z.object({
+  kind: z.enum(["agent", "workspace"]),
+  /** Null for an agent with no workspace, or whose workspace record is gone. */
+  workspaceId: z.string().nullable(),
+  agentId: z.string().nullable(),
+  title: z.string(),
+  projectName: z.string().nullable(),
+  branch: z.string().nullable(),
+  /** Set when the agent or its workspace is archived. */
+  archivedAt: z.string().nullable(),
+});
+
+export const SessionReferenceResolveResponseSchema = z.object({
+  type: z.literal("session.reference.resolve.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** Null when the ID names nothing on this host. */
+    target: SessionReferenceTargetPayloadSchema.nullable(),
+    error: z.string().nullable(),
   }),
 });
 
@@ -2877,7 +3415,7 @@ export const CheckoutForgeSetAutoMergeRequestSchema = z.object({
 /**
  * Save one CI job's log under the daemon's uploads and return it as a file an
  * agent can read, so a composer can attach it without pasting the whole log.
- * GitHub Actions jobs only; `jobId` is the id from checkout.ci.list_runs.
+ * GitHub Actions and local jobs; `jobId` is the id from checkout.ci.list_runs.
  */
 export const CheckoutCiDownloadJobLogRequestSchema = z.object({
   type: z.literal("checkout.ci.download_job_log.request"),
@@ -2888,7 +3426,45 @@ export const CheckoutCiDownloadJobLogRequestSchema = z.object({
   requestId: z.string(),
 });
 
-/** CI runs (GitHub Actions, Jenkins) for the checkout's current branch. */
+/**
+ * Register a local build run (the CLI's `ci run`) for the checkout at `cwd`. The daemon records
+ * it under its home and lists it as the "local" CI provider. `pid` and `host` name the process
+ * whose exit ends the run, so a run whose CLI died is closed rather than left running.
+ */
+export const CheckoutCiStartLocalRunRequestSchema = z.object({
+  type: z.literal("checkout.ci.start_local_run.request"),
+  cwd: z.string(),
+  name: z.string(),
+  command: z.string().optional(),
+  pid: z.number().int().optional(),
+  host: z.string().optional(),
+  requestId: z.string(),
+});
+
+/**
+ * Append output to a local run's log and, with `status`, finish it. `runId` is the id returned
+ * by checkout.ci.start_local_run.
+ */
+export const CheckoutCiUpdateLocalRunRequestSchema = z.object({
+  type: z.literal("checkout.ci.update_local_run.request"),
+  cwd: z.string(),
+  runId: z.string(),
+  log: z.string().optional(),
+  status: z.enum(["success", "failure", "cancelled"]).optional(),
+  exitCode: z.number().int().nullable().optional(),
+  requestId: z.string(),
+});
+
+/** The tail of a local run's log; `jobId` is a local job id from checkout.ci.list_runs. */
+export const CheckoutCiGetLocalRunLogRequestSchema = z.object({
+  type: z.literal("checkout.ci.get_local_run_log.request"),
+  cwd: z.string(),
+  jobId: z.string(),
+  maxBytes: z.number().int().positive().optional(),
+  requestId: z.string(),
+});
+
+/** CI runs (GitHub Actions, Jenkins, local) for the checkout's current branch. */
 export const CheckoutCiListRunsRequestSchema = z.object({
   type: z.literal("checkout.ci.list_runs.request"),
   cwd: z.string(),
@@ -3216,6 +3792,9 @@ export const ProjectCreateDirectoryRequestSchema = z.object({
   type: z.literal("project.create_directory.request"),
   parentPath: z.string(),
   name: z.string(),
+  // COMPAT(projectCreateFolder): added in v1.6.10, remove after 2027-06-07.
+  // false creates the folder without registering it as a project.
+  registerProject: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -3249,6 +3828,81 @@ export const ProjectGithubCloneRequestSchema = z.object({
 export const ArchiveWorkspaceRequestSchema = z.object({
   type: z.literal("archive_workspace_request"),
   workspaceId: z.string(),
+  requestId: z.string(),
+});
+
+// COMPAT(workspaceArchiveInspect): added in v1.6.11, remove gate after 2027-11-20.
+// What archiving the workspace would take from disk, asked before the archive so the app
+// warns only when unrestorable work is at risk.
+export const WorkspaceArchiveInspectRequestSchema = z.object({
+  type: z.literal("workspace.archive.inspect.request"),
+  workspaceId: z.string(),
+  requestId: z.string(),
+});
+
+// COMPAT(workspaceDelete): added in v1.6.11, remove gate after 2027-11-10.
+// What deleting a workspace would remove, asked before the menu offers it.
+export const WorkspaceDeleteInspectRequestSchema = z.object({
+  type: z.literal("workspace.delete.inspect.request"),
+  workspaceId: z.string(),
+  requestId: z.string(),
+});
+
+// Deletes every conversation in the workspace (archived ones included) through its
+// provider, tears the workspace down the way archiving does, then removes its record.
+// The worktree's git branch is deleted only when deleteBranch is true.
+// COMPAT(uploadDraftClaims): added in v1.6.11, remove gate after 2027-11-12.
+// The complete list of upload ids this client's drafts hold, read from its durable storage.
+// The daemon claims them for the client and releases the client's earlier draft claims that
+// are no longer listed (never ones the client has not confirmed yet).
+export const UploadsDraftsSyncRequestSchema = z.object({
+  type: z.literal("uploads.drafts.sync.request"),
+  uploadIds: z.array(z.string()),
+  requestId: z.string(),
+});
+
+// This client's drafts no longer hold these uploads (an attachment removed, a draft dropped).
+export const UploadsDraftsReleaseRequestSchema = z.object({
+  type: z.literal("uploads.drafts.release.request"),
+  uploadIds: z.array(z.string()),
+  requestId: z.string(),
+});
+
+// Every device's draft uploads and when it was last seen, for a person to review.
+export const UploadsAuditRequestSchema = z.object({
+  type: z.literal("uploads.audit.request"),
+  requestId: z.string(),
+});
+
+// Release every upload a device's drafts hold. Only on a person's explicit request.
+export const UploadsReleaseDeviceRequestSchema = z.object({
+  type: z.literal("uploads.release_device.request"),
+  deviceKey: z.string(),
+  requestId: z.string(),
+});
+
+// Rebuild the upload record from what is on this machine: every upload, searched for in every
+// conversation the providers keep, plus the drafts devices reported. Without apply it only
+// plans. Backfills uploads that predate tracking; recovers an unreadable record.
+export const UploadsRebuildRequestSchema = z.object({
+  type: z.literal("uploads.rebuild.request"),
+  apply: z.boolean(),
+  // Delete unused uploads even though some agents' conversations could not be searched.
+  acceptUnaudited: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const WorkspaceDeleteRequestSchema = z.object({
+  type: z.literal("workspace.delete.request"),
+  workspaceId: z.string(),
+  deleteBranch: z.boolean().optional(),
+  // COMPAT(agentDeleteWorktrees): the user confirmed losing the work in the inspect
+  // response's worktreesAtRisk. Without it a workspace whose agents' worktrees hold work is
+  // refused before anything is deleted.
+  forceWorktrees: z.boolean().optional(),
+  // COMPAT(agentDeleteBranches): the dialog's branch option also covers agentBranches from
+  // the inspect response; anything still in use when the delete runs is kept.
+  deleteAgentBranches: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -3851,6 +4505,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRenameRequestSchema,
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
+  ProjectDeleteInspectRequestSchema,
+  ProjectDeleteRequestSchema,
   WorkspaceTitleSetRequestSchema,
   WorkspacePinSetRequestSchema,
   WorkspaceLabelListRequestSchema,
@@ -3887,6 +4543,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonDevDaemonStartRequestSchema,
   DaemonDevDaemonStopRequestSchema,
   DaemonDevDaemonRebuildRequestSchema,
+  DaemonDevDaemonCreatePairingCodeRequestSchema,
   DaemonWebUiGetStatusRequestSchema,
   DaemonWebUiUpdateRequestSchema,
   DaemonWebUiStartRequestSchema,
@@ -3927,15 +4584,20 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderAccountImportRequestMessageSchema,
   ProviderAccountSetAllowedModelsRequestMessageSchema,
   ProviderAccountSetPreferencesRequestMessageSchema,
+  ProviderAccountLoginStartRequestMessageSchema,
+  ProviderAccountLoginSubmitRequestMessageSchema,
+  ProviderAccountLoginCancelRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
   ImportAgentRequestMessageSchema,
   RefreshAgentRequestMessageSchema,
+  AgentReloadWhenIdleRequestSchema,
   CancelAgentRequestMessageSchema,
   ShutdownServerRequestMessageSchema,
   RestartServerRequestMessageSchema,
   DaemonUpdateRequestMessageSchema,
   FetchAgentTimelineRequestMessageSchema,
   AgentTimelineListPromptsRequestMessageSchema,
+  AgentTimelineSearchRequestMessageSchema,
   ProviderSubagentListRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
@@ -3948,8 +4610,16 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentProviderAccountTransferRequestMessageSchema,
   AgentCleanCutRequestMessageSchema,
   AgentDetachRequestMessageSchema,
+  AgentMarkUnreadRequestMessageSchema,
   AgentCancelAutoResumeRequestMessageSchema,
   AgentRewindRequestMessageSchema,
+  AgentDismissFailedPromptRequestMessageSchema,
+  AgentBranchRequestMessageSchema,
+  AgentDeleteRequestMessageSchema,
+  AgentDeleteInspectRequestMessageSchema,
+  AgentDataListRequestMessageSchema,
+  AgentWorktreeRegisterRequestMessageSchema,
+  AgentWorktreeUnregisterRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   CheckoutStatusRequestSchema,
   SubscribeCheckoutDiffRequestSchema,
@@ -3967,6 +4637,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutCiListRunsRequestSchema,
   CheckoutStreamsGetGraphRequestSchema,
   CheckoutCiDownloadJobLogRequestSchema,
+  CheckoutCiStartLocalRunRequestSchema,
+  CheckoutCiUpdateLocalRunRequestSchema,
+  CheckoutCiGetLocalRunLogRequestSchema,
   CheckoutGithubSetAutoMergeRequestSchema,
   CheckoutCommitsListRequestSchema,
   CheckoutCommitFileDiffRequestSchema,
@@ -3996,6 +4669,14 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceGithubSearchRepositoriesRequestSchema,
   ProjectGithubCloneRequestSchema,
   ArchiveWorkspaceRequestSchema,
+  WorkspaceArchiveInspectRequestSchema,
+  WorkspaceDeleteInspectRequestSchema,
+  WorkspaceDeleteRequestSchema,
+  UploadsDraftsSyncRequestSchema,
+  UploadsDraftsReleaseRequestSchema,
+  UploadsAuditRequestSchema,
+  UploadsReleaseDeviceRequestSchema,
+  UploadsRebuildRequestSchema,
   WorkspaceCreateRequestSchema,
   WorkspaceClearAttentionRequestSchema,
   FileExplorerRequestSchema,
@@ -4053,6 +4734,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   LoopInspectRequestSchema,
   LoopLogsRequestSchema,
   LoopStopRequestSchema,
+  SessionReferenceResolveRequestSchema,
 ]);
 
 export type SessionInboundMessage = z.infer<typeof SessionInboundMessageSchema>;
@@ -4414,6 +5096,12 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
       .object({
+        // COMPAT(sessionNotices): added in v1.6.11, remove gate after 2027-11-23.
+        // Agent snapshots carry sessionNotices for clients advertising session_notices.
+        sessionNotices: z.boolean().optional(),
+        // COMPAT(sessionReferenceResolve): added in v1.6.11, remove gate after 2027-12-07.
+        // session.reference.resolve.request finds archived sessions and workspaces.
+        sessionReferenceResolve: z.boolean().optional(),
         // COMPAT(deviceRoles): added in v1.6.0, remove after 2027-09-22.
         // server_info.role is present and enforced per RPC.
         deviceRoles: z.boolean().optional(),
@@ -4425,11 +5113,17 @@ export const ServerInfoStatusPayloadSchema = z
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: z.boolean().optional(),
+        // COMPAT(reloadWhenIdle): added in v1.6.11, remove gate after 2027-11-03.
+        reloadWhenIdle: z.boolean().optional(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
         // COMPAT(projectTodos): added in v1.6.5, remove after 2027-09-27.
         // project.todo.* RPCs and the project.todo.changed push event.
         projectTodos: z.boolean().optional(),
+        // COMPAT(agentForkTimelineSeed): added in v1.6.9-beta.13, remove gate after 2026-12-26.
+        // create_agent_request.forkSource seeds the new agent's timeline with
+        // the source agent's rows up to the fork boundary.
+        agentForkTimelineSeed: z.boolean().optional(),
         // COMPAT(workspaceCreatedAt): added in v1.1.0, remove after 2027-03-14.
         // Workspace and project descriptors carry createdAt / projectCreatedAt.
         workspaceCreatedAt: z.boolean().optional(),
@@ -4451,6 +5145,10 @@ export const ServerInfoStatusPayloadSchema = z
         // provider.account.set_preferences is available and the daemon appends an
         // account's system prompt when launching an agent as it.
         providerAccountPreferences: z.boolean().optional(),
+        // COMPAT(providerAccountInlineLogin): added in v1.6.9, remove after 2027-10-26.
+        // provider.account.login.start / submit / cancel sign an account in
+        // without a terminal. Only providers with a sign-in-only subcommand.
+        providerAccountInlineLogin: z.boolean().optional(),
         // COMPAT(providerUpdates): added in v1.5.26, remove after 2027-09-23.
         providerUpdates: z.boolean().optional(),
         // COMPAT(agentProviderAccountTransfer): added in v1.5.7, remove after 2027-09-19.
@@ -4463,6 +5161,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(agentCleanCut): added in v1.6.2, remove after 2027-09-27.
         // agent.clean_cut is available.
         agentCleanCut: z.boolean().optional(),
+        // COMPAT(agentCleanCutSummariser): added in v1.6.9, remove after 2027-10-26.
+        // agent.clean_cut accepts `summariser` and reports a structured `failure`.
+        agentCleanCutSummariser: z.boolean().optional(),
         // COMPAT(spokenNotifications): added in v0.1.14, remove gate after 2027-09-03.
         spokenNotifications: z.boolean().optional(),
         // COMPAT(checkoutForgeSetAutoMerge): added in v0.2.0-beta.1. Remove the
@@ -4511,6 +5212,8 @@ export const ServerInfoStatusPayloadSchema = z
         rewind: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: z.boolean().optional(),
+        // COMPAT(agentTimelineSearch): added in v1.6.10, remove gate after 2027-10-26.
+        agentTimelineSearch: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
         agentHistorySearch: z.boolean().optional(),
         // COMPAT(checkoutRefresh): added in v0.1.86, remove gate after 2026-11-29.
@@ -4519,6 +5222,10 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceMultiplicity: z.boolean().optional(),
         // COMPAT(projectRemove): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectRemove: z.boolean().optional(),
+        // COMPAT(projectDelete): added in v1.6.11, remove gate after 2027-11-20.
+        // project.delete and project.delete.inspect are available; project.remove is the
+        // old archive-style removal kept for older apps.
+        projectDelete: z.boolean().optional(),
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectAdd: z.boolean().optional(),
         // COMPAT(projectImport): added in v0.7.0, remove after 2027-03-13 once daemon floor >= v0.7.0.
@@ -4539,6 +5246,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageAccountScoped: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: z.boolean().optional(),
+        // COMPAT(agentMarkUnread): added in v1.6.10. The daemon handles agent.mark_unread.request.
+        agentMarkUnread: z.boolean().optional(),
         // COMPAT(agentThinkingUpdate): added in v0.2.4, remove gate after 2027-01-28.
         agentThinkingUpdate: z.boolean().optional(),
         // COMPAT(daemonDiagnostics): added in v0.1.100, remove gate after 2026-12-25 once daemon floor >= v0.1.100.
@@ -4562,10 +5271,44 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(devDaemonRebuild): added in v1.6.7, remove gate after 2027-09-29.
         // daemon.dev_daemon.rebuild and the rebuild fields on the development daemon status.
         devDaemonRebuild: z.boolean().optional(),
+        // COMPAT(devDaemonPairingCode): added in v1.6.9, remove gate after 2027-09-30.
+        // daemon.dev_daemon.create_pairing_code: mint a code on the development daemon.
+        devDaemonPairingCode: z.boolean().optional(),
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
         agentForkContextCursor: z.boolean().optional(),
+        // COMPAT(agentBranch): added in v1.6.10, remove gate after 2027-10-26.
+        agentBranch: z.boolean().optional(),
+        // COMPAT(agentBranchLaunch): added in v1.6.10, remove gate after 2027-11-10.
+        // agent.branch.request takes title, modeId, labels, env and requireIdle.
+        agentBranchLaunch: z.boolean().optional(),
+        // COMPAT(agentCreateDetached): added in v1.6.10, remove gate after 2027-11-12.
+        // create_agent_request.detached skips recording the caller as parent.
+        agentCreateDetached: z.boolean().optional(),
+        // COMPAT(agentGroups): added in v1.6.10, remove gate after 2027-11-12.
+        // create_agent_request.group sets the frogg.agent-group label.
+        agentGroups: z.boolean().optional(),
+        // COMPAT(agentMessageSender): added in v1.6.10, remove gate after 2027-10-26.
+        // send_agent_message_request.senderAgentId frames the message as that agent's.
+        agentMessageSender: z.boolean().optional(),
+        // COMPAT(agentMessageDelivery): added in v1.6.10, remove gate after 2027-12-03.
+        // send_agent_message_request.whenSteerRefused, and messages steer by default.
+        agentMessageDelivery: z.boolean().optional(),
+        // COMPAT(agentDelete): added in v1.6.11, remove gate after 2027-11-10.
+        agentDelete: z.boolean().optional(),
+        // COMPAT(agentDeleteBranches): added in v1.6.11, remove gate after 2027-11-18.
+        // agent.delete.inspect, and branch options on agent and session delete.
+        agentDeleteBranches: z.boolean().optional(),
+        // COMPAT(agentSessionData): added in v1.6.11, remove gate after 2027-11-17.
+        // agent.data.list and agent.worktree.register/unregister.
+        agentSessionData: z.boolean().optional(),
+        // COMPAT(workspaceDelete): added in v1.6.11, remove gate after 2027-11-10.
+        workspaceDelete: z.boolean().optional(),
+        // COMPAT(workspaceArchiveInspect): added in v1.6.11, remove gate after 2027-11-20.
+        workspaceArchiveInspect: z.boolean().optional(),
+        // COMPAT(uploadDraftClaims): added in v1.6.11, remove gate after 2027-11-12.
+        uploadDraftClaims: z.boolean().optional(),
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: z.boolean().optional(),
         // COMPAT(workspacePinning): added in v0.1.107, remove gate after 2027-01-12.
@@ -4578,6 +5321,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceGithubRepositorySearch: z.boolean().optional(),
         // COMPAT(projectCreateDirectory): added in v0.1.108, remove gate after 2027-01-15.
         projectCreateDirectory: z.boolean().optional(),
+        // COMPAT(projectCreateFolder): added in v1.6.10, remove after 2027-06-07.
+        projectCreateFolder: z.boolean().optional(),
         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
         projectList: z.boolean().optional(),
         // COMPAT(commitsList): added in v0.1.110, remove gate after 2027-01-16.
@@ -4638,6 +5383,10 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.
         // checkout.ci.download_job_log is available.
         ciJobLogs: z.boolean().optional(),
+        // COMPAT(ciLocalRuns): added in v1.6.10, remove gate after 2027-10-02.
+        // checkout.ci.start_local_run, update_local_run and get_local_run_log are available,
+        // list_runs reports the "local" provider and download_job_log accepts local jobs.
+        ciLocalRuns: z.boolean().optional(),
         // COMPAT(hostResources): added in v1.6.0, remove gate after 2027-09-26.
         // daemon.host.get_metrics, daemon.storage.list and daemon.storage.clean are available.
         hostResources: z.boolean().optional(),
@@ -5477,6 +6226,195 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     workspaceId: z.string(),
     archivedAt: z.string().nullable(),
     error: z.string().nullable(),
+    // COMPAT(workspaceArchiveInspect): added in v1.6.11. The Frogg-owned folder this archive
+    // would have removed but kept — another active session uses it ("in_use"), or its teardown
+    // or removal failed ("failed") — for the app to report, never only log.
+    keptDirectory: z
+      .object({
+        path: z.string(),
+        reason: z.string(),
+        error: z.string().optional(),
+      })
+      .optional(),
+  }),
+});
+
+const UploadsReleasedPayloadSchema = z.object({
+  requestId: z.string(),
+  // Uploads that lost their last claim and were deleted.
+  releasedUploadIds: z.array(z.string()),
+  error: z.string().nullable(),
+});
+
+export const UploadsDraftsSyncResponseSchema = z.object({
+  type: z.literal("uploads.drafts.sync.response"),
+  payload: UploadsReleasedPayloadSchema,
+});
+
+export const UploadsDraftsReleaseResponseSchema = z.object({
+  type: z.literal("uploads.drafts.release.response"),
+  payload: UploadsReleasedPayloadSchema,
+});
+
+export const UploadsAuditResponseSchema = z.object({
+  type: z.literal("uploads.audit.response"),
+  payload: z.object({
+    requestId: z.string(),
+    trackingSince: z.string().nullable(),
+    // Why the reference record cannot be read; while set, nothing is deleted.
+    unreadable: z.string().nullable(),
+    devices: z.array(
+      z.object({
+        deviceKey: z.string(),
+        label: z.string(),
+        lastSeenAt: z.string(),
+        // False for a client too old to report its drafts: its uploads stay until released.
+        reportsDrafts: z.boolean(),
+        // The device asking: its open drafts may still hold these files.
+        isThisDevice: z.boolean().optional(),
+        uploads: z.array(
+          z.object({
+            uploadId: z.string(),
+            fileName: z.string().nullable(),
+            size: z.number().int().nonnegative().nullable(),
+          }),
+        ),
+      }),
+    ),
+    preTrackingUploadCount: z.number().int().nonnegative(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const UploadsRebuildResponseSchema = z.object({
+  type: z.literal("uploads.rebuild.response"),
+  payload: z.object({
+    requestId: z.string(),
+    plan: z
+      .object({
+        // backfill: drafts are known, unused uploads can go. recovery: the record was
+        // unreadable, so nothing is deleted this time.
+        mode: z.enum(["backfill", "recovery"]),
+        uploads: z.array(
+          z.object({
+            uploadId: z.string(),
+            fileName: z.string().nullable(),
+            size: z.number().int().nonnegative().nullable(),
+            status: z.enum(["conversation", "draft", "unknown", "kept", "reclaimable"]),
+            agentIds: z.array(z.string()),
+            devices: z.array(z.string()),
+          }),
+        ),
+        unauditable: z.array(
+          z.object({
+            agentId: z.string(),
+            title: z.string().nullable(),
+            provider: z.string(),
+            reason: z.string(),
+          }),
+        ),
+        scanErrors: z.array(z.string()),
+        devicesNotReporting: z.array(z.object({ label: z.string(), lastSeenAt: z.string() })),
+        trackingSince: z.string().nullable(),
+      })
+      .nullable(),
+    applied: z.boolean(),
+    deletedUploadIds: z.array(z.string()),
+    error: z.string().nullable(),
+  }),
+});
+
+export const UploadsReleaseDeviceResponseSchema = z.object({
+  type: z.literal("uploads.release_device.response"),
+  payload: UploadsReleasedPayloadSchema.extend({ deviceKey: z.string() }),
+});
+
+// COMPAT(workspaceArchiveInspect): added in v1.6.11, remove gate after 2027-11-20.
+export const WorkspaceArchiveInspectResponseSchema = z.object({
+  type: z.literal("workspace.archive.inspect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaceId: z.string(),
+    // The Frogg-owned worktree folder this archive would remove, with the reasons removing it
+    // loses work (wire values as WorktreeAtRisk.reasons; unknown ones shown generically; empty
+    // when removal loses nothing). Null when the archive keeps everything on disk: no
+    // Frogg-owned folder, it is already gone, or another active session still uses it.
+    directory: z.object({ path: z.string(), reasons: z.array(z.string()) }).nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const WorkspaceDeleteInspectResponseSchema = z.object({
+  type: z.literal("workspace.delete.inspect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaceId: z.string(),
+    // Every conversation in the workspace, archived ones included.
+    conversationCount: z.number().int().nonnegative(),
+    // Conversations whose provider has no delete; any at all blocks the workspace delete.
+    undeletableAgents: z.array(
+      z.object({
+        agentId: z.string(),
+        title: z.string().nullable(),
+        provider: z.string(),
+      }),
+    ),
+    // The worktree's branch, when deleting the workspace can also delete it. Null for
+    // workspaces that are not a Frogg-owned worktree with a branch.
+    branch: z
+      .object({
+        name: z.string(),
+        // Commits reachable only from this branch, which deleting it would lose; null when
+        // git could not count them.
+        uniqueCommitCount: z.number().int().nonnegative().nullable(),
+        // COMPAT(agentDeleteBranches): what else still uses the branch; when set it is not
+        // offered, and the delete keeps it.
+        usedBy: z.array(z.string()).optional(),
+      })
+      .nullable(),
+    // COMPAT(agentDeleteBranches): branches the agents' removed worktrees have checked out,
+    // offered by the same option as the session's own (deleteAgentBranches).
+    agentBranches: z.array(DeletableBranchSchema).optional(),
+    // COMPAT(agentDeleteBranches): the session's own Frogg worktree folder the delete removes,
+    // null when it has none; and every registered worktree its agents made that the delete
+    // removes or keeps.
+    folder: z.string().nullable().optional(),
+    // COMPAT(workspaceDeleteFolderRisks): added in v1.6.11, remove the client fallback after
+    // 2027-11-20. The reasons removing `folder` loses work (wire values
+    // as WorktreeAtRisk.reasons; empty when its removal loses nothing, as when the folder is
+    // already gone or another session still uses it). Sent whenever `folder` is; a daemon that
+    // does not say leaves the app to its own git state.
+    folderRisks: z.array(z.string()).optional(),
+    worktrees: z.array(WorktreeAtRiskSchema).optional(),
+    keptWorktrees: z.array(KeptWorktreeSchema).optional(),
+    // Attached files only the session's conversations hold, which the delete removes.
+    uploadCount: z.number().int().nonnegative().optional(),
+    // COMPAT(agentDeleteWorktrees): worktrees the conversations' agents made whose removal
+    // would lose work; the delete removes them only with forceWorktrees.
+    worktreesAtRisk: z.array(WorktreeAtRiskSchema).optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const WorkspaceDeleteResponseSchema = z.object({
+  type: z.literal("workspace.delete.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaceId: z.string(),
+    // Conversations deleted before the request finished or stopped.
+    deletedAgentIds: z.array(z.string()),
+    // The conversation whose delete failed; nothing after it ran.
+    failedAgentId: z.string().nullable(),
+    workspaceDeleted: z.boolean(),
+    removedDirectory: z.boolean(),
+    branchDeleted: z.boolean(),
+    error: z.string().nullable(),
+    // What the delete had to leave behind, for the user to acknowledge.
+    gaps: z.array(z.string()).optional(),
+    // COMPAT(agentDeleteWorktrees): set, with error, when the delete was refused and nothing
+    // deleted because these worktrees hold work (they started to after the inspect, or
+    // forceWorktrees was not sent).
+    worktreesAtRisk: z.array(WorktreeAtRiskSchema).optional(),
   }),
 });
 
@@ -5552,6 +6490,25 @@ export const AgentTimelineListPromptsResponseMessageSchema = z.object({
         seq: z.number().int().nonnegative(),
         timestamp: z.string(),
         preview: z.string(),
+      }),
+    ),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentTimelineSearchResponseMessageSchema = z.object({
+  type: z.literal("agent.timeline.search.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    epoch: z.string(),
+    // One entry per projected timeline entry that contains the query, oldest first.
+    // The app keys a merged entry by one seq inside [seqStart, seqEnd].
+    matches: z.array(
+      z.object({
+        seqStart: z.number().int().nonnegative(),
+        seqEnd: z.number().int().nonnegative(),
+        occurrences: z.number().int().positive(),
       }),
     ),
     error: z.string().nullable(),
@@ -5736,6 +6693,8 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     agentId: z.string(),
     accepted: z.boolean(),
     error: z.string().nullable(),
+    /** `steer_refused`: the turn could not take the message and `whenSteerRefused` was `reject`. */
+    errorCode: z.enum(["steer_refused"]).optional(),
   }),
 });
 
@@ -6218,6 +7177,11 @@ export const DaemonDevDaemonCheckoutSchema = z.object({
   /** Workspace title or folder name. */
   name: z.string(),
   branch: z.string().nullable(),
+  /**
+   * Whether `dev:live` can start there: `needs_deps` when tsx does not resolve (run `npm ci`),
+   * `noexec` when the checkout sits on a noexec mount and never can. Absent from older daemons.
+   */
+  readiness: z.enum(["ready", "needs_deps", "noexec"]).optional(),
 });
 export type DaemonDevDaemonCheckout = z.infer<typeof DaemonDevDaemonCheckoutSchema>;
 
@@ -6315,6 +7279,22 @@ export const DaemonDevDaemonRebuildResponseSchema = z.object({
   payload: DaemonControlResultPayloadSchema,
 });
 export type DaemonDevDaemonRebuildResponse = z.infer<typeof DaemonDevDaemonRebuildResponseSchema>;
+
+export const DaemonDevDaemonCreatePairingCodeResponseSchema = z.object({
+  type: z.literal("daemon.dev_daemon.create_pairing_code.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** A single-use owner code for the development daemon; null with `error`. */
+    code: z.string().nullable(),
+    fingerprint: z.string().nullable(),
+    serverId: z.string().nullable(),
+    role: DeviceRoleSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonDevDaemonCreatePairingCodeResponse = z.infer<
+  typeof DaemonDevDaemonCreatePairingCodeResponseSchema
+>;
 
 export const DaemonWebUiInterfaceSchema = z.object({
   address: z.string(),
@@ -6831,6 +7811,26 @@ export const CheckoutPrMergeResponseSchema = z.object({
   }),
 });
 
+export const AgentReloadWhenIdleResultSchema = z.object({
+  agentId: z.string(),
+  /** reloaded: done now; queued: waiting for idle; failed; skipped: closed/archived/internal/unknown. Open string for forward compatibility. */
+  status: z.string(),
+  error: z.string().optional(),
+});
+
+export const AgentReloadWhenIdleResponseSchema = z.object({
+  type: z.literal("agent.reload_when_idle.response"),
+  payload: z.object({
+    results: z.array(AgentReloadWhenIdleResultSchema),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export type AgentReloadWhenIdleRequest = z.infer<typeof AgentReloadWhenIdleRequestSchema>;
+export type AgentReloadWhenIdleResponse = z.infer<typeof AgentReloadWhenIdleResponseSchema>;
+export type AgentReloadWhenIdleResult = z.infer<typeof AgentReloadWhenIdleResultSchema>;
+
 export const CheckoutForgeSetAutoMergeResponseSchema = z.object({
   type: z.literal("checkout.forge.set_auto_merge.response"),
   payload: z.object({
@@ -6844,7 +7844,7 @@ export const CheckoutForgeSetAutoMergeResponseSchema = z.object({
 
 // Provider and status are open strings rather than enums so a newer daemon can report a provider
 // or state an older app does not know; the app maps unknown values to a neutral presentation.
-// Known providers: "githubActions", "jenkins". Known statuses: "queued", "running", "success",
+// Known providers: "githubActions", "jenkins", "local". Known statuses: "queued", "running", "success",
 // "failure", "cancelled", "skipped".
 export const CiStepSchema = z.object({
   name: z.string(),
@@ -6901,6 +7901,39 @@ export const CheckoutCiDownloadJobLogResponseSchema = z.object({
     cwd: z.string(),
     jobId: z.string(),
     file: UploadedFileAttachmentSchema.nullable(),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const CheckoutCiStartLocalRunResponseSchema = z.object({
+  type: z.literal("checkout.ci.start_local_run.response"),
+  payload: z.object({
+    cwd: z.string(),
+    runId: z.string().nullable(),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const CheckoutCiUpdateLocalRunResponseSchema = z.object({
+  type: z.literal("checkout.ci.update_local_run.response"),
+  payload: z.object({
+    cwd: z.string(),
+    runId: z.string(),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const CheckoutCiGetLocalRunLogResponseSchema = z.object({
+  type: z.literal("checkout.ci.get_local_run_log.response"),
+  payload: z.object({
+    cwd: z.string(),
+    jobId: z.string(),
+    text: z.string().nullable(),
+    /** True when only the tail of a longer log was returned. */
+    truncated: z.boolean(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),
@@ -7926,6 +8959,61 @@ export const ProviderAccountSetPreferencesResponseMessageSchema = z.object({
   payload: ProviderAccountResponsePayloadSchema,
 });
 
+export const ProviderAccountLoginStartResponseMessageSchema = z.object({
+  type: z.literal("provider.account.login.start.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** Null when `error` is set. */
+    loginId: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProviderAccountLoginSubmitResponseMessageSchema = z.object({
+  type: z.literal("provider.account.login.submit.response"),
+  payload: z.object({ requestId: z.string(), error: z.string().nullable() }),
+});
+
+export const ProviderAccountLoginCancelResponseMessageSchema = z.object({
+  type: z.literal("provider.account.login.cancel.response"),
+  payload: z.object({ requestId: z.string(), error: z.string().nullable() }),
+});
+
+/** What `claude auth status --json` reported once the sign-in process exited. */
+export const ProviderAccountLoginStatusSchema = z.object({
+  loggedIn: z.boolean(),
+  authMethod: z.string().optional(),
+  email: z.string().optional(),
+  orgName: z.string().optional(),
+});
+export type ProviderAccountLoginStatus = z.infer<typeof ProviderAccountLoginStatusSchema>;
+
+export const ProviderAccountLoginEventSchema = z.discriminatedUnion("kind", [
+  /** CLI output with ANSI escapes stripped, for a collapsed details log. */
+  z.object({ kind: z.literal("output"), text: z.string() }),
+  /** The OAuth authorize URL; the client opens it in the user's browser. */
+  z.object({ kind: z.literal("url"), url: z.string() }),
+  /** The process exited and the daemon has checked the account status. */
+  z.object({
+    kind: z.literal("exit"),
+    exitCode: z.number().nullable(),
+    /** Null when the status check itself failed. */
+    status: ProviderAccountLoginStatusSchema.nullable(),
+    cancelled: z.boolean(),
+  }),
+]);
+export type ProviderAccountLoginEvent = z.infer<typeof ProviderAccountLoginEventSchema>;
+
+/** Pushed only to the session that started the sign-in; not correlated. */
+export const ProviderAccountLoginEventMessageSchema = z.object({
+  type: z.literal("provider.account.login.event"),
+  payload: z.object({
+    loginId: z.string(),
+    accountId: z.string(),
+    event: ProviderAccountLoginEventSchema,
+  }),
+});
+
 /**
  * SECRET MATERIAL. `bundle` carries live provider credentials in plaintext.
  * Never log this frame, never persist it daemon-side, and treat a stored copy
@@ -8332,10 +9420,19 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
+  WorkspaceArchiveInspectResponseSchema,
+  WorkspaceDeleteInspectResponseSchema,
+  WorkspaceDeleteResponseSchema,
+  UploadsDraftsSyncResponseSchema,
+  UploadsDraftsReleaseResponseSchema,
+  UploadsAuditResponseSchema,
+  UploadsReleaseDeviceResponseSchema,
+  UploadsRebuildResponseSchema,
   FetchAgentResponseMessageSchema,
   FetchAgentTimelineResponseMessageSchema,
   AgentTimelineReplacementMessageSchema,
   AgentTimelineListPromptsResponseMessageSchema,
+  AgentTimelineSearchResponseMessageSchema,
   ProviderSubagentListResponseMessageSchema,
   ProviderSubagentTimelineResponseMessageSchema,
   ProviderSubagentUpdateMessageSchema,
@@ -8379,10 +9476,19 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentDetachResponseMessageSchema,
   AgentCancelAutoResumeResponseMessageSchema,
   AgentRewindResponseMessageSchema,
+  AgentDismissFailedPromptResponseMessageSchema,
+  AgentBranchResponseMessageSchema,
+  AgentDeleteResponseMessageSchema,
+  AgentDeleteInspectResponseMessageSchema,
+  AgentDataListResponseMessageSchema,
+  AgentWorktreeRegisterResponseMessageSchema,
+  AgentWorktreeUnregisterResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,
+  ProjectDeleteInspectResponseSchema,
+  ProjectDeleteResponseSchema,
   WorkspaceTitleSetResponseSchema,
   WorkspacePinSetResponseSchema,
   WorkspaceRecoveryInspectResponseSchema,
@@ -8407,9 +9513,13 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutPrCreateResponseSchema,
   CheckoutPrMergeResponseSchema,
   CheckoutForgeSetAutoMergeResponseSchema,
+  AgentReloadWhenIdleResponseSchema,
   CheckoutCiListRunsResponseSchema,
   CheckoutStreamsGetGraphResponseSchema,
   CheckoutCiDownloadJobLogResponseSchema,
+  CheckoutCiStartLocalRunResponseSchema,
+  CheckoutCiUpdateLocalRunResponseSchema,
+  CheckoutCiGetLocalRunLogResponseSchema,
   CheckoutGithubSetAutoMergeResponseSchema,
   CheckoutCommitsListResponseSchema,
   CheckoutCommitFileDiffResponseSchema,
@@ -8467,6 +9577,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderAccountImportResponseMessageSchema,
   ProviderAccountSetAllowedModelsResponseMessageSchema,
   ProviderAccountSetPreferencesResponseMessageSchema,
+  ProviderAccountLoginStartResponseMessageSchema,
+  ProviderAccountLoginSubmitResponseMessageSchema,
+  ProviderAccountLoginCancelResponseMessageSchema,
+  ProviderAccountLoginEventMessageSchema,
   ListCommandsResponseSchema,
   ListTerminalsResponseSchema,
   TerminalsChangedSchema,
@@ -8514,12 +9628,15 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonDevDaemonStartResponseSchema,
   DaemonDevDaemonStopResponseSchema,
   DaemonDevDaemonRebuildResponseSchema,
+  DaemonDevDaemonCreatePairingCodeResponseSchema,
   DaemonWebUiGetStatusResponseSchema,
   DaemonWebUiUpdateResponseSchema,
   DaemonWebUiStartResponseSchema,
   DaemonWebUiStopResponseSchema,
   DaemonBetaChannelRunProgressMessageSchema,
   DaemonBetaChannelRunCompletedMessageSchema,
+  SessionReferenceResolveResponseSchema,
+  AgentMarkUnreadResponseMessageSchema,
 ]);
 
 export type SessionOutboundMessage = z.infer<typeof SessionOutboundMessageSchema>;
@@ -8615,12 +9732,19 @@ export type LegacyOpenInEditorResponseMessage = z.infer<
   typeof LegacyOpenInEditorResponseMessageSchema
 >;
 export type ArchiveWorkspaceResponseMessage = z.infer<typeof ArchiveWorkspaceResponseMessageSchema>;
+export type WorkspaceArchiveInspectResponse = z.infer<typeof WorkspaceArchiveInspectResponseSchema>;
+export type WorkspaceDeleteInspectResponse = z.infer<typeof WorkspaceDeleteInspectResponseSchema>;
+export type WorkspaceDeleteResponse = z.infer<typeof WorkspaceDeleteResponseSchema>;
+export type UploadsAuditResponse = z.infer<typeof UploadsAuditResponseSchema>;
 export type FetchAgentResponseMessage = z.infer<typeof FetchAgentResponseMessageSchema>;
 export type FetchAgentTimelineResponseMessage = z.infer<
   typeof FetchAgentTimelineResponseMessageSchema
 >;
 export type AgentTimelineListPromptsResponseMessage = z.infer<
   typeof AgentTimelineListPromptsResponseMessageSchema
+>;
+export type AgentTimelineSearchResponseMessage = z.infer<
+  typeof AgentTimelineSearchResponseMessageSchema
 >;
 export type AgentForkContextResponseMessage = z.infer<typeof AgentForkContextResponseMessageSchema>;
 export type CancelAgentResponseMessage = z.infer<typeof CancelAgentResponseMessageSchema>;
@@ -8635,16 +9759,50 @@ export type AgentProviderAccountTransferResponseMessage = z.infer<
   typeof AgentProviderAccountTransferResponseMessageSchema
 >;
 export type AgentCleanCutResponseMessage = z.infer<typeof AgentCleanCutResponseMessageSchema>;
+export type AgentCleanCutFailure = z.infer<typeof AgentCleanCutFailureSchema>;
 export type AgentCleanCutSubagentResult = z.infer<typeof AgentCleanCutSubagentResultSchema>;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
+export type AgentMarkUnreadResponseMessage = z.infer<typeof AgentMarkUnreadResponseMessageSchema>;
 export type AgentCancelAutoResumeResponseMessage = z.infer<
   typeof AgentCancelAutoResumeResponseMessageSchema
 >;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
+export type AgentDismissFailedPromptRequestMessage = z.infer<
+  typeof AgentDismissFailedPromptRequestMessageSchema
+>;
+export type AgentDismissFailedPromptResponseMessage = z.infer<
+  typeof AgentDismissFailedPromptResponseMessageSchema
+>;
+export type AgentBranchResponseMessage = z.infer<typeof AgentBranchResponseMessageSchema>;
+export type AgentBranchRequestMessage = z.infer<typeof AgentBranchRequestMessageSchema>;
+export type AgentDeleteResponseMessage = z.infer<typeof AgentDeleteResponseMessageSchema>;
+export type WorktreeAtRisk = z.infer<typeof WorktreeAtRiskSchema>;
+export type DeletableBranch = z.infer<typeof DeletableBranchSchema>;
+export type AgentDeleteInspectResponseMessage = z.infer<
+  typeof AgentDeleteInspectResponseMessageSchema
+>;
+export type AgentDataEntry = z.infer<typeof AgentDataEntrySchema>;
+export type ProviderWorktree = z.infer<typeof ProviderWorktreeSchema>;
+export type AgentDataListRequestMessage = z.infer<typeof AgentDataListRequestMessageSchema>;
+export type AgentDataListResponseMessage = z.infer<typeof AgentDataListResponseMessageSchema>;
+export type AgentWorktreeRegisterRequestMessage = z.infer<
+  typeof AgentWorktreeRegisterRequestMessageSchema
+>;
+export type AgentWorktreeRegisterResponseMessage = z.infer<
+  typeof AgentWorktreeRegisterResponseMessageSchema
+>;
+export type AgentWorktreeUnregisterRequestMessage = z.infer<
+  typeof AgentWorktreeUnregisterRequestMessageSchema
+>;
+export type AgentWorktreeUnregisterResponseMessage = z.infer<
+  typeof AgentWorktreeUnregisterResponseMessageSchema
+>;
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
 export type ProjectIconSetResponse = z.infer<typeof ProjectIconSetResponseSchema>;
 export type ProjectRemoveResponse = z.infer<typeof ProjectRemoveResponseSchema>;
+export type ProjectDeleteInspectResponse = z.infer<typeof ProjectDeleteInspectResponseSchema>;
+export type ProjectDeleteResponse = z.infer<typeof ProjectDeleteResponseSchema>;
 export type WorkspaceTitleSetResponse = z.infer<typeof WorkspaceTitleSetResponseSchema>;
 export type WorkspaceTitleSetResponsePayload = z.infer<
   typeof WorkspaceTitleSetResponsePayloadSchema
@@ -8652,6 +9810,8 @@ export type WorkspaceTitleSetResponsePayload = z.infer<
 export type WorkspacePinSetResponse = z.infer<typeof WorkspacePinSetResponseSchema>;
 export type WorkspacePinSetResponsePayload = z.infer<typeof WorkspacePinSetResponsePayloadSchema>;
 export type WorkspaceRecoveryState = z.infer<typeof WorkspaceRecoveryStateSchema>;
+export type SessionReferenceResolveResponse = z.infer<typeof SessionReferenceResolveResponseSchema>;
+export type SessionReferenceTargetPayload = z.infer<typeof SessionReferenceTargetPayloadSchema>;
 export type WorkspaceRecoveryInspectResponse = z.infer<
   typeof WorkspaceRecoveryInspectResponseSchema
 >;
@@ -8802,6 +9962,27 @@ export type ProviderAccountSetPreferencesRequestMessage = z.infer<
 export type ProviderAccountSetPreferencesResponseMessage = z.infer<
   typeof ProviderAccountSetPreferencesResponseMessageSchema
 >;
+export type ProviderAccountLoginStartRequestMessage = z.infer<
+  typeof ProviderAccountLoginStartRequestMessageSchema
+>;
+export type ProviderAccountLoginSubmitRequestMessage = z.infer<
+  typeof ProviderAccountLoginSubmitRequestMessageSchema
+>;
+export type ProviderAccountLoginCancelRequestMessage = z.infer<
+  typeof ProviderAccountLoginCancelRequestMessageSchema
+>;
+export type ProviderAccountLoginStartResponseMessage = z.infer<
+  typeof ProviderAccountLoginStartResponseMessageSchema
+>;
+export type ProviderAccountLoginSubmitResponseMessage = z.infer<
+  typeof ProviderAccountLoginSubmitResponseMessageSchema
+>;
+export type ProviderAccountLoginCancelResponseMessage = z.infer<
+  typeof ProviderAccountLoginCancelResponseMessageSchema
+>;
+export type ProviderAccountLoginEventMessage = z.infer<
+  typeof ProviderAccountLoginEventMessageSchema
+>;
 export type ProviderAccountResponsePayload = z.infer<typeof ProviderAccountResponsePayloadSchema>;
 export type ChatCreateResponse = z.infer<typeof ChatCreateResponseSchema>;
 export type ChatListResponse = z.infer<typeof ChatListResponseSchema>;
@@ -8881,9 +10062,12 @@ export type ProjectIconSource = z.infer<typeof ProjectIconSourceSchema>;
 export type ProjectRenameRequest = z.infer<typeof ProjectRenameRequestSchema>;
 export type ProjectIconSetRequest = z.infer<typeof ProjectIconSetRequestSchema>;
 export type ProjectRemoveRequest = z.infer<typeof ProjectRemoveRequestSchema>;
+export type ProjectDeleteInspectRequest = z.infer<typeof ProjectDeleteInspectRequestSchema>;
+export type ProjectDeleteRequest = z.infer<typeof ProjectDeleteRequestSchema>;
 export type WorkspaceTitleSetRequest = z.infer<typeof WorkspaceTitleSetRequestSchema>;
 export type WorkspacePinSetRequest = z.infer<typeof WorkspacePinSetRequestSchema>;
 export type WorkspaceRecoveryInspectRequest = z.infer<typeof WorkspaceRecoveryInspectRequestSchema>;
+export type SessionReferenceResolveRequest = z.infer<typeof SessionReferenceResolveRequestSchema>;
 export type WorkspaceRecoveryRestoreRequest = z.infer<typeof WorkspaceRecoveryRestoreRequestSchema>;
 export type SetAgentModeRequestMessage = z.infer<typeof SetAgentModeRequestMessageSchema>;
 export type SetAgentModelRequestMessage = z.infer<typeof SetAgentModelRequestMessageSchema>;
@@ -8895,6 +10079,7 @@ export type AgentProviderAccountTransferRequestMessage = z.infer<
 >;
 export type AgentCleanCutRequestMessage = z.infer<typeof AgentCleanCutRequestMessageSchema>;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
+export type AgentMarkUnreadRequestMessage = z.infer<typeof AgentMarkUnreadRequestMessageSchema>;
 export type AgentCancelAutoResumeRequestMessage = z.infer<
   typeof AgentCancelAutoResumeRequestMessageSchema
 >;
@@ -8945,6 +10130,16 @@ export type ReleaseStreamEvent = z.infer<typeof ReleaseStreamEventSchema>;
 export type ReleaseStreamsConfig = z.infer<typeof ReleaseStreamsConfigSchema>;
 export type CheckoutCiDownloadJobLogResponse = z.infer<
   typeof CheckoutCiDownloadJobLogResponseSchema
+>;
+export type CheckoutCiStartLocalRunRequest = z.infer<typeof CheckoutCiStartLocalRunRequestSchema>;
+export type CheckoutCiStartLocalRunResponse = z.infer<typeof CheckoutCiStartLocalRunResponseSchema>;
+export type CheckoutCiUpdateLocalRunRequest = z.infer<typeof CheckoutCiUpdateLocalRunRequestSchema>;
+export type CheckoutCiUpdateLocalRunResponse = z.infer<
+  typeof CheckoutCiUpdateLocalRunResponseSchema
+>;
+export type CheckoutCiGetLocalRunLogRequest = z.infer<typeof CheckoutCiGetLocalRunLogRequestSchema>;
+export type CheckoutCiGetLocalRunLogResponse = z.infer<
+  typeof CheckoutCiGetLocalRunLogResponseSchema
 >;
 export type CiRun = z.infer<typeof CiRunSchema>;
 export type CiJob = z.infer<typeof CiJobSchema>;

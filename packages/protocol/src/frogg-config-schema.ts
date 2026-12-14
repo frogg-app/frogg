@@ -84,6 +84,8 @@ export const FroggMetadataGenerationSchema = z
 export const FroggCiConfigSchema = z
   .object({
     githubActions: z.boolean().optional(),
+    /** Local build runs (`ci run`, workspace scripts) in the CI pane. Defaults to true. */
+    local: z.boolean().optional(),
     jenkins: z
       .object({
         url: z.string(),

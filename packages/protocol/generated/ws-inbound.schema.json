@@ -3198,6 +3198,49 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "project.delete.inspect.request"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "projectId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "project.delete.request"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "forceWorktrees": {
+                  "type": "boolean"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "projectId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "workspace.title.set.request"
                 },
                 "workspaceId": {
@@ -3525,7 +3568,17 @@
                     ]
                   }
                 },
-                "attachments": {}
+                "attachments": {},
+                "senderAgentId": {
+                  "type": "string"
+                },
+                "whenSteerRefused": {
+                  "type": "string",
+                  "enum": [
+                    "wait",
+                    "reject"
+                  ]
+                }
               },
               "required": [
                 "type",
@@ -4031,6 +4084,25 @@
                 "type",
                 "requestId",
                 "target"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.dev_daemon.create_pairing_code.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
               ]
             },
             {
@@ -4836,6 +4908,9 @@
                         "githubActions": {
                           "type": "boolean"
                         },
+                        "local": {
+                          "type": "boolean"
+                        },
                         "jenkins": {
                           "type": "object",
                           "properties": {
@@ -5240,6 +5315,12 @@
                 "callerAgentId": {
                   "type": "string"
                 },
+                "detached": {
+                  "type": "boolean"
+                },
+                "group": {
+                  "type": "string"
+                },
                 "worktreeName": {
                   "type": "string"
                 },
@@ -5407,6 +5488,48 @@
                   "additionalProperties": {
                     "type": "string"
                   }
+                },
+                "forkSource": {
+                  "type": "object",
+                  "properties": {
+                    "agentId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "boundaryMessageId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "boundaryCursor": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "epoch": {
+                              "type": "string"
+                            },
+                            "seq": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "epoch",
+                            "seq"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "agentId"
+                  ]
                 },
                 "requestId": {
                   "type": "string"
@@ -6115,6 +6238,70 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "provider.account.login.start.request"
+                },
+                "accountId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "accountId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "provider.account.login.submit.request"
+                },
+                "loginId": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "loginId",
+                "code",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "provider.account.login.cancel.request"
+                },
+                "loginId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "loginId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "resume_agent_request"
                 },
                 "handle": {
@@ -6419,6 +6606,36 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "agent.reload_when_idle.request"
+                },
+                "agentIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "wait": {
+                  "type": "boolean"
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "cancel_agent_request"
                 },
                 "agentId": {
@@ -6562,6 +6779,30 @@
                 "type",
                 "agentId",
                 "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.timeline.search.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "requestId",
+                "query"
               ]
             },
             {
@@ -6914,6 +7155,35 @@
                 "includeSubagents": {
                   "type": "boolean"
                 },
+                "summariser": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string"
+                    },
+                    "providerAccountId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "thinkingOptionId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "provider"
+                  ]
+                },
                 "requestId": {
                   "type": "string"
                 }
@@ -6930,6 +7200,26 @@
                 "type": {
                   "type": "string",
                   "const": "agent.detach.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.mark_unread.request"
                 },
                 "agentId": {
                   "type": "string"
@@ -6994,6 +7284,218 @@
                 "agentId",
                 "messageId",
                 "mode",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.dismiss_failed_prompt.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "messageId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "messageId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.branch.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "boundaryCursor": {
+                  "type": "object",
+                  "properties": {
+                    "epoch": {
+                      "type": "string"
+                    },
+                    "seq": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "epoch",
+                    "seq"
+                  ]
+                },
+                "boundaryMessageId": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "modeId": {
+                  "type": "string"
+                },
+                "labels": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "env": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "requireIdle": {
+                  "type": "boolean"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.delete.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "forceWorktrees": {
+                  "type": "boolean"
+                },
+                "deleteBranches": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.delete.inspect.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.data.list.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "agentId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.worktree.register.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "providerSessionId": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent.worktree.unregister.request"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "providerSessionId": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
                 "requestId"
               ]
             },
@@ -7478,6 +7980,117 @@
                 },
                 "jobName": {
                   "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cwd",
+                "jobId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "checkout.ci.start_local_run.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string"
+                },
+                "pid": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "host": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cwd",
+                "name",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "checkout.ci.update_local_run.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "runId": {
+                  "type": "string"
+                },
+                "log": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "success",
+                    "failure",
+                    "cancelled"
+                  ]
+                },
+                "exitCode": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cwd",
+                "runId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "checkout.ci.get_local_run_log.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "jobId": {
+                  "type": "string"
+                },
+                "maxBytes": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
                 },
                 "requestId": {
                   "type": "string"
@@ -8273,6 +8886,9 @@
                 "name": {
                   "type": "string"
                 },
+                "registerProject": {
+                  "type": "boolean"
+                },
                 "requestId": {
                   "type": "string"
                 }
@@ -8359,6 +8975,180 @@
               "required": [
                 "type",
                 "workspaceId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.archive.inspect.request"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "workspaceId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.delete.inspect.request"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "workspaceId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.delete.request"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "deleteBranch": {
+                  "type": "boolean"
+                },
+                "forceWorktrees": {
+                  "type": "boolean"
+                },
+                "deleteAgentBranches": {
+                  "type": "boolean"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "workspaceId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "uploads.drafts.sync.request"
+                },
+                "uploadIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "uploadIds",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "uploads.drafts.release.request"
+                },
+                "uploadIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "uploadIds",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "uploads.audit.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "uploads.release_device.request"
+                },
+                "deviceKey": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "deviceKey",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "uploads.rebuild.request"
+                },
+                "apply": {
+                  "type": "boolean"
+                },
+                "acceptUnaudited": {
+                  "type": "boolean"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "apply",
                 "requestId"
               ]
             },
@@ -10188,6 +10978,27 @@
                 "type",
                 "requestId",
                 "id"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "session.reference.resolve.request"
+                },
+                "reference": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "reference",
+                "requestId"
               ]
             }
           ]

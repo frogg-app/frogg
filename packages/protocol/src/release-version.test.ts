@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  channelOfVersion,
   artifactVersion,
   compareVersionStrings,
   isNewerVersion,
@@ -136,5 +137,15 @@ describe("isSameUpstreamRelease", () => {
   it("falls back to exact equality for unparsable versions", () => {
     expect(isSameUpstreamRelease("latest", "latest")).toBe(true);
     expect(isSameUpstreamRelease("latest", "1.3.5")).toBe(false);
+  });
+});
+
+describe("channelOfVersion", () => {
+  it("classifies upstream prereleases as beta and rebuilds as stable", () => {
+    expect(channelOfVersion("v1.6.6-beta.4")).toBe("beta");
+    expect(channelOfVersion("1.8.0-rc.1.acme.1")).toBe("beta");
+    expect(channelOfVersion("v1.5.45-acme.5")).toBe("stable");
+    expect(channelOfVersion("1.5.45")).toBe("stable");
+    expect(channelOfVersion("latest")).toBeNull();
   });
 });

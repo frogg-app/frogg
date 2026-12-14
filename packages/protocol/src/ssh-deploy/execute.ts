@@ -9,6 +9,11 @@ export interface ExecutionInput {
   target: SshTarget;
   command: string;
   script: string;
+  /**
+   * Bytes for the command's stdin instead of `script`: an upload. Only
+   * executors that set `ExecuteScript.supportsBody` accept it.
+   */
+  body?: AsyncIterable<Uint8Array>;
   signal: AbortSignal;
   timeoutMs: number;
   onLine?(stream: "stdout" | "stderr", text: string): void;
@@ -18,7 +23,10 @@ export interface ExecutionResult {
   stderr: string;
   code: number | null;
 }
-export type ExecuteScript = (input: ExecutionInput) => Promise<ExecutionResult>;
+export type ExecuteScript = ((input: ExecutionInput) => Promise<ExecutionResult>) & {
+  /** True when `ExecutionInput.body` is supported (uploads). */
+  supportsBody?: boolean;
+};
 
 /** A short-lived loopback forward to a deployed daemon; see the desktop's `forward.ts`. */
 export interface SshForward {

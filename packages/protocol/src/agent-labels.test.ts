@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
+  AGENT_GROUP_LABEL,
+  getAgentGroupFromLabels,
+  normalizeAgentGroup,
   getParentAgentIdFromLabels,
   getOpenAgentTabLabel,
   hasOpenAgentTab,
@@ -35,5 +38,20 @@ describe("agent label policy", () => {
     expect(isOpenAgentTabLabel(getOpenAgentTabLabel("client-a"))).toBe(true);
     expect(isOpenAgentTabLabel("frogg.open-agent-tab")).toBe(false);
     expect(isOpenAgentTabLabel("custom.open-agent-tab.client-a")).toBe(false);
+  });
+});
+
+describe("agent group label", () => {
+  test("normalizes whitespace and drops empty names", () => {
+    expect(normalizeAgentGroup("  scaffold \n reviewers ")).toBe("scaffold reviewers");
+    expect(normalizeAgentGroup("   ")).toBeNull();
+    expect(normalizeAgentGroup(undefined)).toBeNull();
+    expect(() => normalizeAgentGroup("x".repeat(65))).toThrow(/at most 64/);
+  });
+
+  test("reads the group from labels, ignoring non-strings", () => {
+    expect(getAgentGroupFromLabels({ [AGENT_GROUP_LABEL]: " scaffold " })).toBe("scaffold");
+    expect(getAgentGroupFromLabels({ [AGENT_GROUP_LABEL]: 3 })).toBeNull();
+    expect(getAgentGroupFromLabels(null)).toBeNull();
   });
 });

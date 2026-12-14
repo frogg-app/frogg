@@ -11,13 +11,29 @@ export interface SshTarget {
   privateKey?: string;
   privateKeyPassphrase?: string;
 }
+import {
+  parseDownloadAuth,
+  parseDownloadTransfer,
+  type DownloadAuth,
+  type DownloadTransfer,
+} from "./download-auth.js";
+
 export type DeployMethod = "native" | "docker";
 export interface DeployRequest {
   target: SshTarget;
   method: DeployMethod;
+  /** Pinned release; empty lets the installer pick a published one. */
   version: string;
+  /** Used when published (the app's own version), else the newest release. */
+  preferredVersion?: string;
   listen: string;
   bundleUrl?: string;
+  /** Credentials for a private package registry; see `download-auth.ts`. */
+  downloadAuth?: DownloadAuth;
+  /** Who downloads the package: the host (default) or this computer, which uploads it. */
+  transfer: DownloadTransfer;
+  /** The origin `downloadAuth` is sent to; the bundle URL's or release base's when omitted. */
+  downloadAuthOrigin?: string;
 }
 export interface DeployBrand {
   envPrefix: string;
@@ -93,6 +109,25 @@ export function parseMethod(input: unknown): DeployMethod {
     throw new Error(`Unknown deploy method: ${method}`);
   return method;
 }
+/**
+ * A native deploy asks the registry: the app's version is only preferred,
+ * since a local or unpublished build would otherwise 404. Docker needs a tag.
+ */
+function parseVersions(
+  requested: unknown,
+  defaultVersion: string,
+  method: DeployMethod,
+): { version: string; preferredVersion: string } {
+  const explicit = text(requested).replace(/^v+/u, "");
+  const fallback = defaultVersion.replace(/^v+/u, "");
+  const version = explicit || (method === "docker" ? fallback : "");
+  const preferredVersion = !explicit && method === "native" ? fallback : "";
+  for (const value of [version, preferredVersion])
+    if (value && !/^[A-Za-z0-9.+_-]{1,64}$/u.test(value)) throw new Error("Version is invalid");
+  if (!version && method === "docker") throw new Error("Version is invalid");
+  return { version, preferredVersion };
+}
+
 export function parseRequest(
   input: unknown,
   defaultVersion: string,
@@ -101,8 +136,7 @@ export function parseRequest(
   const args = record(input);
   const target = parseTarget(args);
   const method = parseMethod(args);
-  const version = (text(args.version) || defaultVersion).replace(/^v+/u, "");
-  if (!/^[A-Za-z0-9.+_-]{1,64}$/u.test(version)) throw new Error("Version is invalid");
+  const { version, preferredVersion } = parseVersions(args.version, defaultVersion, method);
   const listen = text(args.listen) || `0.0.0.0:${brand.daemonPort}`;
   const split = listen.lastIndexOf(":");
   const host = listen.slice(0, split);
@@ -132,17 +166,55 @@ export function parseRequest(
     )
       throw new Error("Bundle URL must be an http(s) URL");
   }
-  return { target, method, version, listen, bundleUrl };
+  const downloadAuth = parseDownloadAuth(args.downloadAuth);
+  const transfer = parseDownloadTransfer(args.transfer);
+  const downloadAuthOrigin = downloadAuth
+    ? parseDownloadAuthOrigin(args.downloadAuthOrigin, bundleUrl ?? brand.releaseBase)
+    : undefined;
+  if (transfer === "client" && (method !== "native" || !bundleUrl))
+    throw new Error("Downloading on this computer needs a native deploy and a bundle URL.");
+  return {
+    target,
+    method,
+    version,
+    ...(preferredVersion ? { preferredVersion } : {}),
+    listen,
+    bundleUrl,
+    transfer,
+    ...(downloadAuth ? { downloadAuth } : {}),
+    ...(downloadAuthOrigin ? { downloadAuthOrigin } : {}),
+  };
+}
+/**
+ * The origin a download credential is sent to: the one given, else the
+ * bundle's or the release base's. A credential with no origin is refused.
+ */
+function parseDownloadAuthOrigin(input: unknown, fallback: string | null | undefined): string {
+  const given = text(input);
+  if (!given) {
+    if (!fallback || !URL.canParse(fallback))
+      throw new Error("Download credentials need the registry origin they are for.");
+    return new URL(fallback).origin;
+  }
+  const origin = URL.canParse(given) ? new URL(given) : null;
+  if (!origin || !["http:", "https:"].includes(origin.protocol))
+    throw new Error("Download origin must be an http(s) URL");
+  return origin.origin;
 }
 export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 export function buildInstallCommand(request: DeployRequest, brand: DeployBrand): string {
-  const values: Record<string, string> = { VERSION: request.version };
+  const values: Record<string, string> = {};
+  if (request.version) values.VERSION = request.version;
+  if (request.preferredVersion) values.PREFERRED_VERSION = request.preferredVersion;
   if (request.method === "native") {
     values.LISTEN = request.listen;
+    // Deployed over SSH, so nobody stays logged in: the service must outlive logout.
+    values.REQUIRE_LINGER = "1";
     if (brand.releaseBase) values.RELEASE_BASE = brand.releaseBase;
-    if (request.bundleUrl) values.BUNDLE_URL = request.bundleUrl;
+    // An uploaded bundle is named by the script preamble instead.
+    if (request.bundleUrl && request.transfer !== "client") values.BUNDLE_URL = request.bundleUrl;
     if (!brand.releaseBase && !request.bundleUrl)
       throw new Error("This distribution has no daemon release URL.");
   } else {

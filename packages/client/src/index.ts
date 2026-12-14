@@ -214,6 +214,7 @@ export interface FroggAgentCreateOptions {
   git?: CreateAgentRequestMessage["git"];
   worktree?: CreateAgentRequestMessage["worktree"];
   autoArchive?: CreateAgentRequestMessage["autoArchive"];
+  forkSource?: CreateAgentRequestMessage["forkSource"];
   requestId?: string;
   labels?: Record<string, string>;
 }

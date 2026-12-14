@@ -125,6 +125,17 @@ export function toSessionId(agentId: string): string {
   return formatSessionId(bytes);
 }
 
+/** The `w_` marks a workspace ID, which holds any number of sessions. */
+export const WORKSPACE_SHORT_ID_PREFIX = "w_";
+
+/**
+ * The short ID for a workspace: the same derivation as a session ID, under its own prefix so a
+ * workspace is never mistaken for one of the sessions it holds.
+ */
+export function toWorkspaceShortId(workspaceId: string): string {
+  return WORKSPACE_SHORT_ID_PREFIX + toSessionId(workspaceId).slice(SESSION_ID_PREFIX.length);
+}
+
 /**
  * The session ID for a provider subagent.
  *
