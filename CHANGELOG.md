@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Add project: Local directory.** Add project offers Local directory, Clone repository and
+  Import. Local directory and the clone destination share one file-manager style browser: Up,
+  clickable breadcrumbs (Ctrl+L to type a path), search, a sidebar of places and existing
+  project locations, click to select and double-click to open, **New folder** in the toolbar
+  and right-click menus on folders and empty space. New folder creates a plain folder without
+  registering a project (`registerProject: false`); a host too old for that says to update it.
+  This replaces Search for directory and New directory.
+
 - **Plugin API v2.** A strict superset of v1 for plugins that bridge Frogg to chat and office
   tools. It adds agent timelines with a resume cursor (and the item on every timeline event),
   attention events that follow push suppression, diff stats, providers, model, branch, PR and usage

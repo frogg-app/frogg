@@ -47,7 +47,7 @@ import {
 import { gotoAppShell } from "../support/helpers/app";
 import { openCompactSettings } from "../support/helpers/settings";
 import {
-  addProjectFlowInput,
+  browseAddProjectDirectory,
   chooseAddProjectMethod,
   openAddProjectFlow,
 } from "../support/helpers/add-project-flow";
@@ -167,11 +167,10 @@ async function readProjectConfigFile(project: ProjectsSettingsProject): Promise<
 
 async function addProjectFromSidebar(page: Page, projectPath: string): Promise<string> {
   await openAddProjectFlow(page);
-  await chooseAddProjectMethod(page, "directory-search");
+  await chooseAddProjectMethod(page, "local-directory");
 
-  const input = addProjectFlowInput(page);
-  await input.fill(projectPath);
-  await page.keyboard.press("Enter");
+  await browseAddProjectDirectory(page, projectPath);
+  await page.getByTestId("add-project-flow-choose-directory").click();
 
   const projectRow = page
     .locator('[data-testid^="sidebar-project-row-"]')

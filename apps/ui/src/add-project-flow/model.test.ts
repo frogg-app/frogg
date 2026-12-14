@@ -7,20 +7,19 @@ import {
   moveAddProjectActiveIndex,
   moveAddProjectSelection,
   openAddProjectFlow,
-  openDirectorySearchPage,
-  openGithubLocationPage,
-  openNewDirectoryParentPage,
-  isDirectoryExplorerPage,
+  browseAddProjectDirectory,
+  openDirectoryBrowserPage,
   setAddProjectActiveIndex,
   setAddProjectPageInput,
+  setNewFolderName,
   shouldFallBackToHomeDirectory,
   type AddProjectHost,
 } from "./model";
 import {
   addProjectMethodEmptyText,
   buildAddProjectMethods,
-  buildCloneLocationOptions,
   buildManualGithubRepositoryChoices,
+  invalidFolderNameReason,
 } from "./options";
 
 const HOST: AddProjectHost = {
@@ -30,7 +29,7 @@ const HOST: AddProjectHost = {
   canBrowse: true,
   canCloneGithubRepositories: true,
   canSearchGithubRepositories: true,
-  canCreateDirectory: true,
+  canCreateFolder: true,
 };
 
 describe("Add Project navigation", () => {
@@ -72,17 +71,18 @@ describe("Add Project navigation", () => {
     // "~" unless the brand names one; the daemon resolves either.
     const directory = brandProjectDirectory();
     let state = openAddProjectFlow({ hosts: [HOST] });
-    state = openDirectorySearchPage(state, HOST.serverId);
-    expect(currentAddProjectPage(state)).toMatchObject({ directory, query: "" });
+    state = openDirectoryBrowserPage(state, HOST.serverId);
+    expect(currentAddProjectPage(state)).toMatchObject({
+      directory,
+      query: "",
+    });
     state = setAddProjectPageInput(state, "/tmp");
     state = backAddProjectPage(state)!;
-    state = openDirectorySearchPage(state, HOST.serverId);
-    expect(currentAddProjectPage(state)).toMatchObject({ directory, query: "" });
-    state = backAddProjectPage(state)!;
-    state = openNewDirectoryParentPage(state, HOST.serverId);
-    const parentPage = currentAddProjectPage(state);
-    expect(parentPage).toMatchObject({ kind: "new-directory-parent", directory });
-    expect(isDirectoryExplorerPage(parentPage)).toBe(true);
+    state = openDirectoryBrowserPage(state, HOST.serverId);
+    expect(currentAddProjectPage(state)).toMatchObject({
+      directory,
+      query: "",
+    });
   });
 
   it("skips a single connected host without adding it to history", () => {
@@ -104,7 +104,7 @@ describe("Add Project navigation", () => {
     state = setAddProjectPageInput(state, "rem");
     state = setAddProjectActiveIndex(state, 1);
     state = chooseAddProjectHost(state, secondHost.serverId);
-    state = openDirectorySearchPage(state, secondHost.serverId);
+    state = openDirectoryBrowserPage(state, secondHost.serverId);
 
     state = backAddProjectPage(state) ?? state;
     state = backAddProjectPage(state) ?? state;
@@ -123,26 +123,39 @@ describe("Add Project navigation", () => {
     expect(moveAddProjectSelection(0, [true, false, true], "next")).toBe(2);
   });
 
-  it("restores the GitHub destination query and active parent when reopening a repository", () => {
+  it("browses to a directory, clearing the filter and the New folder row", () => {
+    let state = openAddProjectFlow({ hosts: [HOST] });
+    state = openDirectoryBrowserPage(state, HOST.serverId);
+    expect(currentAddProjectPage(state)).toMatchObject({
+      activeIndex: -1,
+      newFolderName: null,
+    });
+    state = setAddProjectPageInput(state, "src");
+    state = setNewFolderName(state, "game");
+    state = browseAddProjectDirectory(state, "/home/dev/src");
+    expect(currentAddProjectPage(state)).toMatchObject({
+      kind: "directory-browser",
+      directory: "/home/dev/src",
+      query: "",
+      activeIndex: -1,
+      newFolderName: null,
+    });
+  });
+
+  it("opens a clone destination browser where the last clone went", () => {
     const repository = {
       id: "repo-1",
       nameWithOwner: "frogg-app/frogg",
       cloneUrl: "git@github.com:frogg-app/frogg.git",
       description: null,
-      visibility: "public",
       updatedAt: null,
     };
     let state = openAddProjectFlow({ hosts: [HOST] });
-    state = openGithubLocationPage(state, HOST.serverId, repository);
-    state = setAddProjectPageInput(state, "~/dev");
-    state = setAddProjectActiveIndex(state, 2);
-    state = backAddProjectPage(state) ?? state;
-    state = openGithubLocationPage(state, HOST.serverId, repository);
-
+    state = openDirectoryBrowserPage(state, HOST.serverId, { kind: "clone", repository }, "~/dev");
     expect(currentAddProjectPage(state)).toMatchObject({
-      kind: "github-location",
-      query: "~/dev",
-      activeIndex: 2,
+      kind: "directory-browser",
+      directory: "~/dev",
+      purpose: { kind: "clone", repository },
     });
   });
 });
@@ -162,27 +175,28 @@ describe("Add Project options", () => {
         canBrowse: false,
         canCloneGithubRepositories: false,
         canSearchGithubRepositories: false,
-        canCreateDirectory: false,
+        canCreateFolder: false,
       }),
     ).toEqual([
       {
-        id: "directory-search",
-        label: "Search for directory",
-        description: "Find a directory on Local",
+        id: "local-directory",
+        label: "Local directory",
+        description: "Browse to a directory on Local",
       },
       {
         id: "github",
-        label: "Clone from GitHub",
+        label: "Clone repository",
         description: "Update this host to clone GitHub repositories",
         disabled: true,
       },
-      {
-        id: "new-directory",
-        label: "New directory",
-        description: "Update this host to create directories",
-        disabled: true,
-      },
     ]);
+  });
+
+  it("rejects folder names that are empty or leave the directory", () => {
+    expect(invalidFolderNameReason("game")).toBeNull();
+    for (const name of ["", "  ", ".", "..", "a/b", "a\\b"]) {
+      expect(invalidFolderNameReason(name)).not.toBeNull();
+    }
   });
 
   it("offers manual URL and protocol-specific owner/repo clone choices", () => {
@@ -194,52 +208,15 @@ describe("Add Project options", () => {
       }),
     ]);
     expect(buildManualGithubRepositoryChoices("frogg-app/frogg")).toEqual([
-      expect.objectContaining({ cloneProtocol: "https", cloneUrl: "frogg-app/frogg" }),
-      expect.objectContaining({ cloneProtocol: "ssh", cloneUrl: "frogg-app/frogg" }),
+      expect.objectContaining({
+        cloneProtocol: "https",
+        cloneUrl: "frogg-app/frogg",
+      }),
+      expect.objectContaining({
+        cloneProtocol: "ssh",
+        cloneUrl: "frogg-app/frogg",
+      }),
     ]);
     expect(buildManualGithubRepositoryChoices("frogg")).toEqual([]);
-  });
-
-  it("shows final clone paths while retaining parent paths as values", () => {
-    expect(
-      buildCloneLocationOptions({
-        parents: ["~/dev", "~/workspace"],
-        repositoryName: "frogg",
-        existingPaths: ["~/workspace/frogg"],
-      }),
-    ).toEqual([
-      {
-        id: "~/dev",
-        path: "~/dev",
-        displayPath: "~/dev/frogg",
-        secondaryText: "Parent directory: ~/dev",
-        disabled: false,
-      },
-      {
-        id: "~/workspace",
-        path: "~/workspace",
-        displayPath: "~/workspace/frogg",
-        secondaryText: "Already exists",
-        disabled: true,
-      },
-    ]);
-  });
-
-  it("shows equivalent absolute-home and tilde destinations only once", () => {
-    expect(
-      buildCloneLocationOptions({
-        parents: ["/Users/moboudra/dev", "~/dev"],
-        repositoryName: "dotfiles",
-        existingPaths: [],
-      }),
-    ).toEqual([
-      {
-        id: "/Users/moboudra/dev",
-        path: "/Users/moboudra/dev",
-        displayPath: "/Users/moboudra/dev/dotfiles",
-        secondaryText: "Parent directory: /Users/moboudra/dev",
-        disabled: false,
-      },
-    ]);
   });
 });

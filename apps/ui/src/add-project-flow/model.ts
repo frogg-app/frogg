@@ -7,7 +7,8 @@ export interface AddProjectHost {
   canBrowse: boolean;
   canCloneGithubRepositories: boolean;
   canSearchGithubRepositories: boolean;
-  canCreateDirectory: boolean;
+  /** The host can create a plain folder from the directory browser. */
+  canCreateFolder: boolean;
 }
 
 export interface GithubRepositoryChoice {
@@ -28,33 +29,28 @@ interface SearchPageState extends PageState {
   query: string;
 }
 
+/** What the shared directory browser's primary action does with the chosen directory. */
+export type DirectoryBrowserPurpose =
+  | { kind: "open" }
+  | { kind: "clone"; repository: GithubRepositoryChoice };
+
 export type AddProjectPage =
   | ({ kind: "host" } & SearchPageState)
   | ({ kind: "method"; hostId: string; isSubmitting: boolean } & PageState)
   | ({
-      kind: "directory-search";
+      kind: "directory-browser";
       hostId: string;
       directory: string;
+      purpose: DirectoryBrowserPurpose;
+      /** Name typed into the inline New folder row; null when the row is closed. */
+      newFolderName: string | null;
       isSubmitting: boolean;
     } & SearchPageState)
-  | ({ kind: "github-search"; hostId: string } & SearchPageState)
-  | ({
-      kind: "github-location";
-      hostId: string;
-      repository: GithubRepositoryChoice;
-      isSubmitting: boolean;
-    } & SearchPageState)
-  | ({
-      kind: "new-directory-parent";
-      hostId: string;
-      directory: string;
-      isSubmitting: boolean;
-    } & SearchPageState);
+  | ({ kind: "github-search"; hostId: string } & SearchPageState);
 
 export interface AddProjectFlowState {
   hosts: AddProjectHost[];
   pages: AddProjectPage[];
-  githubLocationDrafts: Record<string, { query: string; activeIndex: number }>;
 }
 
 export interface OpenAddProjectFlowInput {
@@ -69,7 +65,13 @@ function searchPage<TKind extends SearchPageKind>(kind: TKind) {
 }
 
 function methodPage(hostId: string): AddProjectPage {
-  return { kind: "method", hostId, activeIndex: 0, error: null, isSubmitting: false };
+  return {
+    kind: "method",
+    hostId,
+    activeIndex: 0,
+    error: null,
+    isSubmitting: false,
+  };
 }
 
 export function openAddProjectFlow(input: OpenAddProjectFlowInput): AddProjectFlowState {
@@ -82,7 +84,6 @@ export function openAddProjectFlow(input: OpenAddProjectFlowInput): AddProjectFl
   return {
     hosts: input.hosts,
     pages: initialHost ? [methodPage(initialHost.serverId)] : [searchPage("host")],
-    githubLocationDrafts: {},
   };
 }
 
@@ -174,14 +175,26 @@ export function shouldFallBackToHomeDirectory(input: {
   return input.browsedDirectory === input.brandDirectory;
 }
 
-export function openDirectorySearchPage(
+/**
+ * Opens the shared directory browser. Local directories and clone destinations
+ * both pick a directory here; `startDirectory` lets a clone resume where the
+ * last one went.
+ */
+export function openDirectoryBrowserPage(
   state: AddProjectFlowState,
   hostId: string,
+  purpose: DirectoryBrowserPurpose = { kind: "open" },
+  startDirectory: string = brandProjectDirectory(),
 ): AddProjectFlowState {
   return pushAddProjectPage(state, {
-    ...searchPage("directory-search"),
-    directory: brandProjectDirectory(),
+    ...searchPage("directory-browser"),
+    // No row is highlighted until the user moves or filters, so Enter uses
+    // the directory being shown.
+    activeIndex: -1,
+    directory: startDirectory,
     hostId,
+    purpose,
+    newFolderName: null,
     isSubmitting: false,
   });
 }
@@ -193,81 +206,58 @@ export function openGithubSearchPage(
   return pushAddProjectPage(state, { ...searchPage("github-search"), hostId });
 }
 
-export function openGithubLocationPage(
-  state: AddProjectFlowState,
-  hostId: string,
-  repository: GithubRepositoryChoice,
-): AddProjectFlowState {
-  const draft = state.githubLocationDrafts[githubLocationDraftKey(hostId, repository.id)];
-  return pushAddProjectPage(state, {
-    kind: "github-location",
-    query: draft?.query ?? "",
-    activeIndex: draft?.activeIndex ?? 0,
-    error: null,
-    hostId,
-    repository,
-    isSubmitting: false,
-  });
-}
-
-export function openNewDirectoryParentPage(
-  state: AddProjectFlowState,
-  hostId: string,
-): AddProjectFlowState {
-  return pushAddProjectPage(state, {
-    ...searchPage("new-directory-parent"),
-    directory: brandProjectDirectory(),
-    hostId,
-    isSubmitting: false,
-  });
-}
-
-/** Pages rendered by the shared directory explorer rather than the search list. */
-export function isDirectoryExplorerPage(
-  page: AddProjectPage,
-): page is Extract<AddProjectPage, { kind: "directory-search" | "new-directory-parent" }> {
-  return page.kind === "directory-search" || page.kind === "new-directory-parent";
-}
-
 export function setAddProjectPageInput(
   state: AddProjectFlowState,
   value: string,
 ): AddProjectFlowState {
-  const page = currentAddProjectPage(state);
-  const updated = updateCurrentAddProjectPage(state, (current) => {
+  return updateCurrentAddProjectPage(state, (current) => {
     if (current.kind === "method") return current;
+    if (current.kind === "directory-browser") {
+      return { ...current, query: value, activeIndex: -1, error: null };
+    }
     return { ...current, query: value, activeIndex: 0, error: null };
   });
-  if (page.kind !== "github-location") return updated;
-  const draftKey = githubLocationDraftKey(page.hostId, page.repository.id);
-  return {
-    ...updated,
-    githubLocationDrafts: {
-      ...updated.githubLocationDrafts,
-      [draftKey]: { query: value, activeIndex: 0 },
-    },
-  };
 }
 
-function githubLocationDraftKey(hostId: string, repositoryId: string): string {
-  return `${hostId}\u0000${repositoryId}`;
+/** Moves the browser to `path`, clearing the filter, highlight and any open New folder row. */
+export function browseAddProjectDirectory(
+  state: AddProjectFlowState,
+  path: string,
+): AddProjectFlowState {
+  return updateCurrentAddProjectPage(state, (current) =>
+    current.kind === "directory-browser"
+      ? {
+          ...current,
+          directory: path,
+          query: "",
+          activeIndex: -1,
+          error: null,
+          newFolderName: null,
+        }
+      : current,
+  );
+}
+
+/** Opens (`""`), edits, or closes (`null`) the browser's inline New folder row. */
+export function setNewFolderName(
+  state: AddProjectFlowState,
+  name: string | null,
+): AddProjectFlowState {
+  return updateCurrentAddProjectPage(state, (current) =>
+    current.kind === "directory-browser"
+      ? { ...current, newFolderName: name, error: null }
+      : current,
+  );
 }
 
 export function setAddProjectActiveIndex(
   state: AddProjectFlowState,
   activeIndex: number,
 ): AddProjectFlowState {
-  const page = currentAddProjectPage(state);
-  const updated = updateCurrentAddProjectPage(state, (current) => ({ ...current, activeIndex }));
-  if (page.kind !== "github-location") return updated;
-  const draftKey = githubLocationDraftKey(page.hostId, page.repository.id);
-  return {
-    ...updated,
-    githubLocationDrafts: {
-      ...updated.githubLocationDrafts,
-      [draftKey]: { query: page.query, activeIndex },
-    },
-  };
+  return updateCurrentAddProjectPage(state, (current) => ({
+    ...current,
+    activeIndex,
+  }));
 }
 
 export function moveAddProjectActiveIndex(

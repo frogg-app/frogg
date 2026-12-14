@@ -1,33 +1,18 @@
-import { brand } from "@frogg/branding";
 import { i18n } from "@/localisation/i18next";
 import {
   isCompleteGitRemote,
   parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@frogg/protocol/git-remote";
-import { shortenPath } from "@/utils/shorten-path";
 import type { AddProjectHost, GithubRepositoryChoice } from "./model";
 
-export type AddProjectMethodId =
-  | "directory-search"
-  | "browse"
-  | "github"
-  | "new-directory"
-  | "import";
+export type AddProjectMethodId = "local-directory" | "browse" | "github" | "import";
 
 export interface AddProjectMethodOption {
   id: AddProjectMethodId;
   label: string;
   description: string;
   disabled?: boolean;
-}
-
-export interface AddProjectPathOption {
-  id: string;
-  path: string;
-  displayPath: string;
-  secondaryText: string | null;
-  disabled: boolean;
 }
 
 export function filterAddProjectHosts(hosts: AddProjectHost[], query: string): AddProjectHost[] {
@@ -44,30 +29,24 @@ export function buildAddProjectMethods(host: AddProjectHost): AddProjectMethodOp
   if (!host.canAddProject) return [];
   const options: AddProjectMethodOption[] = [];
   options.push({
-    id: "directory-search",
-    label: "Search for directory",
-    description: `Find a directory on ${host.label}`,
+    id: "local-directory",
+    label: i18n.t("addProject.methods.localDirectory.label"),
+    description: i18n.t("addProject.methods.localDirectory.description", {
+      host: host.label,
+    }),
   });
   if (host.canBrowse) {
     options.push({
       id: "browse",
-      label: "Browse",
-      description: "Choose or create a directory in Finder",
+      label: i18n.t("addProject.methods.systemPicker.label"),
+      description: i18n.t("addProject.methods.systemPicker.description"),
     });
   }
   options.push({
     id: "github",
-    label: "Clone from GitHub",
+    label: i18n.t("addProject.methods.clone.label"),
     description: githubMethodDescription(host),
     disabled: !host.canCloneGithubRepositories,
-  });
-  options.push({
-    id: "new-directory",
-    label: "New directory",
-    description: host.canCreateDirectory
-      ? `Create an empty directory on ${host.label}`
-      : "Update this host to create directories",
-    disabled: !host.canCreateDirectory,
   });
   if (host.canImportProject)
     options.push({
@@ -86,12 +65,12 @@ export function addProjectMethodEmptyText(host: AddProjectHost | null): string {
 
 function githubMethodDescription(host: AddProjectHost): string {
   if (!host.canCloneGithubRepositories) {
-    return "Update this host to clone GitHub repositories";
+    return i18n.t("addProject.methods.clone.updateHost");
   }
   if (host.canSearchGithubRepositories) {
-    return "Search projects available to your GitHub account";
+    return i18n.t("addProject.methods.clone.description");
   }
-  return "Enter a GitHub URL or owner/repo";
+  return i18n.t("addProject.methods.clone.manualDescription");
 }
 
 export function pathBaseName(path: string): string {
@@ -150,51 +129,11 @@ export function joinDirectoryPath(parent: string, name: string): string {
   return `${trimmedParent}${separator}${name}`;
 }
 
-export function buildSuggestedParentDirectories(projectPaths: string[]): string[] {
-  const values = [
-    ...projectPaths.flatMap((path) => {
-      const parent = parentDirectory(path);
-      return parent ? [parent] : [];
-    }),
-    brand.projects.defaultDirectory,
-    "~/dev",
-    "~/Developer",
-    "~/src",
-    "~/projects",
-    "~/workspace",
-    "~",
-  ];
-  return [...new Set(values)];
-}
-
-export function buildCloneLocationOptions(input: {
-  parents: string[];
-  repositoryName: string;
-  existingPaths: string[];
-}): AddProjectPathOption[] {
-  const existing = new Set(input.existingPaths.map(pathIdentity));
-  const seen = new Set<string>();
-  return input.parents.flatMap((parent) => {
-    const path = joinDirectoryPath(parent, input.repositoryName);
-    const identity = pathIdentity(path);
-    if (seen.has(identity)) return [];
-    seen.add(identity);
-    const pathExists = existing.has(identity);
-    return [
-      {
-        id: parent,
-        path: parent,
-        displayPath: path,
-        secondaryText: pathExists ? "Already exists" : `Parent directory: ${parent}`,
-        disabled: pathExists,
-      },
-    ];
-  });
-}
-
-function pathIdentity(path: string): string {
-  const normalized = shortenPath(path.trim()).replace(/\\/g, "/").replace(/\/+$/u, "");
-  return /^[A-Za-z]:\//u.test(normalized) || normalized.startsWith("//")
-    ? normalized.toLowerCase()
-    : normalized;
+/** Returns why `name` cannot be a new folder name, or null when it can. */
+export function invalidFolderNameReason(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || /[\\/]/.test(trimmed)) {
+    return i18n.t("directoryBrowser.newFolderInvalid");
+  }
+  return null;
 }

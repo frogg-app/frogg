@@ -7,6 +7,7 @@ import {
   addProjectFlowBack,
   addProjectFlowInput,
   chooseAddProjectMethod,
+  browseAddProjectDirectory,
   expectAddProjectPage,
   expectNewWorkspaceForAddedProject,
   openAddProjectFlow,
@@ -50,26 +51,28 @@ test.describe("Add Project GitHub flow", () => {
       const repositoryRow = addProjectFlow(page).getByText(repository.fullName, { exact: true });
       await expect(repositoryRow).toBeVisible({ timeout: 30_000 });
       await repositoryRow.click();
-      await expectAddProjectPage(page, "github-location");
+      await expectAddProjectPage(page, "directory-browser");
 
-      await addProjectFlowInput(page).fill(parentDirectory);
-      await expect(addProjectFlow(page)).toContainText(checkoutPath, { timeout: 30_000 });
+      await browseAddProjectDirectory(page, parentDirectory);
+      await expect(page.getByTestId("add-project-flow-actions")).toContainText(checkoutPath, {
+        timeout: 30_000,
+      });
 
       await addProjectFlowBack(page).click();
       await expectAddProjectPage(page, "github-search");
       await expect(repositoryRow).toBeVisible();
       await repositoryRow.click();
-      await expectAddProjectPage(page, "github-location");
-      await expect(addProjectFlowInput(page)).toHaveValue(parentDirectory);
+      await expectAddProjectPage(page, "directory-browser");
+      await browseAddProjectDirectory(page, parentDirectory);
 
       await mkdir(checkoutPath);
-      await page.keyboard.press("Enter");
+      await page.getByTestId("add-project-flow-choose-directory").click();
       await expect(page.getByTestId("add-project-flow-error")).toHaveText(
         `Checkout path already exists: ${checkoutPath}`,
       );
 
       await rm(checkoutPath, { recursive: true });
-      await page.keyboard.press("Enter");
+      await page.getByTestId("add-project-flow-choose-directory").click();
       projectId = await expectOpenedProject(page, repository.name);
       await expectNewWorkspaceForAddedProject(page, {
         serverId: getServerId(),

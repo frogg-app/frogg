@@ -1,15 +1,21 @@
 import { ProjectImportDialog } from "@/project-import/dialog";
-import { DirectoryExplorer, type DirectoryExplorerHandle } from "@/components/directory-explorer";
+import {
+  browsedDirectoryPath,
+  buildDirectoryBrowserRows,
+  buildDirectoryPlaces,
+  type DirectoryBrowserRow,
+} from "@/add-project-flow/directory-browser";
+import { DirectoryBrowserView } from "@/components/directory-browser-view";
 import { i18n } from "@/localisation/i18next";
 import { router } from "expo-router";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
+  Folder,
   FolderOpen,
   FolderPlus,
   Github,
-  HardDrive,
   Plus,
-  Search,
   Server,
 } from "lucide-react-native";
 import {
@@ -27,6 +33,7 @@ import {
   ScrollView,
   Text,
   View,
+  useWindowDimensions,
   type PressableStateCallbackType,
 } from "react-native";
 import {
@@ -37,18 +44,19 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   applyAvailableAddProjectHosts,
   backAddProjectPage,
+  browseAddProjectDirectory,
   chooseAddProjectHost,
   currentAddProjectPage,
   moveAddProjectSelection,
   openAddProjectFlow,
+  brandProjectDirectory,
   HOME_DIRECTORY,
-  openDirectorySearchPage,
-  openGithubLocationPage,
+  openDirectoryBrowserPage,
   openGithubSearchPage,
-  isDirectoryExplorerPage,
-  openNewDirectoryParentPage,
   setAddProjectActiveIndex,
   setAddProjectPageInput,
+  setNewFolderName,
+  shouldFallBackToHomeDirectory,
   updateCurrentAddProjectPage,
   type AddProjectFlowState,
   type AddProjectHost,
@@ -58,14 +66,15 @@ import {
 import {
   buildAddProjectMethods,
   addProjectMethodEmptyText,
-  buildCloneLocationOptions,
   buildManualGithubRepositoryChoices,
-  buildSuggestedParentDirectories,
   filterAddProjectHosts,
+  invalidFolderNameReason,
+  joinDirectoryPath,
+  parentDirectory,
   pathBaseName,
   type AddProjectMethodId,
 } from "@/add-project-flow/options";
-import { buildProjectPickerOptions } from "@/components/project-picker-options";
+import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useKeyboardShortcutsAvailable } from "@/keyboard/availability";
 import { getIsElectronRuntime } from "@/constants/layout";
@@ -74,10 +83,11 @@ import { pickDirectory } from "@/desktop/pick-directory";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
-import { getOpenProjectFailureReason, registerProjectDescriptor } from "@/hooks/open-project";
+import { getOpenProjectFailureReason } from "@/hooks/open-project";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useCloneGithubProject, useOpenProject } from "@/hooks/use-open-project";
 import {
+  getOverlayRoot,
   OverlayLayerProvider,
   useGlobalWebOverlayLayer,
   useWebOverlayRegistration,
@@ -88,7 +98,6 @@ import {
   useHostRuntimeConnectionStatuses,
 } from "@/runtime/host-runtime";
 import { useHostFeatureMap } from "@/runtime/host-features";
-import { useSessionStore } from "@/stores/session-store";
 import { useRecommendedProjectPaths } from "@/stores/session-store-hooks";
 import type { AddProjectFlowRequest } from "@/stores/add-project-flow-store";
 import type { Theme } from "@/styles/theme";
@@ -106,12 +115,11 @@ interface FlowRowOption {
   subtitle: string | null;
   icon: ComponentType<{ size?: number; color?: string }>;
   disabled?: boolean;
-  pinned?: boolean;
   testID: string;
   select: () => void;
 }
 
-type GithubLocationPage = Extract<AddProjectPage, { kind: "github-location" }>;
+type DirectoryBrowserPage = Extract<AddProjectPage, { kind: "directory-browser" }>;
 
 interface FlowIconProps {
   icon: ComponentType<{ size?: number; color?: string }>;
@@ -131,15 +139,17 @@ const ThemedTextInput = withUnistyles(TextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
 }));
 
-const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const foregroundColorMapping = (theme: Theme) => ({
+  color: theme.colors.foreground,
+});
+const foregroundMutedColorMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
 
 const lastCloneParentByHost = new Map<string, string>();
-const EMPTY_PATHS: string[] = [];
 const NAVIGATION_HINT_KEYS = ["Up", "Down"];
 const SELECT_HINT_KEYS = ["Enter"];
-const EXPLORER_UP_HINT_KEYS = ["Backspace"];
-const EXPLORER_PRIMARY_HINT_KEYS = ["mod", "Enter"];
+const USE_DIRECTORY_HINT_KEYS = ["mod", "Enter"];
 const ESCAPE_HINT_KEYS = ["Esc"];
 
 function FlowBackButton({ onPress }: { onPress: () => void }) {
@@ -165,35 +175,35 @@ function FlowBackButton({ onPress }: { onPress: () => void }) {
 function methodIcon(method: AddProjectMethodId): FlowRowOption["icon"] {
   if (method === "github") return Github;
   if (method === "browse") return FolderOpen;
-  if (method === "new-directory") return FolderPlus;
-  return Search;
+  if (method === "import") return FolderPlus;
+  return Folder;
 }
 
 function progressText(page: AddProjectPage): string {
-  if (page.kind === "github-location") return "Cloning project...";
+  if (page.kind === "directory-browser" && page.purpose.kind === "clone") {
+    return "Cloning project...";
+  }
   return "Adding project...";
 }
 
 function emptyText(page: AddProjectPage, host: AddProjectHost | null): string {
   if (page.kind === "host") return "No connected hosts";
+  if (page.kind === "directory-browser") return i18n.t("directoryBrowser.empty");
   if (page.kind === "github-search") return "Enter a GitHub URL or owner/repo";
   if (page.kind === "method") return addProjectMethodEmptyText(host);
   return "No matching options";
 }
 
 interface QueryErrorInput {
-  searchesDirectories: boolean;
-  directoryFailed: boolean;
   githubFailed: boolean;
   githubAvailable: boolean | null;
   githubError: string | null;
 }
 
 function queryErrorText(input: QueryErrorInput): string | null {
-  if (input.searchesDirectories && input.directoryFailed) return "Unable to search directories";
   if (input.githubFailed) return "Unable to search GitHub repositories";
   if (input.githubError) return input.githubError;
-  if (input.githubAvailable === false) return input.githubError ?? "GitHub search is unavailable";
+  if (input.githubAvailable === false) return "GitHub search is unavailable";
   return null;
 }
 
@@ -207,39 +217,26 @@ function pageTitle(page: AddProjectPage): string {
       return "Choose host";
     case "method":
       return "Add project";
-    case "directory-search":
-      return i18n.t("directoryBrowser.selectTitle");
+    case "directory-browser":
+      return page.purpose.kind === "clone"
+        ? page.purpose.repository.nameWithOwner
+        : i18n.t("addProject.methods.localDirectory.label");
     case "github-search":
-      return "Clone from GitHub";
-    case "github-location":
-      return "Choose destination";
-    case "new-directory-parent":
-      return i18n.t("directoryBrowser.createTitle");
+      return i18n.t("addProject.methods.clone.label");
   }
 }
 
-type AddProjectInputPage = Exclude<
-  AddProjectPage,
-  { kind: "method" | "directory-search" | "new-directory-parent" }
->;
+type AddProjectInputPage = Exclude<AddProjectPage, { kind: "method" }>;
 
 function pagePlaceholder(page: AddProjectInputPage): string {
   switch (page.kind) {
     case "host":
       return "Search hosts...";
+    case "directory-browser":
+      return i18n.t("directoryBrowser.placeholder");
     case "github-search":
       return "Search or enter a GitHub repository...";
-    case "github-location":
-      return "Search parent directories or enter a path...";
   }
-}
-
-function pageInput(page: AddProjectPage): string {
-  return "query" in page && !isDirectoryExplorerPage(page) ? page.query : "";
-}
-
-function pathTestId(path: string): string {
-  return `add-project-flow-path-${encodeURIComponent(path)}`;
 }
 
 function FlowRow({ option, active }: { option: FlowRowOption; active: boolean }) {
@@ -319,8 +316,8 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const githubCloneByHost = useHostFeatureMap(hostIds, "projectGithubClone");
   // COMPAT(workspaceGithubRepositorySearch): added in v0.1.108, remove gate after 2027-01-15.
   const githubSearchByHost = useHostFeatureMap(hostIds, "workspaceGithubRepositorySearch");
-  // COMPAT(projectCreateDirectory): added in v0.1.108, remove gate after 2027-01-15.
-  const createDirectoryByHost = useHostFeatureMap(hostIds, "projectCreateDirectory");
+  // COMPAT(projectCreateFolder): added in v1.6.10, remove gate after 2027-06-07.
+  const createFolderByHost = useHostFeatureMap(hostIds, "projectCreateFolder");
   const localServerId = useLocalDaemonServerId();
   const availableHosts = useMemo<AddProjectHost[]>(
     () =>
@@ -338,13 +335,13 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
             canBrowse: canAddProject && getIsElectronRuntime() && localServerId === host.serverId,
             canCloneGithubRepositories: githubCloneByHost.get(host.serverId) === true,
             canSearchGithubRepositories: githubSearchByHost.get(host.serverId) === true,
-            canCreateDirectory: createDirectoryByHost.get(host.serverId) === true,
+            canCreateFolder: createFolderByHost.get(host.serverId) === true,
           },
         ];
       }),
     [
       connectionStatuses,
-      createDirectoryByHost,
+      createFolderByHost,
       githubCloneByHost,
       githubSearchByHost,
       hosts,
@@ -365,21 +362,20 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const host = hostId ? state.hosts.find((candidate) => candidate.serverId === hostId) : null;
   const client = useHostRuntimeClient(hostId ?? "");
   const isLocalDaemon = useIsLocalDaemon(hostId ?? "");
-  const recommendedPaths = useRecommendedProjectPaths(hostId);
   const showHiddenFolders = useAppSettings().settings.showHiddenFolders;
+  const projectPaths = useRecommendedProjectPaths(hostId);
+  const { width: windowWidth } = useWindowDimensions();
+  const [editingPath, setEditingPath] = useState(false);
   const openProject = useOpenProject(hostId);
   const cloneGithubProject = useCloneGithubProject(hostId);
-  const upsertProject = useSessionStore((store) => store.upsertProject);
-  const setHasHydratedWorkspaces = useSessionStore((store) => store.setHasHydratedWorkspaces);
   const inputRef = useRef<EditingTextInputHandle>(null);
   const submissionInFlightRef = useRef(false);
   const browseInFlightRef = useRef(false);
-  const explorerRef = useRef<DirectoryExplorerHandle>(null);
-  const explorerPage = isDirectoryExplorerPage(page);
-  const query = pageInput(page);
+  const query = page.kind === "method" ? "" : page.query;
   const pageInputValueRef = useRef(query);
   pageInputValueRef.current = query;
   const [debouncedQuery, setDebouncedQuery] = useState(query);
+  const browserPage = page.kind === "directory-browser" ? page : null;
 
   useEffect(() => {
     setState((current) =>
@@ -398,35 +394,27 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     return () => clearTimeout(timer);
   }, [page.kind]);
 
-  const searchesDirectories = page.kind === "github-location";
-  const directoryQuery = useFetchQuery({
-    queryKey: ["add-project-flow-directories", hostId, debouncedQuery, showHiddenFolders],
+  const browsedPath = browserPage?.directory ?? HOME_DIRECTORY;
+  const directoryListing = useFetchQuery({
+    queryKey: ["add-project-directory-listing", hostId, browsedPath],
     queryFn: async () => {
-      if (!client) return { query: debouncedQuery, paths: [] as string[] };
-      const payload = await client.getDirectorySuggestions({
-        query: debouncedQuery,
-        includeDirectories: true,
-        includeFiles: false,
-        includeHiddenDirectories: showHiddenFolders,
-        limit: 30,
-      });
-      return {
-        query: debouncedQuery,
-        paths:
-          payload.entries?.flatMap((entry) => (entry.kind === "directory" ? [entry.path] : [])) ??
-          [],
-      };
+      if (!client) throw new Error("Host is unavailable");
+      return client.listDirectory(browsedPath, ".");
     },
-    enabled: Boolean(client && searchesDirectories),
+    enabled: Boolean(client && browserPage),
     dataShape: "value",
     retry: false,
-    staleTimeMs: 15_000,
+    staleTimeMs: 0,
   });
+  const refetchDirectory = directoryListing.refetch;
   const githubQuery = useFetchQuery({
     queryKey: ["add-project-flow-github", hostId, debouncedQuery],
     queryFn: async () => {
       if (!client) throw new Error("Host is unavailable");
-      const payload = await client.searchGithubRepositories({ query: debouncedQuery, limit: 30 });
+      const payload = await client.searchGithubRepositories({
+        query: debouncedQuery,
+        limit: 30,
+      });
       return { query: debouncedQuery, payload };
     },
     enabled: Boolean(client && page.kind === "github-search" && host?.canSearchGithubRepositories),
@@ -452,8 +440,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   }, [onClose, toast]);
 
   const openAddedProject = useCallback(
-    async (path: string, sourceKind: "directory-search" | "method") => {
-      // Path and reason are runtime values; the wrapper copy below predates localisation.
+    async (path: string, sourceKind: "directory-browser" | "method") => {
       if (!hostId || submissionInFlightRef.current) return;
       submissionInFlightRef.current = true;
       setState((current) =>
@@ -469,7 +456,10 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         const message =
           reason === "directory_not_found" ? "Directory not found" : "Unable to add project";
         setState((current) =>
-          setPageStatus(current, sourceKind, { isSubmitting: false, error: message }),
+          setPageStatus(current, sourceKind, {
+            isSubmitting: false,
+            error: message,
+          }),
         );
       } catch {
         setState((current) =>
@@ -493,7 +483,9 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       if (path) await openAddedProject(path, "method");
     } catch {
       setState((current) =>
-        setPageStatus(current, "method", { error: "Unable to browse for a directory" }),
+        setPageStatus(current, "method", {
+          error: "Unable to browse for a directory",
+        }),
       );
     } finally {
       browseInFlightRef.current = false;
@@ -505,50 +497,92 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       if (!hostId) return;
       if (method === "import") {
         setImportVisible(true);
-      } else if (method === "directory-search") {
-        setState((current) => openDirectorySearchPage(current, hostId));
+      } else if (method === "local-directory") {
+        setState((current) => openDirectoryBrowserPage(current, hostId));
       } else if (method === "browse") {
         void browse();
-      } else if (method === "github") {
-        setState((current) => openGithubSearchPage(current, hostId));
       } else {
-        setState((current) => openNewDirectoryParentPage(current, hostId));
+        setState((current) => openGithubSearchPage(current, hostId));
       }
     },
     [browse, hostId],
   );
 
-  const directoryPaths = useMemo(
-    () => (directoryQuery.data?.query === query ? directoryQuery.data.paths : EMPTY_PATHS),
-    [directoryQuery.data, query],
+  const browseDirectory = useCallback((path: string) => {
+    inputRef.current?.replaceText("");
+    setEditingPath(false);
+    setState((current) => browseAddProjectDirectory(current, path));
+  }, []);
+  // A brand can point browsing at a provisioned root (brandProjectDirectory).
+  // Not every host has it — a sandbox that was never set up, a developer's own
+  // laptop — so a failed listing of the untouched default drops back to the
+  // daemon's home directory instead of stranding the user on an error row.
+  // The path bar and New folder row own Enter and Escape while focused.
+  const textFieldFocusedRef = useRef(false);
+  const handleTextFieldFocusChange = useCallback((focused: boolean) => {
+    textFieldFocusedRef.current = focused;
+  }, []);
+  const brandDirectory = brandProjectDirectory();
+  const listingFailed = directoryListing.isError;
+  const browsedDirectory = browserPage?.directory ?? null;
+  useEffect(() => {
+    if (
+      !shouldFallBackToHomeDirectory({
+        listingFailed,
+        browsedDirectory,
+        brandDirectory,
+      })
+    )
+      return;
+    browseDirectory(HOME_DIRECTORY);
+  }, [brandDirectory, browseDirectory, browsedDirectory, listingFailed]);
+
+  const currentDirectory = browserPage
+    ? browsedDirectoryPath(browserPage.directory, directoryListing.data)
+    : null;
+  const parentOfCurrent = currentDirectory ? parentDirectory(currentDirectory) : null;
+  const goUp = useMemo(
+    () => (parentOfCurrent ? () => browseDirectory(parentOfCurrent) : null),
+    [browseDirectory, parentOfCurrent],
   );
+  const directoryReady = Boolean(
+    directoryListing.data && !directoryListing.isFetching && !directoryListing.isError,
+  );
+
   const cloneRepository = useCallback(
-    async (locationPage: GithubLocationPage, parentPath: string) => {
+    async (
+      browser: DirectoryBrowserPage,
+      repository: GithubRepositoryChoice,
+      parentPath: string,
+    ) => {
       if (submissionInFlightRef.current) return;
       submissionInFlightRef.current = true;
       setState((current) =>
-        setPageStatus(current, "github-location", { isSubmitting: true, error: null }),
+        setPageStatus(current, "directory-browser", {
+          isSubmitting: true,
+          error: null,
+        }),
       );
       try {
         const result = await cloneGithubProject(
-          locationPage.repository.cloneUrl,
+          repository.cloneUrl,
           parentPath,
-          locationPage.repository.cloneProtocol,
+          repository.cloneProtocol,
         );
         if (result.ok) {
-          lastCloneParentByHost.set(locationPage.hostId, parentPath);
+          lastCloneParentByHost.set(browser.hostId, parentPath);
           finishAddedProject();
           return;
         }
         setState((current) =>
-          setPageStatus(current, "github-location", {
+          setPageStatus(current, "directory-browser", {
             isSubmitting: false,
             error: result.error ?? "Unable to clone repository",
           }),
         );
       } catch (error) {
         setState((current) =>
-          setPageStatus(current, "github-location", {
+          setPageStatus(current, "directory-browser", {
             isSubmitting: false,
             error: error instanceof Error ? error.message : "Unable to clone repository",
           }),
@@ -559,6 +593,142 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     },
     [cloneGithubProject, finishAddedProject],
   );
+
+  const browserRows = useMemo<DirectoryBrowserRow[]>(
+    () =>
+      browserPage
+        ? buildDirectoryBrowserRows({
+            directory: browserPage.directory,
+            query: browserPage.query,
+            listing: directoryListing.data,
+            pending: directoryListing.isFetching,
+            showHiddenFolders,
+            failed: directoryListing.isError,
+            navigate: browseDirectory,
+            retry: () => void refetchDirectory(),
+          })
+        : [],
+    [
+      browseDirectory,
+      browserPage,
+      directoryListing.data,
+      directoryListing.isError,
+      directoryListing.isFetching,
+      refetchDirectory,
+      showHiddenFolders,
+    ],
+  );
+  const sidebar = useMemo(
+    () =>
+      buildDirectoryPlaces({
+        brandDirectory,
+        currentPath: currentDirectory ?? HOME_DIRECTORY,
+        projectPaths,
+      }),
+    [brandDirectory, currentDirectory, projectPaths],
+  );
+
+  // The selected folder, as in a file dialog; with none selected, the folder being shown.
+  const selectedFolder = browserPage ? browserRows[browserPage.activeIndex] : undefined;
+  const targetDirectory =
+    selectedFolder?.kind === "folder" && selectedFolder.path
+      ? selectedFolder.path
+      : currentDirectory;
+
+  /** The footer's primary action: use the target directory, or clone into it. */
+  const chooseCurrentDirectory = useCallback(() => {
+    if (!browserPage || !targetDirectory || !directoryReady || browserPage.isSubmitting) return;
+    if (browserPage.purpose.kind === "clone") {
+      void cloneRepository(browserPage, browserPage.purpose.repository, targetDirectory);
+      return;
+    }
+    void openAddedProject(targetDirectory, "directory-browser");
+  }, [browserPage, cloneRepository, directoryReady, openAddedProject, targetDirectory]);
+
+  const createFolder = useCallback(async () => {
+    if (!browserPage || browserPage.newFolderName === null || !client || !currentDirectory) return;
+    const name = browserPage.newFolderName.trim();
+    const invalid = invalidFolderNameReason(name);
+    if (invalid) {
+      setState((current) => setPageStatus(current, "directory-browser", { error: invalid }));
+      return;
+    }
+    if (submissionInFlightRef.current) return;
+    submissionInFlightRef.current = true;
+    try {
+      const payload = await client.createProjectDirectory({
+        parentPath: currentDirectory,
+        name,
+        registerProject: false,
+      });
+      if (payload.error || !payload.directoryPath) {
+        setState((current) =>
+          setPageStatus(current, "directory-browser", {
+            error: payload.error ?? i18n.t("directoryBrowser.newFolderFailed"),
+          }),
+        );
+        return;
+      }
+      // Step into the new folder, the way a file manager does; the user then
+      // uses it, or keeps going.
+      textFieldFocusedRef.current = false;
+      browseDirectory(payload.directoryPath);
+    } catch {
+      setState((current) =>
+        setPageStatus(current, "directory-browser", {
+          error: i18n.t("directoryBrowser.newFolderFailed"),
+        }),
+      );
+    } finally {
+      submissionInFlightRef.current = false;
+    }
+  }, [browseDirectory, browserPage, client, currentDirectory]);
+  const submitNewFolder = useCallback(() => void createFolder(), [createFolder]);
+  const canCreateFolder = host?.canCreateFolder === true;
+  const hostLabel = host?.label ?? "";
+  const openNewFolder = useCallback(() => {
+    if (!canCreateFolder) {
+      setState((current) =>
+        setPageStatus(current, "directory-browser", {
+          error: i18n.t("directoryBrowser.newFolderUpdateHost", { host: hostLabel }),
+        }),
+      );
+      return;
+    }
+    setState((current) => setNewFolderName(current, ""));
+  }, [canCreateFolder, hostLabel]);
+
+  /** Uses a specific folder (from a right-click menu) rather than the selection. */
+  const chooseFolder = useCallback(
+    (path: string) => {
+      if (!browserPage || browserPage.isSubmitting) return;
+      if (browserPage.purpose.kind === "clone") {
+        void cloneRepository(browserPage, browserPage.purpose.repository, path);
+        return;
+      }
+      void openAddedProject(path, "directory-browser");
+    },
+    [browserPage, cloneRepository, openAddedProject],
+  );
+  const changeNewFolderName = useCallback(
+    (name: string) => setState((current) => setNewFolderName(current, name)),
+    [],
+  );
+  // Leaving the path editor hands the keyboard back to the search field.
+  const changeEditingPath = useCallback((editing: boolean) => {
+    setEditingPath(editing);
+    if (!editing) setTimeout(() => inputRef.current?.focus(), 0);
+  }, []);
+  const highlightBrowserRow = useCallback(
+    (index: number) => setState((current) => setAddProjectActiveIndex(current, index)),
+    [],
+  );
+  const cancelNewFolder = useCallback(() => {
+    textFieldFocusedRef.current = false;
+    setState((current) => setNewFolderName(current, null));
+    setTimeout(() => inputRef.current?.focus(), 0);
+  }, []);
+
   const rows = useMemo<FlowRowOption[]>(() => {
     if (page.kind === "host") {
       const choices = filterAddProjectHosts(state.hosts, page.query).map<FlowRowOption>(
@@ -598,147 +768,80 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         select: () => selectMethod(method.id),
       }));
     }
-    if (page.kind === "github-search") {
-      const search = githubQuery.data?.query === page.query ? githubQuery.data.payload : null;
-      const repositories = search?.repositories ?? [];
-      const normalizedQuery = page.query.trim().toLowerCase();
-      const hasExactSearchResult = repositories.some(
-        (repository) =>
-          repository.nameWithOwner.toLowerCase() === normalizedQuery ||
-          repository.cloneUrl.toLowerCase() === normalizedQuery,
-      );
-      const manualRepositories = hasExactSearchResult
-        ? []
-        : buildManualGithubRepositoryChoices(page.query);
-      const repositoryChoices: GithubRepositoryChoice[] = [...manualRepositories, ...repositories];
-      return repositoryChoices.map((repository) => ({
-        id: repository.id,
-        title: repository.cloneProtocol
-          ? `${repository.nameWithOwner} via ${repository.cloneProtocol.toUpperCase()}`
-          : repository.nameWithOwner,
-        subtitle: repository.description,
-        icon: Github,
-        testID: `add-project-flow-repository-${repository.id}`,
-        select: () =>
-          setState((current) => openGithubLocationPage(current, page.hostId, repository)),
-      }));
-    }
-    if (page.kind === "github-location") {
-      const repositoryName = pathBaseName(page.repository.nameWithOwner);
-      const lastParent = lastCloneParentByHost.get(page.hostId);
-      const parents = buildSuggestedParentDirectories(recommendedPaths);
-      const orderedParents = lastParent
-        ? [lastParent, ...parents.filter((parent) => parent !== lastParent)]
-        : parents;
-      const filteredParents = buildProjectPickerOptions({
-        recommendedPaths: orderedParents,
-        serverPaths: directoryPaths,
-        query: page.query,
-      }).map((option) => option.path);
-      return buildCloneLocationOptions({
-        parents: filteredParents,
-        repositoryName,
-        existingPaths: [...recommendedPaths, ...directoryPaths],
-      }).map((option) => ({
-        id: option.id,
-        title: shortenPath(option.displayPath),
-        subtitle: option.secondaryText,
-        icon: HardDrive,
-        disabled: option.disabled,
-        testID: pathTestId(option.displayPath),
-        select: () => void cloneRepository(page, option.path),
-      }));
-    }
-    return [];
-  }, [
-    cloneRepository,
-    directoryPaths,
-    githubQuery.data,
-    host,
-    onClose,
-    page,
-    recommendedPaths,
-    selectMethod,
-    state.hosts,
-  ]);
-
-  const firstResultIndex = rows.findIndex((row) => !row.pinned && !row.disabled);
-  const preferredIndex = page.activeIndex < 0 ? firstResultIndex : page.activeIndex;
-  const requestedIndex = Math.min(preferredIndex, rows.length - 1);
-  const firstSelectableIndex = rows.findIndex((row) => !row.disabled);
-  const activeIndex = rows[requestedIndex]?.disabled ? firstSelectableIndex : requestedIndex;
-  const createDirectory = useCallback(
-    async (parentPath: string, name: string) => {
-      if (page.kind !== "new-directory-parent" || !client) return;
-      if (submissionInFlightRef.current) return;
-      submissionInFlightRef.current = true;
-      setState((current) =>
-        setPageStatus(current, "new-directory-parent", { isSubmitting: true, error: null }),
-      );
-      try {
-        const payload = await client.createProjectDirectory({
-          parentPath,
-          name,
-        });
-        if (payload.error || !payload.project) {
-          setState((current) =>
-            setPageStatus(current, "new-directory-parent", {
-              isSubmitting: false,
-              error: payload.error ?? "Unable to create directory",
-            }),
-          );
-          return;
-        }
-        registerProjectDescriptor({
-          serverId: page.hostId,
-          project: payload.project,
-          upsertProject,
-          setHasHydratedWorkspaces,
-        });
-        finishAddedProject();
-      } catch {
-        setState((current) =>
-          setPageStatus(current, "new-directory-parent", {
-            isSubmitting: false,
-            error: "Unable to create directory",
-          }),
-        );
-      } finally {
-        submissionInFlightRef.current = false;
-      }
-    },
-    [client, finishAddedProject, page, setHasHydratedWorkspaces, upsertProject],
-  );
-  const selectExplorerDirectory = useCallback(
-    (path: string) => void openAddedProject(path, "directory-search"),
-    [openAddedProject],
-  );
-  const createExplorerDirectory = useCallback(
-    (parentPath: string, name: string) => void createDirectory(parentPath, name),
-    [createDirectory],
-  );
-  const dismissPageError = useCallback(() => {
-    setState((current) =>
-      updateCurrentAddProjectPage(current, (currentPage) =>
-        currentPage.error ? { ...currentPage, error: null } : currentPage,
-      ),
+    if (page.kind === "directory-browser") return browserRows;
+    const search = githubQuery.data?.query === page.query ? githubQuery.data.payload : null;
+    const repositories = search?.repositories ?? [];
+    const normalizedQuery = page.query.trim().toLowerCase();
+    const hasExactSearchResult = repositories.some(
+      (repository) =>
+        repository.nameWithOwner.toLowerCase() === normalizedQuery ||
+        repository.cloneUrl.toLowerCase() === normalizedQuery,
     );
-  }, []);
+    const manualRepositories = hasExactSearchResult
+      ? []
+      : buildManualGithubRepositoryChoices(page.query);
+    const repositoryChoices: GithubRepositoryChoice[] = [...manualRepositories, ...repositories];
+    return repositoryChoices.map((repository) => ({
+      id: repository.id,
+      title: repository.cloneProtocol
+        ? `${repository.nameWithOwner} via ${repository.cloneProtocol.toUpperCase()}`
+        : repository.nameWithOwner,
+      subtitle: repository.description,
+      icon: Github,
+      testID: `add-project-flow-repository-${repository.id}`,
+      select: () =>
+        setState((current) =>
+          openDirectoryBrowserPage(
+            current,
+            page.hostId,
+            { kind: "clone", repository },
+            lastCloneParentByHost.get(page.hostId),
+          ),
+        ),
+    }));
+  }, [githubQuery.data, host, onClose, page, selectMethod, state.hosts, browserRows]);
+
+  const requestedIndex = Math.min(
+    page.activeIndex < 0 && browserPage?.query.trim()
+      ? rows.findIndex((row) => !row.disabled)
+      : page.activeIndex,
+    rows.length - 1,
+  );
+  const firstSelectableIndex = rows.findIndex((row) => !row.disabled);
+  const activeIndex =
+    requestedIndex >= 0 && rows[requestedIndex]?.disabled ? firstSelectableIndex : requestedIndex;
 
   const submitActive = useCallback(() => {
     if ("isSubmitting" in page && page.isSubmitting) return;
     const option = rows[activeIndex];
+    // In the browser, Enter with no highlighted row uses the shown directory.
+    if (!option && browserPage) {
+      chooseCurrentDirectory();
+      return;
+    }
     if (option && !option.disabled) option.select();
-  }, [activeIndex, page, rows]);
+  }, [activeIndex, browserPage, chooseCurrentDirectory, page, rows]);
 
   const handleKey = useCallback(
-    (key: string): boolean => {
+    (key: string, modifier = false): boolean => {
       if (key === "Escape") {
         handleBack();
         return true;
       }
+      if (key === "Enter" && modifier && browserPage) {
+        chooseCurrentDirectory();
+        return true;
+      }
       if (key === "Enter") {
         submitActive();
+        return true;
+      }
+      if (browserPage && modifier && key.toLowerCase() === "l") {
+        setEditingPath(true);
+        return true;
+      }
+      if (key === "Backspace" && browserPage && !browserPage.query && goUp) {
+        goUp();
         return true;
       }
       if (key !== "ArrowDown" && key !== "ArrowUp") return false;
@@ -750,19 +853,14 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       setState((current) => setAddProjectActiveIndex(current, next));
       return true;
     },
-    [activeIndex, handleBack, rows, submitActive],
+    [activeIndex, browserPage, chooseCurrentDirectory, goUp, handleBack, rows, submitActive],
   );
 
   const modalLayer = useGlobalWebOverlayLayer("modal", isWeb);
   const handleWebOverlayKeyDown = useCallback(
     (event: KeyboardEvent) => {
-      // The explorer owns its keys (open, up, filter, primary action); only an
-      // Escape it leaves unhandled steps back through the flow.
-      const explorer = explorerRef.current;
-      const handled = explorer
-        ? explorer.handleKey(event) || (event.key === "Escape" && handleKey("Escape"))
-        : handleKey(event.key);
-      if (!handled) return false;
+      if (textFieldFocusedRef.current) return false;
+      if (!handleKey(event.key, event.metaKey || event.ctrlKey)) return false;
       event.preventDefault();
       return true;
     },
@@ -792,168 +890,245 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       ? githubQuery.data.payload
       : null;
   const loading =
-    (searchesDirectories && (query !== debouncedQuery || directoryQuery.isFetching)) ||
+    (browserPage !== null && directoryListing.isFetching) ||
     (page.kind === "github-search" &&
       host?.canSearchGithubRepositories === true &&
       (query !== debouncedQuery || githubQuery.isFetching));
-  const queryError = queryErrorText({
-    searchesDirectories,
-    directoryFailed: directoryQuery.isError,
-    githubFailed: page.kind === "github-search" && githubQuery.isError,
-    githubAvailable: currentGithubSearch?.available ?? null,
-    githubError: currentGithubSearch?.error ?? null,
-  });
+  const directoryError = directoryListing.isError ? i18n.t("directoryBrowser.failed") : null;
+  const queryError = browserPage
+    ? directoryError
+    : queryErrorText({
+        githubFailed: page.kind === "github-search" && githubQuery.isError,
+        githubAvailable: currentGithubSearch?.available ?? null,
+        githubError: currentGithubSearch?.error ?? null,
+      });
+  let targetText = "";
+  if (browserPage && targetDirectory) {
+    targetText =
+      browserPage.purpose.kind === "clone"
+        ? i18n.t("directoryBrowser.cloneInto", {
+            path: shortenPath(
+              joinDirectoryPath(
+                targetDirectory,
+                pathBaseName(browserPage.purpose.repository.nameWithOwner),
+              ),
+            ),
+          })
+        : i18n.t("directoryBrowser.adds", { path: shortenPath(targetDirectory) });
+  }
+  const newFolder = useMemo(
+    () =>
+      !isSubmitting && browserPage && browserPage.newFolderName !== null
+        ? {
+            name: browserPage.newFolderName,
+            onChange: changeNewFolderName,
+            onSubmit: submitNewFolder,
+            onCancel: cancelNewFolder,
+          }
+        : null,
+    [browserPage, cancelNewFolder, changeNewFolderName, isSubmitting, submitNewFolder],
+  );
+  const searchField = useMemo(
+    () =>
+      page.kind !== "method" ? (
+        <ThemedTextInput
+          ref={inputRef}
+          initialValue={page.query}
+          onChangeText={handleInputChange}
+          onKeyPress={isWeb ? undefined : handleNativeKeyPress}
+          onSubmitEditing={isWeb ? undefined : submitActive}
+          placeholder={browserPage ? i18n.t("directoryBrowser.search") : pagePlaceholder(page)}
+          style={browserPage ? styles.searchInput : styles.input}
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={!isSubmitting}
+          returnKeyType="go"
+          testID="add-project-flow-input"
+        />
+      ) : null,
+    [browserPage, handleInputChange, handleNativeKeyPress, isSubmitting, page, submitActive],
+  );
+  const statusContent = (
+    <>
+      {isSubmitting ? (
+        <Text style={styles.stateText} testID="add-project-flow-progress">
+          {progressText(page)}
+        </Text>
+      ) : null}
+      {!isSubmitting && page.error ? (
+        <Text style={styles.errorText} testID="add-project-flow-error">
+          {page.error}
+        </Text>
+      ) : null}
+      {!isSubmitting && queryError ? (
+        <Text style={styles.errorText} testID="add-project-flow-query-error">
+          {queryError}
+        </Text>
+      ) : null}
+      {!isSubmitting && loading ? (
+        <Text style={styles.stateText} testID="add-project-flow-loading">
+          Loading...
+        </Text>
+      ) : null}
+      {!isSubmitting && !loading && !queryError && rows.length === 0 ? (
+        <Text style={styles.stateText} testID="add-project-flow-empty">
+          {emptyText(page, host ?? null)}
+        </Text>
+      ) : null}
+    </>
+  );
 
   if (importVisible && client && host)
     return <ProjectImportDialog client={client} hostLabel={host.label} onClose={closeImport} />;
 
-  const modal = (
-    <Modal visible transparent animationType="fade" onRequestClose={isWeb ? undefined : handleBack}>
-      <View style={styles.overlay} testID="add-project-flow">
-        <Pressable style={styles.backdrop} onPress={onClose} testID="add-project-flow-backdrop" />
-        <View
-          ref={setWebOverlayScope}
-          style={styles.panel}
-          testID={`add-project-flow-page-${page.kind}`}
-          accessibilityLabel={`Add project: ${page.kind}`}
-        >
-          <View style={styles.header}>
-            <View style={styles.titleRow}>
-              {state.pages.length > 1 ? <FlowBackButton onPress={handleBack} /> : null}
-              <View style={styles.titleGroup} testID="add-project-flow-title">
-                <Text style={styles.title} numberOfLines={1}>
-                  {pageTitle(page)}
+  const content = (
+    <View style={[styles.overlay, isWeb && webOverlayStyle(modalLayer)]} testID="add-project-flow">
+      <Pressable style={styles.backdrop} onPress={onClose} testID="add-project-flow-backdrop" />
+      <View
+        ref={setWebOverlayScope}
+        style={[styles.panel, browserPage && styles.browserPanel]}
+        testID={`add-project-flow-page-${page.kind}`}
+        accessibilityLabel={`Add project: ${page.kind}`}
+      >
+        <View style={styles.header}>
+          <View style={styles.titleRow}>
+            {state.pages.length > 1 ? <FlowBackButton onPress={handleBack} /> : null}
+            <View style={styles.titleGroup} testID="add-project-flow-title">
+              <Text style={styles.title} numberOfLines={1}>
+                {pageTitle(page)}
+              </Text>
+              {host ? (
+                <Text style={styles.hostContext} numberOfLines={1}>
+                  {host.label}
                 </Text>
-                {host ? (
-                  <Text style={styles.hostContext} numberOfLines={1}>
-                    {host.label}
-                  </Text>
-                ) : null}
-              </View>
+              ) : null}
             </View>
-            {page.kind === "method" && isNative ? (
-              // Native hardware-keyboard events need a focused responder even without a visible field.
-              <TextInput
-                ref={inputRef}
-                onKeyPress={handleNativeKeyPress}
-                onSubmitEditing={submitActive}
-                showSoftInputOnFocus={false}
-                caretHidden
-                contextMenuHidden
-                accessible={false}
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-                pointerEvents="none"
-                style={styles.keyboardCapture}
-                testID="add-project-flow-keyboard-capture"
-              />
-            ) : null}
-            {page.kind !== "method" && !explorerPage ? (
-              <ThemedTextInput
-                ref={inputRef}
-                initialValue={pageInput(page)}
-                onChangeText={handleInputChange}
-                onKeyPress={isWeb ? undefined : handleNativeKeyPress}
-                onSubmitEditing={isWeb ? undefined : submitActive}
-                placeholder={pagePlaceholder(page)}
-                style={styles.input}
-                autoCapitalize="none"
-                autoCorrect={false}
-                editable={!isSubmitting}
-                returnKeyType="go"
-                testID="add-project-flow-input"
-              />
-            ) : null}
           </View>
-          {explorerPage && hostId ? (
-            <DirectoryExplorer
-              // A fresh explorer per page keeps each flow's location and drafts separate.
-              key={`${page.kind}:${hostId}`}
-              ref={explorerRef}
-              hostId={hostId}
-              client={client}
-              initialPath={page.directory}
-              fallbackPath={HOME_DIRECTORY}
-              initialShowHidden={showHiddenFolders}
-              mode={page.kind === "new-directory-parent" ? "create" : "select"}
-              busy={page.isSubmitting}
-              error={page.error}
-              onSelect={selectExplorerDirectory}
-              onCreate={createExplorerDirectory}
-              onDismissError={dismissPageError}
+          {page.kind === "method" && isNative ? (
+            // Native hardware-keyboard events need a focused responder even without a visible field.
+            <TextInput
+              ref={inputRef}
+              onKeyPress={handleNativeKeyPress}
+              onSubmitEditing={submitActive}
+              showSoftInputOnFocus={false}
+              caretHidden
+              contextMenuHidden
+              accessible={false}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              style={styles.keyboardCapture}
+              testID="add-project-flow-keyboard-capture"
             />
-          ) : (
-            <ScrollView
-              style={styles.results}
-              contentContainerStyle={styles.resultsContent}
-              keyboardShouldPersistTaps="always"
-              showsVerticalScrollIndicator={false}
-              testID="add-project-flow-results"
+          ) : null}
+          {page.kind !== "method" && !browserPage ? searchField : null}
+        </View>
+        {browserPage && currentDirectory ? (
+          <DirectoryBrowserView
+            currentPath={currentDirectory}
+            rows={isSubmitting ? [] : browserRows}
+            activeIndex={activeIndex}
+            onHighlight={highlightBrowserRow}
+            editable={!isSubmitting}
+            onNavigate={browseDirectory}
+            onUp={goUp}
+            places={sidebar.places}
+            locations={sidebar.locations}
+            showSidebar={windowWidth >= 760}
+            searchField={searchField}
+            status={statusContent}
+            newFolder={newFolder}
+            editingPath={editingPath}
+            onEditingPathChange={changeEditingPath}
+            onTextFieldFocusChange={handleTextFieldFocusChange}
+            onNewFolder={openNewFolder}
+            onUseFolder={chooseFolder}
+            useLabel={
+              browserPage.purpose.kind === "clone"
+                ? i18n.t("directoryBrowser.cloneHere")
+                : i18n.t("directoryBrowser.choose")
+            }
+          />
+        ) : (
+          <ScrollView
+            style={styles.results}
+            contentContainerStyle={styles.resultsContent}
+            keyboardShouldPersistTaps="always"
+            showsVerticalScrollIndicator={false}
+            testID="add-project-flow-results"
+          >
+            {statusContent}
+            {!isSubmitting
+              ? rows.map((option, index) => (
+                  <FlowRow key={option.id} option={option} active={index === activeIndex} />
+                ))
+              : null}
+          </ScrollView>
+        )}
+        {browserPage ? (
+          <View style={styles.actionBar} testID="add-project-flow-actions">
+            {browserPage ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                leftIcon={FolderPlus}
+                onPress={openNewFolder}
+                disabled={isSubmitting || !directoryReady || browserPage.newFolderName !== null}
+                testID="add-project-flow-new-folder"
+              >
+                {i18n.t("directoryBrowser.newFolder")}
+              </Button>
+            ) : null}
+            <Text style={styles.actionTarget} numberOfLines={1} testID="add-project-flow-target">
+              {targetText}
+            </Text>
+            <Button size="sm" variant="ghost" onPress={handleBack} testID="add-project-flow-cancel">
+              {i18n.t("common.actions.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="default"
+              onPress={chooseCurrentDirectory}
+              disabled={!directoryReady}
+              loading={isSubmitting}
+              testID="add-project-flow-choose-directory"
             >
-              {isSubmitting ? (
-                <Text style={styles.stateText} testID="add-project-flow-progress">
-                  {progressText(page)}
-                </Text>
-              ) : null}
-              {!isSubmitting && page.error ? (
-                <Text style={styles.errorText} testID="add-project-flow-error">
-                  {page.error}
-                </Text>
-              ) : null}
-              {!isSubmitting && queryError ? (
-                <Text style={styles.errorText} testID="add-project-flow-query-error">
-                  {queryError}
-                </Text>
-              ) : null}
-              {!isSubmitting && loading ? (
-                <Text style={styles.stateText} testID="add-project-flow-loading">
-                  Loading...
-                </Text>
-              ) : null}
-              {!isSubmitting &&
-              (!loading || page.kind === "github-search") &&
-              (!queryError || page.kind === "github-search")
-                ? rows.map((option, index) => (
-                    <FlowRow key={option.id} option={option} active={index === activeIndex} />
-                  ))
-                : null}
-              {!isSubmitting && !loading && !queryError && rows.length === 0 ? (
-                <Text style={styles.stateText} testID="add-project-flow-empty">
-                  {emptyText(page, host ?? null)}
-                </Text>
-              ) : null}
-            </ScrollView>
-          )}
-          <View style={styles.footer} testID="add-project-flow-footer">
-            <FlowHint
-              keys={NAVIGATION_HINT_KEYS}
-              action={i18n.t("directoryBrowser.hintNavigate")}
-            />
-            <FlowHint
-              keys={SELECT_HINT_KEYS}
-              action={explorerPage ? i18n.t("directoryBrowser.hintOpen") : "Select"}
-            />
-            {explorerPage ? (
-              <>
-                <FlowHint keys={EXPLORER_UP_HINT_KEYS} action={i18n.t("directoryBrowser.hintUp")} />
-                <FlowHint
-                  keys={EXPLORER_PRIMARY_HINT_KEYS}
-                  action={
-                    page.kind === "new-directory-parent"
-                      ? i18n.t("directoryBrowser.hintCreate")
-                      : i18n.t("directoryBrowser.hintSelect")
-                  }
-                />
-              </>
-            ) : null}
-            <FlowHint keys={ESCAPE_HINT_KEYS} action={state.pages.length > 1 ? "Back" : "Close"} />
+              {browserPage.purpose.kind === "clone"
+                ? i18n.t("directoryBrowser.cloneHere")
+                : i18n.t("directoryBrowser.choose")}
+            </Button>
           </View>
+        ) : null}
+        <View style={styles.footer} testID="add-project-flow-footer">
+          <FlowHint keys={NAVIGATION_HINT_KEYS} action="Navigate" />
+          <FlowHint
+            keys={SELECT_HINT_KEYS}
+            action={browserPage ? i18n.t("directoryBrowser.openHint") : "Select"}
+          />
+          {browserPage ? (
+            <FlowHint keys={USE_DIRECTORY_HINT_KEYS} action={i18n.t("directoryBrowser.useHint")} />
+          ) : null}
+          <FlowHint keys={ESCAPE_HINT_KEYS} action={state.pages.length > 1 ? "Back" : "Close"} />
         </View>
       </View>
-    </Modal>
+    </View>
   );
 
-  return createElement(OverlayLayerProvider, { layer: isWeb ? modalLayer : 0 }, modal);
+  // On web the flow portals into the shared overlay root, like the app's other dialogs, rather
+  // than using react-native-web's Modal. That Modal traps focus inside itself, so a menu
+  // portaled above it (the folder right-click menu) and the trap took focus from each other in
+  // an endless render loop. useWebOverlayRegistration already scopes keyboard focus here.
+  const layered = createElement(OverlayLayerProvider, { layer: isWeb ? modalLayer : 0 }, content);
+  if (isWeb && typeof document !== "undefined") return createPortal(layered, getOverlayRoot());
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={handleBack}>
+      {layered}
+    </Modal>
+  );
+}
+
+function webOverlayStyle(layer: number) {
+  return { position: "fixed", inset: 0, zIndex: layer, pointerEvents: "auto" } as object;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -1027,7 +1202,47 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     outlineStyle: "none",
   } as object,
+  pathBarRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  pathBarUp: {
+    width: 30,
+    height: 30,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  newFolderInput: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    paddingVertical: theme.spacing[1],
+    outlineStyle: "none",
+  } as object,
+  actionBar: {
+    flexShrink: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[2],
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+  },
+  actionTarget: {
+    flex: 1,
+    minWidth: 0,
+    textAlign: "right",
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
   pathBar: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -1052,7 +1267,20 @@ const styles = StyleSheet.create((theme) => ({
     height: 1,
     opacity: 0,
   },
+  browserPanel: { width: 920, height: 600, maxHeight: "88%" },
+  searchInput: {
+    height: 32,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    outlineStyle: "none",
+  } as object,
   results: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
+  browserResults: { flexGrow: 1 },
   resultsContent: { paddingVertical: theme.spacing[2] },
   row: {
     flexDirection: "row",
@@ -1061,22 +1289,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[2],
   },
-  pinnedRows: {
-    paddingVertical: theme.spacing[2],
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
-  },
   rowActive: { backgroundColor: theme.colors.surface1 },
   disabled: { opacity: theme.opacity[50] },
   iconSlot: { width: 18, alignItems: "center" },
   rowText: { flex: 1, minWidth: 0 },
   rowTitle: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
-  rowSubtitle: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm, marginTop: 2 },
-  preview: {
+  rowSubtitle: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: theme.spacing[2],
+    fontSize: theme.fontSize.sm,
+    marginTop: 2,
   },
   stateText: {
     color: theme.colors.foregroundMuted,
