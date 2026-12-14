@@ -1,6 +1,7 @@
 import { persistPromptImages, promptImagesOf } from "./prompt-image-store.js";
 import { resolveAgentCliEnv } from "./agent-cli-env.js";
 import { AgentTurnFailedError } from "./provider-account-failure.js";
+import { addTurnUsage } from "./usage-totals.js";
 import { randomUUID } from "node:crypto";
 import type { SkillLaunchPolicy } from "../skills/catalog.js";
 import { withBrandEnvAliases } from "../frogg-env.js";
@@ -688,20 +689,6 @@ interface SteerEventBarrier {
 
 const BUSY_STATUSES: Set<AgentLifecycleStatus> = new Set(["initializing", "running"]);
 const AgentIdSchema = z.guid();
-
-function addTurnUsage(
-  totals: AgentUsageTotals | undefined,
-  usage: AgentUsage | undefined,
-): AgentUsageTotals {
-  return {
-    turns: (totals?.turns ?? 0) + 1,
-    inputTokens: (totals?.inputTokens ?? 0) + (usage?.inputTokens ?? 0),
-    cachedInputTokens: (totals?.cachedInputTokens ?? 0) + (usage?.cachedInputTokens ?? 0),
-    cacheCreationInputTokens:
-      (totals?.cacheCreationInputTokens ?? 0) + (usage?.cacheCreationInputTokens ?? 0),
-    outputTokens: (totals?.outputTokens ?? 0) + (usage?.outputTokens ?? 0),
-  };
-}
 
 function isAgentBusy(status: AgentLifecycleStatus): boolean {
   return BUSY_STATUSES.has(status);

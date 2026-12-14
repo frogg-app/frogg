@@ -5741,6 +5741,9 @@
                                 },
                                 "outputTokens": {
                                   "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
                                 }
                               },
                               "required": [
@@ -7161,6 +7164,9 @@
                               "type": "number"
                             },
                             "outputTokens": {
+                              "type": "number"
+                            },
+                            "totalCostUsd": {
                               "type": "number"
                             }
                           },
@@ -13594,6 +13600,9 @@
                                 },
                                 "outputTokens": {
                                   "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
                                 }
                               },
                               "required": [
@@ -19378,6 +19387,9 @@
                             },
                             "outputTokens": {
                               "type": "number"
+                            },
+                            "totalCostUsd": {
+                              "type": "number"
                             }
                           },
                           "required": [
@@ -20583,6 +20595,9 @@
                                     "type": "number"
                                   },
                                   "outputTokens": {
+                                    "type": "number"
+                                  },
+                                  "totalCostUsd": {
                                     "type": "number"
                                   }
                                 },
@@ -21957,6 +21972,9 @@
                                     "type": "number"
                                   },
                                   "outputTokens": {
+                                    "type": "number"
+                                  },
+                                  "totalCostUsd": {
                                     "type": "number"
                                   }
                                 },
@@ -26071,6 +26089,9 @@
                                 },
                                 "outputTokens": {
                                   "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
                                 }
                               },
                               "required": [
@@ -27318,6 +27339,9 @@
                                   "type": "number"
                                 },
                                 "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
                                   "type": "number"
                                 }
                               },
@@ -36623,6 +36647,9 @@
                                 },
                                 "outputTokens": {
                                   "type": "number"
+                                },
+                                "totalCostUsd": {
+                                  "type": "number"
                                 }
                               },
                               "required": [
@@ -37843,6 +37870,9 @@
                                 "type": "number"
                               },
                               "outputTokens": {
+                                "type": "number"
+                              },
+                              "totalCostUsd": {
                                 "type": "number"
                               }
                             },
@@ -44810,6 +44840,9 @@
                                   "type": "number"
                                 },
                                 "outputTokens": {
+                                  "type": "number"
+                                },
+                                "totalCostUsd": {
                                   "type": "number"
                                 }
                               },

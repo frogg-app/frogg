@@ -158,7 +158,7 @@ export function toAgentPayload(
     payload.lastUsageAt = agent.lastUsageAt.toISOString();
   }
   if (agent.usageTotals) {
-    payload.usageTotals = agent.usageTotals;
+    payload.usageTotals = toWireUsageTotals(agent.usageTotals);
   }
 
   if (agent.sessionNotices && agent.sessionNotices.size > 0) {
@@ -240,8 +240,16 @@ function buildStoredUsagePatch(record: StoredAgentRecord): {
     ...(usage ? { lastUsage: usage } : {}),
     // COMPAT(lastUsageAt): added in v1.5.44.
     ...(record.lastUsageAt ? { lastUsageAt: record.lastUsageAt } : {}),
-    ...(record.usageTotals ? { usageTotals: record.usageTotals } : {}),
+    ...(record.usageTotals ? { usageTotals: toWireUsageTotals(record.usageTotals) } : {}),
   };
+}
+
+/** The wire shape: the provider's last running cost figure stays on the daemon. */
+function toWireUsageTotals<T extends { lastReportedCostUsd?: number }>(
+  totals: T,
+): Omit<T, "lastReportedCostUsd"> {
+  const { lastReportedCostUsd: _internal, ...wire } = totals;
+  return wire;
 }
 
 export function buildStoredAgentPayload(

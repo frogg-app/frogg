@@ -694,6 +694,8 @@ export const AgentUsageTotalsSchema = z.object({
   cachedInputTokens: z.number(),
   cacheCreationInputTokens: z.number(),
   outputTokens: z.number(),
+  // COMPAT(agentUsageTotalsCost): added in v1.6.15. Older daemons omit it.
+  totalCostUsd: z.number().optional(),
 });
 
 const McpStdioServerConfigSchema = z.object({

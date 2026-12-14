@@ -148,6 +148,9 @@ export const STORED_AGENT_SCHEMA = z.object({
       cachedInputTokens: z.number(),
       cacheCreationInputTokens: z.number(),
       outputTokens: z.number(),
+      // COMPAT(agentUsageTotalsCost): added in v1.6.15.
+      totalCostUsd: z.number().optional(),
+      lastReportedCostUsd: z.number().optional(),
     })
     .optional()
     .catch(undefined),

@@ -319,8 +319,7 @@ export interface AgentUsage {
 
 /**
  * Token usage summed over every turn this agent completed. Turns that reported
- * no usage still count in `turns`. Cost is left out: providers report it
- * cumulatively, so `lastUsage.totalCostUsd` already holds the running figure.
+ * no usage still count in `turns`.
  */
 export interface AgentUsageTotals {
   turns: number;
@@ -328,6 +327,14 @@ export interface AgentUsageTotals {
   cachedInputTokens: number;
   cacheCreationInputTokens: number;
   outputTokens: number;
+  /**
+   * COMPAT(agentUsageTotalsCost): added in v1.6.15. The session's spend in USD. Providers
+   * report a running `totalCostUsd` per run (it resets when the provider process restarts),
+   * so the daemon adds each increase once. Absent when no turn reported a cost.
+   */
+  totalCostUsd?: number;
+  /** The provider's last running cost figure; kept on disk, never sent on the wire. */
+  lastReportedCostUsd?: number;
 }
 
 export const TOOL_CALL_ICON_NAMES = [
