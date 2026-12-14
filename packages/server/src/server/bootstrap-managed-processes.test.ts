@@ -33,13 +33,13 @@ describe("daemon managed process bootstrap", () => {
   test("allows the branded Electron renderer origin without widening the allowlist", () => {
     expect(
       createFixedAllowedOrigins({
-        scheme: "glade",
+        scheme: "acme",
         listenTarget: { type: "tcp", host: "127.0.0.1", port: 9999 },
       }),
-    ).toEqual(expect.arrayContaining(["glade://app", "frogg://app", "http://127.0.0.1:9999"]));
+    ).toEqual(expect.arrayContaining(["acme://app", "frogg://app", "http://127.0.0.1:9999"]));
     expect(
       createFixedAllowedOrigins({
-        scheme: "glade",
+        scheme: "acme",
         listenTarget: { type: "socket", path: "/tmp/frogg.sock" },
       }),
     ).not.toContain("https://evil.test");
