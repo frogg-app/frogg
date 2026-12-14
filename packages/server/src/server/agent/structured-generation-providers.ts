@@ -37,6 +37,8 @@ export interface ResolveStructuredGenerationProvidersOptions {
     provider?: AgentProvider | null;
     model?: string | null;
     thinkingOptionId?: string | null;
+    /** The selected agent's account: candidates on its provider run there. */
+    providerAccountId?: string | null;
   };
 }
 
@@ -81,7 +83,26 @@ export async function resolveStructuredGenerationProviders(
     providers.push(currentSelection);
   }
 
-  return dedupeProviders(providers);
+  return withSelectionAccount(dedupeProviders(providers), options.currentSelection);
+}
+
+/**
+ * Pins every candidate on the selected agent's provider to that agent's
+ * account. Without it an internal agent launched with no account and ran on
+ * the daemon-wide active account, which can be another person's sign-in.
+ */
+export function withSelectionAccount(
+  providers: StructuredGenerationProvider[],
+  selection: ResolveStructuredGenerationProvidersOptions["currentSelection"],
+): StructuredGenerationProvider[] {
+  const provider = selection?.provider?.trim();
+  if (!provider || selection?.providerAccountId === undefined) return providers;
+  const providerAccountId = selection.providerAccountId;
+  return providers.map((candidate) =>
+    candidate.provider === provider && candidate.providerAccountId === undefined
+      ? { ...candidate, providerAccountId }
+      : candidate,
+  );
 }
 
 function resolveCurrentSelection(

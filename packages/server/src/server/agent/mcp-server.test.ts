@@ -48,7 +48,10 @@ import type { ForgeService } from "../../services/forge-service.js";
 import { areEquivalentPaths } from "../../utils/path.js";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 import { PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
-import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "../browser-tools/broker.js";
+import type {
+  BrowserToolsAgentBridge,
+  BrowserToolsExecuteInput,
+} from "../browser-tools/agent-bridge.js";
 import type { BrowserToolsResponsePayload } from "../browser-tools/errors.js";
 import { readFroggWorktreeMetadata } from "../../utils/worktree-metadata.js";
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
@@ -546,7 +549,7 @@ function createGitHubServiceStub(): ForgeService {
   };
 }
 
-class FakeBrowserToolsBroker {
+class FakeBrowserToolsAgentBridge {
   public readonly calls: BrowserToolsExecuteInput[] = [];
 
   public constructor(private readonly response: BrowserToolsResponsePayload) {}
@@ -817,7 +820,7 @@ describe("browser MCP tools", () => {
   it("omits output schemas from tools/list and keeps tool call content model-visible", async () => {
     const agentManager = new BoundaryAgentManagerFake();
     const agentStorage = new BoundaryAgentStorageFake();
-    const broker = new FakeBrowserToolsBroker({
+    const agentBridge = new FakeBrowserToolsAgentBridge({
       requestId: "req-browser-tabs",
       ok: true,
       result: { command: "list_tabs", tabs: [] },
@@ -828,7 +831,7 @@ describe("browser MCP tools", () => {
       providerSnapshotManager:
         new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
       browserToolsEnabled: true,
-      browserToolsBroker: broker as BrowserToolsBroker,
+      browserToolsAgentBridge: agentBridge as BrowserToolsAgentBridge,
       callerAgentId: "agent-1",
       logger,
     };
@@ -845,7 +848,7 @@ describe("browser MCP tools", () => {
         arguments: {},
       });
 
-      expect(broker.calls).toEqual([
+      expect(agentBridge.calls).toEqual([
         {
           agentId: "agent-1",
           cwd: REPO_CWD,
@@ -882,7 +885,7 @@ describe("browser MCP tools", () => {
   it("returns screenshot pixels as image content and keeps structured content metadata-only", async () => {
     const agentManager = new BoundaryAgentManagerFake();
     const agentStorage = new BoundaryAgentStorageFake();
-    const broker = new FakeBrowserToolsBroker({
+    const agentBridge = new FakeBrowserToolsAgentBridge({
       requestId: "req-browser-screenshot",
       ok: true,
       result: {
@@ -900,7 +903,7 @@ describe("browser MCP tools", () => {
       providerSnapshotManager:
         new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
       browserToolsEnabled: true,
-      browserToolsBroker: broker as BrowserToolsBroker,
+      browserToolsAgentBridge: agentBridge as BrowserToolsAgentBridge,
       callerAgentId: "agent-1",
       logger,
     });
@@ -912,7 +915,7 @@ describe("browser MCP tools", () => {
         arguments: { browserId: "11111111-1111-4111-8111-111111111111" },
       });
 
-      expect(broker.calls).toEqual([
+      expect(agentBridge.calls).toEqual([
         {
           agentId: "agent-1",
           cwd: REPO_CWD,
@@ -974,7 +977,7 @@ describe("browser MCP tools", () => {
     expect(lookupTool(server, "browser_snapshot")).toBeUndefined();
   });
 
-  it("wires browser tools through the browser tools broker", async () => {
+  it("wires browser tools through the browser tools agent bridge", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue({
       id: "agent-1",
@@ -991,7 +994,7 @@ describe("browser MCP tools", () => {
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
       browserToolsEnabled: true,
-      browserToolsBroker: { execute } as never,
+      browserToolsAgentBridge: { execute } as never,
       callerAgentId: "agent-1",
       logger,
     });
@@ -1018,7 +1021,7 @@ describe("browser MCP tools", () => {
     });
   });
 
-  it("tells browser callers without a workspace how to proceed before broker execution", async () => {
+  it("tells browser callers without a workspace how to proceed before agent bridge execution", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue({ id: "agent-1", cwd: REPO_CWD });
     const execute = vi.fn().mockResolvedValue({
@@ -1031,7 +1034,7 @@ describe("browser MCP tools", () => {
       agentStorage,
       providerSnapshotManager: createOpenCodeManager().manager,
       browserToolsEnabled: true,
-      browserToolsBroker: { execute } as never,
+      browserToolsAgentBridge: { execute } as never,
       callerAgentId: "agent-1",
       logger,
     });

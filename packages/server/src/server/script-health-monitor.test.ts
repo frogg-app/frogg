@@ -136,8 +136,40 @@ async function closeServer(server: net.Server): Promise<void> {
   });
 }
 
+// Captured before any test installs fake timers.
+const realSetTimeout = globalThis.setTimeout;
+
+// On WSL with mirrored networking, the Windows host keeps accepting loopback
+// connections for a moment after a Linux listener closes. Wait (in real time)
+// until the port actually refuses so "dead service" cases are deterministic.
+async function waitUntilPortRefuses(port: number, timeoutMs = 5_000): Promise<void> {
+  // process.hrtime is real time even while fake timers are installed.
+  const deadline = process.hrtime.bigint() + BigInt(timeoutMs) * 1_000_000n;
+  for (;;) {
+    const refused = await new Promise<boolean>((resolve) => {
+      const socket = net.connect({ host: "127.0.0.1", port });
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.once("error", () => resolve(true));
+    });
+    if (refused) {
+      return;
+    }
+    if (process.hrtime.bigint() > deadline) {
+      throw new Error(`port ${port} still accepts connections after ${timeoutMs}ms`);
+    }
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 25));
+  }
+}
+
+// Polls probe real loopback sockets, which need real event-loop time to
+// connect or be refused; a fixed number of yields is not enough on a loaded
+// machine. Advance the fake clock, then give the probes real time to settle.
 async function advancePoll(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
+  await new Promise<void>((resolve) => realSetTimeout(resolve, 50));
   for (let i = 0; i < 20; i += 1) {
     await scheduler.yield();
   }
@@ -203,6 +235,7 @@ describe("ScriptHealthMonitor", () => {
     vi.useFakeTimers();
 
     const deadPort = await findFreePort();
+    await waitUntilPortRefuses(deadPort);
     const routeStore = new ScriptRouteStore();
     routeStore.registerRoute({
       hostname: "route-b.example.localhost",
@@ -306,6 +339,7 @@ describe("ScriptHealthMonitor", () => {
 
     await closeServer(healthy.server);
     servers.delete(healthy.server);
+    await waitUntilPortRefuses(healthy.port);
 
     await advancePoll(1_000);
     expect(monitor.getHealthForHostname("route-b.example.localhost")).toBe("healthy");
@@ -359,6 +393,7 @@ describe("ScriptHealthMonitor", () => {
     routeStore.removeRoute("route-b.example.localhost");
     await closeServer(healthy.server);
     servers.delete(healthy.server);
+    await waitUntilPortRefuses(healthy.port);
 
     await advancePoll(3_000);
     monitor.stop();

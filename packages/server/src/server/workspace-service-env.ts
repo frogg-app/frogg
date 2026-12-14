@@ -1,5 +1,6 @@
 import { brand } from "@frogg/branding";
 import { projectServiceProxyUrls } from "./service-proxy.js";
+import { withBrandEnvAliases } from "./frogg-env.js";
 
 export interface WorkspaceServicePeer {
   scriptName: string;
@@ -66,7 +67,7 @@ export function buildWorkspaceServiceEnv(
     }
   }
 
-  return env;
+  return withBrandEnvAliases(env);
 }
 
 /**

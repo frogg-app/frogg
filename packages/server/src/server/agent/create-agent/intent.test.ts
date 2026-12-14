@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
+import { AGENT_GROUP_LABEL, PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
 import { resolveCreateAgentIntent } from "./intent.js";
 
 describe("resolveCreateAgentIntent", () => {
@@ -70,5 +70,49 @@ describe("resolveCreateAgentIntent", () => {
       parentAgentId: null,
       labels: {},
     });
+  });
+
+  it("stores a normalized group label beside the caller parent", async () => {
+    const intent = await resolveCreateAgentIntent({
+      caller: { id: "parent-agent", cwd: "/parent", workspaceId: "workspace-parent" },
+      group: "  scaffold   reviewers ",
+      resolveWorkspace: async (workspaceId) => ({ workspaceId, cwd: "/unused" }),
+      createWorkspace: async () => ({ workspaceId: "workspace-created", cwd: "/created" }),
+    });
+
+    expect(intent.labels).toEqual({
+      [PARENT_AGENT_ID_LABEL]: "parent-agent",
+      [AGENT_GROUP_LABEL]: "scaffold reviewers",
+    });
+  });
+
+  it("keeps a detached run's group but not its parent", async () => {
+    const intent = await resolveCreateAgentIntent({
+      caller: { id: "parent-agent", cwd: "/parent", workspaceId: "workspace-parent" },
+      legacyDetached: true,
+      group: "scaffold",
+      resolveWorkspace: async (workspaceId) => ({ workspaceId, cwd: "/unused" }),
+      createWorkspace: async () => ({ workspaceId: "workspace-created", cwd: "/created" }),
+    });
+
+    expect(intent.workspaceId).toBe("workspace-parent");
+    expect(intent.parentAgentId).toBeNull();
+    expect(intent.labels).toEqual({ [AGENT_GROUP_LABEL]: "scaffold" });
+  });
+
+  it("rejects an over-long group before placing the agent", async () => {
+    let createCount = 0;
+    await expect(
+      resolveCreateAgentIntent({
+        caller: null,
+        group: "x".repeat(65),
+        resolveWorkspace: async (workspaceId) => ({ workspaceId, cwd: "/unused" }),
+        createWorkspace: async () => {
+          createCount += 1;
+          return { workspaceId: "workspace-created", cwd: "/created" };
+        },
+      }),
+    ).rejects.toThrow(/at most 64/);
+    expect(createCount).toBe(0);
   });
 });

@@ -10,6 +10,7 @@ import {
 } from "./event-consumer.js";
 
 const EXPECTED_STREAM_WATCHDOG_MS = 30_000;
+const TEST_AUTHORIZATION = "Basic dGVzdDp0ZXN0";
 
 describe("OpenCodeEventConsumer", () => {
   const cleanups: Array<() => Promise<void>> = [];
@@ -35,6 +36,7 @@ describe("OpenCodeEventConsumer", () => {
     };
     consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger: createRecordingLogger(),
       timing,
@@ -51,6 +53,7 @@ describe("OpenCodeEventConsumer", () => {
     const processExit = deferred<Error>();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: processExit.promise,
       logger: createRecordingLogger(),
       timing,
@@ -84,6 +87,11 @@ describe("OpenCodeEventConsumer", () => {
       "/global/event",
       "/global/event",
     ]);
+    // Reconnects authenticate too, not just the first request.
+    expect(upstream.requests.map((request) => request.authorization)).toEqual([
+      TEST_AUTHORIZATION,
+      TEST_AUTHORIZATION,
+    ]);
   });
 
   test("reconnects a stalled response without publishing a terminal", async () => {
@@ -91,6 +99,7 @@ describe("OpenCodeEventConsumer", () => {
     const timing = new ControlledTiming();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger: createRecordingLogger(),
       timing,
@@ -124,6 +133,7 @@ describe("OpenCodeEventConsumer", () => {
     const logger = createRecordingLogger();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger,
       timing,
@@ -165,6 +175,7 @@ describe("OpenCodeEventConsumer", () => {
     const processExit = deferred<Error>();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: processExit.promise,
       logger: createRecordingLogger(),
       timing,
@@ -191,6 +202,7 @@ describe("OpenCodeEventConsumer", () => {
     const logger = createRecordingLogger();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger,
       timing,
@@ -227,6 +239,7 @@ describe("OpenCodeEventConsumer", () => {
     const timing = new ControlledTiming();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger: createRecordingLogger(),
       timing,
@@ -254,6 +267,7 @@ describe("OpenCodeEventConsumer", () => {
     const logger = createRecordingLogger();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger,
     });
@@ -285,6 +299,7 @@ describe("OpenCodeEventConsumer", () => {
     const timing = new ControlledTiming();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger: createRecordingLogger(),
       timing,
@@ -307,6 +322,7 @@ describe("OpenCodeEventConsumer", () => {
     const timing = new ControlledTiming();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger: createRecordingLogger(),
       timing,
@@ -335,6 +351,7 @@ describe("OpenCodeEventConsumer", () => {
     let requestOptions: unknown;
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger: createRecordingLogger(),
       createClient: () =>
@@ -365,6 +382,7 @@ describe("OpenCodeEventConsumer", () => {
     const logger = createRecordingLogger();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger,
       timing,
@@ -388,6 +406,7 @@ describe("OpenCodeEventConsumer", () => {
     const processExit = deferred<Error>();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: processExit.promise,
       logger: createRecordingLogger(),
     });
@@ -409,6 +428,7 @@ describe("OpenCodeEventConsumer", () => {
     const upstream = await createSseUpstream();
     const consumer = new OpenCodeEventConsumer({
       serverUrl: upstream.url,
+      authorization: TEST_AUTHORIZATION,
       processExit: new Promise<Error>(() => undefined),
       logger: createRecordingLogger(),
     });
@@ -497,10 +517,10 @@ function pluginErrorRecord(directory: string) {
 
 async function createSseUpstream() {
   const responses: ServerResponse[] = [];
-  const requests: Array<{ url: string | undefined }> = [];
+  const requests: Array<{ url: string | undefined; authorization: string | undefined }> = [];
   let failuresRemaining = 0;
   const server = createServer((request, response) => {
-    requests.push({ url: request.url });
+    requests.push({ url: request.url, authorization: request.headers.authorization });
     if (failuresRemaining > 0) {
       failuresRemaining -= 1;
       response.writeHead(503).end();

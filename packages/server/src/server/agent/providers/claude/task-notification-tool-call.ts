@@ -178,11 +178,14 @@ function parseTaskNotificationFromSystemRecord(record: unknown): TaskNotificatio
   const systemRecord: TaskNotificationHistoryRecord = parsedRecord.data;
   const isSystemTaskNotification =
     systemRecord.type === "system" && systemRecord.subtype === "task_notification";
-  const isQueueOperation = systemRecord.type === "queue-operation";
-  if (!isSystemTaskNotification && !isQueueOperation) {
+  const rawText = toNonEmptyString(systemRecord.content);
+  // The queue also carries user prompts and cross-session messages; only a
+  // queued `<task-notification>` is one.
+  const isQueuedTaskNotification =
+    systemRecord.type === "queue-operation" && Boolean(rawText?.includes(TASK_NOTIFICATION_MARKER));
+  if (!isSystemTaskNotification && !isQueuedTaskNotification) {
     return null;
   }
-  const rawText = toNonEmptyString(systemRecord.content);
 
   return TaskNotificationEnvelopeSchema.parse({
     messageId: toNonEmptyString(systemRecord.uuid) ?? toNonEmptyString(systemRecord.message_id),
@@ -389,4 +392,32 @@ export function coerceTaskNotificationHistoryRecordToSystemMessage(
     ...(parsed.outputFile ? { output_file: parsed.outputFile } : {}),
     ...(parsed.rawText ? { content: parsed.rawText } : {}),
   };
+}
+
+export interface TaskNotificationIds {
+  taskId: string | null;
+  toolUseId: string | null;
+}
+
+/** The task and tool-use ids a `<task-notification>` user message names, or null if it is not one. */
+export function readTaskNotificationIdsFromUserContent(
+  content: unknown,
+): TaskNotificationIds | null {
+  const parsed = parseTaskNotificationFromUserContent({ content, messageId: null });
+  return parsed ? { taskId: parsed.taskId, toolUseId: parsed.toolUseId } : null;
+}
+
+/** The ids a history record's task notification names (user, system or queued form). */
+export function readTaskNotificationIdsFromHistoryRecord(
+  record: unknown,
+): TaskNotificationIds | null {
+  const parsedRecord = TaskNotificationHistoryRecordSchema.safeParse(record);
+  if (!parsedRecord.success) {
+    return null;
+  }
+  if (parsedRecord.data.type === "user" && parsedRecord.data.message) {
+    return readTaskNotificationIdsFromUserContent(parsedRecord.data.message.content);
+  }
+  const parsed = parseTaskNotificationFromSystemRecord(record);
+  return parsed ? { taskId: parsed.taskId, toolUseId: parsed.toolUseId } : null;
 }

@@ -11,7 +11,9 @@ import type { SessionOutboundMessage } from "../../messages.js";
 import {
   BetaChannelService,
   parseScriptHeader,
+  repairStaleBetaConfigListen,
   repairStaleBetaServiceListen,
+  retiredBetaPorts,
   sha256Hex,
   type BetaChannelServiceOptions,
   type SpawnInstallerScript,
@@ -258,6 +260,70 @@ describe("BetaChannelService.install", () => {
     ).toContain("checksum mismatch");
   });
 
+  test("verifies against the release's SHA256SUMS when GitHub publishes no digest", async () => {
+    const script = scriptFor();
+    const tag = "v1.6.5-beta.3";
+    const dl = `https://github.com/frogg-app/frogg/releases/download/${tag}`;
+    const rel = {
+      ...release(tag),
+      assets: [
+        { name: "install.sh", browser_download_url: `${dl}/install.sh` },
+        { name: "SHA256SUMS", browser_download_url: `${dl}/SHA256SUMS` },
+      ],
+    };
+    const spawn = fakeSpawn();
+    const { service, messages } = makeService({
+      fetchImpl: fakeFetch([rel], {
+        [`${dl}/install.sh`]: script,
+        [`${dl}/SHA256SUMS`]: `${sha256Hex(Buffer.from(script))}  install.sh\n`,
+      }),
+      spawnScript: spawn.spawnScript,
+    });
+    service.install();
+    await service.idle();
+    expect(spawn.calls).toHaveLength(1);
+    const completed = messages.find((m) => m.type === "daemon.beta_channel.run.completed");
+    expect(completed?.payload).toMatchObject({ status: "succeeded" });
+  });
+
+  test("SHA256SUMS wins over a stale digest and a missing checksum fails", async () => {
+    const script = scriptFor();
+    const tag = "v1.6.5-beta.3";
+    const dl = `https://github.com/frogg-app/frogg/releases/download/${tag}`;
+    const withSums = () => ({
+      ...release(tag),
+      assets: [
+        {
+          name: "install.sh",
+          browser_download_url: `${dl}/install.sh`,
+          // Correct for the script, but the manifest is authoritative.
+          digest: `sha256:${sha256Hex(Buffer.from(script))}`,
+        },
+        { name: "SHA256SUMS", browser_download_url: `${dl}/SHA256SUMS` },
+      ],
+    });
+    for (const [sums, error] of [
+      [`${"0".repeat(64)}  install.sh\n`, "checksum mismatch"],
+      [`${"0".repeat(64)}  other.sh\n`, "no checksum"],
+    ] as const) {
+      const spawn = fakeSpawn();
+      const { service, messages } = makeService({
+        fetchImpl: fakeFetch([withSums()], {
+          [`${dl}/install.sh`]: script,
+          [`${dl}/SHA256SUMS`]: sums,
+        }),
+        spawnScript: spawn.spawnScript,
+      });
+      service.install();
+      await service.idle();
+      expect(spawn.calls).toHaveLength(0);
+      const completed = messages.find((m) => m.type === "daemon.beta_channel.run.completed");
+      expect(
+        completed?.type === "daemon.beta_channel.run.completed" && completed.payload.error,
+      ).toContain(error);
+    }
+  });
+
   test("refuses a script that would install another channel", async () => {
     const { service, messages, spawn } = setup({ script: scriptFor({ CHANNEL: "stable" }) });
     service.install();
@@ -324,16 +390,46 @@ describe("BetaChannelService.uninstall", () => {
 describe("repairStaleBetaServiceListen", () => {
   const unit = (listen: string) =>
     `[Service]\nExecStart=/x daemon start\nEnvironment=FROGG_BETA_LISTEN=${listen}\nEnvironment=FROGG_BETA_WEB_UI_ENABLED=true\n`;
-  const input = { envKey: "FROGG_BETA_LISTEN", stalePort: 9998, port: 9989 };
+  const input = { envKey: "FROGG_BETA_LISTEN", stalePorts: [9998, 9899], port: 9989 };
 
-  test("moves a unit on the retired port to the beta's port, keeping the bind host", () => {
+  test("moves a unit on a retired port to the beta's port, keeping the bind host", () => {
     expect(repairStaleBetaServiceListen(unit("0.0.0.0:9998"), input)).toBe(unit("0.0.0.0:9989"));
+    expect(repairStaleBetaServiceListen(unit("127.0.0.1:9899"), input)).toBe(
+      unit("127.0.0.1:9989"),
+    );
   });
 
   test("leaves a port chosen on purpose, or one already right, alone", () => {
     expect(repairStaleBetaServiceListen(unit("0.0.0.0:7000"), input)).toBeNull();
     expect(repairStaleBetaServiceListen(unit("0.0.0.0:9989"), input)).toBeNull();
     expect(repairStaleBetaServiceListen(unit("0.0.0.0:99980"), input)).toBeNull();
+  });
+});
+
+describe("repairStaleBetaConfigListen", () => {
+  const config = (listen: string) =>
+    `${JSON.stringify({ daemon: { auth: { claimMode: true }, listen, relay: { enabled: false } } }, null, 2)}\n`;
+  const input = { stalePorts: [9998, 9899], port: 9989 };
+
+  test("moves daemon.listen off a retired port, keeping the host and every other setting", () => {
+    expect(repairStaleBetaConfigListen(config("127.0.0.1:9899"), input)).toBe(
+      config("127.0.0.1:9989"),
+    );
+    expect(repairStaleBetaConfigListen(config("0.0.0.0:9998"), input)).toBe(config("0.0.0.0:9989"));
+  });
+
+  test("leaves a deliberate port, the right port, no listen and unreadable files alone", () => {
+    expect(repairStaleBetaConfigListen(config("127.0.0.1:7000"), input)).toBeNull();
+    expect(repairStaleBetaConfigListen(config("127.0.0.1:9989"), input)).toBeNull();
+    expect(repairStaleBetaConfigListen(config("127.0.0.1:98990"), input)).toBeNull();
+    expect(repairStaleBetaConfigListen('{"daemon":{}}', input)).toBeNull();
+    expect(repairStaleBetaConfigListen("{not json", input)).toBeNull();
+    expect(repairStaleBetaConfigListen("[]", input)).toBeNull();
+  });
+
+  test("the retired port is the stable web port, never the beta's own", () => {
+    expect(retiredBetaPorts()).toEqual([brand.channels.stable.webPort]);
+    expect(retiredBetaPorts()).not.toContain(beta.daemonPort);
   });
 });
 
@@ -366,7 +462,7 @@ describe("BetaChannelService beta-side control and repair", () => {
     const unitDir = path.join(homedir, ".config", "systemd", "user");
     mkdirSync(unitDir, { recursive: true });
     const unit = path.join(unitDir, `${beta.serviceName}.service`);
-    const envKey = `${brand.channels.stable.id.toUpperCase()}_BETA_LISTEN`;
+    const envKey = `${beta.envPrefix}_LISTEN`;
     writeFileSync(
       unit,
       `[Service]\nEnvironment=${envKey}=0.0.0.0:${brand.channels.stable.webPort}\n`,
@@ -389,5 +485,48 @@ describe("BetaChannelService beta-side control and repair", () => {
       ["is-active", "--quiet", beta.serviceName],
       ["restart", beta.serviceName],
     ]);
+  });
+
+  test("the stable daemon moves the beta's config.json off a retired port", async () => {
+    const homedir = makeDir();
+    const betaHome = path.join(homedir, beta.homeDir);
+    mkdirSync(betaHome, { recursive: true });
+    const file = path.join(betaHome, "config.json");
+    writeFileSync(
+      file,
+      JSON.stringify({ daemon: { listen: `127.0.0.1:${brand.channels.stable.webPort}` } }),
+    );
+    const systemctl: string[][] = [];
+    const { service } = makeService({
+      homedir,
+      runSystemctl: (args) => {
+        systemctl.push(args);
+        return 3;
+      },
+    });
+
+    await service.status();
+
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      daemon: { listen: `127.0.0.1:${beta.daemonPort}` },
+    });
+    // No unit changed, and the service is not running: nothing to reload or restart.
+    expect(systemctl).toEqual([["is-active", "--quiet", beta.serviceName]]);
+  });
+
+  test("a deliberately chosen beta port in config.json is left alone", async () => {
+    const homedir = makeDir();
+    const betaHome = path.join(homedir, beta.homeDir);
+    mkdirSync(betaHome, { recursive: true });
+    const file = path.join(betaHome, "config.json");
+    const contents = JSON.stringify({ daemon: { listen: "127.0.0.1:7000" } });
+    writeFileSync(file, contents);
+    const systemctl: string[][] = [];
+    const { service } = makeService({ homedir, runSystemctl: (args) => (systemctl.push(args), 0) });
+
+    await service.status();
+
+    expect(readFileSync(file, "utf8")).toBe(contents);
+    expect(systemctl).toEqual([]);
   });
 });

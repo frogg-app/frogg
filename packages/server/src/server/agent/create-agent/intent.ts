@@ -1,4 +1,8 @@
-import { PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
+import {
+  AGENT_GROUP_LABEL,
+  normalizeAgentGroup,
+  PARENT_AGENT_ID_LABEL,
+} from "@frogg/protocol/agent-labels";
 
 export interface CreateAgentCaller {
   id: string;
@@ -26,18 +30,21 @@ export async function resolveCreateAgentIntent(input: {
   resolveWorkspace: (workspaceId: string) => Promise<CreateAgentPlacement>;
   createWorkspace: () => Promise<CreateAgentPlacement>;
   legacyDetached?: boolean;
+  /** Sibling group name (`agent run --group`); validated and stored as a label. */
+  group?: string;
 }): Promise<CreateAgentIntent> {
+  const group = normalizeAgentGroup(input.group);
   const parentAgentId = input.legacyDetached ? null : (input.caller?.id ?? null);
   const placement = await resolvePlacement(input);
   const labels = {
     ...input.childAgentDefaultLabels,
     ...input.labels,
     ...(parentAgentId ? { [PARENT_AGENT_ID_LABEL]: parentAgentId } : {}),
+    ...(group ? { [AGENT_GROUP_LABEL]: group } : {}),
   };
 
-  // COMPAT(detachedCreate): legacy callers may still request detached creation.
-  // Added in v0.2.0; remove after 2027-01-17 once detached creation is outside the floor.
-  // The delete also strips a parent label injected through input.labels.
+  // Detached creation (MCP's legacy flag, `agent run --detached`) keeps the caller's
+  // workspace but records no parent. The delete also strips a parent label injected through input.labels.
   if (input.legacyDetached) {
     delete labels[PARENT_AGENT_ID_LABEL];
   }

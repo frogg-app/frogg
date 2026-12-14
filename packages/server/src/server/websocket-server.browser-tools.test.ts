@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
-import { BrowserToolsBroker } from "./browser-tools/broker.js";
+import { BrowserToolsAgentBridge } from "./browser-tools/agent-bridge.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
@@ -24,7 +24,7 @@ import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 
 interface BrowserToolsDaemonHarness {
-  broker: BrowserToolsBroker;
+  agentBridge: BrowserToolsAgentBridge;
   connectBrowserHostClient(
     options?: ConnectBrowserHostClientOptions,
   ): Promise<BrowserHostClientHandle>;
@@ -77,11 +77,11 @@ function createWorkspaceAutoNameStub(): WorkspaceAutoName {
 const TEST_LOCAL_TOKEN = "test-local-token";
 
 describe("WebSocketServer browser tools wiring", () => {
-  it("registers capable clients and dispatches broker requests over the real WebSocket path", async () => {
+  it("registers capable clients and dispatches agent bridge requests over the real WebSocket path", async () => {
     const harness = await startBrowserToolsDaemonHarness();
     const browserHost = await harness.connectBrowserHostClient();
 
-    const resultPromise = harness.broker.execute({
+    const resultPromise = harness.agentBridge.execute({
       command: { command: "list_tabs", args: {} },
     });
     const request = await browserHost.nextBrowserRequest();
@@ -112,7 +112,7 @@ describe("WebSocketServer browser tools wiring", () => {
     const harness = await startBrowserToolsDaemonHarness();
     const browserHost = await harness.connectBrowserHostClient();
 
-    const pendingResult = harness.broker.execute({
+    const pendingResult = harness.agentBridge.execute({
       command: { command: "list_tabs", args: {} },
     });
     const pendingExpectation = expect(pendingResult).resolves.toMatchObject({
@@ -121,16 +121,16 @@ describe("WebSocketServer browser tools wiring", () => {
     });
     await browserHost.nextBrowserRequest();
 
-    expect(harness.broker.getPendingRequestCount()).toBe(1);
+    expect(harness.agentBridge.getPendingRequestCount()).toBe(1);
 
     await browserHost.disconnect();
 
-    expect(harness.broker.getRegisteredClientCount()).toBe(0);
-    expect(harness.broker.getPendingRequestCount()).toBe(0);
+    expect(harness.agentBridge.getRegisteredClientCount()).toBe(0);
+    expect(harness.agentBridge.getPendingRequestCount()).toBe(0);
     await pendingExpectation;
 
     await expect(
-      harness.broker.execute({ command: { command: "list_tabs", args: {} } }),
+      harness.agentBridge.execute({ command: { command: "list_tabs", args: {} } }),
     ).resolves.toMatchObject({
       ok: false,
       error: { code: "browser_no_host" },
@@ -150,7 +150,7 @@ describe("WebSocketServer browser tools wiring", () => {
       capabilities: browserHostCapabilities(),
     });
 
-    const resultPromise = harness.broker.execute({
+    const resultPromise = harness.agentBridge.execute({
       command: { command: "click", args: { browserId: BROWSER_ID, ref: "@e1" } },
     });
     const request = await resumedBrowserHost.nextBrowserRequest();
@@ -177,11 +177,11 @@ describe("WebSocketServer browser tools wiring", () => {
       capabilities: browserHostCapabilities(),
     });
 
-    const pendingResult = harness.broker.execute({
+    const pendingResult = harness.agentBridge.execute({
       command: { command: "snapshot", args: { browserId: BROWSER_ID } },
     });
     await browserHost.nextBrowserRequest();
-    expect(harness.broker.getPendingRequestCount()).toBe(1);
+    expect(harness.agentBridge.getPendingRequestCount()).toBe(1);
 
     await harness.connectBrowserHostClient({
       clientId,
@@ -192,22 +192,22 @@ describe("WebSocketServer browser tools wiring", () => {
       ok: false,
       error: { code: "browser_no_host", retryable: true },
     });
-    expect(harness.broker.getRegisteredClientCount()).toBe(1);
-    expect(harness.broker.getPendingRequestCount()).toBe(0);
+    expect(harness.agentBridge.getRegisteredClientCount()).toBe(1);
+    expect(harness.agentBridge.getPendingRequestCount()).toBe(0);
   });
 });
 
 async function startBrowserToolsDaemonHarness(): Promise<BrowserToolsDaemonHarness> {
   const httpServer = createServer();
-  const broker = createBroker();
-  const wsServer = createVoiceAssistantWebSocketServer({ httpServer, broker });
+  const agentBridge = createAgentBridge();
+  const wsServer = createVoiceAssistantWebSocketServer({ httpServer, agentBridge });
   const clients = new Set<DaemonClient>();
 
   await listen(httpServer);
   const url = `ws://127.0.0.1:${getPort(httpServer)}/ws`;
 
   const harness: BrowserToolsDaemonHarness = {
-    broker,
+    agentBridge,
     async connectBrowserHostClient(options = {}) {
       const clientId = options.clientId;
       const client = new DaemonClient({
@@ -237,7 +237,7 @@ async function startBrowserToolsDaemonHarness(): Promise<BrowserToolsDaemonHarne
           requests.close();
           clients.delete(client);
           await client.close();
-          await waitFor(() => broker.getRegisteredClientCount() === 0);
+          await waitFor(() => agentBridge.getRegisteredClientCount() === 0);
         },
       };
     },
@@ -253,8 +253,8 @@ async function startBrowserToolsDaemonHarness(): Promise<BrowserToolsDaemonHarne
   return harness;
 }
 
-function createBroker(): BrowserToolsBroker {
-  return new BrowserToolsBroker({
+function createAgentBridge(): BrowserToolsAgentBridge {
+  return new BrowserToolsAgentBridge({
     defaultTimeoutMs: 500,
     createRequestId: createRequestIdSequence(),
   });
@@ -270,9 +270,9 @@ function createRequestIdSequence(): () => string {
 
 function createVoiceAssistantWebSocketServer(params: {
   httpServer: HTTPServer;
-  broker: BrowserToolsBroker;
+  agentBridge: BrowserToolsAgentBridge;
 }): VoiceAssistantWebSocketServer {
-  const { httpServer, broker } = params;
+  const { httpServer, agentBridge } = params;
   const agentManager = {
     setAgentAttentionCallback() {},
     subscribe: () => () => {},
@@ -331,7 +331,7 @@ function createVoiceAssistantWebSocketServer(params: {
     createProviderSnapshotManagerStub().manager,
     undefined,
     undefined,
-    broker,
+    agentBridge,
   );
 }
 

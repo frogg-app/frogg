@@ -19,6 +19,7 @@ import {
   deleteExplorerEntry,
   duplicateExplorerEntry,
   getExplorerFileVersion,
+  listDirectoryEntries,
   readExplorerFile,
   renameExplorerEntry,
   streamExplorerFile,
@@ -590,5 +591,14 @@ describe("file explorer service", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("missing explorer root", () => {
+  it("says the directory is not on this host and keeps ENOENT", async () => {
+    const missing = path.join(os.tmpdir(), `frogg-missing-root-${process.pid}-${Date.now()}`);
+    const attempt = listDirectoryEntries({ root: missing });
+    await expect(attempt).rejects.toThrow(`Directory not found on this host: ${missing}`);
+    await expect(attempt).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

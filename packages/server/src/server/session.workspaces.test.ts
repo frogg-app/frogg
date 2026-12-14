@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
@@ -7,8 +15,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 
 import { CLIENT_CAPS } from "@frogg/protocol/client-capabilities";
+import { toSessionId, toWorkspaceShortId } from "@frogg/protocol/session-id";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { Session } from "./session.js";
+import { projectConversationsPath } from "./project-import/conversations.js";
 import type { SessionOptions } from "./session.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
@@ -1059,6 +1069,194 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
   }
 });
 
+test("create_agent_request with forkSource seeds the source timeline up to the boundary", async () => {
+  let nextId = 600;
+  const workdir = mkdtempSync(path.join(tmpdir(), "frogg-create-agent-fork-seed-"));
+  try {
+    const parent = path.join(workdir, "parent");
+    const child = path.join(parent, "child");
+    mkdirSync(child, { recursive: true });
+
+    const logger = {
+      child: () => logger,
+      trace: vi.fn(),
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
+    const agentManager = new AgentManager({
+      clients: { codex: new CreateAgentTestClient() },
+      registry: agentStorage,
+      logger: asSessionLogger(logger),
+      idFactory: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, "0")}`,
+    });
+    const projectRegistry = new FileBackedProjectRegistry(
+      path.join(workdir, "projects.json"),
+      asSessionLogger(logger),
+    );
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(logger),
+    );
+    const workspaceGitService = createNoopWorkspaceGitService({
+      getCheckout: async (cwd: string) => ({
+        cwd,
+        isGit: true,
+        currentBranch: "main",
+        remoteUrl: null,
+        worktreeRoot: parent,
+        isFroggOwnedWorktree: false,
+        mainRepoRoot: null,
+      }),
+    });
+
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "proj-parent",
+        rootPath: parent,
+        kind: "git",
+        displayName: "parent",
+        createdAt: "2026-05-07T00:00:00.000Z",
+        updatedAt: "2026-05-07T00:00:00.000Z",
+      }),
+    );
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-parent",
+        projectId: "proj-parent",
+        cwd: parent,
+        kind: "local_checkout",
+        displayName: "parent",
+        createdAt: "2026-05-07T00:00:00.000Z",
+        updatedAt: "2026-05-07T00:00:00.000Z",
+      }),
+    );
+
+    const emitted: SessionOutboundMessage[] = [];
+    const session = asTestSession(
+      new Session({
+        clientId: "test-client",
+        serverId: "test-server",
+        permissions: OWNER_PERMISSIONS,
+        appVersion: null,
+        onMessage: (message) => emitted.push(message),
+        logger: asSessionLogger(logger),
+        downloadTokenStore: asDownloadTokenStore(),
+        pushNotifications: asPushNotifications(),
+        froggHome: path.join(workdir, "frogg-home"),
+        agentManager,
+        agentStorage,
+        projectRegistry,
+        workspaceRegistry,
+        checkoutDiffManager: asCheckoutDiffManager({
+          subscribe: async () => ({
+            initial: { cwd: child, files: [], error: null },
+            unsubscribe: () => {},
+          }),
+          scheduleRefreshForCwd: () => {},
+          onWorkspaceStateMayHaveChanged: () => {},
+          invalidateForge: () => {},
+          getMetrics: () => ({
+            checkoutDiffTargetCount: 0,
+            checkoutDiffSubscriptionCount: 0,
+            checkoutDiffWatcherCount: 0,
+            checkoutDiffFallbackRefreshTargetCount: 0,
+          }),
+          dispose: () => {},
+        }),
+        workspaceGitService,
+        daemonConfigStore: asDaemonConfigStore({
+          get: () => ({ mcp: { injectIntoAgents: false }, providers: {} }),
+          onChange: () => () => {},
+        }),
+        mcpBaseUrl: null,
+        stt: null,
+        tts: null,
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+        terminalManager: null,
+      }),
+    );
+    const send = async (requestId: string, forkSource?: Record<string, unknown>) => {
+      await session.handleMessage({
+        type: "create_agent_request",
+        requestId,
+        config: { provider: "codex", cwd: child },
+        attachments: [],
+        ...(forkSource ? { forkSource } : {}),
+      } as never);
+      const created = emitted
+        .filter((message) => message.type === "status")
+        .map(
+          (message) =>
+            message.payload as {
+              status: string;
+              requestId?: string;
+              agentId?: string;
+            },
+        )
+        .find((payload) => payload.requestId === requestId);
+      return created;
+    };
+    const create = async (requestId: string, forkSource?: Record<string, unknown>) => {
+      const created = await send(requestId, forkSource);
+      expect(created?.status).toBe("agent_created");
+      return created!.agentId!;
+    };
+
+    const sourceId = await create("req-source");
+    await agentManager.appendTimelineItem(sourceId, {
+      type: "user_message",
+      text: "Hi",
+      messageId: "u1",
+    });
+    await agentManager.appendTimelineItem(sourceId, {
+      type: "assistant_message",
+      text: "Hello",
+      messageId: "a1",
+    });
+    await agentManager.appendTimelineItem(sourceId, {
+      type: "user_message",
+      text: "More",
+      messageId: "u2",
+    });
+    await agentManager.appendTimelineItem(sourceId, {
+      type: "assistant_message",
+      text: "Sure",
+      messageId: "a2",
+    });
+
+    const forkId = await create("req-fork", {
+      agentId: sourceId,
+      boundaryMessageId: "a1",
+    });
+    const forkTimeline = agentManager.fetchTimeline(forkId, {
+      direction: "tail",
+      limit: 0,
+    });
+    expect(forkTimeline.rows.map((row) => [row.seq, row.item.type])).toEqual([
+      [1, "user_message"],
+      [2, "assistant_message"],
+    ]);
+    expect(forkTimeline.rows[1]?.item).toMatchObject({
+      messageId: "a1",
+      text: "Hello",
+    });
+    expect(agentManager.fetchTimeline(sourceId, { direction: "tail", limit: 0 }).rows).toHaveLength(
+      4,
+    );
+
+    // A fork whose source is gone fails loudly instead of starting without its history.
+    const orphan = await send("req-orphan", {
+      agentId: "00000000-0000-4000-8000-000000009999",
+    });
+    expect(orphan?.status).toBe("agent_create_failed");
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("create_agent_request launches from an exact subdirectory in a created worktree", async () => {
   const workdir = mkdtempSync(path.join(tmpdir(), "frogg-create-agent-worktree-cwd-"));
   try {
@@ -1679,13 +1877,16 @@ test("workspace clear attention clears stored-only agents and responds", async (
     createdAt: "2026-03-30T15:00:00.000Z",
     updatedAt: "2026-03-30T15:00:00.000Z",
   });
-  let storedRecord = makeStoredAgent({
-    id: "stored-agent-1",
-    cwd: REPO_CWD,
-    updatedAt: "2026-03-30T15:00:00.000Z",
-    requiresAttention: true,
-    attentionReason: "finished",
-  });
+  let storedRecord: StoredAgentRecord = {
+    ...makeStoredAgent({
+      id: "stored-agent-1",
+      cwd: REPO_CWD,
+      updatedAt: "2026-03-30T15:00:00.000Z",
+      requiresAttention: true,
+      attentionReason: "finished",
+    }),
+    workspaceId: workspace.workspaceId,
+  };
   const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
 
   session.workspaceRegistry.list = async () => [workspace];
@@ -1698,6 +1899,10 @@ test("workspace clear attention clears stored-only agents and responds", async (
   session.agentStorage.upsert = async (record: unknown) => {
     storedRecord = record as StoredAgentRecord;
   };
+  session.agentStorage.setAttention = async (_agentId: string, attention: object) => {
+    storedRecord = { ...storedRecord, ...attention };
+    return storedRecord;
+  };
   session.listAgentPayloads = async () => [
     makeAgent({
       id: storedRecord.id,
@@ -1709,6 +1914,22 @@ test("workspace clear attention clears stored-only agents and responds", async (
       attentionReason: "finished",
     }),
   ];
+
+  const workspaceUpdates: string[] = [];
+  const emitWorkspaceUpdate = session.emitWorkspaceUpdateForWorkspaceId.bind(session);
+  session.emitWorkspaceUpdateForWorkspaceId = async (workspaceId: string) => {
+    workspaceUpdates.push(workspaceId);
+    await emitWorkspaceUpdate(workspaceId);
+  };
+  // Subscribed with directory sync, as the app is, so the update is sequenced for delta sync.
+  await session.handleMessage({
+    type: "fetch_agents_request",
+    requestId: "subscribe-agents",
+    scope: "active",
+    subscribe: { subscriptionId: "agents-sub" },
+    sync: {},
+  });
+  emitted.length = 0;
 
   await session.handleMessage({
     type: "workspace.clear_attention.request",
@@ -1731,6 +1952,11 @@ test("workspace clear attention clears stored-only agents and responds", async (
   if (agentUpdate.payload.kind === "upsert") {
     expect(agentUpdate.payload.agent.requiresAttention).toBe(false);
   }
+  expect(agentUpdate.payload).toMatchObject({
+    generation: expect.any(String),
+    seq: expect.any(Number),
+  });
+  expect(workspaceUpdates).toEqual([workspace.workspaceId]);
 });
 
 test("workspace clear attention responds with an error instead of timing out", async () => {
@@ -1809,6 +2035,11 @@ test("workspace clear attention can clear multiple workspaces in one request", a
   session.agentStorage.upsert = async (record: unknown) => {
     const storedRecord = record as StoredAgentRecord;
     storedRecords.set(storedRecord.id, storedRecord);
+  };
+  session.agentStorage.setAttention = async (agentId: string, attention: object) => {
+    const next = { ...storedRecords.get(agentId)!, ...attention };
+    storedRecords.set(agentId, next);
+    return next;
   };
   session.listAgentPayloads = async () =>
     Array.from(storedRecords.values()).map((record) => {
@@ -3348,6 +3579,211 @@ test("fetch_agent_request still resolves archived historical agents", async () =
   ]);
 });
 
+test("session.reference.resolve finds archived workspaces and agents without changing them", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests();
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  const project = createPersistedProjectRecord({
+    projectId: "proj-archived-ref",
+    rootPath: "/tmp/archived-ref",
+    kind: "git",
+    displayName: "archived ref",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-archived-ref",
+    projectId: project.projectId,
+    cwd: "/tmp/archived-ref",
+    kind: "worktree",
+    displayName: "archived-ref",
+    title: "Archived ref work",
+    branch: "feat/archived-ref",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+    archivedAt: "2026-03-03T12:00:00.000Z",
+  });
+  const agent = {
+    ...makeAgent({
+      id: "archived-ref-agent",
+      cwd: workspace.cwd,
+      workspaceId: workspace.workspaceId,
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+    archivedAt: "2026-03-02T12:00:00.000Z",
+    title: "Archived Ref Agent",
+  };
+  const archiveWorkspace = vi.fn();
+  session.archiveWorkspaceRecord = archiveWorkspace;
+  session.workspaceRegistry.list = async () => [workspace];
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  // Two agents in the workspace: a w_ ID still names the workspace itself.
+  session.agentStorage.list = async () => [
+    { id: agent.id, internal: false },
+    { id: "archived-ref-agent-2", internal: false },
+  ];
+  session.getAgentPayloadById = async (agentId: string) => (agentId === agent.id ? agent : null);
+
+  for (const [requestId, reference] of [
+    ["req-w", toWorkspaceShortId(workspace.workspaceId)],
+    ["req-s", toSessionId(agent.id)],
+    ["req-miss", toSessionId("nothing")],
+  ]) {
+    await session.handleMessage({
+      type: "session.reference.resolve.request",
+      requestId,
+      reference,
+    });
+  }
+
+  const shared = {
+    workspaceId: workspace.workspaceId,
+    projectName: "archived ref",
+    branch: "feat/archived-ref",
+  };
+  expect(emitted.map((message) => message.payload)).toEqual([
+    {
+      requestId: "req-w",
+      target: {
+        ...shared,
+        kind: "workspace",
+        agentId: null,
+        title: "Archived ref work",
+        archivedAt: workspace.archivedAt,
+      },
+      error: null,
+    },
+    {
+      requestId: "req-s",
+      target: {
+        ...shared,
+        kind: "agent",
+        agentId: agent.id,
+        title: "Archived Ref Agent",
+        archivedAt: agent.archivedAt,
+      },
+      error: null,
+    },
+    { requestId: "req-miss", target: null, error: null },
+  ]);
+  expect(archiveWorkspace).not.toHaveBeenCalled();
+});
+
+test("session.reference.resolve covers live and empty workspaces, workspace-less and internal agents", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests();
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  const live = createPersistedWorkspaceRecord({
+    workspaceId: "ws-live-ref",
+    projectId: "proj-gone",
+    cwd: "/tmp/live-ref",
+    kind: "directory",
+    displayName: "live-ref",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const loose = {
+    ...makeAgent({
+      id: "loose-agent",
+      cwd: "/tmp/loose",
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+    workspaceId: null,
+    archivedAt: null,
+    title: "Loose",
+  };
+  session.workspaceRegistry.list = async () => [live];
+  session.projectRegistry.get = async () => null;
+  // No agents in the live workspace; the internal agent must not resolve.
+  session.agentStorage.list = async () => [
+    { id: loose.id, internal: false },
+    { id: "internal-agent", internal: true },
+  ];
+  session.getAgentPayloadById = async (agentId: string) => (agentId === loose.id ? loose : null);
+
+  for (const [requestId, reference] of [
+    ["req-live", toWorkspaceShortId(live.workspaceId)],
+    ["req-loose", toSessionId(loose.id)],
+    ["req-internal", toSessionId("internal-agent")],
+    ["req-malformed", "s_settings!"],
+    ["req-uuid", loose.id],
+  ]) {
+    await session.handleMessage({
+      type: "session.reference.resolve.request",
+      requestId,
+      reference,
+    });
+  }
+
+  expect(emitted.map((message) => message.payload)).toEqual([
+    {
+      requestId: "req-live",
+      target: {
+        kind: "workspace",
+        workspaceId: live.workspaceId,
+        agentId: null,
+        title: "live-ref",
+        projectName: null,
+        branch: null,
+        archivedAt: null,
+      },
+      error: null,
+    },
+    {
+      requestId: "req-loose",
+      target: {
+        kind: "agent",
+        workspaceId: null,
+        agentId: loose.id,
+        title: "Loose",
+        projectName: null,
+        branch: null,
+        archivedAt: null,
+      },
+      error: null,
+    },
+    { requestId: "req-internal", target: null, error: null },
+    { requestId: "req-malformed", target: null, error: null },
+    { requestId: "req-uuid", target: null, error: null },
+  ]);
+});
+
+test("session.reference.resolve answers non-s_/w_ input without scanning", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests();
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  const listWorkspaces = vi.fn(async () => []);
+  const listAgents = vi.fn(async () => []);
+  session.workspaceRegistry.list = listWorkspaces;
+  session.agentStorage.list = listAgents;
+
+  for (const reference of ["hello", "s_abc", "x_00000000", "3f2a9c1e"]) {
+    await session.handleMessage({
+      type: "session.reference.resolve.request",
+      requestId: reference,
+      reference,
+    });
+  }
+
+  expect(emitted.map((message) => message.payload)).toEqual(
+    ["hello", "s_abc", "x_00000000", "3f2a9c1e"].map((requestId) => ({
+      requestId,
+      target: null,
+      error: null,
+    })),
+  );
+  expect(listWorkspaces).not.toHaveBeenCalled();
+  expect(listAgents).not.toHaveBeenCalled();
+});
+
 test("git branch workspace uses branch as canonical name", async () => {
   const session = createSessionForWorkspaceTests();
   session.workspaceRegistry.list = async () => [
@@ -3892,6 +4328,91 @@ test("project.remove.request removes an already-empty project", async () => {
       },
     },
   ]);
+});
+
+async function removeProjectWithConversations(
+  arrange: (froggHome: string, conversations: string) => void,
+): Promise<{ payload: unknown; conversations: string; tempDir: string }> {
+  const emitted: SessionOutboundMessage[] = [];
+  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "session-project-remove-")));
+  const froggHome = path.join(tempDir, "frogg-home");
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    froggHome,
+  });
+  const project = createPersistedProjectRecord({
+    projectId: "proj-with-imports",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const conversations = projectConversationsPath(froggHome, project.projectId);
+  arrange(froggHome, conversations);
+  session.projectRegistry.get = async () => project;
+  session.projectRegistry.remove = async () => {};
+  session.workspaceRegistry.list = async () => [];
+  session.listAgentPayloads = async () => [];
+  session.buildWorkspaceDescriptorMap = async () => new Map();
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    requestId: "req-remove-imports",
+  });
+  return {
+    payload: findByType(emitted, "project.remove.response")?.payload,
+    conversations,
+    tempDir,
+  };
+}
+
+test("project.remove.request removes the project's imported conversations", async () => {
+  const other = { file: "" };
+  const { payload, conversations, tempDir } = await removeProjectWithConversations(
+    (froggHome, folder) => {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(path.join(folder, `${"a".repeat(64)}.json`), "{}");
+      other.file = path.join(projectConversationsPath(froggHome, "another-project"), "keep.json");
+      mkdirSync(path.dirname(other.file), { recursive: true });
+      writeFileSync(other.file, "{}");
+    },
+  );
+  try {
+    expect(payload).toEqual({
+      requestId: "req-remove-imports",
+      projectId: "proj-with-imports",
+      accepted: true,
+      removedWorkspaceIds: [],
+      error: null,
+    });
+    expect(existsSync(conversations)).toBe(false);
+    expect(existsSync(other.file)).toBe(true);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("project.remove.request reports a symlinked conversations folder as a gap and keeps its target", async () => {
+  const target = { dir: "" };
+  const { payload, conversations, tempDir } = await removeProjectWithConversations(
+    (froggHome, folder) => {
+      target.dir = path.join(path.dirname(froggHome), "elsewhere");
+      mkdirSync(target.dir, { recursive: true });
+      writeFileSync(path.join(target.dir, "keep.json"), "{}");
+      mkdirSync(path.dirname(folder), { recursive: true });
+      symlinkSync(target.dir, folder);
+    },
+  );
+  try {
+    expect(payload).toMatchObject({ accepted: true, error: null });
+    expect((payload as { gaps?: string[] }).gaps).toEqual([
+      `The project's imported conversations were kept: ${conversations} is a symlink, not a folder.`,
+    ]);
+    expect(existsSync(path.join(target.dir, "keep.json"))).toBe(true);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test("create frogg worktree response preserves an explicit non-Git project", async () => {

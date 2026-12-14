@@ -1,9 +1,10 @@
-import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createProjectDirectory,
+  prepareCloneTargetDirectory,
   ProjectDirectoryRequestError,
   validateDirectoryName,
 } from "./project-directory-service.js";
@@ -75,7 +76,10 @@ describe("project directory creation", () => {
           },
         },
       ),
-    ).rejects.toMatchObject({ code: "directory_exists", directoryPath: existing });
+    ).rejects.toMatchObject({
+      code: "directory_exists",
+      directoryPath: existing,
+    });
     await expect(access(existing)).resolves.toBeUndefined();
     expect(registrationAttempted).toBe(false);
   });
@@ -94,7 +98,9 @@ describe("project directory creation", () => {
         },
       ),
     ).rejects.toMatchObject({ code: "registration_failed", directoryPath });
-    await expect(access(directoryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(directoryPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("returns the registered project and created path together", async () => {
@@ -118,5 +124,55 @@ describe("project directory creation", () => {
       ),
     ).resolves.toEqual({ directoryPath, project });
     await expect(access(directoryPath)).resolves.toBeUndefined();
+  });
+
+  it("creates a plain folder without registering a project", async () => {
+    const root = await mkdtemp(join(tmpdir(), "frogg-plain-folder-"));
+    try {
+      const directoryPath = join(root, "folder");
+      await expect(
+        createProjectDirectory({ parentPath: root, name: "folder" }, {}),
+      ).resolves.toEqual({ directoryPath, project: null });
+      await expect(access(directoryPath)).resolves.toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("clone target directory", () => {
+  it("creates a missing target folder that can be created", async () => {
+    const root = await mkdtemp(join(tmpdir(), "frogg-clone-target-"));
+    try {
+      await prepareCloneTargetDirectory(join(root, "a", "b"));
+      await access(join(root, "a", "b"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("explains a path that cannot exist on this host", async () => {
+    const denied = Object.assign(new Error("EACCES: permission denied, mkdir '/mnt/projects'"), {
+      code: "EACCES",
+    });
+    const attempt = prepareCloneTargetDirectory("/mnt/projects", async () => {
+      throw denied;
+    });
+    await expect(attempt).rejects.toBeInstanceOf(ProjectDirectoryRequestError);
+    await expect(attempt).rejects.toThrow(
+      "/mnt/projects does not exist on this host and could not be created (permission denied). Choose a folder that exists on this host.",
+    );
+  });
+
+  it("explains a target under a file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "frogg-clone-target-"));
+    try {
+      await writeFile(join(root, "file"), "x");
+      await expect(prepareCloneTargetDirectory(join(root, "file", "sub"))).rejects.toThrow(
+        /does not exist on this host and could not be created \(a parent is missing/,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

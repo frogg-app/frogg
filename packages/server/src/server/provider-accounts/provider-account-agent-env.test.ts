@@ -71,6 +71,14 @@ describe("resolveAgentProviderAccountEnv", () => {
     });
   });
 
+  it("launches the implicit default account on the primary dir, not the active account", () => {
+    const store = createStore({ activeAccountId: "acct-peter" });
+    expect(resolveAgentProviderAccountEnv(store, "claude", "default:claude")).toEqual({
+      env: { CLAUDE_CONFIG_DIR: "/home/u/.claude" },
+      resolvedAccountId: null,
+    });
+  });
+
   it("falls back to default resolution and reports a deleted account id", () => {
     const store = createStore({ activeAccountId: "acct-work" });
     expect(resolveAgentProviderAccountEnv(store, "claude", "acct-deleted")).toEqual({

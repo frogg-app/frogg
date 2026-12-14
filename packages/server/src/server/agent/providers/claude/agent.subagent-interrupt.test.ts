@@ -169,6 +169,47 @@ describe("subagent lifecycle across an interrupt", () => {
     await session.close();
   });
 
+  test("a backgrounded child that Claude kills on interrupt reads as canceled", async () => {
+    // Claude Code 2.1.309 wire order when Stop interrupts a turn while a background subagent is
+    // still working: Claude kills the child and reports it at once, before the turn's result.
+    const { channel, session, subagentEvents } = await startInterruptibleTurn();
+    channel.push({
+      type: "system",
+      subtype: "task_started",
+      task_id: "second-task",
+      tool_use_id: SECOND_SUBAGENT_ID,
+      task_type: "local_agent",
+      subagent_type: "general-purpose",
+      description: "Background child",
+      is_backgrounded: true,
+    });
+    await vi.waitFor(() =>
+      expect(subagentEvents).toContainEqual(expect.objectContaining({ id: SECOND_SUBAGENT_ID })),
+    );
+
+    await session.interrupt();
+    channel.push({
+      type: "system",
+      subtype: "task_updated",
+      task_id: "second-task",
+      patch: { status: "killed" },
+    });
+    channel.push({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "second-task",
+      tool_use_id: SECOND_SUBAGENT_ID,
+      status: "stopped",
+    });
+    channel.push({ type: "result", subtype: "error_during_execution", usage: {} });
+
+    await vi.waitFor(() =>
+      expect(statuses(subagentEvents, SECOND_SUBAGENT_ID)).toEqual(["running", "canceled"]),
+    );
+
+    await session.close();
+  });
+
   test("a foreground child is canceled with the turn that spawned it", async () => {
     const { session, subagentEvents } = await startInterruptibleTurn();
 

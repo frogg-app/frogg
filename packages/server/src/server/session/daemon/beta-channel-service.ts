@@ -18,6 +18,8 @@ import type { SessionOutboundMessage } from "../../messages.js";
 import {
   downloadReleaseAsset,
   fetchBetaRelease,
+  fetchReleaseChecksums,
+  gitLabReleaseToken,
   type BetaRelease,
   type BetaReleaseAsset,
 } from "./beta-release.js";
@@ -66,25 +68,62 @@ export interface BetaChannelServiceOptions {
 }
 
 /**
+ * Ports a beta may still be listening on from an older layout, which now belong to someone else:
+ * the stable web client's port (betas installed before the web client got its own port were
+ * given the stable daemon's port minus one). Anything else was chosen on purpose.
+ */
+export function retiredBetaPorts(): number[] {
+  const beta = brand.channels.beta.daemonPort;
+  return [...new Set([brand.channels.stable.webPort])].filter((port) => port !== beta);
+}
+
+/**
  * The beta's systemd unit with a stale listen port rewritten, or null when it needs nothing.
  *
- * Betas installed before the web client got its own port were given the stable daemon's port
- * minus one — which is now the stable web client's port. Such a unit keeps that address across
- * updates (the installer only writes the unit on install), so the beta and stable web client
- * fight for it and clients looking on the beta port find nothing. Only that retired address is
- * rewritten; any other port was chosen on purpose and is left alone.
+ * Such a unit keeps its address across updates (the installer only writes the unit on install),
+ * so the beta fights another daemon for it and clients looking on the beta port find nothing.
+ * Only the retired addresses are rewritten; any other port was chosen on purpose and is left
+ * alone.
  */
 export function repairStaleBetaServiceListen(
   contents: string,
-  input: { envKey: string; stalePort: number; port: number },
+  input: { envKey: string; stalePorts: number[]; port: number },
 ): string | null {
-  if (input.stalePort === input.port) return null;
+  const stale = input.stalePorts.filter((port) => port !== input.port);
+  if (stale.length === 0) return null;
   const pattern = new RegExp(
-    `^(Environment="?${input.envKey}=[^:\\s"]*:)${input.stalePort}("?)$`,
+    `^(Environment="?${input.envKey}=[^:\\s"]*:)(?:${stale.join("|")})("?)$`,
     "m",
   );
   if (!pattern.test(contents)) return null;
   return contents.replace(pattern, `$1${input.port}$2`);
+}
+
+/**
+ * The beta home's config.json with a stale `daemon.listen` port rewritten, or null when it needs
+ * nothing (no listen, a deliberate port, or a file that does not parse). The bind host is kept.
+ */
+export function repairStaleBetaConfigListen(
+  contents: string,
+  input: { stalePorts: number[]; port: number },
+): string | null {
+  let config: unknown;
+  try {
+    config = JSON.parse(contents);
+  } catch {
+    return null;
+  }
+  if (!config || typeof config !== "object") return null;
+  const daemon = (config as { daemon?: unknown }).daemon;
+  if (!daemon || typeof daemon !== "object") return null;
+  const listen = (daemon as { listen?: unknown }).listen;
+  if (typeof listen !== "string") return null;
+  const match = /^(.*):(\d+)$/.exec(listen.trim());
+  if (!match) return null;
+  const port = Number(match[2]);
+  if (port === input.port || !input.stalePorts.includes(port)) return null;
+  (daemon as { listen: string }).listen = `${match[1]}:${input.port}`;
+  return `${JSON.stringify(config, null, 2)}\n`;
 }
 
 export type BetaChannelStatusPayload = DaemonBetaChannelStatus;
@@ -245,39 +284,66 @@ export class BetaChannelService {
   }
 
   /**
-   * Moves a beta service still on the retired port (see repairStaleBetaServiceListen) to the
-   * beta's port, and restarts it if it was running. Once per daemon run; Linux user units only.
+   * Moves a beta still on a retired port (see retiredBetaPorts) to the beta's port: in its
+   * systemd unit and in its home's config.json. Restarts the service if it was running. Once
+   * per daemon run.
    */
   private repairServicePort(): void {
     if (this.servicePortChecked) return;
     this.servicePortChecked = true;
-    if (this.selfChannel !== "stable" || this.platform !== "linux") return;
-    const configHome = this.env.XDG_CONFIG_HOME || path.join(this.homedir, ".config");
-    const unit = path.join(configHome, "systemd", "user", `${this.beta.serviceName}.service`);
-    let contents: string;
-    try {
-      contents = readFileSync(unit, "utf8");
-    } catch {
-      return;
+    if (this.selfChannel !== "stable") return;
+    if (this.platform !== "linux" && this.platform !== "darwin") return;
+    const stalePorts = retiredBetaPorts();
+    const port = this.beta.daemonPort;
+    let unitChanged = false;
+    let configChanged = false;
+    if (this.platform === "linux") {
+      const configHome = this.env.XDG_CONFIG_HOME || path.join(this.homedir, ".config");
+      const unit = path.join(configHome, "systemd", "user", `${this.beta.serviceName}.service`);
+      unitChanged = this.rewrite(unit, (contents) =>
+        repairStaleBetaServiceListen(contents, {
+          envKey: `${this.beta.envPrefix}_LISTEN`,
+          stalePorts,
+          port,
+        }),
+      );
     }
-    const repaired = repairStaleBetaServiceListen(contents, {
-      envKey: `${brand.channels.stable.id.toUpperCase()}_BETA_LISTEN`,
-      stalePort: brand.channels.stable.webPort,
-      port: this.beta.daemonPort,
-    });
-    if (repaired === null) return;
+    const config = path.join(this.homedir, this.beta.homeDir, "config.json");
+    configChanged = this.rewrite(config, (contents) =>
+      repairStaleBetaConfigListen(contents, { stalePorts, port }),
+    );
+    if (!unitChanged && !configChanged) return;
+    this.logger.info(
+      { port, unit: unitChanged, config: configChanged },
+      "Moved the beta daemon off a retired port",
+    );
+    if (this.platform !== "linux") return;
     try {
-      writeFileSync(unit, repaired);
-      this.runSystemctl(["daemon-reload"]);
+      if (unitChanged) this.runSystemctl(["daemon-reload"]);
       if (this.runSystemctl(["is-active", "--quiet", this.beta.serviceName]) === 0) {
         this.runSystemctl(["restart", this.beta.serviceName]);
       }
-      this.logger.info(
-        { unit, port: this.beta.daemonPort },
-        "Moved the beta service off the stable web client's port",
-      );
     } catch (error) {
-      this.logger.warn({ err: error, unit }, "Could not repair the beta service's port");
+      this.logger.warn({ err: error }, "Could not restart the beta service after its port repair");
+    }
+  }
+
+  /** Applies `repair` to `file`; true when it was rewritten. Missing files are left alone. */
+  private rewrite(file: string, repair: (contents: string) => string | null): boolean {
+    let contents: string;
+    try {
+      contents = readFileSync(file, "utf8");
+    } catch {
+      return false;
+    }
+    const repaired = repair(contents);
+    if (repaired === null) return false;
+    try {
+      writeFileSync(file, repaired);
+      return true;
+    } catch (error) {
+      this.logger.warn({ err: error, file }, "Could not repair the beta daemon's port");
+      return false;
     }
   }
 
@@ -407,8 +473,7 @@ export class BetaChannelService {
     if (this.readInstalledVersion() === null)
       return `${this.beta.name} is not installed on this host`;
     const cli = path.join(this.installDir, "current", "bin", this.beta.cliName);
-    const betaPrefix = `${brand.channels.stable.id.toUpperCase()}_BETA`;
-    const env = scrubInstallerEnv(this.env, ["FROGG", brand.envPrefix, betaPrefix]);
+    const env = this.betaChildEnv(this.beta.envPrefix);
     const verb = running ? "start" : "stop";
     try {
       await new Promise<void>((resolve, reject) => {
@@ -453,8 +518,7 @@ export class BetaChannelService {
     const cli = path.join(this.installDir, "current", "bin", this.beta.cliName);
     if (!existsSync(cli))
       return `${this.beta.name} is not an installed daemon; stop it where it was started.`;
-    const betaPrefix = `${brand.channels.stable.id.toUpperCase()}_BETA`;
-    const env = scrubInstallerEnv(this.env, ["FROGG", brand.envPrefix, betaPrefix]);
+    const env = this.betaChildEnv(this.beta.envPrefix);
     setTimeout(() => {
       try {
         const child = this.spawnScript(cli, ["daemon", "stop"], { env, cwd: this.homedir });
@@ -540,10 +604,12 @@ export class BetaChannelService {
     if (!asset) throw new Error(`beta release ${release.version} has no ${scriptName}`);
 
     this.update("download", `downloading ${scriptName} from ${release.tagName}`);
-    const script = await downloadReleaseAsset(asset, { env: this.env, fetchImpl: this.fetchImpl });
+    const source = { env: this.env, fetchImpl: this.fetchImpl };
+    const script = await downloadReleaseAsset(asset, source);
 
     this.update("verify", `verifying ${scriptName}`);
-    const header = this.verifyScript(asset, script, action);
+    const sums = await fetchReleaseChecksums(release, source);
+    const header = this.verifyScript(asset, script, action, sums);
 
     const dir = await mkdtemp(path.join(this.tmpdir, `${this.beta.id}-${action}-`));
     try {
@@ -563,13 +629,18 @@ export class BetaChannelService {
     asset: BetaReleaseAsset,
     script: Buffer,
     action: BetaChannelAction,
+    sums: Map<string, string> | null,
   ): ScriptHeader {
-    const digest = asset.digest?.trim() ?? "";
-    const match = /^sha256:([0-9a-f]{64})$/i.exec(digest);
-    if (!match?.[1]) throw new Error(`${asset.name} has no sha256 digest on the release`);
+    // The release's SHA256SUMS is authoritative whenever it is published; GitHub's per-asset
+    // digest only covers older releases that shipped no manifest.
+    const digest = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest?.trim() ?? "")?.[1] ?? null;
+    const expected = (sums ? sums.get(asset.name) : digest)?.toLowerCase();
+    if (!expected) {
+      throw new Error(`${asset.name} has no checksum in the release's SHA256SUMS`);
+    }
     const actual = sha256Hex(script);
-    if (actual !== match[1].toLowerCase()) {
-      throw new Error(`${asset.name} checksum mismatch (expected ${match[1]}, got ${actual})`);
+    if (actual !== expected) {
+      throw new Error(`${asset.name} checksum mismatch (expected ${expected}, got ${actual})`);
     }
     const header = parseScriptHeader(script.toString("utf8"));
     if (header.ID !== this.beta.id || header.APPLICATION_ID !== this.beta.applicationId) {
@@ -581,6 +652,11 @@ export class BetaChannelService {
     if (header.SERVICE && header.SERVICE !== this.beta.serviceName) {
       throw new Error(`${asset.name} manages ${header.SERVICE}, not ${this.beta.serviceName}`);
     }
+    if (header.DAEMON_PREFIX && header.DAEMON_PREFIX !== this.beta.daemonArtifactPrefix) {
+      throw new Error(
+        `${asset.name} installs ${header.DAEMON_PREFIX} bundles, not ${this.beta.daemonArtifactPrefix}`,
+      );
+    }
     return header;
   }
 
@@ -590,17 +666,34 @@ export class BetaChannelService {
     version: string,
     input: { purge?: boolean },
   ): NodeJS.ProcessEnv {
-    const betaPrefix = header.ENV_PREFIX || `${brand.channels.stable.id.toUpperCase()}_BETA`;
+    const betaPrefix = header.ENV_PREFIX || this.beta.envPrefix;
     // The script reads its overrides under FROGG_* (legacy) or its own prefix. Both, and the
     // stable daemon's own prefix, are dropped: this daemon's FROGG_HOME, install dir and listen
-    // address must never reach the beta install.
-    const env = scrubInstallerEnv(this.env, ["FROGG", brand.envPrefix, betaPrefix]);
+    // address must never reach the beta install. The release token is the exception: it is
+    // handed on so the installer writes it into the beta's service (see betaChildEnv).
+    const env = this.betaChildEnv(betaPrefix);
     const set = (suffix: string, value: string) => {
       env[`FROGG_${suffix}`] = value;
       env[`${betaPrefix}_${suffix}`] = value;
     };
     if (action === "install") set("VERSION", version);
     if (action === "uninstall" && input.purge) set("PURGE", "1");
+    return env;
+  }
+
+  /**
+   * This daemon's environment with every brand override dropped, plus the GitLab release token
+   * under the beta's own names when this daemon has one: the beta reads the same private
+   * project, and install.sh writes the token into the beta's service unit so its release check
+   * and self-update keep working. The token is never logged.
+   */
+  private betaChildEnv(betaPrefix: string): NodeJS.ProcessEnv {
+    const env = scrubInstallerEnv(this.env, ["FROGG", brand.envPrefix, betaPrefix]);
+    const token = gitLabReleaseToken(this.env);
+    if (token) {
+      env.FROGG_RELEASES_TOKEN = token;
+      env[`${betaPrefix}_RELEASES_TOKEN`] = token;
+    }
     return env;
   }
 

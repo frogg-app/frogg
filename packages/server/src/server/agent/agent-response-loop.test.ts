@@ -8,6 +8,11 @@ import {
   type AgentCaller,
 } from "./agent-response-loop.js";
 import type { AgentManager } from "./agent-manager.js";
+import {
+  AgentTurnFailedError,
+  ProviderAccountFailureError,
+  PROVIDER_AUTH_FAILED_CODE,
+} from "./provider-account-failure.js";
 
 function createScriptedCaller(responses: string[]) {
   const prompts: string[] = [];
@@ -277,5 +282,98 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         },
       }),
     ).rejects.toBeInstanceOf(StructuredAgentFallbackError);
+  });
+});
+
+describe("provider account failures", () => {
+  const schema = z.object({ summary: z.string() });
+
+  it("does not retry when the reply is a sign-in error instead of JSON", async () => {
+    const { caller, prompts } = createScriptedCaller([
+      "Failed to authenticate: OAuth session expired and could not be refreshed",
+    ]);
+    const error = await getStructuredAgentResponse({ caller, prompt: "p", schema, maxRetries: 2 })
+      .then(() => null)
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(ProviderAccountFailureError);
+    expect((error as ProviderAccountFailureError).kind).toBe("auth");
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("classifies a structured turn failure without reading its text", async () => {
+    const caller: AgentCaller = async () => {
+      throw new AgentTurnFailedError("something", { code: PROVIDER_AUTH_FAILED_CODE });
+    };
+    const error = await getStructuredAgentResponse({ caller, prompt: "p", schema }).catch((e) => e);
+    expect((error as ProviderAccountFailureError).kind).toBe("auth");
+  });
+
+  it("reports a usage limit reply as a usage limit", async () => {
+    const { caller } = createScriptedCaller(["You've hit your limit · resets 5pm"]);
+    const error = await getStructuredAgentResponse({ caller, prompt: "p", schema }).catch((e) => e);
+    expect((error as ProviderAccountFailureError).kind).toBe("usage_limit");
+  });
+
+  it("skips further models on an account that refused, but tries other accounts", async () => {
+    const calls: Array<{ model?: string; account?: string | null }> = [];
+    const manager = {
+      getProviderAvailability: async (provider: string) => ({
+        provider,
+        available: true,
+        error: null,
+      }),
+    } as unknown as AgentManager;
+    const result = await generateStructuredAgentResponseWithFallback({
+      manager,
+      cwd: "/tmp",
+      prompt: "p",
+      schema,
+      providers: [
+        { provider: "claude", model: "haiku", providerAccountId: "peter" },
+        { provider: "claude", model: "opus", providerAccountId: "peter" },
+        { provider: "claude", model: "haiku", providerAccountId: null },
+      ],
+      runner: async (options) => {
+        calls.push({
+          model: options.agentConfig.model,
+          account: options.agentConfig.providerAccountId,
+        });
+        if (options.agentConfig.providerAccountId === "peter") {
+          throw new ProviderAccountFailureError("expired", { kind: "auth" });
+        }
+        return { summary: "ok" } as never;
+      },
+    });
+    expect(result).toEqual({ summary: "ok" });
+    expect(calls).toEqual([
+      { model: "haiku", account: "peter" },
+      { model: "haiku", account: null },
+    ]);
+  });
+
+  it("exposes the account failures when every candidate fails", async () => {
+    const manager = {
+      getProviderAvailability: async (provider: string) => ({
+        provider,
+        available: true,
+        error: null,
+      }),
+    } as unknown as AgentManager;
+    const error = await generateStructuredAgentResponseWithFallback({
+      manager,
+      cwd: "/tmp",
+      prompt: "p",
+      schema,
+      providers: [
+        { provider: "claude", model: "haiku" },
+        { provider: "claude", model: "opus" },
+      ],
+      runner: async () => {
+        throw new ProviderAccountFailureError("expired", { kind: "auth" });
+      },
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(StructuredAgentFallbackError);
+    expect((error as StructuredAgentFallbackError).accountFailures).toHaveLength(1);
+    expect((error as StructuredAgentFallbackError).attempts).toHaveLength(1);
   });
 });

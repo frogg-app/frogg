@@ -38,14 +38,14 @@ interface RegisteredBrowserHost {
   supportedCommands: ReadonlySet<BrowserAutomationCommandName>;
 }
 
-export interface BrowserToolsBrokerOptions {
+export interface BrowserToolsAgentBridgeOptions {
   defaultTimeoutMs?: number;
   createRequestId?: () => string;
 }
 
 const DEFAULT_BROWSER_TOOLS_TIMEOUT_MS = 15_000;
 
-export class BrowserToolsBroker {
+export class BrowserToolsAgentBridge {
   private readonly defaultTimeoutMs: number;
   private readonly createRequestId: () => string;
   private readonly clients = new Map<string, RegisteredBrowserHost>();
@@ -54,7 +54,7 @@ export class BrowserToolsBroker {
   private readonly strandedBrowserHostByBrowserId = new Map<string, string>();
   private registrationSequence = 0;
 
-  public constructor(options: BrowserToolsBrokerOptions) {
+  public constructor(options: BrowserToolsAgentBridgeOptions) {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_BROWSER_TOOLS_TIMEOUT_MS;
     this.createRequestId = options.createRequestId ?? (() => `browser_${randomUUID()}`);
   }

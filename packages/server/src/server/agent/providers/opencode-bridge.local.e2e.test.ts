@@ -59,7 +59,11 @@ test("real OpenCode server shares one process while shell.env stays session-scop
     );
 
     inspection = await manager.acquireCurrent();
-    const sdk = createOpencodeClient({ baseUrl: inspection.server.url, directory: root });
+    const sdk = createOpencodeClient({
+      baseUrl: inspection.server.url,
+      directory: root,
+      headers: { Authorization: inspection.server.authorization },
+    });
     const [firstShell, secondShell] = await Promise.all([
       sdk.session.shell({
         sessionID: requireSessionId(first),

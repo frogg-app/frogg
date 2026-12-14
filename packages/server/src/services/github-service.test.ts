@@ -9,7 +9,7 @@ import {
   GitHubCommandError,
   GITHUB_POLL_ALIGNMENT_MS,
   computeGithubNextInterval,
-  createGitHubService,
+  createGitHubService as createGitHubServiceImpl,
   parseStatusCheckRollup,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
@@ -18,6 +18,21 @@ import {
 } from "./github-service.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { CheckoutPrStatusResponseSchema } from "@frogg/protocol/messages";
+
+/**
+ * Tests that inject a fake gh runner must not depend on a real `gh` binary
+ * being installed: default the gh lookup to a found path unless the test sets
+ * it (for example to null, to exercise the missing-CLI path). Tests without a
+ * runner keep the real lookup and put their own fake gh on PATH.
+ */
+function createGitHubService(
+  options: Parameters<typeof createGitHubServiceImpl>[0] = {},
+): ReturnType<typeof createGitHubServiceImpl> {
+  if (options.runner && !("resolveGhPath" in options)) {
+    return createGitHubServiceImpl({ ...options, resolveGhPath: async () => "/usr/bin/gh" });
+  }
+  return createGitHubServiceImpl(options);
+}
 
 const EXPECTED_GITHUB_FAST_POLL_MS = 20_000;
 const EXPECTED_GITHUB_SLOW_POLL_MS = 120_000;

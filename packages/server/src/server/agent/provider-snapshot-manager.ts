@@ -138,6 +138,8 @@ export interface ProviderSnapshotManagerOptions {
     providerId: string,
     accountId: string | null | undefined,
   ) => string | undefined;
+  /** COMPAT(agentDelete): every config directory the provider's accounts use. */
+  providerAccountConfigDirs?: (providerId: string) => string[];
 }
 
 interface ProviderSnapshotRefreshOptions {
@@ -262,6 +264,7 @@ export class ProviderSnapshotManager {
     providerId: string,
     accountId: string | null | undefined,
   ) => string | undefined;
+  private readonly providerAccountConfigDirs?: (providerId: string) => string[];
   private readonly providerAccountEnvForAgent?: (
     providerId: string,
     accountId: string | null | undefined,
@@ -289,6 +292,7 @@ export class ProviderSnapshotManager {
     this.providerAccountAllowedModels = options.providerAccountAllowedModels;
     this.providerAccountSystemPrompt = options.providerAccountSystemPrompt;
     this.providerAccountConfigDir = options.providerAccountConfigDir;
+    this.providerAccountConfigDirs = options.providerAccountConfigDirs;
     this.isDev = options.isDev === true;
     this.extraClients = options.extraClients ?? {};
     this.runtimeSettings = options.runtimeSettings;
@@ -313,7 +317,9 @@ export class ProviderSnapshotManager {
     const snapshotCwd = resolveSnapshotCwd(options.cwd);
     const target = createWorkspaceSnapshotTarget(snapshotCwd);
     const providers = this.resolveRefreshProviders(options.providers);
-    this.resetSnapshotToLoading(snapshotCwd, providers, { preserveExisting: false });
+    this.resetSnapshotToLoading(snapshotCwd, providers, {
+      preserveExisting: false,
+    });
     this.emitChange(snapshotCwd);
     await this.refreshProviders(target, providers ?? this.getProviderIds());
   }
@@ -327,7 +333,9 @@ export class ProviderSnapshotManager {
     const providersToRefresh = providers ?? this.getProviderIds();
 
     this.clearCachedProviders(providers);
-    this.resetSnapshotToLoading(homeCwd, providers, { preserveExisting: false });
+    this.resetSnapshotToLoading(homeCwd, providers, {
+      preserveExisting: false,
+    });
     this.emitChange(homeCwd);
     await this.refreshProviders(target, providersToRefresh);
   }
@@ -400,7 +408,10 @@ export class ProviderSnapshotManager {
   async listProviders(input: ProviderSnapshotReadOptions = {}): Promise<ProviderSnapshotEntry[]> {
     const target = resolveProviderSnapshotTarget(input.cwd);
     if (input.wait) {
-      await this.warmUpSnapshotForCwd({ cwd: input.cwd, providers: input.providers });
+      await this.warmUpSnapshotForCwd({
+        cwd: input.cwd,
+        providers: input.providers,
+      });
     }
     const providerFilter = input.providers ? new Set(input.providers) : null;
     const entries = this.getSnapshotForTarget(target);
@@ -434,7 +445,12 @@ export class ProviderSnapshotManager {
       wait: true,
     });
     if (!provider.enabled) {
-      return [{ path: ["provider"], message: `Provider '${input.provider}' is disabled` }];
+      return [
+        {
+          path: ["provider"],
+          message: `Provider '${input.provider}' is disabled`,
+        },
+      ];
     }
     if (provider.status !== "ready") {
       return [
@@ -667,6 +683,25 @@ export class ProviderSnapshotManager {
     this.providerClients = { ...this.extraClients } as Record<AgentProvider, AgentClient>;
     // The account list rides on the provider snapshot, so a create/delete/
     // set_active has to re-push it or an open composer keeps a stale picker.
+    this.republishSnapshots();
+  }
+
+  /**
+   * COMPAT(hiddenProviders): added in v1.6.10. Whether config hides the
+   * provider from client lists. An explicit `enabled: true` always shows it, so
+   * a user who turns a hidden provider on gets it everywhere.
+   */
+  isProviderHidden(provider: string): boolean {
+    const override = this.providerOverrides?.[provider];
+    return override?.hidden === true && override.enabled !== true;
+  }
+
+  /**
+   * Re-pushes every cached snapshot without rebuilding the registry, for an
+   * account change made outside the daemon (a `claude login` or a deleted
+   * credentials file) that only moves the accounts' `authenticated` flags.
+   */
+  republishSnapshots(): void {
     for (const cwdKey of this.snapshots.keys()) {
       this.emitChange(cwdKey);
     }
@@ -700,6 +735,11 @@ export class ProviderSnapshotManager {
    * The config directory an account's provider process reads, or undefined when
    * the provider has no enabled accounts capability.
    */
+  /** COMPAT(agentDelete): every config directory the provider's accounts use. */
+  listProviderAccountConfigDirs(provider: string): string[] {
+    return this.providerAccountConfigDirs?.(provider) ?? [];
+  }
+
   resolveProviderAccountConfigDir(
     provider: string,
     accountId: string | null | undefined,
@@ -823,7 +863,9 @@ export class ProviderSnapshotManager {
   ): Promise<ProviderSnapshotEntry> {
     try {
       const target = createGlobalSnapshotTarget();
-      this.resetSnapshotToLoading(target.snapshotCwd, [provider], { preserveExisting: false });
+      this.resetSnapshotToLoading(target.snapshotCwd, [provider], {
+        preserveExisting: false,
+      });
       this.emitChange(target.snapshotCwd);
       await this.refreshProviders(target, [provider]);
       return await this.getProvider({ provider, wait: false });
@@ -852,9 +894,9 @@ export class ProviderSnapshotManager {
           await withTimeout(
             client.getDiagnostic(),
             this.diagnosticTimeoutMs,
-            `Timed out collecting ${definition.label ?? provider} diagnostic after ${
-              this.diagnosticTimeoutMs
-            }ms`,
+            `Timed out collecting ${
+              definition.label ?? provider
+            } diagnostic after ${this.diagnosticTimeoutMs}ms`,
           )
         ).diagnostic;
       }
@@ -1092,7 +1134,7 @@ export class ProviderSnapshotManager {
         timeoutMs: this.refreshTimeoutMs,
         operation: async (context) => {
           const available = await context.runActivity("availability", () =>
-            raceProviderRefreshAbort(context.signal, client.isAvailable(context.signal)),
+            raceProviderRefreshAbort(context.signal, client.isAvailable(context.signal, { force })),
           );
           if (!available) {
             return null;

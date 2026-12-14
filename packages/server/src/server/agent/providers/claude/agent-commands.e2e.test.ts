@@ -52,7 +52,9 @@ describe("claude agent commands E2E", () => {
   }, 60000);
 
   test("returns error for non-existent agent", async () => {
-    const result = await ctx.client.listCommands({ agentId: "non-existent-agent-id" });
+    const result = await ctx.client.listCommands({
+      agentId: "non-existent-agent-id",
+    });
 
     expect(result.error).toBeTruthy();
     expect(result.error).toContain("Agent not found");

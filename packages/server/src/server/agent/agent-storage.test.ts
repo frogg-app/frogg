@@ -195,6 +195,63 @@ describe("AgentStorage", () => {
     expect(persisted.config?.providerOptions).toEqual({ allowedTools: ["Read"] });
   });
 
+  test("keeps fields a newer build wrote when it rewrites the record", async () => {
+    const agent = createManagedAgent({ id: "agent-1", cwd: "/tmp/project", lifecycle: "idle" });
+    await storage.applySnapshot(agent);
+    const file = (await fs.readdir(storagePath, { recursive: true })).find((name) =>
+      name.endsWith("agent-1.json"),
+    );
+    const filePath = path.join(storagePath, file!);
+    const written = JSON.parse(await fs.readFile(filePath, "utf8"));
+    await fs.writeFile(filePath, JSON.stringify({ ...written, fromANewerBuild: { kept: true } }));
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    await reloaded.initialize();
+    await reloaded.applySnapshot({ ...agent, lifecycle: "running" } as typeof agent);
+    const rewritten = JSON.parse(await fs.readFile(filePath, "utf8"));
+    expect(rewritten.lastStatus).toBe("running");
+    expect(rewritten.fromANewerBuild).toEqual({ kept: true });
+  });
+
+  test("keeps registered provider worktrees across snapshot flushes and reloads", async () => {
+    const agent = createManagedAgent({ id: "agent-1", cwd: "/tmp/project", lifecycle: "idle" });
+    await storage.applySnapshot(agent);
+    const worktree = {
+      path: "/tmp/wt/one",
+      branch: "worktree-one",
+      repoRoot: "/tmp/project",
+      createdAt: "2026-11-17T00:00:00.000Z",
+      providerSessionId: "session-123",
+    };
+    await storage.addProviderWorktree("agent-1", worktree);
+    await storage.addProviderWorktree("agent-1", { ...worktree, branch: "replaced" });
+    await storage.applySnapshot(agent);
+
+    expect((await storage.get("agent-1"))?.providerWorktrees).toEqual([
+      { ...worktree, branch: "replaced" },
+    ]);
+    const reloaded = new AgentStorage(storagePath, logger);
+    expect((await reloaded.get("agent-1"))?.providerWorktrees).toHaveLength(1);
+    expect(storage.recordPath("agent-1")).toBe(
+      path.join(storagePath, "tmp-project", "agent-1.json"),
+    );
+
+    expect(await storage.removeProviderWorktree("agent-1", "/tmp/wt/one")).toBe(true);
+    expect(await storage.removeProviderWorktree("agent-1", "/tmp/wt/one")).toBe(false);
+    expect((await storage.get("agent-1"))?.providerWorktrees).toEqual([]);
+  });
+
+  test("refuses to register a worktree against an unknown agent", async () => {
+    await expect(
+      storage.addProviderWorktree("missing", {
+        path: "/tmp/wt",
+        branch: null,
+        repoRoot: null,
+        createdAt: "2026-11-17T00:00:00.000Z",
+      }),
+    ).rejects.toThrow(/not found/);
+  });
+
   test("applySnapshot stores and reloads featureValues when present", async () => {
     await storage.applySnapshot(
       createManagedAgent({
@@ -315,6 +372,40 @@ describe("AgentStorage", () => {
     const reloaded = new AgentStorage(storagePath, logger);
     const persisted = await reloaded.get("agent-2");
     expect(persisted?.title).toBe("Fix Login Bug");
+  });
+
+  test("setAttention changes only the read state, keeping a write made alongside it", async () => {
+    await storage.applySnapshot(
+      createManagedAgent({ id: "agent-read", provider: "codex", cwd: "/tmp/read" }),
+    );
+
+    const [written] = await Promise.all([
+      storage.setAttention("agent-read", {
+        requiresAttention: true,
+        attentionReason: "finished",
+        attentionTimestamp: "2026-12-07T00:00:00.000Z",
+      }),
+      storage.setTitle("agent-read", "Renamed meanwhile"),
+    ]);
+
+    expect(written).toMatchObject({ requiresAttention: true, attentionReason: "finished" });
+    const reloaded = await new AgentStorage(storagePath, logger).get("agent-read");
+    expect(reloaded).toMatchObject({
+      title: "Renamed meanwhile",
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: "2026-12-07T00:00:00.000Z",
+    });
+  });
+
+  test("setAttention throws when the agent record does not exist", async () => {
+    await expect(
+      storage.setAttention("missing-agent", {
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: null,
+      }),
+    ).rejects.toThrow("Agent missing-agent not found");
   });
 
   test("setTitle throws when the agent record does not exist", async () => {

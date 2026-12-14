@@ -179,7 +179,7 @@ export class InMemoryAgentTimelineStore {
   enrichSubmittedUserMessage(
     agentId: string,
     clientMessageId: string,
-    providerMessageId: string,
+    providerMessageId: string | undefined,
   ): AgentTimelineRow | null {
     const state = this.requireState(agentId);
     const index = state.rows.findIndex(
@@ -191,9 +191,24 @@ export class InMemoryAgentTimelineStore {
     if (!row || row.item.type !== "user_message") {
       return null;
     }
-    const enriched: AgentTimelineRow = { ...row, providerMessageId };
+    const enriched: AgentTimelineRow = {
+      ...row,
+      providerEchoed: true,
+      ...(providerMessageId ? { providerMessageId } : {}),
+    };
     state.rows[index] = enriched;
     return cloneRow(enriched);
+  }
+
+  /**
+   * Drops rows by seq and starts a new epoch, since clients holding the old rows must
+   * refetch. Seqs keep counting from where they were so removed seqs are never reused.
+   */
+  removeRows(agentId: string, seqs: ReadonlySet<number>): AgentTimelineRow[] {
+    const state = this.requireState(agentId);
+    state.rows = state.rows.filter((row) => !seqs.has(row.seq));
+    state.epoch = randomUUID();
+    return state.rows.map(cloneRow);
   }
 
   getEpoch(agentId: string): string {
@@ -264,7 +279,12 @@ export class InMemoryAgentTimelineStore {
   append(
     agentId: string,
     item: AgentTimelineItem,
-    options?: { timestamp?: string; providerMessageId?: string; turnId?: string },
+    options?: {
+      timestamp?: string;
+      providerMessageId?: string;
+      providerEchoed?: boolean;
+      turnId?: string;
+    },
   ): AgentTimelineRow {
     const state = this.requireState(agentId);
     const row: AgentTimelineRow = {
@@ -273,6 +293,7 @@ export class InMemoryAgentTimelineStore {
       item,
       ...(options?.turnId ? { turnId: options.turnId } : {}),
       ...(options?.providerMessageId ? { providerMessageId: options.providerMessageId } : {}),
+      ...(options?.providerEchoed ? { providerEchoed: true } : {}),
     };
     state.nextSeq += 1;
     state.rows.push(row);

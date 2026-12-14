@@ -22,7 +22,7 @@ export interface CreateProjectDirectoryInput {
 
 export interface CreateProjectDirectoryResult {
   directoryPath: string;
-  project: PersistedProjectRecord;
+  project: PersistedProjectRecord | null;
 }
 
 interface ProjectDirectoryFileSystem {
@@ -33,7 +33,8 @@ interface ProjectDirectoryFileSystem {
 
 interface CreateProjectDirectoryDependencies {
   filesystem?: ProjectDirectoryFileSystem;
-  registerProject(directoryPath: string): Promise<PersistedProjectRecord>;
+  /** Omit to create a plain folder that is not registered as a project. */
+  registerProject?: (directoryPath: string) => Promise<PersistedProjectRecord>;
 }
 
 const nodeProjectDirectoryFileSystem: ProjectDirectoryFileSystem = {
@@ -75,6 +76,7 @@ export async function createProjectDirectory(
     throw mapCreateDirectoryError(error, directoryPath);
   }
 
+  if (!dependencies.registerProject) return { directoryPath, project: null };
   try {
     const project = await dependencies.registerProject(directoryPath);
     return { directoryPath, project };
@@ -212,4 +214,31 @@ function nodeErrorCode(error: unknown): string | null {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Makes sure a clone's target parent exists on this host, creating it when the
+ * user picked a new folder. A path chosen on another machine (a client's
+ * `/mnt/projects` sent to a remote host) usually cannot be created here; say so
+ * plainly instead of surfacing a bare errno from mkdir.
+ */
+export async function prepareCloneTargetDirectory(
+  targetDirectory: string,
+  makeDirectory: (path: string) => Promise<unknown> = (path) => mkdir(path, { recursive: true }),
+): Promise<void> {
+  try {
+    await makeDirectory(targetDirectory);
+  } catch (error) {
+    const code = nodeErrorCode(error);
+    const denied = code === "EACCES" || code === "EPERM" || code === "EROFS";
+    const missing = code === "ENOENT" || code === "ENOTDIR" || code === "EEXIST";
+    let reason = errorMessage(error);
+    if (denied) reason = "permission denied";
+    else if (missing) reason = "a parent is missing or is not a directory";
+    throw new ProjectDirectoryRequestError(
+      denied ? "permission_denied" : "parent_directory_not_found",
+      `${targetDirectory} does not exist on this host and could not be created (${reason}). ` +
+        "Choose a folder that exists on this host.",
+    );
+  }
 }

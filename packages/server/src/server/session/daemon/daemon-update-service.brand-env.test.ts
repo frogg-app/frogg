@@ -24,6 +24,7 @@ vi.mock("@frogg/branding", async () => {
   };
 });
 
+import { describeDaemonInstall } from "./daemon-update-install.js";
 import { DaemonUpdateService, type SpawnUpdateCli } from "./daemon-update-service.js";
 
 const dirs: string[] = [];
@@ -79,7 +80,15 @@ test("self-update hands the CLI an install dir it can actually read", async () =
 
   expect(captured?.ACME_INSTALL_DIR).toBe(installDir);
   expect(captured?.ACME_HOME).toBe(path.join(installDir, "home"));
-  // The CLI reads this one straight off `env` without normalising, so it
-  // deliberately stays under the internal name.
-  expect(captured?.FROGG_LISTEN).toBe("0.0.0.0:9993");
+  // The CLI reads LISTEN through `brandEnv` too, so it goes out under the brand's prefix.
+  expect(captured?.ACME_LISTEN).toBe("0.0.0.0:9993");
+  expect(captured?.FROGG_LISTEN).toBeUndefined();
+});
+
+test("a brand that ships without updates reports its daemon as not updatable", () => {
+  expect(describeDaemonInstall({ env: {}, desktopManaged: false })).toMatchObject({
+    updatable: false,
+    reason: "Updates are disabled for Acme Studio",
+    cliLauncher: null,
+  });
 });

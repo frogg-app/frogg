@@ -4,6 +4,7 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OwnedStorageService } from "./owned-storage.js";
+import type { WorktreeEntry, WorktreeInventory, WorktreeOwner } from "./worktree-inventory.js";
 
 let root: string;
 let froggHome: string;
@@ -101,6 +102,48 @@ describe("OwnedStorageService", () => {
     expect(result.bytesFreed).toBe(50);
     expect(existsSync(dead)).toBe(false);
     expect(existsSync(mine)).toBe(true);
+  });
+
+  it("counts registered agent worktrees with the external ones and cleans both", async () => {
+    const entry = (owner: WorktreeOwner, bytes: number): WorktreeEntry => ({
+      path: path.join(root, owner),
+      repoRoot: root,
+      owner,
+      agentId: owner === "agent" ? "agent-1" : null,
+      branch: null,
+      locked: false,
+      missing: false,
+      dirty: false,
+      merged: true,
+      referenced: false,
+      lastActivityAt: 0,
+      bytes,
+      stale: true,
+    });
+    const cleaned: Array<readonly WorktreeOwner[] | undefined> = [];
+    const worktreeInventory = {
+      list: async () => [entry("frogg", 1), entry("agent", 10), entry("external", 100)],
+      removeStale: async (owners?: readonly WorktreeOwner[]) => {
+        cleaned.push(owners);
+        return { bytesFreed: 0, removed: [] };
+      },
+    } as unknown as WorktreeInventory;
+    const storage = new OwnedStorageService({
+      froggHome,
+      tmpRoot,
+      homeDir: path.join(root, "home"),
+      worktreeInventory,
+      logger: pino({ level: "silent" }),
+    });
+
+    const report = await storage.list();
+    expect(report.categories.find((c) => c.id === "agent_worktrees")).toMatchObject({
+      bytes: 110,
+      entryCount: 2,
+      reclaimableBytes: 110,
+    });
+    await storage.cleanup("agent_worktrees");
+    expect(cleaned).toEqual([["agent", "external"]]);
   });
 
   it("caches the report until refresh or cleanup", async () => {

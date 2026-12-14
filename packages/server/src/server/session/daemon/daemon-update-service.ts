@@ -342,16 +342,18 @@ export class DaemonUpdateService {
     // `resolveInstallDir` reads this through `brandEnv`, which on a branded
     // build looks only at `<PREFIX>_INSTALL_DIR` — a `FROGG_INSTALL_DIR` here
     // is never seen and self-update silently installs to the default
-    // directory. `FROGG_LISTEN` below is different: the CLI reads that one
-    // straight off `env`, so it has to stay under the internal name.
+    // directory. The same holds for `<PREFIX>_LISTEN`.
     const env: NodeJS.ProcessEnv = {
       ...this.env,
       [`${brand.envPrefix}_HOME`]: this.froggHome,
       [`${brand.envPrefix}_INSTALL_DIR`]: this.install.installDir,
-      ...(listen ? { FROGG_LISTEN: listen } : {}),
+      ...(listen ? { [`${brand.envPrefix}_LISTEN`]: listen } : {}),
     };
-    if (this.getListen && !listen) delete env.FROGG_LISTEN;
-    this.logger.info({ launcher, args: extraArgs, runId }, "running frogg daemon self-update");
+    if (this.getListen && !listen) delete env[`${brand.envPrefix}_LISTEN`];
+    this.logger.info(
+      { launcher, args: extraArgs, runId },
+      `running ${brand.cliName} daemon self-update`,
+    );
     return new Promise((resolve, reject) => {
       const child = this.spawnCli(launcher, args, { env });
       let result: CliResultEvent | null = null;

@@ -93,6 +93,8 @@ export function toStoredAgentRecord(
     // COMPAT(lastUsageAt): added in v1.5.44. Kept on disk so the stale-cache
     // warning still knows how long the conversation has sat after a restart.
     lastUsageAt: agent.lastUsageAt ? agent.lastUsageAt.toISOString() : null,
+    // COMPAT(agentUsageTotals): added in v1.6.10.
+    ...(agent.usageTotals ? { usageTotals: agent.usageTotals } : {}),
     requiresAttention: agent.attention.requiresAttention,
     attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
     attentionTimestamp: agent.attention.requiresAttention
@@ -154,6 +156,16 @@ export function toAgentPayload(
   }
   if (agent.lastUsageAt) {
     payload.lastUsageAt = agent.lastUsageAt.toISOString();
+  }
+  if (agent.usageTotals) {
+    payload.usageTotals = agent.usageTotals;
+  }
+
+  if (agent.sessionNotices && agent.sessionNotices.size > 0) {
+    payload.sessionNotices = Array.from(agent.sessionNotices.values(), (notice) => ({
+      ...notice,
+      items: notice.items.map((item) => ({ ...item })),
+    }));
   }
 
   if (agent.autoResume) {
@@ -221,12 +233,14 @@ function buildStoredPersistenceHandle(
 function buildStoredUsagePatch(record: StoredAgentRecord): {
   lastUsage?: AgentUsage;
   lastUsageAt?: string;
+  usageTotals?: StoredAgentRecord["usageTotals"];
 } {
   const usage = sanitizeUsage(record.lastUsage);
   return {
     ...(usage ? { lastUsage: usage } : {}),
     // COMPAT(lastUsageAt): added in v1.5.44.
     ...(record.lastUsageAt ? { lastUsageAt: record.lastUsageAt } : {}),
+    ...(record.usageTotals ? { usageTotals: record.usageTotals } : {}),
   };
 }
 
@@ -526,6 +540,7 @@ function sanitizeUsage(value: unknown): AgentUsage | undefined {
   const fields: UsageNumericField[] = [
     "inputTokens",
     "cachedInputTokens",
+    "cacheCreationInputTokens",
     "outputTokens",
     "totalCostUsd",
     "contextWindowMaxTokens",

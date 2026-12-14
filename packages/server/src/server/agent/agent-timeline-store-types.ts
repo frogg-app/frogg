@@ -6,6 +6,11 @@ export interface AgentTimelineRow {
   item: AgentTimelineItem;
   readonly turnId?: string;
   readonly providerMessageId?: string;
+  /**
+   * A submitted prompt the provider echoed back, with or without its own id. A prompt never
+   * echoed is one the provider has no record of.
+   */
+  readonly providerEchoed?: boolean;
 }
 
 export interface AgentTimelineCursor {

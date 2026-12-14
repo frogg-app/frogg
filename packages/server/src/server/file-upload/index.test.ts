@@ -56,6 +56,53 @@ describe("file uploads", () => {
     expect(readFileSync(path, "utf8")).toBe("hello world");
   });
 
+  it("claims a finished upload before confirming it", async () => {
+    const froggHome = makeFroggHome();
+    const claimUpload = vi.fn(async () => {});
+    const uploads = new FileUploadStore({ froggHome, claimUpload });
+
+    uploads.beginUpload({
+      type: "file.upload.request",
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      size: 2,
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+      requestId: "req-claim",
+    });
+    await uploads.receiveFrame(uploadBegins("req-claim"));
+    await uploads.receiveFrame(uploadChunk("req-claim", "hi"));
+    const response = await uploads.receiveFrame(uploadEnds("req-claim"));
+
+    expect(claimUpload).toHaveBeenCalledWith("upload_req-claim");
+    expect(response?.payload.error).toBeNull();
+  });
+
+  it("refuses and removes an upload whose claim cannot be saved", async () => {
+    const froggHome = makeFroggHome();
+    const uploads = new FileUploadStore({
+      froggHome,
+      claimUpload: async () => {
+        throw new Error("disk full");
+      },
+    });
+
+    uploads.beginUpload({
+      type: "file.upload.request",
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      size: 2,
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+      requestId: "req-noclaim",
+    });
+    await uploads.receiveFrame(uploadBegins("req-noclaim"));
+    await uploads.receiveFrame(uploadChunk("req-noclaim", "hi"));
+    const response = await uploads.receiveFrame(uploadEnds("req-noclaim"));
+
+    expect(response?.payload.file).toBeNull();
+    expect(response?.payload.error).toBe("The file was not kept: could not record it (disk full).");
+    expect(existsSync(join(froggHome, "uploads", "upload_req-noclaim"))).toBe(false);
+  });
+
   it("rejects chunks beyond the declared size and removes the partial file", async () => {
     const froggHome = makeFroggHome();
     const uploads = new FileUploadStore({ froggHome });

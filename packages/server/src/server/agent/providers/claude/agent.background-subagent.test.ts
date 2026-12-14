@@ -29,7 +29,9 @@ function writeWorkflowOutput(): string {
   writeFileSync(
     outputPath,
     JSON.stringify({
-      result: { report: "What Frogg is\nA local-first coding-agent environment." },
+      result: {
+        report: "What Frogg is\nA local-first coding-agent environment.",
+      },
       script: "SECRET WORKFLOW SOURCE",
       workflowProgress: [{ promptPreview: "SECRET CHILD PROMPT" }],
     }),
@@ -63,7 +65,12 @@ function buildQueryMock(events: unknown[]) {
 
 // No frame carries parent_tool_use_id: that is the defining shape of a background subagent.
 const BACKGROUND_SUBAGENT_STREAM = [
-  { type: "system", subtype: "init", session_id: "bg-session", permissionMode: "default" },
+  {
+    type: "system",
+    subtype: "init",
+    session_id: "bg-session",
+    permissionMode: "default",
+  },
   {
     type: "system",
     subtype: "task_started",
@@ -156,7 +163,12 @@ describe("background Claude subagents", () => {
     const workflowOutputPath = writeWorkflowOutput();
     queryFactory.mockImplementation(() =>
       buildQueryMock([
-        { type: "system", subtype: "init", session_id: "bg-session", permissionMode: "default" },
+        {
+          type: "system",
+          subtype: "init",
+          session_id: "bg-session",
+          permissionMode: "default",
+        },
         {
           type: "assistant",
           message: {
@@ -197,7 +209,10 @@ describe("background Claude subagents", () => {
         {
           type: "assistant",
           parent_tool_use_id: "toolu_workflow",
-          message: { model: "claude-opus-5", content: [{ type: "text", text: "working" }] },
+          message: {
+            model: "claude-opus-5",
+            content: [{ type: "text", text: "working" }],
+          },
         },
         {
           type: "system",
@@ -240,7 +255,10 @@ describe("background Claude subagents", () => {
         event: expect.objectContaining({
           type: "timeline",
           id: "toolu_workflow",
-          item: expect.objectContaining({ type: "assistant_message", text: "working" }),
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "working",
+          }),
         }),
       }),
     );
@@ -277,22 +295,137 @@ describe("background Claude subagents", () => {
       timestamp: `2026-08-06T11:06:0${index}.000Z`,
       item,
     }));
-    const projectedWorkflowCards = projectTimelineRows({ rows, mode: "projected" }).filter(
-      (entry) => entry.item.type === "tool_call" && entry.item.callId === "toolu_workflow",
-    );
+    const projectedWorkflowCards = projectTimelineRows({
+      rows,
+      mode: "projected",
+    }).filter((entry) => entry.item.type === "tool_call" && entry.item.callId === "toolu_workflow");
     expect(projectedWorkflowCards).toHaveLength(1);
     expect(projectedWorkflowCards[0]?.item).toMatchObject({
       type: "tool_call",
       name: "Workflow",
       callId: "toolu_workflow",
     });
-    expect(projectedWorkflowCards[0]?.item).not.toMatchObject({ detail: { type: "sub_agent" } });
+    expect(projectedWorkflowCards[0]?.item).not.toMatchObject({
+      detail: { type: "sub_agent" },
+    });
     expect(
       events
         .filter((event) => event.type === "timeline")
         .map((event) => event.item)
         .find((item) => item.type === "tool_call" && item.name === "task_notification"),
     ).toBeUndefined();
+  });
+
+  test("stays running while a background job it started is still going", async () => {
+    // Claude Code 2.1.311 wire order: the subagent backgrounds `sleep`, ends its turn and is
+    // reported completed while the sleep still runs.
+    queryFactory.mockImplementation(() =>
+      buildQueryMock([
+        BACKGROUND_SUBAGENT_STREAM[0],
+        { ...BACKGROUND_SUBAGENT_STREAM[1], is_backgrounded: true },
+        {
+          type: "system",
+          subtype: "task_started",
+          task_id: "bq1hx1pr8",
+          owned_by_subagent: true,
+          tool_use_id: "toolu_018HGssrmK43j5goS5DnXp8o",
+          description: "Sleep for 120 seconds",
+          is_backgrounded: true,
+          parent_task_id: "aa482d02957fe96c8",
+          task_type: "local_bash",
+        },
+        BACKGROUND_SUBAGENT_STREAM[2],
+        {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "aa482d02957fe96c8",
+          tool_use_id: "toolu_01TVF5JXom1yoZVoiaEWAoUV",
+          status: "completed",
+          summary: "Waiting for the background sleep to finish.",
+        },
+        BACKGROUND_SUBAGENT_STREAM[3],
+      ]),
+    );
+    const session = await new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const events = await collectUntilTerminal(streamSession(session, "delegate work"));
+    await session.close();
+
+    const upserts = events
+      .filter((event) => event.type === "provider_subagent")
+      .map((event) => event.event)
+      .filter((event) => event.type === "upsert");
+    expect(upserts.map((event) => event.id)).toEqual(
+      upserts.map(() => "toolu_01TVF5JXom1yoZVoiaEWAoUV"),
+    );
+    expect(upserts.at(-1)).toMatchObject({ status: "running" });
+  });
+
+  test("completes a child tool call whose result lands after the parent's turn ends", async () => {
+    // Wire order from a real session: the parent's turn ends while the backgrounded child's Bash
+    // call is in flight. The tool_result carries no tool name, so the child's state must survive
+    // the parent's `result` for the call to complete.
+    const childTool = "toolu_child_bash";
+    const sidechain = (message: unknown) => ({
+      parent_tool_use_id: "toolu_01TVF5JXom1yoZVoiaEWAoUV",
+      ...(message as object),
+    });
+    queryFactory.mockImplementation(() =>
+      buildQueryMock([
+        BACKGROUND_SUBAGENT_STREAM[0],
+        { ...BACKGROUND_SUBAGENT_STREAM[1], is_backgrounded: true },
+        sidechain({
+          type: "assistant",
+          message: {
+            id: "msg_child_1",
+            model: "claude-opus-5",
+            content: [
+              { type: "tool_use", id: childTool, name: "Bash", input: { command: "curl gitlab" } },
+            ],
+          },
+        }),
+        BACKGROUND_SUBAGENT_STREAM[3],
+        sidechain({
+          type: "user",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: childTool, content: "issue 84" }],
+          },
+        }),
+        sidechain({
+          type: "assistant",
+          message: {
+            id: "msg_child_2",
+            model: "claude-opus-5",
+            content: [{ type: "text", text: "A duplicate already exists." }],
+          },
+        }),
+      ]),
+    );
+    const session = await new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    await collectUntilTerminal(streamSession(session, "delegate work"));
+    await vi.waitFor(() => {
+      expect(JSON.stringify(events)).toContain("A duplicate already exists.");
+    });
+    unsubscribe();
+    await session.close();
+
+    const childToolCalls = events
+      .filter((event) => event.type === "provider_subagent")
+      .map((event) => event.event)
+      .filter((event) => event.type === "timeline")
+      .map((event) => event.item)
+      .filter((item) => item.type === "tool_call" && item.callId === childTool);
+    expect(childToolCalls.at(-1)).toMatchObject({ name: "Bash", status: "completed" });
   });
 
   test("labels the parent's Task card with the type and task", async () => {

@@ -1,3 +1,4 @@
+import { brand } from "@frogg/branding";
 import { lstat, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -141,9 +142,9 @@ export class OwnedStorageService {
     if (!isStorageCategoryId(categoryId) || !CLEANABLE_STORAGE_CATEGORIES.has(categoryId)) {
       throw new Error(`Storage category is not cleanable: ${categoryId}`);
     }
-    const owner = worktreeOwnerFor(categoryId);
-    if (owner) {
-      const removed = (await this.options.worktreeInventory?.removeStale(owner)) ?? {
+    const owners = worktreeOwnersFor(categoryId);
+    if (owners) {
+      const removed = (await this.options.worktreeInventory?.removeStale(owners)) ?? {
         bytesFreed: 0,
         removed: [],
       };
@@ -163,7 +164,7 @@ export class OwnedStorageService {
         removed: result.removed.length,
         bytesFreed: result.bytesFreed,
       },
-      "Cleaned Frogg storage",
+      `Cleaned ${brand.name} storage`,
     );
     return {
       categoryId,
@@ -209,7 +210,7 @@ export class OwnedStorageService {
       dir("projects", path.join(home, "projects")),
       this.measureCategory("worktrees", worktreesRoot).then((category) => ({
         ...category,
-        reclaimableBytes: staleBytes(worktrees, "frogg"),
+        reclaimableBytes: staleBytes(worktrees, worktreeOwnersFor("worktrees")!),
       })),
       this.measureAgentWorktrees(worktrees),
       this.measureProviderAccounts(),
@@ -237,16 +238,17 @@ export class OwnedStorageService {
   }
 
   private async measureAgentWorktrees(worktrees: WorktreeEntry[]): Promise<StorageCategory> {
-    const external = worktrees.filter((entry) => entry.owner === "external");
+    const owners = worktreeOwnersFor("agent_worktrees")!;
+    const agentMade = worktrees.filter((entry) => owners.includes(entry.owner));
     return {
       id: "agent_worktrees",
       path: null,
-      exists: external.length > 0,
-      bytes: external.reduce((sum, entry) => sum + entry.bytes, 0),
-      entryCount: external.length,
+      exists: agentMade.length > 0,
+      bytes: agentMade.reduce((sum, entry) => sum + entry.bytes, 0),
+      entryCount: agentMade.length,
       truncated: false,
       cleanable: true,
-      reclaimableBytes: staleBytes(worktrees, "external"),
+      reclaimableBytes: staleBytes(worktrees, owners),
     };
   }
 
@@ -349,15 +351,16 @@ function toCategory(
   };
 }
 
-function worktreeOwnerFor(categoryId: StorageCategoryId): WorktreeOwner | null {
-  if (categoryId === "worktrees") return "frogg";
-  if (categoryId === "agent_worktrees") return "external";
+/** Agent worktrees are the ones providers made: registered to an agent or not. */
+function worktreeOwnersFor(categoryId: StorageCategoryId): readonly WorktreeOwner[] | null {
+  if (categoryId === "worktrees") return ["frogg"];
+  if (categoryId === "agent_worktrees") return ["agent", "external"];
   return null;
 }
 
-function staleBytes(worktrees: WorktreeEntry[], owner: WorktreeOwner): number {
+function staleBytes(worktrees: WorktreeEntry[], owners: readonly WorktreeOwner[]): number {
   return worktrees
-    .filter((entry) => entry.owner === owner && entry.stale)
+    .filter((entry) => owners.includes(entry.owner) && entry.stale)
     .reduce((sum, entry) => sum + entry.bytes, 0);
 }
 

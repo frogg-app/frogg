@@ -52,10 +52,12 @@ function makeSubsystem(options: MakeOptions = {}) {
     isProviderVisibleToClient: (provider) => visible.has(provider),
     supportsCustomModeIcons: () => options.supportsCustomModeIcons ?? false,
     supportsCompactProviderSnapshots: () => options.supportsCompactProviderSnapshots ?? false,
+    supportsHiddenProviders: () => false,
     listProviderAvailability: async () => [],
     listDraftFeatures: async () => [],
     listProviderSnapshotAccounts: () => undefined,
     resolveProviderUsageConfigDir: () => undefined,
+    supportsNativeSessionDelete: () => false,
     ...options.host,
   };
   const providerSnapshotManager = createStub<ProviderSnapshotManager>({
@@ -63,6 +65,7 @@ function makeSubsystem(options: MakeOptions = {}) {
       changeHandler = handler;
     },
     off: () => {},
+    isProviderHidden: () => false,
     ...options.snapshot,
   });
   const subsystem = new ProviderCatalogSession({
@@ -80,6 +83,11 @@ function makeSubsystem(options: MakeOptions = {}) {
   }
   return { subsystem, emitted, pushSnapshotChange };
 }
+
+const providerIds = (entries: ProviderSnapshotEntry[] | undefined) =>
+  entries?.map((entry) => entry.provider);
+const hiddenFlags = (entries: ProviderSnapshotEntry[] | undefined) =>
+  entries?.map((entry) => [entry.provider, entry.hidden ?? false]);
 
 describe("ProviderCatalogSession", () => {
   it("PUSH gates invisible providers and downgrades unknown mode icons for legacy clients", () => {
@@ -249,6 +257,26 @@ describe("ProviderCatalogSession", () => {
     expect(entry?.defaultAccountId).toBeUndefined();
   });
 
+  // COMPAT(agentDelete): the sidebar offers Delete only for providers that can delete.
+  it("flags providers whose conversations can be deleted", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      visibleProviders: new Set(["codex", "claude"]),
+      snapshot: { getSnapshot: () => makeEntries() },
+      host: { supportsNativeSessionDelete: (provider) => provider === "claude" },
+    });
+
+    await subsystem.handleGetProvidersSnapshotRequest({
+      type: "get_providers_snapshot_request",
+      requestId: "delete-1",
+    });
+
+    const entries = findByType(emitted, "get_providers_snapshot_response")?.payload.entries;
+    expect(entries?.find((entry) => entry.provider === "claude")?.supportsSessionDelete).toBe(true);
+    expect(
+      entries?.find((entry) => entry.provider === "codex")?.supportsSessionDelete,
+    ).toBeUndefined();
+  });
+
   it("sends capable clients a compact snapshot and returns not-modified for its hash", async () => {
     const thinkingOptions = [
       { id: "low", label: "Low" },
@@ -410,5 +438,42 @@ describe("ProviderCatalogSession", () => {
     const res = findByType(emitted, "list_provider_features_response");
     expect(res?.payload.error).toBe("feature probe failed");
     expect(res?.payload.requestId).toBe("f1");
+  });
+
+  describe("hidden providers", () => {
+    const hiddenSnapshot = {
+      getSnapshot: () => makeEntries(),
+      isProviderHidden: (provider: string) => provider === "codex",
+    };
+
+    it("drops hidden providers for clients without the capability", async () => {
+      const { subsystem, emitted } = makeSubsystem({
+        visibleProviders: new Set(["codex", "claude"]),
+        snapshot: hiddenSnapshot,
+      });
+      await subsystem.handleGetProvidersSnapshotRequest({
+        type: "get_providers_snapshot_request",
+        requestId: "h1",
+      });
+      const res = findByType(emitted, "get_providers_snapshot_response");
+      expect(providerIds(res?.payload.entries)).toEqual(["claude"]);
+    });
+
+    it("flags hidden providers for capable clients", async () => {
+      const { subsystem, emitted } = makeSubsystem({
+        visibleProviders: new Set(["codex", "claude"]),
+        snapshot: hiddenSnapshot,
+        host: { supportsHiddenProviders: () => true },
+      });
+      await subsystem.handleGetProvidersSnapshotRequest({
+        type: "get_providers_snapshot_request",
+        requestId: "h2",
+      });
+      const res = findByType(emitted, "get_providers_snapshot_response");
+      expect(hiddenFlags(res?.payload.entries)).toEqual([
+        ["codex", true],
+        ["claude", false],
+      ]);
+    });
   });
 });

@@ -11,6 +11,10 @@ import {
   type AgentModelDefinition,
   type McpServerConfig,
   type AgentPersistenceHandle,
+  type DeleteNativeSessionInput,
+  type DeleteNativeSessionResult,
+  type NativeUploadScanInput,
+  type NativeUploadScanResult,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPermissionResult,
@@ -38,6 +42,7 @@ import {
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
 } from "../agent-sdk-types.js";
+import { scanTextStores } from "../../file-upload/upload-mention-scan.js";
 import type { SkillLaunchPolicy } from "../../skills/catalog.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { runProviderRefreshActivity } from "../provider-refresh-deadline.js";
@@ -85,7 +90,18 @@ import {
   type CodexThreadRollbackResponse,
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
-import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
+import {
+  type CodexUserMessageTurnIndex,
+  forkCodexConversation,
+  revertCodexConversation,
+} from "./codex/rewind.js";
+import {
+  CODEX_THREAD_DELETE_MIN_VERSION,
+  CODEX_THREAD_ID_PATTERN,
+  codexHomeHasThreadRollout,
+  isCodexThreadNotFoundError,
+  isCodexUnknownMethodError,
+} from "./codex/native-session-delete.js";
 import {
   materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,
@@ -563,6 +579,9 @@ export function buildCodexDisabledSkillsConfig(
   );
   return `skills.config=[${entries.join(",")}]`;
 }
+
+const CODEX_ROLLOUT_THREAD_PATTERN =
+  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
 function resolveCodexHomeDir(): string {
   return process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
@@ -4709,6 +4728,37 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
+  async forkConversation(input: {
+    beforeMessageId: string | null;
+    title: string | null;
+  }): Promise<AgentPersistenceHandle> {
+    await this.connect();
+    if (!this.client) {
+      throw new Error("Codex client is not initialized");
+    }
+    if (!this.currentThreadId) {
+      throw new Error("Codex thread is not ready to fork");
+    }
+    await this.ensureThreadLoaded();
+    const source = this.describePersistence();
+    const threadId = await forkCodexConversation({
+      client: this.client,
+      threadId: this.currentThreadId,
+      messageId: input.beforeMessageId,
+      cwd: this.config.cwd ?? null,
+      model: this.config.model ?? null,
+      serviceTier: this.serviceTier,
+      userMessageTurns: this.codexUserMessageTurns(),
+    });
+    return {
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      nativeHandle: threadId,
+      // Codex's thread/fork carries the source thread's name over unchanged.
+      metadata: { ...source?.metadata, threadId, ...(input.title ? { title: input.title } : {}) },
+    };
+  }
+
   async revertConversation(input: { messageId: string }): Promise<void> {
     await this.connect();
     if (!this.client) {
@@ -7164,6 +7214,110 @@ export class CodexAppServerAgentClient implements AgentClient {
     } finally {
       context?.signal.removeEventListener("abort", handleAbort);
       await dispose();
+    }
+  }
+
+  /**
+   * Finds the upload ids in Codex's rollout files (`sessions/` and `archived_sessions/` of
+   * each Codex home). A rollout is named after its thread. A compressed rollout cannot be
+   * searched, so it is reported rather than skipped.
+   */
+  async scanNativeSessionsForUploads(
+    input: NativeUploadScanInput,
+  ): Promise<NativeUploadScanResult> {
+    const homes = [
+      ...new Set([this.defaultConfigDir(), ...input.configDirs].map((dir) => path.resolve(dir))),
+    ];
+    return scanTextStores(input.uploadIds, [
+      {
+        roots: homes.flatMap((home) => [
+          path.join(home, "sessions"),
+          path.join(home, "archived_sessions"),
+        ]),
+        classify: (filePath) => (filePath.endsWith(".jsonl") ? "scan" : "unreadable"),
+        sessionIdOf: (relativePath) =>
+          CODEX_ROLLOUT_THREAD_PATTERN.exec(path.basename(relativePath))?.[1] ?? null,
+      },
+    ]);
+  }
+
+  /** `CODEX_HOME` from the provider's configured environment, else `~/.codex`. */
+  defaultConfigDir(): string {
+    return (
+      createProviderEnv({ runtimeSettings: this.runtimeSettings }).CODEX_HOME ??
+      path.join(os.homedir(), ".codex")
+    );
+  }
+
+  /**
+   * Deletes the conversation with Codex's own `thread/delete` (see
+   * `codex/native-session-delete.ts` for what Codex keeps and what that removes), in the
+   * agent's own Codex home and in each other account's home that holds a rollout of it.
+   *
+   * Codex writes a thread's first rollout only when its first turn runs, so a thread unknown
+   * to the agent's own home is a conversation that never started: nothing is deleted there
+   * and that is not an error. Another account's folder that no longer exists is reported,
+   * since a copy there could not be checked.
+   */
+  async deleteNativeSession(input: DeleteNativeSessionInput): Promise<DeleteNativeSessionResult> {
+    const threadId = input.handle.nativeHandle ?? input.handle.sessionId;
+    if (!threadId || !CODEX_THREAD_ID_PATTERN.test(threadId)) {
+      throw new Error(`Refusing to delete Codex thread with invalid id "${threadId}".`);
+    }
+    const home = path.resolve(input.configDir ?? this.defaultConfigDir());
+    if (!(await this.deleteThreadInHome(threadId, home))) {
+      this.logger.info(
+        { threadId, codexHome: home },
+        "Codex thread has no saved conversation to delete",
+      );
+    }
+
+    const gaps: string[] = [];
+    for (const otherDir of input.otherConfigDirs ?? []) {
+      const otherHome = path.resolve(otherDir);
+      if (otherHome === home) continue;
+      try {
+        await fs.access(otherHome);
+      } catch {
+        gaps.push(
+          `Codex account folder ${otherHome} is missing, so a copy of this conversation there could not be checked.`,
+        );
+        continue;
+      }
+      if (await codexHomeHasThreadRollout(otherHome, threadId)) {
+        await this.deleteThreadInHome(threadId, otherHome);
+      }
+    }
+    return { gaps };
+  }
+
+  /** Runs `thread/delete` in one Codex home; false when that home has no such thread. */
+  private async deleteThreadInHome(threadId: string, home: string): Promise<boolean> {
+    const child = await this.spawnAppServer({ CODEX_HOME: home });
+    const client =
+      this.deps._createCodexClient?.(child, this.logger, () => ({})) ??
+      new CodexAppServerClient(child, this.logger);
+    try {
+      await client.request("initialize", buildCodexAppServerInitializeParams());
+      client.notify("initialized", {});
+      await client.request("thread/delete", { threadId });
+      return true;
+    } catch (error) {
+      if (isCodexThreadNotFoundError(error, threadId)) return false;
+      if (isCodexUnknownMethodError(error)) {
+        throw new Error(
+          `This Codex cannot delete conversations: that needs Codex ${CODEX_THREAD_DELETE_MIN_VERSION} or later. Update Codex, or archive the agent instead.`,
+          { cause: error },
+        );
+      }
+      throw new Error(
+        `Codex could not delete conversation ${threadId} in ${home}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { cause: error },
+      );
+    } finally {
+      await client.dispose();
     }
   }
 

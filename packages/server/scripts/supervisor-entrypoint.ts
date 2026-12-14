@@ -14,6 +14,12 @@ import { loadPersistedConfig } from "../src/server/persisted-config.js";
 import { runSupervisor } from "./supervisor.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
 import { applySherpaLoaderEnv } from "../src/server/speech/providers/local/sherpa/sherpa-runtime-env.js";
+import {
+  openSessionStore,
+  SessionStoreError,
+  type SessionStoreHandle,
+} from "../src/server/session-store.js";
+import { resolveDaemonVersion } from "../src/server/daemon-version.js";
 
 process.title = `${brand.name} Supervisor`;
 
@@ -98,6 +104,14 @@ function resolvePackagedNodeEntrypointRunnerPath(currentScriptPath: string): str
   return existsSync(runnerPath) ? runnerPath : null;
 }
 
+function safeDaemonVersion(): string {
+  try {
+    return resolveDaemonVersion();
+  } catch {
+    return "unknown";
+  }
+}
+
 async function main(): Promise<void> {
   const config = parseConfig(process.argv.slice(2));
   const workerEntry = config.devMode ? resolveDevWorkerEntry() : resolveWorkerEntry();
@@ -115,6 +129,14 @@ async function main(): Promise<void> {
   const persistedConfig = loadPersistedConfig(froggHome);
   const supervisorLogFile = resolveSupervisorLogFile(froggHome, persistedConfig, workerEnv);
 
+  // Outbound HTTPS trust: add the OS trust store to Node's bundled CAs. Only adds trust.
+  // Gated because Node < 22.15 rejects the unknown flag. Passed as execArgv so it does not
+  // reach agent processes the way NODE_OPTIONS would.
+  const useSystemCa = process.allowedNodeEnvironmentFlags.has("--use-system-ca");
+  if (useSystemCa) {
+    workerExecArgv.unshift("--use-system-ca");
+  }
+
   try {
     await acquirePidLock(froggHome, null, {
       ownerPid: process.pid,
@@ -122,6 +144,26 @@ async function main(): Promise<void> {
     });
   } catch (error) {
     if (error instanceof PidLockError) {
+      process.stderr.write(`${error.message}\n`);
+      process.exit(1);
+      return;
+    }
+    throw error;
+  }
+
+  // Claim the session store before the worker reads it: refuse while a channel migration holds it
+  // or left it mid-way, or when a newer build's schema stamped it.
+  let sessionStore: SessionStoreHandle;
+  try {
+    sessionStore = openSessionStore({
+      froggHome,
+      ownerPid: process.pid,
+      daemonVersion: safeDaemonVersion(),
+      log: (message) => process.stderr.write(`${message}\n`),
+    });
+  } catch (error) {
+    await releasePidLock(froggHome, { ownerPid: process.pid });
+    if (error instanceof SessionStoreError) {
       process.stderr.write(`${error.message}\n`);
       process.exit(1);
       return;
@@ -147,6 +189,7 @@ async function main(): Promise<void> {
     }
     lockReleased = true;
     stopLockHeartbeat();
+    sessionStore.release();
     await releasePidLock(froggHome, {
       ownerPid: process.pid,
     });
@@ -170,6 +213,7 @@ async function main(): Promise<void> {
           ],
           env: {
             ...workerEnv,
+            ...(useSystemCa ? { NODE_USE_SYSTEM_CA: "1" } : {}),
             ELECTRON_RUN_AS_NODE: "1",
           },
         })

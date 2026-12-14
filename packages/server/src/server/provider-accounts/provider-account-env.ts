@@ -154,6 +154,12 @@ export function resolveAgentProviderAccountEnv(
   }
 
   const account = store.findAccount(accountId);
+  if (!account && parseProviderAccountDefaultId(accountId) === provider) {
+    // The provider's implicit default account (`default:claude`) names the
+    // primary config dir even when nothing has been stored about it. Falling
+    // through to the active account would launch on another sign-in entirely.
+    return resolveAgentProviderAccountEnv(store, provider, null);
+  }
   if (!account || account.provider !== provider) {
     // Deleted (or foreign-provider) account: fall back to default resolution.
     return {

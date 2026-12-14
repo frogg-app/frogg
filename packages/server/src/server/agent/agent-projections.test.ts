@@ -211,6 +211,26 @@ describe("toStoredAgentRecord", () => {
     });
   });
 
+  // COMPAT(agentUsageTotals): added in v1.6.10.
+  it("keeps session usage totals and cache writes across a restart", () => {
+    const usageTotals = {
+      turns: 2,
+      inputTokens: 61_000,
+      cachedInputTokens: 44_500,
+      cacheCreationInputTokens: 15_000,
+      outputTokens: 100,
+    };
+    const agent = createManagedAgent({
+      lastUsage: { inputTokens: 30_000, cacheCreationInputTokens: 15_000 },
+      usageTotals,
+    });
+
+    const record = toStoredAgentRecord(agent);
+    const payload = buildStoredAgentPayload(parseStoredAgentRecord(record), ["claude"]);
+    expect(payload.usageTotals).toEqual(usageTotals);
+    expect(payload.lastUsage?.cacheCreationInputTokens).toBe(15_000);
+  });
+
   // COMPAT(lastUsageAt): added in v1.5.44.
   it("keeps when usage was last reported across a restart, independent of updatedAt", () => {
     const agent = createManagedAgent({
@@ -225,6 +245,21 @@ describe("toStoredAgentRecord", () => {
 
     const payload = buildStoredAgentPayload(parseStoredAgentRecord(record), ["claude"]);
     expect(payload.lastUsageAt).toBe("2026-09-24T10:00:00.000Z");
+  });
+
+  // COMPAT(sessionNotices): added in v1.6.11.
+  it("projects active session notices onto the snapshot and omits them when empty", () => {
+    const agent = createManagedAgent();
+    expect(toAgentPayload(agent).sessionNotices).toBeUndefined();
+    const notice = {
+      type: "session_notice" as const,
+      id: "mcp_unavailable:needs-auth:plugin:jira:atlassian",
+      severity: "warning" as const,
+      kind: "mcp_unavailable" as const,
+      items: [{ server: "plugin:jira:atlassian", issue: "needs-auth" as const }],
+    };
+    agent.sessionNotices = new Map([[notice.id, notice]]);
+    expect(toAgentPayload(agent).sessionNotices).toEqual([notice]);
   });
 
   it("falls back to config mode when current mode is null and handles null title", () => {

@@ -111,7 +111,7 @@ import {
   BrowserAutomationHostCapabilitySchema,
   type BrowserAutomationHostCapability,
 } from "@frogg/protocol/browser-automation/capabilities";
-import type { BrowserToolsBroker } from "./browser-tools/broker.js";
+import type { BrowserToolsAgentBridge } from "./browser-tools/agent-bridge.js";
 import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
 import {
@@ -620,7 +620,12 @@ function serverInfoDevice(
 }
 
 function toCompanionCapability(companion: CompanionRuntime | undefined): ServerCapabilityState {
-  return companion?.capability ?? { enabled: false, reason: COMPANION_DISABLED_MESSAGE };
+  return (
+    companion?.capability ?? {
+      enabled: false,
+      reason: COMPANION_DISABLED_MESSAGE,
+    }
+  );
 }
 
 export class VoiceAssistantWebSocketServer {
@@ -689,7 +694,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly providerUpdatePreferences: ProviderUpdatePreferencesStore;
   private readonly providerAutoUpdater: ProviderAutoUpdater;
   private unsubscribeTerminalActivity: (() => void) | null = null;
-  private readonly browserToolsBroker: BrowserToolsBroker | null;
+  private readonly browserToolsAgentBridge: BrowserToolsAgentBridge | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly auth: DaemonAuthConfig | undefined;
   private deviceAccess: DeviceAccessService | null = null;
@@ -745,7 +750,7 @@ export class VoiceAssistantWebSocketServer {
     providerSnapshotManager?: ProviderSnapshotManager,
     daemonRuntimeConfig?: DaemonRuntimeConfig,
     serviceProxyPublicBaseUrl?: string | null,
-    browserToolsBroker?: BrowserToolsBroker | null,
+    browserToolsAgentBridge?: BrowserToolsAgentBridge | null,
     hubRelationships?: HubRelationshipManagement | null,
     workspaceSetupRuntime: WorkspaceSetupRuntime = new WorkspaceSetupRuntime(),
     workspaceLabelService?: WorkspaceLabelService,
@@ -765,7 +770,7 @@ export class VoiceAssistantWebSocketServer {
     }
     this.daemonVersion = daemonVersion.trim();
     this.daemonRuntimeConfig = daemonRuntimeConfig;
-    this.browserToolsBroker = browserToolsBroker ?? null;
+    this.browserToolsAgentBridge = browserToolsAgentBridge ?? null;
     this.hubRelationships = hubRelationships ?? null;
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
@@ -841,7 +846,9 @@ export class VoiceAssistantWebSocketServer {
       logger: this.logger,
     });
 
-    this.providerUpdateService = new ProviderUpdateService({ logger: this.logger });
+    this.providerUpdateService = new ProviderUpdateService({
+      logger: this.logger,
+    });
     this.providerUpdatePreferences = new ProviderUpdatePreferencesStore(this.froggHome);
     this.providerAutoUpdater = new ProviderAutoUpdater({
       logger: this.logger,
@@ -962,7 +969,11 @@ export class VoiceAssistantWebSocketServer {
 
   // Main-loop stall visibility: terminal frames and agent traffic share one event
   // loop, so delay percentiles here are the ground truth for "the daemon is busy".
-  private snapshotEventLoopDelay(): { p50Ms: number; p99Ms: number; maxMs: number } | null {
+  private snapshotEventLoopDelay(): {
+    p50Ms: number;
+    p99Ms: number;
+    maxMs: number;
+  } | null {
     const monitor = this.eventLoopDelayMonitor;
     if (!monitor) {
       return null;
@@ -1031,7 +1042,11 @@ export class VoiceAssistantWebSocketServer {
       const requestMetadata = extractSocketRequestMetadata(request);
       const reason = describeAuthCloseReason(decision.reason);
       this.logger.warn(
-        { ...requestMetadata, hasToken: token !== null, reason: decision.reason },
+        {
+          ...requestMetadata,
+          hasToken: token !== null,
+          reason: decision.reason,
+        },
         "Rejected WebSocket connection without valid daemon credentials",
       );
       ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, reason);
@@ -1084,7 +1099,10 @@ export class VoiceAssistantWebSocketServer {
 
   public publishSpeechReadiness(readiness: SpeechReadinessSnapshot | null): void {
     this.updateServerCapabilities(
-      buildServerCapabilities({ readiness, companion: this.companionCapability }),
+      buildServerCapabilities({
+        readiness,
+        companion: this.companionCapability,
+      }),
     );
   }
 
@@ -1275,7 +1293,11 @@ export class VoiceAssistantWebSocketServer {
     for (const pending of this.pendingConnections.values()) {
       const device = pending.admission.device;
       if (device?.id === credentialId) {
-        pending.admission = { ...pending.admission, role, device: { ...device, role } };
+        pending.admission = {
+          ...pending.admission,
+          role,
+          device: { ...device, role },
+        };
       }
     }
     const connections = new Set([
@@ -1660,7 +1682,11 @@ export class VoiceAssistantWebSocketServer {
       connectionLogger,
       sockets: new Set([ws]),
     };
-    connection = { ...base, lifecycle: "reconnectable", externalDisconnectCleanupTimeout: null };
+    connection = {
+      ...base,
+      lifecycle: "reconnectable",
+      externalDisconnectCleanupTimeout: null,
+    };
     session.updateClientCapabilities(clientCapabilities, ws);
     return connection;
   }
@@ -1681,7 +1707,9 @@ export class VoiceAssistantWebSocketServer {
       localityTrusted: options.localityTrusted,
       isDaemonClaimed: () => this.auth?.access?.isClaimed() ?? false,
       deviceRoles: this.deviceRoleStore
-        ? { setRole: (credentialId, role) => this.setCredentialRole(credentialId, role) }
+        ? {
+            setRole: (credentialId, role) => this.setCredentialRole(credentialId, role),
+          }
         : undefined,
       onMessage: options.onMessage,
       onMessageToSource: options.onMessageToSource,
@@ -2101,12 +2129,20 @@ export class VoiceAssistantWebSocketServer {
         ...this.deviceRoleFeatures(session),
         // COMPAT(chats): added in v1.5.57, remove gate after 2027-09-26.
         chats: true,
+        // COMPAT(sessionNotices): added in v1.6.11, remove gate after 2027-11-23.
+        sessionNotices: true,
+        // COMPAT(sessionReferenceResolve): added in v1.6.11, remove gate after 2027-12-07.
+        sessionReferenceResolve: true,
         // COMPAT(securityPosture): added in v1.6.0, remove gate after 2027-09-24.
         ...this.securityPostureFeature(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
+        // COMPAT(reloadWhenIdle): added in v1.6.11, remove gate after 2027-11-03.
+        reloadWhenIdle: true,
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.
         ciJobLogs: true,
+        // COMPAT(ciLocalRuns): added in v1.6.10, remove gate after 2027-10-02.
+        ciLocalRuns: true,
         // COMPAT(hostResources): added in v1.6.0, remove gate after 2027-09-26.
         ...this.hostResourcesFeature(),
         // COMPAT(skillsManagement): added in v1.6.6, remove gate after 2027-09-27.
@@ -2128,6 +2164,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.providerAccountsEnabled ? { providerAccountSetEnabled: true } : {}),
         // COMPAT(providerAccountPreferences): added in v1.5.6, remove after 2027-09-19.
         ...(this.providerAccountsEnabled ? { providerAccountPreferences: true } : {}),
+        // COMPAT(providerAccountInlineLogin): added in v1.6.9, remove after 2027-10-26.
+        ...(this.providerAccountsEnabled ? { providerAccountInlineLogin: true } : {}),
         providerUpdates: true,
         // COMPAT(agentProviderAccountTransfer): added in v1.5.7, remove after 2027-09-19.
         // Rides the same manifest gate as the accounts themselves. Whether the
@@ -2136,6 +2174,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.providerAccountsEnabled ? { agentProviderAccountTransfer: true } : {}),
         // COMPAT(agentCleanCut): added in v1.6.2, remove after 2027-09-27.
         agentCleanCut: true,
+        // COMPAT(agentCleanCutSummariser): added in v1.6.9, remove after 2027-10-26.
+        agentCleanCutSummariser: true,
         // COMPAT(plugins): added in v1.6.2, remove gate after 2027-09-27.
         ...this.pluginFeatureFlags(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
@@ -2144,12 +2184,19 @@ export class VoiceAssistantWebSocketServer {
         betaChannelManagement: this.supportsBetaChannelManagement(),
         // COMPAT(daemonChannelControl): added in v1.6.7, remove after 2027-09-29.
         ...(this.daemonRuntimeConfig?.devDaemon
-          ? { daemonChannelControl: true, devDaemonRebuild: true }
+          ? // COMPAT(devDaemonPairingCode): added in v1.6.9, remove after 2027-09-30.
+            {
+              daemonChannelControl: true,
+              devDaemonRebuild: true,
+              devDaemonPairingCode: true,
+            }
           : {}),
         // COMPAT(webUiControl): added in v1.6.7, remove after 2027-09-29.
         ...(this.daemonRuntimeConfig?.webUi ? { webUiControl: true } : {}),
         // COMPAT(projectTodos): added in v1.6.5, remove after 2027-09-27.
         projectTodos: this.projectTodoService !== null,
+        // COMPAT(agentForkTimelineSeed): added in v1.6.9-beta.13, remove after 2026-12-26.
+        agentForkTimelineSeed: true,
         // COMPAT(workspaceCreatedAt): added in v1.1.0, remove after 2027-03-14.
         workspaceCreatedAt: true,
         // COMPAT(spokenNotifications): added in v0.1.14, remove gate after 2027-09-03.
@@ -2204,6 +2251,8 @@ export class VoiceAssistantWebSocketServer {
         rewind: true,
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: true,
+        // COMPAT(agentTimelineSearch): added in v1.6.10, remove gate after 2027-10-26.
+        agentTimelineSearch: true,
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
         agentHistorySearch: true,
         // COMPAT(checkoutRefresh): added in v0.1.86, remove gate after 2026-11-29.
@@ -2212,6 +2261,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceMultiplicity: true,
         // COMPAT(projectRemove): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectRemove: true,
+        // COMPAT(projectDelete): added in v1.6.11, remove gate after 2027-11-20.
+        projectDelete: true,
         // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectAdd: true,
         projectImport: true,
@@ -2229,6 +2280,8 @@ export class VoiceAssistantWebSocketServer {
         providerUsageAccountScoped: true,
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: true,
+        // COMPAT(agentMarkUnread): added in v1.6.10.
+        agentMarkUnread: true,
         // COMPAT(agentThinkingUpdate): added in v0.2.4, remove gate after 2027-01-28.
         agentThinkingUpdate: true,
         // COMPAT(daemonDiagnostics): added in v0.1.100, remove gate after 2026-12-25 once daemon floor >= v0.1.100.
@@ -2246,6 +2299,30 @@ export class VoiceAssistantWebSocketServer {
         agentForkContext: true,
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
         agentForkContextCursor: true,
+        // COMPAT(agentBranch): added in v1.6.10, remove gate after 2027-10-26.
+        agentBranch: true,
+        // COMPAT(agentBranchLaunch): added in v1.6.10, remove gate after 2027-11-10.
+        agentBranchLaunch: true,
+        // COMPAT(agentCreateDetached): added in v1.6.10, remove gate after 2027-11-12.
+        agentCreateDetached: true,
+        // COMPAT(agentGroups): added in v1.6.10, remove gate after 2027-11-12.
+        agentGroups: true,
+        // COMPAT(agentMessageSender): added in v1.6.10, remove gate after 2027-10-26.
+        agentMessageSender: true,
+        // COMPAT(agentMessageDelivery): added in v1.6.10, remove gate after 2027-12-03.
+        agentMessageDelivery: true,
+        // COMPAT(agentDelete): added in v1.6.11, remove gate after 2027-11-10.
+        agentDelete: true,
+        // COMPAT(agentDeleteBranches): added in v1.6.11, remove gate after 2027-11-18.
+        agentDeleteBranches: true,
+        // COMPAT(agentSessionData): added in v1.6.11, remove gate after 2027-11-17.
+        agentSessionData: true,
+        // COMPAT(workspaceDelete): added in v1.6.11, remove gate after 2027-11-10.
+        workspaceDelete: true,
+        // COMPAT(workspaceArchiveInspect): added in v1.6.11, remove gate after 2027-11-20.
+        workspaceArchiveInspect: true,
+        // COMPAT(uploadDraftClaims): added in v1.6.11, remove gate after 2027-11-12.
+        uploadDraftClaims: true,
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: true,
         // COMPAT(workspacePinning): added in v0.1.107, remove gate after 2027-01-12.
@@ -2258,6 +2335,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceGithubRepositorySearch: true,
         // COMPAT(projectCreateDirectory): added in v0.1.108, remove gate after 2027-01-15.
         projectCreateDirectory: true,
+        // COMPAT(projectCreateFolder): added in v1.6.10, remove after 2027-06-07.
+        projectCreateFolder: true,
         // COMPAT(commitsList): added in v0.1.110, remove gate after 2027-01-16.
         commitsList: true,
         // COMPAT(commitBaseClassification): added in v0.2.0, remove gate after 2027-01-23.
@@ -2410,6 +2489,8 @@ export class VoiceAssistantWebSocketServer {
 
     if (connection.sockets.size === 0) {
       this.unregisterBrowserToolsClient(connection);
+      // No socket is left to answer a held send, so its message must not arrive later.
+      connection.session.abandonPendingDeliveries();
       this.incrementRuntimeCounter("sessionDisconnectedWaitingReconnect");
       if (connection.externalDisconnectCleanupTimeout) {
         clearTimeout(connection.externalDisconnectCleanupTimeout);
@@ -2483,7 +2564,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private syncBrowserToolsClientRegistration(connection: SessionConnection): void {
-    if (!this.browserToolsBroker) {
+    if (!this.browserToolsAgentBridge) {
       return;
     }
     const registrationKey = connection.sessionKey;
@@ -2506,7 +2587,7 @@ export class VoiceAssistantWebSocketServer {
       existing.unregister();
     }
 
-    const unregister = this.browserToolsBroker.registerClient({
+    const unregister = this.browserToolsAgentBridge.registerClient({
       id: connection.principalId === "owner" ? connection.clientId : registrationKey,
       hostKind: browserHostCapability.hostKind,
       supportedCommands: browserHostCapability.supportedCommands,
@@ -2754,7 +2835,12 @@ export class VoiceAssistantWebSocketServer {
 
       if (message.type === "session") {
         void this.dispatchSessionMessage(ws, activeConnection, message).catch((error: unknown) => {
-          this.handleRawMessageError({ ws, data, error, log: activeConnection.connectionLogger });
+          this.handleRawMessageError({
+            ws,
+            data,
+            error,
+            log: activeConnection.connectionLogger,
+          });
         });
       }
     } catch (error) {
@@ -2790,7 +2876,9 @@ export class VoiceAssistantWebSocketServer {
         await activeConnection.session.handleMessage(message.message, ws);
         return;
       }
-      this.browserToolsBroker?.receiveResponse(message.message as BrowserAutomationExecuteResponse);
+      this.browserToolsAgentBridge?.receiveResponse(
+        message.message as BrowserAutomationExecuteResponse,
+      );
       return;
     }
 

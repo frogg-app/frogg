@@ -15,6 +15,7 @@ import {
   findEnabledHomeModeProviders,
   findEnabledUnverifiedProviders,
 } from "@frogg/protocol/provider-accounts";
+import { installManagedProviderPath } from "../executable-resolution/managed-providers.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { describePortHolder, findPortHolder, isAddressInUse } from "./port-holder.js";
 
@@ -153,6 +154,9 @@ function bootstrapFromEnvironment(): BootstrapResult {
   try {
     normalizeBrandEnvironment(brand, process.env);
     const froggHome = resolveFroggHome();
+    // Provider CLIs installed into the daemon-owned prefix, and their `env node`
+    // shims, must run whatever PATH the service manager started us with.
+    installManagedProviderPath(process.env);
     const config = loadConfig(froggHome, { cli: parseDaemonCliOverrides(process.argv.slice(2)) });
     const logger = createRootLogger({ log: config.log }, { froggHome, file: false });
     warnOnLegacyAccountProviders(config, logger);

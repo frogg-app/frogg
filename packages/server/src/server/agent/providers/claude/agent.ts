@@ -1,5 +1,14 @@
 import { daemonHostname } from "../../../daemon-hostname.js";
+import { scanTextStores } from "../../../file-upload/upload-mention-scan.js";
 import { TranscriptFollower, TurnLease } from "./linked-transcript.js";
+import {
+  buildMcpIssueNotices,
+  classifyMcpStatus,
+  formatMcpIssuesNotice,
+  hasPendingMcpServers,
+  readMcpServerEntries,
+  type ClaudeMcpServerEntry,
+} from "./mcp-status.js";
 import type { ChildProcess } from "node:child_process";
 import type { SkillLaunchPolicy } from "../../../skills/catalog.js";
 import { randomUUID } from "node:crypto";
@@ -31,8 +40,11 @@ import {
 import {
   mapTaskNotificationSystemRecordToToolCall,
   mapTaskNotificationUserContentToToolCall,
+  readTaskNotificationIdsFromHistoryRecord,
+  readTaskNotificationIdsFromUserContent,
   readTaskNotificationToolUseIdFromHistoryRecord,
 } from "./task-notification-tool-call.js";
+import { mapPeerMessageUserContentToToolCall } from "./peer-message-tool-call.js";
 import {
   fetchClaudeModels,
   normalizeClaudeRuntimeModelId,
@@ -99,6 +111,8 @@ import {
   renderProviderImageOutputAsAssistantMarkdown,
   type ProviderImageOutput,
 } from "../provider-image-output.js";
+import { persistPromptImages } from "../../prompt-image-store.js";
+import { BackgroundShellTracker } from "./background-shell-tracker.js";
 
 import {
   getAgentStreamEventTurnId,
@@ -116,6 +130,12 @@ import {
   type AgentPermissionResponse,
   type AgentPermissionUpdate,
   type AgentPersistenceHandle,
+  type DeleteNativeSessionInput,
+  type ListNativeSessionFilesInput,
+  type NativeSessionFile,
+  type DeleteNativeSessionResult,
+  type NativeUploadScanInput,
+  type NativeUploadScanResult,
   type RelocateNativeSessionInput,
   type AgentProviderNotice,
   type AgentPromptInput,
@@ -128,6 +148,7 @@ import {
   type SteerResult,
   type AgentStreamEvent,
   type UsageLimitSignal,
+  type AgentMessageFailure,
   type AgentTimelineItem,
   type AgentUsage,
   type AgentRuntimeInfo,
@@ -140,9 +161,15 @@ import {
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
+  type UserMessageImage,
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
-import { runProviderRefreshActivity } from "../../provider-refresh-deadline.js";
+import {
+  raceProviderRefreshAbort,
+  runProviderRefreshActivity,
+} from "../../provider-refresh-deadline.js";
+import { CachedAsyncValue } from "../cached-async-value.js";
+
 import {
   checkProviderLaunchAvailable,
   createProviderEnv,
@@ -161,6 +188,13 @@ import {
   buildClaudeChatOptions,
   resolveClaudeChatPermission,
 } from "./chat-options.js";
+
+/** Assistant `error` values that mean the account's sign-in was refused. */
+const CLAUDE_ACCOUNT_AUTH_ERRORS: ReadonlySet<string> = new Set([
+  "authentication_failed",
+  "oauth_org_not_allowed",
+  "account_on_hold",
+]);
 
 const fsPromises = promises;
 const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [
@@ -316,6 +350,12 @@ interface PersistedTimelineEntry {
 interface ClaudeRewindTurnAnchor {
   userMessageId: string;
   assistantMessageId: string | null;
+  /**
+   * The transcript entry immediately before this prompt — the fork cut that removes this
+   * prompt while keeping everything before it, whatever kind of entry that is (assistant
+   * reply, error reply, command output, compact summary). Null for the first prompt.
+   */
+  cutUuid: string | null;
 }
 
 type ClaudeConversationRewindTarget =
@@ -803,6 +843,25 @@ function collectClaudeTextContentParts(content: unknown): string[] {
 function isClaudeTranscriptNoiseContent(content: unknown): boolean {
   const parts = collectClaudeTextContentParts(content);
   return parts.length > 0 && parts.every((part) => isClaudeTranscriptNoiseText(part));
+}
+
+/** The base64 image blocks a user prompt carried (top level only, not inside tool results). */
+export function extractUserMessageImages(
+  content: unknown,
+): Array<{ data: string; mimeType: string }> {
+  if (!Array.isArray(content)) {
+    return [];
+  }
+  return content.flatMap((block) => {
+    const image = toBase64ImageOutput(block);
+    return image?.data ? [{ data: image.data, mimeType: image.mimeType ?? "image/png" }] : [];
+  });
+}
+
+/** Stores a user prompt's image blocks durably and returns them as timeline references. */
+function userMessageImagesField(content: unknown): { images?: UserMessageImage[] } {
+  const images = persistPromptImages(extractUserMessageImages(content));
+  return images.length > 0 ? { images } : {};
 }
 
 export function extractUserMessageText(content: unknown): string | null {
@@ -1467,6 +1526,26 @@ function isSyntheticHistoryUserEntry(entry: Record<string, unknown>): boolean {
   return isSyntheticUserEntry(entry) && !isToolResultUserEntry(entry);
 }
 
+/**
+ * Whether a user transcript record is a prompt the GUI shows a rewind control on. Compact
+ * summaries, command stdout and interrupt placeholders are user-typed entries in the
+ * transcript but never get an assistant reply, so counting them as turns leaves rewind
+ * anchors that block every rewind targeting the prompt after them.
+ */
+function isRewindablePromptUserRecord(record: Record<string, unknown>): boolean {
+  if (isSyntheticUserEntry(record) || isToolResultUserEntry(record)) {
+    return false;
+  }
+  if (record.isCompactSummary === true) {
+    return false;
+  }
+  const content = toObjectRecord(record.message)?.content;
+  if (typeof content === "string") {
+    return !isClaudeTranscriptNoiseText(content);
+  }
+  return !isClaudeTranscriptNoiseContent(content);
+}
+
 function firstTrimmedString(sources: readonly unknown[]): string | null {
   for (const source of sources) {
     const value = readTrimmedString(source);
@@ -1475,6 +1554,28 @@ function firstTrimmedString(sources: readonly unknown[]): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Failure carried by an assistant record the CLI flagged as an error reply — live SDK
+ * messages carry `error`; persisted transcript entries carry `error` and `isApiErrorMessage`.
+ */
+function readClaudeMessageFailure(record: Record<string, unknown>): AgentMessageFailure | null {
+  const code = readTrimmedString(record.error);
+  if (!code) {
+    return record.isApiErrorMessage === true ? { kind: "turn", code: "api_error" } : null;
+  }
+  return { kind: CLAUDE_ACCOUNT_AUTH_ERRORS.has(code) ? "auth" : "turn", code };
+}
+
+function stampAssistantFailure(
+  items: AgentTimelineItem[],
+  failure: AgentMessageFailure | null,
+): AgentTimelineItem[] {
+  if (!failure) {
+    return items;
+  }
+  return items.map((item) => (item.type === "assistant_message" ? { ...item, failure } : item));
 }
 
 function readTranscriptUuid(message: SDKMessage): string | null {
@@ -1523,6 +1624,9 @@ export function readEventIdentifiers(message: SDKMessage): EventIdentifiers {
   };
 }
 
+const CLAUDE_MODEL_CATALOG_TTL_MS = 10 * 60_000;
+const CLAUDE_AVAILABILITY_TTL_MS = 60_000;
+
 export class ClaudeAgentClient implements AgentClient {
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
@@ -1533,6 +1637,10 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly resolveBinary: () => Promise<string>;
   private readonly configDir?: string;
+  // One daemon per machine: the CLI's model list is global, so fetch it once and
+  // reuse it for every cwd, refreshing in the background when it gets old.
+  private readonly modelCatalogCache: CachedAsyncValue<AgentModelDefinition[]>;
+  private readonly availabilityCache: CachedAsyncValue<boolean>;
 
   constructor(options: ClaudeAgentClientOptions) {
     this.defaults = options.defaults;
@@ -1541,6 +1649,15 @@ export class ClaudeAgentClient implements AgentClient {
     this.queryFactory = options.queryFactory;
     this.resolveBinary = options.resolveBinary ?? (() => resolveClaudeBinary(this.runtimeSettings));
     this.configDir = options.configDir;
+    this.modelCatalogCache = new CachedAsyncValue(() => this.loadModelCatalog(), {
+      ttlMs: CLAUDE_MODEL_CATALOG_TTL_MS,
+      staleWhileRevalidate: true,
+      onBackgroundError: (error) =>
+        this.logger.warn({ err: error }, "Background Claude model catalog refresh failed"),
+    });
+    this.availabilityCache = new CachedAsyncValue(() => this.probeAvailability(), {
+      ttlMs: CLAUDE_AVAILABILITY_TTL_MS,
+    });
   }
 
   resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
@@ -1596,25 +1713,17 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async fetchCatalog(
-    _options: FetchCatalogOptions,
+    options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
-    // Claude exposes a global catalog here; cwd/force are intentionally irrelevant.
+    // Claude exposes a global catalog here; cwd is intentionally irrelevant.
     // The installed CLI is the only source: it reports the models it accepts and
     // what each one supports, so nothing about this list is maintained in-repo.
-    const binaryPath = await this.resolveBinary().catch((error: unknown) => {
-      this.logger.debug({ err: error }, "Claude binary not resolved for the model catalog");
-      return undefined;
-    });
     const models = await runProviderRefreshActivity(context, "models", () =>
-      fetchClaudeModels({
-        logger: this.logger,
-        ...(binaryPath ? { binaryPath } : {}),
-        ...(this.configDir ? { configDir: this.configDir } : {}),
-        ...(this.runtimeSettings ? { runtimeSettings: this.runtimeSettings } : {}),
-        ...(this.queryFactory ? { queryFactory: this.queryFactory } : {}),
-        ...(context?.signal ? { signal: context.signal } : {}),
-      }),
+      raceProviderRefreshAbort(
+        context?.signal,
+        this.modelCatalogCache.get({ force: options.force }),
+      ),
     );
     const modeCatalog = claudeModeCatalog(
       createProviderEnv({
@@ -1719,6 +1828,130 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   /**
+   * Deletes everything Claude Code keeps for the conversation, in the agent's
+   * own account and in every other account an account transfer may have copied
+   * it to:
+   * - the `<sessionId>.jsonl` transcript and the `<sessionId>/` directory
+   *   beside it (that session's subagent transcripts), as the SDK's
+   *   `deleteSession` removes;
+   * - `file-history/<sessionId>/`, the file snapshots its edits made;
+   * - `session-env/<sessionId>/`, its saved environment.
+   * Nothing keyed by anything but this session id is touched.
+   *
+   * The SDK function is not called because it only searches the daemon's own
+   * `CLAUDE_CONFIG_DIR`. The transcript must be in the agent's own account;
+   * another account's folder that no longer exists is reported, since a copy
+   * there could not be checked.
+   */
+  async deleteNativeSession(input: DeleteNativeSessionInput): Promise<DeleteNativeSessionResult> {
+    const sessionId = input.handle.nativeHandle ?? input.handle.sessionId;
+    if (!sessionId || !UUID_PATTERN.test(sessionId)) {
+      throw new Error(`Refusing to delete Claude session with invalid id "${sessionId}".`);
+    }
+    const configDir =
+      input.configDir ??
+      createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings })
+        .CLAUDE_CONFIG_DIR ??
+      path.join(os.homedir(), ".claude");
+    const transcript = this.findTranscript(input.cwd, sessionId, configDir);
+    if (!transcript) {
+      throw new Error(`No Claude transcript for session ${sessionId} under ${configDir}.`);
+    }
+    await this.removeSessionFiles(transcript, configDir, sessionId);
+
+    const gaps: string[] = [];
+    for (const otherDir of input.otherConfigDirs ?? []) {
+      if (path.resolve(otherDir) === path.resolve(configDir)) continue;
+      if (!fs.existsSync(otherDir)) {
+        gaps.push(
+          `Claude account folder ${otherDir} is missing, so a copy of this conversation there could not be checked.`,
+        );
+        continue;
+      }
+      const copy = this.findTranscript(input.cwd, sessionId, otherDir);
+      await this.removeSessionFiles(copy, otherDir, sessionId);
+    }
+    return { gaps };
+  }
+
+  /** What {@link deleteNativeSession} would remove, in the same accounts, where it exists. */
+  async listNativeSessionFiles(input: ListNativeSessionFilesInput): Promise<NativeSessionFile[]> {
+    const sessionId = input.handle.nativeHandle ?? input.handle.sessionId;
+    if (!sessionId || !UUID_PATTERN.test(sessionId)) return [];
+    const configDir = input.configDir ?? this.defaultConfigDir();
+    const configDirs = [
+      ...new Set([configDir, ...(input.otherConfigDirs ?? [])].map((dir) => path.resolve(dir))),
+    ];
+    const files: NativeSessionFile[] = [];
+    for (const dir of configDirs) {
+      const transcript = this.findTranscript(input.cwd, sessionId, dir);
+      const candidates: NativeSessionFile[] = [
+        ...(transcript
+          ? [
+              { path: transcript, label: "transcript" },
+              { path: path.join(path.dirname(transcript), sessionId), label: "subagents" },
+            ]
+          : []),
+        { path: path.join(dir, "file-history", sessionId), label: "file-history" },
+        { path: path.join(dir, "session-env", sessionId), label: "session-env" },
+      ];
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate.path)) files.push(candidate);
+      }
+    }
+    return files;
+  }
+
+  defaultConfigDir(): string {
+    return (
+      createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings })
+        .CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude")
+    );
+  }
+
+  /**
+   * Finds the upload ids in every Claude transcript under each account's `projects/`,
+   * subagent transcripts included, which belong to the session whose folder holds them.
+   */
+  async scanNativeSessionsForUploads(
+    input: NativeUploadScanInput,
+  ): Promise<NativeUploadScanResult> {
+    const defaultDir = this.defaultConfigDir();
+    const configDirs = [
+      ...new Set([defaultDir, ...input.configDirs].map((dir) => path.resolve(dir))),
+    ];
+    return scanTextStores(input.uploadIds, [
+      {
+        roots: configDirs.map((dir) => path.join(dir, "projects")),
+        classify: () => "scan",
+        sessionIdOf: (relativePath) => {
+          // <encoded cwd>/<session>.jsonl, or <encoded cwd>/<session>/subagents/...
+          const [, second] = relativePath.split(path.sep);
+          const candidate = second?.endsWith(".jsonl") ? second.slice(0, -".jsonl".length) : second;
+          return candidate && UUID_PATTERN.test(candidate) ? candidate : null;
+        },
+      },
+    ]);
+  }
+
+  private async removeSessionFiles(
+    transcript: string | null,
+    configDir: string,
+    sessionId: string,
+  ): Promise<void> {
+    if (transcript) {
+      await promises.rm(transcript, { force: true });
+      await promises.rm(path.join(path.dirname(transcript), sessionId), {
+        recursive: true,
+        force: true,
+      });
+    }
+    for (const store of ["file-history", "session-env"]) {
+      await promises.rm(path.join(configDir, store, sessionId), { recursive: true, force: true });
+    }
+  }
+
+  /**
    * The transcript's path inside one config directory, or null when it is not
    * there. A worktree reached through a symlink encodes under its real path, so
    * both spellings are tried — the same pair `resolveHistoryPath` uses.
@@ -1741,7 +1974,27 @@ export class ClaudeAgentClient implements AgentClient {
     return null;
   }
 
-  async isAvailable(): Promise<boolean> {
+  private async loadModelCatalog(): Promise<AgentModelDefinition[]> {
+    const binaryPath = await this.resolveBinary().catch((error: unknown) => {
+      this.logger.debug({ err: error }, "Claude binary not resolved for the model catalog");
+      return undefined;
+    });
+    // Shared by every caller, so it is not tied to any one caller's abort signal;
+    // fetchClaudeModels enforces its own timeout.
+    return fetchClaudeModels({
+      logger: this.logger,
+      ...(binaryPath ? { binaryPath } : {}),
+      ...(this.configDir ? { configDir: this.configDir } : {}),
+      ...(this.runtimeSettings ? { runtimeSettings: this.runtimeSettings } : {}),
+      ...(this.queryFactory ? { queryFactory: this.queryFactory } : {}),
+    });
+  }
+
+  async isAvailable(_signal?: AbortSignal, options?: { force?: boolean }): Promise<boolean> {
+    return this.availabilityCache.get({ force: options?.force });
+  }
+
+  private async probeAvailability(): Promise<boolean> {
     const launch = await resolveProviderLaunch({
       commandConfig: this.runtimeSettings?.command,
       defaultBinary: "claude",
@@ -2068,6 +2321,7 @@ class ClaudeContextUsageState {
         inputTokens:
           message.usage.input_tokens + (message.usage.cache_creation_input_tokens ?? 0) + cacheRead,
         cachedInputTokens: message.usage.cache_read_input_tokens,
+        cacheCreationInputTokens: message.usage.cache_creation_input_tokens ?? undefined,
         outputTokens: message.usage.output_tokens,
         totalCostUsd: message.total_cost_usd,
       };
@@ -2155,6 +2409,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly resolveBinary: () => Promise<string>;
   private query: Query | null = null;
+  private readonly reportedMcpIssues = new Set<string>();
   private childProcess: ChildProcess | null = null;
   private input: AsyncMessageInput<SDKUserMessage> | null = null;
   /** The exact SDK query/input pair that owns the current foreground turn. */
@@ -2182,6 +2437,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
+  private readonly backgroundShells = new BackgroundShellTracker();
   private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
     getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
     readWorkflowResult: readClaudeWorkflowResultFile,
@@ -2204,6 +2460,7 @@ class ClaudeAgentSession implements AgentSession {
     isDescriptorOwnedElsewhere: () => this.taskProtocolSource.isActive,
     needsSyntheticParentToolCard: (toolUseId) =>
       this.taskProtocolSource.needsSyntheticParentToolCard(toolUseId),
+    outlivesTurn: (toolUseId) => this.taskProtocolSource.isRunningInBackground(toolUseId),
   });
   private persistedHistory: PersistedTimelineEntry[] = [];
   private persistedProviderSubagentEvents: Extract<
@@ -2225,10 +2482,14 @@ class ClaudeAgentSession implements AgentSession {
   private activeTurnHasAssistantText = false;
   /** Set by a rejected `rate_limit_event`; carried onto the turn's terminal event. */
   private pendingUsageLimit: UsageLimitSignal | null = null;
+  /** Set by an assistant message the CLI marked as an account sign-in error. */
+  private pendingAccountError: "auth_failed" | null = null;
   private readonly contextUsage: ClaudeContextUsageState;
   private userMessageIds: string[] = [];
   private readonly emittedUserMessageIds = new Set<string>();
   private readonly rewindTurnAnchors: ClaudeRewindTurnAnchor[] = [];
+  /** Uuid of the latest main-chain transcript entry observed, live or during rehydration. */
+  private lastRewindCutUuid: string | null = null;
   private pendingFreshSessionId: string | null = null;
   private recentStderr = "";
   private closed = false;
@@ -2824,6 +3085,10 @@ class ClaudeAgentSession implements AgentSession {
     return this.persistence;
   }
 
+  getTranscriptPath(): string | null {
+    return this.claudeSessionId ? this.resolveHistoryPath(this.claudeSessionId) : null;
+  }
+
   async close(): Promise<void> {
     this.logger.trace(
       {
@@ -2939,6 +3204,35 @@ class ClaudeAgentSession implements AgentSession {
         this.rebindConversationSession(sessionId);
       },
     });
+  }
+
+  async forkConversation(input: {
+    beforeMessageId: string | null;
+    title: string | null;
+  }): Promise<AgentPersistenceHandle> {
+    if (!this.claudeSessionId) {
+      throw new Error("Claude session is not ready to branch");
+    }
+    let upToMessageId: string | undefined;
+    if (input.beforeMessageId !== null) {
+      const target = this.resolveConversationRewindTarget(input.beforeMessageId);
+      if (target.kind === "fresh-session") {
+        throw new Error("Cannot branch before the first message");
+      }
+      upToMessageId = target.messageId;
+    }
+    // Claude Code names a fork "<title> (fork)"; pass that so the transcript agrees.
+    const title = input.title ? `${input.title} (fork)` : undefined;
+    const fork = await realClaudeRewindSdk.forkSession(this.claudeSessionId, {
+      ...(upToMessageId ? { upToMessageId } : {}),
+      ...(title ? { title } : {}),
+    });
+    return {
+      provider: "claude",
+      sessionId: fork.sessionId,
+      nativeHandle: fork.sessionId,
+      metadata: { ...this.config, ...(title ? { title } : {}) },
+    };
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
@@ -3129,6 +3423,7 @@ class ClaudeAgentSession implements AgentSession {
     this.userMessageIds = [];
     this.emittedUserMessageIds.clear();
     this.rewindTurnAnchors.length = 0;
+    this.lastRewindCutUuid = null;
     this.taskState.reset();
     this.loadPersistedHistory(sessionId);
     if (oldSessionId && oldSessionId !== sessionId) {
@@ -3160,6 +3455,7 @@ class ClaudeAgentSession implements AgentSession {
     this.userMessageIds = [];
     this.emittedUserMessageIds.clear();
     this.rewindTurnAnchors.length = 0;
+    this.lastRewindCutUuid = null;
     this.taskState.reset();
   }
 
@@ -3191,7 +3487,15 @@ class ClaudeAgentSession implements AgentSession {
     this.rewindTurnAnchors.push({
       userMessageId,
       assistantMessageId: null,
+      cutUuid: this.lastRewindCutUuid,
     });
+  }
+
+  private rememberRewindCutUuid(uuid: string | null | undefined): void {
+    if (typeof uuid !== "string" || uuid.length === 0) {
+      return;
+    }
+    this.lastRewindCutUuid = uuid;
   }
 
   private rememberRewindAssistantAnchor(assistantMessageId: string | null | undefined): void {
@@ -3212,16 +3516,23 @@ class ClaudeAgentSession implements AgentSession {
     if (!messageId) {
       return;
     }
-    if (
-      message.type === "user" &&
-      !isSyntheticUserEntry(message) &&
-      !isToolResultUserEntry(message)
-    ) {
-      this.rememberRewindUserAnchor(messageId);
+    // Sidechain (subagent) entries live outside the main transcript and must neither
+    // anchor a turn nor serve as a fork cut point.
+    const record = toObjectRecord(message) ?? {};
+    const parentToolUseId = readTrimmedString(record.parent_tool_use_id);
+    if (record.isSidechain === true || parentToolUseId) {
+      return;
+    }
+    if (message.type === "user") {
+      if (isRewindablePromptUserRecord(record)) {
+        this.rememberRewindUserAnchor(messageId);
+      }
+      this.rememberRewindCutUuid(messageId);
       return;
     }
     if (message.type === "assistant") {
       this.rememberRewindAssistantAnchor(messageId);
+      this.rememberRewindCutUuid(messageId);
       return;
     }
     if (message.type === "stream_event") {
@@ -3251,13 +3562,23 @@ class ClaudeAgentSession implements AgentSession {
       return { kind: "fresh-session" };
     }
 
-    const previousTurn = this.rewindTurnAnchors[index - 1];
-    if (!previousTurn?.assistantMessageId) {
-      throw new Error(
-        `Claude rewind cannot preserve turn ${index} because its assistant response id was not observed`,
-      );
+    // Cut at the entry immediately before the target prompt, whatever kind of entry that
+    // is. This keeps completed turns, failed prompts and compactions before the target
+    // intact, and never depends on the previous turn having produced a response.
+    const cutUuid = this.rewindTurnAnchors[index]?.cutUuid;
+    if (cutUuid) {
+      return { kind: "fork", messageId: cutUuid };
     }
-    return { kind: "fork", messageId: previousTurn.assistantMessageId };
+    // No cut point was observed for this prompt (e.g. anchors restored by an older build).
+    // Fall back to the nearest earlier turn with an observed response; with none, there is
+    // nothing to preserve.
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const assistantMessageId = this.rewindTurnAnchors[i]?.assistantMessageId;
+      if (assistantMessageId) {
+        return { kind: "fork", messageId: assistantMessageId };
+      }
+    }
+    return { kind: "fresh-session" };
   }
 
   private async ensureQuery(): Promise<Query> {
@@ -3671,7 +3992,11 @@ class ClaudeAgentSession implements AgentSession {
     // fresh one, which resumes from the transcript's end.
     if (this.query) this.queryRestartNeeded = true;
     this.logger.info(
-      { sessionId: this.claudeSessionId, lines: lines.length, items: timeline.length },
+      {
+        sessionId: this.claudeSessionId,
+        lines: lines.length,
+        items: timeline.length,
+      },
       "Picked up turns another process added to a linked conversation",
     );
   }
@@ -4171,22 +4496,25 @@ class ClaudeAgentSession implements AgentSession {
       suppressAssistantText: true,
       suppressReasoning: true,
     });
+    const failure =
+      message.type === "assistant" ? readClaudeMessageFailure(toObjectRecord(message) ?? {}) : null;
     const assistantTimelineEvents = readClaudeParentToolUseId(message)
       ? []
-      : this.timelineAssembler
-          .consume({
+      : stampAssistantFailure(
+          this.timelineAssembler.consume({
             message,
             runId: turnId,
             messageIdHint,
-          })
-          .map(
-            (item) =>
-              ({
-                type: "timeline",
-                item,
-                provider: "claude",
-              }) satisfies AgentStreamEvent,
-          );
+          }),
+          failure,
+        ).map(
+          (item) =>
+            ({
+              type: "timeline",
+              item,
+              provider: "claude",
+            }) satisfies AgentStreamEvent,
+        );
 
     return [...messageEvents, ...assistantTimelineEvents];
   }
@@ -4356,6 +4684,7 @@ class ClaudeAgentSession implements AgentSession {
         this.appendSidechainResultEvents(message, events);
         break;
       case "assistant": {
+        this.backgroundShells.observeContent(message.message.content);
         const timelineItems = this.mapBlocksToTimeline(message.message.content, {
           suppressAssistantText: options?.suppressAssistantText ?? false,
           suppressReasoning: options?.suppressReasoning ?? false,
@@ -4497,11 +4826,52 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  // Checks MCP server status in the background after init (never blocks the turn), waiting up to
+  // ~30s for pending servers to settle, and reports needs-auth, failed and dropped servers once.
+  private scheduleMcpStatusCheck(initial: ClaudeMcpServerEntry[]): void {
+    const query = this.query;
+    if (!query || initial.length === 0) return;
+    void (async () => {
+      let current: ClaudeMcpServerEntry[] = [];
+      for (let attempt = 0; attempt < 15; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        if (this.closed || this.query !== query) return;
+        current = readMcpServerEntries(await query.mcpServerStatus());
+        if (!hasPendingMcpServers(current)) break;
+      }
+      if (this.closed || this.query !== query) return;
+      const issues = classifyMcpStatus(initial, current).filter((issue) => {
+        const key = `${issue.kind}:${issue.name}`;
+        if (this.reportedMcpIssues.has(key)) return false;
+        this.reportedMcpIssues.add(key);
+        return true;
+      });
+      if (issues.length === 0) return;
+      this.logger.warn({ issues }, "Claude MCP servers unavailable");
+      // Each issue is a structured session notice (a banner in capable clients, never part of
+      // the transcript); legacyText is what clients without session_notices still see.
+      this.dispatchEvents(
+        buildMcpIssueNotices(issues).map((notice, index) => ({
+          type: "session_notice" as const,
+          provider: "claude",
+          notice,
+          legacyText: formatMcpIssuesNotice([issues[index]!])!,
+        })),
+      );
+    })().catch((error) => {
+      this.logger.debug({ err: error }, "Claude MCP status check failed");
+    });
+  }
+
   private appendSystemMessageEvents(
     message: Extract<SDKMessage, { type: "system" }>,
     events: AgentStreamEvent[],
   ): void {
+    if (message.subtype === "task_started") {
+      this.backgroundShells.observeTaskStarted(toObjectRecord(message) ?? {});
+    }
     if (message.subtype === "init") {
+      this.scheduleMcpStatusCheck(readMcpServerEntries(toObjectRecord(message)?.mcp_servers));
       const sessionUpdate = this.handleSystemMessage(message);
       if (sessionUpdate.notice) {
         events.push({
@@ -4521,7 +4891,9 @@ class ClaudeAgentSession implements AgentSession {
     }
     if (message.subtype === "status") {
       const status = toObjectRecord(message)?.status;
-      if (status === "compacting") {
+      // Claude Code re-sends `compacting` every 30s as a keepalive while the summary runs, so
+      // only the first status of a compaction opens a loading marker.
+      if (status === "compacting" && !this.compacting) {
         this.compacting = true;
         events.push({
           type: "timeline",
@@ -4571,7 +4943,8 @@ class ClaudeAgentSession implements AgentSession {
     // older Claude streams which do not announce tasks.
     if (
       this.taskProtocolSource.isDeclaredTask(message.task_id) ||
-      isClaudeSubagentToolName(cachedTool?.name)
+      isClaudeSubagentToolName(cachedTool?.name) ||
+      this.backgroundShells.isBackgroundShell({ taskId: message.task_id, toolUseId: taskUseId })
     ) {
       return;
     }
@@ -4589,7 +4962,19 @@ class ClaudeAgentSession implements AgentSession {
     message: Extract<SDKMessage, { type: "user" }>,
     events: AgentStreamEvent[],
   ): void {
+    this.backgroundShells.observeContent(message.message?.content);
     if (isSyntheticUserEntry(message)) {
+      const peerMessageItem = mapPeerMessageUserContentToToolCall({
+        content: message.message?.content,
+        messageId: typeof message.uuid === "string" ? message.uuid : null,
+      });
+      if (peerMessageItem) {
+        events.push({
+          type: "timeline",
+          item: peerMessageItem,
+          provider: "claude",
+        });
+      }
       return;
     }
     if (this.compacting) {
@@ -4604,6 +4989,10 @@ class ClaudeAgentSession implements AgentSession {
     this.rememberUserMessageId(messageId);
     this.rememberEmittedUserMessageId(messageId);
     const content = message.message?.content;
+    const notificationIds = readTaskNotificationIdsFromUserContent(content);
+    if (notificationIds && this.backgroundShells.isBackgroundShell(notificationIds)) {
+      return;
+    }
     const taskNotificationItem = mapTaskNotificationUserContentToToolCall({
       content,
       messageId,
@@ -4643,6 +5032,16 @@ class ClaudeAgentSession implements AgentSession {
     const timelineItems = this.mapBlocksToTimeline(content, {
       textMessageType: "user_message",
     });
+    const images = userMessageImagesField(content);
+    if (images.images) {
+      const index = timelineItems.findIndex((item) => item.type === "user_message");
+      const existing = timelineItems[index];
+      if (existing?.type === "user_message") {
+        timelineItems[index] = { ...existing, ...images };
+      } else if (!timelineItems.some((item) => item.type === "tool_call")) {
+        timelineItems.unshift({ type: "user_message", text: "", ...images });
+      }
+    }
     for (const item of timelineItems) {
       if (item.type === "user_message" && messageId && !item.messageId) {
         events.push({
@@ -4683,6 +5082,15 @@ class ClaudeAgentSession implements AgentSession {
       };
     } else if (message.type === "assistant" && message.error === "rate_limit") {
       this.pendingUsageLimit ??= { resetsAt: null };
+    } else if (
+      message.type === "assistant" &&
+      message.error &&
+      CLAUDE_ACCOUNT_AUTH_ERRORS.has(message.error)
+    ) {
+      // The CLI answers a refused sign-in with its error as the reply text
+      // ("Failed to authenticate: OAuth session expired…"); keep the
+      // structured reason so callers need not read that text.
+      this.pendingAccountError = "auth_failed";
     }
   }
 
@@ -4698,6 +5106,8 @@ class ClaudeAgentSession implements AgentSession {
   ): void {
     const usage = this.convertUsage(message, message.modelUsage);
     const usageLimit = this.takePendingUsageLimit();
+    const accountError = this.pendingAccountError;
+    this.pendingAccountError = null;
     if (message.subtype === "success") {
       events.push(...this.sidechainTracker.finishAll("completed"));
       // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
@@ -4718,7 +5128,13 @@ class ClaudeAgentSession implements AgentSession {
           },
         });
       }
-      events.push({ type: "turn_completed", provider: "claude", usage, ...usageLimit });
+      events.push({
+        type: "turn_completed",
+        provider: "claude",
+        usage,
+        ...usageLimit,
+        ...(accountError ? { accountError } : {}),
+      });
       return;
     }
     const errorMessage =
@@ -4997,7 +5413,7 @@ class ClaudeAgentSession implements AgentSession {
       }
     }
     this.toolUseCache.clear();
-    this.sidechainTracker.clear();
+    this.sidechainTracker.clearTurn();
     // The task protocol's routing table is session-scoped, so it is deliberately NOT reset here:
     // the turn ended, the session did not. Wiping it would strand every task id the session still
     // holds — a backgrounded child that settles after the interrupt would find no descriptor to
@@ -5314,6 +5730,13 @@ class ClaudeAgentSession implements AgentSession {
     if (notificationToolUseId && restoredProviderSubagentIds.has(notificationToolUseId)) {
       return;
     }
+    if (entry.type === "assistant" || entry.type === "user") {
+      this.backgroundShells.observeContent(toObjectRecord(entry.message)?.content);
+    }
+    const notificationIds = readTaskNotificationIdsFromHistoryRecord(entry);
+    if (notificationIds && this.backgroundShells.isBackgroundShell(notificationIds)) {
+      return;
+    }
 
     const historyTimestamp = normalizeProviderReplayTimestamp(entry.timestamp);
     const taskSnapshot = this.taskState.observe(entry);
@@ -5325,10 +5748,16 @@ class ClaudeAgentSession implements AgentSession {
       !isToolResultUserEntry(entry);
     if (isVisibleUserEntry && typeof entry.uuid === "string") {
       this.rememberUserMessageId(entry.uuid);
-      this.rememberRewindUserAnchor(entry.uuid);
+      if (isRewindablePromptUserRecord(entry)) {
+        this.rememberRewindUserAnchor(entry.uuid);
+      }
     }
     if (entry.type === "assistant" && typeof entry.uuid === "string") {
       this.rememberRewindAssistantAnchor(entry.uuid);
+    }
+    // Any main-chain entry with a uuid is a valid fork cut point for the next prompt.
+    if (typeof entry.uuid === "string") {
+      this.rememberRewindCutUuid(entry.uuid);
     }
 
     if (items.length > 0) {
@@ -5376,7 +5805,10 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private convertHistoryEntry(entry: ClaudeHistoryEntry): AgentTimelineItem[] {
-    return convertClaudeHistoryEntry(entry, (content) => this.mapBlocksToTimeline(content));
+    const items = convertClaudeHistoryEntry(entry, (content) => this.mapBlocksToTimeline(content));
+    return entry.type === "assistant"
+      ? stampAssistantFailure(items, readClaudeMessageFailure(entry))
+      : items;
   }
 
   // Maps Claude content blocks into AgentTimelineItems.
@@ -6082,11 +6514,15 @@ function parseClaudeHistoryRecords(content: string): ClaudeHistoryEntry[] {
  * Claude Code wrote the meta sidecar.
  */
 function readClaudeReplayParentFacts(parentEntries: ClaudeHistoryEntry[]): ClaudeReplayParentFacts {
-  const toolCalls = new Map<string, { title?: string; description?: string }>();
+  const toolCalls = new Map<
+    string,
+    { title?: string; description?: string; background?: boolean }
+  >();
   for (const [id, call] of readClaudeHistoricalSubagentToolCalls(parentEntries)) {
     toolCalls.set(id, {
       ...((call.name ?? call.subagentType) ? { title: call.name ?? call.subagentType } : {}),
       ...(call.description ? { description: call.description } : {}),
+      ...(call.runInBackground ? { background: true } : {}),
     });
   }
 
@@ -6099,7 +6535,9 @@ function readClaudeReplayParentFacts(parentEntries: ClaudeHistoryEntry[]): Claud
     for (const value of content) {
       const block = toObjectRecord(value);
       if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
-      if (!toolCalls.has(block.tool_use_id)) continue;
+      const toolCall = toolCalls.get(block.tool_use_id);
+      // A background launch's result only acknowledges the launch; it says nothing of the outcome.
+      if (!toolCall || toolCall.background) continue;
       outcomesByToolCallId.set(block.tool_use_id, {
         failed: block.is_error === true,
       });
@@ -6110,7 +6548,40 @@ function readClaudeReplayParentFacts(parentEntries: ClaudeHistoryEntry[]): Claud
     toolCalls,
     linksByAgentId: readClaudeHistoricalSubagentToolResults(parentEntries),
     outcomesByToolCallId,
+    notificationStatusByToolCallId: readClaudeTaskNotificationStatuses(parentEntries),
   };
+}
+
+function readClaudeUserEntryTexts(entry: ClaudeHistoryEntry): string[] {
+  const content = toObjectRecord(entry.message)?.content;
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((value) => {
+    const block = toObjectRecord(value);
+    return block?.type === "text" && typeof block.text === "string" ? [block.text] : [];
+  });
+}
+
+/**
+ * Task `tool_use` id -> status of the last `<task-notification>` Claude wrote for it. Claude
+ * records one each time a background task stops, as a user entry in the parent transcript.
+ */
+function readClaudeTaskNotificationStatuses(entries: ClaudeHistoryEntry[]): Map<string, string> {
+  const statuses = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.type !== "user") continue;
+    for (const text of readClaudeUserEntryTexts(entry)) {
+      for (const notification of text.matchAll(
+        /<task-notification>([\s\S]*?)<\/task-notification>/g,
+      )) {
+        const body = notification[1] ?? "";
+        const toolUseId = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(body)?.[1]?.trim();
+        const status = /<status>([^<]+)<\/status>/.exec(body)?.[1]?.trim();
+        if (toolUseId && status) statuses.set(toolUseId, status);
+      }
+    }
+  }
+  return statuses;
 }
 
 interface ClaudeWorkflowRunHistory {
@@ -6249,6 +6720,7 @@ interface ClaudeHistoricalSubagentToolCall {
   name?: string;
   subagentType?: string;
   description?: string;
+  runInBackground?: boolean;
 }
 
 function readClaudeHistoricalSubagentToolCalls(
@@ -6275,6 +6747,7 @@ function readClaudeHistoricalSubagentToolCalls(
         ...(name ? { name } : {}),
         ...(subagentType ? { subagentType } : {}),
         ...(description ? { description } : {}),
+        ...(input?.run_in_background === true ? { runInBackground: true } : {}),
       });
     }
   }
@@ -6368,11 +6841,17 @@ function convertClaudeHistoryEntryPreamble(
     return { shortCircuit: [taskNotificationItem] };
   }
 
-  if (entry.isCompactSummary) {
+  // Only user and assistant turns are conversation. Other entries that carry a `message`, such as
+  // Claude Code's `api-request-blob` copies of system reminders, must never reach the timeline.
+  if (entry.isCompactSummary || (entry.type !== "user" && entry.type !== "assistant")) {
     return { shortCircuit: [] };
   }
   if (entry.type === "user" && isSyntheticHistoryUserEntry(entry)) {
-    return { shortCircuit: [] };
+    const peerMessageItem = mapPeerMessageUserContentToToolCall({
+      content: entry.message?.content,
+      messageId: typeof entry.uuid === "string" ? entry.uuid : null,
+    });
+    return { shortCircuit: peerMessageItem ? [peerMessageItem] : [] };
   }
 
   const message = entry?.message;
@@ -6426,11 +6905,13 @@ export function convertClaudeHistoryEntry(
 
   if (entry.type === "user") {
     const text = extractUserMessageText(content);
-    if (text) {
+    const images = userMessageImagesField(content);
+    if (text || images.images) {
       timeline.push({
         type: "user_message",
-        text,
+        text: text ?? "",
         ...(userMessageId ? { messageId: userMessageId } : {}),
+        ...images,
       });
     }
   }

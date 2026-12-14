@@ -130,6 +130,10 @@ export async function ensureAgentLoaded(
 
     await deps.agentManager.hydrateTimelineFromProvider(agentId, {
       broadcast: () => pendingOptions.broadcastTimeline,
+      // A clean cut's fresh session has no provider id until its first message,
+      // so the agent comes back created rather than resumed, with nothing to
+      // hydrate. The conversations its cuts ended still have to be put back.
+      ...(!handle && record.cleanCuts?.length ? { force: true } : {}),
     });
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   })();

@@ -8,6 +8,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/p
 import path from "node:path";
 import { homedir } from "node:os";
 import { ImportUpload, resolveImportDirectory, disposeMaterialization } from "./upload.js";
+import { IMPORTED_CONVERSATION_FILE, projectConversationsPath } from "./conversations.js";
 import { parseImportedTranscript, type ImportedTranscript } from "./transcript.js";
 
 export interface ImportCandidate {
@@ -326,7 +327,7 @@ export class ProjectImportService {
     });
     const results = [];
     for (const name of names) {
-      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+      if (!IMPORTED_CONVERSATION_FILE.test(name)) continue;
       const item = await this.readHistory(projectId, name.slice(0, -5));
       results.push({ id: item.id, provider: item.provider, title: item.title });
     }
@@ -349,8 +350,7 @@ export class ProjectImportService {
   }
 
   private historyDirectory(projectId: string): string {
-    const key = createHash("sha256").update(projectId).digest("hex");
-    return path.join(this.home, "project-conversations", key);
+    return projectConversationsPath(this.home, projectId);
   }
   private get(id: string): Transaction {
     const tx = this.transactions.get(id);

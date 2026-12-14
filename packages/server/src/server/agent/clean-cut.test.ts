@@ -1,14 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
-import type { AgentTimelineItem } from "./agent-sdk-types.js";
+import type { AgentTimelineItem, CleanCutMarker } from "./agent-sdk-types.js";
 import {
   buildCleanCutTranscript,
+  cleanCutMarkerFromMetadata,
+  parseCleanCutPreamble,
   prependCleanCutSummary,
   resolveCleanCutSummaryCandidates,
   runCleanCut,
   selectCleanCutItems,
+  CleanCutError,
   type CleanCutDeps,
 } from "./clean-cut.js";
+import { ProviderAccountFailureError } from "./provider-account-failure.js";
+import { StructuredAgentResponseError } from "./agent-response-loop.js";
 import { runCleanCutForSubagents } from "./clean-cut-subagents.js";
 import { PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
 
@@ -62,17 +67,76 @@ describe("buildCleanCutTranscript", () => {
 });
 
 describe("prependCleanCutSummary", () => {
-  it("puts the summary ahead of a text prompt", () => {
-    const prompt = prependCleanCutSummary("carry on", "the summary");
+  const marker: CleanCutMarker = {
+    summary: "the summary",
+    previousSessionId: "old-session",
+    previousProvider: "claude",
+    previousModel: "opus",
+    provider: "claude",
+    model: "sonnet",
+    previousContextTokens: 180_000,
+    previousIdleMs: 7_200_000,
+    previousCacheState: "cold",
+    previousTranscriptPath: "/home/u/.claude/projects/repo/old-session.jsonl",
+    cutAt: "2026-11-23T10:00:00.000Z",
+    reason: "cold-cache",
+    summaryModel: "haiku",
+    previousContinuationCostUsd: { warm: 0.036, cold: 1.44 },
+    summaryCostUsd: 0.002,
+    nextPreambleCostUsd: 0.004,
+  };
+
+  it("puts the metadata and summary ahead of a text prompt", () => {
+    const prompt = prependCleanCutSummary("carry on", marker, { agentId: "agent-1" });
     expect(typeof prompt).toBe("string");
-    expect(prompt as string).toMatch(/<clean_cut_summary>[\s\S]*the summary[\s\S]*carry on$/);
+    expect(prompt as string).toMatch(
+      /^<frogg_clean_cut_metadata>\n\{[\s\S]*<\/frogg_clean_cut_metadata>\n<clean_cut_summary>[\s\S]*the summary[\s\S]*carry on$/,
+    );
+    expect(prompt as string).toContain("- /home/u/.claude/projects/repo/old-session.jsonl");
   });
 
   it("prepends a text block to a structured prompt", () => {
-    const prompt = prependCleanCutSummary([{ type: "text", text: "carry on" }], "the summary");
+    const prompt = prependCleanCutSummary([{ type: "text", text: "carry on" }], marker, {
+      agentId: "agent-1",
+    });
     expect(Array.isArray(prompt)).toBe(true);
     expect((prompt as { text: string }[])[0].text).toContain("the summary");
     expect((prompt as { text: string }[])[1].text).toBe("carry on");
+  });
+
+  it("round-trips through the parser back to the marker and the user's text", () => {
+    const prompt = prependCleanCutSummary("carry on\n\nwith this", marker, {
+      agentId: "agent-1",
+      earlierTranscriptPaths: ["/older.jsonl"],
+    }) as string;
+    const parsed = parseCleanCutPreamble(prompt);
+    expect(parsed?.userText).toBe("carry on\n\nwith this");
+    expect(parsed?.summary).toBe("the summary");
+    expect(parsed?.metadata?.agentId).toBe("agent-1");
+    expect(parsed?.metadata?.earlierTranscriptPaths).toEqual(["/older.jsonl"]);
+    expect(cleanCutMarkerFromMetadata(parsed!.metadata!, parsed!.summary)).toEqual(marker);
+  });
+
+  it("reads the v1.6.2 preamble, which had no metadata", () => {
+    const legacy = [
+      "<clean_cut_summary>",
+      "This conversation continues earlier work in this workspace. The earlier conversation was ended",
+      "to save tokens (a clean cut) and is not available to you; this is a summary of it. The workspace",
+      "files already reflect that work, so read them rather than assuming their contents.",
+      "",
+      "old summary",
+      "</clean_cut_summary>",
+      "",
+      "The user's message follows.",
+      "",
+      "hello",
+    ].join("\n");
+    expect(parseCleanCutPreamble(legacy)).toEqual({ summary: "old summary", userText: "hello" });
+  });
+
+  it("leaves ordinary messages alone", () => {
+    expect(parseCleanCutPreamble("just a message")).toBeNull();
+    expect(parseCleanCutPreamble("<clean_cut_summary> mentioned inline")).toBeNull();
   });
 });
 
@@ -103,6 +167,13 @@ function makeDeps(agent: Partial<ManagedAgent>, timeline: AgentTimelineItem[]) {
     getProviderAvailability: async () => ({ available: true, error: null }),
     startFreshAgentSession,
     appendTimelineItem,
+    recordCleanCut: (id: string, cleanCut: CleanCutMarker) =>
+      appendTimelineItem(id, {
+        type: "compaction",
+        status: "completed",
+        trigger: "manual",
+        cleanCut,
+      }),
   } as unknown as AgentManager;
   const runner = vi.fn(async () => ({ summary: "  The summary  " }));
   const deps: CleanCutDeps = {
@@ -163,6 +234,8 @@ describe("runCleanCut", () => {
         model: "gpt",
         summaryModel: "haiku",
         reason: "manual",
+        cutAt: expect.any(String),
+        previousCacheState: "unknown",
       },
     });
   });
@@ -200,6 +273,57 @@ describe("runCleanCut", () => {
     );
   });
 
+  it("prices continuing on the old model against the summary on the summariser's model", async () => {
+    const { deps, runner, appendTimelineItem } = makeDeps(
+      { lastUsage: { contextWindowUsedTokens: 100_000 }, lastUsageAt: new Date() },
+      conversation,
+    );
+    type Report = (usage: Record<string, number>) => void;
+    runner.mockImplementationOnce((async (_options: unknown, onUsage: Report) => {
+      onUsage({ inputTokens: 2_000, cachedInputTokens: 500, outputTokens: 20 });
+      return { summary: "The summary" };
+    }) as never);
+    await runCleanCut(deps, { agentId: "agent-1", target: {} });
+    const marker = (
+      appendTimelineItem.mock.calls[0] as unknown as [string, { cleanCut: CleanCutMarker }]
+    )[1].cleanCut;
+    expect(marker).toMatchObject({
+      previousModel: "opus",
+      summaryModel: "haiku",
+      previousCacheState: "warm",
+      // Opus 5.5: 100k at $0.20/M cached, or at 2x $4/M rewritten.
+      previousContinuationCostUsd: { warm: 0.02, cold: 0.8 },
+      // Haiku 5.5: 1.5k uncached, 500 cached, 20 out.
+      summaryCostUsd: 0.000165,
+    });
+    // The fake moves to codex/gpt, which has no known price.
+    expect(marker.nextPreambleCostUsd).toBeUndefined();
+  });
+
+  it("prefers the summariser's reported cost and prices the new model's first read", async () => {
+    const { deps, runner, appendTimelineItem, startFreshAgentSession } = makeDeps(
+      { lastUsage: { contextWindowUsedTokens: 10_000 } },
+      conversation,
+    );
+    startFreshAgentSession.mockImplementationOnce((async () => ({
+      provider: "claude",
+      config: { provider: "claude", cwd: "/repo", model: "claude-sonnet-5-5" },
+    })) as never);
+    type Report = (usage: Record<string, number>) => void;
+    runner.mockImplementationOnce((async (_options: unknown, onUsage: Report) => {
+      onUsage({ inputTokens: 2_000, outputTokens: 20, totalCostUsd: 0.004 });
+      return { summary: "x".repeat(4_000) };
+    }) as never);
+    await runCleanCut(deps, { agentId: "agent-1", target: { model: "claude-sonnet-5-5" } });
+    const marker = (
+      appendTimelineItem.mock.calls[0] as unknown as [string, { cleanCut: CleanCutMarker }]
+    )[1].cleanCut;
+    expect(marker.summaryCostUsd).toBe(0.004);
+    // 1,000 summary tokens at 2x Sonnet 5.5's $2/M.
+    expect(marker.nextPreambleCostUsd).toBe(0.004);
+    expect(marker.previousCacheState).toBe("unknown");
+  });
+
   it("summarises on the target provider's default account when moving provider", async () => {
     const { deps, runner } = makeDeps({}, conversation);
     await runCleanCut(deps, {
@@ -210,8 +334,8 @@ describe("runCleanCut", () => {
       (call) => (call as unknown as [{ agentConfig: Record<string, unknown> }])[0].agentConfig,
     );
     expect(configs).toHaveLength(1);
-    expect(configs[0]).toMatchObject({ provider: "codex", model: "gpt" });
-    expect(configs[0]).not.toHaveProperty("providerAccountId");
+    // `null` names the default account; omitting it meant the active account.
+    expect(configs[0]).toMatchObject({ provider: "codex", model: "gpt", providerAccountId: null });
   });
 
   it("refuses while the agent is running", async () => {
@@ -258,7 +382,7 @@ describe("runCleanCut", () => {
       throw new Error("usage limit reached");
     });
     await expect(runCleanCut(deps, { agentId: "agent-1", target: {} })).rejects.toThrow(
-      /clean cut summary on claude \(tried haiku, opus\): .*usage limit reached/,
+      /clean cut summary on Claude \(tried haiku, opus\): .*usage limit reached/,
     );
     const configs = runner.mock.calls.map(
       (call) =>
@@ -306,8 +430,73 @@ describe("runCleanCut", () => {
     const config = (
       runner.mock.calls[0] as unknown as [{ agentConfig: Record<string, unknown> }]
     )[0].agentConfig;
-    expect(config).toMatchObject({ provider: "codex", model: "gpt-mini" });
-    expect(config).not.toHaveProperty("providerAccountId");
+    expect(config).toMatchObject({ provider: "codex", model: "gpt-mini", providerAccountId: null });
+  });
+
+  it("summarises on the default account, not the active one, for an agent on the default account", async () => {
+    const { deps, runner } = makeDeps(
+      { config: { provider: "claude", cwd: "/repo", model: "opus", providerAccountId: null } },
+      conversation,
+    );
+    await runCleanCut(deps, { agentId: "agent-1", target: {} });
+    const config = (
+      runner.mock.calls[0] as unknown as [{ agentConfig: Record<string, unknown> }]
+    )[0].agentConfig;
+    expect(config).toHaveProperty("providerAccountId", null);
+  });
+
+  it("stops at an account sign-in failure and names the account", async () => {
+    const { deps, runner, startFreshAgentSession } = makeDeps({}, conversation);
+    deps.describeProviderAccount = (provider, accountId) =>
+      provider === "claude" && accountId === "acct-1" ? "Peter" : undefined;
+    runner.mockImplementation(async () => {
+      throw new ProviderAccountFailureError(
+        "Failed to authenticate: OAuth session expired and could not be refreshed",
+        { kind: "auth", provider: "claude", providerAccountId: "acct-1" },
+      );
+    });
+    const error = await runCleanCut(deps, { agentId: "agent-1", target: {} }).catch((e) => e);
+    expect(error).toBeInstanceOf(CleanCutError);
+    expect((error as CleanCutError).failure).toEqual({
+      code: "auth_expired",
+      provider: "claude",
+      providerAccountId: "acct-1",
+      accountName: "Peter",
+      message:
+        "Claude sign-in for account Peter has expired. Sign in again in Settings → Accounts.",
+    });
+    // The second model would run on the same account: not tried.
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(startFreshAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("reports a reply that never matched the schema as schema_mismatch", async () => {
+    const { deps, runner } = makeDeps({}, conversation);
+    runner.mockImplementation(async () => {
+      throw new StructuredAgentResponseError("bad", { lastResponse: "x", validationErrors: [] });
+    });
+    const error = await runCleanCut(deps, { agentId: "agent-1", target: {} }).catch((e) => e);
+    expect((error as CleanCutError).failure.code).toBe("schema_mismatch");
+  });
+
+  it("runs only the summariser override and keeps the destination", async () => {
+    const { deps, runner, startFreshAgentSession } = makeDeps({}, conversation);
+    await runCleanCut(deps, {
+      agentId: "agent-1",
+      target: {},
+      summariser: { provider: "codex", providerAccountId: "acct-josh", model: "gpt-mini" },
+    });
+    const configs = runner.mock.calls.map(
+      (call) => (call as unknown as [{ agentConfig: Record<string, unknown> }])[0].agentConfig,
+    );
+    expect(configs).toEqual([
+      expect.objectContaining({
+        provider: "codex",
+        model: "gpt-mini",
+        providerAccountId: "acct-josh",
+      }),
+    ]);
+    expect(startFreshAgentSession).toHaveBeenCalledWith("agent-1", {});
   });
 
   it("refuses when there is no conversation at all", async () => {
@@ -469,6 +658,13 @@ describe("runCleanCutForSubagents", () => {
         getProviderAvailability: async () => ({ available: true, error: null }),
         startFreshAgentSession,
         appendTimelineItem,
+        recordCleanCut: (id: string, cleanCut: CleanCutMarker) =>
+          appendTimelineItem(id, {
+            type: "compaction",
+            status: "completed",
+            trigger: "manual",
+            cleanCut,
+          }),
       } as unknown as AgentManager,
       providerSnapshotManager: {
         listProviders: async () => [

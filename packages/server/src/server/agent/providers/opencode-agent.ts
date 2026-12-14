@@ -1,3 +1,7 @@
+import { stripTitleQuoteMarkers } from "../create-agent-title.js";
+import { brand } from "@frogg/branding";
+import { withBrandEnvAliases } from "../../frogg-env.js";
+import { resolveAgentCliEnv } from "../agent-cli-env.js";
 import {
   createOpencodeClient,
   type AssistantMessage as OpenCodeAssistantMessage,
@@ -32,6 +36,10 @@ import {
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPersistenceHandle,
+  type DeleteNativeSessionInput,
+  type DeleteNativeSessionResult,
+  type NativeUploadScanInput,
+  type NativeUploadScanResult,
   type AgentPromptInput,
   type AgentRunOptions,
   type AgentRunResult,
@@ -348,14 +356,44 @@ type OpenCodeAgentConfig = Omit<AgentSessionConfig, "providerOptions"> & {
   providerOptions: OpenCodeProviderOptions;
 };
 
-const OPENCODE_SESSION_ENV_KEYS = new Set(["FROGG_AGENT_ID", "FROGG_AGENT_CWD"]);
+/**
+ * Env keys whose value is per agent, so the shared OpenCode server can carry them
+ * for every session without a server of its own: they reach each session's shells
+ * through the bridge. Derived from how the daemon names them (`FROGG_*` plus the
+ * brand's own prefix) so a branded daemon is not forced onto dedicated servers.
+ */
+export function openCodeSessionEnvKeys(envPrefix: string = brand.envPrefix): Set<string> {
+  return new Set(
+    Object.keys(
+      withBrandEnvAliases(
+        { FROGG_AGENT_ID: "", FROGG_SESSION_ID: "", FROGG_AGENT_CWD: "" },
+        envPrefix,
+      ),
+    ),
+  );
+}
 
-function requiresDedicatedOpenCodeServer(
-  config: OpenCodeAgentConfig,
-  launchContext?: AgentLaunchContext,
+/** Env every agent of this daemon shares, set once on the shared OpenCode server. */
+export function resolveSharedOpenCodeServerEnv(): Record<string, string> {
+  return resolveAgentCliEnv({}) ?? {};
+}
+
+/**
+ * True when the launch env holds something the shared server does not already have.
+ * Per-session keys and values identical to the shared server's own env do not count;
+ * anything else (a provider account's config dir, say) can only be applied by a
+ * server started for this agent, so it must not be silently dropped.
+ */
+export function requiresDedicatedOpenCodeServer(
+  config: Pick<OpenCodeAgentConfig, "mcpServers">,
+  launchContext: Pick<AgentLaunchContext, "env"> | undefined,
+  sharedServerEnv: Record<string, string>,
+  sessionEnvKeys: Set<string> = openCodeSessionEnvKeys(),
 ): boolean {
   if (config.mcpServers && Object.keys(config.mcpServers).length > 0) return true;
-  return Object.keys(launchContext?.env ?? {}).some((key) => !OPENCODE_SESSION_ENV_KEYS.has(key));
+  return Object.entries(launchContext?.env ?? {}).some(
+    ([key, value]) => !sessionEnvKeys.has(key) && sharedServerEnv[key] !== value,
+  );
 }
 type OpenCodeMessageRole = "user" | "assistant";
 type OpenCodePersistedSession = OpenCodeSession | OpenCodeGlobalSession;
@@ -1098,7 +1136,7 @@ function openCodeCatalogDirectory(
 }
 
 function normalizeOpenCodeSessionTitle(title: string | null | undefined): string | null {
-  const normalized = title?.trim();
+  const normalized = title ? stripTitleQuoteMarkers(title) : "";
   return normalized ? normalized : null;
 }
 
@@ -1380,11 +1418,29 @@ interface OpenCodeAgentClientDeps {
   bridge?: OpenCodeBridge;
 }
 
-type OpenCodeClientFactory = (options: { baseUrl: string; directory: string }) => OpencodeClient;
-
-function createSdkOpenCodeClient(options: { baseUrl: string; directory: string }): OpencodeClient {
-  return createOpencodeClient(options satisfies OpencodeClientConfig & { directory: string });
+interface OpenCodeClientOptions {
+  baseUrl: string;
+  /** Secret `Authorization` header from the server acquisition; never log it. */
+  authorization: string;
+  directory: string;
 }
+
+type OpenCodeClientFactory = (options: OpenCodeClientOptions) => OpencodeClient;
+
+function createSdkOpenCodeClient({
+  baseUrl,
+  authorization,
+  directory,
+}: OpenCodeClientOptions): OpencodeClient {
+  return createOpencodeClient({
+    baseUrl,
+    directory,
+    headers: { Authorization: authorization },
+  } satisfies OpencodeClientConfig & { directory: string });
+}
+
+/** Larger than any real OpenCode store; reaching it means the list may be cut short. */
+const OPENCODE_UPLOAD_SCAN_SESSION_LIMIT = 100_000;
 
 export class OpenCodeAgentClient implements AgentClient {
   readonly provider = "opencode" as const;
@@ -1418,13 +1474,15 @@ export class OpenCodeAgentClient implements AgentClient {
       OpenCodeServerManager.getInstance(this.logger, runtimeSettings, {
         managedProcesses: deps.managedProcesses,
         resolveHomeDir: deps.resolveHomeDir,
-        createEventSource: ({ serverUrl, processExit, logger: eventLogger }) =>
+        createEventSource: ({ serverUrl, authorization, processExit, logger: eventLogger }) =>
           new OpenCodeEventConsumer({
             serverUrl,
+            authorization,
             processExit,
             logger: eventLogger,
-            createClient: (baseUrl) => this.createOpenCodeClient({ baseUrl, directory: "" }),
+            createClient: (input) => this.createOpenCodeClient({ ...input, directory: "" }),
           }),
+        resolveServerEnv: resolveSharedOpenCodeServerEnv,
         decorateServerEnv: this.bridge
           ? (env) => this.bridge?.decorateServerEnv(env) ?? env
           : undefined,
@@ -1439,9 +1497,10 @@ export class OpenCodeAgentClient implements AgentClient {
   ): Promise<AgentSession> {
     const openCodeConfig = this.assertConfig(config);
     const acquisition = await this.acquireServer(openCodeConfig, launchContext);
-    const { url } = acquisition.server;
+    const { url, authorization } = acquisition.server;
     const client = this.createOpenCodeClient({
       baseUrl: url,
+      authorization,
       directory: openCodeConfig.cwd,
     });
 
@@ -1513,9 +1572,10 @@ export class OpenCodeAgentClient implements AgentClient {
       : null;
     const acquisition =
       registeredAcquisition ?? (await this.acquireServer(openCodeConfig, launchContext));
-    const { url } = acquisition.server;
+    const { url, authorization } = acquisition.server;
     const client = this.createOpenCodeClient({
       baseUrl: url,
+      authorization,
       directory: openCodeConfig.cwd,
     });
 
@@ -1547,7 +1607,10 @@ export class OpenCodeAgentClient implements AgentClient {
     config: OpenCodeAgentConfig,
     launchContext?: AgentLaunchContext,
   ): Promise<OpenCodeServerAcquisition> {
-    if (!this.bridge || requiresDedicatedOpenCodeServer(config, launchContext)) {
+    if (
+      !this.bridge ||
+      requiresDedicatedOpenCodeServer(config, launchContext, resolveSharedOpenCodeServerEnv())
+    ) {
       return launchContext?.env
         ? this.serverManager.acquireDedicated(launchContext.env)
         : this.serverManager.acquireCurrent();
@@ -1580,7 +1643,7 @@ export class OpenCodeAgentClient implements AgentClient {
       });
       if (!acquisition) throw new Error("OpenCode server acquisition did not complete");
       context?.signal.throwIfAborted();
-      const { url } = acquisition.server;
+      const { url, authorization } = acquisition.server;
       const catalogDirectory = openCodeCatalogDirectory(options, this.resolveHomeDir);
       const { directory } = catalogDirectory;
 
@@ -1592,7 +1655,7 @@ export class OpenCodeAgentClient implements AgentClient {
         );
       }
 
-      const client = this.createOpenCodeClient({ baseUrl: url, directory });
+      const client = this.createOpenCodeClient({ baseUrl: url, authorization, directory });
       const [models, modes] = await Promise.all([
         this.fetchModelsFromClient(client, directory, context),
         this.fetchModesFromClient(client, directory, context),
@@ -1606,9 +1669,10 @@ export class OpenCodeAgentClient implements AgentClient {
   async listCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
     const openCodeConfig = this.assertConfig(config);
     const acquisition = await this.serverManager.acquireCurrent();
-    const { url } = acquisition.server;
+    const { url, authorization } = acquisition.server;
     const client = this.createOpenCodeClient({
       baseUrl: url,
+      authorization,
       directory: openCodeConfig.cwd,
     });
 
@@ -1627,9 +1691,10 @@ export class OpenCodeAgentClient implements AgentClient {
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
     const acquisition = await this.serverManager.acquireCurrent();
-    const { url } = acquisition.server;
+    const { url, authorization } = acquisition.server;
     const client = this.createOpenCodeClient({
       baseUrl: url,
+      authorization,
       directory: options?.cwd ?? "",
     });
 
@@ -1642,9 +1707,10 @@ export class OpenCodeAgentClient implements AgentClient {
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
     const acquisition = await this.serverManager.acquireCurrent();
-    const { url } = acquisition.server;
+    const { url, authorization } = acquisition.server;
     const client = this.createOpenCodeClient({
       baseUrl: url,
+      authorization,
       directory: input.cwd,
     });
 
@@ -1685,13 +1751,131 @@ export class OpenCodeAgentClient implements AgentClient {
     await this.setNativeSessionArchived(handle, 0);
   }
 
+  /**
+   * Deletes the session through OpenCode's own `session.delete`, which removes the
+   * session, its messages and the child sessions its subagents ran in.
+   */
+  async deleteNativeSession(input: DeleteNativeSessionInput): Promise<DeleteNativeSessionResult> {
+    await this.withNativeSessionClient(input.handle, "delete", async (client, cwd) => {
+      const response = readOpenCodeRecord(
+        await client.session.delete({ sessionID: input.handle.sessionId, directory: cwd }),
+      );
+      if (response?.error) {
+        throw new Error(
+          `Failed to delete OpenCode session: ${toDiagnosticErrorMessage(response.error)}`,
+        );
+      }
+    });
+    return { gaps: [] };
+  }
+
+  /**
+   * Finds the upload ids in every OpenCode session through OpenCode's own API: its store is
+   * SQLite, where a raw byte search can miss text split across pages or still in the WAL.
+   * Mentions in a child (subagent) session count for the root session it belongs to. The list
+   * is requested whole; a full page is reported as incomplete rather than paged by guesswork.
+   */
+  async scanNativeSessionsForUploads(
+    input: NativeUploadScanInput,
+  ): Promise<NativeUploadScanResult> {
+    const result: NativeUploadScanResult = { mentions: [], errors: [] };
+    if (input.uploadIds.length === 0) return result;
+    let acquisition: Awaited<ReturnType<OpenCodeServerManager["acquireCurrent"]>>;
+    try {
+      acquisition = await this.serverManager.acquireCurrent();
+    } catch (error) {
+      result.errors.push(`OpenCode server unavailable: ${toDiagnosticErrorMessage(error)}`);
+      return result;
+    }
+    try {
+      const client = this.createOpenCodeClient({
+        baseUrl: acquisition.server.url,
+        directory: "",
+        authorization: acquisition.server.authorization,
+      });
+      const listed = await client.experimental.session.list({
+        archived: true,
+        roots: false,
+        limit: OPENCODE_UPLOAD_SCAN_SESSION_LIMIT,
+      });
+      if (listed.error) {
+        result.errors.push(
+          `OpenCode sessions could not be listed: ${toDiagnosticErrorMessage(listed.error)}`,
+        );
+        return result;
+      }
+      const sessions = listed.data ?? [];
+      if (sessions.length >= OPENCODE_UPLOAD_SCAN_SESSION_LIMIT) {
+        result.errors.push(
+          `OpenCode listed ${sessions.length} sessions, so the list may be incomplete`,
+        );
+      }
+      const parentOf = new Map(sessions.map((session) => [session.id, session.parentID ?? null]));
+      const rootOf = (sessionId: string): string => {
+        let current = sessionId;
+        const seen = new Set<string>();
+        while (!seen.has(current)) {
+          seen.add(current);
+          const parent = parentOf.get(current);
+          if (!parent) break;
+          current = parent;
+        }
+        return current;
+      };
+      for (const session of sessions) {
+        const messages = await client.session.messages({
+          sessionID: session.id,
+          directory: session.directory,
+        });
+        if (messages.error) {
+          result.errors.push(
+            `OpenCode session ${session.id} could not be read: ${toDiagnosticErrorMessage(messages.error)}`,
+          );
+          continue;
+        }
+        const text = JSON.stringify(messages.data ?? []);
+        for (const uploadId of input.uploadIds) {
+          if (text.includes(uploadId))
+            result.mentions.push({ uploadId, sessionId: rootOf(session.id) });
+        }
+      }
+    } catch (error) {
+      result.errors.push(`OpenCode sessions could not be read: ${toDiagnosticErrorMessage(error)}`);
+    } finally {
+      await acquisition.release();
+    }
+    return result;
+  }
+
   private async setNativeSessionArchived(
     handle: AgentPersistenceHandle,
     archivedAt: number,
   ): Promise<void> {
+    const action = archivedAt === 0 ? "unarchive" : "archive";
+    await this.withNativeSessionClient(handle, action, async (client, cwd) => {
+      const response = readOpenCodeRecord(
+        await client.session.update({
+          sessionID: handle.sessionId,
+          directory: cwd,
+          time: { archived: archivedAt },
+        }),
+      );
+      if (response?.error) {
+        throw new Error(
+          `Failed to ${action} OpenCode session: ${toDiagnosticErrorMessage(response.error)}`,
+        );
+      }
+    });
+  }
+
+  private async withNativeSessionClient(
+    handle: AgentPersistenceHandle,
+    action: string,
+    run: (client: OpencodeClient, cwd: string) => Promise<void>,
+  ): Promise<void> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     if (!metadata.cwd) {
-      throw new Error("OpenCode native archive update requires the original working directory");
+      throw new Error(`OpenCode native ${action} requires the original working directory`);
     }
 
     const registeredServerUrl = getOpenCodeChildSessionServerUrl(handle.sessionId);
@@ -1700,21 +1884,11 @@ export class OpenCodeAgentClient implements AgentClient {
       (await this.serverManager.acquireCurrent());
     const client = this.createOpenCodeClient({
       baseUrl: acquisition.server.url,
+      authorization: acquisition.server.authorization,
       directory: metadata.cwd,
     });
     try {
-      const response = readOpenCodeRecord(
-        await client.session.update({
-          sessionID: handle.sessionId,
-          directory: metadata.cwd,
-          time: { archived: archivedAt },
-        }),
-      );
-      if (response?.error) {
-        throw new Error(
-          `Failed to ${archivedAt === 0 ? "unarchive" : "archive"} OpenCode session: ${toDiagnosticErrorMessage(response.error)}`,
-        );
-      }
+      await run(client, metadata.cwd);
     } finally {
       await acquisition.release();
     }
@@ -2424,6 +2598,10 @@ function appendOpenCodeChildSessionDetected(
       ...(status ? { status } : {}),
       ...(child.directory ? { cwd: child.directory } : {}),
       ...(subtitle ? { subtitle } : {}),
+      // A child of a child nests under the subagent that spawned it, as OpenCode shows it.
+      ...(child.parentSessionId !== state.sessionId
+        ? { parentSubagentId: child.parentSessionId }
+        : {}),
     },
   });
   return true;
@@ -3578,6 +3756,44 @@ class OpenCodeAgentSession implements AgentSession {
     });
   }
 
+  async forkConversation(input: {
+    beforeMessageId: string | null;
+    title: string | null;
+  }): Promise<AgentPersistenceHandle> {
+    // OpenCode copies the messages strictly before `messageID`, and silently copies them all
+    // when it does not know the id, so check the id first rather than branch the wrong history.
+    if (input.beforeMessageId) {
+      const message = await this.client.session.message({
+        sessionID: this.sessionId,
+        messageID: input.beforeMessageId,
+        directory: this.config.cwd,
+      });
+      if (message.error || !message.data) {
+        throw new Error(
+          `OpenCode session ${this.sessionId} has no message ${input.beforeMessageId} to branch before`,
+        );
+      }
+    }
+    const response = await this.client.session.fork({
+      sessionID: this.sessionId,
+      directory: this.config.cwd,
+      ...(input.beforeMessageId ? { messageID: input.beforeMessageId } : {}),
+    });
+    if (response.error || !response.data) {
+      throw new Error(toDiagnosticErrorMessage(response.error ?? "OpenCode session.fork failed"));
+    }
+    const sessionId = response.data.id;
+    // OpenCode titles its own copy from its session title; name the branch from the agent's
+    // title by the same rule.
+    const title = input.title ? openCodeForkedTitle(input.title) : null;
+    return {
+      provider: "opencode",
+      sessionId,
+      nativeHandle: sessionId,
+      metadata: { ...this.describePersistence().metadata, ...(title ? { title } : {}) },
+    };
+  }
+
   private abortSession(turnId: string | null, reason: string): Promise<void> {
     return this.client.session
       .abort({
@@ -4030,8 +4246,15 @@ class OpenCodeAgentSession implements AgentSession {
     for (const directory of new Set(children.map((child) => child.directory ?? this.config.cwd))) {
       const response = await this.client.session
         .status({ directory }, { signal: this.recoveryAbortController.signal })
-        .catch(() => null);
+        .catch((error: unknown) => {
+          this.logger.warn({ err: error, directory }, "OpenCode child status read failed");
+          return null;
+        });
       const record = readOpenCodeRecord(response);
+      if (record?.error) {
+        this.logger.warn({ err: record.error, directory }, "OpenCode child status read failed");
+      }
+      // Without a snapshot, each child's status comes from its own messages after hydration.
       statusesByDirectory.set(
         directory,
         record && !record.error ? readOpenCodeRecord(record.data) : null,
@@ -4048,14 +4271,17 @@ class OpenCodeAgentSession implements AgentSession {
     const directory = child.directory ?? this.config.cwd;
     const snapshot = statusesByDirectory.get(directory) ?? null;
     const status = readOpenCodeRecord(snapshot?.[child.id]);
-    const active = snapshot === null || status?.type === "busy" || status?.type === "retry";
-    const detectedStatus = active ? "running" : "completed";
+    const active = status?.type === "busy" || status?.type === "retry";
+    // No snapshot means the status is unknown until the messages are read below; a recovered
+    // child keeps whatever status it already has until then.
+    let detectedStatus: "running" | "completed" | null = null;
+    if (!recovered && snapshot !== null) detectedStatus = active ? "running" : "completed";
     const detectionEvents: AgentStreamEvent[] = [];
     appendOpenCodeChildSessionDetected(
       child,
       this.createTranslationState(),
       detectionEvents,
-      recovered ? null : detectedStatus,
+      detectedStatus,
     );
     for (const event of detectionEvents) {
       this.recordProviderInternalEvent(event);
@@ -4070,10 +4296,10 @@ class OpenCodeAgentSession implements AgentSession {
         "OpenCode child timeline hydration failed",
       );
     }
-    if (!recovered) return;
     const latestAssistant = messages?.findLast((message) => message.info.role === "assistant");
     const recoveredStatus = recoverChildStatus(snapshot !== null, status?.type, latestAssistant);
-    if (!recoveredStatus) return;
+    // The snapshot alone cannot tell a failed child from a completed one; its messages can.
+    if (!recoveredStatus || recoveredStatus === detectedStatus) return;
     const statusEvent: AgentStreamEvent = {
       type: "provider_subagent",
       provider: "opencode",
@@ -4864,7 +5090,7 @@ class OpenCodeAgentSession implements AgentSession {
     this.pendingPermissionDirectories.delete(requestId);
   }
 
-  describePersistence(): AgentPersistenceHandle | null {
+  describePersistence(): AgentPersistenceHandle {
     return {
       provider: "opencode",
       sessionId: this.sessionId,
@@ -5316,4 +5542,13 @@ class OpenCodeAgentSession implements AgentSession {
     }
     return this.modelContextWindowsByModelKey.get(modelLookupKey);
   }
+}
+
+/** OpenCode's session.fork title rule: "<title> (fork #1)", then "(fork #2)" for a fork of a fork. */
+export function openCodeForkedTitle(title: string): string {
+  const match = /^(.+) \(fork #(\d+)\)$/.exec(title);
+  if (match) {
+    return `${match[1]} (fork #${Number.parseInt(match[2] ?? "0", 10) + 1})`;
+  }
+  return `${title} (fork #1)`;
 }

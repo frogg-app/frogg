@@ -1,5 +1,6 @@
 // Author and repository tooling shared by the CLI (`frogg plugins pack|index …`) and tests:
 // manifest loading, deterministic packing, index building and offline verification.
+import { brand } from "@frogg/branding";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
@@ -235,7 +236,7 @@ export async function buildPluginIndex(opts: BuildIndexOptions): Promise<PluginI
     const tarName = pluginTarballName(manifest.id, manifest.version);
     const tgz = await fs.readFile(path.join(opts.tarballsDir, tarName)).catch(() => {
       throw new PluginToolingError(
-        `${tarName}: not found in ${opts.tarballsDir}; run frogg plugins pack`,
+        `${tarName}: not found in ${opts.tarballsDir}; run ${brand.cliName} plugins pack`,
       );
     });
     const packed = readManifestFromTarball(tgz, tarName).manifest;

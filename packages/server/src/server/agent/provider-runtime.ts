@@ -13,6 +13,14 @@ import {
   resolveProviderAccountEnv,
 } from "../provider-accounts/provider-account-env.js";
 
+/**
+ * How often the daemon re-checks the accounts' credential files. A sign-in or
+ * sign-out done outside the daemon (a `claude login` run by another tool, a deleted
+ * `.credentials.json`) changes nothing else the daemon can observe, and the
+ * file is replaced rather than edited, so a poll is simpler than fs.watch.
+ */
+const CREDENTIALS_POLL_INTERVAL_MS = 3_000;
+
 export interface AgentProviderRuntime {
   snapshotManager: ProviderSnapshotManager;
   setFroggToolCatalog(catalog: FroggToolCatalog | null): void;
@@ -86,6 +94,19 @@ export async function createAgentProviderRuntime(
           return undefined;
         }
       },
+      // COMPAT(agentDelete): every config directory the provider's accounts use, so deleting a
+      // conversation also finds the copies an account transfer left behind. Errors propagate:
+      // the delete reports the copies it could not check instead of assuming there are none.
+      providerAccountConfigDirs: (providerId) => {
+        const dirs = new Set<string>();
+        const primary = resolveProviderAccountConfigDir(providerAccountStore, providerId, null);
+        if (primary) dirs.add(primary);
+        for (const account of providerAccountStore.list(providerId)) {
+          const dir = resolveProviderAccountConfigDir(providerAccountStore, providerId, account.id);
+          if (dir) dirs.add(dir);
+        }
+        return [...dirs];
+      },
       // COMPAT(providerAccountPreferences): added in v1.5.6, remove after 2027-09-19.
       providerAccountSystemPrompt: (providerId, accountId) => {
         try {
@@ -99,11 +120,17 @@ export async function createAgentProviderRuntime(
         }
       },
     });
+    const stopCredentialsWatch = watchAccountCredentials(
+      providerAccountStore,
+      () => snapshotManager.republishSnapshots(),
+      options.logger,
+    );
     let shutdownPromise: Promise<void> | null = null;
     return {
       snapshotManager,
       setFroggToolCatalog: (catalog) => bridge.setManifestCatalog(catalog),
       shutdown: () => {
+        stopCredentialsWatch();
         shutdownPromise ??= shutdownProviderRuntime(snapshotManager, bridge);
         return shutdownPromise;
       },
@@ -123,4 +150,37 @@ async function shutdownProviderRuntime(
   } finally {
     await bridge.close();
   }
+}
+
+/**
+ * Polls every account's `authenticated` flag and calls `onChange` when any of
+ * them flips, so the snapshot's sign-in warning follows logins and logouts made
+ * outside the daemon. Returns the stop function.
+ */
+export function watchAccountCredentials(
+  store: Pick<ProviderAccountStore, "list">,
+  onChange: () => void,
+  logger: Logger,
+  intervalMs: number = CREDENTIALS_POLL_INTERVAL_MS,
+): () => void {
+  const readSignature = (): string | null => {
+    try {
+      return store
+        .list(undefined, { includeImplicitDefault: true })
+        .map((account) => `${account.id}:${account.authenticated ? 1 : 0}`)
+        .join(",");
+    } catch (error) {
+      logger.debug({ err: error }, "Failed to read provider account credentials state");
+      return null;
+    }
+  };
+  let last = readSignature();
+  const timer = setInterval(() => {
+    const next = readSignature();
+    if (next === null || next === last) return;
+    last = next;
+    onChange();
+  }, intervalMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
 }

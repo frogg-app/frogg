@@ -1,3 +1,4 @@
+import { brand } from "@frogg/branding";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -45,6 +46,12 @@ export interface AgentHookConfigFileInstallStrategy<TConfig> extends AgentHookIn
 export interface AgentHookPluginFileInstallStrategy extends AgentHookInstallStrategyBase {
   kind: "plugin-file";
   source: string;
+  /**
+   * Files an earlier build wrote in the same config directory (a branded build used to share
+   * stock Frogg's file name). One whose contents still match its `source` exactly is ours to
+   * replace: install and uninstall remove it, and while it exists the hooks count as not installed.
+   */
+  legacyFiles?: { configFile: string; source: string }[];
 }
 
 export interface AgentHookConfigFormat<TConfig> {
@@ -104,6 +111,7 @@ export function agentHooksAreInstalled<TConfig>(
     return false;
   }
   if (provider.install.kind === "plugin-file") {
+    if (findLegacyPluginFiles(provider.install, options).length > 0) return false;
     const currentRaw = readFileSync(configPath, "utf8");
     return normalizeRawConfig(currentRaw) === normalizeRawConfig(provider.install.source);
   }
@@ -137,8 +145,9 @@ export function buildAgentHookShellCommand<TConfig>(
   provider: AgentHookProvider<TConfig>,
   event: AgentHookEventDefinition,
 ): string {
-  const hookCommand = `"\${FROGG_HOOK_CLI:-frogg}" hooks ${shellToken(provider.id)} ${shellToken(event.event)}`;
-  return `if [ -n "$FROGG_TERMINAL_ID" ]; then ${hookCommand}; fi`;
+  const prefix = brand.envPrefix;
+  const hookCommand = `"\${${prefix}_HOOK_CLI:-${brand.cliName}}" hooks ${shellToken(provider.id)} ${shellToken(event.event)}`;
+  return `if [ -n "$${prefix}_TERMINAL_ID" ]; then ${hookCommand}; fi`;
 }
 
 export function buildAgentHookWindowsCommand<TConfig>(
@@ -146,7 +155,8 @@ export function buildAgentHookWindowsCommand<TConfig>(
   event: AgentHookEventDefinition,
 ): string {
   const hookArgs = `hooks ${windowsToken(provider.id)} ${windowsToken(event.event)}`;
-  return `if defined FROGG_TERMINAL_ID (if defined FROGG_HOOK_CLI ("%FROGG_HOOK_CLI%" ${hookArgs}) else (frogg ${hookArgs})) else (exit /b 0)`;
+  const prefix = brand.envPrefix;
+  return `if defined ${prefix}_TERMINAL_ID (if defined ${prefix}_HOOK_CLI ("%${prefix}_HOOK_CLI%" ${hookArgs}) else (${brand.cliName} ${hookArgs})) else (exit /b 0)`;
 }
 
 function installAgentHookPluginFile(
@@ -154,6 +164,7 @@ function installAgentHookPluginFile(
   options: AgentHookInstallOptions,
 ): AgentHookInstallResult {
   const configPath = resolveAgentHookInstallPath(install, options);
+  const migrated = removeLegacyPluginFiles(install, options);
   const currentRaw = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
   const nextRaw = normalizeRawConfig(install.source);
 
@@ -162,7 +173,7 @@ function installAgentHookPluginFile(
     return { configPath, changed: true };
   }
 
-  return { configPath, changed: false };
+  return { configPath, changed: migrated };
 }
 
 function uninstallAgentHookPluginFile(
@@ -170,12 +181,39 @@ function uninstallAgentHookPluginFile(
   options: AgentHookInstallOptions,
 ): AgentHookInstallResult {
   const configPath = resolveAgentHookInstallPath(install, options);
+  const migrated = removeLegacyPluginFiles(install, options);
   if (!existsSync(configPath)) {
-    return { configPath, changed: false };
+    return { configPath, changed: migrated };
   }
 
   rmSync(configPath, { force: true });
   return { configPath, changed: true };
+}
+
+function findLegacyPluginFiles(
+  install: AgentHookPluginFileInstallStrategy,
+  options: AgentHookInstallOptions,
+): string[] {
+  const found: string[] = [];
+  for (const legacy of install.legacyFiles ?? []) {
+    const legacyPath = resolveAgentHookInstallPath(
+      { ...install, configFile: legacy.configFile },
+      options,
+    );
+    if (!existsSync(legacyPath)) continue;
+    const raw = readFileSync(legacyPath, "utf8");
+    if (normalizeRawConfig(raw) === normalizeRawConfig(legacy.source)) found.push(legacyPath);
+  }
+  return found;
+}
+
+function removeLegacyPluginFiles(
+  install: AgentHookPluginFileInstallStrategy,
+  options: AgentHookInstallOptions,
+): boolean {
+  const legacyPaths = findLegacyPluginFiles(install, options);
+  for (const legacyPath of legacyPaths) rmSync(legacyPath, { force: true });
+  return legacyPaths.length > 0;
 }
 
 function updateAgentHookConfig<TConfig>(

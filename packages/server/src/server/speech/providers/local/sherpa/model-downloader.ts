@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import type pino from "pino";
 
 import { getSherpaOnnxModelSpec, type SherpaOnnxModelId } from "./model-catalog.js";
+import { decompressBzip2 } from "../../../../../utils/bzip2-decoder.js";
 import { spawnProcess } from "../../../../../utils/spawn.js";
 
 export interface EnsureSherpaOnnxModelOptions {
@@ -70,24 +71,84 @@ async function downloadToFile(options: DownloadToFileOptions): Promise<void> {
   }
 }
 
-async function extractTarArchive(
+function runTar(
+  args: string[],
+  signal: AbortSignal | undefined,
+  input?: AsyncIterable<Buffer>,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawnProcess("tar", args, {
+      stdio: [input ? "pipe" : "ignore", "ignore", "pipe"],
+      signal,
+    });
+    let stderr = "";
+    let inputError: unknown = null;
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-2000);
+    });
+    if (input && child.stdin) {
+      pipeline(Readable.from(input), child.stdin).catch((error: unknown) => {
+        inputError = error;
+        child.kill();
+      });
+    }
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (inputError) reject(inputError);
+      else if (code === 0) resolve();
+      else
+        reject(
+          new Error(`tar exited with code ${code}${stderr.trim() ? `: ${stderr.trim()}` : ""}`),
+        );
+    });
+  });
+}
+
+/**
+ * Unpacks a model archive. Plain `tar xf` is tried first; GNU tar needs an
+ * external `bzip2` binary for .tar.bz2, which minimal server images lack (and
+ * the daemon user cannot install), so bzip2 archives fall back to decompressing
+ * in-process and streaming the plain tar into `tar xf -`.
+ */
+export async function extractTarArchive(
   archivePath: string,
   destDir: string,
   signal?: AbortSignal,
+  logger?: pino.Logger,
 ): Promise<void> {
   await mkdir(destDir, { recursive: true });
-
-  await new Promise<void>((resolve, reject) => {
-    const child = spawnProcess("tar", ["xf", archivePath, "-C", destDir], {
-      stdio: "inherit",
+  let tarError: unknown;
+  try {
+    await runTar(["xf", archivePath, "-C", destDir], signal);
+    return;
+  } catch (error) {
+    if (signal?.aborted || !/\.(tbz2?|bz2)$/i.test(archivePath)) {
+      throw new Error(`Failed to extract ${path.basename(archivePath)}: ${errorMessage(error)}`, {
+        cause: error,
+      });
+    }
+    tarError = error;
+  }
+  logger?.warn(
+    { err: tarError, archivePath },
+    "tar could not decompress bzip2 archive (is bzip2 installed?); decompressing in-process",
+  );
+  try {
+    await runTar(
+      ["xf", "-", "-C", destDir],
       signal,
-    });
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`tar exited with code ${code}`));
-    });
-  });
+      decompressBzip2(createReadStream(archivePath)),
+    );
+  } catch (error) {
+    throw new Error(
+      `Failed to extract ${path.basename(archivePath)}: ${errorMessage(error)} (system tar also failed: ${errorMessage(tarError)})`,
+      { cause: error },
+    );
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function isNonEmptyFile(filePath: string): Promise<boolean> {
@@ -138,7 +199,7 @@ export async function ensureSherpaOnnxModel(
       },
       "Extracting model archive",
     );
-    await extractTarArchive(archivePath, options.modelsDir, options.signal);
+    await extractTarArchive(archivePath, options.modelsDir, options.signal, logger);
 
     logger.info(
       {

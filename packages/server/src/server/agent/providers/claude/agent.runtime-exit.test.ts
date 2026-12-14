@@ -53,7 +53,9 @@ function createQueryMock(events: unknown[], options: QueryMockOptions = {}): Que
   } as Query;
 }
 
-function createChildProcessStub(): ChildProcess & { killSignals: (NodeJS.Signals | number)[] } {
+function createChildProcessStub(): ChildProcess & {
+  killSignals: (NodeJS.Signals | number)[];
+} {
   const child = new EventEmitter() as ChildProcess & {
     killSignals: (NodeJS.Signals | number)[];
   };
@@ -150,7 +152,10 @@ describe("Claude runtime exit", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
 
     try {
       await session.run("start a background shell");
@@ -182,7 +187,10 @@ describe("Claude runtime exit", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
@@ -195,7 +203,10 @@ describe("Claude runtime exit", () => {
         .filter((event) => event.type === "provider_subagent")
         .map((event) => event.event)
         .filter((event) => event.type === "upsert" && event.id === "toolu_workflow");
-      expect(workflowUpserts[0]).toMatchObject({ title: "Workflow", status: "running" });
+      expect(workflowUpserts[0]).toMatchObject({
+        title: "Workflow",
+        status: "running",
+      });
       expect(workflowUpserts.at(-1)).toMatchObject({ status: "failed" });
     } finally {
       await session.close();
@@ -215,7 +226,10 @@ describe("Claude runtime exit", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
 
     await session.run("start a background shell");
     capturedOptions?.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
@@ -247,7 +261,10 @@ describe("Claude runtime exit", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
 
     try {
       await session.run("first turn");
@@ -292,7 +309,10 @@ describe("Claude runtime exit", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
 
     try {
       // Establishes the claude session id the next result fails to resume.
@@ -326,7 +346,10 @@ describe("Claude runtime exit", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
 
     try {
       const events: AgentStreamEvent[] = [];

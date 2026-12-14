@@ -5,9 +5,13 @@ import type pino from "pino";
 import { runGitCommand } from "../../utils/run-git-command.js";
 import { isPathInsideRoot } from "../../utils/path.js";
 import { deleteFroggWorktree } from "../../utils/worktree.js";
+import { parseWorktreeList, type RawWorktree } from "../../utils/worktree-porcelain.js";
+import { countDetachedHeadOnlyCommits } from "../../utils/branch-safety.js";
 import { measureDirectory } from "./measure.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+export { parseWorktreeList };
+
 export const DEFAULT_WORKTREE_RETENTION_DAYS = 7;
 /** Merged worktrees go sooner: their commits already live on the default branch. */
 const MERGED_GRACE_MS = DAY_MS;
@@ -19,17 +23,19 @@ const SIZE_CACHE_TTL_MS = 30 * 60 * 1000;
 const CONCURRENCY = 6;
 
 /**
- * Where a worktree came from. `frogg` lives under Frogg's worktrees root; every
- * other linked worktree of a known repository (Claude Code's
- * `.claude/worktrees/agent-*`, Codex's `~/.codex/worktrees`, hand-made ones)
- * is `external`.
+ * Where a worktree came from. `frogg` lives under Frogg's worktrees root; `agent` was made by
+ * an agent's provider and registered against that agent (`agent worktree register`); every
+ * other linked worktree of a known repository (Claude Code's `.claude/worktrees/agent-*`,
+ * Codex's `~/.codex/worktrees`, hand-made ones) is `external`.
  */
-export type WorktreeOwner = "frogg" | "external";
+export type WorktreeOwner = "frogg" | "agent" | "external";
 
 export interface WorktreeEntry {
   path: string;
   repoRoot: string;
   owner: WorktreeOwner;
+  /** The agent an `agent` worktree is registered to; null for other owners. */
+  agentId: string | null;
   branch: string | null;
   locked: boolean;
   /** Git still lists it but the directory is gone. */
@@ -38,7 +44,7 @@ export interface WorktreeEntry {
   dirty: boolean;
   /** HEAD is contained in the repository's default branch. */
   merged: boolean;
-  /** An active workspace or live agent runs inside it. */
+  /** An active workspace or live agent runs inside it, or an unarchived agent registered it. */
   referenced: boolean;
   lastActivityAt: number;
   bytes: number;
@@ -54,6 +60,13 @@ export interface WorktreeInventoryOptions {
   listAccountDirs?: () => string[];
   /** Cwds of active workspaces and live agents. */
   listReferencedPaths: () => Promise<string[]>;
+  /** Provider-made worktrees registered against agents; `live` while the agent is unarchived. */
+  listRegisteredWorktrees?: () => Promise<Array<{ path: string; agentId: string; live: boolean }>>;
+  /**
+   * Worktree roots whose sessions this daemon cannot see (another channel's home): what is under
+   * them is never stale here.
+   */
+  protectedRoots?: string[];
   retentionDays?: number;
   now?: () => number;
   logger: pino.Logger;
@@ -75,6 +88,12 @@ export class WorktreeInventory {
     const referenced = (await this.options.listReferencedPaths().catch(() => [])).map((p) =>
       path.resolve(p),
     );
+    const registrations = new Map<string, { agentId: string; live: boolean }>();
+    for (const entry of (await this.options.listRegisteredWorktrees?.().catch(() => [])) ?? []) {
+      const key = path.resolve(entry.path);
+      // A live registration wins over an archived agent's registration of the same path.
+      if (!registrations.get(key)?.live) registrations.set(key, entry);
+    }
     const found: Array<{ repoRoot: string; raw: RawWorktree }> = [];
     const seen = new Set<string>();
     for (const repoRoot of repoRoots) {
@@ -85,7 +104,7 @@ export class WorktreeInventory {
       }
     }
     const entries = await mapLimit(found, CONCURRENCY, ({ repoRoot, raw }) =>
-      this.describe(repoRoot, raw, referenced),
+      this.describe(repoRoot, raw, referenced, registrations.get(raw.path) ?? null),
     );
     const measureAll = options.measure !== "stale";
     await mapLimit(entries, CONCURRENCY, async (entry) => {
@@ -104,11 +123,11 @@ export class WorktreeInventory {
     return bytes;
   }
 
-  /** Removes every stale worktree. Branches are kept, so committed work survives. */
-  async removeStale(owner?: WorktreeOwner): Promise<WorktreeCleanupResult> {
+  /** Removes every stale worktree of the given owners. Branches are kept, so committed work survives. */
+  async removeStale(owners?: readonly WorktreeOwner[]): Promise<WorktreeCleanupResult> {
     const result: WorktreeCleanupResult = { bytesFreed: 0, removed: [] };
     for (const entry of await this.list({ measure: "stale" })) {
-      if (!entry.stale || (owner && entry.owner !== owner)) continue;
+      if (!entry.stale || (owners && !owners.includes(entry.owner))) continue;
       try {
         await this.remove(entry);
         this.sizes.delete(entry.path);
@@ -159,18 +178,22 @@ export class WorktreeInventory {
     repoRoot: string,
     raw: RawWorktree,
     referencedPaths: string[],
+    registration: { agentId: string; live: boolean } | null,
   ): Promise<WorktreeEntry> {
     const now = this.options.now?.() ?? Date.now();
-    const owner: WorktreeOwner = isPathInsideRoot(this.options.worktreesBaseRoot, raw.path)
-      ? "frogg"
-      : "external";
-    const referenced = referencedPaths.some(
-      (cwd) => cwd === raw.path || isPathInsideRoot(raw.path, cwd),
-    );
+    let owner: WorktreeOwner = "external";
+    if (isPathInsideRoot(this.options.worktreesBaseRoot, raw.path)) owner = "frogg";
+    else if (registration) owner = "agent";
+    const agent = owner === "agent" ? registration : null;
+    const referenced =
+      agent?.live === true ||
+      (this.options.protectedRoots ?? []).some((root) => isPathInsideRoot(root, raw.path)) ||
+      referencedPaths.some((cwd) => cwd === raw.path || isPathInsideRoot(raw.path, cwd));
     const base = {
       path: raw.path,
       repoRoot,
       owner,
+      agentId: agent?.agentId ?? null,
       branch: raw.branch,
       locked: raw.locked,
       referenced,
@@ -187,15 +210,21 @@ export class WorktreeInventory {
       };
     }
 
-    const [dirty, merged, lastActivityAt] = await Promise.all([
+    const [dirty, merged, lastActivityAt, unreachableCommits] = await Promise.all([
       isDirty(raw.path),
       isMerged(repoRoot, raw.head),
       lastActivity(raw.path),
+      // A detached HEAD may hold commits no ref keeps; the test delete uses too. Unknown
+      // counts as holding some, so it is never removed.
+      raw.branch === null
+        ? countDetachedHeadOnlyCommits(raw.path).then(
+            (count) => count > 0,
+            () => true,
+          )
+        : false,
     ]);
     const idleMs = now - lastActivityAt;
     const retentionMs = (this.options.retentionDays ?? DEFAULT_WORKTREE_RETENTION_DAYS) * DAY_MS;
-    // A detached HEAD that is not merged holds commits no branch keeps.
-    const unreachableCommits = raw.branch === null && !merged;
     const stale =
       !raw.locked &&
       !referenced &&
@@ -232,14 +261,6 @@ export class WorktreeInventory {
   }
 }
 
-interface RawWorktree {
-  path: string;
-  head: string | null;
-  branch: string | null;
-  locked: boolean;
-  prunable: boolean;
-}
-
 /** Linked worktrees of `repoRoot`, excluding the main worktree. */
 export async function listLinkedWorktrees(repoRoot: string): Promise<RawWorktree[]> {
   const result = await runGitCommand(["worktree", "list", "--porcelain"], {
@@ -248,32 +269,6 @@ export async function listLinkedWorktrees(repoRoot: string): Promise<RawWorktree
   }).catch(() => null);
   if (!result) return [];
   return parseWorktreeList(result.stdout).slice(1);
-}
-
-export function parseWorktreeList(stdout: string): RawWorktree[] {
-  const worktrees: RawWorktree[] = [];
-  for (const block of stdout.split(/\n\s*\n/)) {
-    const lines = block.split("\n").filter(Boolean);
-    const first = lines[0];
-    if (!first?.startsWith("worktree ")) continue;
-    const entry: RawWorktree = {
-      path: path.resolve(first.slice("worktree ".length)),
-      head: null,
-      branch: null,
-      locked: false,
-      prunable: false,
-    };
-    for (const line of lines.slice(1)) {
-      if (line.startsWith("HEAD ")) entry.head = line.slice(5);
-      else if (line.startsWith("branch "))
-        entry.branch = line.slice(7).replace(/^refs\/heads\//, "");
-      else if (line === "locked" || line.startsWith("locked ")) entry.locked = true;
-      else if (line === "prunable" || line.startsWith("prunable ")) entry.prunable = true;
-      else if (line === "bare") entry.prunable = false;
-    }
-    worktrees.push(entry);
-  }
-  return worktrees;
 }
 
 async function isDirty(worktree: string): Promise<boolean> {
@@ -285,6 +280,10 @@ async function isDirty(worktree: string): Promise<boolean> {
   return result === null || result.stdout.trim().length > 0;
 }
 
+/**
+ * HEAD has landed on the default branch. Only the sweep's shorter grace uses it; whether
+ * removing a worktree loses commits is `countDetachedHeadOnlyCommits` (branch-safety.ts).
+ */
 async function isMerged(repoRoot: string, head: string | null): Promise<boolean> {
   if (!head) return false;
   for (const ref of await defaultBranchRefs(repoRoot)) {

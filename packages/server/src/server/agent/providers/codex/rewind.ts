@@ -60,18 +60,35 @@ async function rollbackCodexThread(
   return parseCodexThreadRollbackResponse(await client.request("thread/rollback", params));
 }
 
-export async function revertCodexConversation(input: {
+export interface CodexForkConversationInput {
   client: CodexRewindClient;
   threadId: string | null;
-  messageId: string;
   cwd?: string | null;
   model?: string | null;
   serviceTier?: string | null;
   userMessageTurns: CodexUserMessageTurnIndex;
-  setThreadId: (threadId: string) => void | Promise<void>;
-}): Promise<void> {
+}
+
+/**
+ * Forks the thread into a new one that ends just before `messageId`, or holds the whole
+ * conversation when `messageId` is null. The source thread is left as it was.
+ */
+export async function forkCodexConversation(
+  input: CodexForkConversationInput & { messageId: string | null },
+): Promise<string> {
   if (!input.threadId) {
-    throw new Error("Codex thread is not ready for rewind");
+    throw new Error("Codex thread is not ready to fork");
+  }
+  const forkParams = {
+    threadId: input.threadId,
+    cwd: input.cwd ?? null,
+    model: input.model ?? null,
+    serviceTier: input.serviceTier ?? null,
+    excludeTurns: false,
+    persistExtendedHistory: true,
+  };
+  if (input.messageId === null) {
+    return (await forkCodexThread(input.client, forkParams)).thread.id;
   }
 
   const targetTurn = input.userMessageTurns.resolve(input.messageId);
@@ -91,35 +108,33 @@ export async function revertCodexConversation(input: {
       throw new Error(`Codex could not find the turn containing user message ${input.messageId}`);
     }
     const forked = await forkCodexThread(input.client, {
-      threadId: input.threadId,
+      ...forkParams,
       beforeTurnId: targetTurn.turnId,
-      cwd: input.cwd ?? null,
-      model: input.model ?? null,
-      serviceTier: input.serviceTier ?? null,
-      excludeTurns: false,
-      persistExtendedHistory: true,
     });
-    await input.setThreadId(forked.thread.id);
-    return;
+    return forked.thread.id;
   }
 
   // Fork is non-destructive: the old thread file stays on disk and remains
   // recoverable with `codex resume <old-uuid>` if the rewind target was wrong.
-  const forked = await forkCodexThread(input.client, {
-    threadId: input.threadId,
-    cwd: input.cwd ?? null,
-    model: input.model ?? null,
-    serviceTier: input.serviceTier ?? null,
-    excludeTurns: false,
-    persistExtendedHistory: true,
-  });
-  const forkedThreadId = forked.thread.id;
+  const forked = await forkCodexThread(input.client, forkParams);
 
   // Codex rollback is chat-only by design. File edits from rewound turns stay
   // on disk; a future file primitive would be a separate capability.
   const rolledBack = await rollbackCodexThread(input.client, {
-    threadId: forkedThreadId,
+    threadId: forked.thread.id,
     numTurns,
   });
-  await input.setThreadId(rolledBack.thread.id);
+  return rolledBack.thread.id;
+}
+
+export async function revertCodexConversation(
+  input: CodexForkConversationInput & {
+    messageId: string;
+    setThreadId: (threadId: string) => void | Promise<void>;
+  },
+): Promise<void> {
+  if (!input.threadId) {
+    throw new Error("Codex thread is not ready for rewind");
+  }
+  await input.setThreadId(await forkCodexConversation(input));
 }

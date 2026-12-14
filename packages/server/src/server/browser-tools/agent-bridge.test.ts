@@ -6,7 +6,7 @@ import type {
   BrowserAutomationExecuteResponse,
 } from "@frogg/protocol/browser-automation/rpc-schemas";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@frogg/protocol/browser-automation/rpc-schemas";
-import { BrowserToolsBroker, type BrowserHostClient } from "./broker.js";
+import { BrowserToolsAgentBridge, type BrowserHostClient } from "./agent-bridge.js";
 
 const BROWSER_ID = "11111111-1111-4111-8111-111111111111";
 const SECOND_BROWSER_ID = "22222222-2222-4222-8222-222222222222";
@@ -32,22 +32,22 @@ class FakeBrowserHostClient implements BrowserHostClient {
   }
 
   public resolveLatestWith(
-    broker: BrowserToolsBroker,
+    agentBridge: BrowserToolsAgentBridge,
     responsePayload: BrowserAutomationExecuteResponse["payload"],
   ): boolean {
     const latest = this.receivedRequests.at(-1);
     if (!latest) {
       throw new Error(`Host ${this.id} has not received a browser request.`);
     }
-    return this.resolveRequestWith(broker, latest, responsePayload);
+    return this.resolveRequestWith(agentBridge, latest, responsePayload);
   }
 
   public resolveRequestWith(
-    broker: BrowserToolsBroker,
+    agentBridge: BrowserToolsAgentBridge,
     request: BrowserAutomationExecuteRequest,
     responsePayload: BrowserAutomationExecuteResponse["payload"],
   ): boolean {
-    return broker.receiveResponse({
+    return agentBridge.receiveResponse({
       type: "browser.automation.execute.response",
       payload: { ...responsePayload, requestId: request.requestId },
     });
@@ -64,8 +64,8 @@ class FailingBrowserHostClient implements BrowserHostClient {
   }
 }
 
-function createBroker(options: { timeoutMs?: number } = {}): BrowserToolsBroker {
-  return new BrowserToolsBroker({
+function createAgentBridge(options: { timeoutMs?: number } = {}): BrowserToolsAgentBridge {
+  return new BrowserToolsAgentBridge({
     defaultTimeoutMs: options.timeoutMs ?? 100,
     createRequestId: () => "req-1",
   });
@@ -75,15 +75,15 @@ function snapshotCommand(): BrowserAutomationCommand {
   return { command: "snapshot", args: { browserId: BROWSER_ID } };
 }
 
-describe("BrowserToolsBroker", () => {
+describe("BrowserToolsAgentBridge", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
   test("no connected browser host returns a retryable browser_no_host error", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
 
-    await expect(broker.execute({ command: snapshotCommand() })).resolves.toEqual({
+    await expect(agentBridge.execute({ command: snapshotCommand() })).resolves.toEqual({
       requestId: "req-1",
       ok: false,
       error: {
@@ -95,12 +95,12 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("invalid browser requests return structured failures without contacting a host", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const client = new FakeBrowserHostClient("host-1");
-    broker.registerClient(client);
+    agentBridge.registerClient(client);
 
     await expect(
-      broker.execute({
+      agentBridge.execute({
         command: {
           command: "new_tab",
           args: { url: "ftp://example.com" },
@@ -116,15 +116,15 @@ describe("BrowserToolsBroker", () => {
       },
     });
     expect(client.receivedRequests).toEqual([]);
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
   });
 
   test("capable browser host receives request and returns response", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const client = new FakeBrowserHostClient("host-1");
-    broker.registerClient(client);
+    agentBridge.registerClient(client);
 
-    const resultPromise = broker.execute({
+    const resultPromise = agentBridge.execute({
       command: { command: "list_tabs", args: {} },
       workspaceId: "workspace-1",
     });
@@ -137,10 +137,10 @@ describe("BrowserToolsBroker", () => {
         command: { command: "list_tabs", args: {} },
       },
     ]);
-    expect(broker.getPendingRequestCount()).toBe(1);
+    expect(agentBridge.getPendingRequestCount()).toBe(1);
 
     expect(
-      client.resolveLatestWith(broker, {
+      client.resolveLatestWith(agentBridge, {
         requestId: "req-1",
         ok: true,
         result: {
@@ -174,15 +174,15 @@ describe("BrowserToolsBroker", () => {
         ],
       },
     });
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
   });
 
   test("single browser host receives snapshot requests", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const client = new FakeBrowserHostClient("host-1");
-    broker.registerClient(client);
+    agentBridge.registerClient(client);
 
-    const resultPromise = broker.execute({
+    const resultPromise = agentBridge.execute({
       command: { command: "snapshot", args: { browserId: BROWSER_ID } },
       workspaceId: "workspace-1",
     });
@@ -196,7 +196,7 @@ describe("BrowserToolsBroker", () => {
       },
     ]);
 
-    client.resolveLatestWith(broker, {
+    client.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -230,13 +230,13 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("new tabs target the most recently registered host and tab commands stay with that host", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const firstHost = new FakeBrowserHostClient("host-1");
     const recentHost = new FakeBrowserHostClient("host-2");
-    broker.registerClient(firstHost);
-    broker.registerClient(recentHost);
+    agentBridge.registerClient(firstHost);
+    agentBridge.registerClient(recentHost);
 
-    const newTabPromise = broker.execute({
+    const newTabPromise = agentBridge.execute({
       command: { command: "new_tab", args: { url: "https://example.com" } },
       workspaceId: "workspace-1",
     });
@@ -251,7 +251,7 @@ describe("BrowserToolsBroker", () => {
       },
     ]);
 
-    recentHost.resolveLatestWith(broker, {
+    recentHost.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -267,7 +267,7 @@ describe("BrowserToolsBroker", () => {
       result: { command: "new_tab", browserId: BROWSER_ID },
     });
 
-    const snapshotPromise = broker.execute({
+    const snapshotPromise = agentBridge.execute({
       command: { command: "snapshot", args: { browserId: BROWSER_ID } },
       workspaceId: "workspace-1",
     });
@@ -280,7 +280,7 @@ describe("BrowserToolsBroker", () => {
       command: { command: "snapshot", args: { browserId: BROWSER_ID } },
     });
 
-    recentHost.resolveLatestWith(broker, {
+    recentHost.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -303,13 +303,13 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("list tabs aggregates all hosts and seeds browser id affinity", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const firstHost = new FakeBrowserHostClient("host-1");
     const secondHost = new FakeBrowserHostClient("host-2");
-    broker.registerClient(firstHost);
-    broker.registerClient(secondHost);
+    agentBridge.registerClient(firstHost);
+    agentBridge.registerClient(secondHost);
 
-    const listPromise = broker.execute({
+    const listPromise = agentBridge.execute({
       command: { command: "list_tabs", args: {} },
       workspaceId: "workspace-1",
     });
@@ -331,7 +331,7 @@ describe("BrowserToolsBroker", () => {
       },
     ]);
 
-    firstHost.resolveLatestWith(broker, {
+    firstHost.resolveLatestWith(agentBridge, {
       requestId: "req-1:host-1",
       ok: true,
       result: {
@@ -346,7 +346,7 @@ describe("BrowserToolsBroker", () => {
         ],
       },
     });
-    secondHost.resolveLatestWith(broker, {
+    secondHost.resolveLatestWith(agentBridge, {
       requestId: "req-1:host-2",
       ok: true,
       result: {
@@ -388,11 +388,11 @@ describe("BrowserToolsBroker", () => {
       },
     });
 
-    const firstSnapshot = broker.execute({
+    const firstSnapshot = agentBridge.execute({
       command: { command: "snapshot", args: { browserId: BROWSER_ID } },
       workspaceId: "workspace-1",
     });
-    const secondSnapshot = broker.execute({
+    const secondSnapshot = agentBridge.execute({
       command: { command: "snapshot", args: { browserId: SECOND_BROWSER_ID } },
       workspaceId: "workspace-1",
       requestId: "req-2",
@@ -407,7 +407,7 @@ describe("BrowserToolsBroker", () => {
       args: { browserId: SECOND_BROWSER_ID },
     });
 
-    firstHost.resolveLatestWith(broker, {
+    firstHost.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -422,7 +422,7 @@ describe("BrowserToolsBroker", () => {
         stats: { nodeCount: 1, refCount: 0, textLength: 10 },
       },
     });
-    secondHost.resolveLatestWith(broker, {
+    secondHost.resolveLatestWith(agentBridge, {
       requestId: "req-2",
       ok: true,
       result: {
@@ -473,14 +473,14 @@ describe("BrowserToolsBroker", () => {
         : never
       : never;
   }>)("routes $name to the host that owns the browser id", async ({ command, result }) => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const other = new FakeBrowserHostClient("host-1");
     const owner = new FakeBrowserHostClient("host-2");
-    broker.registerClient(other);
-    broker.registerClient(owner);
+    agentBridge.registerClient(other);
+    agentBridge.registerClient(owner);
 
-    const newTabPromise = broker.execute({ command: { command: "new_tab", args: {} } });
-    owner.resolveLatestWith(broker, {
+    const newTabPromise = agentBridge.execute({ command: { command: "new_tab", args: {} } });
+    owner.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -492,7 +492,7 @@ describe("BrowserToolsBroker", () => {
     });
     await newTabPromise;
 
-    const resultPromise = broker.execute({ command, requestId: "req-command" });
+    const resultPromise = agentBridge.execute({ command, requestId: "req-command" });
 
     expect(owner.receivedRequests.at(-1)).toEqual({
       type: "browser.automation.execute.request",
@@ -501,7 +501,7 @@ describe("BrowserToolsBroker", () => {
     });
     expect(other.receivedRequests).toEqual([]);
 
-    owner.resolveLatestWith(broker, {
+    owner.resolveLatestWith(agentBridge, {
       requestId: "req-command",
       ok: true,
       result,
@@ -515,14 +515,14 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("successful close_tab clears browser id host affinity", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const other = new FakeBrowserHostClient("host-1");
     const owner = new FakeBrowserHostClient("host-2");
-    broker.registerClient(other);
-    broker.registerClient(owner);
+    agentBridge.registerClient(other);
+    agentBridge.registerClient(owner);
 
-    const newTabPromise = broker.execute({ command: { command: "new_tab", args: {} } });
-    owner.resolveLatestWith(broker, {
+    const newTabPromise = agentBridge.execute({ command: { command: "new_tab", args: {} } });
+    owner.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -534,11 +534,11 @@ describe("BrowserToolsBroker", () => {
     });
     await newTabPromise;
 
-    const closePromise = broker.execute({
+    const closePromise = agentBridge.execute({
       command: { command: "close_tab", args: { browserId: BROWSER_ID } },
       requestId: "req-close",
     });
-    owner.resolveLatestWith(broker, {
+    owner.resolveLatestWith(agentBridge, {
       requestId: "req-close",
       ok: true,
       result: { command: "close_tab", browserId: BROWSER_ID },
@@ -549,7 +549,7 @@ describe("BrowserToolsBroker", () => {
     });
 
     await expect(
-      broker.execute({
+      agentBridge.execute({
         command: { command: "snapshot", args: { browserId: BROWSER_ID } },
         requestId: "req-after-close",
       }),
@@ -570,18 +570,18 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("failed list tabs aggregation does not seed browser id affinity", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const firstHost = new FakeBrowserHostClient("host-1");
     const secondHost = new FakeBrowserHostClient("host-2");
-    broker.registerClient(firstHost);
-    broker.registerClient(secondHost);
+    agentBridge.registerClient(firstHost);
+    agentBridge.registerClient(secondHost);
 
-    const listPromise = broker.execute({
+    const listPromise = agentBridge.execute({
       command: { command: "list_tabs", args: {} },
       workspaceId: "workspace-1",
     });
 
-    firstHost.resolveLatestWith(broker, {
+    firstHost.resolveLatestWith(agentBridge, {
       requestId: "req-1:host-1",
       ok: true,
       result: {
@@ -596,7 +596,7 @@ describe("BrowserToolsBroker", () => {
         ],
       },
     });
-    secondHost.resolveLatestWith(broker, {
+    secondHost.resolveLatestWith(agentBridge, {
       requestId: "req-1:host-2",
       ok: false,
       error: {
@@ -617,7 +617,7 @@ describe("BrowserToolsBroker", () => {
     });
 
     await expect(
-      broker.execute({
+      agentBridge.execute({
         command: { command: "snapshot", args: { browserId: BROWSER_ID } },
         workspaceId: "workspace-1",
       }),
@@ -635,14 +635,14 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("unsupported commands are rejected before sending to the routed host", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const client = new FakeBrowserHostClient("host-1", {
       supportedCommands: ["list_tabs"],
       hostKind: "desktop app",
     });
-    broker.registerClient(client);
+    agentBridge.registerClient(client);
 
-    await expect(broker.execute({ command: snapshotCommand() })).resolves.toEqual({
+    await expect(agentBridge.execute({ command: snapshotCommand() })).resolves.toEqual({
       requestId: "req-1",
       ok: false,
       error: {
@@ -652,7 +652,7 @@ describe("BrowserToolsBroker", () => {
       },
     });
     await expect(
-      broker.execute({
+      agentBridge.execute({
         command: {
           command: "evaluate",
           args: { browserId: BROWSER_ID, function: "() => document.title" },
@@ -668,7 +668,7 @@ describe("BrowserToolsBroker", () => {
       },
     });
     await expect(
-      broker.execute({
+      agentBridge.execute({
         command: { command: "scroll", args: { browserId: BROWSER_ID, deltaX: 0, deltaY: 400 } },
       }),
     ).resolves.toEqual({
@@ -684,15 +684,15 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("unregistering a host strands its browser ids instead of routing them to another host", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const owner = new FakeBrowserHostClient("host-1");
-    const unregisterOwner = broker.registerClient(owner);
+    const unregisterOwner = agentBridge.registerClient(owner);
 
-    const newTabPromise = broker.execute({
+    const newTabPromise = agentBridge.execute({
       command: { command: "new_tab", args: {} },
       workspaceId: "workspace-1",
     });
-    owner.resolveLatestWith(broker, {
+    owner.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -706,10 +706,10 @@ describe("BrowserToolsBroker", () => {
 
     unregisterOwner();
     const replacement = new FakeBrowserHostClient("host-2");
-    broker.registerClient(replacement);
+    agentBridge.registerClient(replacement);
 
     await expect(
-      broker.execute({
+      agentBridge.execute({
         command: { command: "snapshot", args: { browserId: BROWSER_ID } },
         workspaceId: "workspace-1",
       }),
@@ -726,15 +726,15 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("reconnecting the same host reclaims its stranded browser ids", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const owner = new FakeBrowserHostClient("host-1");
-    const unregisterOwner = broker.registerClient(owner);
+    const unregisterOwner = agentBridge.registerClient(owner);
 
-    const newTabPromise = broker.execute({
+    const newTabPromise = agentBridge.execute({
       command: { command: "new_tab", args: {} },
       workspaceId: "workspace-1",
     });
-    owner.resolveLatestWith(broker, {
+    owner.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -748,9 +748,9 @@ describe("BrowserToolsBroker", () => {
 
     unregisterOwner();
     const reconnectedOwner = new FakeBrowserHostClient("host-1");
-    broker.registerClient(reconnectedOwner);
+    agentBridge.registerClient(reconnectedOwner);
 
-    const snapshotPromise = broker.execute({
+    const snapshotPromise = agentBridge.execute({
       command: { command: "snapshot", args: { browserId: BROWSER_ID } },
       workspaceId: "workspace-1",
     });
@@ -763,7 +763,7 @@ describe("BrowserToolsBroker", () => {
         command: { command: "snapshot", args: { browserId: BROWSER_ID } },
       },
     ]);
-    reconnectedOwner.resolveLatestWith(broker, {
+    reconnectedOwner.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: {
@@ -787,11 +787,11 @@ describe("BrowserToolsBroker", () => {
 
   test("timeout resolves browser_timeout and clears pending state", async () => {
     vi.useFakeTimers();
-    const broker = createBroker({ timeoutMs: 50 });
-    broker.registerClient(new FakeBrowserHostClient("host-1"));
+    const agentBridge = createAgentBridge({ timeoutMs: 50 });
+    agentBridge.registerClient(new FakeBrowserHostClient("host-1"));
 
-    const resultPromise = broker.execute({ command: snapshotCommand() });
-    expect(broker.getPendingRequestCount()).toBe(1);
+    const resultPromise = agentBridge.execute({ command: snapshotCommand() });
+    expect(agentBridge.getPendingRequestCount()).toBe(1);
 
     await vi.advanceTimersByTimeAsync(50);
 
@@ -804,16 +804,16 @@ describe("BrowserToolsBroker", () => {
         retryable: true,
       },
     });
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
   });
 
   test("disconnect resolves retryable failure and clears pending request", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const client = new FakeBrowserHostClient("host-1");
-    const unregister = broker.registerClient(client);
+    const unregister = agentBridge.registerClient(client);
 
-    const resultPromise = broker.execute({ command: snapshotCommand() });
-    expect(broker.getPendingRequestCount()).toBe(1);
+    const resultPromise = agentBridge.execute({ command: snapshotCommand() });
+    expect(agentBridge.getPendingRequestCount()).toBe(1);
 
     unregister();
 
@@ -826,20 +826,20 @@ describe("BrowserToolsBroker", () => {
         retryable: true,
       },
     });
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
   });
 
   test("replacing a host registration resolves pending requests from the old registration", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const oldHost = new FakeBrowserHostClient("host-1");
     const newHost = new FakeBrowserHostClient("host-1");
-    broker.registerClient(oldHost);
+    agentBridge.registerClient(oldHost);
 
-    const pendingResult = broker.execute({ command: snapshotCommand() });
+    const pendingResult = agentBridge.execute({ command: snapshotCommand() });
     expect(oldHost.receivedRequests).toHaveLength(1);
-    expect(broker.getPendingRequestCount()).toBe(1);
+    expect(agentBridge.getPendingRequestCount()).toBe(1);
 
-    broker.registerClient(newHost);
+    agentBridge.registerClient(newHost);
 
     await expect(pendingResult).resolves.toEqual({
       requestId: "req-1",
@@ -850,11 +850,11 @@ describe("BrowserToolsBroker", () => {
         retryable: true,
       },
     });
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
 
-    const listResult = broker.execute({ command: { command: "list_tabs", args: {} } });
+    const listResult = agentBridge.execute({ command: { command: "list_tabs", args: {} } });
     expect(newHost.receivedRequests).toHaveLength(1);
-    newHost.resolveLatestWith(broker, {
+    newHost.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: true,
       result: { command: "list_tabs", tabs: [] },
@@ -868,10 +868,10 @@ describe("BrowserToolsBroker", () => {
   });
 
   test("browser host send failure resolves structured failure and clears pending request", async () => {
-    const broker = createBroker();
-    broker.registerClient(new FailingBrowserHostClient());
+    const agentBridge = createAgentBridge();
+    agentBridge.registerClient(new FailingBrowserHostClient());
 
-    await expect(broker.execute({ command: snapshotCommand() })).resolves.toEqual({
+    await expect(agentBridge.execute({ command: snapshotCommand() })).resolves.toEqual({
       requestId: "req-1",
       ok: false,
       error: {
@@ -880,17 +880,17 @@ describe("BrowserToolsBroker", () => {
         retryable: false,
       },
     });
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
   });
 
   test("explicit browser failure response propagates typed error", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const client = new FakeBrowserHostClient("host-1");
-    broker.registerClient(client);
+    agentBridge.registerClient(client);
 
-    const resultPromise = broker.execute({ command: snapshotCommand() });
+    const resultPromise = agentBridge.execute({ command: snapshotCommand() });
 
-    client.resolveLatestWith(broker, {
+    client.resolveLatestWith(agentBridge, {
       requestId: "req-1",
       ok: false,
       error: {
@@ -909,19 +909,19 @@ describe("BrowserToolsBroker", () => {
         retryable: false,
       },
     });
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
   });
 
   test("invalid browser response resolves a structured failure and clears pending state", async () => {
-    const broker = createBroker();
+    const agentBridge = createAgentBridge();
     const client = new FakeBrowserHostClient("host-1");
-    broker.registerClient(client);
+    agentBridge.registerClient(client);
 
-    const resultPromise = broker.execute({ command: snapshotCommand() });
-    expect(broker.getPendingRequestCount()).toBe(1);
+    const resultPromise = agentBridge.execute({ command: snapshotCommand() });
+    expect(agentBridge.getPendingRequestCount()).toBe(1);
 
     expect(
-      broker.receiveResponse({
+      agentBridge.receiveResponse({
         type: "browser.automation.execute.response",
         payload: {
           requestId: "req-1",
@@ -939,6 +939,6 @@ describe("BrowserToolsBroker", () => {
         retryable: false,
       },
     });
-    expect(broker.getPendingRequestCount()).toBe(0);
+    expect(agentBridge.getPendingRequestCount()).toBe(0);
   });
 });

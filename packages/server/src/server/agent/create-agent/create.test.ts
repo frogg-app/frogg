@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
@@ -11,6 +11,7 @@ import { AgentStorage } from "../agent-storage.js";
 import type { CreateFroggWorktreeWorkflowResult } from "../../worktree-session.js";
 import { createAgentCommand } from "./create.js";
 import type { ManagedAgent } from "../agent-manager.js";
+import type { AgentSessionConfig } from "../agent-sdk-types.js";
 
 const logger = createTestLogger();
 
@@ -470,4 +471,167 @@ test("session create keeps an explicit title after the initial prompt settles", 
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
   }
+});
+
+test("session create passes the recorded parent to the provider create config", async () => {
+  const parent = {
+    id: "parent-agent",
+    provider: "codex",
+    cwd: "/tmp/p",
+    config: { provider: "codex", cwd: "/tmp/p" },
+  } as ManagedAgent;
+  const snapshot = {
+    id: "agent-1",
+    provider: "codex",
+    cwd: "/tmp/c",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const stub = createProviderSnapshotManagerStub();
+  stub.resolveCreateConfig.mockResolvedValue({});
+  const dependencies: Parameters<typeof createAgentCommand>[0] = {
+    agentManager: {
+      createAgent: vi.fn(async () => snapshot),
+      getAgent: vi.fn((id: string) => (id === "parent-agent" ? parent : snapshot)),
+    } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: createTestLogger(),
+    providerSnapshotManager: stub.manager,
+  };
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: { provider: "codex", cwd: "/tmp/c" },
+    workspaceId: "ws",
+    labels: {},
+    parentAgentId: "parent-agent",
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+    buildSessionConfig: async (config) => ({ sessionConfig: config }),
+  });
+
+  expect(stub.resolveCreateConfig).toHaveBeenCalledWith(expect.objectContaining({ parent }));
+});
+
+// agent run from inside an agent: a same-provider caller fills the model, thinking option
+// and mode the request leaves unset, parent or --detached.
+describe("session create inherits from the calling agent", () => {
+  const caller = {
+    id: "caller-agent",
+    provider: "claude",
+    cwd: "/tmp/p",
+    currentModeId: "auto",
+    config: {
+      provider: "claude",
+      cwd: "/tmp/p",
+      model: "claude-opus-5-5",
+      thinkingOptionId: "low",
+    },
+  } as ManagedAgent;
+
+  async function create(input: {
+    config: Partial<AgentSessionConfig>;
+    callerAgentId?: string;
+    parentAgentId?: string;
+  }) {
+    const snapshot = { id: "agent-1", provider: "claude", cwd: "/tmp/c" } as ManagedAgent;
+    const createAgent = vi.fn(async () => snapshot);
+    const stub = createProviderSnapshotManagerStub();
+    stub.resolveCreateConfig.mockImplementation(async (resolveInput) => {
+      const { requestedMode, parent } = resolveInput as {
+        requestedMode?: string;
+        parent: ManagedAgent | null;
+      };
+      return {
+        modeId: requestedMode ?? parent?.currentModeId ?? undefined,
+        featureValues: undefined,
+      };
+    });
+    await createAgentCommand(
+      {
+        agentManager: {
+          createAgent,
+          getAgent: vi.fn((id: string) => (id === caller.id ? caller : snapshot)),
+        } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+        agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+        logger: createTestLogger(),
+        providerSnapshotManager: stub.manager,
+      },
+      {
+        kind: "session",
+        config: { provider: "claude", cwd: "/tmp/c", ...input.config },
+        workspaceId: "ws",
+        labels: {},
+        ...(input.parentAgentId ? { parentAgentId: input.parentAgentId } : {}),
+        ...(input.callerAgentId ? { callerAgentId: input.callerAgentId } : {}),
+        provisionalTitle: null,
+        firstAgentContext: { attachments: [] },
+        buildSessionConfig: async (config) => ({ sessionConfig: config }),
+      },
+    );
+    const config = (createAgent.mock.calls[0] as unknown as [AgentSessionConfig])[0];
+    return { config, resolveCreateConfig: stub.resolveCreateConfig };
+  }
+
+  test("copies the caller's model, thinking option and mode", async () => {
+    const { config, resolveCreateConfig } = await create({
+      config: {},
+      callerAgentId: caller.id,
+      parentAgentId: caller.id,
+    });
+
+    expect(config).toMatchObject({
+      model: "claude-opus-5-5",
+      thinkingOptionId: "low",
+      modeId: "auto",
+    });
+    expect(resolveCreateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ parent: caller, requestedMode: undefined }),
+    );
+  });
+
+  test("explicit model, thinking and mode win over the caller's", async () => {
+    const { config } = await create({
+      config: { model: "claude-sonnet-5-5", thinkingOptionId: "high", modeId: "plan" },
+      callerAgentId: caller.id,
+      parentAgentId: caller.id,
+    });
+
+    expect(config).toMatchObject({
+      model: "claude-sonnet-5-5",
+      thinkingOptionId: "high",
+      modeId: "plan",
+    });
+  });
+
+  test("a detached run still inherits from its caller", async () => {
+    const { config } = await create({ config: {}, callerAgentId: caller.id });
+
+    expect(config).toMatchObject({
+      model: "claude-opus-5-5",
+      thinkingOptionId: "low",
+      modeId: "auto",
+    });
+  });
+
+  test("a caller on another provider passes nothing on", async () => {
+    const { config, resolveCreateConfig } = await create({
+      config: { provider: "codex" },
+      callerAgentId: caller.id,
+      parentAgentId: caller.id,
+    });
+
+    expect(config.model).toBeUndefined();
+    expect(config.thinkingOptionId).toBeUndefined();
+    expect(config.modeId).toBeUndefined();
+    expect(resolveCreateConfig).toHaveBeenCalledWith(expect.objectContaining({ parent: null }));
+  });
+
+  test("without a caller the request is unchanged", async () => {
+    const { config, resolveCreateConfig } = await create({ config: {} });
+
+    expect(config.model).toBeUndefined();
+    expect(config.thinkingOptionId).toBeUndefined();
+    expect(config.modeId).toBeUndefined();
+    expect(resolveCreateConfig).toHaveBeenCalledWith(expect.objectContaining({ parent: null }));
+  });
 });

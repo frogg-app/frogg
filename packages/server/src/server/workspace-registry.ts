@@ -11,7 +11,7 @@ import {
   type PersistedWorkspaceKind,
 } from "./workspace-registry-model.js";
 
-const PersistedProjectRecordSchema = z.object({
+export const PersistedProjectRecordSchema = z.object({
   projectId: z.string(),
   rootPath: z.string(),
   kind: z.enum(["git", "non_git"]),
@@ -40,7 +40,7 @@ const PersistedProjectRecordSchema = z.object({
   archivedAt: z.string().nullable(),
 });
 
-const PersistedWorkspaceRecordSchema = z.object({
+export const PersistedWorkspaceRecordSchema = z.object({
   workspaceId: z.string(),
   projectId: z.string(),
   cwd: z.string(),
@@ -175,6 +175,13 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
+  // A file written by another daemon build may hold what this build cannot read. Nothing it
+  // cannot read is dropped on rewrite: an unreadable file is never rewritten, a record that fails
+  // the schema is written back as it was, and fields this build does not know are kept on the
+  // records it rewrites.
+  private loadError: Error | null = null;
+  private quarantined: unknown[] = [];
+  private readonly unknownFields = new Map<string, Record<string, unknown>>();
   private readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
 
   constructor(options: {
@@ -279,19 +286,47 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     }
 
     this.cache.clear();
+    this.quarantined = [];
+    this.unknownFields.clear();
+    this.loadError = null;
     try {
-      const raw = await fs.readFile(this.filePath, "utf8");
-      const parsed = z.array(this.schema).parse(JSON.parse(raw));
-      for (const record of parsed) {
-        this.cache.set(this.getId(record), record);
+      const raw: unknown = JSON.parse(await fs.readFile(this.filePath, "utf8"));
+      if (!Array.isArray(raw)) throw new Error("expected an array of records");
+      for (const item of raw) {
+        const parsed = this.schema.safeParse(item);
+        if (!parsed.success) {
+          this.quarantined.push(item);
+          this.logger.error(
+            { err: parsed.error, filePath: this.filePath },
+            "Keeping a registry record this build cannot read; it is written back unchanged",
+          );
+          continue;
+        }
+        const id = this.getId(parsed.data);
+        this.cache.set(id, parsed.data);
+        const unknown = Object.entries(item as Record<string, unknown>).filter(
+          ([key]) => !(key in (parsed.data as object)),
+        );
+        if (unknown.length > 0) this.unknownFields.set(id, Object.fromEntries(unknown));
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT") {
+        this.cache.clear();
+        this.loadError = error instanceof Error ? error : new Error(String(error));
         this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
       }
     }
     this.loaded = true;
+  }
+
+  /** The records to write: with the fields this build does not know, then the unreadable ones. */
+  private withPreserved(records: readonly TRecord[]): TRecord[] {
+    const merged = records.map((record) => {
+      const unknown = this.unknownFields.get(this.getId(record));
+      return unknown ? { ...unknown, ...record } : record;
+    });
+    return [...merged, ...(this.quarantined as TRecord[])];
   }
 
   protected async mutateMany(
@@ -326,13 +361,19 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       if (this.mutationsBlockedUntilRestart) {
         throw new Error("Workspace registry mutations are blocked until daemon restart");
       }
+      if (this.loadError) {
+        throw new Error(
+          `Refusing to rewrite ${this.filePath}: it could not be read (${this.loadError.message}). ` +
+            "Fix or restore the file, then restart the daemon.",
+        );
+      }
       const staged = new Map(this.cache);
       const result = updater(staged);
       const recordsChanged = !mapsEqual(this.cache, staged);
       if (!recordsChanged && !hooks?.forcePersist?.(result)) return result;
       const records = Array.from(staged.values());
       await hooks?.beforeWrite?.(records);
-      if (recordsChanged) await this.writeRecords(this.filePath, records);
+      if (recordsChanged) await this.writeRecords(this.filePath, this.withPreserved(records));
       await hooks?.afterWrite?.();
       if (recordsChanged) {
         this.cache.clear();

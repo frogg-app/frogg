@@ -40,6 +40,69 @@ afterEach(() => {
 });
 
 describe("convertClaudeHistoryEntry", () => {
+  test("replays a cross-session peer message as a visible row", () => {
+    const entry = {
+      type: "user",
+      isMeta: true,
+      uuid: "peer-1",
+      message: {
+        role: "user",
+        content:
+          'Another Claude session sent a message:\n<cross-session-message from="uds:/tmp/x.sock" from-name="acme-6d" from-mode="prompting">\nPlease check the build.\n</cross-session-message>',
+      },
+    };
+    const mapBlocks = vi.fn();
+
+    const result = convertClaudeHistoryEntry(entry, mapBlocks);
+
+    expect(mapBlocks).not.toHaveBeenCalled();
+    expect(result).toEqual([
+      expect.objectContaining({
+        type: "tool_call",
+        name: "peer_message",
+        callId: "peer_message_peer-1",
+        status: "completed",
+        detail: expect.objectContaining({
+          label: "Message from acme-6d",
+          text: "Please check the build.",
+        }),
+      }),
+    ]);
+  });
+
+  test("does not treat a queued cross-session message as a task notification", () => {
+    const entry = {
+      type: "queue-operation",
+      operation: "enqueue",
+      content:
+        '<cross-session-message from-name="acme-6d">\nPlease check the build.\n</cross-session-message>',
+    };
+    expect(convertClaudeHistoryEntry(entry, vi.fn())).toEqual([]);
+  });
+
+  test("still hides other meta user records", () => {
+    const entry = {
+      type: "user",
+      isMeta: true,
+      message: { role: "user", content: "caveat" },
+    };
+    expect(convertClaudeHistoryEntry(entry, vi.fn())).toEqual([]);
+  });
+
+  test("hides api-request-blob copies of system reminders", () => {
+    const mapBlocks = vi.fn();
+    const entry = {
+      type: "api-request-blob",
+      hash: "6d3bde17",
+      message: {
+        role: "system",
+        content: [{ type: "text", text: "The following tools just became available" }],
+      },
+    };
+    expect(convertClaudeHistoryEntry(entry, mapBlocks)).toEqual([]);
+    expect(mapBlocks).not.toHaveBeenCalled();
+  });
+
   test("maps user tool results to timeline items", () => {
     const toolUseId = "toolu_test";
     const entry = {
@@ -442,7 +505,11 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
   }
 
   function fetchCatalog(client: ClaudeAgentClient) {
-    return client.fetchCatalog({ scope: "workspace", cwd: "/tmp/claude-models", force: false });
+    return client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/claude-models",
+      force: false,
+    });
   }
 
   const idsOf = (models: AgentModelDefinition[]) => models.map((model) => model.id);
@@ -468,6 +535,47 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     }
     // The CLI lists its preferred model first.
     expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5");
+  });
+
+  test("reuses one cached catalog for every cwd and dedupes concurrent fetches", async () => {
+    const { client, supportedModels } = catalogClient();
+
+    const [first, second] = await Promise.all([
+      client.fetchCatalog({
+        scope: "workspace",
+        cwd: "/tmp/wt-a",
+        force: false,
+      }),
+      client.fetchCatalog({
+        scope: "workspace",
+        cwd: "/tmp/wt-b",
+        force: false,
+      }),
+    ]);
+    const third = await client.fetchCatalog({ scope: "global", force: false });
+
+    expect(supportedModels).toHaveBeenCalledTimes(1);
+    expect(idsOf(second.models)).toEqual(idsOf(first.models));
+    expect(idsOf(third.models)).toEqual(idsOf(first.models));
+  });
+
+  test("forced refresh refetches the catalog", async () => {
+    const { client, supportedModels } = catalogClient();
+
+    await fetchCatalog(client);
+    await client.fetchCatalog({ scope: "global", force: true });
+
+    expect(supportedModels).toHaveBeenCalledTimes(2);
+  });
+
+  test("does not cache a failed catalog fetch", async () => {
+    const { client, supportedModels } = catalogClient();
+    supportedModels.mockRejectedValueOnce(new Error("cli crashed"));
+
+    await expect(fetchCatalog(client)).rejects.toThrow();
+    const { models } = await fetchCatalog(client);
+
+    expect(models.length).toBeGreaterThan(0);
   });
 
   test("carries a new model through without any change to this repo", async () => {
@@ -668,7 +776,11 @@ describe("ClaudeAgentSession features", () => {
       logger,
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
-    }).createSession({ provider: "claude", cwd: process.cwd(), modeId: "default" });
+    }).createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "default",
+    });
     const events: AgentStreamEvent[] = [];
     const unsubscribe = session.subscribe((event) => events.push(event));
 
@@ -689,7 +801,10 @@ describe("ClaudeAgentSession features", () => {
         type: "permission_resolved",
         provider: "claude",
         requestId: expect.any(String),
-        resolution: { behavior: "deny", message: "Permission request canceled" },
+        resolution: {
+          behavior: "deny",
+          message: "Permission request canceled",
+        },
       });
       expect(session.getPendingPermissions()).toEqual([]);
     } finally {
@@ -704,7 +819,11 @@ describe("ClaudeAgentSession features", () => {
       logger,
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
-    }).createSession({ provider: "claude", cwd: process.cwd(), modeId: "default" });
+    }).createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "default",
+    });
     const events: AgentStreamEvent[] = [];
     const unsubscribe = session.subscribe((event) => events.push(event));
 
@@ -726,7 +845,10 @@ describe("ClaudeAgentSession features", () => {
       expect(events.filter(isPermissionResolvedEvent)).toEqual([
         expect.objectContaining({
           provider: "claude",
-          resolution: { behavior: "deny", message: "Permission request canceled" },
+          resolution: {
+            behavior: "deny",
+            message: "Permission request canceled",
+          },
         }),
       ]);
       expect(session.getPendingPermissions()).toEqual([]);
@@ -798,7 +920,10 @@ describe("ClaudeAgentSession features", () => {
   });
 
   test("lists fast mode only for supported Opus models", async () => {
-    const client = new ClaudeAgentClient({ logger, resolveBinary: async () => "/test/claude/bin" });
+    const client = new ClaudeAgentClient({
+      logger,
+      resolveBinary: async () => "/test/claude/bin",
+    });
 
     await expect(
       client.listFeatures({
@@ -879,8 +1004,12 @@ describe("ClaudeAgentSession features", () => {
       ).ensureQuery(),
     ).resolves.toBeDefined();
 
-    expect(queryFactory.mock.calls[0]?.[0].options.settings).toMatchObject({ fastMode: true });
-    expect(queryMock.applyFlagSettings).toHaveBeenCalledWith({ fastMode: true });
+    expect(queryFactory.mock.calls[0]?.[0].options.settings).toMatchObject({
+      fastMode: true,
+    });
+    expect(queryMock.applyFlagSettings).toHaveBeenCalledWith({
+      fastMode: true,
+    });
 
     await session.close();
   });
@@ -943,14 +1072,19 @@ describe("ClaudeAgentSession features", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
     const events: AgentStreamEvent[] = [];
     const unsubscribe = session.subscribe((event) => events.push(event));
     try {
       const { turnId } = await session.startTurn("first turn");
       const input = queryFactory.mock.calls[0]?.[0].prompt as AsyncIterable<SDKUserMessage>;
       const iterator = input[Symbol.asyncIterator]();
-      await expect(iterator.next()).resolves.toMatchObject({ value: { type: "user" } });
+      await expect(iterator.next()).resolves.toMatchObject({
+        value: { type: "user" },
+      });
 
       await expect(
         session.steerActiveTurn?.("same turn follow-up", {
@@ -968,7 +1102,9 @@ describe("ClaudeAgentSession features", () => {
       expect(events.filter((event) => event.type === "turn_started")).toHaveLength(1);
 
       await expect(
-        session.steerActiveTurn?.("/rewind submitted-message-id", { expectedTurnId: turnId }),
+        session.steerActiveTurn?.("/rewind submitted-message-id", {
+          expectedTurnId: turnId,
+        }),
       ).resolves.toEqual({ status: "unavailable" });
       let rewindReachedLiveInput = false;
       void iterator.next().then(() => {
@@ -991,7 +1127,10 @@ describe("ClaudeAgentSession features", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
     const internal = session as unknown as {
       handlePermissionRequest(
         name: string,
@@ -1050,8 +1189,13 @@ describe("ClaudeAgentSession features", () => {
       );
       expect(session.getPendingPermissions()).toHaveLength(1);
       const requestId = session.getPendingPermissions()[0]!.id;
-      await session.respondToPermission(requestId, { behavior: "deny", message: "test cleanup" });
-      await expect(laterPermission).resolves.toMatchObject({ behavior: "deny" });
+      await session.respondToPermission(requestId, {
+        behavior: "deny",
+        message: "test cleanup",
+      });
+      await expect(laterPermission).resolves.toMatchObject({
+        behavior: "deny",
+      });
     } finally {
       await session.close();
     }
@@ -1064,7 +1208,10 @@ describe("ClaudeAgentSession features", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
     const internal = session as unknown as {
       handlePermissionRequest(
         name: string,
@@ -1077,11 +1224,16 @@ describe("ClaudeAgentSession features", () => {
       const { turnId } = await session.startTurn("first turn");
       const permission = internal.handlePermissionRequest("Write", {}, { toolUseID: "tool-1" });
       await expect(
-        session.steerActiveTurn?.("system notification", { expectedTurnId: turnId }),
+        session.steerActiveTurn?.("system notification", {
+          expectedTurnId: turnId,
+        }),
       ).resolves.toEqual({ status: "accepted" });
       expect(session.getPendingPermissions()).toHaveLength(1);
       const requestId = session.getPendingPermissions()[0]!.id;
-      await session.respondToPermission(requestId, { behavior: "deny", message: "test cleanup" });
+      await session.respondToPermission(requestId, {
+        behavior: "deny",
+        message: "test cleanup",
+      });
       await expect(permission).resolves.toMatchObject({ behavior: "deny" });
     } finally {
       await session.close();
@@ -1200,7 +1352,9 @@ describe("ClaudeAgentSession features", () => {
     await session.setFeature?.("fast_mode", true);
 
     expect(queryFactory).toHaveBeenCalledTimes(1);
-    expect(queryMock.applyFlagSettings).toHaveBeenLastCalledWith({ fastMode: true });
+    expect(queryMock.applyFlagSettings).toHaveBeenLastCalledWith({
+      fastMode: true,
+    });
     expect(queryMock.close).not.toHaveBeenCalled();
     expect(queryMock.return).not.toHaveBeenCalled();
 
@@ -1523,8 +1677,12 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
       const busyCwd = path.join(tmpConfigDir, "busy-project");
       await fs.mkdir(requestedCwd, { recursive: true });
       await fs.mkdir(busyCwd, { recursive: true });
-      const requestedProjectDir = claudeProjectDirSync(requestedCwd, { configDir: tmpConfigDir });
-      const busyProjectDir = claudeProjectDirSync(busyCwd, { configDir: tmpConfigDir });
+      const requestedProjectDir = claudeProjectDirSync(requestedCwd, {
+        configDir: tmpConfigDir,
+      });
+      const busyProjectDir = claudeProjectDirSync(busyCwd, {
+        configDir: tmpConfigDir,
+      });
       await fs.mkdir(requestedProjectDir, { recursive: true });
       await fs.mkdir(busyProjectDir, { recursive: true });
 
@@ -1682,7 +1840,10 @@ describe("ClaudeAgentSession context window usage", () => {
   }
 
   async function createSessionForTest(): Promise<TestClaudeSession> {
-    const client = new ClaudeAgentClient({ logger, resolveBinary: async () => "/test/claude/bin" });
+    const client = new ClaudeAgentClient({
+      logger,
+      resolveBinary: async () => "/test/claude/bin",
+    });
     const session = await client.createSession({
       provider: "claude",
       cwd: process.cwd(),
@@ -1717,7 +1878,10 @@ describe("ClaudeAgentSession context window usage", () => {
               type: "tool_use",
               id: "task-create-1",
               name: "TaskCreate",
-              input: { subject: "Inspect provider", activeForm: "Inspecting provider" },
+              input: {
+                subject: "Inspect provider",
+                activeForm: "Inspecting provider",
+              },
             },
           ],
         },
@@ -1726,7 +1890,13 @@ describe("ClaudeAgentSession context window usage", () => {
       const events = session.translateMessageToEvents({
         type: "user",
         message: {
-          content: [{ type: "tool_result", tool_use_id: "task-create-1", content: "created" }],
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "task-create-1",
+              content: "created",
+            },
+          ],
         },
         toolUseResult: { task: { id: "1", subject: "Inspect provider" } },
       } as unknown as SDKMessage);
@@ -2075,7 +2245,10 @@ describe("ClaudeAgentSession context window usage", () => {
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
 
     const commands = await session.listCommands();
     await session.close();
@@ -2272,6 +2445,7 @@ describe("ClaudeAgentSession context window usage", () => {
       expect(result.usage).toEqual({
         inputTokens: 10_000,
         cachedInputTokens: 700,
+        cacheCreationInputTokens: 300,
         outputTokens: 400,
         totalCostUsd: 0.25,
         contextWindowMaxTokens: 200_000,
@@ -2428,6 +2602,7 @@ describe("ClaudeAgentSession context window usage", () => {
       expect(result.usage).toEqual({
         inputTokens: 34_255,
         cachedInputTokens: 16_999,
+        cacheCreationInputTokens: 17_252,
         outputTokens: 171,
         totalCostUsd: 0.25,
         contextWindowMaxTokens: 200_000,
@@ -2473,6 +2648,7 @@ describe("ClaudeAgentSession context window usage", () => {
       expect(result.usage).toEqual({
         inputTokens: 6_100,
         cachedInputTokens: 600,
+        cacheCreationInputTokens: 500,
         outputTokens: 700,
         totalCostUsd: 0.25,
         contextWindowMaxTokens: 200_000,
@@ -2543,6 +2719,58 @@ describe("ClaudeAgentSession context window usage", () => {
           usage: {
             contextWindowUsedTokens: 150,
           },
+        }),
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("marks a turn the CLI answered with a sign-in error as an account error", async () => {
+    const session = await createSessionForTurns([
+      [
+        createInitMessage(),
+        {
+          type: "assistant",
+          error: "authentication_failed",
+          message: {
+            id: "msg-auth",
+            role: "assistant",
+            content: [
+              {
+                type: "text",
+                text: "Failed to authenticate: OAuth session expired and could not be refreshed",
+              },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "assistant-auth",
+          session_id: "session-1",
+        },
+        createSuccessResult({
+          is_error: true,
+          usage: { input_tokens: 0, output_tokens: 0 },
+        }),
+      ],
+    ]);
+
+    try {
+      const events = await collectStreamEvents(session);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "turn_completed",
+          accountError: "auth_failed",
+        }),
+      );
+      // The error reply itself is marked as a failure so clients can render it as one.
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "Failed to authenticate: OAuth session expired and could not be refreshed",
+            failure: { kind: "auth", code: "authentication_failed" },
+          }),
         }),
       );
     } finally {
@@ -2703,6 +2931,7 @@ describe("ClaudeAgentSession context window usage", () => {
           usage: {
             inputTokens: 0,
             cachedInputTokens: 0,
+            cacheCreationInputTokens: 0,
             outputTokens: 0,
             totalCostUsd: 0.04,
             contextWindowMaxTokens: 200_000,
@@ -2710,6 +2939,52 @@ describe("ClaudeAgentSession context window usage", () => {
           },
         }),
       );
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("keepalive compacting statuses open one loading marker per compaction", async () => {
+    const compactingStatus = (uuid: string) => ({
+      type: "system",
+      subtype: "status",
+      status: "compacting",
+      uuid,
+      session_id: "session-1",
+    });
+    const compactSummary = (uuid: string) => ({
+      type: "user",
+      isCompactSummary: true,
+      message: { role: "user", content: "This session is being continued..." },
+      uuid,
+      session_id: "session-1",
+    });
+    const session = await createSessionForTurns([
+      [
+        createInitMessage(),
+        // Claude Code re-sends `compacting` every 30s while a long summary runs.
+        compactingStatus("status-1"),
+        compactingStatus("status-2"),
+        compactingStatus("status-3"),
+        compactingStatus("status-4"),
+        compactingStatus("status-5"),
+        createCompactBoundary(),
+        compactSummary("summary-1"),
+        compactingStatus("status-6"),
+        compactingStatus("status-7"),
+        createCompactBoundary({ uuid: "compact-boundary-2" }),
+        compactSummary("summary-2"),
+        createSuccessResult(),
+      ],
+    ]);
+
+    try {
+      const events = await collectStreamEvents(session, "/compact");
+      const compactionStatuses = events.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "compaction" ? [event.item.status] : [],
+      );
+
+      expect(compactionStatuses).toEqual(["loading", "completed", "loading", "completed"]);
     } finally {
       await session.close();
     }
@@ -2756,6 +3031,7 @@ describe("ClaudeAgentSession context window usage", () => {
           usage: {
             inputTokens: 0,
             cachedInputTokens: 0,
+            cacheCreationInputTokens: 0,
             outputTokens: 0,
             totalCostUsd: 0.04,
             contextWindowMaxTokens: 200_000,
@@ -3025,7 +3301,10 @@ describe("Claude question permission notifications", () => {
       logger: createTestLogger(),
       resolveBinary: async () => "/test/claude/bin",
     });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+    });
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 

@@ -208,10 +208,12 @@ async function createPublicRecoverySession(
       return "terminated";
     },
     createEventSource: (options) => new OpenCodeEventConsumer({ ...options, timing }),
+    verifyServerAuth: async () => undefined,
   });
   const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
     serverManager: manager,
-    createClient: ({ baseUrl, directory }) => createOpencodeClient({ baseUrl, directory }),
+    createClient: ({ baseUrl, authorization, directory }) =>
+      createOpencodeClient({ baseUrl, directory, headers: { Authorization: authorization } }),
   });
   const session = await client.createSession({ provider: "opencode", cwd: "/workspace" });
   return { manager, session };

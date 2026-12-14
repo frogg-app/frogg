@@ -720,6 +720,27 @@ export class DaemonSession {
     });
   }
 
+  async handleDevDaemonCreatePairingCodeRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.dev_daemon.create_pairing_code.request" }>,
+  ): Promise<void> {
+    const service = this.daemonRuntimeConfig?.devDaemon;
+    const result = service
+      ? await service.createPairingCode(msg.cwd)
+      : { error: DEV_DAEMON_UNAVAILABLE };
+    const pairing = "pairing" in result ? result.pairing : null;
+    this.host.emit({
+      type: "daemon.dev_daemon.create_pairing_code.response",
+      payload: {
+        requestId: msg.requestId,
+        code: pairing?.code ?? null,
+        fingerprint: pairing?.fingerprint ?? null,
+        serverId: pairing?.serverId ?? null,
+        role: pairing?.role ?? null,
+        error: "error" in result ? result.error : null,
+      },
+    });
+  }
+
   async handleDevDaemonStopRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.dev_daemon.stop.request" }>,
   ): Promise<void> {

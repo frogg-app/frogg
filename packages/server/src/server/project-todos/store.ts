@@ -1,6 +1,7 @@
 // File layer for project to-dos: `<root>/.frogg/todos/index.json` plus one
 // markdown plan per item under `plans/<id>.md`. The daemon is the only writer;
 // every write goes through writeFileAtomic so readers never see a torn file.
+import { brand } from "@frogg/branding";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { ProjectTodoIndexSchema, type ProjectTodoIndex } from "@frogg/protocol/todos/schemas";
@@ -9,7 +10,7 @@ import { writeFileAtomic } from "../atomic-file.js";
 export const PROJECT_TODOS_DIR = path.join(".frogg", "todos");
 const INDEX_FILE = "index.json";
 const PLANS_DIR = "plans";
-const GITIGNORE_CONTENT = "# Managed by the Frogg daemon. Project to-dos stay local.\n*\n";
+const GITIGNORE_CONTENT = `# Managed by the ${brand.name} daemon. Project to-dos stay local.\n*\n`;
 const TODO_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export class ProjectTodoStoreCorruptError extends Error {

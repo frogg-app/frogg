@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentForkContextAttachment, curateAgentActivity } from "./activity-curator.js";
+import {
+  buildAgentForkContextAttachment,
+  curateAgentActivity,
+  selectForkBoundaryRows,
+} from "./activity-curator.js";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 
@@ -438,5 +442,45 @@ second line'`,
         rows: [row(1, { type: "assistant_message", text: "Done.", messageId: "assistant-1" })],
       }),
     ).toThrow("Selected assistant message is no longer available.");
+  });
+});
+
+describe("selectForkBoundaryRows", () => {
+  const rows = [
+    row(1, { type: "user_message", text: "Hi", messageId: "u1" }),
+    row(2, { type: "assistant_message", text: "Hello", messageId: "a1" }),
+    row(3, { type: "user_message", text: "More", messageId: "u2" }),
+    row(4, { type: "assistant_message", text: "Sure", messageId: "a2" }),
+  ];
+
+  it("returns every raw row without a boundary", () => {
+    expect(selectForkBoundaryRows({ rows }).rows).toEqual(rows);
+  });
+
+  it("cuts at the last row of the boundary assistant message", () => {
+    const result = selectForkBoundaryRows({ rows, boundaryMessageId: "a1" });
+    expect(result.rows).toEqual(rows.slice(0, 2));
+    expect(result.boundaryMessageId).toBe("a1");
+  });
+
+  it("cuts at a cursor boundary in the current epoch", () => {
+    const result = selectForkBoundaryRows({
+      rows,
+      cursorBoundary: { timelineEpoch: "e1", cursor: { epoch: "e1", seq: 3 } },
+    });
+    expect(result.rows.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+  });
+
+  it("rejects a stale cursor epoch or unknown message", () => {
+    expect(() =>
+      selectForkBoundaryRows({
+        rows,
+        cursorBoundary: {
+          timelineEpoch: "e2",
+          cursor: { epoch: "e1", seq: 3 },
+        },
+      }),
+    ).toThrow();
+    expect(() => selectForkBoundaryRows({ rows, boundaryMessageId: "missing" })).toThrow();
   });
 });

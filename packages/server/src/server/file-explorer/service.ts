@@ -809,7 +809,7 @@ async function resolveScopedPath({
   const workspacePath = expandUserPath(root);
   const requestedPath = resolvePathFromBase(workspacePath, relativePath);
   assertWithinWorkspace(workspacePath, requestedPath);
-  const canonicalRoot = await fs.realpath(workspacePath);
+  const canonicalRoot = await realpathRoot(workspacePath);
   try {
     const canonicalPath = await fs.realpath(requestedPath);
     assertWithinWorkspace(canonicalRoot, canonicalPath);
@@ -817,6 +817,23 @@ async function resolveScopedPath({
   } catch (error) {
     if (isMissingEntryError(error)) return { requestedPath, resolvedPath: requestedPath };
     throw error;
+  }
+}
+
+/**
+ * A root that does not exist here is usually a path picked on another machine
+ * (a client's `/mnt/projects` sent to a remote host). Say that, keeping the
+ * errno so callers that test for a missing entry still see one.
+ */
+async function realpathRoot(root: string): Promise<string> {
+  try {
+    return await fs.realpath(root);
+  } catch (error) {
+    if (!isMissingEntryError(error)) throw error;
+    const clear = new Error(`Directory not found on this host: ${root}`) as NodeJS.ErrnoException;
+    clear.code = (error as NodeJS.ErrnoException).code;
+    clear.path = root;
+    throw clear;
   }
 }
 

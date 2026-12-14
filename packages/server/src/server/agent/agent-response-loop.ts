@@ -2,6 +2,11 @@ import { z } from "zod";
 import Ajv, { type ErrorObject, type Options as AjvOptions } from "ajv";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import type { AgentManager } from "./agent-manager.js";
+import {
+  ProviderAccountFailureError,
+  classifyProviderAccountFailure,
+  toProviderAccountFailure,
+} from "./provider-account-failure.js";
 
 export interface StructuredGenerationLogger {
   info: (obj: object, msg?: string) => void;
@@ -28,6 +33,11 @@ export interface StructuredGenerationProvider {
   provider: AgentProvider;
   model?: string;
   thinkingOptionId?: string;
+  /**
+   * The account to run on; wins over `agentConfigOverrides`. `null` is the
+   * provider's default account; omitted leaves the overrides' choice.
+   */
+  providerAccountId?: string | null;
 }
 
 export interface StructuredGenerationAttempt {
@@ -39,8 +49,15 @@ export interface StructuredGenerationAttempt {
 
 export class StructuredAgentFallbackError extends Error {
   readonly attempts: StructuredGenerationAttempt[];
+  /** Candidates refused because of their account (sign-in, usage limit), in order. */
+  readonly accountFailures: ProviderAccountFailureError[];
+  /** Every candidate's error, in order (unavailable ones excluded). */
+  readonly errors: unknown[];
 
-  constructor(attempts: StructuredGenerationAttempt[]) {
+  constructor(
+    attempts: StructuredGenerationAttempt[],
+    details: { accountFailures?: ProviderAccountFailureError[]; errors?: unknown[] } = {},
+  ) {
     const summary = attempts
       .map((attempt) => {
         const modelSuffix = attempt.model ? ` (${attempt.model})` : "";
@@ -58,6 +75,8 @@ export class StructuredAgentFallbackError extends Error {
     );
     this.name = "StructuredAgentFallbackError";
     this.attempts = attempts;
+    this.accountFailures = details.accountFailures ?? [];
+    this.errors = details.errors ?? [];
   }
 }
 
@@ -316,7 +335,13 @@ export async function getStructuredAgentResponse<T>(
   let lastErrors: string[] = [];
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const response = await caller(attemptPrompt);
+    let response: string;
+    try {
+      response = await caller(attemptPrompt);
+    } catch (error) {
+      // An account problem fails every retry the same way: stop here.
+      throw toProviderAccountFailure(error) ?? error;
+    }
     lastResponse = response;
     const jsonText = extractJsonFromMarkdown(response);
 
@@ -324,6 +349,12 @@ export async function getStructuredAgentResponse<T>(
     try {
       parsed = JSON.parse(jsonText);
     } catch (error) {
+      // Some providers report a refused sign-in or a usage limit only as the
+      // reply text. That is not a malformed answer, and asking again cannot fix it.
+      const kind = classifyProviderAccountFailure({ text: response });
+      if (kind) {
+        throw new ProviderAccountFailureError(response.trim(), { kind });
+      }
       const message = error instanceof Error ? error.message : String(error);
       lastErrors = [`Invalid JSON: ${message}`];
       if (attempt === maxRetries) {
@@ -363,6 +394,17 @@ export async function generateStructuredAgentResponse<T>(
   try {
     const caller: AgentCaller = async (nextPrompt) => {
       const result = await manager.runAgent(agent.id, nextPrompt);
+      const kind = result.accountFailure
+        ? classifyProviderAccountFailure(result.accountFailure)
+        : null;
+      if (kind) {
+        throw new ProviderAccountFailureError(
+          result.finalText.trim() || "Provider refused the turn",
+          {
+            kind,
+          },
+        );
+      }
       if (typeof result.finalText === "string" && result.finalText.length > 0) {
         return result.finalText;
       }
@@ -370,13 +412,17 @@ export async function generateStructuredAgentResponse<T>(
       const lastAssistant = result.timeline.findLast((item) => item.type === "assistant_message");
       return lastAssistant?.text ?? "";
     };
-    return await getStructuredAgentResponse({
-      caller,
-      prompt,
-      schema,
-      maxRetries,
-      schemaName,
-    });
+    try {
+      return await getStructuredAgentResponse({
+        caller,
+        prompt,
+        schema,
+        maxRetries,
+        schemaName,
+      });
+    } catch (error) {
+      throw attributeProviderAccountFailure(error, agent);
+    }
   } finally {
     try {
       await manager.closeAgent(agent.id);
@@ -386,6 +432,22 @@ export async function generateStructuredAgentResponse<T>(
       await manager.deleteAgentState(agent.id).catch(() => undefined);
     }
   }
+}
+
+/**
+ * Names the account a failure happened on: the created agent's pinned account,
+ * which is the one its provider process actually ran with.
+ */
+export function attributeProviderAccountFailure(
+  error: unknown,
+  agent: { provider: string; config: { providerAccountId?: string | null } },
+): unknown {
+  if (!(error instanceof ProviderAccountFailureError)) return error;
+  return error.withAccount(agent.provider, agent.config.providerAccountId);
+}
+
+function accountKey(provider: string, accountId: string | null | undefined): string {
+  return `${provider}\0${accountId === undefined ? "<unset>" : (accountId ?? "<default>")}`;
 }
 
 function errorMessage(error: unknown): string {
@@ -420,8 +482,23 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     runner ??
     ((input: StructuredAgentGenerationOptions<T>) => generateStructuredAgentResponse<T>(input));
   const attempts: StructuredGenerationAttempt[] = [];
+  const accountFailures: ProviderAccountFailureError[] = [];
+  const errors: unknown[] = [];
+  // Accounts that refused a turn: another model on the same account would too.
+  const refusedAccounts = new Set<string>();
 
   for (const candidate of providers) {
+    const requestedAccountId =
+      candidate.providerAccountId !== undefined
+        ? candidate.providerAccountId
+        : agentConfigOverrides?.providerAccountId;
+    if (refusedAccounts.has(accountKey(candidate.provider, requestedAccountId))) {
+      logger?.warn(
+        { provider: candidate.provider, model: candidate.model, schemaName },
+        "Structured generation: skipping a model on an account that already refused",
+      );
+      continue;
+    }
     const availabilityEntry = await manager.getProviderAvailability(candidate.provider);
     if (!availabilityEntry.available) {
       const reason = availabilityEntry.error ?? "unavailable";
@@ -452,6 +529,9 @@ export async function generateStructuredAgentResponseWithFallback<T>(
           cwd,
           ...(candidate.model ? { model: candidate.model } : {}),
           ...(candidate.thinkingOptionId ? { thinkingOptionId: candidate.thinkingOptionId } : {}),
+          ...(candidate.providerAccountId !== undefined
+            ? { providerAccountId: candidate.providerAccountId }
+            : {}),
         },
       });
       if (attempts.length > 0) {
@@ -473,6 +553,11 @@ export async function generateStructuredAgentResponseWithFallback<T>(
         available: true,
         error: errorMessage(error),
       });
+      errors.push(error);
+      if (error instanceof ProviderAccountFailureError) {
+        accountFailures.push(error);
+        refusedAccounts.add(accountKey(candidate.provider, requestedAccountId));
+      }
       logger?.warn(
         { err: error, provider: candidate.provider, model: candidate.model, schemaName },
         "Structured generation: provider failed, trying next",
@@ -480,5 +565,5 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     }
   }
 
-  throw new StructuredAgentFallbackError(attempts);
+  throw new StructuredAgentFallbackError(attempts, { accountFailures, errors });
 }

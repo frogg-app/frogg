@@ -1,5 +1,6 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { brand } from "@frogg/branding";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ProjectTodoError } from "./operations.js";
 import { ProjectTodoService, resolveProjectTodoRoot, type ProjectTodoChange } from "./service.js";
@@ -81,7 +82,9 @@ describe("ProjectTodoService", () => {
       plan: "# Plan",
     });
     const dir = path.join(root, ".frogg", "todos");
-    expect(await readFile(path.join(dir, ".gitignore"), "utf8")).toContain("*");
+    const gitignore = await readFile(path.join(dir, ".gitignore"), "utf8");
+    expect(gitignore).toContain("*");
+    expect(gitignore).toContain(`# Managed by the ${brand.name} daemon.`);
     expect(await readFile(path.join(dir, "plans", "t1.md"), "utf8")).toBe("# Plan");
     const index = JSON.parse(await readFile(path.join(dir, "index.json"), "utf8"));
     expect(index.items).toHaveLength(1);

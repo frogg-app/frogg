@@ -37,6 +37,7 @@ function createSession(
     check?: ProviderUpdateService["check"];
     update?: ProviderUpdateService["update"];
     write?: ProviderUpdatePreferencesStore["write"];
+    onProviderInstallFinished?: (provider: string) => void | Promise<void>;
   } = {},
 ) {
   const emitted: SessionOutboundMessage[] = [];
@@ -59,13 +60,14 @@ function createSession(
     write: overrides.write ?? vi.fn(() => PREFERENCES),
   } as unknown as ProviderUpdatePreferencesStore;
 
+  const onProviderInstallFinished = overrides.onProviderInstallFinished ?? vi.fn();
   const session = new ProviderUpdateSession(
-    { emit: (msg) => emitted.push(msg) },
+    { emit: (msg) => emitted.push(msg), onProviderInstallFinished },
     logger,
     service,
     preferences,
   );
-  return { session, emitted, service, preferences };
+  return { session, emitted, service, preferences, onProviderInstallFinished };
 }
 
 describe("ProviderUpdateSession", () => {
@@ -118,6 +120,51 @@ describe("ProviderUpdateSession", () => {
     expect(emitted[0]).toMatchObject({
       type: "provider.update.install.response",
       payload: { provider: "claude", updated: true, installedVersion: "2.0.0", error: null },
+    });
+  });
+
+  it("refreshes provider availability after an install, before answering", async () => {
+    const order: string[] = [];
+    const { session, emitted } = createSession({
+      onProviderInstallFinished: vi.fn(async (provider: string) => {
+        order.push(`refresh:${provider}:${emitted.length}`);
+      }),
+    });
+
+    await session.handleProviderUpdateInstallRequest({
+      type: "provider.update.install.request",
+      provider: "claude",
+      requestId: "r2",
+    });
+
+    expect(order).toEqual(["refresh:claude:0"]);
+    expect(emitted).toHaveLength(1);
+  });
+
+  it("still answers with the install error when the refresh itself fails", async () => {
+    const { session, emitted } = createSession({
+      update: vi.fn(async (provider: string) => ({
+        provider,
+        updated: false,
+        previousVersion: null,
+        installedVersion: null,
+        error: "npm error code E404",
+        output: "",
+      })) as unknown as ProviderUpdateService["update"],
+      onProviderInstallFinished: vi.fn(async () => {
+        throw new Error("snapshot busy");
+      }),
+    });
+
+    await session.handleProviderUpdateInstallRequest({
+      type: "provider.update.install.request",
+      provider: "claude",
+      requestId: "r9",
+    });
+
+    expect(emitted[0]).toMatchObject({
+      type: "provider.update.install.response",
+      payload: { error: "npm error code E404" },
     });
   });
 
