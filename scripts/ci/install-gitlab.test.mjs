@@ -40,7 +40,7 @@ async function gitlab(t, home, { sidecar }) {
   const seen = [];
   const files = new Map();
   for (const version of ["1.0.0-acme.2", "1.1.0-beta.3"]) {
-    const name = `frogg-daemon-${version.replace(/-gl\.\d+$/, "")}-${platform}-${arch}.tar.gz`;
+    const name = `frogg-daemon-${version.replace(/-acme\.\d+$/, "")}-${platform}-${arch}.tar.gz`;
     const data = bundle(home, version);
     const sha = createHash("sha256").update(data).digest("hex");
     const pkg = version.includes("beta") ? "frogg-beta" : "frogg";

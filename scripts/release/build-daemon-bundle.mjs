@@ -152,7 +152,7 @@ function parseCli() {
       "keep-staging": { type: "boolean", default: false },
       // The version recorded in manifest.json, which is what install.sh uses for
       // its `versions/<v>` directory. Defaults to package.json. A downstream
-      // rebuild of the same upstream release (`vX.Y.Z-gl.N`) must pass the full
+      // rebuild of the same upstream release (`vX.Y.Z-acme.N`) must pass the full
       // tag here, or every rebuild installs over the same directory and looks
       // already-current to anything comparing installed versions. Artifact
       // *filenames* deliberately keep the bare upstream version.

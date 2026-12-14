@@ -333,8 +333,8 @@ describe("GitLab distribution feed", () => {
     ).rejects.toThrow("HTTPS");
   });
 
-  it("sets the channel explicitly for stamped GitLab versions, never gl.yml", async () => {
-    // `gl-release-channel.mjs stamp` writes the tag's full version into the app, so the running
+  it("sets the channel explicitly for stamped GitLab versions, never acme.yml", async () => {
+    // A GitLab release job stamps the tag's full version into the app, so the running
     // app reports 1.6.6-acme.1 or 1.6.6-beta.2. electron-release-manifests.mjs names the feed files
     // after channelOfVersion of that same version.
     const cases = [

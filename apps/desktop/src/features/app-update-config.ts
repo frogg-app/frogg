@@ -80,7 +80,7 @@ export interface ElectronUpdateFeed {
 /**
  * The electron-updater channel, always set explicitly. Left unset, electron-updater derives it
  * from the app version's prerelease tag, and a stamped GitLab stable build (`1.6.6-acme.1`) would
- * request `gl.yml`. A GitLab build follows its own build channel whatever the release-channel
+ * request `acme.yml`. A GitLab build follows its own build channel whatever the release-channel
  * setting says: the beta app is a separate install.
  */
 export function electronUpdaterChannel(input: {
