@@ -5,6 +5,7 @@
  */
 export type RailToolId =
   | "projects"
+  | "addProject"
   | "sessions"
   | "search"
   | "files"
@@ -31,6 +32,7 @@ export interface RailToolMeta {
 
 export const RAIL_TOOLS: readonly RailToolMeta[] = [
   { id: "projects", group: 0, labelKey: "rail.tools.projects" },
+  { id: "addProject", group: 0, labelKey: "sidebar.actions.addProject" },
   { id: "sessions", group: 0, labelKey: "rail.tools.sessions" },
   { id: "search", group: 0, labelKey: "rail.tools.search" },
   { id: "files", group: 0, labelKey: "rail.tools.files", needsWorkspace: true },
@@ -65,7 +67,8 @@ export function railGroups(shown: (id: RailToolId) => boolean): RailToolMeta[][]
  */
 export function resolveActiveRailTool(input: {
   pathname: string;
-  isWorkspaceRoute: boolean;
+  /** A workspace is on screen (its route, or restored at "/"). */
+  hasWorkspace: boolean;
   explorerOpen: boolean;
   lastPanelTool: RailPanelToolId | null;
 }): RailToolId | null {
@@ -80,7 +83,7 @@ export function resolveActiveRailTool(input: {
     return "hosts";
   }
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return "settings";
-  if (input.isWorkspaceRoute && input.explorerOpen && input.lastPanelTool) {
+  if (input.hasWorkspace && input.explorerOpen && input.lastPanelTool) {
     return input.lastPanelTool;
   }
   return null;

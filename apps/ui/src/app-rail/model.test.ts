@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { RAIL_TOOLS, railGroups, resolveActiveRailTool } from "./model";
 
-const base = { isWorkspaceRoute: false, explorerOpen: false, lastPanelTool: null };
+const base = { hasWorkspace: false, explorerOpen: false, lastPanelTool: null };
 
 describe("resolveActiveRailTool", () => {
   it.each([
@@ -23,7 +23,7 @@ describe("resolveActiveRailTool", () => {
   it("keeps the picked explorer panel active while the explorer is open", () => {
     const input = {
       pathname: "/h/srv/workspace/w1",
-      isWorkspaceRoute: true,
+      hasWorkspace: true,
       lastPanelTool: "scm" as const,
     };
     expect(resolveActiveRailTool({ ...input, explorerOpen: true })).toBe("scm");
@@ -36,10 +36,10 @@ describe("railGroups", () => {
     const ids = (group: { id: string }[]) => group.map((tool) => tool.id);
     const groups = railGroups((id) => id !== "companion");
     expect(groups.map(ids)).toEqual([
-      ["projects", "sessions", "search", "files", "scm", "prs", "tasks"],
+      ["projects", "addProject", "sessions", "search", "files", "scm", "prs", "tasks"],
       ["hosts", "usage", "storage", "plugins"],
       ["settings"],
     ]);
-    expect(RAIL_TOOLS).toHaveLength(13);
+    expect(RAIL_TOOLS).toHaveLength(14);
   });
 });

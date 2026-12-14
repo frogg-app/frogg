@@ -435,9 +435,6 @@ function DesktopSidebar({
   toggleProjectCollapsed,
   handleRefresh,
   handleOpenProject,
-  handleBeforeHostsAction,
-  handleSettings,
-  labels,
   insetsTop,
   active,
 }: DesktopSidebarProps) {
@@ -579,13 +576,7 @@ function DesktopSidebar({
         </SidebarSectionTransition>
 
         <SidebarCalloutSlot />
-
-        <SidebarFooter
-          handleOpenProject={handleOpenProject}
-          handleBeforeHostsAction={handleBeforeHostsAction}
-          handleSettings={handleSettings}
-          labels={labels}
-        />
+        {/* Add project, Plugins, Hosts and Settings live in the app rail on wide layouts. */}
 
         <SidebarResizeHandle
           edge="right"

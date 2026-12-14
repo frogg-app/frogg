@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactElement } from "react";
+import { useCallback, useMemo, type ComponentProps, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -56,6 +56,11 @@ const SETTINGS_ICON = <ThemedSettings size={ICON_SIZE} uniProps={mutedIconMappin
 interface HostsMenuProps {
   /** Runs before any menu action leaves the sidebar, e.g. to close the mobile sidebar panel. */
   onBeforeAction?: () => void;
+  /** Replaces the sidebar row trigger (the rail passes its own); must render a MenuTrigger. */
+  trigger?: ReactElement;
+  /** Where the menu opens from the trigger; the footer opens upward, the rail to the right. */
+  side?: ComponentProps<typeof MenuSurface>["side"];
+  align?: ComponentProps<typeof MenuSurface>["align"];
 }
 
 /**
@@ -63,7 +68,14 @@ interface HostsMenuProps {
  * have, local first. Picking a host opens that host's settings. A popover on
  * wide layouts and a bottom sheet on compact ones.
  */
-export function HostsMenu({ onBeforeAction }: HostsMenuProps): ReactElement {
+export { MenuTrigger as HostsMenuTrigger } from "@/components/ui/menu";
+
+export function HostsMenu({
+  onBeforeAction,
+  trigger,
+  side = "top",
+  align = "start",
+}: HostsMenuProps): ReactElement {
   const { t } = useTranslation();
   const hosts = useHosts();
   const localServerId = useLocalDaemonServerId();
@@ -112,19 +124,21 @@ export function HostsMenu({ onBeforeAction }: HostsMenuProps): ReactElement {
 
   return (
     <MenuRoot compactMode="sheet">
-      <SidebarHeaderRow
-        menuTrigger
-        icon={Server}
-        label={t("sidebar.hostsMenu.trigger")}
-        shortcutKeys={addHostKeys}
-        testID="sidebar-hosts"
-        nativeID="sidebar-hosts"
-        variant="compact"
-        trailing={triggerTrailing}
-      />
+      {trigger ?? (
+        <SidebarHeaderRow
+          menuTrigger
+          icon={Server}
+          label={t("sidebar.hostsMenu.trigger")}
+          shortcutKeys={addHostKeys}
+          testID="sidebar-hosts"
+          nativeID="sidebar-hosts"
+          variant="compact"
+          trailing={triggerTrailing}
+        />
+      )}
       <MenuSurface
-        side="top"
-        align="start"
+        side={side}
+        align={align}
         width={MENU_WIDTH}
         sheetTitle={t("sidebar.hostsMenu.trigger")}
         testID="sidebar-hosts-menu"

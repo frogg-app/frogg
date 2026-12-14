@@ -5,6 +5,7 @@ import {
   Files,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
   GitPullRequest,
   HardDrive,
   Layers,
@@ -34,9 +35,14 @@ import { useAppSettings, useSettings } from "@/hooks/use-settings";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import type { WorkspacePanelTarget } from "@/keyboard/keyboard-action-dispatcher";
 import { usePluginsEntryVisible } from "@/plugins/sidebar-entry";
+import { HostsMenu, HostsMenuTrigger } from "@/components/sidebar/hosts-menu";
+import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { openPluginsModal } from "@/plugins/modal-store";
 import { useHosts } from "@/runtime/host-runtime";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import {
+  useActiveWorkspaceSelection,
+  useLastWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -48,10 +54,10 @@ import {
 import type { Theme } from "@/styles/theme";
 import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
 import {
+  buildHostWorkspaceRoute,
   buildOpenProjectRoute,
   buildProjectTodosRoute,
   buildSessionsRoute,
-  buildSettingsHostRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
   parseHostWorkspaceRouteFromPathname,
@@ -67,6 +73,7 @@ import {
 
 const ICONS: Record<RailToolId, LucideIcon> = {
   projects: FolderOpen,
+  addProject: FolderPlus,
   sessions: Layers,
   search: Search,
   files: Files,
@@ -81,6 +88,14 @@ const ICONS: Record<RailToolId, LucideIcon> = {
   settings: Settings,
 };
 
+/** The sidebar footer's test ids, which the rail takes over where it replaces the footer. */
+const RAIL_TEST_IDS: Partial<Record<RailToolId, string>> = {
+  addProject: "sidebar-add-project",
+  hosts: "sidebar-hosts",
+  plugins: "sidebar-plugins",
+  settings: "sidebar-settings",
+};
+
 const PANEL_TARGETS: Record<RailPanelToolId, WorkspacePanelTarget> = {
   files: "files",
   scm: "changes",
@@ -93,6 +108,8 @@ const OPEN_DELAY = 140;
 const CLOSE_MS = 240;
 /** After a pick, how long the pointer rests on another item before the rail reopens. */
 const REOPEN_DWELL = 450;
+/** Grace before a pointer leaving the rail closes it, so a brush past the edge never flickers. */
+const CLOSE_DELAY = 160;
 export const RAIL_COLLAPSED_WIDTH = 58;
 const EXPANDED = 212;
 /** Clearance under macOS traffic lights when they sit over the rail. */
@@ -244,8 +261,11 @@ export const AppRail = memo(function AppRail() {
   // Where each destination goes.
   const pathname = usePathname();
   const selection = useActiveWorkspaceSelection();
-  const isWorkspaceRoute = parseHostWorkspaceRouteFromPathname(pathname) !== null;
-  const workspace = isWorkspaceRoute ? selection : null;
+  const lastSelection = useLastWorkspaceSelection();
+  // Desktop restores the open workspace at "/", where the root layout sees no route params.
+  const onWorkspaceScreen =
+    parseHostWorkspaceRouteFromPathname(pathname) !== null || pathname === "/";
+  const workspace = selection ?? lastSelection;
   const projectId = useWorkspaceFields(
     workspace?.serverId ?? null,
     workspace?.workspaceId ?? null,
@@ -262,13 +282,14 @@ export const AppRail = memo(function AppRail() {
   const [lastPanelTool, setLastPanelTool] = useState<RailPanelToolId | null>(null);
   const active = resolveActiveRailTool({
     pathname,
-    isWorkspaceRoute,
+    hasWorkspace: workspace !== null && onWorkspaceScreen,
     explorerOpen,
     lastPanelTool,
   });
   const dispatcher = useKeyboardActionDispatcher();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const openCompanion = useCompanionStore((state) => state.open);
+  const openAddProject = useOpenAddProject();
 
   const isEnabled = useCallback(
     (id: RailToolId) => {
@@ -282,19 +303,28 @@ export const AppRail = memo(function AppRail() {
   const navigate = useCallback(
     (id: RailToolId) => {
       if (isRailPanelTool(id)) {
+        if (!workspace) return;
         setLastPanelTool(id);
-        dispatcher.dispatch({
-          id: "workspace.tab.open",
-          scope: "global",
-          target: PANEL_TARGETS[id],
-          placement: "supporting",
-        });
+        const open = () =>
+          dispatcher.dispatch({
+            id: "workspace.tab.open",
+            scope: "global",
+            target: PANEL_TARGETS[id],
+            placement: "supporting",
+          });
+        if (onWorkspaceScreen && open()) return;
+        // Off the workspace (or its screen not ready): go back to it, then open the panel.
+        router.navigate(buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId) as Href);
+        setTimeout(open, 400);
         return;
       }
       switch (id) {
         case "projects":
           usePanelStore.getState().openDesktopAgentList();
           router.push(buildOpenProjectRoute());
+          return;
+        case "addProject":
+          openAddProject();
           return;
         case "sessions":
           router.push(buildSessionsRoute());
@@ -308,7 +338,7 @@ export const AppRail = memo(function AppRail() {
           }
           return;
         case "hosts":
-          router.push((hostId ? buildSettingsHostRoute(hostId) : buildSettingsRoute()) as Href);
+          // A menu: the rail item is its trigger.
           return;
         case "usage":
         case "storage":
@@ -329,7 +359,16 @@ export const AppRail = memo(function AppRail() {
           return;
       }
     },
-    [dispatcher, hostId, openCompanion, projectId, setCommandCenterOpen, workspace],
+    [
+      dispatcher,
+      hostId,
+      onWorkspaceScreen,
+      openAddProject,
+      openCompanion,
+      projectId,
+      setCommandCenterOpen,
+      workspace,
+    ],
   );
 
   // Hover intent, fold-after-pick and keyboard focus, as Next's rail.
@@ -343,8 +382,10 @@ export const AppRail = memo(function AppRail() {
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dwellTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
       if (openTimer.current) clearTimeout(openTimer.current);
       if (blurTimer.current) clearTimeout(blurTimer.current);
       if (dwellTimer.current) clearTimeout(dwellTimer.current);
@@ -354,6 +395,12 @@ export const AppRail = memo(function AppRail() {
   const open = pinned || ((hover || focus) && !suppressed);
 
   const onEnter = useCallback(() => {
+    if (closeTimer.current) {
+      // Back inside before the close fired: nothing changed.
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+      if (inside.current) return;
+    }
     inside.current = true;
     if (openTimer.current) clearTimeout(openTimer.current);
     openTimer.current = setTimeout(
@@ -362,13 +409,37 @@ export const AppRail = memo(function AppRail() {
     );
   }, []);
   const onLeave = useCallback(() => {
-    inside.current = false;
     if (openTimer.current) clearTimeout(openTimer.current);
-    if (dwellTimer.current) clearTimeout(dwellTimer.current);
-    setHover(false);
-    setSuppressed(false);
-    picked.current = null;
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => {
+      closeTimer.current = null;
+      inside.current = false;
+      if (dwellTimer.current) clearTimeout(dwellTimer.current);
+      setHover(false);
+      setSuppressed(false);
+      picked.current = null;
+    }, CLOSE_DELAY);
   }, []);
+  // One hover region: the rail element itself, which grows with the open panel. Native
+  // pointerenter/leave don't fire when the pointer crosses between items inside it.
+  const railRef = useRef<View>(null);
+  useEffect(() => {
+    if (!isWeb) return undefined;
+    const el = railRef.current as unknown as HTMLElement | null;
+    if (!el?.addEventListener) return undefined;
+    const enter = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") onEnter();
+    };
+    const leave = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") onLeave();
+    };
+    el.addEventListener("pointerenter", enter);
+    el.addEventListener("pointerleave", leave);
+    return () => {
+      el.removeEventListener("pointerenter", enter);
+      el.removeEventListener("pointerleave", leave);
+    };
+  }, [onEnter, onLeave]);
   const onItemHover = useCallback((id: RailToolId) => {
     if (dwellTimer.current) clearTimeout(dwellTimer.current);
     if (picked.current === null || picked.current === id) return;
@@ -409,31 +480,53 @@ export const AppRail = memo(function AppRail() {
     }
   }, [pinned, updateSettings]);
 
-  const items = (g: number) =>
-    groups[g].map((tool) => (
+  const hostsActive = active === "hosts";
+  const hostsTrigger = useMemo(
+    () => (
       <RailItem
-        key={tool.id}
-        id={tool.id}
-        label={t(tool.labelKey)}
-        on={active === tool.id}
+        id="hosts"
+        label={t("rail.tools.hosts")}
+        on={hostsActive}
         open={open}
         kbd={focus}
-        disabled={!isEnabled(tool.id)}
+        disabled={false}
+        menuTrigger
         onPick={onPick}
         onHover={onItemHover}
         onFocus={onItemFocus}
         onBlur={onItemBlur}
       />
-    ));
+    ),
+    [focus, hostsActive, onItemBlur, onItemFocus, onItemHover, onPick, open, t],
+  );
+  const items = (g: number) =>
+    groups[g].map((tool) =>
+      tool.id === "hosts" ? (
+        <HostsMenu key={tool.id} side="right" align="end" trigger={hostsTrigger} />
+      ) : (
+        <RailItem
+          key={tool.id}
+          id={tool.id}
+          label={t(tool.labelKey)}
+          on={active === tool.id}
+          open={open}
+          kbd={focus}
+          disabled={!isEnabled(tool.id)}
+          onPick={onPick}
+          onHover={onItemHover}
+          onFocus={onItemFocus}
+          onBlur={onItemBlur}
+        />
+      ),
+    );
 
   const pinLabel = t(pinned ? "rail.collapse" : "rail.keepOpen");
   const PinIcon = pinned ? PanelLeftClose : PanelLeftOpen;
   return (
     <View style={pinned ? [s.slot, s.slotPinned] : s.slot} testID="app-rail">
-      <Pressable
+      <View
+        ref={railRef}
         role="navigation"
-        accessible={false}
-        focusable={false}
         aria-label={t("rail.label")}
         style={[
           s.rail,
@@ -441,8 +534,6 @@ export const AppRail = memo(function AppRail() {
           open && s.railOpen,
           open && !pinned && s.railFloat,
         ]}
-        onHoverIn={onEnter}
-        onHoverOut={onLeave}
       >
         {items(0)}
         <View style={s.sep} />
@@ -467,7 +558,7 @@ export const AppRail = memo(function AppRail() {
             </View>
           )}
         </Pressable>
-      </Pressable>
+      </View>
     </View>
   );
 });
@@ -479,6 +570,7 @@ const RailItem = memo(function RailItem({
   open,
   kbd,
   disabled,
+  menuTrigger = false,
   onPick,
   onHover,
   onFocus,
@@ -490,6 +582,8 @@ const RailItem = memo(function RailItem({
   open: boolean;
   kbd: boolean;
   disabled: boolean;
+  /** Render as a MenuTrigger (Hosts opens the hosts menu). */
+  menuTrigger?: boolean;
   onPick: (id: RailToolId) => void;
   onHover: (id: RailToolId) => void;
   onFocus: () => void;
@@ -499,6 +593,47 @@ const RailItem = memo(function RailItem({
   const onPress = useCallback(() => onPick(id), [id, onPick]);
   const onHoverIn = useCallback(() => onHover(id), [id, onHover]);
   const a11y = useMemo(() => ({ selected: on, disabled }), [disabled, on]);
+  const testID = RAIL_TEST_IDS[id] ?? `app-rail-${id}`;
+  const renderItem = ({
+    hovered,
+    focused,
+  }: PressableStateCallbackType & { hovered?: boolean; focused?: boolean }) => {
+    const itemStyle: StyleProp<ViewStyle> = [
+      s.ri,
+      hovered && !disabled && s.riHover,
+      on && s.riOn,
+      kbd && focused && s.riFocus,
+      disabled && s.riDisabled,
+    ];
+    return (
+      <View style={itemStyle}>
+        <View style={s.icon}>
+          <ThemedIcon Icon={Icon} size={18} uniProps={tintFor(on, Boolean(hovered) && !disabled)} />
+        </View>
+        <Text style={[s.label, on && s.labelActive, open && s.labelOn]} numberOfLines={1}>
+          {label}
+        </Text>
+      </View>
+    );
+  };
+  if (menuTrigger) {
+    return (
+      <View style={s.itemWrap}>
+        <HostsMenuTrigger
+          onHoverIn={onHoverIn}
+          onFocus={onFocus}
+          onBlur={onBlur}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          testID={testID}
+          nativeID={testID}
+          style={s.press}
+        >
+          {(state) => renderItem(state)}
+        </HostsMenuTrigger>
+      </View>
+    );
+  }
   return (
     <View style={s.itemWrap}>
       <Pressable
@@ -510,35 +645,11 @@ const RailItem = memo(function RailItem({
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={a11y}
-        testID={`app-rail-${id}`}
+        testID={testID}
+        nativeID={testID}
         style={s.press}
       >
-        {({
-          hovered,
-          focused,
-        }: PressableStateCallbackType & { hovered?: boolean; focused?: boolean }) => {
-          const itemStyle: StyleProp<ViewStyle> = [
-            s.ri,
-            hovered && !disabled && s.riHover,
-            on && s.riOn,
-            kbd && focused && s.riFocus,
-            disabled && s.riDisabled,
-          ];
-          return (
-            <View style={itemStyle}>
-              <View style={s.icon}>
-                <ThemedIcon
-                  Icon={Icon}
-                  size={18}
-                  uniProps={tintFor(on, Boolean(hovered) && !disabled)}
-                />
-              </View>
-              <Text style={[s.label, on && s.labelActive, open && s.labelOn]} numberOfLines={1}>
-                {label}
-              </Text>
-            </View>
-          );
-        }}
+        {renderItem}
       </Pressable>
     </View>
   );
