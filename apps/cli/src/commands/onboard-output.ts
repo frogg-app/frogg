@@ -53,6 +53,18 @@ export function describeReachability(input: {
   return lines;
 }
 
+/**
+ * Where to get the desktop app. `<releaseBase>/latest` is GitHub's newest stable release: right
+ * for a stable GitHub build, wrong for a beta build, and not a page at all on GitLab, whose
+ * `/-/releases/permalink/latest` would also hand a stable user a beta. Those link to the releases
+ * list instead.
+ */
+export function desktopDownloadUrl(distribution = brand.distribution, channel = brand.channel) {
+  const base = distribution.releaseBase?.replace(/\/+$/, "");
+  if (!base) return null;
+  return distribution.provider === "github" && channel === "stable" ? `${base}/latest` : base;
+}
+
 export function printNextSteps(
   pairingUrl: string | null,
   froggHome: string,
@@ -65,9 +77,7 @@ export function printNextSteps(
         ? `1. Open ${brand.name} and scan the QR code above, or paste the pairing link.`
         : `1. Open ${brand.name} and connect to your daemon.`,
       `2. Pairing links open in the ${brand.name} app directly.`,
-      ...(brand.distribution.releaseBase
-        ? [`Desktop app: ${brand.distribution.releaseBase}/latest`]
-        : []),
+      ...(desktopDownloadUrl() ? [`Desktop app: ${desktopDownloadUrl()}`] : []),
       ...(brand.links.docs ? [`Docs: ${brand.links.docs}`] : []),
       `5. Example: ${brand.cliName} run --output-schema schema.json "extract fields"`,
     ],

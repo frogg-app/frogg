@@ -1,3 +1,4 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import path from "node:path";
 import type { Command } from "commander";
@@ -24,7 +25,7 @@ import { resolveLocalDaemonState, resolveLocalFroggHome } from "./local-daemon.j
  * link-local, ULA) are treated like loopback, i.e. connect without pairing or
  * a password (self-hosting/security.mdx). Writes
  * `daemon.auth.trustLan` to config.json and asks a running daemon to reload
- * it, so the change applies live; `FROGG_TRUST_LAN` on the daemon wins.
+ * it, so the change applies live; `<PREFIX>_TRUST_LAN` on the daemon wins.
  */
 const CONFIG_FILENAME = "config.json";
 const TRUST_LAN_PATH = "daemon.auth.trustLan";
@@ -96,7 +97,7 @@ function describeApplied(trustLan: boolean, applied: TrustLanApplied): string {
     case "live":
       return `${mode}\nApplied to the running daemon.`;
     case "env_override":
-      return `${mode}\nThe running daemon is controlled by FROGG_TRUST_LAN; unset it and restart for config.json to take effect.`;
+      return `${mode}\nThe running daemon is controlled by ${brand.envPrefix}_TRUST_LAN; unset it and restart for config.json to take effect.`;
     case "restart_required":
       return `${mode}\nRestart the daemon for the change to take effect (${applied.reason}).\nRun: ${brand.cliName} daemon restart`;
   }
@@ -155,7 +156,7 @@ export async function runTrustLanCommand(
 
 /**
  * The mode `frogg daemon status` reports: the running daemon's answer when it
- * is reachable, otherwise what config.json (and this shell's FROGG_TRUST_LAN)
+ * is reachable, otherwise what config.json (and this shell's <PREFIX>_TRUST_LAN)
  * would give the next start.
  */
 export async function resolveLanTrusted(input: {
@@ -174,7 +175,7 @@ export async function resolveLanTrusted(input: {
       }
     }
   }
-  const env = process.env.FROGG_TRUST_LAN?.trim().toLowerCase();
+  const env = brandEnv(brand, process.env, "TRUST_LAN")?.toLowerCase();
   if (env && ["1", "true", "yes", "on"].includes(env)) return true;
   if (env && ["0", "false", "no", "off"].includes(env)) return false;
   const froggHome = resolveLocalFroggHome(input.home);

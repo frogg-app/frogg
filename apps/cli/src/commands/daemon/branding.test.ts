@@ -88,3 +88,44 @@ test("disabled custom updates make no requests and inherit no Frogg endpoints", 
   await expect(fetchReleases(source, "acme", fetchImpl)).rejects.toThrow(/disabled/);
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+test("CLI settings read the brand's own variables, not the upstream names", async () => {
+  const { pairingQrEnabled } = await import("./pair.js");
+  const { resolveNonInteractiveVoiceDefault } = await import("../onboard.js");
+  const { resolveNonInteractiveAutostart } = await import("../onboard-autostart.js");
+  const { resolveHubOrigin, resolveHubCredential } = await import("../hub/authority.js");
+  const credentials = { active: () => null, get: () => null } as never;
+
+  expect(pairingQrEnabled({ FROGG_PAIRING_QR: "0" })).toBe(true);
+  expect(pairingQrEnabled({ ACME_PAIRING_QR: "0" })).toBe(false);
+  expect(resolveNonInteractiveVoiceDefault({ ACME_VOICE: "0", FROGG_VOICE: "1" })).toBe(false);
+  expect(resolveNonInteractiveAutostart({ FROGG_AUTOSTART: "1" })).toBeNull();
+  expect(resolveNonInteractiveAutostart({ ACME_AUTOSTART: "1" })).toBe(true);
+  expect(() =>
+    resolveHubOrigin({ options: {}, env: { FROGG_HUB_URL: "https://x" }, credentials }),
+  ).toThrow(/ACME_HUB_URL/);
+  expect(
+    resolveHubCredential({
+      options: {},
+      env: { ACME_HUB_API_KEY: "k" },
+      credentials,
+      origin: "https://x",
+    }),
+  ).toBe("k");
+  // The dynamic imports pull in the onboarding and Hub command graphs.
+}, 60_000);
+
+test("the execution-service unit flag is written and read under the brand prefix", () => {
+  const input = {
+    platform: "linux" as const,
+    homeDir: "/user",
+    command: { program: "/bin/acme", args: ["daemon", "start"] },
+    listen: "127.0.0.1:10099",
+  };
+  const plan = resolveServicePlan({ ...input, env: { ACME_EXECUTION_SERVICE: "1" } });
+  expect(plan.file?.contents).toContain("Environment=ACME_EXECUTION_SERVICE=1");
+  expect(plan.file?.contents).toContain("KillMode=process");
+  expect(plan.file?.contents).not.toContain("FROGG_");
+  const foreign = resolveServicePlan({ ...input, env: { FROGG_EXECUTION_SERVICE: "1" } });
+  expect(foreign.file?.contents).not.toContain("EXECUTION_SERVICE");
+});

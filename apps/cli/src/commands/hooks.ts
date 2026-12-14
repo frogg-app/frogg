@@ -1,11 +1,9 @@
+import { brand } from "@frogg/branding";
+import { brandEnv } from "@frogg/branding/identity";
 import { Command } from "commander";
 import { resolveHookActivity, type AgentHookActivityState } from "@frogg/server/agent-hooks";
 
-interface HookEnvironment {
-  FROGG_TERMINAL_ID?: string;
-  FROGG_ACTIVITY_TOKEN?: string;
-  FROGG_TERMINAL_ACTIVITY_URL?: string;
-}
+type HookEnvironment = Record<string, string | undefined>;
 
 interface HookInput {
   [Symbol.asyncIterator](): AsyncIterator<string | Buffer>;
@@ -52,9 +50,9 @@ export async function runHooksCommand(
 }
 
 function resolveTarget(env: HookEnvironment) {
-  const terminalId = env.FROGG_TERMINAL_ID;
-  const token = env.FROGG_ACTIVITY_TOKEN;
-  const url = env.FROGG_TERMINAL_ACTIVITY_URL;
+  const terminalId = brandEnv(brand, env, "TERMINAL_ID");
+  const token = brandEnv(brand, env, "ACTIVITY_TOKEN");
+  const url = brandEnv(brand, env, "TERMINAL_ACTIVITY_URL");
 
   if (!terminalId || !token || !url) return null;
   return { terminalId, token, url };

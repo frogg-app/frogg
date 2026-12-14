@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createTriggerCommand, TRIGGERS_DISABLED_MESSAGE } from "./index.js";
+import { brand } from "@frogg/branding";
+import {
+  createTriggerCommand,
+  TRIGGERS_DISABLED_MESSAGE,
+  triggersDisabledMessage,
+} from "./index.js";
 import { createCli } from "../../cli.js";
 
 describe("frogg trigger", () => {
@@ -46,7 +51,14 @@ describe("frogg trigger", () => {
   it("names the upstream service it no longer connects to", () => {
     // The point of the message: say what stopped, and what it used to reach.
     expect(TRIGGERS_DISABLED_MESSAGE).toContain("upstream");
-    expect(TRIGGERS_DISABLED_MESSAGE).toContain("github.com/frogg-app/frogg/issues");
+  });
+
+  it("points at the brand's support link, or nowhere when it has none", () => {
+    expect(triggersDisabledMessage("https://example.com/issues")).toContain(
+      "Follow progress at https://example.com/issues.",
+    );
+    expect(triggersDisabledMessage(null)).not.toContain("Follow progress");
+    expect(TRIGGERS_DISABLED_MESSAGE).toBe(triggersDisabledMessage(brand.links.support));
   });
 });
 

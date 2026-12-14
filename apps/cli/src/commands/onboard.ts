@@ -1,3 +1,4 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { cancel, confirm, intro, isCancel, log, outro, spinner } from "@clack/prompts";
 import { Command, Option } from "commander";
@@ -48,14 +49,14 @@ const DEFAULT_READY_TIMEOUT_MS = 10 * 60 * 1000;
 const READY_PROBE_TIMEOUT_MS = 1200;
 /**
  * Voice is on by default: the daemon bundle ships the local speech runtime and
- * models download on first use. `--voice disable`, `FROGG_VOICE=0`, or
+ * models download on first use. `--voice disable`, `<PREFIX>_VOICE=0`, or
  * `features.voice.enabled=false` opt out.
  */
 export const DEFAULT_VOICE_ENABLED = true;
 
-/** Non-interactive runs honor the `FROGG_VOICE` umbrella switch, then the default. */
+/** Non-interactive runs honor the `<PREFIX>_VOICE` umbrella switch, then the default. */
 export function resolveNonInteractiveVoiceDefault(env: NodeJS.ProcessEnv): boolean {
-  const raw = env.FROGG_VOICE?.trim().toLowerCase();
+  const raw = brandEnv(brand, env, "VOICE")?.toLowerCase();
   if (raw !== undefined && ["0", "false", "no", "off"].includes(raw)) return false;
   if (raw !== undefined && ["1", "true", "yes", "on"].includes(raw)) return true;
   return DEFAULT_VOICE_ENABLED;

@@ -1,3 +1,4 @@
+import { formatAgentNotFound } from "@frogg/protocol/session-reference";
 import { brand } from "@frogg/branding";
 import { Command } from "commander";
 import type { DaemonClient } from "@frogg/client/internal/daemon-client";
@@ -77,7 +78,7 @@ export async function runArchiveCommand(
     if (!agentId) {
       const error: CommandError = {
         code: "AGENT_NOT_FOUND",
-        message: `Agent not found: ${agentIdArg}`,
+        message: formatAgentNotFound(agentIdArg),
         details: `Use "${brand.cliName} ls" to list available agents`,
       };
       throw error;

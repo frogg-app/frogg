@@ -5,7 +5,7 @@ import { readGitHubCliToken } from "./github-auth.js";
 import { compareVersions, isNewerVersion, isStableVersion, parseVersion } from "./semver.js";
 
 /**
- * Release lookup against the GitHub Releases API. `FROGG_GITHUB_TOKEN` raises the
+ * Release lookup against the GitHub Releases API. `<PREFIX>_GITHUB_TOKEN` raises the
  * rate limit and lets a private repository answer, and is never logged.
  */
 export const DEFAULT_RELEASES_API = brand.distribution.releasesApi ?? "";
@@ -33,11 +33,11 @@ export type GitHubRelease = z.infer<typeof ReleaseSchema>;
 export type GitHubReleaseAsset = z.infer<typeof ReleaseAssetSchema>;
 
 export interface ReleaseSource {
-  /** GitHub Releases API listing URL (`FROGG_RELEASES_API`). */
+  /** GitHub Releases API listing URL (`<PREFIX>_RELEASES_API`). */
   apiUrl: string;
-  /** Download base for `<base>/download/v<version>/<asset>` (`FROGG_RELEASE_BASE`). */
+  /** Download base for `<base>/download/v<version>/<asset>` (`<PREFIX>_RELEASE_BASE`). */
   releaseBase: string;
-  /** True when `FROGG_RELEASE_BASE` was set explicitly, so the mirror wins over asset URLs. */
+  /** True when `<PREFIX>_RELEASE_BASE` was set explicitly, so the mirror wins over asset URLs. */
   releaseBaseOverridden: boolean;
   token: string | null;
 }
@@ -63,6 +63,14 @@ export function githubHeaders(token: string | null, userAgent: string): Record<s
 }
 
 function statusHint(status: number, headers: Headers): string {
+  if (brand.distribution.provider === "gitlab") {
+    // Self-update only lists a GitHub-style API here; a GitLab build updates through install.sh,
+    // which is where the GitLab read token is used.
+    if (status === 401 || status === 403 || status === 404) {
+      return ` (check ${brand.envPrefix}_RELEASES_API; to update from the GitLab release project, re-run install.sh with ${brand.envPrefix}_RELEASES_TOKEN set)`;
+    }
+    return "";
+  }
   if (status === 403 || status === 429) {
     const reset = Number(headers.get("x-ratelimit-reset"));
     const resetDate = new Date(reset * 1000);
@@ -70,10 +78,10 @@ function statusHint(status: number, headers: Headers): string {
       reset > 0 && Number.isFinite(resetDate.getTime())
         ? `; retry after ${resetDate.toISOString()}`
         : "; retry later";
-    return ` (GitHub rate limit or access restriction${retry}, or authenticate with gh auth login / FROGG_GITHUB_TOKEN)`;
+    return ` (GitHub rate limit or access restriction${retry}, or authenticate with gh auth login / ${brand.envPrefix}_GITHUB_TOKEN)`;
   }
   if (status === 404) {
-    return " (repository or releases not found; FROGG_GITHUB_TOKEN is needed for a private repository)";
+    return ` (repository or releases not found; ${brand.envPrefix}_GITHUB_TOKEN is needed for a private repository)`;
   }
   return "";
 }
@@ -97,6 +105,9 @@ export async function fetchReleases(
   if (brand.distribution.updateMode === "disabled")
     throw new Error(`Updates are disabled for ${brand.name}`);
   if (!source.apiUrl) throw new Error("No release API configured");
+  if (brand.distribution.provider === "gitlab" && source.apiUrl === DEFAULT_RELEASES_API) {
+    throw new Error("GitLab release listings are not supported by self-update; re-run install.sh");
+  }
   const separator = source.apiUrl.includes("?") ? "&" : "?";
   const url = `${source.apiUrl}${separator}per_page=${RELEASES_PER_PAGE}`;
   const controller = new AbortController();

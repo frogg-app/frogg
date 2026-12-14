@@ -1,3 +1,4 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import {
   cancel,
@@ -256,7 +257,7 @@ async function ensureLogin(
 ): Promise<string> {
   const origin = await requiredText(environment, {
     message: "Hub URL",
-    initialValue: activeOrigin ?? environment.env.FROGG_HUB_URL,
+    initialValue: activeOrigin ?? brandEnv(brand, environment.env, "HUB_URL"),
     validate(value) {
       try {
         normalizeHubOrigin(value ?? "");

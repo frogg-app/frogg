@@ -19,7 +19,9 @@ describe("canonical CLI surface", () => {
     for (const name of ["agent", "auth", "workspace", "project"]) {
       expect(help).not.toContain(`  ${name} `);
     }
-    expect(help).not.toContain("worktree");
+    // The namespace must not be listed as a flat command; the word itself may
+    // appear in another command's description (e.g. `migrate`).
+    expect(help).not.toContain("  worktree ");
   });
 
   it("keeps agent commands in one place instead of duplicating them at the root", () => {
@@ -108,7 +110,12 @@ describe("canonical CLI surface", () => {
   it("uses background for execution and reserves detach for ownership", () => {
     const run = agentCommand("run");
     expect(run?.helpInformation()).toContain("--background");
-    expect(run?.helpInformation()).not.toContain("--detach");
+    // The legacy --detach alias stays hidden. --detached is ownership (no parent, as
+    // `agent detach`), not background execution, so it may be listed.
+    expect(run?.helpInformation()).not.toMatch(/--detach\b/);
+    expect(run?.options.find((option) => option.long === "--detached")?.description).toMatch(
+      /parent/,
+    );
   });
 
   it("offers thinking configuration when running and updating agents", () => {

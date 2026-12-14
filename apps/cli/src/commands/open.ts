@@ -1,3 +1,4 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -81,6 +82,7 @@ function cleanEnvForDesktopLaunch(): NodeJS.ProcessEnv {
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.ELECTRON_NO_ATTACH_CONSOLE;
   delete env.FROGG_NODE_ENV;
+  delete env[`${brand.envPrefix}_NODE_ENV`];
   return env;
 }
 
@@ -93,7 +95,7 @@ function spawnDetached(command: string, args: string[]): void {
 }
 
 function launchDesktop(args: string[]): void {
-  if (process.env.FROGG_DESKTOP_CLI === "1") {
+  if (brandEnv(brand, process.env, "DESKTOP_CLI") === "1") {
     throw new Error(
       `Cannot open ${brand.name} Desktop while running in desktop CLI passthrough mode.`,
     );

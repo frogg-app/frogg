@@ -30,7 +30,7 @@ const files = Object.fromEntries([
 ]);
 const next =
   "// GENERATED from templates/plugin/ by apps/cli/scripts/generate-plugin-scaffold.mjs. Do not edit.\n" +
-  "// Placeholders: {{id}}, {{name}}.\n" +
+  "// Placeholders: {{id}}, {{name}}, {{brandName}}, {{cliName}}.\n" +
   `export const PLUGIN_SCAFFOLD_FILES: Record<string, string> = ${JSON.stringify(files, null, 2)};\n`;
 
 if (process.argv.includes("--check")) {

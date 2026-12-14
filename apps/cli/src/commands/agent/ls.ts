@@ -1,6 +1,7 @@
 import { brand } from "@frogg/branding";
 import type { Command } from "commander";
 import type { AgentSnapshotPayload } from "@frogg/protocol/messages";
+import { agentSessionId, workspaceShortId } from "@frogg/protocol/session-reference";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 import { collectMultiple } from "../../utils/command-options.js";
@@ -28,6 +29,10 @@ export function addLsOptions(cmd: Command): Command {
 export interface AgentListItem {
   id: string;
   shortId: string;
+  /** The `s_…` ID the agent's own sidebar row shows. */
+  sessionId: string;
+  /** The `w_…` ID of the agent's workspace, when it has one. */
+  workspaceShortId: string | null;
   name: string;
   provider: string;
   thinking: string;
@@ -69,6 +74,8 @@ export const agentLsSchema: OutputSchema<AgentListItem> = {
   idField: "shortId",
   columns: [
     { header: "AGENT ID", field: "shortId", width: 12 },
+    { header: "SESSION", field: "sessionId", width: 12 },
+    { header: "WORKSPACE", field: "workspaceShortId", width: 12 },
     { header: "NAME", field: "name", width: 20 },
     { header: "PROVIDER", field: "provider", width: 15 },
     { header: "THINKING", field: "thinking", width: 12 },
@@ -94,6 +101,8 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
   return {
     id: agent.id,
     shortId: agent.id.slice(0, 7),
+    sessionId: agentSessionId(agent),
+    workspaceShortId: workspaceShortId(agent),
     name: agent.title ?? "-",
     provider: model ? `${agent.provider}/${model}` : agent.provider,
     thinking: agent.effectiveThinkingOptionId ?? "auto",
@@ -115,7 +124,7 @@ function daemonConnectionFailure(host: string, cause: unknown): CommandError {
       ? `Start the ${brand.name} daemon on the SSH host; SSH transport does not install or start it.`
       : [
           `Start a local daemon with: ${brand.cliName} daemon start`,
-          "To use another daemon, pass --host <host:port> or set FROGG_HOST.",
+          `To use another daemon, pass --host <host:port> or set ${brand.envPrefix}_HOST.`,
         ].join("\n"),
   };
 }

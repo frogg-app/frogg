@@ -68,6 +68,18 @@ describe("systemd user unit", () => {
     expect(plan.file?.contents).not.toContain("FROGG_HOME");
   });
 
+  test("carries the GitLab release token into the unit only when one is set", () => {
+    expect(resolveServicePlan(planInput()).file?.contents).not.toContain("RELEASES_TOKEN");
+    const plan = resolveServicePlan(
+      planInput({ env: { PATH: "/usr/bin", FROGG_RELEASES_TOKEN: "glpat-read" } }),
+    );
+    expect(plan.file?.contents).toContain('Environment="FROGG_RELEASES_TOKEN=glpat-read"\n');
+    const plist = resolveServicePlan(
+      planInput({ platform: "darwin", env: { PATH: "/usr/bin", FROGG_RELEASES_TOKEN: "t" } }),
+    );
+    expect(plist.file?.contents).toContain("<key>FROGG_RELEASES_TOKEN</key><string>t</string>");
+  });
+
   test("uninstall disables the unit", () => {
     expect(resolveServicePlan(planInput()).uninstall).toContainEqual({
       program: "systemctl",

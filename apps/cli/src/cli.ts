@@ -11,6 +11,7 @@ import { createProviderCommand } from "./commands/provider/index.js";
 import { createPluginsCommand } from "./commands/plugins/index.js";
 import { createProjectCommand } from "./commands/project/index.js";
 import { createScriptCommand } from "./commands/script/index.js";
+import { createCiCommand } from "./commands/ci/index.js";
 import { createTerminalCommand } from "./commands/terminal/index.js";
 import { createWorktreeCommand } from "./commands/worktree/index.js";
 import { createWorkspaceCommand } from "./commands/workspace/index.js";
@@ -19,6 +20,7 @@ import { createHooksCommand } from "./commands/hooks.js";
 import { onboardCommand } from "./commands/onboard.js";
 import { resolveCliVersion } from "./version.js";
 import { addCommandGroup, addCommandGroupsHelp } from "./help-sections.js";
+import { createUploadsCommand } from "./commands/uploads/index.js";
 import { pairCodeCommand } from "./commands/daemon/pair-code.js";
 
 const VERSION = resolveCliVersion();
@@ -69,11 +71,13 @@ export function createCli(): Command {
 
   groups.push(createTerminalCommand());
   groups.push(createScriptCommand());
+  groups.push(createCiCommand());
   groups.push(createPermissionsCommand());
   groups.push(createProviderCommand());
   groups.push(createPluginsCommand());
   groups.push(createProjectCommand());
   groups.push(createWorkspaceCommand());
+  groups.push(createUploadsCommand());
   // COMPAT(worktreeCli): legacy command alias added before workspace was the product unit.
   // Added in v0.2.0; remove after 2027-01-17.
   program.addCommand(createWorktreeCommand(), { hidden: true });

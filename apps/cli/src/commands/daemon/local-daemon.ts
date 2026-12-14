@@ -1,10 +1,10 @@
-import { matchesBrand } from "@frogg/branding/identity";
+import { brandEnv, matchesBrand } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { loadConfig, resolveFroggHome, spawnProcess } from "@frogg/server";
+import { isLockOwnerAlive, loadConfig, resolveFroggHome, spawnProcess } from "@frogg/server";
 import treeKill from "tree-kill";
 import { stopOwnedDaemonService } from "./service/stop.js";
 import { tryConnectToDaemon } from "../../utils/client.js";
@@ -36,6 +36,8 @@ export interface LocalDaemonPidInfo {
   uid?: number;
   listen?: string;
   desktopManaged?: boolean;
+  bootId?: string;
+  processStart?: string;
 }
 
 export interface LocalDaemonState {
@@ -357,6 +359,8 @@ function readPidFile(pidPath: string): LocalDaemonPidInfo | null {
       uid: typeof parsed.uid === "number" ? parsed.uid : undefined,
       listen: resolveListenField(parsed.listen, parsed.sockPath),
       desktopManaged: parsed.desktopManaged === true ? true : undefined,
+      bootId: typeof parsed.bootId === "string" ? parsed.bootId : undefined,
+      processStart: typeof parsed.processStart === "string" ? parsed.processStart : undefined,
     };
   } catch (error) {
     if (error instanceof ForeignDaemonError) throw error;
@@ -463,7 +467,7 @@ async function signalProcessTreeOrOwnerSafely(
   // Tree-kill follows detached descendants on Windows (taskkill /T). A retained
   // or ambiguous execution descriptor must never authorize killing that tree.
   if (
-    process.env.FROGG_EXECUTION_SERVICE === "1" ||
+    brandEnv(brand, process.env, "EXECUTION_SERVICE") === "1" ||
     existsSync(path.join(home, "execution-service"))
   ) {
     return signalProcessSafely(pid, signal);
@@ -618,19 +622,28 @@ export function resolveLocalFroggHome(home?: string): string {
   return resolveFroggHome(envWithHome(home));
 }
 
+const DAEMON_ENV_OVERRIDE_SUFFIXES = [
+  "LISTEN",
+  "HOSTNAMES",
+  "ALLOWED_HOSTS",
+  "RELAY_ENABLED",
+  "RELAY_ENDPOINT",
+  "RELAY_PUBLIC_ENDPOINT",
+  "RELAY_USE_TLS",
+  "RELAY_PUBLIC_USE_TLS",
+];
+
 export function resolveLocalDaemonState(options: { home?: string } = {}): LocalDaemonState {
   const env: NodeJS.ProcessEnv = {
     ...envWithHome(options.home),
     // Status should reflect local persisted config + pid file, not inherited daemon env overrides.
     // This is CLI-side defensive scrubbing; the daemon RPC is authoritative when available.
-    FROGG_LISTEN: undefined,
-    FROGG_HOSTNAMES: undefined,
-    FROGG_ALLOWED_HOSTS: undefined,
-    FROGG_RELAY_ENABLED: undefined,
-    FROGG_RELAY_ENDPOINT: undefined,
-    FROGG_RELAY_PUBLIC_ENDPOINT: undefined,
-    FROGG_RELAY_USE_TLS: undefined,
-    FROGG_RELAY_PUBLIC_USE_TLS: undefined,
+    ...Object.fromEntries(
+      DAEMON_ENV_OVERRIDE_SUFFIXES.flatMap((suffix) => [
+        [`FROGG_${suffix}`, undefined],
+        [`${brand.envPrefix}_${suffix}`, undefined],
+      ]),
+    ),
   };
   const home = resolveFroggHome(env);
   const config = loadConfig(home, { env });
@@ -665,7 +678,15 @@ export function resolveLocalDaemonDiagnosticState(
 function resolveLocalDaemonProcessState(home: string): LocalDaemonProcessState {
   const pidPath = pidFilePath(home);
   const pidInfo = existsSync(pidPath) ? readPidFile(pidPath) : null;
-  const running = pidInfo ? isProcessRunning(pidInfo.pid) : false;
+  // A PID a reboot handed to another process is not the daemon: never report it running, and
+  // never let `stop` signal it.
+  const running = pidInfo
+    ? isLockOwnerAlive({
+        pid: pidInfo.pid,
+        bootId: pidInfo.bootId,
+        processStart: pidInfo.processStart,
+      })
+    : false;
   return {
     home,
     // Shutdown targets the recorded owner, even when startup config is invalid.
@@ -855,7 +876,7 @@ export async function stopLocalDaemon(
       ? stopOwnedDaemonService({
           pid: state.pidInfo.pid,
           preserveExecution:
-            process.env.FROGG_EXECUTION_SERVICE === "1" ||
+            brandEnv(brand, process.env, "EXECUTION_SERVICE") === "1" ||
             existsSync(path.join(state.home, "execution-service")),
         })
       : false;
@@ -901,7 +922,7 @@ export async function stopLocalDaemon(
   if (!stopped) {
     if (serviceStop === "preserve_execution" && options.force) {
       throw new Error(
-        "Daemon did not stop gracefully. Refusing to force a service configured to kill retained execution. Reinstall the daemon service with FROGG_EXECUTION_SERVICE=1 (KillMode=process), then retry.",
+        `Daemon did not stop gracefully. Refusing to force a service configured to kill retained execution. Reinstall the daemon service with ${brand.envPrefix}_EXECUTION_SERVICE=1 (KillMode=process), then retry.`,
       );
     }
     throw createStopTimeoutError(state, pid, timeoutMs);

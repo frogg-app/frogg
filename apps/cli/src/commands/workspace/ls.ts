@@ -1,7 +1,13 @@
 import type { Command } from "commander";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import type { CommandError, ListResult } from "../../output/index.js";
-import { toWorkspaceRow, workspaceSchema, type WorkspaceRow } from "./shared.js";
+import {
+  fetchAllAgents,
+  fetchAllWorkspaces,
+  toWorkspaceRow,
+  workspaceSchema,
+  type WorkspaceRow,
+} from "./shared.js";
 
 export async function runLsCommand(
   options: { host?: string },
@@ -16,16 +22,23 @@ export async function runLsCommand(
     } satisfies CommandError;
   });
   try {
-    const workspaces: WorkspaceRow[] = [];
-    let cursor: string | undefined;
-    do {
-      const payload = await client.fetchWorkspaces({
-        page: { limit: 200, ...(cursor ? { cursor } : {}) },
-      });
-      workspaces.push(...payload.entries.map(toWorkspaceRow));
-      cursor = payload.pageInfo.nextCursor ?? undefined;
-    } while (cursor);
-    return { type: "list", data: workspaces, schema: workspaceSchema };
+    const [workspaces, agents] = await Promise.all([
+      fetchAllWorkspaces(client),
+      fetchAllAgents(client, false),
+    ]);
+    const sessionCounts = new Map<string, number>();
+    for (const agent of agents) {
+      if (agent.workspaceId) {
+        sessionCounts.set(agent.workspaceId, (sessionCounts.get(agent.workspaceId) ?? 0) + 1);
+      }
+    }
+    return {
+      type: "list",
+      data: workspaces.map((workspace) =>
+        toWorkspaceRow(workspace, sessionCounts.get(workspace.id) ?? 0),
+      ),
+      schema: workspaceSchema,
+    };
   } finally {
     await client.close().catch(() => undefined);
   }

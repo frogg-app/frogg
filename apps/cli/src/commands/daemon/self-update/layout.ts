@@ -43,14 +43,23 @@ export interface LastUpdateRecord {
   at: string;
 }
 
-export function resolveInstallDir(env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * `homeDir` defaults to `os.homedir()` but takes an override so callers with
+ * their own testable home (the service installer's `ServicePlanInput.homeDir`)
+ * can ask "what would this install's directory be" without going through the
+ * real OS home — the same install dir this file otherwise computes for itself.
+ */
+export function resolveInstallDir(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir(),
+): string {
   const explicit = brandEnv(brand, env, "INSTALL_DIR");
   if (explicit) return explicit;
   if (process.platform === "win32") {
-    const base = env.LOCALAPPDATA?.trim() || path.join(os.homedir(), "AppData", "Local");
+    const base = env.LOCALAPPDATA?.trim() || path.join(homeDir, "AppData", "Local");
     return path.join(base, brand.id);
   }
-  return path.join(os.homedir(), ".local", "share", brand.id);
+  return path.join(homeDir, ".local", "share", brand.id);
 }
 
 export function versionsDir(installDir: string): string {

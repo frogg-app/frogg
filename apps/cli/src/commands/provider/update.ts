@@ -56,9 +56,12 @@ export async function runUpdateCommand(
       return { type: "list", data: snapshot.entries.map(toItem), schema: providerUpdateSchema };
     }
 
+    type Entry = (typeof snapshot.entries)[number];
     const targets = provider
-      ? snapshot.entries.filter((entry) => entry.provider === provider)
-      : snapshot.entries.filter((entry) => entry.status === "update-available" && entry.updatable);
+      ? snapshot.entries.filter((entry: Entry) => entry.provider === provider)
+      : snapshot.entries.filter(
+          (entry: Entry) => entry.status === "update-available" && entry.updatable,
+        );
 
     if (provider && targets.length === 0) {
       throw new Error(`Unknown provider: ${provider}`);

@@ -14,6 +14,7 @@ import {
   type ConnectionOffer,
 } from "@frogg/protocol/connection-offer";
 import { parseSshTransportUri } from "@frogg/protocol/ssh-transport";
+import { isShortIdInput, resolveSessionReference } from "@frogg/protocol/session-reference";
 import { DaemonClient, type WebSocketLike } from "@frogg/client/internal/daemon-client";
 import os from "node:os";
 import path from "node:path";
@@ -159,7 +160,7 @@ function readPidSocketTarget(froggHome: string): string | null {
 }
 
 function resolveConfiguredIpcDaemonHost(env: NodeJS.ProcessEnv, froggHome: string): string | null {
-  const directEnvHost = normalizeDaemonHost(env.FROGG_LISTEN ?? "");
+  const directEnvHost = normalizeDaemonHost(brandEnv(brand, env, "LISTEN") ?? "");
   if (isIpcDaemonHost(directEnvHost)) {
     return directEnvHost;
   }
@@ -198,7 +199,7 @@ export function resolveDefaultDaemonHosts(env: NodeJS.ProcessEnv = process.env):
 }
 
 function resolveDaemonHostCandidates(options?: ConnectOptions): string[] {
-  const explicitHost = options?.host ?? process.env.FROGG_HOST;
+  const explicitHost = options?.host ?? brandEnv(brand, process.env, "HOST");
   if (explicitHost) {
     return [explicitHost];
   }
@@ -391,7 +392,7 @@ export async function connectToDaemon(options?: ConnectOptions): Promise<DaemonC
   const clientId = await getOrCreateCliClientId();
   const nodeWebSocketFactory = createNodeWebSocketFactory();
 
-  const explicitHost = options?.host ?? process.env.FROGG_HOST;
+  const explicitHost = options?.host ?? brandEnv(brand, process.env, "HOST");
   if (explicitHost?.trim().startsWith("ssh://")) {
     const target = parseSshTransportUri(explicitHost.trim());
     const tunnel = await createSshTunnel(target);
@@ -449,6 +450,9 @@ export async function tryConnectToDaemon(options?: ConnectOptions): Promise<Daem
 interface AgentLike {
   id: string;
   title?: string | null;
+  workspaceId?: string | null;
+  labels?: Record<string, unknown> | null;
+  archivedAt?: string | null;
 }
 
 /**
@@ -457,12 +461,19 @@ interface AgentLike {
  * - Full ID match
  * - Prefix match (first N characters)
  * - Title/name match (case-insensitive)
+ * - `s_…` session ID of the agent or its workspace (case-insensitive)
  *
  * Returns the full agent ID if found, null otherwise.
  */
 export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | null {
   if (!idOrName || agents.length === 0) {
     return null;
+  }
+
+  // A session or workspace ID never falls through to prefix or title matching.
+  if (isShortIdInput(idOrName)) {
+    const resolution = resolveSessionReference(idOrName, agents);
+    return resolution.kind === "match" ? resolution.agentId : null;
   }
 
   const query = idOrName.toLowerCase();

@@ -13,6 +13,7 @@ import {
 } from "../../utils/timeline.js";
 import type { DaemonClient } from "@frogg/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@frogg/protocol/agent-types";
+import { labelUserMessageText } from "@frogg/protocol/agent-message-envelope";
 import type { AgentStreamEventPayload, AgentStreamMessage } from "@frogg/protocol/messages";
 
 export interface AgentAttachOptions {
@@ -54,7 +55,7 @@ function printTimelineItem(item: AgentTimelineItem): void {
       break;
 
     case "user_message":
-      console.log(`\n[User] ${item.text}`);
+      console.log(`\n${labelUserMessageText(item.text)}`);
       break;
 
     default:

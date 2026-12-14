@@ -1,7 +1,8 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { Command, Option } from "commander";
 import { getStructuredAgentResponse, StructuredAgentResponseError } from "@frogg/server";
-import type { AgentSnapshotPayload } from "@frogg/protocol/messages";
+import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "@frogg/protocol/messages";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import type {
   CommandOptions,
@@ -9,13 +10,22 @@ import type {
   OutputSchema,
   CommandError,
 } from "../../output/index.js";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { lookup } from "mime-types";
 import { parseDuration } from "../../utils/duration.js";
 import { collectMultiple } from "../../utils/command-options.js";
-import { resolveProviderAndModel } from "../../utils/provider-model.js";
+import { resolveProviderAndModel, type ResolvedProviderModel } from "../../utils/provider-model.js";
 import { buildWorkspaceSource } from "../workspace/create.js";
+import { fetchAllWorkspaces } from "../workspace/shared.js";
+import { toSessionId, toWorkspaceShortId } from "@frogg/protocol/session-id";
+import {
+  buildForkParentageLabels,
+  requireRunParentageSupport,
+  resolveRunCallerAgentId,
+  resolveRunParentage,
+  type RunParentage,
+} from "./run-parentage.js";
 
 export { resolveProviderAndModel } from "../../utils/provider-model.js";
 
@@ -28,6 +38,10 @@ export function addRunOptions(cmd: Command): Command {
       // COMPAT(detachRunFlag): --detach used to mean background execution, not
       // ownership transfer. Added in v0.2.0; remove after 2027-01-17.
       .addOption(new Option("--detach", "Legacy alias for --background").hideHelp())
+      .option(
+        "--fork-from <id>",
+        "Start as a fork of an idle agent's conversation (inherits its provider, model, cwd and workspace)",
+      )
       .option("--title <title>", "Assign a title to the agent")
       .addOption(new Option("--name <name>", "Hidden alias for --title").hideHelp())
       .option(
@@ -64,6 +78,18 @@ export function addRunOptions(cmd: Command): Command {
       )
       .option("--cwd <path>", "Working directory (default: current)")
       .option(
+        "--parent <id>",
+        "Record this agent as the parent (default: the calling agent when agent-scoped)",
+      )
+      .option(
+        "--detached",
+        "Do not record the calling agent as parent; the run is a root agent with its own tab",
+      )
+      .option(
+        "--group <name>",
+        "Group name; sibling agents sharing it collapse into one sidebar row",
+      )
+      .option(
         "--env <key=value>",
         "Set environment variable(s) for the agent process (can be used multiple times)",
         collectMultiple,
@@ -93,6 +119,9 @@ export interface AgentRunResult {
   provider: string;
   cwd: string;
   title: string | null;
+  /** Set for `--fork-from` runs. */
+  forkedFrom?: string;
+  sessionId?: string;
 }
 
 /** Schema for agent run output */
@@ -108,6 +137,7 @@ export const agentRunSchema: OutputSchema<AgentRunResult> = {
 };
 
 export interface AgentRunOptions extends CommandOptions {
+  forkFrom?: string;
   background?: boolean;
   detach?: boolean;
   title?: string;
@@ -128,6 +158,9 @@ export interface AgentRunOptions extends CommandOptions {
   workspace?: string;
   image?: string[];
   cwd?: string;
+  parent?: string;
+  detached?: boolean;
+  group?: string;
   env?: string[];
   label?: string[];
   waitTimeout?: string;
@@ -533,16 +566,111 @@ export async function resolveExistingRunWorkspace(
   } satisfies CommandError;
 }
 
+/**
+ * The workspace an explicit --cwd names: the one whose directory holds the path. The deepest
+ * wins, so a worktree inside its project's checkout is chosen over the checkout.
+ */
+export function findWorkspaceForPath(
+  workspaces: Array<
+    Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "chat" | "archivingAt">
+  >,
+  path: string,
+): { id: string; cwd: string } | null {
+  const target = canonicalPath(path);
+  let best: { id: string; cwd: string; depth: number } | null = null;
+  for (const workspace of workspaces) {
+    if (!workspace.workspaceDirectory || workspace.chat || workspace.archivingAt) {
+      continue;
+    }
+    const root = canonicalPath(workspace.workspaceDirectory);
+    const holdsPath = target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+    if (holdsPath && (!best || root.length > best.depth)) {
+      best = { id: workspace.id, cwd: workspace.workspaceDirectory, depth: root.length };
+    }
+  }
+  return best ? { id: best.id, cwd: best.cwd } : null;
+}
+
+function canonicalPath(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
+}
+
+/** The registered project whose root holds the path, deepest first; null when none does. */
+export function findProjectForPath(
+  projects: Array<{ projectRootPath: string }>,
+  path: string,
+): { projectRootPath: string } | null {
+  const target = canonicalPath(path);
+  let best: { projectRootPath: string; depth: number } | null = null;
+  for (const project of projects) {
+    if (!project.projectRootPath) {
+      continue;
+    }
+    const root = canonicalPath(project.projectRootPath);
+    const holdsPath = target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+    if (holdsPath && (!best || root.length > best.depth)) {
+      best = { projectRootPath: project.projectRootPath, depth: root.length };
+    }
+  }
+  return best ? { projectRootPath: best.projectRootPath } : null;
+}
+
+async function resolveCwdRunWorkspace(
+  client: ConnectedDaemonClient,
+  cwd: string,
+): Promise<RunWorkspace> {
+  let workspace = findWorkspaceForPath(await fetchAllWorkspaces(client), cwd);
+  if (!workspace) {
+    // A registered project with no open workspace yet: start its local workspace there.
+    const project = findProjectForPath((await client.listProjects()).projects, cwd);
+    if (!project) {
+      throw {
+        code: "WORKSPACE_NOT_FOUND",
+        message: `--cwd ${resolve(cwd)} is not in a known project`,
+        details:
+          "Pass --new-workspace local (or worktree) to start a workspace there, " +
+          "--workspace <id> to pick one, or leave out --cwd to run in the calling agent's workspace.",
+      } satisfies CommandError;
+    }
+    const result = await client.createWorkspace({
+      source: buildWorkspaceSource({ isolation: "local", path: project.projectRootPath }),
+    });
+    if (!result.workspace) {
+      throw {
+        code: "WORKSPACE_CREATE_FAILED",
+        message: result.error ?? `Failed to create a workspace for ${project.projectRootPath}`,
+      } satisfies CommandError;
+    }
+    workspace = {
+      id: result.workspace.id,
+      cwd: result.workspace.workspaceDirectory ?? project.projectRootPath,
+    };
+  }
+  const where =
+    canonicalPath(workspace.cwd) === canonicalPath(cwd) ? "" : ` (runs at ${workspace.cwd})`;
+  console.error(
+    `Using workspace ${toWorkspaceShortId(workspace.id)} for --cwd ${resolve(cwd)}${where}`,
+  );
+  return workspace;
+}
+
 // Workspace policy for `frogg run`. Precedence:
 //   1. --workspace <id>            -> run in that existing workspace
-//   2. $FROGG_AGENT_ID             -> daemon resolves the caller's workspace
-//   3. $FROGG_WORKSPACE_ID         -> exported by workspace terminals
+//   2. --parent / $<PREFIX>_AGENT_ID -> with --cwd, the workspace holding that path;
+//                                     otherwise the daemon resolves the caller's workspace
+//   3. $<PREFIX>_WORKSPACE_ID        -> exported by workspace terminals
 //   4. --new-workspace <kind>      -> mint a new workspace explicitly
 //   5. bare run                    -> mint a new local-backed workspace for cwd
-async function resolveRunWorkspace(
+export async function resolveRunWorkspace(
   client: ConnectedDaemonClient,
   options: AgentRunOptions,
   cwd: string,
+  callerAgentId: string | undefined,
 ): Promise<RunWorkspace> {
   const newWorkspace = resolveNewWorkspaceKind(options);
   const explicit = newWorkspace ? undefined : options.workspace?.trim();
@@ -551,11 +679,14 @@ async function resolveRunWorkspace(
     return resolveExistingRunWorkspace(client, explicit);
   }
 
-  if (!newWorkspace && resolveRunCallerAgentId()) {
-    return { cwd };
+  if (!newWorkspace && callerAgentId) {
+    // An explicit --cwd wins over the caller's workspace; it never falls back to it.
+    return options.cwd === undefined ? { cwd } : resolveCwdRunWorkspace(client, cwd);
   }
 
-  const ambientWorkspaceId = newWorkspace ? undefined : process.env.FROGG_WORKSPACE_ID?.trim();
+  const ambientWorkspaceId = newWorkspace
+    ? undefined
+    : brandEnv(brand, process.env, "WORKSPACE_ID");
   if (ambientWorkspaceId) {
     console.error(`Using workspace ${ambientWorkspaceId}`);
     return resolveExistingRunWorkspace(client, ambientWorkspaceId);
@@ -577,7 +708,7 @@ async function resolveRunWorkspace(
   const label = branch ? `${result.workspace.name} (${branch})` : result.workspace.name;
   console.error(`Created workspace ${result.workspace.id} - ${label}`);
   console.error(
-    "Tip: pass --workspace <id> (or set FROGG_WORKSPACE_ID) to run in an existing workspace.",
+    `Tip: pass --workspace <id> (or set ${brand.envPrefix}_WORKSPACE_ID) to run in an existing workspace.`,
   );
   return { id: result.workspace.id, cwd: result.workspace.workspaceDirectory ?? cwd };
 }
@@ -588,17 +719,26 @@ export async function runRunCommand(
   _command: Command,
 ): Promise<SingleResult<AgentRunResult>> {
   const host = getDaemonHost({ host: options.host });
+  if (options.forkFrom !== undefined) {
+    return runForkCommand(prompt, options, host);
+  }
   const outputSchema = options.outputSchema ? loadOutputSchema(options.outputSchema) : undefined;
 
   validateRunOptions(prompt, options, outputSchema);
+  const parentage = resolveRunParentage(options);
   const waitTimeoutMs = parseWaitTimeoutOption(options.waitTimeout);
 
-  const resolvedProviderModel = resolveProviderAndModel(options);
+  // Inside an agent, a run without --provider takes the caller's, read once connected.
+  const explicitProviderModel =
+    options.provider?.trim() || !parentage.callerAgentId ? resolveProviderAndModel(options) : null;
   const resolvedTitle = options.title ?? options.name;
 
   const client = await connectToDaemonOrThrow(options.host, host);
 
   try {
+    const resolvedProviderModel =
+      explicitProviderModel ??
+      (await resolveCallerProviderModel(client, options, parentage.callerAgentId));
     // Resolve working directory
     const cwd = options.cwd ?? process.cwd();
     const thinkingOptionId = options.thinking?.trim();
@@ -617,9 +757,10 @@ export async function runRunCommand(
     const env = parseRunEnv(options.env);
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
-    const workspace = await resolveRunWorkspace(client, options, cwd);
+    requireRunParentageSupport(parentage, client.getLastServerInfoMessage()?.features);
+    const workspace = await resolveRunWorkspace(client, options, cwd, parentage.callerAgentId);
     const workspaceId = workspace.id;
-    const callerAgentId = resolveRunCallerAgentId();
+    const parentageRequest = buildCreateParentageRequest(parentage);
     const runCwd = workspace.cwd;
 
     if (outputSchema) {
@@ -631,7 +772,7 @@ export async function runRunCommand(
             provider: resolvedProviderModel.provider,
             cwd: runCwd,
             workspaceId,
-            callerAgentId,
+            ...parentageRequest,
             title: resolvedTitle,
             modeId: options.mode,
             model: resolvedProviderModel.model,
@@ -702,7 +843,7 @@ export async function runRunCommand(
       provider: resolvedProviderModel.provider,
       cwd: runCwd,
       workspaceId,
-      callerAgentId,
+      ...parentageRequest,
       title: resolvedTitle,
       modeId: options.mode,
       model: resolvedProviderModel.model,
@@ -751,8 +892,222 @@ export async function runRunCommand(
   }
 }
 
-export function resolveRunCallerAgentId(
-  env: { FROGG_AGENT_ID?: string } = process.env,
-): string | undefined {
-  return env.FROGG_AGENT_ID?.trim() || undefined;
+export { resolveRunCallerAgentId };
+
+/**
+ * The provider for a run started inside an agent without --provider: the caller's. The daemon
+ * then fills the model, thinking option and mode the run leaves unset from the same caller.
+ */
+export async function resolveCallerProviderModel(
+  client: Pick<ConnectedDaemonClient, "fetchAgent">,
+  options: Pick<AgentRunOptions, "provider" | "model">,
+  callerAgentId: string | undefined,
+): Promise<ResolvedProviderModel> {
+  if (!callerAgentId) {
+    return resolveProviderAndModel(options);
+  }
+  const caller = await client.fetchAgent(callerAgentId);
+  if (!caller) {
+    throw {
+      code: "AGENT_NOT_FOUND",
+      message: `Calling agent not found: ${callerAgentId}`,
+      details: "Pass --provider <provider> to run without it.",
+    } satisfies CommandError;
+  }
+  return resolveProviderAndModel({ ...options, defaultProvider: caller.agent.provider });
+}
+
+function buildCreateParentageRequest(parentage: RunParentage) {
+  return {
+    ...(parentage.callerAgentId ? { callerAgentId: parentage.callerAgentId } : {}),
+    ...(parentage.detached ? { detached: true } : {}),
+    ...(parentage.group ? { group: parentage.group } : {}),
+  };
+}
+
+// Options a fork cannot take: a different provider or model can't reuse the source's
+// prompt cache or resume its session, and Claude stores sessions per project folder,
+// so the fork must stay in the source's cwd and workspace.
+const FORK_REFUSED_OPTIONS: Array<[keyof AgentRunOptions, string]> = [
+  ["provider", "--provider"],
+  ["model", "--model"],
+  ["thinking", "--thinking"],
+  ["newWorkspace", "--new-workspace"],
+  ["worktree", "--worktree"],
+  ["worktreeMode", "--worktree-mode"],
+  ["worktreeSlug", "--worktree-slug"],
+  ["newBranch", "--new-branch"],
+  ["base", "--base"],
+  ["branch", "--branch"],
+  ["prNumber", "--pr-number"],
+  ["forge", "--forge"],
+  ["workspace", "--workspace"],
+  ["outputSchema", "--output-schema"],
+];
+
+export function validateForkOptions(prompt: string, options: AgentRunOptions): void {
+  if (!options.forkFrom?.trim()) {
+    throw {
+      code: "INVALID_OPTIONS",
+      message: "--fork-from needs a source agent ID",
+    } satisfies CommandError;
+  }
+  if (!prompt || prompt.trim().length === 0) {
+    throw {
+      code: "MISSING_PROMPT",
+      message: "A prompt is required",
+      details: `Usage: ${brand.cliName} agent run --fork-from <id> [options] <prompt>`,
+    } satisfies CommandError;
+  }
+  const refused = FORK_REFUSED_OPTIONS.filter(([key]) => options[key] !== undefined).map(
+    ([, flag]) => flag,
+  );
+  if (refused.length > 0) {
+    throw {
+      code: "INVALID_OPTIONS",
+      message: `--fork-from cannot be combined with ${refused.join(", ")}`,
+      details:
+        "A fork inherits the source agent's provider, model, thinking, cwd and workspace so it can reuse its prompt cache",
+    } satisfies CommandError;
+  }
+}
+
+async function runForkCommand(
+  prompt: string,
+  options: AgentRunOptions,
+  host: string,
+): Promise<SingleResult<AgentRunResult>> {
+  validateForkOptions(prompt, options);
+  const waitTimeoutMs = parseWaitTimeoutOption(options.waitTimeout);
+  const images = loadRunImages(options.image);
+  const parentage = resolveRunParentage(options);
+  const labels = { ...parseRunLabels(options.label), ...buildForkParentageLabels(parentage) };
+  const env = parseRunEnv(options.env);
+  const client = await connectToDaemonOrThrow(options.host, host);
+
+  try {
+    requireForkSupport(client, parentage);
+    const source = await fetchIdleForkSource(client, options);
+
+    const forkId = await client.branchAgent(
+      source.id,
+      buildForkBranchOptions(options, labels, env),
+    );
+    if (!forkId) {
+      throw {
+        code: "UNSUPPORTED",
+        message: `fork is not supported for provider ${source.provider}`,
+      } satisfies CommandError;
+    }
+
+    await client.sendAgentMessage(forkId, prompt, images ? { images } : undefined);
+
+    const { status, fork } = await settleFork(client, forkId, options, waitTimeoutMs);
+    await client.close();
+
+    return {
+      type: "single",
+      data: {
+        agentId: forkId,
+        status,
+        provider: fork?.provider ?? source.provider,
+        cwd: fork?.cwd ?? source.cwd,
+        title: fork?.title ?? null,
+        forkedFrom: source.id,
+        sessionId: toSessionId(forkId),
+      },
+      schema: agentRunSchema,
+    };
+  } catch (err) {
+    await client.close().catch(() => {});
+    throw toForkFailure(err);
+  }
+}
+
+function requireForkSupport(client: ConnectedDaemonClient, parentage: RunParentage): void {
+  const features = client.getLastServerInfoMessage()?.features;
+  if (!features?.agentBranchLaunch) {
+    throw {
+      code: "UNSUPPORTED",
+      message: "The daemon does not support --fork-from; update it first",
+    } satisfies CommandError;
+  }
+  // Fork labels are stored as given, so --detached needs no daemon support here.
+  requireRunParentageSupport({ ...parentage, detached: false }, features);
+}
+
+/** The agent named by --fork-from, refused unless it can be forked as it stands. */
+async function fetchIdleForkSource(
+  client: ConnectedDaemonClient,
+  options: AgentRunOptions,
+): Promise<AgentSnapshotPayload> {
+  const fetched = await client.fetchAgent(options.forkFrom!.trim());
+  if (!fetched) {
+    throw {
+      code: "AGENT_NOT_FOUND",
+      message: `Agent not found: ${options.forkFrom}`,
+    } satisfies CommandError;
+  }
+  const source = fetched.agent;
+  if (options.cwd !== undefined && resolve(options.cwd) !== resolve(source.cwd)) {
+    throw {
+      code: "INVALID_OPTIONS",
+      message: `--cwd must match the source agent's cwd (${source.cwd})`,
+    } satisfies CommandError;
+  }
+  const waitingOnPermission = source.pendingPermissions.length > 0;
+  if (waitingOnPermission || source.status === "running") {
+    throw {
+      code: "AGENT_BUSY",
+      message: `Agent ${source.id} is ${
+        waitingOnPermission ? "waiting on a permission prompt" : "running"
+      }; fork it once it is idle`,
+    } satisfies CommandError;
+  }
+  return source;
+}
+
+function buildForkBranchOptions(
+  options: AgentRunOptions,
+  labels: Record<string, string>,
+  env: Record<string, string>,
+): Parameters<ConnectedDaemonClient["branchAgent"]>[1] {
+  const title = options.title ?? options.name;
+  return {
+    requireIdle: true,
+    ...(title ? { title } : {}),
+    ...(options.mode ? { modeId: options.mode } : {}),
+    ...(Object.keys(labels).length > 0 ? { labels } : {}),
+    ...(Object.keys(env).length > 0 ? { env } : {}),
+  };
+}
+
+/** Waits for the fork unless it runs in the background, then reads its latest snapshot. */
+async function settleFork(
+  client: ConnectedDaemonClient,
+  forkId: string,
+  options: AgentRunOptions,
+  waitTimeoutMs: number | undefined,
+): Promise<{ status: AgentRunResult["status"]; fork: AgentSnapshotPayload | null }> {
+  let status: AgentRunResult["status"] = "running";
+  let fork: AgentSnapshotPayload | null = null;
+  if (!runsInBackground(options)) {
+    const state = await client.waitForFinish(forkId, waitTimeoutMs);
+    fork = state.final;
+    status = state.status === "idle" ? "completed" : state.status;
+  }
+  fork ??= (await client.fetchAgent(forkId))?.agent ?? null;
+  return { status, fork };
+}
+
+/** CommandErrors pass through; anything else becomes AGENT_CREATE_FAILED. */
+function toForkFailure(err: unknown): unknown {
+  if (err && typeof err === "object" && "code" in err) {
+    return err;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    code: "AGENT_CREATE_FAILED",
+    message: `Failed to fork agent: ${message}`,
+  } satisfies CommandError;
 }

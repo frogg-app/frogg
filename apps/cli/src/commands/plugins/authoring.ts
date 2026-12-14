@@ -2,6 +2,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";
+import { brand } from "@frogg/branding";
 import {
   PluginToolingError,
   buildPluginIndex,
@@ -68,7 +69,13 @@ export async function runNewCommand(
   for (const [rel, template] of Object.entries(PLUGIN_SCAFFOLD_FILES)) {
     const target = path.join(dir, ...rel.split("/"));
     await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, template.replaceAll("{{id}}", id).replaceAll("{{name}}", name));
+    // Brand placeholders first, so a user-supplied name cannot inject one.
+    const content = template
+      .replaceAll("{{brandName}}", brand.name)
+      .replaceAll("{{cliName}}", brand.cliName)
+      .replaceAll("{{id}}", id)
+      .replaceAll("{{name}}", name);
+    await fs.writeFile(target, content);
   }
   return fields({ id, name, dir });
 }

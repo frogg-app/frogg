@@ -1,4 +1,5 @@
 import { brand } from "@frogg/branding";
+import { brandEnv, releasesToken } from "@frogg/branding/identity";
 import path from "node:path";
 
 const brandEnvKey = (suffix: string) => `${brand.envPrefix}_${suffix}`;
@@ -34,10 +35,18 @@ export interface ServicePlanInput {
   listen: string;
   /** Only explicit launch overrides should mask future config.json edits. */
   persistListen?: boolean;
-  /** Written into the unit as `FROGG_HOME` when the caller pinned one. */
+  /** Written into the unit as `<PREFIX>_HOME` when the caller pinned one. */
   froggHome?: string;
   /** Prepended to the service's PATH so agent CLIs stay visible to the daemon. */
   pathPrepend?: string;
+  /**
+   * This install's root (`resolveInstallDir`). Written into the Linux unit as
+   * `<PREFIX>_INSTALL_DIR`, the same contract `deploy/install.sh` writes — so
+   * self-update's `serviceFileTargetsInstall` recognizes this unit as this
+   * install's own regardless of which shape `command` above turned out to
+   * take (the rolling launcher, or a from-source dev invocation).
+   */
+  installDir?: string;
 }
 
 export interface ServiceFile {
@@ -100,8 +109,15 @@ function systemdUnit(input: ServicePlanInput): string {
   const home = input.froggHome
     ? `Environment=${unitQuote(`${brand.envPrefix}_HOME=${input.froggHome}`)}\n`
     : "";
-  const execution = input.env.FROGG_EXECUTION_SERVICE === "1";
-  const executionEnv = execution ? "Environment=FROGG_EXECUTION_SERVICE=1\n" : "";
+  const installDir = input.installDir
+    ? `Environment=${unitQuote(`${brand.envPrefix}_INSTALL_DIR=${input.installDir}`)}\n`
+    : "";
+  const token = releasesToken(brand, input.env);
+  const tokenEnv = token
+    ? `Environment=${unitQuote(`${brandEnvKey("RELEASES_TOKEN")}=${token}`)}\n`
+    : "";
+  const execution = brandEnv(brand, input.env, "EXECUTION_SERVICE") === "1";
+  const executionEnv = execution ? `Environment=${brandEnvKey("EXECUTION_SERVICE")}=1\n` : "";
   const killMode = execution ? "process" : "mixed";
   let stop = "";
   if (execution) {
@@ -122,7 +138,7 @@ Type=simple
 ExecStart=${exec}
 ${stop}${input.persistListen === false ? "" : `Environment=${brandEnvKey("LISTEN")}=${input.listen}\n`}Environment=${brandEnvKey("WEB_UI_ENABLED")}=true
 Environment=${unitQuote(`PATH=${servicePath(input)}`)}
-${home}${executionEnv}Restart=on-failure
+${home}${installDir}${tokenEnv}${executionEnv}Restart=on-failure
 RestartSec=5
 KillMode=${killMode}
 TimeoutStopSec=30
@@ -157,7 +173,10 @@ ${input.persistListen === false ? "" : plistEntry(brandEnvKey("LISTEN"), input.l
     "true",
   )}${plistEntry("PATH", servicePath(input))}${
     input.froggHome ? plistEntry(`${brand.envPrefix}_HOME`, input.froggHome) : ""
-  }  </dict>
+  }${(() => {
+    const token = releasesToken(brand, input.env);
+    return token ? plistEntry(brandEnvKey("RELEASES_TOKEN"), token) : "";
+  })()}  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>StandardOutPath</key><string>${xml(logPath)}</string>
