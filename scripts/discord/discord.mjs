@@ -67,7 +67,9 @@ function cliDist() {
       break;
     }
   }
-  throw new Error("no Frogg daemon above this process: set FROGG_CLI_DIST (and FROGG_HOME if needed)");
+  throw new Error(
+    "no Frogg daemon above this process: set FROGG_CLI_DIST (and FROGG_HOME if needed)",
+  );
 }
 let home;
 async function froggHome() {
@@ -1030,7 +1032,9 @@ async function watchdog() {
         s.ledger[rootId] = { ...s.ledger[rootId], [key]: new Date().toISOString() };
       });
     const wake = (agentId, text) =>
-      steer(agentId, [{ text, images: [] }]).catch((x) => console.error(`watchdog wake ${agentId}: ${x.message}`));
+      steer(agentId, [{ text, images: [] }]).catch((x) =>
+        console.error(`watchdog wake ${agentId}: ${x.message}`),
+      );
     for (const [rootId, e] of Object.entries(loadState().ledger)) {
       if (e.closed || !e.agentId) continue;
       const a = byId.get(e.agentId);

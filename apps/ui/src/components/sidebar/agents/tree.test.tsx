@@ -1,6 +1,6 @@
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 /** @vitest-environment jsdom */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import type { PropsWithChildren, ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
@@ -111,6 +111,9 @@ function render(ui: ReactElement) {
   return rtlRender(ui, { wrapper: Providers });
 }
 afterEach(cleanup);
+// Reanimated's web layout animations schedule DOM cleanup on a timer (under a second); let it
+// fire while jsdom still exists, or it throws "document is not defined" after teardown.
+afterAll(() => new Promise((resolve) => setTimeout(resolve, 1000)));
 
 describe("sidebar subagent interaction", () => {
   it("keeps a meaningful name ahead of a long description", () => {
