@@ -11,8 +11,11 @@ import { createWorktree, type WorktreeConfig } from "../utils/worktree.js";
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import { inspectProviderWorktree } from "./agent/agent-data/index.js";
 import {
   archiveByScope,
+  inspectArchiveLoss,
+  releaseWorkspaceFolder,
   type ActiveWorkspaceRef,
   type ArchiveDependencies,
   type ArchiveResult,
@@ -119,12 +122,14 @@ interface ArchiveDepsInput {
   activeWorkspaces: ActiveWorkspaceRef[];
   froggWorktreesBaseRoot?: string;
   findWorkspaceIdForCwd?: (cwd: string) => Promise<string | null>;
+  liveAgents?: { id: string; workspaceId: string }[];
 }
 
 interface ArchiveTestDependencies extends ArchiveDependencies {
   activeWorkspaces: ActiveWorkspaceRef[];
   archivedAgentIds: string[];
   archivedSnapshotIds: string[];
+  closedAgentIds: string[];
 }
 
 function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
@@ -132,6 +137,7 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
   const active = [...input.activeWorkspaces];
   const archivedAgentIds: string[] = [];
   const archivedSnapshotIds: string[] = [];
+  const closedAgentIds: string[] = [];
 
   return {
     froggHome: input.froggHome,
@@ -141,8 +147,11 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
       getSnapshot: vi.fn(async () => null),
     } as unknown as Pick<WorkspaceGitService, "getSnapshot">,
     agentManager: {
-      listAgents: () => [],
+      listAgents: () => (input.liveAgents ?? []) as unknown as ManagedAgent[],
       getAgent: () => null,
+      closeAgent: vi.fn(async (agentId: string) => {
+        closedAgentIds.push(agentId);
+      }),
       archiveAgent: vi.fn(async (agentId: string) => {
         archivedAgentIds.push(agentId);
         return { archivedAt: new Date().toISOString() };
@@ -173,6 +182,7 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
     activeWorkspaces: active,
     archivedAgentIds,
     archivedSnapshotIds,
+    closedAgentIds,
   };
 }
 
@@ -218,7 +228,7 @@ describe("archiveByScope", () => {
     expect(existsSync(worktree.worktreePath)).toBe(false);
   });
 
-  test("workspace scope runs teardown while keeping a directory referenced by a sibling", async () => {
+  test("workspace scope skips teardown and keeps a directory referenced by a sibling", async () => {
     const { tempDir, repoDir } = createGitRepo();
     writeFileSync(
       path.join(repoDir, "frogg.json"),
@@ -259,7 +269,8 @@ describe("archiveByScope", () => {
       removedDirectory: false,
     });
     expect(existsSync(worktree.worktreePath)).toBe(true);
-    expect(readFileSync(path.join(repoDir, "shared-teardown.log"), "utf8")).toBe("ok");
+    // Teardown (say, `docker compose down`) would stop the sibling's services.
+    expect(existsSync(path.join(repoDir, "shared-teardown.log"))).toBe(false);
   });
 
   test("workspace scope keeps a worktree for an active workspace in a subdirectory", async () => {
@@ -825,5 +836,234 @@ describe("resolveWorkspaceIdAtPath", () => {
     );
 
     expect(result).toBe("ws-nested");
+  });
+});
+
+describe("releaseWorkspaceFolder", () => {
+  test("stops the workspace and removes its folder without archiving anything", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "release-folder");
+    const workspaceId = "ws-release";
+    const deps = createArchiveDeps({
+      froggHome,
+      activeWorkspaces: [{ workspaceId, cwd: worktree.worktreePath, kind: "worktree" }],
+      liveAgents: [
+        { id: "agent-in", workspaceId },
+        { id: "agent-elsewhere", workspaceId: "ws-other" },
+      ],
+    });
+
+    const result = await releaseWorkspaceFolder(deps, { workspaceId, requestId: "req-release" });
+
+    expect(result).toEqual({ removedDirectory: true });
+    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(deps.closedAgentIds).toEqual(["agent-in"]);
+    expect(deps.killTerminalsForWorkspace).toHaveBeenCalledWith(workspaceId);
+    expect(deps.archivedAgentIds).toEqual([]);
+    expect(deps.activeWorkspaces.map((workspace) => workspace.workspaceId)).toEqual([workspaceId]);
+  });
+
+  test("keeps, untouched, a folder another workspace still uses", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    writeFileSync(
+      path.join(repoDir, "frogg.json"),
+      JSON.stringify({
+        worktree: {
+          teardown: [
+            "node -e \"require('fs').writeFileSync(process.env.FROGG_SOURCE_CHECKOUT_PATH + '/release-teardown.log', 'ok')\"",
+          ],
+        },
+      }),
+    );
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "teardown"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "release-shared");
+
+    const result = await releaseWorkspaceFolder(
+      createArchiveDeps({
+        froggHome,
+        activeWorkspaces: [
+          { workspaceId: "ws-a", cwd: worktree.worktreePath, kind: "worktree" },
+          { workspaceId: "ws-b", cwd: worktree.worktreePath, kind: "local_checkout" },
+        ],
+      }),
+      { workspaceId: "ws-a", requestId: "req-release-shared" },
+    );
+
+    expect(result).toEqual({
+      removedDirectory: false,
+      keptDirectory: { path: worktree.worktreePath, reason: "in_use" },
+    });
+    expect(existsSync(worktree.worktreePath)).toBe(true);
+    expect(existsSync(path.join(repoDir, "release-teardown.log"))).toBe(false);
+  });
+
+  test("reports a failed teardown and keeps the folder", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    writeFileSync(
+      path.join(repoDir, "frogg.json"),
+      JSON.stringify({ worktree: { teardown: ['node -e "process.exit(3)"'] } }),
+    );
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "failing teardown"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "release-failing");
+
+    const result = await releaseWorkspaceFolder(
+      createArchiveDeps({
+        froggHome,
+        activeWorkspaces: [{ workspaceId: "ws-f", cwd: worktree.worktreePath, kind: "worktree" }],
+      }),
+      { workspaceId: "ws-f", requestId: "req-release-failing" },
+    );
+
+    expect(result).toMatchObject({
+      removedDirectory: false,
+      keptDirectory: { path: worktree.worktreePath, reason: "failed" },
+    });
+    expect(existsSync(worktree.worktreePath)).toBe(true);
+  });
+});
+
+describe("inspectArchiveLoss", () => {
+  const inspectWorktree = (worktree: { path: string; repoRoot: string | null }) =>
+    inspectProviderWorktree({
+      path: worktree.path,
+      branch: null,
+      repoRoot: worktree.repoRoot,
+      createdAt: new Date().toISOString(),
+    });
+
+  async function inspect(input: {
+    froggHome: string;
+    activeWorkspaces: ActiveWorkspaceRef[];
+    workspaceId: string;
+  }) {
+    return inspectArchiveLoss(
+      createArchiveDeps({ froggHome: input.froggHome, activeWorkspaces: input.activeWorkspaces }),
+      { workspaceId: input.workspaceId, inspectWorktree },
+    );
+  }
+
+  test("a clean worktree reports its folder with nothing at risk", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "inspect-clean");
+    await expect(
+      inspect({
+        froggHome,
+        activeWorkspaces: [{ workspaceId: "ws-1", cwd: worktree.worktreePath, kind: "worktree" }],
+        workspaceId: "ws-1",
+      }),
+    ).resolves.toEqual({ path: path.resolve(worktree.worktreePath), reasons: [] });
+  });
+
+  test("uncommitted changes are a loss", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "inspect-dirty");
+    writeFileSync(path.join(worktree.worktreePath, "wip.txt"), "wip");
+    await expect(
+      inspect({
+        froggHome,
+        activeWorkspaces: [{ workspaceId: "ws-1", cwd: worktree.worktreePath, kind: "worktree" }],
+        workspaceId: "ws-1",
+      }),
+    ).resolves.toMatchObject({ reasons: ["uncommitted_changes"] });
+  });
+
+  test("a lock is not a loss: the folder goes and nothing in it is", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "inspect-locked");
+    execFileSync("git", ["worktree", "lock", worktree.worktreePath], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+    await expect(
+      inspect({
+        froggHome,
+        activeWorkspaces: [{ workspaceId: "ws-1", cwd: worktree.worktreePath, kind: "worktree" }],
+        workspaceId: "ws-1",
+      }),
+    ).resolves.toMatchObject({ reasons: [] });
+  });
+
+  test("unpushed commits on the kept branch are not a loss", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "inspect-ahead");
+    execFileSync(
+      "git",
+      ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "unpushed"],
+      { cwd: worktree.worktreePath, stdio: "pipe" },
+    );
+    await expect(
+      inspect({
+        froggHome,
+        activeWorkspaces: [{ workspaceId: "ws-1", cwd: worktree.worktreePath, kind: "worktree" }],
+        workspaceId: "ws-1",
+      }),
+    ).resolves.toMatchObject({ reasons: [] });
+  });
+
+  test("commits a detached HEAD alone holds are a loss", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "inspect-detached");
+    execFileSync("git", ["checkout", "--detach"], { cwd: worktree.worktreePath, stdio: "pipe" });
+    execFileSync("git", ["branch", "-D", "inspect-detached"], {
+      cwd: worktree.worktreePath,
+      stdio: "pipe",
+    });
+    execFileSync(
+      "git",
+      ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "nothing holds this"],
+      { cwd: worktree.worktreePath, stdio: "pipe" },
+    );
+    await expect(
+      inspect({
+        froggHome,
+        activeWorkspaces: [{ workspaceId: "ws-1", cwd: worktree.worktreePath, kind: "worktree" }],
+        workspaceId: "ws-1",
+      }),
+    ).resolves.toMatchObject({ reasons: ["unreachable_commits"] });
+  });
+
+  test("a folder another active session uses is kept, so nothing is at risk", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    const worktree = await createFroggOwnedWorktree(repoDir, froggHome, "inspect-shared");
+    writeFileSync(path.join(worktree.worktreePath, "wip.txt"), "wip");
+    await expect(
+      inspect({
+        froggHome,
+        activeWorkspaces: [
+          { workspaceId: "ws-1", cwd: worktree.worktreePath, kind: "worktree" },
+          { workspaceId: "ws-2", cwd: worktree.worktreePath, kind: "local_checkout" },
+        ],
+        workspaceId: "ws-1",
+      }),
+    ).resolves.toBeNull();
+  });
+
+  test("a workspace that is not a Frogg-owned worktree takes nothing from disk", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const froggHome = path.join(tempDir, ".frogg");
+    await expect(
+      inspect({
+        froggHome,
+        activeWorkspaces: [{ workspaceId: "ws-1", cwd: repoDir, kind: "local_checkout" }],
+        workspaceId: "ws-1",
+      }),
+    ).resolves.toBeNull();
   });
 });

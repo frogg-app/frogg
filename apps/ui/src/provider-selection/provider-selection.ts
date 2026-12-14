@@ -140,11 +140,24 @@ export function buildProviderSelectorProviders(input: {
   }));
 }
 
+/**
+ * Whether a provider may be offered in pickers. A provider hidden by config
+ * (`agents.providers.<id>.hidden`) stays out of every selector unless it is the
+ * provider an existing agent already runs on (`keepProvider`).
+ */
+export function isProviderEntryOffered(
+  entry: Pick<ProviderSnapshotEntry, "provider" | "hidden">,
+  keepProvider?: string | null,
+): boolean {
+  return entry.hidden !== true || (keepProvider != null && entry.provider === keepProvider);
+}
+
 export function buildSelectableProviderSelectorProviders(
   entries: ProviderSnapshotEntry[] | undefined,
+  options: { keepProvider?: string | null } = {},
 ): ProviderSelectorProvider[] {
   return (entries ?? [])
-    .filter((entry) => entry.enabled)
+    .filter((entry) => entry.enabled && isProviderEntryOffered(entry, options.keepProvider))
     .map((entry) => {
       const label = entry.label ?? entry.provider;
       return {

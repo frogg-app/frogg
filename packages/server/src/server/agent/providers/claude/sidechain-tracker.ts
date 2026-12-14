@@ -60,6 +60,7 @@ export class ClaudeSidechainTracker {
   private readonly getToolInput: (toolUseId: string) => AgentMetadata | null | undefined;
   private readonly isDescriptorOwnedElsewhere: () => boolean;
   private readonly needsSyntheticParentToolCard: (toolUseId: string) => boolean;
+  private readonly outlivesTurn: (toolUseId: string) => boolean;
 
   constructor(input: {
     getToolInput: (toolUseId: string) => AgentMetadata | null | undefined;
@@ -70,10 +71,17 @@ export class ClaudeSidechainTracker {
      */
     isDescriptorOwnedElsewhere?: () => boolean;
     needsSyntheticParentToolCard?: (toolUseId: string) => boolean;
+    /**
+     * Whether a subagent keeps running after the parent's turn ends, as a backgrounded one does.
+     * Its tool calls can still be in flight then, and their results carry no tool name: dropping
+     * its state at turn end leaves those calls running forever.
+     */
+    outlivesTurn?: (toolUseId: string) => boolean;
   }) {
     this.getToolInput = input.getToolInput;
     this.isDescriptorOwnedElsewhere = input.isDescriptorOwnedElsewhere ?? (() => false);
     this.needsSyntheticParentToolCard = input.needsSyntheticParentToolCard ?? (() => true);
+    this.outlivesTurn = input.outlivesTurn ?? (() => false);
   }
 
   handleMessage(message: SDKMessage, parentToolUseId: string): AgentStreamEvent[] {
@@ -180,13 +188,14 @@ export class ClaudeSidechainTracker {
     ];
   }
 
+  /** The parent's turn ended: settle every subagent that ended with it. */
   finishAll(status: "completed" | "failed" | "canceled"): AgentStreamEvent[] {
     const events: AgentStreamEvent[] = [];
-    if (this.isDescriptorOwnedElsewhere()) {
-      this.activeSidechains.clear();
-      return events;
-    }
+    const ownedElsewhere = this.isDescriptorOwnedElsewhere();
     for (const [id, state] of this.activeSidechains) {
+      if (this.outlivesTurn(id)) continue;
+      this.activeSidechains.delete(id);
+      if (ownedElsewhere) continue;
       events.push({
         type: "provider_subagent",
         provider: "claude",
@@ -200,7 +209,6 @@ export class ClaudeSidechainTracker {
         },
       });
     }
-    this.activeSidechains.clear();
     return events;
   }
 
@@ -227,6 +235,13 @@ export class ClaudeSidechainTracker {
 
   delete(toolUseId: string): void {
     this.activeSidechains.delete(toolUseId);
+  }
+
+  /** Forget the subagents that ended with the parent's turn, keeping those that outlive it. */
+  clearTurn(): void {
+    for (const id of this.activeSidechains.keys()) {
+      if (!this.outlivesTurn(id)) this.activeSidechains.delete(id);
+    }
   }
 
   clear(): void {

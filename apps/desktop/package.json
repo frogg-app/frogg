@@ -1,14 +1,9 @@
 {
   "name": "@frogg/desktop",
-  "version": "1.6.11",
+  "version": "1.7.0-beta.1",
   "private": true,
-  "description": "Frogg Electron desktop shell",
-  "homepage": "https://frogg.app",
+  "description": "Electron desktop shell; electron-builder.cjs sets the brand's package metadata",
   "license": "Apache-2.0",
-  "author": {
-    "name": "Frogg App",
-    "email": "hello@frogg.app"
-  },
   "main": "dist/main.js",
   "scripts": {
     "dev": "node --import tsx ../../scripts/dev/branded-run.mts -- node ../../scripts/dev/electron-dev.mjs",

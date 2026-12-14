@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Check } from "lucide-react-native";
-import { DEFAULT_SSH_DAEMON_PORT } from "@frogg/protocol/ssh-transport";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { FieldControlSize } from "@/components/ui/control-geometry";
 import { useFetchQuery } from "@/data/query";
@@ -28,6 +28,9 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: Math.round(theme.fontSize.sm * 1.4),
+    // Room for two lines whatever alias is picked, so choosing a host with a
+    // longer name does not push everything below it down.
+    minHeight: Math.round(theme.fontSize.sm * 1.4) * 2,
   },
   command: {
     color: theme.colors.foreground,

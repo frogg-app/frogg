@@ -9,6 +9,7 @@ import {
   buildSettingsHostRoute,
 } from "../../apps/ui/src/utils/host-routes.ts";
 import { buildSeededHost } from "../../apps/ui/e2e/support/helpers/daemon-registry.ts";
+import { chromiumLaunchEnv } from "./chromium-libs.mjs";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -71,7 +72,7 @@ export async function openPreview(
 ): Promise<{ browser: Browser; page: Page; state: PreviewState }> {
   const state = await readState();
   const route = resolveRoute(options.target, state);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ env: chromiumLaunchEnv(chromium.executablePath()) });
   const context = await browser.newContext({
     viewport: options.viewport,
     colorScheme: options.theme === "light" ? "light" : "dark",

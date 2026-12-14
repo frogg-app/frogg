@@ -1,4 +1,5 @@
 import { brand } from "@frogg/branding";
+import { readFileSync } from "node:fs";
 import { mkdtemp, open, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +92,62 @@ describe("pid-lock ownership", () => {
       await rm(froggHome, { recursive: true, force: true });
     }
   });
+
+  const bootId = (): string => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+
+  test.runIf(process.platform === "linux")(
+    "reclaims a lock from an earlier boot whose PID now belongs to another process",
+    async () => {
+      const froggHome = await mkdtemp(join(tmpdir(), "frogg-pid-lock-earlier-boot-"));
+      try {
+        // process.pid is alive, as a reused PID would be after a reboot.
+        await writeFile(
+          join(froggHome, "frogg.pid"),
+          JSON.stringify({
+            pid: process.pid,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            hostname: "any",
+            uid: 0,
+            listen: null,
+            heartbeat: true,
+            bootId: "an-earlier-boot",
+          }),
+        );
+        await expect(isLocked(froggHome)).resolves.toMatchObject({ locked: false });
+        await acquirePidLock(froggHome, null, { ownerPid: process.pid + 10_000 });
+        const lock = await getPidLockInfo(froggHome);
+        expect(lock).toMatchObject({ pid: process.pid + 10_000, bootId: bootId() });
+      } finally {
+        await rm(froggHome, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.runIf(process.platform === "linux")(
+    "keeps a lock from this boot whose PID is alive",
+    async () => {
+      const froggHome = await mkdtemp(join(tmpdir(), "frogg-pid-lock-same-boot-"));
+      try {
+        await writeFile(
+          join(froggHome, "frogg.pid"),
+          JSON.stringify({
+            pid: process.pid,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            hostname: "any",
+            uid: 0,
+            listen: null,
+            heartbeat: true,
+            bootId: bootId(),
+          }),
+        );
+        await expect(
+          acquirePidLock(froggHome, null, { ownerPid: process.pid + 10_000 }),
+        ).rejects.toThrow(`Another ${brand.name} daemon is already running`);
+      } finally {
+        await rm(froggHome, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("keeps a stale heartbeat lock when the recorded pid is alive without a reachability check", async () => {
     const froggHome = await mkdtemp(join(tmpdir(), "frogg-pid-lock-stale-heartbeat-"));

@@ -21,17 +21,35 @@ import { spawn, execSync, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, watch } from "node:fs";
 import { createServer } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { connectSeedClient } from "../../apps/ui/e2e/support/helpers/seed-client.ts";
+import { mintPairedWebUrl } from "./live-pair-link.mts";
+import { brandEnvPrefixes, checkoutCli, withoutCallerAgentEnv } from "./live-env.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const live = process.argv.includes("--live");
+// The brand branded-run has prepared. A daemon refuses a home another brand created, so a
+// custom brand's dev home sits beside Frogg's rather than in it.
+const activeBrand = (() => {
+  try {
+    const parsed = JSON.parse(
+      readFileSync(path.join(root, ".generated/branding/brand.json"), "utf8"),
+    ) as { id?: string; envPrefix?: string; homeDir?: string };
+    return {
+      id: parsed.id ?? "frogg",
+      envPrefix: parsed.envPrefix ?? "FROGG",
+      homeDir: parsed.homeDir ?? ".frogg",
+    };
+  } catch {
+    return { id: "frogg", envPrefix: "FROGG", homeDir: ".frogg" };
+  }
+})();
 const previewDir = path.join(root, live ? ".dev/live" : ".dev/preview");
-const home = path.join(previewDir, "home");
+const home = path.join(previewDir, activeBrand.id === "frogg" ? "home" : `home-${activeBrand.id}`);
 const repo = path.join(previewDir, "demo-repo");
 const keep = live || process.argv.includes("--keep");
 const portsFile = path.join(previewDir, "ports.json");
@@ -85,6 +103,11 @@ async function pickPort(preferred: number | undefined, avoid?: number): Promise<
 }
 const children: ChildProcess[] = [];
 
+// Started from inside an agent, this process carries that agent's identity and its daemon's
+// address under every brand prefix; children must not act as it or talk to that daemon.
+const callerEnv = withoutCallerAgentEnv(process.env, brandEnvPrefixes(root));
+const cliPath = checkoutCli(root);
+
 function log(message: string): void {
   console.log(`[preview] ${message}`);
 }
@@ -98,7 +121,7 @@ function start(
 ): ChildProcess {
   const child = spawn(command, args, {
     cwd,
-    env: { ...process.env, ...env },
+    env: { ...callerEnv, ...env },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
@@ -154,19 +177,14 @@ const daemonEnv: NodeJS.ProcessEnv = {
   FROGG_WEB_UI_DIST_DIR: undefined,
   FROGG_INSTALL_DIR: undefined,
   FROGG_NODE_ENV: undefined,
+  // Agents get this checkout's CLI on PATH, so their hooks report here, not to an installed CLI.
+  FROGG_CLI: cliPath,
   // A development daemon must never pass for the installed one in a host list.
   ...(live ? { FROGG_HOSTNAME: `${os.hostname()}-DEV-${path.basename(root)}` } : {}),
 };
 // A custom brand's daemon drops inherited FROGG_* settings and reads its own prefix (ACME_HOME),
-// so hand it the same settings under that prefix. branded-run has prepared the brand already.
-const brandPrefix = (() => {
-  try {
-    const file = path.join(root, ".generated/branding/brand.json");
-    return String(JSON.parse(readFileSync(file, "utf8")).envPrefix ?? "FROGG");
-  } catch {
-    return "FROGG";
-  }
-})();
+// so hand it the same settings under that prefix.
+const brandPrefix = activeBrand.envPrefix;
 if (brandPrefix !== "FROGG") {
   for (const [key, value] of Object.entries({ ...daemonEnv })) {
     if (key.startsWith("FROGG_")) daemonEnv[`${brandPrefix}_${key.slice("FROGG_".length)}`] = value;
@@ -510,7 +528,7 @@ async function clearInterruptedTurns(dir: string): Promise<void> {
 }
 
 async function importInstalledHome(): Promise<void> {
-  const source = process.env.FROGG_LIVE_SOURCE_HOME ?? path.join(os.homedir(), ".frogg");
+  const source = process.env.FROGG_LIVE_SOURCE_HOME ?? path.join(os.homedir(), activeBrand.homeDir);
   if (source === "none" || !existsSync(source)) return;
   const readJson = async (file: string): Promise<Record<string, unknown>> => {
     try {
@@ -703,7 +721,10 @@ async function startControlServer(): Promise<void> {
       daemonPort,
       webPort,
     }),
+    // The token also mints owner pairing codes on the dev daemon; keep it from other users.
+    { mode: 0o600 },
   );
+  await chmod(controlFile, 0o600);
 }
 
 async function main(): Promise<void> {
@@ -717,6 +738,9 @@ async function main(): Promise<void> {
     execSync("npm run build:server-deps", { cwd: root, stdio: "inherit" });
   }
 
+  if (!existsSync(path.join(root, "apps/cli/dist/index.js"))) {
+    log("the CLI is not built; agent hooks will fail until `npm run build:server` has run");
+  }
   if (live) {
     // Up first, so whoever launched this sees its ports while the daemon and web app start.
     await startControlServer();
@@ -754,6 +778,18 @@ async function main(): Promise<void> {
     console.log(
       `  Daemon:   ${state.daemonEndpoint}  (real providers, home ${path.relative(root, home)})`,
     );
+    const paired = await mintPairedWebUrl({
+      webUrl: state.webUrl,
+      daemonHost: lanIp,
+      daemonPort,
+    }).catch((error: unknown) => {
+      log(`could not mint a pairing link: ${error instanceof Error ? error.message : error}`);
+      return null;
+    });
+    if (paired) {
+      console.log(`  Paired:   ${paired}`);
+      console.log("            (single-use, 10 min; npm run dev:live:pair for a fresh one)");
+    }
     console.log("  In an installed app: Add host → the daemon endpoint above.");
     console.log("  UI edits hot-reload; the daemon restarts on server edits.");
   } else {

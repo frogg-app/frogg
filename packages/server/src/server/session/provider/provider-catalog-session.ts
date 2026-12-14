@@ -48,6 +48,8 @@ export interface ProviderCatalogSessionHost {
   // COMPAT(customModeIcons): reads clientCapabilities live.
   supportsCustomModeIcons(): boolean;
   supportsCompactProviderSnapshots(): boolean;
+  // COMPAT(hiddenProviders): reads clientCapabilities live.
+  supportsHiddenProviders(): boolean;
   listProviderAvailability(): Promise<ProviderAvailability[]>;
   /**
    * COMPAT(perAgentProviderAccounts): the sign-in accounts to advertise for a
@@ -72,6 +74,8 @@ export interface ProviderCatalogSessionHost {
     accountId: string | null | undefined,
   ): string | undefined;
   listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]>;
+  // COMPAT(agentDelete): whether agent.delete.request works for this provider's agents.
+  supportsNativeSessionDelete(provider: string): boolean;
 }
 
 export interface ProviderCatalogSessionOptions {
@@ -178,8 +182,39 @@ export class ProviderCatalogSession {
     });
   }
 
+  // COMPAT(agentDelete): added in v1.6.11, remove gate after 2027-11-10.
+  private decorateEntriesWithSessionDelete(
+    entries: ProviderSnapshotEntry[],
+  ): ProviderSnapshotEntry[] {
+    return entries.map((entry) =>
+      this.host.supportsNativeSessionDelete(entry.provider)
+        ? { ...entry, supportsSessionDelete: true }
+        : entry,
+    );
+  }
+
   private buildClientEntries(entries: ProviderSnapshotEntry[]): ProviderSnapshotEntry[] {
-    return this.downgradeEntryModesForClient(this.decorateEntriesWithAccounts(entries));
+    return this.downgradeEntryModesForClient(
+      this.decorateEntriesWithSessionDelete(
+        this.decorateEntriesWithAccounts(this.applyHiddenProviders(entries)),
+      ),
+    );
+  }
+
+  // COMPAT(hiddenProviders): added in v1.6.10. Capable clients get hidden
+  // providers flagged so Settings can still offer to show them; older clients,
+  // which would list them in every picker, never see them at all.
+  private applyHiddenProviders(entries: ProviderSnapshotEntry[]): ProviderSnapshotEntry[] {
+    const supportsHidden = this.host.supportsHiddenProviders();
+    const result: ProviderSnapshotEntry[] = [];
+    for (const entry of entries) {
+      if (!this.providerSnapshotManager.isProviderHidden(entry.provider)) {
+        result.push(entry);
+      } else if (supportsHidden) {
+        result.push({ ...entry, hidden: true });
+      }
+    }
+    return result;
   }
 
   private downgradeEntryModesForClient<T extends { modes?: { icon?: string }[] }>(

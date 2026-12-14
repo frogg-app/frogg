@@ -297,6 +297,57 @@ test("Hub management requires daemon support before dispatching requests", async
   expect(mock.sent).toEqual([]);
 });
 
+test("an agent's message refuses a host that would deliver it as the user's", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "agent_message_sender_legacy",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen();
+  await connecting;
+
+  await expect(
+    client.sendAgentMessage("agent-b", "Status?", { senderAgentId: "agent-a" }),
+  ).rejects.toThrow("This host cannot mark a message as sent by an agent");
+  expect(mock.sent).toEqual([]);
+});
+
+test("an agent's message carries its sender to a host that supports it", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "agent_message_sender_supported",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features: { agentMessageSender: true } });
+  await connecting;
+
+  const sending = client.sendAgentMessage("agent-b", "Status?", { senderAgentId: "agent-a" });
+  await Promise.resolve();
+  const request = parseSentFrame(mock.sent[0]);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "send_agent_message_response",
+      payload: { requestId: request.requestId, agentId: "agent-b", accepted: true, error: null },
+    }),
+  );
+  await sending;
+
+  expect(request).toMatchObject({
+    type: "send_agent_message_request",
+    agentId: "agent-b",
+    text: "Status?",
+    senderAgentId: "agent-a",
+  });
+});
+
 test("sets the complete viewed timeline subscription only when the daemon supports it", async () => {
   const supportedTransport = createMockTransport();
   const supportedClient = new DaemonClient({
@@ -1137,6 +1188,62 @@ test("lists the full agent prompt index", async () => {
     epoch: "epoch-1",
     prompts: [{ seq: 1, preview: "First prompt" }],
   });
+});
+
+test("searches an agent timeline and surfaces a daemon error", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const found = client.searchAgentTimeline("agent-1", "parser", { requestId: "req-search-1" });
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "agent.timeline.search.request",
+    requestId: "req-search-1",
+    agentId: "agent-1",
+    query: "parser",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.timeline.search.response",
+      payload: {
+        requestId: "req-search-1",
+        agentId: "agent-1",
+        epoch: "epoch-1",
+        matches: [{ seqStart: 2, seqEnd: 4, occurrences: 3 }],
+        error: null,
+      },
+    }),
+  );
+  await expect(found).resolves.toMatchObject({
+    epoch: "epoch-1",
+    matches: [{ seqStart: 2, seqEnd: 4, occurrences: 3 }],
+  });
+
+  const failed = client.searchAgentTimeline("agent-1", " ", { requestId: "req-search-2" });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.timeline.search.response",
+      payload: {
+        requestId: "req-search-2",
+        agentId: "agent-1",
+        epoch: "",
+        matches: [],
+        error: "Search query is empty",
+      },
+    }),
+  );
+  await expect(failed).rejects.toThrow("Search query is empty");
 });
 
 test("honors explicit fetchAgents timeout below the session RPC default", async () => {
@@ -2947,6 +3054,7 @@ test("sends project.remove.request", async () => {
 
   await expect(removePromise).resolves.toEqual({
     removedWorkspaceIds: ["ws-main"],
+    gaps: [],
   });
 });
 

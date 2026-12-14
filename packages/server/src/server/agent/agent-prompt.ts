@@ -4,12 +4,15 @@ import type {
   AgentPermissionRequest,
   AgentPromptInput,
   AgentRunOptions,
+  AgentStreamEvent,
 } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
+import { brand } from "@frogg/branding";
 import { getParentAgentIdFromLabels } from "@frogg/protocol/agent-labels";
-import type { ActiveTurnBehavior } from "@frogg/protocol/messages";
+import { formatAgentMessageEnvelope } from "@frogg/protocol/agent-message-envelope";
+import type { ActiveTurnBehavior, SteerRefusedBehavior } from "@frogg/protocol/messages";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -19,8 +22,10 @@ export type AgentRunController = Pick<
   | "tryRunOutOfBand"
   | "hasInFlightRun"
   | "replaceAgentRun"
+  | "steerAgentRun"
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
+  | "subscribe"
 >;
 
 export interface StartAgentRunOptions {
@@ -29,6 +34,132 @@ export interface StartAgentRunOptions {
   runOptions?: AgentRunOptions;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
+  /**
+   * With `activeTurnBehavior: "steer"`, deliver without ever interrupting the running turn: when
+   * the turn cannot take the message, wait for it to end or reject. Omit for the older behaviour,
+   * where a refused steer replaces the turn.
+   */
+  whenSteerRefused?: SteerRefusedBehavior;
+  /**
+   * Ends a `wait` for the turn: the message is then dropped, not delivered. A sender that has
+   * gone away, or given up on its request, must not have the message arrive later.
+   */
+  signal?: AbortSignal;
+  /**
+   * Run a `!cmd` prompt as a shell command (see shell-escape.ts). Set only for the user's own
+   * input from a client allowed to open a terminal; any other prompt starting with `!` is text.
+   */
+  allowShellEscape?: boolean;
+}
+
+/** The running turn could not take the message and the sender asked not to wait. */
+export class SteerRefusedError extends Error {
+  readonly code = "steer_refused";
+
+  constructor() {
+    super(
+      "The agent is busy and cannot take a message into its running turn right now (for example a slash command, or the agent is compacting). Try again when its turn ends.",
+    );
+    this.name = "SteerRefusedError";
+  }
+}
+
+// The agent manager's own wording for an admission that lost the turn to a newer one.
+const TURN_CHANGED_MESSAGE = "Active turn changed before steering could be delivered";
+const ACTIVE_RUN_MESSAGE = "already has an active run";
+
+/** Resolves once the agent has no turn in flight, so a message can start a new one. */
+function waitUntilNoInFlightRun(
+  agentManager: AgentRunController,
+  agentId: string,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let unsubscribe: (() => void) | null = null;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      unsubscribe?.();
+      reject(new Error("The sender went away before the message could be delivered"));
+    };
+    const check = () => {
+      if (settled) return;
+      const agent = agentManager.getAgent(agentId);
+      if (!agent || agent.lifecycle === "closed") {
+        settled = true;
+        unsubscribe?.();
+        reject(new Error("The agent closed before the message could be delivered"));
+        return;
+      }
+      if (!agentManager.hasInFlightRun(agentId)) {
+        settled = true;
+        unsubscribe?.();
+        signal?.removeEventListener("abort", abort);
+        resolve();
+      }
+    };
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+    unsubscribe = agentManager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") check();
+      },
+      { agentId, replayState: false },
+    );
+    check();
+  });
+}
+
+/**
+ * Deliver a message without interrupting: steer it into the running turn, or start a turn with
+ * it once none is running. A turn that cannot take it (a slash command, compaction, a provider
+ * that cannot steer) is waited out or the message is rejected, as the sender chose.
+ */
+async function deliverWithoutInterrupting(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  options: StartAgentRunOptions & { whenSteerRefused: SteerRefusedBehavior },
+): Promise<
+  | { disposition: "steered" }
+  | { disposition: "turn_started"; iterator: AsyncGenerator<AgentStreamEvent> }
+> {
+  const steerOptions = options.clearPendingPermissions
+    ? { ...options.runOptions, clearPendingPermissions: true }
+    : options.runOptions;
+  for (;;) {
+    if (!agentManager.hasInFlightRun(agentId)) {
+      try {
+        return {
+          disposition: "turn_started",
+          iterator: agentManager.streamAgent(agentId, prompt, options.runOptions),
+        };
+      } catch (error) {
+        // Another message started a turn first; steer into that one instead.
+        if (!(error instanceof Error) || !error.message.includes(ACTIVE_RUN_MESSAGE)) throw error;
+        continue;
+      }
+    }
+    let result: Awaited<ReturnType<AgentRunController["steerAgentRun"]>>;
+    try {
+      result = await agentManager.steerAgentRun(agentId, prompt, steerOptions);
+    } catch (error) {
+      // The turn ended or was replaced while the steer was admitted; try the new state.
+      if (error instanceof Error && error.message === TURN_CHANGED_MESSAGE) continue;
+      throw error;
+    }
+    if (result.status === "accepted") {
+      return { disposition: "steered" };
+    }
+    if (options.whenSteerRefused === "reject") {
+      throw new SteerRefusedError();
+    }
+    await waitUntilNoInFlightRun(agentManager, agentId, options.signal);
+  }
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
@@ -78,6 +209,22 @@ async function startOrReplaceRun(
   return { iterator, replaced };
 }
 
+async function startWithoutInterrupting(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options: StartAgentRunOptions & { whenSteerRefused: SteerRefusedBehavior },
+): Promise<{ disposition: PromptDispatchDisposition }> {
+  const delivered = await deliverWithoutInterrupting(agentManager, agentId, prompt, options);
+  if (delivered.disposition === "steered") {
+    return delivered;
+  }
+  const snapshot = agentManager.getAgent(agentId);
+  drainRunInBackground(delivered.iterator, agentId, snapshot?.provider, snapshot, logger);
+  return { disposition: "turn_started" };
+}
+
 export async function startAgentRun(
   agentManager: AgentRunController,
   agentId: string,
@@ -101,9 +248,21 @@ export async function startAgentRun(
   // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
-  if (agentManager.tryRunOutOfBand(agentId, prompt, options?.runOptions)) {
+  if (
+    agentManager.tryRunOutOfBand(agentId, prompt, options?.runOptions, {
+      allowShellEscape: options?.allowShellEscape === true,
+    })
+  ) {
     return { disposition: "out_of_band" };
   }
+  if (options?.activeTurnBehavior === "steer" && options.whenSteerRefused) {
+    return await startWithoutInterrupting(agentManager, agentId, prompt, logger, {
+      ...options,
+      whenSteerRefused: options.whenSteerRefused,
+    });
+  }
+  // An explicit interrupt is a real one, the same as stop followed by a send: it also stops
+  // background subagents. Messages steer by default (sendPromptToAgent), so this is break-glass.
   const steered = await steerOrReplaceActiveRun(agentManager, agentId, prompt, options);
   if (steered?.disposition === "steered") {
     return steered;
@@ -120,6 +279,17 @@ export async function startAgentRun(
     },
     "agent.session.start_stream.iterator_returned",
   );
+  drainRunInBackground(iterator, agentId, snapshot?.provider, snapshot, logger);
+  return { disposition: "turn_started" };
+}
+
+function drainRunInBackground(
+  iterator: AsyncGenerator<AgentStreamEvent>,
+  agentId: string,
+  provider: string | undefined,
+  snapshot: ManagedAgent | null | undefined,
+  logger: Logger,
+): void {
   void (async () => {
     try {
       for await (const _ of iterator) {
@@ -128,7 +298,7 @@ export async function startAgentRun(
       logger.trace(
         {
           agentId,
-          provider: snapshot?.provider,
+          provider,
           providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
         },
         "agent.session.iterator.drained",
@@ -137,7 +307,7 @@ export async function startAgentRun(
       logger.trace(
         {
           agentId,
-          provider: snapshot?.provider,
+          provider,
           providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
           err: error,
         },
@@ -146,7 +316,6 @@ export async function startAgentRun(
       logger.error({ err: error, agentId }, "Agent stream failed");
     }
   })();
-  return { disposition: "turn_started" };
 }
 
 /**
@@ -188,7 +357,12 @@ export interface SendPromptToAgentParams {
   /** Prompt to dispatch to the provider (may include image blocks or wrapped text). */
   prompt: AgentPromptInput;
   messageId?: string;
+  /** Defaults to `steer`: a message joins the running turn instead of cutting it short. */
   activeTurnBehavior?: ActiveTurnBehavior;
+  /** See {@link StartAgentRunOptions.whenSteerRefused}. Defaults to `wait` for a steer. */
+  whenSteerRefused?: SteerRefusedBehavior;
+  /** See {@link StartAgentRunOptions.signal}. */
+  signal?: AbortSignal;
   runOptions?: AgentRunOptions;
   /** Optional mode to set on the agent before the run starts. */
   sessionMode?: string;
@@ -198,8 +372,19 @@ export interface SendPromptToAgentParams {
    * schedule fires, notify-on-finish).
    */
   unarchive?: boolean;
-  /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
+  /**
+   * See {@link StartAgentRunOptions.clearPendingPermissions}. Ignored when `senderAgentId` is
+   * set: only the user may answer the user's pending question or approval.
+   */
   clearPendingPermissions?: boolean;
+  /** See {@link StartAgentRunOptions.allowShellEscape}. Ignored when `senderAgentId` is set. */
+  allowShellEscape?: boolean;
+  /**
+   * The agent that sent this prompt, when another agent sent it. The prompt is then framed as
+   * that agent's message (see agent-message-envelope.ts) and never reaches the model as user
+   * text. Omit only for the user's own input and daemon-authored prompts.
+   */
+  senderAgentId?: string;
   logger: Logger;
 }
 
@@ -260,10 +445,58 @@ export async function waitForAgentRunStartWithTimeout(
  * When `unarchive` is false and the agent is archived, the call is a silent
  * no-op (returns the normal turn-start disposition) — the agent is not run.
  */
+/**
+ * Frame `prompt` as a message from another agent. Images and attachments follow the framed
+ * text unchanged.
+ */
+export async function frameAgentMessagePrompt(params: {
+  prompt: AgentPromptInput;
+  senderAgentId: string;
+  agentStorage: Pick<AgentStorage, "get">;
+  /** The message interrupts the receiver's running turn; see AGENT_MESSAGE_INTERRUPT_NOTICE. */
+  interruptedTurn?: boolean;
+}): Promise<AgentPromptInput> {
+  const senderAgentId = params.senderAgentId.trim();
+  if (!senderAgentId) {
+    throw new Error("The sending agent's ID is empty");
+  }
+  // The sender may live on another daemon, so an unknown ID is still framed, without a title.
+  const title = (await params.agentStorage.get(senderAgentId))?.title ?? null;
+  const sender = { agentId: senderAgentId, title };
+  const interruptedTurn = params.interruptedTurn === true;
+  if (typeof params.prompt === "string") {
+    return formatAgentMessageEnvelope({
+      sender,
+      body: params.prompt,
+      cliName: brand.cliName,
+      interruptedTurn,
+    });
+  }
+  const text = params.prompt.flatMap((block) =>
+    block.type === "text" && !("mimeType" in block) ? [block.text] : [],
+  );
+  const rest = params.prompt.filter((block) => !(block.type === "text" && !("mimeType" in block)));
+  return [
+    {
+      type: "text",
+      text: formatAgentMessageEnvelope({
+        sender,
+        body: text.join("\n"),
+        cliName: brand.cliName,
+        interruptedTurn,
+      }),
+    },
+    ...rest,
+  ];
+}
+
 export async function sendPromptToAgent(
   params: SendPromptToAgentParams,
 ): Promise<{ disposition: PromptDispatchDisposition }> {
   const unarchive = params.unarchive ?? true;
+  const activeTurnBehavior = params.activeTurnBehavior ?? "steer";
+  const whenSteerRefused =
+    activeTurnBehavior === "steer" ? (params.whenSteerRefused ?? "wait") : undefined;
 
   const record = await params.agentStorage.get(params.agentId);
   if (record?.archivedAt) {
@@ -283,14 +516,31 @@ export async function sendPromptToAgent(
     await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
   }
 
+  // Framed after loading, so whether the message cuts a running turn short is known.
+  const prompt =
+    params.senderAgentId === undefined
+      ? params.prompt
+      : await frameAgentMessagePrompt({
+          prompt: params.prompt,
+          senderAgentId: params.senderAgentId,
+          agentStorage: params.agentStorage,
+          interruptedTurn:
+            activeTurnBehavior === "interrupt" &&
+            params.agentManager.hasInFlightRun(params.agentId),
+        });
+
   const runOptions = params.messageId
     ? { ...params.runOptions, clientMessageId: params.messageId }
     : params.runOptions;
 
-  return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
+  return await startAgentRun(params.agentManager, params.agentId, prompt, params.logger, {
     replaceRunning: true,
-    activeTurnBehavior: params.activeTurnBehavior,
-    clearPendingPermissions: params.clearPendingPermissions,
+    activeTurnBehavior,
+    ...(whenSteerRefused ? { whenSteerRefused } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
+    clearPendingPermissions:
+      params.senderAgentId === undefined ? params.clearPendingPermissions : false,
+    allowShellEscape: params.senderAgentId === undefined && params.allowShellEscape === true,
     runOptions,
   });
 }

@@ -357,6 +357,7 @@ export async function startDaemon(): Promise<DesktopDaemonStatus> {
     envOverlay: {
       FROGG_DESKTOP_MANAGED: "1",
       FROGG_CLI: getBundledCliShimPath(),
+      [`${brand.envPrefix}_CLI`]: getBundledCliShimPath(),
       FROGG_WEB_UI_ENABLED: "false",
     },
     stdio: ["ignore", "ignore", "ignore"],

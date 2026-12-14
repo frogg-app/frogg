@@ -344,6 +344,25 @@ describe("MockLoadTestAgentClient", () => {
     });
   });
 
+  test("an unrecorded turn failure never echoes the prompt", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+
+    await session.startTurn("Emit a synthetic unrecorded turn failure.");
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribe();
+
+    expect(events.some((event) => event.type === "timeline")).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: "turn_failed" });
+  });
+
   test("emits turn_started before the submitted user message", async () => {
     vi.useFakeTimers();
     const client = new MockLoadTestAgentClient();

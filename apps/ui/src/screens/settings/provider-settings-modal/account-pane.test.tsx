@@ -420,6 +420,91 @@ describe("AccountPane", () => {
     expect(byTestId(container, "provider-account-danger")).not.toBeNull();
   });
 
+  function inlineStub(state: Record<string, unknown> | null = null) {
+    return {
+      supported: true,
+      state,
+      start: vi.fn(async () => undefined),
+      submit: vi.fn(async () => undefined),
+      cancel: vi.fn(),
+      dismiss: vi.fn(),
+    } as unknown as NonNullable<Parameters<typeof AccountPane>[0]["inlineLogin"]>;
+  }
+
+  it("signs Claude in inline instead of opening a terminal", async () => {
+    const inlineLogin = inlineStub();
+    render({ account: account({ authenticated: false }), inlineLogin });
+
+    await act(async () => {
+      byTestId(container, "provider-account-authenticate")?.click();
+    });
+
+    expect(inlineLogin.start).toHaveBeenCalledWith("claude:work");
+    expect(authenticateMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the terminal sign-in for providers without an inline one", async () => {
+    const inlineLogin = inlineStub();
+    render({ account: account({ provider: "codex", authenticated: false }), inlineLogin });
+
+    await act(async () => {
+      byTestId(container, "provider-account-authenticate")?.click();
+    });
+
+    expect(inlineLogin.start).not.toHaveBeenCalled();
+    expect(authenticateMock).toHaveBeenCalled();
+  });
+
+  it("shows the code box while the sign-in waits, and submits the pasted code", async () => {
+    const inlineLogin = inlineStub({
+      accountId: "claude:work",
+      loginId: "login-1",
+      phase: "waiting",
+      url: "https://claude.ai/oauth/authorize?x=1",
+      log: "",
+      status: null,
+      error: null,
+    });
+    render({ inlineLogin });
+
+    expect(byTestId(container, "provider-inline-login-url")?.textContent).toBe(
+      "claude.ai/oauth/authorize…",
+    );
+    const input = byTestId(container, "provider-inline-login-code") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, " abc#123 ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      byTestId(container, "provider-inline-login-submit")?.click();
+    });
+    expect(inlineLogin.submit).toHaveBeenCalledWith(" abc#123 ");
+
+    await act(async () => {
+      byTestId(container, "provider-inline-login-terminal")?.click();
+    });
+    expect(inlineLogin.cancel).toHaveBeenCalled();
+    expect(authenticateMock).toHaveBeenCalled();
+  });
+
+  it("reports the signed-in account", () => {
+    render({
+      inlineLogin: inlineStub({
+        accountId: "claude:work",
+        loginId: "login-1",
+        phase: "signedIn",
+        url: null,
+        log: "",
+        status: { loggedIn: true, email: "dev@example.com" },
+        error: null,
+      }),
+    });
+    expect(byTestId(container, "provider-inline-login-signed-in")?.textContent).toBe(
+      "settings.providers.settingsModal.inlineLogin.signedInAs:dev@example.com",
+    );
+  });
+
   it("records the default account as a client preference, not a daemon mutation", async () => {
     useDefaultProviderAccountStore.setState({ defaults: {} });
     render({ account: account({ id: "acct-2", name: "Steve 2" }) });

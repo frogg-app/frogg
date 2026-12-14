@@ -211,3 +211,15 @@ export function isSameUpstreamRelease(a: string, b: string): boolean {
     left.upstreamPrerelease === right.upstreamPrerelease
   );
 }
+
+/**
+ * Which channel a release version ships on: a suffix that starts with an upstream channel name
+ * (`1.8.0-beta.3`, `1.8.0-rc.1.acme.1`) is the beta build; a plain or downstream-rebuild version
+ * (`1.8.0`, `1.8.0-acme.5`) is stable. Null when the value is not a release version. Mirrors
+ * `channelOfVersion` in scripts/release/release-channel.mjs.
+ */
+export function channelOfVersion(version: string): "stable" | "beta" | null {
+  const parsed = parseVersion(version);
+  if (!parsed) return null;
+  return parsed.upstreamPrerelease === null ? "stable" : "beta";
+}

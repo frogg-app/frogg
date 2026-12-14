@@ -9,6 +9,17 @@ export interface DirectConnectionErrorLabels {
   hostUnreachable: string;
   tlsError: string;
   unableToConnect: string;
+  /** Hint for a daemon on this machine that wants a password: open it paired from the app. */
+  passwordRequiredLocal?: string;
+}
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+
+function isLoopbackEndpoint(endpoint: string): boolean {
+  const trimmed = endpoint.trim().toLowerCase();
+  const bracketed = /^\[([^\]]+)\]/.exec(trimmed);
+  const host = bracketed ? bracketed[1] : trimmed.replace(/:\d+$/, "");
+  return host !== undefined && LOOPBACK_HOSTS.has(host);
 }
 
 function normalizeTransportMessage(message: string | null | undefined): string | null {
@@ -67,7 +78,9 @@ export function buildConnectionFailureCopy(input: {
   const rawLower = raw?.toLowerCase() ?? "";
   let detail: string | null;
 
-  if (raw === "Incorrect password" || raw === "Password required") {
+  if (raw === "Password required" && labels.passwordRequiredLocal && isLoopbackEndpoint(endpoint)) {
+    detail = labels.passwordRequiredLocal;
+  } else if (raw === "Incorrect password" || raw === "Password required") {
     detail = raw;
   } else if (rawLower.includes("timed out")) {
     detail = labels.timedOut;

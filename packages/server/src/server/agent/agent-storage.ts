@@ -7,7 +7,7 @@ import { writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentFeatureSchema, AgentStatusSchema } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
-import type { AgentSessionConfig } from "./agent-sdk-types.js";
+import type { AgentSessionConfig, CleanCutMarker } from "./agent-sdk-types.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
 
 const SERIALIZABLE_CONFIG_SCHEMA = z
@@ -55,6 +55,7 @@ const STORED_AGENT_USAGE_SCHEMA = z
   .object({
     inputTokens: z.number().optional(),
     cachedInputTokens: z.number().optional(),
+    cacheCreationInputTokens: z.number().optional(),
     outputTokens: z.number().optional(),
     totalCostUsd: z.number().optional(),
     contextWindowMaxTokens: z.number().optional(),
@@ -62,7 +63,56 @@ const STORED_AGENT_USAGE_SCHEMA = z
   })
   .optional();
 
-const STORED_AGENT_SCHEMA = z.object({
+/**
+ * A worktree the agent's provider made inside the session (Claude Code's Agent-tool isolation
+ * or `EnterWorktree`), registered through `agent worktree register` so the agent owns it.
+ */
+export const PROVIDER_WORKTREE_SCHEMA = z.object({
+  path: z.string(),
+  branch: z.string().nullable(),
+  repoRoot: z.string().nullable(),
+  createdAt: z.string(),
+  /** The provider session that made it, when the registration named one. */
+  providerSessionId: z.string().optional(),
+});
+export type ProviderWorktreeRecord = z.infer<typeof PROVIDER_WORKTREE_SCHEMA>;
+
+/**
+ * COMPAT(cleanCutMetadata): added in v1.6.11. A clean cut as recorded on the
+ * agent: enough to put the conversations it ended back in the timeline after a
+ * restart. Unknown keys pass through so a newer daemon's fields survive.
+ */
+const STORED_CLEAN_CUT_SCHEMA = z
+  .object({
+    summary: z.string(),
+    previousSessionId: z.string().optional(),
+    previousProvider: z.string().optional(),
+    previousModel: z.string().optional(),
+    provider: z.string().optional(),
+    model: z.string().optional(),
+    summaryModel: z.string().optional(),
+    summaryUsage: z
+      .object({
+        inputTokens: z.number().optional(),
+        cachedInputTokens: z.number().optional(),
+        outputTokens: z.number().optional(),
+        totalCostUsd: z.number().optional(),
+      })
+      .optional(),
+    previousContextTokens: z.number().optional(),
+    reason: z.string().optional(),
+    cutAt: z.string().optional(),
+    previousTranscriptPath: z.string().optional(),
+    previousIdleMs: z.number().optional(),
+    previousCacheState: z.string().optional(),
+    // COMPAT(cleanCutCost): added in v1.6.11.
+    previousContinuationCostUsd: z.object({ warm: z.number(), cold: z.number() }).optional(),
+    summaryCostUsd: z.number().optional(),
+    nextPreambleCostUsd: z.number().optional(),
+  })
+  .passthrough();
+
+export const STORED_AGENT_SCHEMA = z.object({
   id: z.string(),
   provider: z.string(),
   cwd: z.string(),
@@ -90,6 +140,20 @@ const STORED_AGENT_SCHEMA = z.object({
   persistence: PERSISTENCE_HANDLE_SCHEMA,
   lastError: z.string().nullable().optional(),
   lastUsage: STORED_AGENT_USAGE_SCHEMA,
+  // COMPAT(agentUsageTotals): added in v1.6.10.
+  usageTotals: z
+    .object({
+      turns: z.number(),
+      inputTokens: z.number(),
+      cachedInputTokens: z.number(),
+      cacheCreationInputTokens: z.number(),
+      outputTokens: z.number(),
+      // COMPAT(agentUsageTotalsCost): added in v1.6.15.
+      totalCostUsd: z.number().optional(),
+      lastReportedCostUsd: z.number().optional(),
+    })
+    .optional()
+    .catch(undefined),
   /** COMPAT(lastUsageAt): added in v1.5.44. When `lastUsage` was reported. */
   lastUsageAt: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
@@ -104,6 +168,10 @@ const STORED_AGENT_SCHEMA = z.object({
    * any normal persist after that clears it.
    */
   interruptedTurn: z.object({ at: z.string(), reason: z.string() }).nullable().optional(),
+  /** Worktrees the provider made for this agent; recorded, since nothing else ties them to it. */
+  providerWorktrees: z.array(PROVIDER_WORKTREE_SCHEMA).optional(),
+  /** COMPAT(cleanCutMetadata): added in v1.6.11. Every clean cut on this agent, oldest first. */
+  cleanCuts: z.array(STORED_CLEAN_CUT_SCHEMA).optional().catch(undefined),
 });
 
 export type SerializableAgentConfig = Pick<
@@ -120,6 +188,11 @@ export type SerializableAgentConfig = Pick<
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
+export type StoredAgentAttention = Pick<
+  StoredAgentRecord,
+  "requiresAttention" | "attentionReason" | "attentionTimestamp"
+> &
+  Partial<Pick<StoredAgentRecord, "updatedAt">>;
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   return STORED_AGENT_SCHEMA.parse(value);
 }
@@ -130,6 +203,9 @@ export class AgentStorage {
   private pathsById: Map<string, Set<string>> = new Map();
   private pendingWrites: Map<string, Promise<void>> = new Map();
   private deleting: Set<string> = new Set();
+  // Top-level fields a newer build wrote that this one does not know: kept on every rewrite so
+  // this build never strips them.
+  private unknownFieldsById: Map<string, Record<string, unknown>> = new Map();
   private daemonAgentIdsByExecution: Map<string, string> = new Map();
   private daemonExecutionKeysByAgentId: Map<string, string> = new Map();
   private loaded = false;
@@ -140,6 +216,11 @@ export class AgentStorage {
   constructor(baseDir: string, logger: Logger) {
     this.baseDir = baseDir;
     this.logger = logger.child({ module: "agent", component: "agent-storage" });
+  }
+
+  /** The folder every record lives under, one subfolder per cwd. */
+  get rootDirectory(): string {
+    return this.baseDir;
   }
 
   async initialize(): Promise<void> {
@@ -219,7 +300,8 @@ export class AgentStorage {
     const nextPath = this.buildRecordPath(record);
     const previousPath = this.pathById.get(agentId);
 
-    await writeJsonFileAtomic(nextPath, record);
+    const unknown = this.unknownFieldsById.get(agentId);
+    await writeJsonFileAtomic(nextPath, unknown ? { ...unknown, ...record } : record);
     this.addIndexedPath(agentId, nextPath);
 
     if (previousPath && previousPath !== nextPath) {
@@ -262,6 +344,7 @@ export class AgentStorage {
     );
 
     this.cache.delete(agentId);
+    this.unknownFieldsById.delete(agentId);
     this.removeOwnerIndex(agentId);
     this.pathById.delete(agentId);
     this.pathsById.delete(agentId);
@@ -288,6 +371,13 @@ export class AgentStorage {
       // stale pre-archive record after the archive mutation.
       if (existing && existing.archivedAt !== undefined) {
         record.archivedAt = existing.archivedAt;
+      }
+      // Registrations live only on the record; the live agent never carries them.
+      if (existing?.providerWorktrees) {
+        record.providerWorktrees = existing.providerWorktrees;
+      }
+      if (existing?.cleanCuts) {
+        record.cleanCuts = existing.cleanCuts;
       }
       return record;
     });
@@ -324,6 +414,79 @@ export class AgentStorage {
       }
       return { ...current, interruptedTurn: null };
     });
+  }
+
+  /**
+   * Records a provider-made worktree against the agent, replacing an earlier registration of
+   * the same path. Queued with the agent's other writes, so a snapshot flush cannot drop it.
+   */
+  async addProviderWorktree(agentId: string, worktree: ProviderWorktreeRecord): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) {
+        throw new Error(`Agent ${agentId} not found`);
+      }
+      const others = (existing.providerWorktrees ?? []).filter(
+        (entry) => entry.path !== worktree.path,
+      );
+      return { ...existing, providerWorktrees: [...others, worktree] };
+    });
+  }
+
+  /**
+   * Records a clean cut against the agent. Queued with its other writes, so a
+   * snapshot flush cannot drop it; a missing record (an internal agent) is left alone.
+   */
+  async appendCleanCut(agentId: string, marker: CleanCutMarker): Promise<void> {
+    await this.load();
+    if (!this.cache.has(agentId)) return;
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) {
+        throw new Error(`Agent ${agentId} not found`);
+      }
+      return { ...existing, cleanCuts: [...(existing.cleanCuts ?? []), { ...marker }] };
+    });
+  }
+
+  /** Drops the agent's registration of `worktreePath`; returns whether there was one. */
+  async removeProviderWorktree(agentId: string, worktreePath: string): Promise<boolean> {
+    await this.load();
+    let removed = false;
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) {
+        throw new Error(`Agent ${agentId} not found`);
+      }
+      const current = existing.providerWorktrees ?? [];
+      const kept = current.filter((entry) => entry.path !== worktreePath);
+      removed = kept.length !== current.length;
+      return { ...existing, providerWorktrees: kept };
+    });
+    return removed;
+  }
+
+  /**
+   * Sets the agent's read state ("ready to review"). Queued with its other writes, so a write
+   * made meanwhile, such as an archive or a new title, is kept. Returns the record written.
+   */
+  async setAttention(agentId: string, attention: StoredAgentAttention): Promise<StoredAgentRecord> {
+    await this.load();
+    let written: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) {
+        throw new Error(`Agent ${agentId} not found`);
+      }
+      written = { ...existing, ...attention };
+      return written;
+    });
+    if (!written) {
+      throw new Error(`Agent ${agentId} was not written`);
+    }
+    return written;
+  }
+
+  /** The record file for the agent, or null when it has none on disk. */
+  recordPath(agentId: string): string | null {
+    return this.pathById.get(agentId) ?? null;
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
@@ -434,7 +597,12 @@ export class AgentStorage {
     try {
       const content = await fs.readFile(filePath, "utf8");
       const parsed = JSON.parse(content);
-      return parseStoredAgentRecord(parsed);
+      const record = parseStoredAgentRecord(parsed);
+      const unknown = Object.entries(parsed as Record<string, unknown>).filter(
+        ([key]) => !(key in record),
+      );
+      if (unknown.length > 0) this.unknownFieldsById.set(record.id, Object.fromEntries(unknown));
+      return record;
     } catch (error) {
       this.logger.error({ err: error, filePath }, "Skipping invalid agent record");
       return null;
@@ -490,7 +658,7 @@ export class AgentStorage {
   }
 }
 
-function projectDirNameFromCwd(cwd: string): string {
+export function projectDirNameFromCwd(cwd: string): string {
   // path.win32.parse handles drive letters, UNC roots, and Unix roots on all platforms
   const { root } = path.win32.parse(cwd);
   const withoutRoot = cwd.slice(root.length).replace(/[\\/]+$/, "");

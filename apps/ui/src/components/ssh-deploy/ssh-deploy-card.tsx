@@ -1,5 +1,5 @@
 import { RotateCw } from "lucide-react-native";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -7,11 +7,19 @@ import { SshDeployForm } from "@/components/ssh-deploy/ssh-deploy-form";
 import { SshDeployLog } from "@/components/ssh-deploy/ssh-deploy-log";
 import { SshDeployProbeSummary } from "@/components/ssh-deploy/ssh-deploy-probe-summary";
 import { Button } from "@/components/ui/button";
+import { DownloadAuthPrompt } from "@/components/ssh-deploy/download-auth-prompt";
+import {
+  downloadAuthRetryInput,
+  rememberDownloadAuth,
+  rememberedDownloadAuth,
+  type DownloadAuthAnswer,
+} from "@/desktop/ssh-deploy/download-auth-session";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import {
   defaultSshDeployListen,
   sshDeployPrimaryAction,
   startSshDeploy,
+  type SshDeployStartInput,
   uninstallSshDeploy,
   type SshDeployMethod,
   type SshDeployTarget,
@@ -80,7 +88,8 @@ export function SshDeployCard({
   const defaultListen = resolveInitialListen(daemonPort, initialListen);
   const defaultVersion = resolveAppVersion() ?? "";
   const listenRef = useRef(defaultListen);
-  const versionRef = useRef(defaultVersion);
+  // Empty: the installer prefers this version when published, else the newest.
+  const versionRef = useRef("");
   const handleFinished = useCallback(
     (action: SshDeployAction) => {
       onRefreshProbe();
@@ -98,18 +107,52 @@ export function SshDeployCard({
     versionRef.current = value;
   }, []);
 
-  const handleDeploy = useCallback(
-    (action: SshDeployAction) => {
+  const launchDeploy = useCallback(
+    (action: SshDeployAction, extra: Partial<SshDeployStartInput> = {}) => {
       void job.run(action, () =>
         startSshDeploy({
           ...target,
           method,
           listen: listenRef.current.trim() || defaultListen,
           ...(versionRef.current.trim() ? { version: versionRef.current.trim() } : {}),
+          ...extra,
         }),
       );
     },
     [defaultListen, job, method, target],
+  );
+  // Origins whose remembered credential this deploy already tried.
+  const triedRef = useRef(new Set<string>());
+  const handleDeploy = useCallback(
+    (action: SshDeployAction) => {
+      triedRef.current = new Set();
+      launchDeploy(action);
+    },
+    [launchDeploy],
+  );
+
+  // A refused package download: retry with a remembered credential, else ask.
+  const refused = job.state.status === "failed" ? job.state.downloadAuth : undefined;
+  const refusedAction = job.state.status === "failed" ? job.state.action : null;
+  const [askingFor, setAskingFor] = useState<typeof refused>(undefined);
+  useEffect(() => {
+    if (!refused || !refusedAction) {
+      setAskingFor(undefined);
+      return;
+    }
+    const remembered = rememberedDownloadAuth(refused, triedRef.current);
+    if (remembered) launchDeploy(refusedAction, downloadAuthRetryInput(refused, remembered));
+    else setAskingFor(refused);
+  }, [launchDeploy, refused, refusedAction]);
+  const handleDownloadAuth = useCallback(
+    (answer: DownloadAuthAnswer | null) => {
+      const failure = askingFor;
+      setAskingFor(undefined);
+      if (!failure || !answer || !refusedAction) return;
+      rememberDownloadAuth(failure, answer);
+      launchDeploy(refusedAction, downloadAuthRetryInput(failure, answer));
+    },
+    [askingFor, launchDeploy, refusedAction],
   );
 
   const handleUninstall = useCallback(async () => {
@@ -216,6 +259,7 @@ export function SshDeployCard({
           {t("settings.host.sshDeploy.actions.refresh")}
         </Button>
       </View>
+      {askingFor ? <DownloadAuthPrompt failure={askingFor} onAnswer={handleDownloadAuth} /> : null}
       <SshDeployLog
         host={target.host}
         state={job.state}

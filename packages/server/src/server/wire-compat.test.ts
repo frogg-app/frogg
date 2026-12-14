@@ -18,6 +18,8 @@ import type { AgentTimelineRow } from "./agent/agent-manager.js";
 import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
 import type { AgentTimelineFetchOptions } from "./agent/agent-timeline-store-types.js";
 import { handleCreateFroggWorktreeRequest } from "./worktree-session.js";
+import { serializeAgentStreamEvent } from "./messages.js";
+import type { AgentStreamEvent } from "./agent/agent-sdk-types.js";
 import { createPersistedProjectRecord } from "./workspace-registry.js";
 
 const LegacyTimelineEntryPayloadSchema = z.object({
@@ -50,6 +52,7 @@ interface SessionInternals {
       { type: "fetch_agent_timeline_request" }
     >,
   ) => Promise<void>;
+  forwardAgentStream: (event: unknown, serializedEvent: unknown) => void;
 }
 
 class InMemoryAgentManager {
@@ -538,6 +541,51 @@ describe("wire compatibility", () => {
       githubPrNumber: undefined,
       runSetup: false,
       froggHome: "/tmp/frogg-home",
+    });
+  });
+
+  describe("session notices", () => {
+    const sessionNoticeEvent: AgentStreamEvent = {
+      type: "session_notice",
+      provider: "claude",
+      notice: {
+        type: "session_notice",
+        id: "mcp_unavailable:needs-auth:plugin:jira:atlassian",
+        severity: "warning",
+        kind: "mcp_unavailable",
+        items: [{ server: "plugin:jira:atlassian", issue: "needs-auth" }],
+      },
+      legacyText: "Some MCP servers are unavailable in this session:\n- Jira needs sign-in",
+    };
+
+    function forwardNotice(clientCapabilities: Record<string, unknown> | null) {
+      const messages: SessionOutboundMessage[] = [];
+      const session = createSessionForWireCompatTest({ clientCapabilities, messages });
+      const serialized = serializeAgentStreamEvent(sessionNoticeEvent);
+      (session as unknown as SessionInternals).forwardAgentStream(
+        { type: "agent_stream", agentId: "agent-1", event: sessionNoticeEvent },
+        serialized,
+      );
+      return messages;
+    }
+
+    test("old clients receive the notice as a live assistant_message", () => {
+      const messages = forwardNotice(null);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        type: "agent_stream",
+        payload: {
+          agentId: "agent-1",
+          event: {
+            type: "timeline",
+            item: { type: "assistant_message", text: sessionNoticeEvent.legacyText },
+          },
+        },
+      });
+    });
+
+    test("clients with session_notices get no transcript item", () => {
+      expect(forwardNotice({ [CLIENT_CAPS.sessionNotices]: true })).toEqual([]);
     });
   });
 });

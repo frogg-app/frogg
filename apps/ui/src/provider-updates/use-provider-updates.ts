@@ -54,12 +54,16 @@ export function useProviderUpdates(serverId: string | null | undefined): Provide
     staleTimeMs: PROVIDER_UPDATES_STALE_TIME_MS,
   });
 
-  const refresh = useCallback(async () => {
+  const reload = useCallback(async () => {
     if (!client || !enabled) return;
-    setActionError(null);
     const payload = await client.checkProviderUpdates({ forceRefresh: true });
     queryClient.setQueryData(queryKey, payload);
   }, [client, enabled, queryClient, queryKey]);
+
+  const refresh = useCallback(async () => {
+    setActionError(null);
+    await reload();
+  }, [reload]);
 
   const installMutation = useMutation({
     mutationFn: async (provider: string) => {
@@ -75,18 +79,19 @@ export function useProviderUpdates(serverId: string | null | undefined): Provide
       setInstallingProvider(provider);
       try {
         const result = await installMutation.mutateAsync(provider);
+        // Whether it succeeded or failed, the cached versions are now suspect.
+        // Reload without clearing, or the install error is wiped before it shows.
+        await reload().catch(() => undefined);
         if (result.error) {
           setActionError(result.error);
         }
-        // Whether it succeeded or failed, the cached versions are now suspect.
-        await refresh();
       } catch (error) {
         setActionError(error instanceof Error ? error.message : String(error));
       } finally {
         setInstallingProvider(null);
       }
     },
-    [client, enabled, installMutation, refresh],
+    [client, enabled, installMutation, reload],
   );
 
   const setPreferences = useCallback(

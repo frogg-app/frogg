@@ -711,6 +711,19 @@ describe("resolveFormState", () => {
     expect(resolved.modeId).toBe("auto");
   });
 
+  it("excludes hidden providers from the selectable provider map", () => {
+    const entries: ProviderSnapshotEntry[] = [
+      { provider: "codex", status: "ready", enabled: true, hidden: true, modes: [] },
+      { provider: "claude", status: "ready", enabled: true, modes: [] },
+    ];
+    const map = buildProviderDefinitionMapForStatuses({
+      snapshotEntries: entries,
+      providerDefinitions: buildProviderDefinitions(entries),
+      statuses: new Set<ProviderSnapshotEntry["status"]>(["ready"]),
+    });
+    expect([...map.keys()]).toEqual(["claude"]);
+  });
+
   it("excludes disabled providers from the selectable provider map without removing them from snapshot definitions", () => {
     const entries: ProviderSnapshotEntry[] = [
       {

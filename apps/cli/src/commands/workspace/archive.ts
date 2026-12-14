@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
+import { resolveWorkspaceIdArg } from "./shared.js";
 import type { CommandError, OutputSchema, SingleResult } from "../../output/index.js";
 
 interface WorkspaceArchiveResult {
@@ -30,17 +31,30 @@ export async function runArchiveCommand(
       message: `Cannot connect to daemon at ${host}: ${message}`,
     } satisfies CommandError;
   });
+  const resolvedId = await resolveWorkspaceIdArg(client, workspaceId).catch(async (error) => {
+    await client.close().catch(() => undefined);
+    throw error;
+  });
   try {
-    const payload = await client.archiveWorkspace(workspaceId);
+    const payload = await client.archiveWorkspace(resolvedId);
     if (payload.error) {
       throw new Error(payload.error);
     }
     if (!payload.archivedAt) {
       throw new Error("Workspace archive did not return an archive timestamp");
     }
+    if (payload.keptDirectory) {
+      const why =
+        payload.keptDirectory.reason === "in_use"
+          ? "another session still uses it"
+          : (payload.keptDirectory.error ?? payload.keptDirectory.reason);
+      console.error(
+        `Warning: the session's folder was kept: ${payload.keptDirectory.path} (${why})`,
+      );
+    }
     return {
       type: "single",
-      data: { workspaceId, status: "archived", archivedAt: payload.archivedAt },
+      data: { workspaceId: resolvedId, status: "archived", archivedAt: payload.archivedAt },
       schema: workspaceArchiveSchema,
     };
   } catch (error) {

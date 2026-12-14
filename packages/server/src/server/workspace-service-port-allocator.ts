@@ -1,6 +1,7 @@
 import net from "node:net";
 import { execCommand } from "../utils/spawn.js";
 import { findFreePort } from "./service-proxy.js";
+import { withBrandEnvAliases } from "./frogg-env.js";
 import type { FroggServicePortAllocation } from "@frogg/protocol/frogg-config-schema";
 
 const PORT_SCRIPT_TIMEOUT_MS = 10_000;
@@ -59,12 +60,12 @@ async function allocatePortFromScript(options: {
       [options.scriptName, options.workspaceId, options.branchName ?? "", options.cwd],
       {
         cwd: options.cwd,
-        envOverlay: {
+        envOverlay: withBrandEnvAliases({
           FROGG_SCRIPTNAME: options.scriptName,
           FROGG_WORKSPACE_ID: options.workspaceId,
           FROGG_BRANCH_NAME: options.branchName ?? "",
           FROGG_WORKTREE_PATH: options.cwd,
-        },
+        }),
         timeout: PORT_SCRIPT_TIMEOUT_MS,
         maxBuffer: PORT_SCRIPT_MAX_OUTPUT_BYTES,
         shell: false,

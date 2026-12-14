@@ -17,6 +17,7 @@ import { type AgentHistoryHostError, useAgentHistory } from "@/hooks/use-agent-h
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { ArchivedChatsLink } from "@/archive/archived-chats-link";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 
 /** Long enough that a typed word is one request, short enough to feel live. */
@@ -65,9 +66,13 @@ function resolveEmptyText(input: {
 }
 
 export interface SessionsScreenProps {
-  /** Scopes the list to one project's sessions. Absent = the whole fleet. */
-  projectKey?: string | null;
-  /** The host owning `projectKey`. A project key is only unique per host. */
+  /**
+   * Scopes the list to one project's sessions. Absent = the whole fleet. This is
+   * the host's `projectId`, which is what history's `projectKeys` filter matches;
+   * the cross-host `projectKey` is a different string and matches nothing.
+   */
+  projectId?: string | null;
+  /** The host owning `projectId`. A project id is only unique per host. */
   serverId?: string | null;
 }
 
@@ -88,21 +93,21 @@ export function SessionsScreen(props: SessionsScreenProps) {
  */
 function useScopedProjectName(input: {
   serverId: string | null;
-  projectKey: string | null;
+  projectId: string | null;
 }): string | null {
-  const { serverId, projectKey } = input;
+  const { serverId, projectId } = input;
   return useSessionStore(
     useCallback(
       (state) => {
-        if (!serverId || !projectKey) return null;
+        if (!serverId || !projectId) return null;
         for (const project of state.sessions[serverId]?.projects.values() ?? []) {
-          if (project.projectKey === projectKey || project.projectId === projectKey) {
+          if (project.projectId === projectId) {
             return project.projectCustomName ?? project.projectDisplayName;
           }
         }
         return null;
       },
-      [projectKey, serverId],
+      [projectId, serverId],
     ),
   );
 }
@@ -111,27 +116,26 @@ function useScopedProjectName(input: {
  * Resolves the optional project scope into what the history request and the
  * header need.
  */
-function useProjectScope(input: { projectKey: string | null; serverId: string | null }) {
-  const { projectKey, serverId } = input;
-  // Scoping needs both halves: a project key only identifies a project on the
+function useProjectScope(input: { projectId: string | null; serverId: string | null }) {
+  const { projectId, serverId } = input;
+  // Scoping needs both halves: a project id only identifies a project on the
   // host that issued it, so one without the other would silently widen the view.
-  const scope = projectKey && serverId ? { projectKey, serverId } : null;
+  const scope = projectId && serverId ? { projectId, serverId } : null;
   const scopedProjectName = useScopedProjectName({
     serverId: scope?.serverId ?? null,
-    projectKey: scope?.projectKey ?? null,
+    projectId: scope?.projectId ?? null,
   });
   // Archived rows are the point of the scoped view; history includes them by
   // default, and saying so keeps the request honest about what it asked for.
-  const scopedProjectKey = scope?.projectKey ?? null;
+  const scopedProjectId = scope?.projectId ?? null;
   const historyFilter = useMemo(
-    () =>
-      scopedProjectKey ? { projectKeys: [scopedProjectKey], includeArchived: true } : undefined,
-    [scopedProjectKey],
+    () => (scopedProjectId ? { projectKeys: [scopedProjectId], includeArchived: true } : undefined),
+    [scopedProjectId],
   );
   return {
     isProjectScoped: scope !== null,
     scopedServerId: scope?.serverId ?? null,
-    projectLabel: scope ? (scopedProjectName ?? scope.projectKey) : null,
+    projectLabel: scope ? (scopedProjectName ?? scope.projectId) : null,
     historyFilter,
   };
 }
@@ -214,12 +218,12 @@ function SessionsEmptyState(props: {
   );
 }
 
-function SessionsScreenContent({ projectKey = null, serverId = null }: SessionsScreenProps) {
+function SessionsScreenContent({ projectId = null, serverId = null }: SessionsScreenProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const hosts = useHosts();
   const { isProjectScoped, scopedServerId, projectLabel, historyFilter } = useProjectScope({
-    projectKey,
+    projectId,
     serverId,
   });
   const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
@@ -278,6 +282,10 @@ function SessionsScreenContent({ projectKey = null, serverId = null }: SessionsS
   }, []);
 
   const handleClearSearch = useCallback(() => setSearchInput(""), []);
+  const archivedChatsLink = useMemo(
+    () => <ArchivedChatsLink serverId={scopedServerId} />,
+    [scopedServerId],
+  );
 
   const listFooterComponent = useMemo(() => {
     // A ranked result set has no next page — reaching a weaker match means
@@ -303,7 +311,7 @@ function SessionsScreenContent({ projectKey = null, serverId = null }: SessionsS
 
   return (
     <View style={styles.container}>
-      <MenuHeader title={resolveTitle(t, projectLabel)} />
+      <MenuHeader title={resolveTitle(t, projectLabel)} rightContent={archivedChatsLink} />
       {showFilterRow ? (
         <SessionsFilterRow
           showSearch={isSearchSupported}

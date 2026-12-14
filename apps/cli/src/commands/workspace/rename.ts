@@ -1,6 +1,7 @@
 import { brand } from "@frogg/branding";
 import type { Command } from "commander";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
+import { resolveWorkspaceIdArg } from "./shared.js";
 import type { CommandError, OutputSchema, SingleResult } from "../../output/index.js";
 
 interface WorkspaceRenameResult {
@@ -65,11 +66,15 @@ export async function runRenameCommand(
       details: `Start the daemon with: ${brand.cliName} daemon start`,
     } satisfies CommandError;
   });
+  const resolvedId = await resolveWorkspaceIdArg(client, workspaceId).catch(async (error) => {
+    await client.close().catch(() => undefined);
+    throw error;
+  });
   try {
-    const applied = await client.setWorkspaceTitle(workspaceId, title);
+    const applied = await client.setWorkspaceTitle(resolvedId, title);
     return {
       type: "single",
-      data: { workspaceId, title: applied.title },
+      data: { workspaceId: resolvedId, title: applied.title },
       schema: workspaceRenameSchema,
     };
   } catch (error) {

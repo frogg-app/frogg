@@ -5,6 +5,7 @@ import {
   clearPendingPairTarget,
   extractOfferLink,
   extractPairTarget,
+  pairLinkPlaceholder,
   peekPendingPairTarget,
   setPendingOfferUrl,
   setPendingPairTarget,
@@ -132,5 +133,17 @@ describe("reading the slot without consuming it", () => {
     setPendingPairTarget(target);
     clearPendingPairTarget();
     expect(calls).toBe(2);
+  });
+});
+
+describe("pairLinkPlaceholder", () => {
+  it("shows the brand's pairing page, or a generic URL without one", () => {
+    expect(pairLinkPlaceholder("https://pair.example.com/")).toBe(
+      "https://pair.example.com/code/...",
+    );
+    expect(pairLinkPlaceholder(null)).toBe("https://...");
+    expect(pairLinkPlaceholder()).toBe(
+      brand.services.pairingUrl ? `${brand.services.pairingUrl}/code/...` : "https://...",
+    );
   });
 });

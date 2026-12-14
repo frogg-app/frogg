@@ -19,6 +19,11 @@ interface UseRewindAgentMutationInput {
 interface RewindAgentInput {
   mode: RewindMode;
   rewoundText: string;
+  /**
+   * Take out a failed prompt the provider never recorded instead of rewinding to it. Only
+   * the daemon's timeline changes, so `mode` must be "conversation".
+   */
+  dismiss?: boolean;
 }
 
 export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
@@ -29,11 +34,15 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
   const { t } = useTranslation();
   const composerRestore = useRewindComposerRestore();
   const { isPending, mutateAsync } = useMutation({
-    mutationFn: async ({ mode }: RewindAgentInput) => {
+    mutationFn: async ({ mode, dismiss }: RewindAgentInput) => {
       if (!input.client || !input.agentId || !input.messageId) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      await input.client.rewindAgent(input.agentId, input.messageId, mode);
+      if (dismiss) {
+        await input.client.dismissFailedPrompt(input.agentId, input.messageId);
+      } else {
+        await input.client.rewindAgent(input.agentId, input.messageId, mode);
+      }
       if (mode !== "files") {
         const cursor = input.serverId
           ? useSessionStore

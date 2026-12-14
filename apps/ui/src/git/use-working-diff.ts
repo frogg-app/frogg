@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   buildWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -10,7 +10,6 @@ import {
 } from "@/review";
 import { useCheckoutDiffQuery } from "@/git/use-diff-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
-import { useWorkingDiffComparison } from "@/git/working-diff-comparison";
 
 interface UseWorkingDiffOptions {
   serverId: string;
@@ -42,18 +41,24 @@ export function useWorkingDiff({
     status?.error?.message ??
     (isStatusError && statusError instanceof Error ? statusError.message : null);
   const baseRef = gitStatus?.baseRef ?? undefined;
-  const hasUncommittedChanges = Boolean(gitStatus?.isDirty);
   const currentBranchName =
     gitStatus?.currentBranch && gitStatus.currentBranch !== "HEAD" ? gitStatus.currentBranch : null;
 
-  const { comparison: diffMode, selectComparison } = useWorkingDiffComparison({
-    serverId,
-    workspaceId,
-    cwd,
-    isDirty: hasUncommittedChanges,
+  // Always opens on uncommitted changes; the committed view is an explicit, uncached choice.
+  const checkoutKey = `${serverId}\0${workspaceId ?? ""}\0${cwd}`;
+  const [selection, setSelection] = useState<{ key: string; mode: "uncommitted" | "base" }>({
+    key: checkoutKey,
+    mode: "uncommitted",
   });
-  const selectUncommitted = useCallback(() => selectComparison("uncommitted"), [selectComparison]);
-  const selectBase = useCallback(() => selectComparison("base"), [selectComparison]);
+  const diffMode = selection.key === checkoutKey ? selection.mode : "uncommitted";
+  const selectUncommitted = useCallback(
+    () => setSelection({ key: checkoutKey, mode: "uncommitted" }),
+    [checkoutKey],
+  );
+  const selectBase = useCallback(
+    () => setSelection({ key: checkoutKey, mode: "base" }),
+    [checkoutKey],
+  );
 
   const {
     files,

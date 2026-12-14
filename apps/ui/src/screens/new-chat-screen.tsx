@@ -1,3 +1,4 @@
+import { useIsFocused } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet as RNStyleSheet, Text, View } from "react-native";
@@ -55,6 +56,8 @@ export function useChatProviders(serverId: string): readonly string[] {
 
 export function NewChatScreen({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
+  // The root stack keeps this screen mounted under a pushed one; only the screen on show is active.
+  const isFocused = useIsFocused();
   const toast = useToast();
   const isCompact = useIsCompactFormFactor();
   const client = useHostRuntimeClient(serverId);
@@ -227,7 +230,7 @@ export function NewChatScreen({ serverId }: { serverId: string }) {
             agentId={NEW_CHAT_DRAFT_KEY}
             placeholder={t("newChat.placeholder")}
             serverId={serverId}
-            isPaneFocused={true}
+            isPaneFocused={isFocused}
             onSubmitMessage={handleSubmit}
             submitButtonAccessibilityLabel={t("newChat.send")}
             submitButtonTestID="new-chat-submit"

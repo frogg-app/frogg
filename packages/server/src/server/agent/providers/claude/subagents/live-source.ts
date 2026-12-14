@@ -16,7 +16,8 @@ import {
  *
  * Verified on the wire (Claude Code 2.1.220, Frogg's own query options):
  *
- *   task_started       task_id, tool_use_id, description, subagent_type, task_type
+ *   task_started       task_id, tool_use_id, description, subagent_type, task_type,
+ *                      parent_task_id (2.1.311, a job a subagent started itself)
  *   task_updated       task_id, patch.status, patch.is_backgrounded
  *   task_notification  task_id, tool_use_id, status
  *
@@ -25,7 +26,8 @@ import {
  * resuming it; later ids are aliases for the first id. The source also accumulates Claude's
  * presentation facts so the shared descriptor receives one complete provider-owned subtitle
  * rather than Claude fields.
- * Neither is a lifecycle state machine: status comes directly from task announcements.
+ * Neither is a lifecycle state machine: status comes directly from task announcements, with one
+ * correction: a subagent reported completed while a job it started still runs stays running.
  *
  * The table is session-scoped, because task ids are. It survives a turn ending — the one thing a
  * turn ending warrants is `cancelRunningForegroundTasks`, not forgetting the session.
@@ -39,6 +41,17 @@ interface TaskStartedMessage {
   task_type?: string;
   prompt?: string;
   skip_transcript?: boolean;
+  /**
+   * Set when the task was registered in the background (`run_in_background: true`, or a resumed
+   * subagent). Such a task never sends task_updated `is_backgrounded`, so this is its only signal.
+   */
+  is_backgrounded?: boolean;
+  /**
+   * The task that started this one, set when a subagent starts a task of its own (with
+   * `owned_by_subagent: true`). Verified on Claude Code 2.1.311 for a subagent's
+   * `run_in_background` Bash.
+   */
+  parent_task_id?: string;
 }
 
 /** Task-tool subagents. Backgrounded shell commands announce as `local_bash`. */
@@ -118,7 +131,7 @@ function readString(value: unknown): string | undefined {
  * The descriptor has no paused or pending state, and neither is terminal, so both read as
  * running. `killed` is a cancellation, not a failure — the child was stopped, it did not error.
  */
-function mapTaskStatus(status: string | undefined): ProviderSubagentStatus | undefined {
+export function mapTaskStatus(status: string | undefined): ProviderSubagentStatus | undefined {
   switch (status) {
     case "pending":
     case "running":
@@ -179,6 +192,23 @@ export class ClaudeTaskProtocolSource {
    * them, so a turn ending is not evidence that they stopped.
    */
   private readonly backgroundedIds = new Set<string>();
+  /** Running tasks a subagent started itself, by the owning subagent's task id. */
+  private readonly runningJobIdsByOwnerTaskId = new Map<string, Set<string>>();
+  /** Owning subagent task id, by the task id of a job it started. */
+  private readonly ownerTaskIdByJobId = new Map<string, string>();
+  /**
+   * Subagents Claude reported completed while a job they started was still running, by task id.
+   *
+   * Claude reports a subagent completed when its turn ends, even if it backgrounded a job and is
+   * waiting on it. When the job ends Claude resumes the subagent under the same task id, so the
+   * subagent is still working: it stays running until it completes with no job left.
+   */
+  private readonly heldCompletionTaskIds = new Set<string>();
+  /**
+   * Held subagents whose last job ended. Claude resumes them next; if a turn ends first, the
+   * held completion is reported then, so a subagent that is never resumed does not spin forever.
+   */
+  private readonly awaitingResumeTaskIds = new Set<string>();
   /** Last status emitted per subagent, so a redundant announcement is not re-broadcast. */
   private readonly lastStatusById = new Map<string, ProviderSubagentStatus>();
   /** Claude facts stay inside the provider boundary; clients receive one compact subtitle. */
@@ -237,6 +267,21 @@ export class ClaudeTaskProtocolSource {
     return subagentId !== undefined && this.declaredIds.has(subagentId);
   }
 
+  /** Whether a backgrounded subagent is still running; interrupting the turn would kill it. */
+  hasRunningBackgroundedTasks(): boolean {
+    for (const id of this.backgroundedIds) {
+      if (this.lastStatusById.get(id) === "running") return true;
+    }
+    return false;
+  }
+
+  /** Whether this subagent is backgrounded and still running, so it outlives the current turn. */
+  isRunningInBackground(subagentId: string): boolean {
+    return (
+      this.backgroundedIds.has(subagentId) && this.lastStatusById.get(subagentId) === "running"
+    );
+  }
+
   needsSyntheticParentToolCard(subagentId: string): boolean {
     return !this.idsWithExistingParentToolCard.has(subagentId);
   }
@@ -247,6 +292,7 @@ export class ClaudeTaskProtocolSource {
   }
 
   observe(message: SDKMessage): SubagentObservation[] {
+    if (message.type === "result") return this.releaseUnresumedSubagents();
     if (message.type !== "system") return [];
     switch (message.subtype) {
       case "task_started":
@@ -259,6 +305,54 @@ export class ClaudeTaskProtocolSource {
         return this.observeTaskProgress(message as unknown as TaskProgressMessage);
       default:
         return [];
+    }
+  }
+
+  /** A turn ended. Settle held subagents whose jobs ended and that Claude did not resume. */
+  private releaseUnresumedSubagents(): SubagentObservation[] {
+    const observations: SubagentObservation[] = [];
+    // Settling a nested subagent can leave the subagent that started it awaiting as well.
+    for (const taskId of this.awaitingResumeTaskIds) {
+      this.heldCompletionTaskIds.delete(taskId);
+      this.awaitingResumeTaskIds.delete(taskId);
+      observations.push(...this.observeStatus(taskId, "completed"));
+    }
+    return observations;
+  }
+
+  /** Record a task a subagent started itself, so the subagent is not reported finished early. */
+  private observeOwnedJobStarted(message: TaskStartedMessage): void {
+    const ownerTaskId = readString(message.parent_task_id);
+    if (!ownerTaskId || ownerTaskId === message.task_id) return;
+    if (!this.isDeclaredTask(ownerTaskId)) return;
+    this.ownerTaskIdByJobId.set(message.task_id, ownerTaskId);
+    const jobs = this.runningJobIdsByOwnerTaskId.get(ownerTaskId) ?? new Set<string>();
+    jobs.add(message.task_id);
+    this.runningJobIdsByOwnerTaskId.set(ownerTaskId, jobs);
+  }
+
+  /** A job ended. A held subagent with no job left is resumed by Claude next. */
+  private endOwnedJob(jobId: string): void {
+    const ownerTaskId = this.ownerTaskIdByJobId.get(jobId);
+    if (!ownerTaskId) return;
+    this.ownerTaskIdByJobId.delete(jobId);
+    const jobs = this.runningJobIdsByOwnerTaskId.get(ownerTaskId);
+    jobs?.delete(jobId);
+    if (jobs && jobs.size > 0) return;
+    this.runningJobIdsByOwnerTaskId.delete(ownerTaskId);
+    if (this.heldCompletionTaskIds.has(ownerTaskId)) this.awaitingResumeTaskIds.add(ownerTaskId);
+  }
+
+  private hasRunningJobs(taskId: string): boolean {
+    return (this.runningJobIdsByOwnerTaskId.get(taskId)?.size ?? 0) > 0;
+  }
+
+  /** The subagent is no longer held, whatever ended it. */
+  private forgetHold(id: string): void {
+    for (const [taskId, subagentId] of this.subagentIdByTaskId) {
+      if (subagentId !== id) continue;
+      this.heldCompletionTaskIds.delete(taskId);
+      this.awaitingResumeTaskIds.delete(taskId);
     }
   }
 
@@ -278,6 +372,10 @@ export class ClaudeTaskProtocolSource {
     this.idsWithExistingParentToolCard.clear();
     this.workflowSubagentIds.clear();
     this.backgroundedIds.clear();
+    this.runningJobIdsByOwnerTaskId.clear();
+    this.ownerTaskIdByJobId.clear();
+    this.heldCompletionTaskIds.clear();
+    this.awaitingResumeTaskIds.clear();
     this.lastStatusById.clear();
     this.presentationById.clear();
     this.lastSubtitleById.clear();
@@ -301,6 +399,7 @@ export class ClaudeTaskProtocolSource {
     for (const id of this.declaredIds) {
       if (this.backgroundedIds.has(id)) continue;
       if (this.lastStatusById.get(id) !== "running") continue;
+      this.forgetHold(id);
       this.lastStatusById.set(id, "canceled");
       observations.push({ kind: "status", id, status: "canceled" });
     }
@@ -312,16 +411,38 @@ export class ClaudeTaskProtocolSource {
     const observations: SubagentObservation[] = [];
     for (const id of this.declaredIds) {
       if (this.lastStatusById.get(id) !== "running") continue;
+      this.forgetHold(id);
       this.lastStatusById.set(id, "failed");
       observations.push({ kind: "status", id, status: "failed" });
     }
     return observations;
   }
 
+  /**
+   * Started in the background: it outlives the turn from the outset. Older CLIs omit the
+   * task_started field, so the Task call's own `run_in_background` input stands in for it.
+   */
+  private observeStartedInBackground(
+    message: TaskStartedMessage,
+    toolUseId: string,
+    subagentId: string,
+  ): void {
+    if (
+      message.is_backgrounded === true ||
+      (message.is_backgrounded === undefined &&
+        this.getToolInput(toolUseId)?.run_in_background === true)
+    ) {
+      this.backgroundedIds.add(subagentId);
+    } else if (message.is_backgrounded === false) {
+      this.backgroundedIds.delete(subagentId);
+    }
+  }
+
   private observeTaskStarted(message: TaskStartedMessage): SubagentObservation[] {
     // Recorded before the filter: what this proves is that the CLI announces its tasks, which is
     // true whether or not this particular one is a subagent.
     this.sawAnyTask = true;
+    if (message.skip_transcript !== true) this.observeOwnedJobStarted(message);
 
     const id = readString(message.tool_use_id);
     // skip_transcript marks ambient housekeeping the transcript should not show.
@@ -331,6 +452,13 @@ export class ClaudeTaskProtocolSource {
     const existingId = this.subagentIdByTaskId.get(message.task_id);
     if (existingId) {
       this.canonicalIdByToolUseId.set(id, existingId);
+      // A resume is announced like a start, and resumes run in the background, so it is read the
+      // same way. Skipping it here let the next interrupt cancel a resumed child that was still
+      // working.
+      this.observeStartedInBackground(message, id, existingId);
+      // Resumed, typically to hear that its job ended: it is working again, not held.
+      this.heldCompletionTaskIds.delete(message.task_id);
+      this.awaitingResumeTaskIds.delete(message.task_id);
       const observations: SubagentObservation[] = [];
       if (this.lastStatusById.get(existingId) !== "running") {
         this.lastStatusById.set(existingId, "running");
@@ -354,6 +482,7 @@ export class ClaudeTaskProtocolSource {
     this.canonicalIdByToolUseId.set(id, id);
     this.declaredIds.add(id);
     this.lastStatusById.set(id, "running");
+    this.observeStartedInBackground(message, id, id);
 
     // An explicit `name` on the Task call wins over the agent type, matching how replay titles the
     // same subagent. Without it a fan-out of five Explores reads as five identical rows.
@@ -495,13 +624,25 @@ export class ClaudeTaskProtocolSource {
    * `task_notification` also fires for the tasks deliberately filtered above, and it carries a
    * `tool_use_id`. Falling back to that id would readmit exactly what the filter rejected — as a
    * descriptor holding a status and no identity, which the track renders as a nameless row.
-   * A status without a declaration describes nothing, so it is dropped.
+   * A status without a declaration describes nothing, so it is dropped. The one thing read from
+   * an undeclared task's status is that it ended, which can let the subagent that started it end.
    */
   private observeStatus(taskId: string, rawStatus: string | undefined): SubagentObservation[] {
-    const id = this.subagentIdByTaskId.get(taskId);
-    if (!id) return [];
     const status = mapTaskStatus(rawStatus);
-    if (!status || this.lastStatusById.get(id) === status) return [];
+    if (!status) return [];
+    const id = this.subagentIdByTaskId.get(taskId);
+    if (status === "completed" && id && this.hasRunningJobs(taskId)) {
+      this.heldCompletionTaskIds.add(taskId);
+      return [];
+    }
+    // A job, or a nested subagent, that really ended no longer keeps its owner running.
+    if (status !== "running") {
+      this.endOwnedJob(taskId);
+      this.heldCompletionTaskIds.delete(taskId);
+      this.awaitingResumeTaskIds.delete(taskId);
+    }
+    if (!id) return [];
+    if (this.lastStatusById.get(id) === status) return [];
     this.lastStatusById.set(id, status);
     return [{ kind: "status", id, status }];
   }

@@ -128,6 +128,66 @@ describe("searchDirectoryEntries", () => {
     });
   });
 
+  it("returns what it found when the tree walk runs out of time instead of walking on", async () => {
+    // A zero budget stops after the first entry: a huge tree on a slow mount must not
+    // outlast the client's RPC timeout (feedback: @-mention timed out on an Unreal project).
+    const common = {
+      root: searchRoot,
+      query: "msgrndr",
+      pathFormat: "relative" as const,
+      includeFiles: true,
+      includeDirectories: true,
+    };
+    const entries = await searchDirectoryEntries({ ...common, timeBudgetMs: 0 });
+    const unbounded = await searchDirectoryEntries(common);
+
+    expect({ entries, unbounded }).toEqual({
+      entries: [],
+      unbounded: [{ path: "src/components/message-renderer.tsx", kind: "file" }],
+    });
+  });
+
+  it("walks from the folder a path query names instead of the whole tree", async () => {
+    // Feedback (@-mention on an Unreal project): drilling into Game/Source/ must not spend
+    // the scan budget on Engine/ and every other top-level folder first.
+    mkdirSync(path.join(searchRoot, "Engine", "Huge"), { recursive: true });
+    for (let index = 0; index < 20; index += 1) {
+      writeFileSync(path.join(searchRoot, "Engine", "Huge", `Noise${index}.h`), "");
+    }
+    mkdirSync(path.join(searchRoot, "Game", "Source", "UI"), { recursive: true });
+    writeFileSync(path.join(searchRoot, "Game", "Source", "UI", "MapWidget.h"), "");
+
+    const entries = await searchDirectoryEntries({
+      root: searchRoot,
+      query: "Game/Source/MapWid",
+      pathFormat: "relative",
+      includeFiles: true,
+      includeDirectories: false,
+      maxEntriesScanned: 3,
+    });
+
+    expect(entries).toEqual([{ path: "Game/Source/UI/MapWidget.h", kind: "file" }]);
+  });
+
+  it("skips Unreal build output and cache folders", async () => {
+    for (const folder of ["Intermediate", "Saved", "DerivedDataCache", "Binaries"]) {
+      mkdirSync(path.join(searchRoot, "Game", folder), { recursive: true });
+      writeFileSync(path.join(searchRoot, "Game", folder, "MapWidget.gen.h"), "");
+    }
+    mkdirSync(path.join(searchRoot, "Game", "Source"), { recursive: true });
+    writeFileSync(path.join(searchRoot, "Game", "Source", "MapWidget.h"), "");
+
+    const entries = await searchDirectoryEntries({
+      root: searchRoot,
+      query: "MapWidget",
+      pathFormat: "relative",
+      includeFiles: true,
+      includeDirectories: false,
+    });
+
+    expect(entries).toEqual([{ path: "Game/Source/MapWidget.h", kind: "file" }]);
+  });
+
   it("prunes directories ignored by Git and caches concurrent lookups", async () => {
     execFileSync("git", ["init", "-q"], { cwd: searchRoot });
     writeFileSync(path.join(searchRoot, ".gitignore"), "data/\n");

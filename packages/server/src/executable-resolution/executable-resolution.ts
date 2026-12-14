@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { execCommand } from "../utils/spawn.js";
 import { isWindowsCommandScript } from "../utils/windows-command.js";
+import { findManagedProviderExecutable } from "./managed-providers.js";
 import { windowsExecutableResolution } from "./windows.js";
 
 export { quoteWindowsArgument, quoteWindowsCommand } from "../utils/windows-command.js";
@@ -115,6 +116,15 @@ export async function findExecutable(
   const trimmed = name.trim();
   if (!trimmed) {
     return null;
+  }
+
+  // A provider CLI the daemon installed into its own prefix wins over PATH, so
+  // install, detection, launch and sign-in all resolve the same binary.
+  if (!hasPathSeparator(trimmed)) {
+    const managed = findManagedProviderExecutable(trimmed);
+    if (managed && (await probeExecutable(managed, probeTimeoutMs))) {
+      return managed;
+    }
   }
 
   if (process.platform === "win32") {

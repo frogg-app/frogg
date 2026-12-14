@@ -75,7 +75,7 @@ FROGG_HEALTH_TIMEOUT="${FROGG_HEALTH_TIMEOUT:-90}"
 for arg in "$@"; do
   case "${arg}" in
     --update) FROGG_UPDATE=1 ;;
-    *) printf '[frogg] error: unknown argument: %s\n' "${arg}" >&2; exit 1 ;;
+    *) printf '[%s] error: unknown argument: %s\n' "${BRAND_CLI}" "${arg}" >&2; exit 1 ;;
   esac
 done
 

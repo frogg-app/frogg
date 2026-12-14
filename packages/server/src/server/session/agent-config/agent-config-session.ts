@@ -4,7 +4,12 @@ import { getErrorMessage, getErrorMessageOr } from "@frogg/protocol/error-utils"
 import type { AgentConfigApply } from "@frogg/protocol/messages";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
-import type { CleanCutTarget } from "../../agent/clean-cut.js";
+import {
+  CleanCutError,
+  type CleanCutFailure,
+  type CleanCutSummariser,
+  type CleanCutTarget,
+} from "../../agent/clean-cut.js";
 import type { CleanCutSubagentResult } from "../../agent/clean-cut-subagents.js";
 
 /**
@@ -49,7 +54,7 @@ export interface AgentConfigOperations {
   cleanCut(
     agentId: string,
     target: CleanCutTarget,
-    options: { includeSubagents: boolean },
+    options: { includeSubagents: boolean; summariser?: CleanCutSummariser },
   ): Promise<CleanCutSubagentResult[] | undefined>;
 }
 
@@ -192,6 +197,8 @@ export class AgentConfigSession {
     const { agentId, provider, providerAccountId, model, thinkingOptionId, requestId } = msg;
     const includeSubagents = msg.includeSubagents ?? true;
     let subagents: CleanCutSubagentResult[] | undefined;
+    let failure: CleanCutFailure | undefined;
+    const summariser = msg.summariser;
     const target: CleanCutTarget = {
       ...(provider !== undefined ? { provider } : {}),
       ...(providerAccountId !== undefined ? { providerAccountId } : {}),
@@ -205,14 +212,28 @@ export class AgentConfigSession {
       logFields: { agentId, requestId, target, includeSubagents },
       failureText: "Failed to make a clean cut",
       run: async () => {
-        subagents = await this.operations.cleanCut(agentId, target, { includeSubagents });
+        try {
+          subagents = await this.operations.cleanCut(agentId, target, {
+            includeSubagents,
+            ...(summariser ? { summariser } : {}),
+          });
+        } catch (error) {
+          if (error instanceof CleanCutError) failure = error.failure;
+          throw error;
+        }
         return undefined;
       },
-      emitResponse: (payload) =>
-        this.host.emit({
-          type: "agent.clean_cut.response",
-          payload: payload.accepted && subagents ? { ...payload, subagents } : payload,
-        }),
+      emitResponse: (payload) => {
+        let response: typeof payload & {
+          subagents?: CleanCutSubagentResult[];
+          failure?: CleanCutFailure;
+        } = payload;
+        if (payload.accepted && subagents) response = { ...payload, subagents };
+        else if (!payload.accepted && failure) {
+          response = { ...payload, error: failure.message, failure };
+        }
+        this.host.emit({ type: "agent.clean_cut.response", payload: response });
+      },
     });
   }
 

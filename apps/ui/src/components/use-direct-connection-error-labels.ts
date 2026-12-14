@@ -17,6 +17,7 @@ export function useDirectConnectionErrorLabels(): DirectConnectionErrorLabels {
       hostUnreachable: t("pairing.direct.errors.hostUnreachable"),
       tlsError: t("pairing.direct.errors.tlsError"),
       unableToConnect: t("pairing.direct.errors.unableToConnect"),
+      passwordRequiredLocal: t("pairing.direct.errors.passwordRequiredLocal"),
     }),
     [t],
   );

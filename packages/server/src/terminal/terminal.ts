@@ -1,3 +1,4 @@
+import { brand } from "@frogg/branding";
 import * as pty from "node-pty";
 import xterm, { type Terminal as TerminalType } from "@xterm/headless";
 import { randomUUID } from "crypto";
@@ -6,7 +7,7 @@ import { tmpdir, userInfo } from "node:os";
 import { basename, delimiter, dirname, extname, join, resolve as resolvePath } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { createExternalProcessEnv } from "../server/frogg-env.js";
+import { createExternalProcessEnv, withBrandEnvAliases } from "../server/frogg-env.js";
 import { writePrivateFileAtomicSync } from "../server/private-files.js";
 import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import type { TerminalCell, TerminalState } from "@frogg/protocol/messages";
@@ -461,7 +462,8 @@ function resolveFroggCliShim(binDir: string): string | null {
 }
 
 function froggCliShimNames(): string[] {
-  return process.platform === "win32" ? ["frogg.cmd", "frogg.exe", "frogg"] : ["frogg"];
+  const name = brand.cliName;
+  return process.platform === "win32" ? [`${name}.cmd`, `${name}.exe`, name] : [name];
 }
 
 function resolveZshShellIntegrationRuntimeDir(): string {
@@ -528,7 +530,7 @@ function injectFroggHookCli(
 
   return {
     ...env,
-    FROGG_HOOK_CLI: resolvePath(resolveExternalProcessPath(cliPath)),
+    ...withBrandEnvAliases({ FROGG_HOOK_CLI: resolvePath(resolveExternalProcessPath(cliPath)) }),
   };
 }
 
@@ -951,8 +953,7 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
       shell: spawnCommand,
       env: {
         ...env,
-        ...activityEnv,
-        FROGG_WORKSPACE_ID: workspaceId,
+        ...withBrandEnvAliases({ ...activityEnv, FROGG_WORKSPACE_ID: workspaceId }),
       },
     }),
   });

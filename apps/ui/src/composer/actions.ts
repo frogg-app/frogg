@@ -50,6 +50,7 @@ export interface ComposerSendClient {
     options: {
       messageId: string;
       activeTurnBehavior?: ActiveTurnBehavior;
+      whenSteerRefused?: "wait" | "reject";
       images: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
     },
@@ -168,6 +169,70 @@ export function cancelComposerAgent(input: CancelComposerAgentInput): Promise<vo
   }
 }
 
+export interface ReturnedQueuedComposerDraft {
+  /** The full prompt-box text: queued messages in order, then the existing draft. */
+  text: string;
+  /** User attachments from the queued messages, to append to the draft's own. */
+  attachments: UserComposerAttachment[];
+}
+
+/**
+ * Empties an agent's queue and folds its messages back into the prompt box.
+ * Queued texts come first, in the order they were queued (they were written
+ * before the current draft), separated by blank lines; the draft text is kept
+ * at the end rather than overwritten.
+ */
+export function returnQueuedComposerMessagesToDraft(input: {
+  agentId: string;
+  queue: QueueWriter;
+  draftText: string;
+}): ReturnedQueuedComposerDraft | null {
+  const items = input.queue.read(input.agentId);
+  if (items.length === 0) return null;
+  input.queue.write((prev) => {
+    const next = new Map(prev);
+    next.set(input.agentId, []);
+    return next;
+  });
+  const text = [...items.map((item) => item.text.trim()), input.draftText.trim()]
+    .filter((part) => part.length > 0)
+    .join("\n\n");
+  return {
+    text,
+    attachments: items.flatMap((item) => userAttachmentsOnly(item.attachments)),
+  };
+}
+
+export interface StopComposerAgentInput extends CancelComposerAgentInput {
+  queue: QueueWriter;
+  draftText: string;
+}
+
+export interface StopComposerAgentResult {
+  cancellation: Promise<void>;
+  returnedDraft: ReturnedQueuedComposerDraft | null;
+}
+
+/**
+ * Stop stops everything: besides cancelling the run, it takes this client's
+ * queued messages for the agent out of the queue, so the stop does not start a
+ * new turn with them. They come back as prompt-box text for the user to resend.
+ * The queue is emptied rather than the drain suppressed, so nothing is left to
+ * undo: a later send that queues drains on the next natural stop as usual.
+ */
+export function stopComposerAgent(input: StopComposerAgentInput): StopComposerAgentResult | null {
+  const cancellation = cancelComposerAgent(input);
+  if (!cancellation) return null;
+  return {
+    cancellation,
+    returnedDraft: returnQueuedComposerMessagesToDraft({
+      agentId: input.agentId,
+      queue: input.queue,
+      draftText: input.draftText,
+    }),
+  };
+}
+
 export interface DispatchComposerAgentMessageInput {
   client: ComposerSendClient;
   agentId: string;
@@ -180,11 +245,24 @@ export interface DispatchComposerAgentMessageInput {
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
   activeTurnId?: string;
+  /**
+   * With a steer, where a message the running turn cannot take goes (a slash command, or the
+   * agent is compacting). It is queued, to be sent when the turn ends, rather than interrupting
+   * the turn. Without it the refusal is thrown.
+   */
+  queueOnSteerRefused?: QueueWriter;
+}
+
+/** `queued`: the turn could not take the steer, so the message waits in the queue. */
+export type DispatchComposerAgentMessageResult = "sent" | "queued";
+
+function isSteerRefusedError(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === "steer_refused";
 }
 
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
-): Promise<void> {
+): Promise<DispatchComposerAgentMessageResult> {
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
@@ -205,12 +283,24 @@ export async function dispatchComposerAgentMessage(
     await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
+      // A steer never falls back to interrupting; a refusal comes back so it can be queued.
+      ...(input.activeTurnBehavior === "steer" ? { whenSteerRefused: "reject" as const } : {}),
       images: imagesData ?? [],
       attachments: wirePayload.attachments,
     });
     input.submission.accept(input.agentId, clientMessageId);
+    return "sent";
   } catch (error) {
     input.submission.reject(input.agentId, clientMessageId);
+    if (input.queueOnSteerRefused && isSteerRefusedError(error)) {
+      queueComposerMessage({
+        agentId: input.agentId,
+        text: input.text,
+        attachments: input.attachments,
+        queue: input.queueOnSteerRefused,
+      });
+      return "queued";
+    }
     throw error;
   }
 }

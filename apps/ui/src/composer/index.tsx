@@ -1,4 +1,5 @@
 import { AttachmentSizeError, MAX_FILE_SIZE_BYTES } from "@/attachments/file-size";
+import { releaseRemovedDraftUpload } from "@/uploads/draft-upload-sync";
 import { useCompanionStore } from "@/companion/store";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { CONNECTION_NOTICE_SHOW_DELAY_MS } from "@/components/connection-notice-model";
@@ -64,7 +65,6 @@ import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
 import { encodeImages } from "@/utils/encode-images";
 import { focusWithRetries } from "@/utils/web-focus";
 import {
-  cancelComposerAgent,
   dispatchComposerAgentMessage,
   editQueuedComposerMessage,
   findForgeItemByOption,
@@ -74,6 +74,7 @@ import {
   queueComposerMessage,
   removeComposerAttachmentAtIndex,
   sendQueuedComposerMessageNow,
+  stopComposerAgent,
   toggleForgeAttachmentFromPicker,
   uploadFileAttachments,
   type AttachmentPersister,
@@ -99,8 +100,10 @@ import {
   persistAttachmentFromDataUrl,
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
-import type { AgentUsage } from "@frogg/protocol/agent-types";
+import type { AgentUsage, AgentUsageTotals } from "@frogg/protocol/agent-types";
+import { sessionFiguresOf, type SessionFigures } from "@/usage-meter/session-figures";
 import { resolveStaleContextWarning, type StaleContextWarning } from "@/composer/stale-context";
+import { isShellEscapeDraft, ShellEscapeNotice } from "@/composer/shell-escape-notice";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useCleanCut } from "@/composer/clean-cut";
 import { useComposerPresenceWarning } from "@/presence/composer-presence";
@@ -123,6 +126,8 @@ import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
+import { PluginComposerActionsButton } from "@/plugins/composer-actions-button";
+import { registerComposerTarget } from "@/plugins/composer-target";
 import { useAppSettings } from "@/hooks/use-settings";
 import { RenderProfile } from "@/utils/render-profiler";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
@@ -155,6 +160,8 @@ import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import { appendQuoteBlock } from "@/composer/quote/text";
+import { useQuoteReplyListener } from "@/composer/quote/reply-bus";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -164,6 +171,7 @@ import {
   resolveWorkspaceFileDrop,
   type WorkspaceFileDragPayload,
 } from "@/attachments/workspace-file-drag";
+import { queuedMessagePreview } from "./queued-message-preview";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -270,13 +278,16 @@ function buildRealtimeVoiceButtonStyle(
   );
 }
 
-/** The usage figures the composer reads, flattened out of the agent's last turn. */
-function selectAgentUsage(agent: { lastUsage?: AgentUsage } | null) {
+/** The usage figures the composer reads: the context from the last turn, spend for the session. */
+function selectAgentUsage(
+  agent: { lastUsage?: AgentUsage; usageTotals?: AgentUsageTotals } | null,
+) {
   const usage = agent?.lastUsage;
   return {
     contextWindowMaxTokens: usage?.contextWindowMaxTokens ?? null,
     contextWindowUsedTokens: usage?.contextWindowUsedTokens ?? null,
-    totalCostUsd: usage?.totalCostUsd ?? null,
+    lastUsage: usage ?? null,
+    usageTotals: agent?.usageTotals ?? null,
   };
 }
 
@@ -350,7 +361,7 @@ function useStaleContextWarning(
 function renderContextWindowMeter(
   contextWindowMaxTokens: number | null,
   contextWindowUsedTokens: number | null,
-  totalCostUsd: number | null,
+  sessionFigures: SessionFigures,
   showPercentage: boolean,
   serverId: string,
   provider: string | null,
@@ -367,7 +378,7 @@ function renderContextWindowMeter(
     <ContextWindowMeter
       maxTokens={contextWindowMaxTokens}
       usedTokens={contextWindowUsedTokens}
-      totalCostUsd={totalCostUsd}
+      sessionFigures={sessionFigures}
       showPercentage={showPercentage}
       serverId={serverId}
       provider={provider}
@@ -389,6 +400,7 @@ function resolveContextWindowPlacement(
     provider: string | null;
     providerAccountId: string | null | undefined;
     agentId: string | null;
+    costUsd: number | null;
   },
 ): ReactNode {
   if (!reserveSlot) return null;
@@ -398,6 +410,7 @@ function resolveContextWindowPlacement(
       provider={cluster.provider}
       providerAccountId={cluster.providerAccountId}
       agentId={cluster.agentId}
+      costUsd={cluster.costUsd}
     >
       {meter}
     </ComposerUsageCluster>
@@ -454,18 +467,24 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
     handleRemoveAttachment,
     labels,
   } = args;
-  if (selectedAttachments.length === 0) return null;
+  // Indices stay those of `selectedAttachments`: removal is index-based.
+  const hasVisibleAttachment = selectedAttachments.some(
+    (attachment) => !composerWorkspaceAttachment.isHiddenPill(attachment),
+  );
+  if (!hasVisibleAttachment) return null;
   return (
     <View style={styles.attachmentTray} testID="composer-attachment-tray">
       {selectedAttachments.map((attachment, index) =>
-        renderComposerAttachmentPill({
-          attachment,
-          index,
-          disabled: isComposerLocked,
-          onOpen: handleOpenAttachment,
-          onRemove: handleRemoveAttachment,
-          labels,
-        }),
+        composerWorkspaceAttachment.isHiddenPill(attachment)
+          ? null
+          : renderComposerAttachmentPill({
+              attachment,
+              index,
+              disabled: isComposerLocked,
+              onOpen: handleOpenAttachment,
+              onRemove: handleRemoveAttachment,
+              labels,
+            }),
       )}
     </View>
   );
@@ -746,7 +765,7 @@ function QueuedMessageRow({
   return (
     <View style={styles.queueItem}>
       <Text style={styles.queueText} numberOfLines={2} ellipsizeMode="tail">
-        {item.text}
+        {queuedMessagePreview(item.text)}
       </Text>
       <View style={styles.queueActions}>
         <Pressable
@@ -1320,6 +1339,20 @@ function ComposerContentImpl({
   });
   const setSelectedAttachments = onChangeAttachments;
   const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
+  // COMPAT(agentShellEscape): added in v1.6.15.
+  const supportsShellEscape = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.agentShellEscape === true,
+  );
+  const shellEscapeNotice = useMemo(
+    () =>
+      supportsShellEscape &&
+      inputMode === "chat" &&
+      cwd.trim().length > 0 &&
+      isShellEscapeDraft(userInput, selectedAttachments.length) ? (
+        <ShellEscapeNotice cwd={cwd} />
+      ) : null,
+    [cwd, inputMode, selectedAttachments.length, supportsShellEscape, userInput],
+  );
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
   );
@@ -1363,6 +1396,29 @@ function ComposerContentImpl({
     },
     [onChangeText],
   );
+
+  // ctx.composer.insertText from plugins lands in the composer of the focused pane.
+  const { isActiveComposer } = useComposerKeyboardScope();
+  const pluginInsertStateRef = useRef({ value: userInput, cursor: cursorIndex });
+  pluginInsertStateRef.current = { value: userInput, cursor: cursorIndex };
+  useEffect(() => {
+    if (!isActiveComposer) return;
+    return registerComposerTarget({
+      insert: (text) => {
+        const { value: current, cursor } = pluginInsertStateRef.current;
+        const at = Math.min(Math.max(cursor, 0), current.length);
+        const end = at + text.length;
+        replaceUserInput(current.slice(0, at) + text + current.slice(at), { start: end, end });
+      },
+    });
+  }, [isActiveComposer, replaceUserInput]);
+  useQuoteReplyListener(serverId, agentId, (markdown) => {
+    const current = messageInputRef.current?.getInputSnapshot().text ?? userInput;
+    const edit = appendQuoteBlock(current, markdown);
+    if (!edit) return;
+    replaceUserInput(edit.text, edit.selection);
+    messageInputRef.current?.focus();
+  });
 
   const runClientSlashCommand = useCallback(
     (command: ClientSlashCommand): boolean => {
@@ -1521,6 +1577,12 @@ function ComposerContentImpl({
     agentIdRef.current = agentId;
   }, [agentId]);
 
+  // Read at Stop without re-creating the Stop handler on every keystroke.
+  const userInputRef = useRef(userInput);
+  useEffect(() => {
+    userInputRef.current = userInput;
+  }, [userInput]);
+
   useEffect(() => {
     sendAgentMessageRef.current = async (
       targetAgentId: string,
@@ -1542,6 +1604,11 @@ function ComposerContentImpl({
         encodeImages,
         submission: createMessageSubmissionWriter(serverId),
         activeTurnBehavior,
+        queueOnSteerRefused: {
+          read: (id) =>
+            useSessionStore.getState().sessions[serverId]?.queuedMessages?.get(id) ?? [],
+          write: (updater) => useSessionStore.getState().setQueuedMessages(serverId, updater),
+        },
         activeTurnId:
           activeTurnBehavior === "steer"
             ? (useSessionStore.getState().sessions[serverId]?.agents.get(targetAgentId)?.activeTurn
@@ -1838,6 +1905,10 @@ function ComposerContentImpl({
   const handleRemoveAttachment = useCallback(
     (index: number) => {
       forgeAutoAttach.markForgeAttachmentRemoved(selectedAttachments[index]);
+      const removed = selectedAttachments[index];
+      if (removed?.kind === "file") {
+        releaseRemovedDraftUpload(serverId, removed.attachment.id);
+      }
       const didRemoveWorkspaceAttachment = removeAttachment({
         selectedAttachments,
         index,
@@ -1853,7 +1924,7 @@ function ComposerContentImpl({
         }),
       );
     },
-    [forgeAutoAttach, removeAttachment, selectedAttachments, setSelectedAttachments],
+    [forgeAutoAttach, removeAttachment, selectedAttachments, serverId, setSelectedAttachments],
   );
 
   const handleOpenAttachment = useCallback(
@@ -1872,16 +1943,26 @@ function ComposerContentImpl({
 
   const handleCancelAgent = useCallback(() => {
     const targetAgentId = agentIdRef.current;
-    const cancellation = cancelComposerAgent({
+    const stop = stopComposerAgent({
       client,
       agentId: targetAgentId,
       isAgentRunning,
       isCancellingAgent,
       isConnected,
+      queue: queueWriter,
+      draftText: messageInputRef.current?.getInputSnapshot().text ?? userInputRef.current,
     });
-    if (!cancellation) return;
+    if (!stop) return;
+    // Messages queued here are not sent by the stop; they return to the prompt box.
+    const { returnedDraft } = stop;
+    if (returnedDraft) {
+      replaceUserInput(returnedDraft.text);
+      if (returnedDraft.attachments.length > 0) {
+        setSelectedAttachments((prev) => [...prev, ...returnedDraft.attachments]);
+      }
+    }
     const requestId = beginAgentCancellation(serverId, targetAgentId);
-    void cancellation
+    void stop.cancellation
       .catch((error) => {
         const message = resolveErrorMessage(error);
         if (message && message.trim().length > 0) {
@@ -1898,7 +1979,10 @@ function ComposerContentImpl({
     isAgentRunning,
     isCancellingAgent,
     isConnected,
+    queueWriter,
+    replaceUserInput,
     serverId,
+    setSelectedAttachments,
     settleAgentCancellation,
   ]);
 
@@ -2053,12 +2137,16 @@ function ComposerContentImpl({
   // than the toolbar's icon size — the three rings have to match.
   const contextWindowMeterGlyphSize = COMPOSER_METER_RING_SIZE;
 
+  const sessionFigures = useMemo(
+    () => sessionFiguresOf(agentState.lastUsage, agentState.usageTotals),
+    [agentState.lastUsage, agentState.usageTotals],
+  );
   const contextWindowMeter = useMemo(
     () =>
       renderContextWindowMeter(
         contextWindowMaxTokens,
         contextWindowUsedTokens,
-        agentState.totalCostUsd,
+        sessionFigures,
         false,
         serverId,
         agentState.provider,
@@ -2070,7 +2158,7 @@ function ComposerContentImpl({
     [
       contextWindowMaxTokens,
       contextWindowUsedTokens,
-      agentState.totalCostUsd,
+      sessionFigures,
       serverId,
       agentState.provider,
       agentState.providerAccountId,
@@ -2086,6 +2174,7 @@ function ComposerContentImpl({
           provider: agentState.provider,
           providerAccountId: agentState.providerAccountId,
           agentId,
+          costUsd: sessionFigures.costUsd,
         })}
         {hasAgent && agentId ? (
           <ComposerAutoResumeButton serverId={serverId} agentId={agentId} />
@@ -2093,13 +2182,20 @@ function ComposerContentImpl({
         {mode.showAgentControls ? (
           <ComposerVoiceAlertsToggle serverId={serverId} workspaceId={workspaceId} />
         ) : null}
+        <PluginComposerActionsButton
+          serverId={serverId}
+          agentId={hasAgent && agentId ? agentId : null}
+          cwd={cwd || null}
+        />
       </>
     ),
     [
       agentId,
+      cwd,
       agentState.provider,
       agentState.providerAccountId,
       contextWindowMeter,
+      sessionFigures.costUsd,
       hasAgent,
       mode.showAgentControls,
       serverId,
@@ -2470,6 +2566,7 @@ function ComposerContentImpl({
                   cleanCutReady={cleanCut.ready}
                   presenceWarning={presenceWarning}
                   presenceSlot={presenceSlot}
+                  noticeSlot={shellEscapeNotice}
                   attachmentSlot={attachmentTray}
                   inputMode={inputMode}
                   readOnly={readOnly}

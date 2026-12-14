@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const ar: TranslationResources = {
   devBar: {
-    title: "بناء التطوير",
-    launch: "تشغيل بناء التطوير",
-    launching: "جارٍ تشغيل بناء التطوير…",
-    launchHint: "يشغّل خادم هذه الشجرة وتطبيق الويب الخاص بها على منافذ خاصة بهما",
     others: "أبنية تطوير أخرى",
     openNamed: "فتح {{name}}",
     stopNamed: "إيقاف {{name}}",
@@ -19,6 +15,9 @@ export const ar: TranslationResources = {
     restartWeb: "إعادة التشغيل مع مسح الذاكرة المؤقتة",
     openWeb: "فتح",
     stop: "إيقاف بناء التطوير",
+    startIn: "التشغيل في {{name}}",
+    noCheckouts:
+      "لا توجد نسخة من مصدر {{brandName}} على هذا المضيف. أضف المستودع كمشروع لتشغيله هنا.",
     lastError: "فشلت آخر إعادة بناء: {{error}}",
     behindMain_one: "إيداعات متأخرة عن main: {{count}}",
     behindMain_other: "إيداعات متأخرة عن main: {{count}}",
@@ -27,6 +26,7 @@ export const ar: TranslationResources = {
       stale: "قديم",
       busy: "جارٍ إعادة البناء…",
       starting: "جارٍ البدء…",
+      stopped: "متوقف",
     },
   },
   releaseStreams: {
@@ -147,6 +147,12 @@ export const ar: TranslationResources = {
     addLogToChat: "أضف إلى المحادثة",
     addingLogToChat: "جارٍ تنزيل السجل…",
     addLogToChatFailed: "تعذّر إرفاق السجل: {{message}}",
+    viewLog: "عرض السجل",
+    hideLog: "إخفاء السجل",
+    loadingLog: "جارٍ تحميل السجل…",
+    logEmpty: "لا يوجد إخراج بعد",
+    logTruncated: "يُعرض آخر جزء من سجل أطول",
+    logFailed: "تعذّر تحميل السجل: {{message}}",
     unsupportedTitle: "حدّث البرنامج الخفي",
     unsupportedDescription: "البرنامج الخفي على هذا المضيف قديم جدًا لعرض تشغيلات CI.",
     errorTitle: "تعذّر تحميل CI",
@@ -170,6 +176,7 @@ export const ar: TranslationResources = {
     provider: {
       githubActions: "GitHub Actions",
       jenkins: "Jenkins",
+      local: "محلي",
       other: "CI",
     },
     status: {
@@ -185,37 +192,50 @@ export const ar: TranslationResources = {
   },
   projectImport: projectImportCopies["ar"],
   plugins: pluginsCopies["ar"],
+  addProject: {
+    methods: {
+      localDirectory: {
+        label: "دليل محلي",
+        description: "تصفح دليلًا على {{host}}",
+      },
+      systemPicker: {
+        label: "منتقي المجلدات في النظام",
+        description: "اختر دليلًا باستخدام مربع حوار النظام",
+      },
+      clone: {
+        label: "استنساخ مستودع",
+        description: "ابحث في المستودعات المتاحة لحساب GitHub الخاص بك",
+        manualDescription: "أدخل عنوان URL لـ GitHub أو owner/repo",
+        updateHost: "حدّث هذا المضيف لاستنساخ مستودعات GitHub",
+      },
+    },
+  },
   directoryBrowser: {
     pathLabel: "المجلد الحالي",
     pathPlaceholder: "اكتب مسارًا أو الصقه ثم اضغط Enter",
+    choose: "استخدام هذا المجلد",
+    parent: "الانتقال إلى المجلد الأب",
+    navigatePath: "الانتقال إلى {{path}}",
+    empty: "لا توجد مجلدات فرعية",
+    placeholder: "صفِّ المجلدات أو اكتب مسارًا...",
+    failed: "تعذر عرض محتويات هذا المجلد",
+    cloneHere: "استنساخ هنا",
+    cloneInto: "يُستنسخ في {{path}}",
+    newFolder: "مجلد جديد",
+    newFolderPlaceholder: "اسم المجلد",
+    newFolderInvalid: "أدخل اسم مجلد",
+    newFolderFailed: "تعذّر إنشاء المجلد",
+    newFolderUpdateHost: "حدّث {{host}} لإنشاء مجلدات هنا",
+    create: "إنشاء",
+    useHint: "استخدام الدليل",
+    openHint: "فتح المجلد",
+
+    places: { home: "المنزل", projects: "المشاريع", root: "الحاسوب" },
+    placesHeading: "الأماكن",
+    locationsHeading: "مواقع المشاريع",
+    adds: "يضيف {{path}}",
+    search: "ابحث في المجلدات",
     editPath: "تعديل المسار",
-    up: "مستوى واحد لأعلى",
-    refresh: "تحديث",
-    showHidden: "إظهار العناصر المخفية",
-    hideHidden: "إخفاء العناصر المخفية",
-    filterPlaceholder: "صفِّ هذا المجلد أو اكتب مسارًا…",
-    choose: "اختيار هذا المجلد",
-    empty: "هذا المجلد فارغ",
-    noMatches: "لا شيء يطابق “{{filter}}”",
-    failed: "تعذّر فتح هذا المجلد",
-    goTo: "الانتقال إلى {{path}}",
-    nameLabel: "اسم المجلد الجديد",
-    namePlaceholder: "اسم المجلد",
-    createHere: "إنشاء هنا",
-    createPreview: "سيتم إنشاء {{path}}",
-    nameEmpty: "أدخل اسم مجلد",
-    nameInvalid: "لا يمكن أن يحتوي اسم المجلد على شرطات مائلة أو أن يكون . أو ..",
-    hintNavigate: "تنقّل",
-    hintOpen: "فتح",
-    hintUp: "لأعلى",
-    hintSelect: "اختيار",
-    hintCreate: "إنشاء",
-    selectTitle: "اختر مجلد المشروع",
-    createTitle: "أنشئ مجلد المشروع",
-    opening: "جارٍ إضافة المشروع…",
-    creating: "جارٍ إنشاء المجلد…",
-    folder: "مجلد",
-    file: "ملف",
   },
   common: {
     back: "خلف",
@@ -325,8 +345,24 @@ export const ar: TranslationResources = {
       warning: "انتهت صلاحية التخزين المؤقت: الإرسال يعيد احتساب {{tokens}} من رموز الإدخال",
       warningUnknown: "انتهت صلاحية التخزين المؤقت: الإرسال يعيد إرسال المحادثة كاملة",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "أمر صدفة: يُنفَّذ في {{cwd}}، ويُرسَل الناتج إلى الوكيل مع رسالتك التالية",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
+      failure: {
+        title: "فشل القطع النظيف",
+        authExpired:
+          "انتهت صلاحية تسجيل دخول {{account}} على {{provider}}. سجّل الدخول إلى هذا الحساب مجددًا أو اكتب الملخص بحساب آخر.",
+        usageLimit:
+          "بلغ {{account}} على {{provider}} حد الاستخدام. اكتب الملخص بحساب آخر أو حاول لاحقًا.",
+        openAccounts: "فتح إعدادات الحسابات",
+        summariserLabel: "كتابة الملخص باستخدام",
+        summariserPlaceholder: "اختر حسابًا",
+        noAlternatives: "لا يوجد حساب آخر مسجّل الدخول يمكنه كتابة الملخص.",
+        retry: "إعادة المحاولة",
+      },
       action: "قطع نظيف",
       pending: "جارٍ التلخيص...",
       progress: "جارٍ تلخيص المحادثة، {{seconds}} ث",
@@ -496,6 +532,18 @@ export const ar: TranslationResources = {
     },
   },
   agentStream: {
+    find: {
+      placeholder: "البحث في الجلسة",
+      searching: "جارٍ البحث…",
+      disconnected: "المضيف غير متصل",
+      failed: "فشل البحث: {{message}}",
+      noResults: "لا توجد نتائج مطابقة",
+      position: "{{current}} من {{total}}",
+      previous: "النتيجة السابقة",
+      next: "النتيجة التالية",
+      close: "إغلاق البحث",
+      jumpFailed: "تعذّر عرض هذه النتيجة",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       title: "قطع نظيف: محادثة جديدة",
@@ -508,11 +556,39 @@ export const ar: TranslationResources = {
       cost: "تكلفة الملخص {{input}} إدخال، {{output}} إخراج",
       costWithUsd: "تكلفة الملخص {{input}} إدخال، {{output}} إخراج ({{usd}})",
       fromContext: "استبدل {{tokens}} من السياق",
+      fromContextCold: "استبدل {{tokens}} من السياق (انتهت صلاحية ذاكرة التخزين المؤقت)",
+      fromContextWarm: "استبدل {{tokens}} من السياق (ذاكرة التخزين المؤقت سارية)",
+      continuationCost: "المتابعة على {{model}}: ~{{warm}} مع ذاكرة مؤقتة سارية / ~{{cold}} بدونها",
+      cutCost: "القطع: {{usd}} للملخص ({{model}})",
+      cutCostNoModel: "القطع: {{usd}} للملخص",
+      cutPreamble: "+ {{usd}} للقراءة الأولى ({{model}})",
+      compact: "سياق {{tokens}} · المتابعة ~{{continue}} مقابل القطع {{cut}}",
+      compactNoCost: "استُبدل {{tokens}} من السياق",
+      details: "التفاصيل",
+      copyTranscript: "نسخ مسار النص الكامل",
+      transcriptCopied: "تم نسخ مسار النص الكامل",
     },
     empty: "ابدأ الدردشة مع هذا الوكيل...",
     scrollToBottom: "قم بالتمرير إلى الأسفل",
+    quoteReply: {
+      startSideChat: "بدء محادثة جانبية",
+      sideChatFailed: "تعذر فتح محادثة جانبية",
+      button: "رد",
+      accessibilityLabel: "الرد مع اقتباس النص المحدد",
+    },
+    contextMenu: {
+      copyAsMarkdown: "نسخ بتنسيق Markdown",
+    },
     historyLoadFailed: "تعذر تحميل سجل الوكيل",
     messageCapped: "تم اقتطاع هذه الرسالة ({{bytes}} بايت).",
+    agentMessage: {
+      header: "رسالة من",
+      unknownSender: "جلسة أخرى",
+      expand: "عرض الرسالة كاملة",
+      collapse: "طي الرسالة",
+      from: "رسالة من {{title}} ({{id}})",
+      fromUnnamed: "رسالة من الوكيل {{id}}",
+    },
     permission: {
       plan: "يخطط",
       required: "الإذن مطلوب",
@@ -548,11 +624,31 @@ export const ar: TranslationResources = {
       lost: "انقطع الاتصال بـ{{serverLabel}}",
       reconnecting: "جارٍ إعادة الاتصال · غير متصل منذ {{duration}}",
       reconnected: "تمت إعادة الاتصال بـ{{serverLabel}}",
+      notPaired: "غير مقترن بـ{{serverLabel}}",
+      openHostSettingsHint: "يفتح إعدادات هذا المضيف",
+      pairAgain: "رفض الخادم هذا التطبيق. أعد الإقران من إعدادات هذا المضيف.",
       composerOffline: "الخادم غير متصل. يمكنك الإرسال بعد إعادة الاتصال.",
     },
     archived: {
       callout: "تمت أرشفة هذا الوكيل",
       unarchive: "إلغاء الأرشفة",
+    },
+  },
+  archive: {
+    title: "الأرشيف",
+    chats: {
+      title: "المحادثات",
+      searchPlaceholder: "البحث في المحادثات المؤرشفة",
+      empty: "لا توجد محادثات مؤرشفة بعد",
+      noMatches: "لا توجد محادثات مؤرشفة مطابقة",
+      loadFailed: "تعذّر تحميل المحادثات المؤرشفة: {{error}}",
+      unsupported: "لا يستطيع خادم هذا المضيف تصفح المحادثات المؤرشفة بعد. حدّثه لاستخدام الأرشيف.",
+      untitled: "محادثة بلا عنوان",
+      back: "العودة إلى المحادثات المؤرشفة",
+      readOnly: "مؤرشفة · للقراءة فقط",
+      you: "أنت",
+      assistant: "المساعد",
+      open: "المحادثات المؤرشفة",
     },
   },
   sessions: {
@@ -595,9 +691,15 @@ export const ar: TranslationResources = {
       hostOffline: "Host غير متصل",
       runningAgent: "هذا الوكيل لا يزال قيد التشغيل. ستؤدي أرشفته إلى إيقاف الوكيل.",
       archive: "أرشيف",
+      archivedAgent: "محادثة مؤرشفة",
+      cannotDelete: "لا يستطيع مزوّدها حذف المحادثات.",
+      delete: "حذف",
+      unarchiveChecking: "جارٍ التحقق من جلستها...",
+      unarchiveUnsupported: "لا يستطيع هذا التطبيق إلغاء أرشفتها؛ حدّث التطبيق.",
     },
   },
   message: {
+    sending: "جارٍ الإرسال…",
     diagram: {
       diagram: "مخطط",
       zoomIn: "تكبير",
@@ -633,6 +735,10 @@ export const ar: TranslationResources = {
       textAttachment: "مرفق النص",
       text: "نص",
       file: "ملف",
+    },
+    failedTurn: {
+      authTitle: "فشل تسجيل الدخول",
+      turnTitle: "فشل الدور",
     },
     speak: {
       header: "تكلم",
@@ -730,6 +836,7 @@ export const ar: TranslationResources = {
       scriptsAccessibility: "البرامج النصية Workspace",
       copyPath: "نسخ المسار",
       copySessionId: "نسخ معرّف الجلسة",
+      copyWorkspaceId: "نسخ معرّف مساحة العمل",
       copyBranchName: "نسخ اسم الفرع",
       copied: "تم النسخ",
     },
@@ -1170,7 +1277,7 @@ export const ar: TranslationResources = {
           failedMergeFromBase: "فشل الدمج من القاعدة",
         },
         archiveWarning: {
-          title: 'الأرشيف "{{workspaceName}}"؟',
+          title: "أرشفة «{{workspaceName}}»؟",
           confirm: "أرشيف",
           cancel: "يلغي",
           consequence: "سيؤدي هذا إلى إزالة الجلسة من الشريط الجانبي. لاستعادتها لاحقًا، افتح السجل.",
@@ -1182,6 +1289,9 @@ export const ar: TranslationResources = {
           deletedLines: "الخطوط المحذوفة{{count}}",
           unpushedCommit: "التزام{{count}}غير المدفوعة",
           unpushedCommits: "التزامات{{count}}غير المدفوعة",
+          inspectFailed: "تعذّر فحص هذه الجلسة: {{error}}",
+          keptFolderInUse: "تمت أرشفة الجلسة، لكن مجلدها بقي: جلسة أخرى لا تزال تستخدم {{path}}.",
+          keptFolderFailed: "تمت أرشفة الجلسة، لكن تعذّرت إزالة مجلدها: {{path}}. {{error}}",
         },
       },
       diff: {
@@ -1375,6 +1485,25 @@ export const ar: TranslationResources = {
       addHost: "إضافة مضيف",
       hosts: "مضيفوك",
       noHosts: "لا يوجد مضيفون بعد",
+      active: "نشط",
+      remove: "إزالة {{name}}",
+      options: {
+        address: {
+          title: "العنوان",
+          tag: "اتصال فقط",
+          description: "اتصل بخادم يعمل عبر host:port. امنح التفويض لاحقًا برمز إقران.",
+        },
+        pairLink: {
+          title: "رابط الإقران",
+          tag: "اتصال + تفويض",
+          description: "الصق رابطًا من جهاز آخر. يضيف المضيف ويفوّض هذا التطبيق في خطوة واحدة.",
+        },
+        deploy: {
+          title: "النشر على مضيف",
+          tag: "تثبيت + تفويض",
+          description: "يثبّت الخادم ويشغّله عبر SSH. يُضاف متصلًا ومفوَّضًا.",
+        },
+      },
     },
     display: {
       trigger: "تفضيلات العرض",
@@ -1417,6 +1546,12 @@ export const ar: TranslationResources = {
         iconAndText: "أيقونة ونص",
         icon: "أيقونة فقط",
         none: "مخفي",
+      },
+      subagents: {
+        label: "الوكلاء الفرعيون",
+        none: "لا شيء",
+        active: "النشطة",
+        all: "الكل",
       },
       hostFilter: {
         label: "المضيف",
@@ -1487,13 +1622,29 @@ export const ar: TranslationResources = {
         openFolderFailed: "Couldn't open folder",
         remove: "إزالة المشروع",
         removing: "جارٍ الإزالة...",
+        delete: "حذف المشروع",
+        deleting: "جارٍ الحذف...",
       },
-      confirmations: {
-        removeTitle: "هل تريد إزالة المشروع؟",
-        removeMessage:
-          'هل تريد إزالة "{{projectName}}" من الشريط الجانبي؟\n\n لن يتم تغيير الملفات الموجودة على القرص.',
-        removeConfirm: "يزيل",
-        cancel: "يلغي",
+      delete: {
+        title: 'حذف المشروع "{{projectName}}"؟',
+        message_one:
+          "سيؤدي هذا إلى حذف جلسة المشروع وسجل محادثاتها نهائيًا من هذا الجهاز، بما في ذلك نسخة كل مزوّد.",
+        message_other:
+          "سيؤدي هذا إلى حذف جلسات المشروع ({{count}}) وسجل محادثاتها نهائيًا من هذا الجهاز، بما في ذلك نسخة كل مزوّد.",
+        messageNoSessions: "سيؤدي هذا إلى إزالة المشروع نهائيًا من هذا الجهاز.",
+        importedConversations_one: "كما يحذف {{count}} محادثة مستوردة.",
+        importedConversations_other: "كما يحذف {{count}} محادثات مستوردة.",
+        importedConversationsUnknown: "تُحذف المحادثات المستوردة أيضًا.",
+        atRiskWorktrees_one:
+          "يحتوي {{count}} worktree على عمل غير موجود في أي مكان آخر؛ حذف المشروع يفقده.",
+        atRiskWorktrees_other:
+          "تحتوي {{count}} worktrees على عمل غير موجود في أي مكان آخر؛ حذف المشروع يفقده.",
+        branchesKept: "يتم الاحتفاظ بفروع git الخاصة بالجلسات.",
+        confirm: "حذف",
+        inspectFailed: "تعذّر فحص هذا المشروع: {{error}}",
+        blocked: "{{providers}} لا يمكنه حذف المحادثات. لا يمكن حذف هذا المشروع.",
+        partial:
+          "حُذفت {{deleted}} من أصل {{total}} جلسة ثم توقف الحذف: {{error}} تم الاحتفاظ بالمشروع.",
       },
       toasts: {
         hostDisconnected: "Host غير متصل",
@@ -1528,6 +1679,7 @@ export const ar: TranslationResources = {
         showLess: "عرض أقل",
         createWorkspaceFor: "قم بإنشاء جلسة جديدة لـ{{projectName}}",
         copySessionId: "نسخ معرّف الجلسة",
+        copyWorkspaceId: "نسخ معرّف مساحة العمل",
         copyBranchName: "انسخ اسم الفرع",
         rename: "إعادة تسمية الجلسة",
         pin: "تثبيت في الأعلى",
@@ -1535,8 +1687,50 @@ export const ar: TranslationResources = {
         archive: "أرشيف",
         archiveWorkspace: "أرشفة الجلسة",
         hideFromSidebar: "إخفاء من الشريط الجانبي",
+        markAsRead: "تعليم كمقروء",
+        markAsUnread: "تعليم كغير مقروء",
         archiving: "أرشفة...",
         hiding: "إخفاء...",
+        delete: "حذف",
+      },
+      delete: {
+        checking: "جارٍ التحقق مما سيُحذف...",
+        inspectFailed: "تعذّر التحقق من هذه الجلسة: {{error}}",
+        blocked: "لا يستطيع {{providers}} حذف المحادثات. أرشف هذه الجلسة بدلاً من ذلك.",
+        title: "حذف «{{workspaceName}}»؟",
+        message_one: "سيؤدي هذا إلى حذف محادثة هذه الجلسة نهائيًا، بما في ذلك نسخة المزوّد.",
+        message_other:
+          "سيؤدي هذا إلى حذف محادثات هذه الجلسة ({{count}}) نهائيًا، بما في ذلك نسخة كل مزوّد.",
+        worktreesToRemove: "مجلدات العمل التي ستُحذف (قد يُفقد العمل):",
+        deleteBranchesOption: "حذف الفروع",
+        listItem: "{{item}} — {{details}}",
+        worktreeMadeBy: "{{path}} (أنشأه «{{agent}}»)",
+        worktreeMadeByUntitled: "{{path}} (أنشأه الوكيل {{id}})",
+        refusedWorktrees:
+          "لم يُحذف شيء. أصبحت مجلدات العمل هذه تحتوي على عمل بعد تأكيدك: {{list}}. احذف مرة أخرى لمراجعتها.",
+        attachedFiles_one: "كما يحذف {{count}} ملفًا مرفقًا لا يستخدمه شيء آخر.",
+        attachedFiles_other: "كما يحذف {{count}} ملفات مرفقة لا يستخدمها شيء آخر.",
+        cannotBeUndone: "لا يمكن التراجع عن ذلك.",
+        worktreesToKeep: "مجلدات العمل التي ستُحفظ:",
+        branchesToKeep: "الفروع التي ستُحفظ:",
+        branchesToDelete: "الفروع التي ستُحذف (اختياري):",
+        sessionFolder: "{{path}} (مجلد هذه الجلسة)",
+        usedBy: "لا يزال يستخدمه {{users}}",
+        branchOnlyCommits_one: "{{count}} إيداع على هذا الفرع فقط",
+        branchOnlyCommits_other: "{{count}} إيداعات على هذا الفرع فقط",
+        branchNoOnlyCommits: "كل إيداع موجود أيضًا على فرع أو وسم أو مستودع بعيد آخر",
+        branchCommitsUnknown: "تعذّر عدّ الإيداعات",
+        deleteBranchesLoss_one: "سيُفقد {{count}} إيداع لا يوجد في أي فرع أو وسم أو مستودع بعيد آخر.",
+        deleteBranchesLoss_other:
+          "ستُفقد {{count}} إيداعات لا توجد في أي فرع أو وسم أو مستودع بعيد آخر.",
+        deleteBranchesNoLoss:
+          "لن تُفقد أي إيداعات: كل منها موجود أيضًا على فرع أو وسم أو مستودع بعيد آخر.",
+        deleteBranchesLossUnknown:
+          "تعذّر عدّ بعض الإيداعات؛ وأي إيداع غير موجود في فرع أو وسم أو مستودع بعيد آخر سيُفقد.",
+        confirm: "حذف",
+        partial:
+          "حُذفت {{deleted}} من أصل {{total}} محادثة ثم توقف الحذف: {{error}} تم الاحتفاظ بالجلسة.",
+        leftBehind: "تم الحذف، لكن تعذّرت إزالة كل شيء: {{details}}",
       },
       confirmations: {
         hideTitle: "إخفاء الجلسة؟",
@@ -1552,6 +1746,11 @@ export const ar: TranslationResources = {
       },
       toasts: {
         sessionIdCopied: "تم نسخ معرّف الجلسة",
+        nothingToMarkRead: "لا شيء لتعليمه كمقروء: هذه الجلسة لا تنتظر المراجعة",
+        nothingToMarkUnread:
+          "لا شيء لتعليمه كغير مقروء: هذه الجلسة غير مقروءة أصلًا أو قيد العمل أو فشلت",
+        markUnreadUnsupported: "لا يمكن لهذا المضيف تعليم الجلسات كغير مقروءة؛ حدّثه لاستخدام ذلك",
+        workspaceIdCopied: "تم نسخ معرّف مساحة العمل",
         branchNameCopied: "تم نسخ اسم الفرع",
         hostDisconnected: "Host غير متصل",
         hideFailed: "فشل في إخفاء الجلسة",
@@ -1597,6 +1796,11 @@ export const ar: TranslationResources = {
     },
   },
   newWorkspace: {
+    progress: {
+      creatingWorktree: "جارٍ إنشاء شجرة العمل…",
+      creatingWorkspace: "جارٍ تجهيز مساحة العمل…",
+      startingAgent: "جارٍ تشغيل الوكيل…",
+    },
     title: "جلسة جديدة",
     create: "يخلق",
     isolation: {
@@ -2305,6 +2509,7 @@ export const ar: TranslationResources = {
   pairing: {
     connectionMethods: {
       title: "إضافة اتصال",
+      desktopOnly: "يتطلب تطبيق سطح المكتب. لا يمكن للمتصفح فتح اتصالات SSH.",
       direct: {
         title: "اتصال مباشر",
         description: "الشبكة المحلية أو VPN.",
@@ -2378,11 +2583,36 @@ export const ar: TranslationResources = {
         invalidKeyFile: "أدخل مسارًا مطلقًا أو مسارًا يبدأ بـ ~/.",
         userRequired: "أدخل مستخدم SSH.",
       },
+      sshPassword: {
+        title: "مطلوب كلمة مرور SSH",
+        explain: "لم يقبل {{host}} مفاتيح SSH الخاصة بهذا الكمبيوتر، لكنه يقبل كلمة مرور.",
+        rejected: "رُفضت كلمة المرور. حاول مرة أخرى.",
+        password: "كلمة مرور SSH",
+        privacy:
+          "تُستخدم كلمة المرور لهذا النشر وتبقى في الذاكرة حتى إغلاق التطبيق. لا تُحفظ أبدًا ولا تظهر في السجل.",
+        submit: "متابعة",
+      },
+      downloadAuth: {
+        title: "تنزيل الحزمة يتطلب بيانات اعتماد",
+        explain: "رفض {{origin}} حزمة الخدمة (HTTP {{status}}). غالبًا هي في سجل أو مستودع خاص.",
+        rejected: "رُفضت بيانات الاعتماد هذه. تحقق من صلاحيتها ومن أن لها النطاق أدناه.",
+        scope: "النطاق الأدنى: {{scope}}",
+        createToken: "إنشاء رمز",
+        token: "رمز الوصول",
+        username: "اسم المستخدم (فقط لتسجيل الدخول باسم المستخدم وكلمة المرور)",
+        privacy:
+          "يُستخدم الرمز لهذا النشر ويُحفظ في الذاكرة حتى إغلاق التطبيق. لا يظهر في السجل ولا يوضع في سطر أوامر، ويُحذف من المضيف بعد التثبيت.",
+        uploadHint:
+          "أو دع هذا الكمبيوتر ينزّل الحزمة وينسخها إلى المضيف عبر SSH؛ عندها لا يحتاج المضيف إلى الوصول إلى السجل.",
+        retry: "إعادة المحاولة بالرمز",
+        upload: "التنزيل هنا ثم الرفع",
+      },
       errors: {
         ssh_failed: "تعذّر الاتصال عبر SSH. {{detail}}",
         unsupported_platform:
           "{{detail}} غير مدعوم. يعمل البرنامج الخفي على Linux وmacOS بمعمارية x86_64 أو arm64.",
         install_failed: "فشل التثبيت. {{detail}}",
+        download_auth_required: "تعذّر على المضيف تنزيل حزمة الخدمة دون بيانات اعتماد. {{detail}}",
         harden_failed:
           "ثُبّت البرنامج الخفي لكن تعذّر إيقاف ثقته بشبكة المضيف، لذا أُوقف الإقران. {{detail}}",
         pair_code_unavailable:
@@ -2412,6 +2642,9 @@ export const ar: TranslationResources = {
       unverified:
         "لم يُصدر البرنامج الخفي أي بيانات اعتماد لهذا الجهاز، لذا يعتمد الاتصال على مفتاح مضيف SSH وحده ولا يمكن إبطاله من المضيف.",
     },
+    localDaemon: {
+      title: "على هذا الجهاز",
+    },
     networkScan: {
       searching: "جارٍ البحث…",
       empty: "لم يتم العثور على خوادم.",
@@ -2429,6 +2662,9 @@ export const ar: TranslationResources = {
       connect: "اتصال",
       connecting: "جارٍ الاتصال…",
       needsPairing: "يحتاج إلى اقتران",
+      originBlocked: "يحظر هذه الصفحة",
+      originBlockedHint:
+        "تحظر إعدادات أمان الخادم الاتصالات من هذا العنوان. أضفه كمصدر موثوق في ملف إعدادات الخادم.",
       needsUpgrade: "تحديث الخدمة الخلفية",
       upgradeHint:
         "يشغّل هذا المضيف الإصدار {{version}} من الخدمة الخلفية. يتطلب هذا التطبيق الإصدار 0.6.0 أو أحدث. حدّث الخدمة الخلفية على هذا المضيف، ثم أعد تشغيل خدمتها وافحص الشبكة مجددًا. إذا كنت قد ثبّت تحديثًا بالفعل، فلا تزال الخدمة الخلفية القديمة قيد التشغيل.",
@@ -2506,6 +2742,8 @@ export const ar: TranslationResources = {
         hostUnreachable: "Host غير قابل للوصول. تحقق من شبكتك وجدار الحماية.",
         tlsError:
           "خطأ TLS. تستخدم الاتصالات المباشرة SSL فقط عندما يكون فاصل TLS أمام البرنامج الخفي.",
+        passwordRequiredLocal:
+          "يحتاج هذا الخادم الخفي إلى كلمة مرور. لفتح عميل الويب هذا مقترنًا مسبقًا، استخدم «فتح واجهة الويب» في إعدادات المطوّر في التطبيق، أو الصق رابط اقتران.",
         unableToConnect:
           "غير قادر على الاتصال. تحقق من المضيف /port ومن إمكانية الوصول إلى البرنامج الخفي.",
         details: "التفاصيل:{{detail}}",
@@ -2627,6 +2865,12 @@ export const ar: TranslationResources = {
     },
   },
   companion: {
+    plugin: {
+      required: "إضافة الرفيق غير مثبتة على هذا المضيف",
+      description: "يشغّل المضيف الرفيق بعد تثبيت الإضافة. لا تحتاج إلى أذونات إضافية.",
+      install: "تثبيت الإضافة",
+      installing: "جارٍ التثبيت…",
+    },
     behavior: {
       nextSession: "تُطبَّق التغييرات عند بدء Companion في المرة القادمة.",
       verbosity: "طول الرد",
@@ -2750,6 +2994,16 @@ export const ar: TranslationResources = {
       },
     },
   },
+  sessionNotices: {
+    mcpUnavailable: {
+      title: "بعض خوادم MCP غير متاحة في هذه الجلسة",
+      dismiss: "تجاهل إشعارات خوادم MCP",
+      needsAuth: "يحتاج {{server}} إلى تسجيل الدخول: شغّل `claude` في الطرفية، ثم /mcp",
+      failed: "تعذّر الاتصال بـ {{server}}",
+      failedWithError: "تعذّر الاتصال بـ {{server}}: {{error}}",
+      dropped: "تم استبدال {{server}} بموصل claude.ai يحمل عنوان URL نفسه؛ أدواته غير متاحة",
+    },
+  },
   spokenAlerts: {
     notification: {
       title: "تحديث من {{name}}",
@@ -2804,6 +3058,10 @@ export const ar: TranslationResources = {
     },
   },
   rewind: {
+    failedMessage: {
+      retry: "إعادة المحاولة: إخراج هذه الرسالة وإعادتها إلى حقل الإدخال",
+      remove: "إزالة: لم يتلقَّ المزوّد هذه الرسالة قط",
+    },
     tooltip: "الترجيع إلى هذه الرسالة",
     warning: "لا يمكن التراجع عن هذا الإجراء",
     actions: {
@@ -2838,13 +3096,32 @@ export const ar: TranslationResources = {
   menu: {
     backdrop: "خلفية القائمة",
   },
+  sessionLinks: {
+    open: "فتح {{title}}",
+    kind: {
+      workspace: "مساحة العمل",
+      agent: "الوكيل",
+      subagent: "وكيل فرعي",
+    },
+    status: {
+      needsInput: "بحاجة إلى إدخال",
+      failed: "فشل",
+      attention: "جاهز للمراجعة",
+      running: "قيد العمل",
+      done: "تم",
+    },
+  },
   subagents: {
-    expandWorkspace: "توسيع الوكلاء في {{label}}",
-    collapseWorkspace: "طي الوكلاء في {{label}}",
-    expand: "توسيع الوكلاء الفرعيين لـ {{label}}",
-    collapse: "طي الوكلاء الفرعيين لـ {{label}}",
     offline: "غير متصل · عرض النشاط المحفوظ",
+    linked: "وكيل فرعي مرتبط",
     loadFailedRetry: "تعذر تحميل الوكلاء الفرعيين · إعادة المحاولة",
+    group: {
+      summary: "{{group}} · {{total}}",
+      summaryAllRunning: "{{group}} · {{total}} قيد التشغيل",
+      summaryRunning: "{{group}} · {{total}} ({{running}} قيد التشغيل)",
+      expand: "إظهار الوكلاء في {{group}}",
+      collapse: "إخفاء الوكلاء في {{group}}",
+    },
     activityFailedRetry: "تعذر تحميل النشاط · إعادة المحاولة",
     title: "الوكلاء الفرعيون",
     pillLabelOne: "وكيل فرعي واحد",
@@ -2862,6 +3139,22 @@ export const ar: TranslationResources = {
     copySessionIdTooltip: "نسخ معرّف الجلسة",
     archiveAction: "أرشيف{{label}}",
     archiveTooltip: "أرشفة الوكيل الفرعي",
+    deleteTooltip: "حذف الوكيل الفرعي",
+    detachAgentTooltip: "فصل الوكيل",
+    archiveAgentTooltip: "أرشفة الوكيل",
+    deleteAgentTooltip: "حذف الوكيل",
+    deleteConfirmTitle: "حذف «{{label}}»؟",
+    deleteConfirmTitleUnnamed: "حذف هذا الوكيل؟",
+    deleteConfirmMessage:
+      "سيؤدي هذا إلى إيقاف الوكيل وحذف محادثته نهائيًا من «{{provider}}» ومن {{brandName}}.",
+    deleteConfirm: "حذف",
+    worktreeRisk: {
+      uncommittedChanges: "تغييرات غير مُثبتة",
+      locked: "مقفل",
+      unreachableCommits: "إيداعات ليست على أي فرع",
+      unknownState: "حالة غير معروفة",
+      other: "عمل معرّض للفقدان",
+    },
     archiveFinishedAction: "أرشفة الوكلاء الفرعيين المكتملين",
     actionsMenu: "إجراءات {{label}}",
     archiveFinishedRetry: "إعادة المحاولة ({{failed}}/{{total}})",
@@ -2874,8 +3167,14 @@ export const ar: TranslationResources = {
     file: {
       directoryMissing: "لم يتم العثور على دليل Workspace.",
       loading: "جارٍ تحميل الملف...",
+      findPlaceholder: "البحث في المستند",
       noPreview: "لا تتوفر معاينة",
       binaryPreviewUnavailable: "المعاينة الثنائية غير متاحة",
+      linkTargetNotFound: "لا يوجد ملف أو مجلد في {{path}}",
+      linkHeadingNotFound: "لا يوجد عنوان #{{anchor}} في هذا المستند",
+      linkCheckFailed: "تعذر التحقق من {{path}}: {{message}}",
+      linkUnsupported: "لا يمكن فتح هذا الرابط هنا: {{href}}",
+      linkFolderOutsideSession: "{{path}} خارج مجلد هذه الجلسة، لذا لا يمكن لعرض الملفات إظهاره",
       tooLargeToDisplay: "هذا الملف كبير جدًا بحيث لا يمكن عرضه",
       failedToLoad: "فشل تحميل الملف",
       failedToLoadPreview: "فشل تحميل معاينة الملف",
@@ -3072,6 +3371,18 @@ export const ar: TranslationResources = {
     sessionCost: "تكلفة الجلسة{{cost}}",
     accessibility: "تم استخدام نافذة السياق{{percentage}}%",
   },
+  usageMeter: {
+    thisSession: "هذه الجلسة",
+    thisSessionTurns_one: "هذه الجلسة · {{count}} دور",
+    thisSessionTurns_other: "هذه الجلسة · {{count}} أدوار",
+    lastTurn: "الدور الأخير",
+    tokens: "الرموز",
+    input: "الإدخال",
+    cached: "المخزّنة مؤقتًا",
+    output: "الإخراج",
+    cost: "التكلفة",
+    costAccessibility: "تكلفة الجلسة {{cost}}",
+  },
   review: {
     comment: {
       add: "إضافة تعليق المراجعة",
@@ -3151,6 +3462,7 @@ export const ar: TranslationResources = {
       webClient: "عميل الويب",
       terminals: "Terminals",
       host: "نظرة عامة",
+      resources: "الموارد",
       deploy: "النشر",
       automation: "الأتمتة",
       updates: "التحديثات",
@@ -3219,6 +3531,24 @@ export const ar: TranslationResources = {
     },
     general: {
       title: "عام",
+      sessionRead: {
+        label: "تعليم الجلسات كمقروءة",
+        description:
+          "تلقائيًا: تُعلَّم الجلسة كمقروءة بعد بقائها معروضة طوال المهلة أدناه. يدويًا: يبقى ذلك لك.",
+        automatic: "تلقائيًا",
+        manual: "يدويًا",
+      },
+      sessionReadDelay: {
+        label: "مهلة القراءة (بالثواني)",
+        description:
+          "المدة التي يجب أن تبقى فيها الجلسة معروضة قبل تعليمها كمقروءة. القيمة 0 تعلّمها عند فتحها.",
+        accessibilityLabel: "عدد الثواني قبل تعليم الجلسة كمقروءة",
+      },
+      archiveWithLastSession: {
+        label: "أرشفة مساحة العمل مع آخر جلسة فيها",
+        description:
+          "أرشفة آخر جلسة مفتوحة في مساحة العمل تؤرشف مساحة العمل أيضًا، إلا إذا كان حذف مجلدها سيضيّع عملًا.",
+      },
       hiddenFolders: {
         label: "إظهار المجلدات المخفية",
         description: "تضمين المجلدات التي تبدأ أسماؤها بنقطة عند استعراض المجلدات",
@@ -3386,6 +3716,9 @@ export const ar: TranslationResources = {
         running: "يعمل على المنفذ {{port}}",
         starting: "جارٍ التشغيل…",
         noCheckouts: "لا توجد نسخة مصدرية من هذا المستودع ضمن مساحات عمل هذا المضيف.",
+        needsDeps: "التبعيات مفقودة: شغّل npm ci في هذه النسخة قبل التشغيل.",
+        noexec:
+          "موجودة على نقطة تركيب noexec، لذا لا يمكن تشغيلها هنا. استخدم شجرة عمل على نظام ملفات عادي (مثلًا ضمن {{worktrees}} أو /tmp).",
         launch: "تشغيل",
       },
       betaApp: {
@@ -3470,6 +3803,8 @@ export const ar: TranslationResources = {
       title: "عن",
       appVersion: "نسخة التطبيق",
       thisDevice: "هذا الجهاز",
+      source: "الشفرة المصدرية",
+      sourceOpen: "فتح",
       connectedHosts: "المضيفين المتصلين",
       updateHost: "تحديث",
       offline: "غير متصل",
@@ -3558,6 +3893,10 @@ export const ar: TranslationResources = {
         animate: {
           label: "تحريك التغييرات",
           description: "انتقال سلس للحلقة ولونها بدلاً من القفز",
+        },
+        showCost: {
+          label: "إظهار تكلفة الجلسة",
+          description: "إظهار ما أنفقته الجلسة بجانب عدادات محرر الرسائل",
         },
       },
       sidebar: {
@@ -3659,6 +3998,7 @@ export const ar: TranslationResources = {
         toggleVoiceMode: "تبديل الوضع الصوتي",
         startStopDictation: "بدء إملاء /stop",
         interruptAgent: "عامل المقاطعة",
+        findInSession: "البحث في الجلسة أو المستند",
         sendMessage: "أرسل رسالة",
         queueMessage: "رسالة قائمة الانتظار",
         muteUnmuteVoiceMode: "كتم وضع الصوت /unmute",
@@ -3756,7 +4096,48 @@ export const ar: TranslationResources = {
         cleanConfirmTitle: "هل تريد تنظيف {{category}}؟",
         cleanConfirmMessage: "سيؤدي هذا إلى حذف نحو {{size}} نهائيًا من {{category}} على المضيف.",
         cleanSuccess: "تم تنظيف {{category}}: تحرير {{size}} (حذف {{count}} عنصر).",
+        draftUploads: {
+          title: "ملفات تحتفظ بها مسودات غير مرسلة",
+          hint: "يحتفظ كل جهاز بالملفات التي تحملها مسوداته غير المرسلة. الجهاز الذي لم يعد يتصل يحتفظ بها حتى تحررها.",
+          lastSeen: "آخر ظهور {{time}}",
+          files: "الملفات: {{count}}",
+          notReporting: "التطبيق أقدم من أن يبلغ عن مسوداته",
+          thisDevice: "لا تزال مسودات هذا الجهاز تستخدمها",
+          release: "تحرير",
+          releaseConfirmTitle: 'تحرير الملفات التي تحملها مسودات "{{device}}"؟',
+          releaseConfirmMessage:
+            "الملفات: {{count}} ({{size}}): {{files}}. يُحتفظ بما تستخدمه محادثة أيضًا، ويُحذف الباقي نهائيًا. ستفقد مسودات ذلك الجهاز هذه المرفقات.",
+          releaseSuccess: "تم تحرير {{device}}. الملفات المحذوفة: {{count}}.",
+          releaseFailed: "تعذّر تحرير {{device}}: {{error}}",
+          unreadable:
+            "لا يمكن قراءة سجل الرفع ({{reason}})، لذا لن يُحذف أي ملف. شغّل `uploads rebuild --yes` على المضيف للاستعادة.",
+        },
         cleanFailed: "تعذّر تنظيف {{category}}",
+        unsupported: "هذه الخدمة أقدم من أن تُبلّغ عن مواردها.",
+        disconnected: "اتصل بهذا المضيف لعرض موارده.",
+        alerts: {
+          title: "تنبيهات التخزين",
+          info: "تحذير عندما يتجاوز التخزين الذي تملكه هذه الخدمة حدًا معينًا.",
+          enabled: "تنبيه عند تضخم التخزين",
+          enabledHint: "الإيقاف يُبقي قياس الأحجام هنا، لكنه لا يرفع أي مستوى.",
+          warnThreshold: "حد التحذير",
+          warnThresholdHint: "التخزين المملوك فوق هذا الحد يُعدّ متضخمًا.",
+          criticalThreshold: "الحد الحرج",
+          criticalThresholdHint: "فوق هذا الحد يصبح التنبيه حرجًا.",
+          criticalOnly: "التنبيه عند الحد الحرج فقط",
+          criticalOnlyHint: "تظل التحذيرات معروضة هنا دون إرسال إشعار.",
+          ownerOnly: "مالك هذا المضيف وحده يمكنه تغيير هذه الحدود.",
+          unit: "غيغابايت",
+          invalidThreshold: "أدخل عددًا صحيحًا من الغيغابايت بين {{min}} و{{max}}.",
+          warnTitle: "التخزين يتضخم",
+          criticalTitle: "التخزين كبير جدًا",
+          banner:
+            "{{size}} مستخدمة، بعد {{threshold}}. يمكن استرجاع {{reclaimable}} بمسح أشجار العمل القديمة وتخزين الوكلاء.",
+          notifyWarnTitle: "التخزين يتضخم",
+          notifyCriticalTitle: "التخزين كبير جدًا",
+          notifyBody: "{{size}} مستخدمة على هذا المضيف.",
+          notifyBodyReclaimable: "{{size}} مستخدمة، منها {{reclaimable}} قابلة للاسترجاع.",
+        },
         categories: {
           logs: "السجلات",
           agents: "حالة الوكلاء",
@@ -3868,12 +4249,12 @@ export const ar: TranslationResources = {
           docker: {
             label: "Docker",
             available: "متاح",
-            container: "متاح، حاوية frogg-daemon موجودة",
+            container: "متاح، حاوية {{serviceName}} موجودة",
             missing: "غير متاح",
           },
           curlMissing: "curl غير موجود على المضيف؛ يحتاجه التثبيت الأصلي لتنزيل الحزمة.",
           noService: "بدون مدير خدمات للمستخدم لن تعاد الخدمة إلى العمل بعد إعادة التشغيل.",
-          installDir: "التثبيت الأصلي يوضع في {{home}}/.local/share/frogg",
+          installDir: "التثبيت الأصلي يوضع في {{home}}/.local/share/{{brandId}}",
           failed: "تعذّر فحص المضيف. {{detail}}",
         },
         method: {
@@ -3888,7 +4269,7 @@ export const ar: TranslationResources = {
             "القيمة الافتراضية هي 0.0.0.0 للوصول عبر الشبكة. استخدم 127.0.0.1 للوصول فقط عبر نفق SSH أو من الخادم نفسه.",
           version: "الإصدار",
           versionHint:
-            "الإصدار المراد تثبيته. الافتراضي هو إصدار هذا التطبيق؛ ويجب أن يتضمن الإصدار حزمة الخدمة لمنصة المضيف.",
+            "اتركه فارغًا لتثبيت إصدار هذا التطبيق إن كان منشورًا، وإلا فأحدث إصدار. يجب أن يتضمن الإصدار المحدد حزمة الخدمة لمنصة المضيف.",
         },
         actions: {
           deploy: "نشر",
@@ -4201,6 +4582,8 @@ export const ar: TranslationResources = {
       addProvider: "إضافة مزود",
       providerDetails: "تفاصيل مزود{{name}}",
       enableProvider: "تمكين{{name}}",
+      showHiddenProviders: "إظهار المزوّدين المخفيين ({{count}})",
+      hideHiddenProviders: "إخفاء المزوّدين المخفيين",
       unavailable: "اتصل بهذا المضيف لرؤية مقدمي الخدمة",
       loading: "تحميل...",
       addErrorTitle: "Unable to add provider",
@@ -4219,6 +4602,24 @@ export const ar: TranslationResources = {
       settingsModal: {
         dangerZoneTitle: "منطقة الخطر",
         uninstallTitle: "إلغاء تثبيت المزود",
+        inlineLogin: {
+          hint: "يفتح تسجيل الدخول صفحة تسجيل الدخول إلى {{provider}} في متصفحك. الصق هنا الرمز الذي تعرضه.",
+          title: "تسجيل الدخول إلى {{provider}}",
+          instructions: "سجّل الدخول في الصفحة التي فُتحت في متصفحك، ثم الصق الرمز المعروض أدناه.",
+          openInBrowser: "فتح في المتصفح",
+          copyLink: "نسخ الرابط",
+          linkCopied: "تم نسخ الرابط",
+          codePlaceholder: "الصق الرمز هنا",
+          submit: "إرسال",
+          starting: "جارٍ بدء تسجيل الدخول…",
+          checking: "جارٍ التحقق من الرمز مع {{provider}}…",
+          signedIn: "تم تسجيل الدخول.",
+          signedInAs: "تم تسجيل الدخول باسم {{account}}.",
+          failed: "لم يكتمل تسجيل الدخول. حاول مرة أخرى أو سجّل الدخول من طرفية.",
+          useTerminal: "تسجيل الدخول من طرفية",
+          showDetails: "إظهار التفاصيل",
+          hideDetails: "إخفاء التفاصيل",
+        },
         account: {
           providerSignIn: "تسجيل دخول المزود",
           signedIn: "مسجَّل الدخول",
@@ -4266,6 +4667,11 @@ export const ar: TranslationResources = {
           delete: "حذف",
         },
         accounts: {
+          title: "الحسابات",
+          enable: "حسابات متعددة",
+          enableDescription: "سجّل الدخول بأكثر من حساب لهذا المزوّد واختر حسابًا لكل وكيل.",
+          enableDescriptionUnverified:
+            "سجّل الدخول بأكثر من حساب لهذا المزوّد واختر حسابًا لكل وكيل. ميزة تجريبية لهذا المزوّد: لكل حساب إضافي مجلد رئيسي خاص به.",
           signOut: "تسجيل الخروج",
           signOutConfirmTitle: "تسجيل خروج {{name}}؟",
           signOutConfirmMessage:
@@ -4445,5 +4851,30 @@ export const ar: TranslationResources = {
         cancel: "يلغي",
       },
     },
+  },
+  rail: {
+    label: "التنقل",
+    keepOpen: "إبقاء الشريط مفتوحًا",
+    collapse: "طي الشريط",
+    tools: {
+      projects: "المشاريع",
+      sessions: "الجلسات",
+      search: "بحث",
+      files: "الملفات",
+      scm: "التحكم بالمصدر",
+      prs: "طلبات الدمج و CI",
+      tasks: "المهام",
+      hosts: "المضيفون",
+      usage: "الاستخدام",
+      storage: "التخزين",
+      plugins: "الإضافات",
+      settings: "الإعدادات",
+    },
+  },
+  projectFirst: {
+    newSession: "جلسة جديدة",
+    noSessions: "لا توجد جلسات بعد",
+    noSessionsHint: "ابدأ واحدة عندما تكون جاهزًا",
+    added: "تمت إضافة المشروع",
   },
 };

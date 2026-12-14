@@ -1,3 +1,4 @@
+import { displayQuotedTitle } from "@/utils/quoted-title";
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -31,9 +32,11 @@ import type {
   AgentMode,
   AgentCapabilityFlags,
   AgentUsage,
+  AgentUsageTotals,
   AgentPersistenceHandle,
 } from "@frogg/protocol/agent-types";
 import type {
+  AgentSessionNotice,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -94,6 +97,8 @@ export interface Agent {
   persistence: AgentPersistenceHandle | null;
   runtimeInfo?: AgentRuntimeInfo;
   lastUsage?: AgentUsage;
+  /** COMPAT(agentUsageTotals): the whole session's usage; absent from older daemons. */
+  usageTotals?: AgentUsageTotals;
   /**
    * COMPAT(lastUsageAt): added in v1.5.44. When the daemon last saw the provider
    * send this conversation to the model; survives daemon restarts, unlike
@@ -118,6 +123,8 @@ export interface Agent {
   attentionTimestamp?: Date | null;
   /** A daemon-queued resume after a provider usage limit; null when none is pending. */
   autoResume?: AgentAutoResume | null;
+  /** Active non-transcript session notices (e.g. unavailable MCP servers); empty when none. */
+  sessionNotices?: AgentSessionNotice[];
   archivedAt?: Date | null;
   parentAgentId: string | null;
   labels: Record<string, string>;
@@ -188,7 +195,7 @@ export function normalizeWorkspaceDescriptor(
     projectKind: payload.projectKind,
     workspaceKind: payload.workspaceKind,
     name: payload.name,
-    title: payload.title ?? null,
+    title: displayQuotedTitle(payload.title ?? null),
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],

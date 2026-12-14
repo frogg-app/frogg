@@ -2,6 +2,7 @@ import { brand } from "@frogg/branding";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentAttachment } from "@frogg/protocol/messages";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import { labelUserMessageText } from "@frogg/protocol/agent-message-envelope";
 import { isLikelyExternalToolName } from "@frogg/protocol/tool-name-normalization";
 import { buildToolCallDisplayModel } from "@frogg/protocol/tool-call-display";
 import { projectTimelineRows } from "./timeline-projection.js";
@@ -155,7 +156,7 @@ function curateProjectedActivityEntries(
     switch (item.type) {
       case "user_message":
         flushBuffers(entries, buffers, options);
-        entries.push(activityEntry(`[User] ${item.text.trim()}`));
+        entries.push(activityEntry(labelUserMessageText(item.text.trim())));
         break;
       case "assistant_message":
         buffers.message = appendText(buffers.message, item.text);
@@ -232,29 +233,28 @@ export function curateAgentActivity(
     : "No activity to display.";
 }
 
-interface ForkCursorBoundary {
+export interface ForkCursorBoundary {
   timelineEpoch: string;
   cursor: { epoch: string; seq: number };
 }
 
-function selectForkContextRows(input: {
+/**
+ * Select the raw source timeline rows up to (and including) the fork boundary.
+ * With no boundary, every row is returned. Throws when the boundary is stale.
+ */
+export function selectForkBoundaryRows(input: {
   rows: readonly AgentTimelineRow[];
   cursorBoundary?: ForkCursorBoundary | null;
   boundaryMessageId?: string | null;
 }): {
-  items: AgentTimelineItem[];
+  rows: AgentTimelineRow[];
   boundaryCursor: { epoch: string; seq: number } | null;
   boundaryMessageId: string | null;
 } {
   const boundaryCursor = input.cursorBoundary?.cursor ?? null;
   const boundaryMessageId = input.boundaryMessageId?.trim() || null;
   if (!boundaryCursor && !boundaryMessageId) {
-    const projected = projectTimelineRows({ rows: input.rows, mode: "projected" });
-    return {
-      items: projected.map((entry) => entry.item),
-      boundaryCursor: null,
-      boundaryMessageId: null,
-    };
+    return { rows: [...input.rows], boundaryCursor: null, boundaryMessageId: null };
   }
 
   if (
@@ -275,13 +275,42 @@ function selectForkContextRows(input: {
         : "Selected assistant message is no longer available.",
     );
   }
-  const selectedRows = input.rows.slice(0, boundaryIndex + 1);
-  const projected = projectTimelineRows({ rows: selectedRows, mode: "projected" });
+  return { rows: input.rows.slice(0, boundaryIndex + 1), boundaryCursor, boundaryMessageId };
+}
 
+/**
+ * The first user message a branch at the boundary leaves out, or null when the
+ * branch keeps the whole conversation. This is the message a rewind would target.
+ */
+export function selectForkFirstExcludedUserRow(input: {
+  rows: readonly AgentTimelineRow[];
+  cursorBoundary?: ForkCursorBoundary | null;
+  boundaryMessageId?: string | null;
+}): AgentTimelineRow | null {
+  const selected = selectForkBoundaryRows(input);
+  if (!selected.boundaryCursor && !selected.boundaryMessageId) {
+    return null;
+  }
+  return (
+    input.rows.slice(selected.rows.length).find((row) => row.item.type === "user_message") ?? null
+  );
+}
+
+function selectForkContextRows(input: {
+  rows: readonly AgentTimelineRow[];
+  cursorBoundary?: ForkCursorBoundary | null;
+  boundaryMessageId?: string | null;
+}): {
+  items: AgentTimelineItem[];
+  boundaryCursor: { epoch: string; seq: number } | null;
+  boundaryMessageId: string | null;
+} {
+  const selected = selectForkBoundaryRows(input);
+  const projected = projectTimelineRows({ rows: selected.rows, mode: "projected" });
   return {
     items: projected.map((entry) => entry.item),
-    boundaryCursor,
-    boundaryMessageId,
+    boundaryCursor: selected.boundaryCursor,
+    boundaryMessageId: selected.boundaryMessageId,
   };
 }
 

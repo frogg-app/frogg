@@ -122,6 +122,21 @@ describe("archiveWorkspaceOptimistically", () => {
     expect(storedWorkspace(archived.id)).toBeUndefined();
   });
 
+  it("passes the folder the archive kept through, for the app to report", async () => {
+    const archived = workspace();
+    useSessionStore.getState().mergeWorkspaces(SERVER_ID, [archived]);
+    const client = createClient(
+      vi.fn(async () => ({
+        ...archivePayload({ workspaceId: archived.id }),
+        keptDirectory: { path: "/wt", reason: "in_use" },
+      })),
+    );
+
+    await expect(archiveWorkspaceOptimistically({ client, workspace: target() })).resolves.toEqual({
+      keptDirectory: { path: "/wt", reason: "in_use" },
+    });
+  });
+
   it("restores the workspace and clears pending state when the daemon rejects the archive", async () => {
     const archived = workspace();
     useSessionStore.getState().mergeWorkspaces(SERVER_ID, [archived]);

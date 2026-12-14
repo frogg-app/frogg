@@ -126,9 +126,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.destructive,
     fontSize: theme.fontSize.base,
   },
-  networkSection: {
-    marginTop: theme.spacing[4],
-  },
 }));
 
 /**
@@ -532,11 +529,7 @@ export function AddHostModal({ visible, onClose, onCancel, onSaved }: AddHostMod
         </Button>
       </View>
 
-      {visible ? (
-        <View style={styles.networkSection}>
-          <NetworkServersList onConnected={handleNetworkServerConnected} />
-        </View>
-      ) : null}
+      {visible ? <NetworkServersList onConnected={handleNetworkServerConnected} /> : null}
     </AdaptiveModalSheet>
   );
 }

@@ -37,7 +37,10 @@ function taskToolUse(): string {
       type: "tool_use",
       id: TOOL_USE_ID,
       name: "Task",
-      input: { subagent_type: "general-purpose", description: "Summarize the docs" },
+      input: {
+        subagent_type: "general-purpose",
+        description: "Summarize the docs",
+      },
     },
   ]);
 }
@@ -128,7 +131,12 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
   function writeWorkflowSession(
     status: string,
     options: {
-      children?: { agentId: string; label?: string; output: string; timestamp: string }[];
+      children?: {
+        agentId: string;
+        label?: string;
+        output: string;
+        timestamp: string;
+      }[];
     } = {},
   ): void {
     const subagentDirectory = writeParentSession([
@@ -196,7 +204,11 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
             }),
           ),
           ...children.map((child) =>
-            JSON.stringify({ type: "result", agentId: child.agentId, result: child.output }),
+            JSON.stringify({
+              type: "result",
+              agentId: child.agentId,
+              result: child.output,
+            }),
           ),
         ].join("\n"),
       );
@@ -323,15 +335,24 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
     });
 
     const declared = upserts(await replayDescriptors())[0];
-    expect(declared).toMatchObject({ id: TOOL_USE_ID, toolCallId: TOOL_USE_ID });
+    expect(declared).toMatchObject({
+      id: TOOL_USE_ID,
+      toolCallId: TOOL_USE_ID,
+    });
     expect(declared).not.toMatchObject({ title: "Claude subagent" });
   });
 
   test("falls back to the legacy scrape when no meta sidecar exists", async () => {
-    writeSession({ parentLines: [taskToolUse(), taskToolResult()], meta: null });
+    writeSession({
+      parentLines: [taskToolUse(), taskToolResult()],
+      meta: null,
+    });
 
     const events = upserts(await replayDescriptors());
-    expect(events[0]).toMatchObject({ id: TOOL_USE_ID, title: "general-purpose" });
+    expect(events[0]).toMatchObject({
+      id: TOOL_USE_ID,
+      title: "general-purpose",
+    });
     expect(events.at(-1)).toMatchObject({ status: "completed" });
   });
 
@@ -341,7 +362,84 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
       meta: JSON.stringify({ toolUseId: TOOL_USE_ID }),
     });
 
-    expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({ status: "failed" });
+    expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+      status: "failed",
+    });
+  });
+
+  describe("a background subagent", () => {
+    function backgroundLaunch(): string[] {
+      return [
+        parentEntry([
+          {
+            type: "tool_use",
+            id: TOOL_USE_ID,
+            name: "Agent",
+            input: {
+              subagent_type: "general-purpose",
+              description: "Summarize the docs",
+              run_in_background: true,
+            },
+          },
+        ]),
+        // Claude answers a background launch at once; this is not the subagent's outcome.
+        JSON.stringify({
+          type: "user",
+          sessionId: "replay-session",
+          timestamp: "2026-07-26T06:27:48.000Z",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: TOOL_USE_ID,
+                content: [{ type: "text", text: "Async agent launched successfully." }],
+              },
+            ],
+          },
+        }),
+      ];
+    }
+
+    function notification(status: string): string {
+      return JSON.stringify({
+        type: "user",
+        sessionId: "replay-session",
+        timestamp: "2026-07-26T06:29:00.000Z",
+        origin: { kind: "task-notification" },
+        message: {
+          role: "user",
+          content: [
+            "<task-notification>",
+            `<task-id>${AGENT_ID}</task-id>`,
+            `<tool-use-id>${TOOL_USE_ID}</tool-use-id>`,
+            `<status>${status}</status>`,
+            '<summary>Agent "Summarize the docs" stopped</summary>',
+            "</task-notification>",
+          ].join("\n"),
+        },
+      });
+    }
+
+    test("takes its outcome from Claude's task notification", async () => {
+      writeSession({
+        parentLines: [...backgroundLaunch(), notification("killed")],
+        meta: JSON.stringify({ toolUseId: TOOL_USE_ID }),
+      });
+
+      expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({ status: "canceled" });
+    });
+
+    test("is not completed by the launch acknowledgement alone", async () => {
+      writeSession({
+        parentLines: backgroundLaunch(),
+        meta: JSON.stringify({ toolUseId: TOOL_USE_ID, requestShape: "background" }),
+      });
+
+      const updates = upserts(await replayDescriptors());
+      expect(updates).not.toContainEqual(expect.objectContaining({ status: "completed" }));
+      expect(updates.at(-1)).toMatchObject({ status: "canceled" });
+    });
   });
 
   test("leaves a subagent running when the transcript records no outcome", async () => {
@@ -391,7 +489,9 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
           type: "tool_use",
           id: "toolu_workflow",
           name: "Workflow",
-          input: { script: "await Promise.all([agent('one'), agent('two'), agent('three')])" },
+          input: {
+            script: "await Promise.all([agent('one'), agent('two'), agent('three')])",
+          },
         },
       ]),
     ]);
@@ -438,7 +538,9 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
       status: "running",
     });
     expect(events).toContainEqual(
-      expect.objectContaining({ subtitle: "Workflow · Sonnet 5 · 20.4k tokens" }),
+      expect.objectContaining({
+        subtitle: "Workflow · Sonnet 5 · 20.4k tokens",
+      }),
     );
 
     // Each agent the run fanned out is its own row, named by its journal label and pointing at
@@ -459,7 +561,10 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
         expect.objectContaining({ id: childId(agentId), status: "completed" }),
       );
       expect(events).toContainEqual(
-        expect.objectContaining({ id: childId(agentId), subtitle: "Inspect · Sonnet 5" }),
+        expect.objectContaining({
+          id: childId(agentId),
+          subtitle: "Inspect · Sonnet 5",
+        }),
       );
     }
     expect(new Set(events.map((event) => event.id))).toEqual(
@@ -610,7 +715,10 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
     ["empty file", ""],
     ["a json array", "[1,2,3]"],
   ])("survives a malformed meta sidecar (%s)", async (_label, contents) => {
-    writeSession({ parentLines: [taskToolUse(), taskToolResult()], meta: contents });
+    writeSession({
+      parentLines: [taskToolUse(), taskToolResult()],
+      meta: contents,
+    });
 
     // Falls back to the scrape rather than losing the subagent.
     const events = upserts(await replayDescriptors());

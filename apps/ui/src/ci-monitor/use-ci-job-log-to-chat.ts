@@ -11,8 +11,12 @@ export interface CiJobLogToChat {
   add: (job: CiJob) => Promise<void>;
 }
 
-/** Only GitHub Actions serves a job's log, and only once the job has finished. */
-export function isJobLogAttachable(job: CiJob): boolean {
+/**
+ * GitHub Actions serves a job's log only once the job has finished. A local run's log is on the
+ * daemon, so it attaches as far as it has got, running or not.
+ */
+export function isJobLogAttachable(job: CiJob, options: { localRuns?: boolean } = {}): boolean {
+  if (job.id.startsWith("local:job:")) return options.localRuns === true && job.status !== "queued";
   return (
     job.id.startsWith("githubActions:job:") && job.status !== "queued" && job.status !== "running"
   );
@@ -27,6 +31,9 @@ export function useCiJobLogToChat(input: {
   const client = useHostRuntimeClient(serverId);
   const supported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.ciJobLogs === true,
+  );
+  const localRuns = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.ciLocalRuns === true,
   );
   const { addUploadedFile, canAddToChat } = useAddFileToChat({ serverId, workspaceId });
   const available = Boolean(workspaceId && client && supported);
@@ -47,8 +54,8 @@ export function useCiJobLogToChat(input: {
     [addUploadedFile, client, cwd],
   );
   const canAdd = useCallback(
-    (job: CiJob) => canAddToChat && isJobLogAttachable(job),
-    [canAddToChat],
+    (job: CiJob) => canAddToChat && isJobLogAttachable(job, { localRuns }),
+    [canAddToChat, localRuns],
   );
 
   return useMemo(() => (available ? { canAdd, add } : null), [add, available, canAdd]);

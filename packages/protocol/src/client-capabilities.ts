@@ -28,6 +28,14 @@ export const CLIENT_CAPS = {
   // reconstructed timeline replay after 2027-02-21 once the client floor supports invalidation.
   timelineReplacementInvalidation: "timeline_replacement_invalidation",
   browserHost: "browser_host",
+  // COMPAT(hiddenProviders): added in v1.6.10. Capable clients receive hidden
+  // providers flagged `hidden: true` and keep them out of pickers themselves;
+  // older clients get the snapshot with hidden providers removed.
+  hiddenProviders: "hidden_providers",
+  // COMPAT(sessionNotices): added in v1.6.11. Capable clients render agent
+  // sessionNotices as a banner; older clients get the notice as an
+  // assistant_message timeline item. Remove the fallback after 2027-11-23.
+  sessionNotices: "session_notices",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

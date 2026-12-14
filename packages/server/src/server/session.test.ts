@@ -383,6 +383,8 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
       subscribe: vi.fn(() => () => {}),
+      // No upload tracking unless a test supplies a store.
+      uploadReferenceStore: undefined,
       ...options.agentManager,
     }),
     agentStorage: asAgentStorage({
@@ -1283,6 +1285,55 @@ describe("workspace file access (behavior preservation)", () => {
     expect(response.payload.file?.fileName).toBe("notes.txt");
     expect(response.payload.file?.size).toBe(11);
   });
+
+  test("a finished upload is claimed for this client's drafts before it is confirmed", async () => {
+    const froggHome = makeDir("file-access-upload-claim-");
+    const messages: SessionOutboundMessage[] = [];
+    const recordUpload = vi.fn(async () => {});
+    const session = createSessionForTest({
+      messages,
+      froggHome,
+      agentManager: { uploadReferenceStore: { recordUpload } },
+    });
+
+    await session.handleMessage({
+      type: "file.upload.request",
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      size: 2,
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+      requestId: "req-claimed",
+    });
+    for (const frame of [
+      uploadFrame({
+        opcode: FileTransferOpcode.FileBegin,
+        requestId: "req-claimed",
+        metadata: {
+          mime: "text/plain",
+          size: 2,
+          encoding: "binary",
+          modifiedAt: "2026-05-02T00:00:00.000Z",
+          fileName: "notes.txt",
+        },
+      }),
+      uploadFrame({
+        opcode: FileTransferOpcode.FileChunk,
+        requestId: "req-claimed",
+        payload: new TextEncoder().encode("hi"),
+      }),
+      uploadFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-claimed" }),
+    ]) {
+      await session.handleBinaryFrame({ kind: "file_transfer", frame });
+    }
+
+    const response = messages.find((message) => message.type === "file.upload.response");
+    expect(response?.type === "file.upload.response" && response.payload.error).toBeNull();
+    // The device is the hashed install id, never the raw client id.
+    expect(recordUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ key: expect.stringMatching(/^[0-9a-f]{16}$/) }),
+      "upload_req-claimed",
+    );
+  });
 });
 
 function createStoredAgentRecord(
@@ -1417,6 +1468,212 @@ describe("agent detach RPC", () => {
         agentId: "child-agent",
         accepted: true,
         error: null,
+      },
+    });
+  });
+});
+
+describe("clear agent attention", () => {
+  test("clears an agent that is not loaded on its record, without resuming it", async () => {
+    const messages: unknown[] = [];
+    const resumeAgentFromPersistence = vi.fn();
+    const stored = createStoredAgentRecord({
+      id: "agent-1",
+      cwd: "/tmp/agent",
+      lastStatus: "closed",
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: "2026-01-01T00:00:00.000Z",
+    });
+    const setAttention = vi.fn(async (_id: string, attention: object) => ({
+      ...stored,
+      ...attention,
+    }));
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        getAgent: vi.fn(() => null),
+        resumeAgentFromPersistence,
+      },
+      agentStorage: {
+        get: vi.fn().mockResolvedValue(stored),
+        setAttention,
+      },
+    });
+
+    await session.handleMessage({
+      type: "clear_agent_attention",
+      agentId: "agent-1",
+      requestId: "clear-stored",
+    });
+
+    expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+    expect(setAttention).toHaveBeenCalledWith(
+      "agent-1",
+      expect.objectContaining({
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: null,
+      }),
+    );
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "clear_agent_attention_response",
+        payload: expect.objectContaining({ requestId: "clear-stored", agentId: "agent-1" }),
+      }),
+    );
+  });
+});
+
+describe("agent mark unread RPC", () => {
+  test("marks a loaded agent unread and accepts", async () => {
+    const messages: unknown[] = [];
+    const markAgentUnread = vi.fn().mockResolvedValue(undefined);
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        getAgent: vi.fn(() => ({ id: "agent-1" })),
+        waitForAgentClose: vi.fn().mockResolvedValue(undefined),
+        markAgentUnread,
+      },
+      agentStorage: {
+        get: vi
+          .fn()
+          .mockResolvedValue(createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/agent" })),
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.mark_unread.request",
+      agentId: "agent-1",
+      requestId: "mark-unread-1",
+    });
+
+    expect(markAgentUnread).toHaveBeenCalledWith("agent-1");
+    expect(messages).toContainEqual({
+      type: "agent.mark_unread.response",
+      payload: {
+        requestId: "mark-unread-1",
+        agentId: "agent-1",
+        accepted: true,
+        error: null,
+      },
+    });
+  });
+
+  test("marks an agent that is not loaded unread on its record, without resuming it", async () => {
+    const messages: unknown[] = [];
+    const stored = createStoredAgentRecord({
+      id: "agent-1",
+      cwd: "/tmp/agent",
+      lastStatus: "closed",
+    });
+    const setAttention = vi.fn(async (_id: string, attention: object) => ({
+      ...stored,
+      ...attention,
+    }));
+    const resumeAgentFromPersistence = vi.fn();
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        getAgent: vi.fn(() => null),
+        resumeAgentFromPersistence,
+      },
+      agentStorage: {
+        get: vi.fn().mockResolvedValue(stored),
+        setAttention,
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.mark_unread.request",
+      agentId: "agent-1",
+      requestId: "mark-unread-stored",
+    });
+
+    expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+    expect(setAttention).toHaveBeenCalledWith(
+      "agent-1",
+      expect.objectContaining({
+        requiresAttention: true,
+        attentionReason: "finished",
+        attentionTimestamp: expect.any(String),
+      }),
+    );
+    expect(messages).toContainEqual({
+      type: "agent.mark_unread.response",
+      payload: { requestId: "mark-unread-stored", agentId: "agent-1", accepted: true, error: null },
+    });
+  });
+
+  test("refuses an agent that is not loaded and last failed", async () => {
+    const messages: unknown[] = [];
+    const setAttention = vi.fn();
+    const session = createSessionForTest({
+      messages,
+      agentManager: { getAgent: vi.fn(() => null) },
+      agentStorage: {
+        get: vi
+          .fn()
+          .mockResolvedValue(
+            createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/agent", lastStatus: "error" }),
+          ),
+        setAttention,
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.mark_unread.request",
+      agentId: "agent-1",
+      requestId: "mark-unread-failed",
+    });
+
+    expect(setAttention).not.toHaveBeenCalled();
+    expect(messages).toContainEqual({
+      type: "agent.mark_unread.response",
+      payload: {
+        requestId: "mark-unread-failed",
+        agentId: "agent-1",
+        accepted: false,
+        error: "Agent agent-1 is error; only a settled agent can be marked unread",
+      },
+    });
+  });
+
+  test("rejects an archived agent with an error", async () => {
+    const messages: unknown[] = [];
+    const markAgentUnread = vi.fn();
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        getAgent: vi.fn(() => null),
+        markAgentUnread,
+      },
+      agentStorage: {
+        get: vi.fn().mockResolvedValue(
+          createStoredAgentRecord({
+            id: "agent-1",
+            cwd: "/tmp/agent",
+            archivedAt: "2026-01-02T00:00:00.000Z",
+          }),
+        ),
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.mark_unread.request",
+      agentId: "agent-1",
+      requestId: "mark-unread-2",
+    });
+
+    expect(markAgentUnread).not.toHaveBeenCalled();
+    expect(messages).toContainEqual({
+      type: "agent.mark_unread.response",
+      payload: {
+        requestId: "mark-unread-2",
+        agentId: "agent-1",
+        accepted: false,
+        error: "Agent is archived: agent-1",
       },
     });
   });
@@ -5599,6 +5856,45 @@ describe("session device roles", () => {
     expect(messages).toEqual(streamedInput.map((msg, index) => denied(`t-${index + 1}`, msg.type)));
   });
 
+  test("a !cmd runs as a shell command only for a client that may open a terminal", async () => {
+    const terminalManager = {
+      subscribeTerminalsChanged: vi.fn(() => () => {}),
+      subscribeTerminalWorkspaceContributionChanged: vi.fn(() => () => {}),
+    } as unknown as SessionOptions["terminalManager"];
+    const message = {
+      type: "send_agent_message_request",
+      requestId: "s-1",
+      agentId: "agent-1",
+      text: "!ls",
+    } as Extract<SessionInboundMessage, { type: "send_agent_message_request" }>;
+    const mayRun = (session: Session, msg = message) =>
+      asSessionInternalsHelper<{
+        mayRunShellEscape: (m: typeof message) => boolean;
+      }>(session).mayRunShellEscape(msg);
+
+    const operator = createSessionForTest({
+      role: "operator",
+      terminalManager,
+    });
+    expect(mayRun(operator)).toBe(true);
+    // Another agent's message is never run, whoever relays it.
+    expect(mayRun(operator, { ...message, senderAgentId: "agent-2" })).toBe(false);
+    operator.setRole("viewer");
+    expect(mayRun(operator)).toBe(false);
+    await operator.cleanup();
+
+    const readOnly = createSessionForTest({
+      permissions: ["workspace.read"],
+      terminalManager,
+    });
+    expect(mayRun(readOnly)).toBe(false);
+    await readOnly.cleanup();
+
+    const noTerminals = createSessionForTest({});
+    expect(mayRun(noTerminals)).toBe(false);
+    await noTerminals.cleanup();
+  });
+
   test("a viewer's terminal stdin never reaches the terminal controller", async () => {
     const session = createSessionForTest({ role: "viewer" });
     const controller = asSessionInternalsHelper<{
@@ -5666,5 +5962,98 @@ describe("session device roles", () => {
       "daemon.read",
       "workspace.read",
     ]);
+  });
+});
+
+describe("agent session data dispatch routing", () => {
+  const stored = {
+    id: "agent-1",
+    provider: "claude",
+    cwd: "/repo",
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    labels: {},
+    lastStatus: "idle",
+    config: null,
+    providerWorktrees: [
+      { path: "/wt/one", branch: "b", repoRoot: "/repo", createdAt: "2026-11-17T00:00:00.000Z" },
+    ],
+  };
+
+  test("agent.data.list.request answers with the agent's manifest", async () => {
+    const messages: unknown[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: { listNativeSessionFiles: vi.fn().mockResolvedValue([]) },
+      agentStorage: {
+        get: vi.fn().mockResolvedValue(stored),
+        recordPath: vi.fn(() => "/home/agents/repo/agent-1.json"),
+        listByWorkspace: vi.fn().mockResolvedValue([]),
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.data.list.request",
+      agentId: "agent-1",
+      requestId: "data-1",
+    });
+
+    expect(messages).toContainEqual({
+      type: "agent.data.list.response",
+      payload: {
+        requestId: "data-1",
+        agentId: "agent-1",
+        entries: [
+          { kind: "agent_record", path: "/home/agents/repo/agent-1.json", exists: false },
+          { kind: "provider_worktree", path: "/wt/one", exists: false, label: "b" },
+        ],
+        gaps: [],
+        error: null,
+      },
+    });
+  });
+
+  test("agent.worktree.register.request reports an unknown agent as an error", async () => {
+    const messages: unknown[] = [];
+    const session = createSessionForTest({ messages });
+
+    await session.handleMessage({
+      type: "agent.worktree.register.request",
+      agentId: "missing",
+      path: "/wt/one",
+      requestId: "reg-1",
+    });
+
+    expect(messages).toContainEqual({
+      type: "agent.worktree.register.response",
+      payload: {
+        requestId: "reg-1",
+        agentId: null,
+        worktree: null,
+        error: "No agent missing on this daemon.",
+      },
+    });
+  });
+
+  test("agent.worktree.unregister.request drops the agent's registration", async () => {
+    const messages: unknown[] = [];
+    const removeProviderWorktree = vi.fn().mockResolvedValue(true);
+    const session = createSessionForTest({
+      messages,
+      agentStorage: { get: vi.fn().mockResolvedValue(stored), removeProviderWorktree },
+    });
+
+    await session.handleMessage({
+      type: "agent.worktree.unregister.request",
+      agentId: "agent-1",
+      path: "/wt/one",
+      requestId: "unreg-1",
+    });
+
+    expect(removeProviderWorktree).toHaveBeenCalledWith("agent-1", "/wt/one");
+    expect(messages).toContainEqual({
+      type: "agent.worktree.unregister.response",
+      payload: { requestId: "unreg-1", agentId: "agent-1", removed: true, error: null },
+    });
   });
 });

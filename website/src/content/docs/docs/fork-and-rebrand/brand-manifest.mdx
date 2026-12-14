@@ -38,6 +38,7 @@ installations and user state live.
 | `fullName`          | Text, max 160                         | `name`                      | `Acme Studio`                |
 | `description`       | Text, max 160                         | `<name>: run and monitor AI coding agents.` | `Acme Studio: run and monitor AI coding agents.` |
 | `publisher`         | Text, max 160                         | `name`                      | `Acme Studio`                |
+| `publisherEmail`    | Email, max 160                        | none                        | `hello@acme.example`         |
 | `cliName`           | Slug, max 48                          | `id`                        | `acme`                       |
 | `desktopBinaryName` | Slug, max 48                          | `<id>-desktop`              | `acme-desktop`               |
 | `homeDir`           | `^\.[a-z][a-z0-9-]*$`                 | `.<id>`                     | `.acme`                      |
@@ -69,6 +70,7 @@ Where they show up:
 | Key            | Default           | Generated outputs                                                 |
 | -------------- | ----------------- | ----------------------------------------------------------------- |
 | `icon`         | required          | Desktop ICO/ICNS/PNGs, app icon, PWA and Apple touch icons        |
+| `logo`         | none              | Transparent mark. The Android foreground, splash and notification icon fall back to it before `icon` |
 | `ios`          | `icon`            | iOS icon, flattened onto the light background colour              |
 | `foreground`   | `icon`            | Android adaptive icon foreground                                  |
 | `notification` | mask of `icon`    | 96 px white notification icon (Android)                           |
@@ -186,7 +188,8 @@ work.
 | Key                | Rule                         | Default                                  | Meaning                                         |
 | ------------------ | ---------------------------- | ---------------------------------------- | ----------------------------------------------- |
 | `repository`       | `owner/name`                 | none                                     | GitHub repository whose releases feed updates and installers |
-| `updates`          | `disabled`, `github-release`, `tauri-signed` | `github-release` with a repository, else `disabled` | Update mode |
+| `gitlab`           | object, see below            | none                                     | GitLab project whose releases feed updates and installers. Not with `repository` |
+| `updates`          | `disabled`, `github-release`, `gitlab-release`, `tauri-signed` | `github-release` with a repository, `gitlab-release` with `gitlab`, else `disabled` | Update mode. `gitlab-release` requires `gitlab` |
 | `updaterPublicKey` | string                       | none                                     | Only for `tauri-signed`                         |
 | `dockerImage`      | image name without tag       | none                                     | Daemon image, e.g. `acme/studio`                |
 | `pairingImage`     | image name without tag       | none                                     | Pairing page image                              |
@@ -201,6 +204,34 @@ With `repository` set:
 - the desktop app checks `https://github.com/<repository>/releases` for updates,
 - `install.sh` downloads daemon bundles from the same releases,
 - `<cliName> update` on a daemon host (for Acme, `acme update`) uses the same releases.
+
+With `updates: "disabled"` the daemon CLI has no `update` command.
+
+### GitLab releases
+
+```json
+{
+  "distribution": {
+    "gitlab": {
+      "host": "https://gitlab.acme.example",
+      "project": "tools/acme-studio",
+      "packages": { "stable": "acme", "beta": "acme-beta", "updates": "acme-updates" }
+    }
+  }
+}
+```
+
+| Key        | Rule | Default | Meaning |
+| ---------- | ---- | ------- | ------- |
+| `host`     | `https://host[:port]` | `https://gitlab.com` | GitLab instance |
+| `project`  | full path, any group depth | required | Release project |
+| `packages.stable`, `packages.beta` | package name | stable artifact prefix, and that plus `-beta` | Generic package registry package holding each channel's release files |
+| `packages.updates` | package name | stable artifact prefix plus `-updates` | Package holding the desktop update feeds (`<package>/stable/`, `<package>/beta/`) |
+
+Release links point at the project's generic package registry. For a private project, set
+`<ENV_PREFIX>_RELEASES_TOKEN` to a read token (a beta build also reads the stable name). It is
+sent as `PRIVATE-TOKEN` to the GitLab host only, by `install.sh`, the daemon's update checks
+and the desktop app. `install.sh` writes it into the service it installs.
 
 Custom products never fall back to Frogg's releases.
 
@@ -240,8 +271,8 @@ Where "Add project" starts browsing on the daemon.
 
 Use this when your hosts are provisioned rather than personal — a sandbox or build box
 where every checkout lives under one root. The path is resolved by the daemon, so `~`,
-`~/code` and absolute paths all work. The folder browser opens there both when choosing a
-project folder and when choosing where to create a new one.
+`~/code` and absolute paths all work. The folder browser opens there both for **Local directory**
+and when choosing where to clone a repository.
 
 It is a starting point, not a restriction: the user can browse or type anywhere from
 there, and a host without that directory falls back to its home directory instead of
@@ -262,7 +293,7 @@ Sections of a host's settings a build ships hidden.
 ```
 
 Valid sections are `projects`, `pair-device`, `devices`, `agents`, `providers`, `usage`,
-`terminals` and `host`. Hidden means unreachable, not merely unlisted: the nav entry is gone and a
+`skills`, `terminals`, `host` and `resources`. Hidden means unreachable, not merely unlisted: the nav entry is gone and a
 link straight to the section lands on the host's settings instead.
 
 Hiding is a client-side choice; the daemon still enforces roles. Think twice before hiding
@@ -366,6 +397,13 @@ nothing in a daemon's `config.json` can widen it.
   own models, free ones included, run on OpenCode's hosted service. Naming any `opencode` policy
   replaces that default, so `"opencode": {}` turns them back on.
 
+## Discovery and Companion
+
+| Key                     | Rule                    | Default   | Meaning |
+| ----------------------- | ----------------------- | --------- | ------- |
+| `discovery.networkScan` | `enabled`, `disabled`   | `enabled` | Whether the app scans local subnets for daemons it has not been told about |
+| `companion.enabled`     | boolean                 | `true`    | With `false`, the app hides the Companion settings and keeps Companion off |
+
 ## Mobile
 
 | Key       | Rule    | Default | Meaning |
@@ -404,6 +442,7 @@ Controls where plugins come from and what users may do with them. The daemon enf
 | `allow` / `deny` | plugin-id globs (`*`) | `[]` | Deny wins; an empty `allow` allows every id. Applies to the catalog, installs and already-installed plugins |
 | `preinstalled`   | array of `{ id, version? }` | `[]` | Installed on daemon start from brand repositories first, then the official one. `version` is exact or a range (`^1`, `~1.2`). Users cannot uninstall them. `build`-scope entries are for the brand build pipeline |
 | `autoUpdate`     | `off` \| `brand-repos` \| `all` | `brand-repos` | Background updates. Never applied when an update adds capabilities |
+| `remoteControl`  | `allowed` \| `forbidden` | `allowed` | Whether host owners may turn on [remote control](/docs/using-frogg/plugins/#remote-control), which lets plugins start agents, answer permission requests and change to-dos for people outside Frogg |
 
 To host a brand repository, copy `templates/plugin-repo/` from the Frogg repo into a new
 GitHub repository; its README covers keys, Pages and publishing. Its CI does not use npm
@@ -460,9 +499,11 @@ adds derived values you cannot set directly:
 | ---------------------------- | ------------------------------------------------------- |
 | `daemonArtifactPrefix`       | `<id>-daemon`                                           |
 | `storagePrefix`              | `<applicationId>:` (browser and native storage namespace) |
-| `distribution.releasesApi`   | `https://api.github.com/repos/<repository>/releases`    |
+| `distribution.releasesApi`   | `https://api.github.com/repos/<repository>/releases`, or the GitLab project's `/releases` API |
 | `distribution.releaseBase`   | `https://github.com/<repository>/releases`              |
 | `distribution.updateMode`    | Resolved `updates`                                      |
+| `distribution.packageBase`   | GitLab only: this channel's package, `<packageBase>/<version>/<file>` |
+| `distribution.updateFeedBase` | GitLab only: the desktop update feeds package |
 | `pairing.autoConfirmLocal`   | Resolved `autoConfirmLocal`                             |
 | `legacyFrogg`                  | `true` only for the stable build of `brands/frogg`        |
 | `channel`                    | `"stable"` or `"beta"`                                  |

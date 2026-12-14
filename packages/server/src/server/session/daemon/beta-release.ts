@@ -1,10 +1,18 @@
 import { brand } from "@frogg/branding";
-import { brandEnv } from "@frogg/branding/identity";
+import { brandEnv, releasesToken } from "@frogg/branding/identity";
 import { compareVersions, isStableVersion, parseVersion } from "@frogg/protocol/release-version";
+import {
+  RELEASE_CHECKSUM_ASSET,
+  fetchWithScopedToken,
+  gitLabRequestHeaders,
+  isGitLabHostUrl,
+  parseSha256Sums,
+  selectGitLabBetaRelease,
+} from "@frogg/protocol/release-listing";
 import { z } from "zod";
 
 /**
- * Finds the newest published beta release on the brand's GitHub repository.
+ * Finds the newest published beta release on the brand's GitHub repository or GitLab project.
  * Shared by the beta channel service (daemon install) and its status RPC,
  * which clients also read for the beta desktop download.
  */
@@ -50,6 +58,52 @@ export function resolveReleasesApi(env: NodeJS.ProcessEnv = process.env): string
 
 export function releaseToken(env: NodeJS.ProcessEnv = process.env): string | null {
   return brandEnv(brand, env, "GITHUB_TOKEN") || null;
+}
+
+/** GitLab read token (`<PREFIX>_RELEASES_TOKEN`), sent as PRIVATE-TOKEN to the GitLab host only. */
+export function gitLabReleaseToken(env: NodeJS.ProcessEnv = process.env): string | null {
+  return releasesToken(brand, env) || null;
+}
+
+/**
+ * The error for a failed GitLab request. A private project answers 401/403/404 to an anonymous
+ * caller, which says nothing useful; without a token, name the variable that fixes it.
+ */
+export function gitLabFailure(what: string, status: number, env: NodeJS.ProcessEnv): Error {
+  if ((status === 401 || status === 403 || status === 404) && !gitLabReleaseToken(env)) {
+    return new Error(
+      `${what} needs ${brand.envPrefix}_RELEASES_TOKEN (the project is private; HTTP ${status})`,
+    );
+  }
+  return new Error(`${what} failed: HTTP ${status}`);
+}
+
+function isGitLab(): boolean {
+  return brand.distribution.provider === "gitlab";
+}
+
+/** Headers for a GitLab request to `url`; the token only goes to the configured host. */
+function gitLabHeaders(url: string, env: NodeJS.ProcessEnv): Record<string, string> {
+  const host = brand.distribution.gitlab?.host;
+  const token = host && isGitLabHostUrl(url, host) ? gitLabReleaseToken(env) : null;
+  return gitLabRequestHeaders(token, `${brand.id}-daemon`);
+}
+
+/** A GitLab listing as the GitHub-shaped release this module hands out (no asset digests). */
+export function selectGitLabRelease(releases: unknown, version?: string): BetaRelease | null {
+  const release = selectGitLabBetaRelease(releases, version);
+  if (!release) return null;
+  return {
+    version: release.version,
+    tagName: release.tag,
+    htmlUrl: release.htmlUrl,
+    publishedAt: release.publishedAt,
+    assets: release.assets.map((asset) => ({
+      name: asset.name,
+      browser_download_url: asset.url,
+      digest: null,
+    })),
+  };
 }
 
 function headers(token: string | null): Record<string, string> {
@@ -113,12 +167,22 @@ export async function fetchBetaRelease(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   try {
-    const response = await (options.fetchImpl ?? fetch)(
-      `${api}${separator}per_page=${RELEASES_PER_PAGE}`,
-      { headers: headers(releaseToken(env)), signal: controller.signal },
-    );
-    if (!response.ok) throw new Error(`release lookup failed: HTTP ${response.status}`);
-    return selectBetaRelease(await response.json(), options.version);
+    const url = `${api}${separator}per_page=${RELEASES_PER_PAGE}`;
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const response = isGitLab()
+      ? await fetchWithScopedToken(fetchImpl, url, {
+          headers: gitLabHeaders(url, env),
+          signal: controller.signal,
+        })
+      : await fetchImpl(url, { headers: headers(releaseToken(env)), signal: controller.signal });
+    if (!response.ok) {
+      if (isGitLab()) throw gitLabFailure("release check", response.status, env);
+      throw new Error(`release lookup failed: HTTP ${response.status}`);
+    }
+    const body: unknown = await response.json();
+    return isGitLab()
+      ? selectGitLabRelease(body, options.version)
+      : selectBetaRelease(body, options.version);
   } finally {
     clearTimeout(timer);
   }
@@ -133,19 +197,44 @@ export async function downloadReleaseAsset(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   try {
-    // The token is for the repository host only, never a mirror.
-    const token =
-      new URL(asset.browser_download_url).hostname === "github.com" ? releaseToken(env) : null;
-    const response = await (options.fetchImpl ?? fetch)(asset.browser_download_url, {
-      headers: {
-        "user-agent": `${brand.id}-daemon`,
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`download of ${asset.name} failed: HTTP ${response.status}`);
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const url = asset.browser_download_url;
+    let response: Response;
+    if (isGitLab()) {
+      response = await fetchWithScopedToken(fetchImpl, url, {
+        headers: gitLabHeaders(url, env),
+        signal: controller.signal,
+      });
+    } else {
+      // The token is for the repository host only, never a mirror.
+      const token = new URL(url).hostname === "github.com" ? releaseToken(env) : null;
+      response = await fetchImpl(url, {
+        headers: {
+          "user-agent": `${brand.id}-daemon`,
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        signal: controller.signal,
+      });
+    }
+    if (!response.ok) {
+      if (isGitLab()) throw gitLabFailure(`download of ${asset.name}`, response.status, env);
+      throw new Error(`download of ${asset.name} failed: HTTP ${response.status}`);
+    }
     return Buffer.from(await response.arrayBuffer());
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * The release's published `SHA256SUMS` (file name -> lowercase hex), or null when the release
+ * has none. Callers verify every downloaded script against it.
+ */
+export async function fetchReleaseChecksums(
+  release: BetaRelease,
+  options: BetaReleaseSourceOptions = {},
+): Promise<Map<string, string> | null> {
+  const asset = release.assets.find((entry) => entry.name === RELEASE_CHECKSUM_ASSET);
+  if (!asset) return null;
+  return parseSha256Sums((await downloadReleaseAsset(asset, options)).toString("utf8"));
 }

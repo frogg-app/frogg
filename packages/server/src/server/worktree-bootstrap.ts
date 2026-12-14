@@ -1,4 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
+import stripAnsi from "strip-ansi";
+import type { LocalCiRunStore } from "../services/ci/local-run-store.js";
 import type { Logger } from "pino";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
@@ -714,6 +716,16 @@ export interface SpawnWorkspaceScriptOptions {
   globalServicePorts?: FroggServicePortAllocation;
   logger?: Logger;
   onLifecycleChanged?: () => void;
+  /**
+   * Record plain (non-service) script runs as local CI runs, listed under `projectRoot` (the
+   * repo's main checkout) in the CI pane.
+   */
+  localCiRuns?: { store: LocalCiRunStore; projectRoot: string | null };
+}
+
+function localRunStatusForExit(exitCode: number | null): "success" | "failure" | "cancelled" {
+  if (exitCode === 0) return "success";
+  return exitCode === null ? "cancelled" : "failure";
 }
 
 interface ServiceScriptSetupResult {
@@ -877,6 +889,7 @@ export async function spawnWorkspaceScript(
     globalServicePorts,
     logger,
     onLifecycleChanged,
+    localCiRuns,
   } = options;
   const configResult = readFroggConfig(repoRoot);
   if (!configResult.ok) {
@@ -895,6 +908,20 @@ export async function spawnWorkspaceScript(
   let runtimeRegistered = false;
   let routeRegistered = false;
   let disposeLifecycleListeners: (() => void) | null = null;
+  let localRunId: string | null = null;
+  let disposeLocalRunOutput: (() => void) | null = null;
+  const finishLocalRun = (exitCode: number | null) => {
+    disposeLocalRunOutput?.();
+    disposeLocalRunOutput = null;
+    if (!localCiRuns || localRunId === null) return;
+    const id = localRunId;
+    localRunId = null;
+    try {
+      localCiRuns.store.finish(id, { status: localRunStatusForExit(exitCode), exitCode });
+    } catch (error) {
+      logger?.warn({ err: error, scriptName }, "Failed to record local CI run result");
+    }
+  };
 
   try {
     if (runtimeStore.isRunning({ workspaceId, scriptName })) {
@@ -953,6 +980,7 @@ export async function spawnWorkspaceScript(
 
       disposeLifecycleListeners?.();
       disposeLifecycleListeners = null;
+      finishLocalRun(input.exitCode);
 
       if (input.removeRoute && hostname) {
         serviceProxy.removeWorkspaceService({ workspaceId, scriptName });
@@ -998,6 +1026,34 @@ export async function spawnWorkspaceScript(
     if (!reusableTerminal) {
       await waitForTerminalBootstrapReadiness(terminal);
     }
+    if (!serviceScript && localCiRuns) {
+      try {
+        const run = localCiRuns.store.start({
+          name: scriptName,
+          command: config.command,
+          cwd: repoRoot,
+          repoRoot: localCiRuns.projectRoot ?? repoRoot,
+          branch: branchName,
+          source: "script",
+        });
+        localRunId = run.id;
+        const runId = run.id;
+        // "ready" skips replaying the terminal's earlier screen, so the log starts at this run.
+        disposeLocalRunOutput = terminal.subscribe(
+          (message) => {
+            if (message.type !== "output") return;
+            try {
+              localCiRuns.store.appendLog(runId, stripAnsi(message.data));
+            } catch {
+              // A log write failing must not disturb the script itself.
+            }
+          },
+          { initialSnapshot: "ready" },
+        );
+      } catch (error) {
+        logger?.warn({ err: error, scriptName }, "Failed to register local CI run");
+      }
+    }
     terminal.send({ type: "input", data: `${config.command}\r` });
 
     logger?.info(
@@ -1022,6 +1078,7 @@ export async function spawnWorkspaceScript(
     };
   } catch (error) {
     disposeLifecycleListeners?.();
+    finishLocalRun(1);
     if (routeRegistered && hostname) {
       serviceProxy.removeServiceRoutesByHostnames([hostname]);
     }

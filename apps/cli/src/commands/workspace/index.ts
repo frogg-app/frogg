@@ -3,6 +3,7 @@ import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { runArchiveCommand } from "./archive.js";
 import { runCreateCommand } from "./create.js";
+import { runInspectCommand } from "./inspect.js";
 import { runLsCommand } from "./ls.js";
 import { runRenameCommand } from "./rename.js";
 
@@ -35,9 +36,17 @@ export function createWorkspaceCommand(): Command {
 
   addJsonAndDaemonHostOptions(
     workspace
+      .command("inspect")
+      .description("List a workspace's sessions with their s_ session IDs")
+      .argument("<workspace-id>", "Workspace id: wks_…, or the w_… shown in the app")
+      .option("-a, --all", "Include archived sessions"),
+  ).action(withOutput(runInspectCommand));
+
+  addJsonAndDaemonHostOptions(
+    workspace
       .command("rename")
       .description("Set a workspace's user-visible title")
-      .argument("<workspace-id>", "Workspace id")
+      .argument("<workspace-id>", "Workspace id: wks_…, or the w_… shown in the app")
       .argument("[title]", "New workspace title")
       .option("--reset", "Clear the title and revert to the branch or directory name")
       // Commander 12 accepts excess positionals by default, which would rename to
@@ -49,7 +58,7 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("archive")
       .description("Archive a workspace and everything it owns")
-      .argument("<workspace-id>", "Workspace id"),
+      .argument("<workspace-id>", "Workspace id: wks_…, or the w_… shown in the app"),
   ).action(withOutput(runArchiveCommand));
 
   return workspace;

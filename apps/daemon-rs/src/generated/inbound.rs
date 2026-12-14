@@ -119,6 +119,8 @@ pub enum SessionMessage {
     PluginsUninstallRequest(PluginsUninstallRequest),
     #[serde(rename = "plugins.set_enabled.request")]
     PluginsSetEnabledRequest(PluginsSetEnabledRequest),
+    #[serde(rename = "plugins.set_remote_control.request")]
+    PluginsSetRemoteControlRequest(PluginsSetRemoteControlRequest),
     #[serde(rename = "plugins.update.request")]
     PluginsUpdateRequest(PluginsUpdateRequest),
     #[serde(rename = "plugins.dev.link.request")]
@@ -365,6 +367,8 @@ pub enum SessionMessage {
     ProviderAccountSetActiveRequest(ProviderAccountSetActiveRequest),
     #[serde(rename = "provider.account.rename.request")]
     ProviderAccountRenameRequest(ProviderAccountRenameRequest),
+    #[serde(rename = "provider.account.set_enabled.request")]
+    ProviderAccountSetEnabledRequest(ProviderAccountSetEnabledRequest),
     #[serde(rename = "provider.account.sign_out.request")]
     ProviderAccountSignOutRequest(ProviderAccountSignOutRequest),
     #[serde(rename = "provider.account.export.request")]
@@ -689,6 +693,14 @@ pub struct PluginsUninstallRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginsSetEnabledRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsSetRemoteControlRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
     pub id: String,
@@ -2136,6 +2148,8 @@ pub struct SetDaemonConfigRequestConfig {
     pub auto_update: Option<SetDaemonConfigRequestConfigAutoUpdate>,
     #[serde(rename = "hostSettings", skip_serializing_if = "Option::is_none")]
     pub host_settings: Option<SetDaemonConfigRequestConfigHostSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<SetDaemonConfigRequestConfigStorage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2257,6 +2271,34 @@ pub enum SetDaemonConfigRequestConfigHostSettingsHiddenSectionsItem {
     Terminals,
     #[serde(rename = "host")]
     Host,
+    #[serde(rename = "resources")]
+    Resources,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDaemonConfigRequestConfigStorage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<SetDaemonConfigRequestConfigStorageAlerts>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDaemonConfigRequestConfigStorageAlerts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(rename = "warnBytes", skip_serializing_if = "Option::is_none")]
+    pub warn_bytes: Option<i64>,
+    #[serde(rename = "criticalBytes", skip_serializing_if = "Option::is_none")]
+    pub critical_bytes: Option<i64>,
+    #[serde(rename = "notifyAt", skip_serializing_if = "Option::is_none")]
+    pub notify_at: Option<SetDaemonConfigRequestConfigStorageAlertsNotifyAt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SetDaemonConfigRequestConfigStorageAlertsNotifyAt {
+    #[serde(rename = "warn")]
+    Warn,
+    #[serde(rename = "critical")]
+    Critical,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2705,6 +2747,14 @@ pub struct ProviderAccountRenameRequest {
     #[serde(rename = "accountId")]
     pub account_id: String,
     pub name: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledRequest {
+    pub provider: String,
+    pub enabled: bool,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }

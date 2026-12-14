@@ -4,6 +4,7 @@ import type { AgentTimelineItem } from "../../../agent-sdk-types.js";
 import { normalizeProviderReplayTimestamp } from "../../../provider-history-timestamps.js";
 import type { ProviderSubagentStatus } from "../../../provider-subagents/store.js";
 import { resolveObservedClaudeModelId } from "../models.js";
+import { mapTaskStatus } from "./live-source.js";
 import type { SubagentObservation } from "./observation.js";
 import { buildClaudeSubagentSubtitle, type ClaudeSubagentUsage } from "./presentation.js";
 
@@ -22,6 +23,10 @@ const ClaudeSubagentMetaSchema = z.object({
   description: z.string().optional().catch(undefined),
   toolUseId: z.string().optional().catch(undefined),
   spawnDepth: z.number().optional().catch(undefined),
+  /** Set once the subagent stops; background agents have no other durable end marker. */
+  finished: z.boolean().optional().catch(undefined),
+  /** `"background"` when the subagent was launched in the background. */
+  requestShape: z.string().optional().catch(undefined),
 });
 
 export type ClaudeSubagentMeta = z.infer<typeof ClaudeSubagentMetaSchema>;
@@ -45,7 +50,9 @@ export function parseClaudeSubagentMeta(contents: string): ClaudeSubagentMeta | 
     meta.agentType !== undefined ||
     meta.description !== undefined ||
     meta.toolUseId !== undefined ||
-    meta.spawnDepth !== undefined;
+    meta.spawnDepth !== undefined ||
+    meta.finished !== undefined ||
+    meta.requestShape !== undefined;
   return hasAnyField ? meta : null;
 }
 
@@ -146,11 +153,19 @@ export interface ClaudeReplaySubagentInput {
 
 export interface ClaudeReplayParentFacts {
   /** Task `tool_use` id -> identity declared in the parent's tool input. */
-  toolCalls: ReadonlyMap<string, { title?: string; description?: string }>;
+  toolCalls: ReadonlyMap<string, { title?: string; description?: string; background?: boolean }>;
   /** agentId -> tool call, recovered by scraping tool-result text. Legacy fallback only. */
   linksByAgentId: ReadonlyMap<string, { toolCallId: string; failed: boolean }>;
-  /** Task `tool_use` id -> outcome. Usable once meta.json supplies the link directly. */
+  /**
+   * Task `tool_use` id -> outcome. Usable once meta.json supplies the link directly. A background
+   * launch has no entry: its tool_result only acknowledges the launch.
+   */
   outcomesByToolCallId: ReadonlyMap<string, { failed: boolean }>;
+  /**
+   * Task `tool_use` id -> the status of the last `<task-notification>` Claude wrote into the parent
+   * transcript for it. This is a background subagent's only recorded outcome.
+   */
+  notificationStatusByToolCallId?: ReadonlyMap<string, string>;
 }
 
 interface ParentLink {
@@ -219,6 +234,50 @@ function readChildTerminalStatus(
     return entry.message?.stop_reason === "end_turn" ? "completed" : null;
   }
   return null;
+}
+
+/**
+ * Prefer the parent's result because it carries failure. If that result is missing, the child's
+ * final end_turn still proves completion, and failing that the sidecar's `finished` flag. Any
+ * other shape remains running.
+ */
+function readForegroundTerminalStatus(
+  subagent: ClaudeReplaySubagentInput,
+  link: ParentLink,
+): ProviderSubagentStatus | null {
+  return (
+    link.status ??
+    readChildTerminalStatus(subagent.entries) ??
+    (subagent.meta?.finished === true ? "completed" : null)
+  );
+}
+
+function isBackgroundSubagent(
+  subagent: ClaudeReplaySubagentInput,
+  toolCall: { background?: boolean } | undefined,
+): boolean {
+  return toolCall?.background === true || subagent.meta?.requestShape === "background";
+}
+
+/**
+ * A background subagent's end is recorded by Claude's task notification, which carries failure
+ * and kills, then by the child's own end markers.
+ *
+ * With none of those, it ended without a record: it ran inside the Claude process of an agent
+ * runtime that is gone, because replay only runs when that runtime is rebuilt, and Claude does
+ * not carry background tasks into a new process. Showing it running would spin forever.
+ */
+function readBackgroundTerminalStatus(
+  subagent: ClaudeReplaySubagentInput,
+  link: ParentLink,
+  parent: ClaudeReplayParentFacts,
+): ProviderSubagentStatus {
+  const notified = mapTaskStatus(parent.notificationStatusByToolCallId?.get(link.toolCallId));
+  if (notified && notified !== "running") return notified;
+  return (
+    readChildTerminalStatus(subagent.entries) ??
+    (subagent.meta?.finished === true ? "completed" : "canceled")
+  );
 }
 
 /**
@@ -295,9 +354,9 @@ function observeSubagent(
     }
   }
 
-  // Prefer the parent's result because it carries failure. If that result is missing, the child's
-  // final end_turn still proves completion. Any other shape remains running.
-  const terminalStatus = link.status ?? readChildTerminalStatus(subagent.entries);
+  const terminalStatus = isBackgroundSubagent(subagent, toolCall)
+    ? readBackgroundTerminalStatus(subagent, link, parent)
+    : readForegroundTerminalStatus(subagent, link);
   if (terminalStatus) {
     const lastTimestamp = normalizeProviderReplayTimestamp(subagent.entries.at(-1)?.timestamp);
     observations.push({

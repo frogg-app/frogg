@@ -18,7 +18,7 @@ export interface DaemonInstallInfo {
   reason: string | null;
   /** `<installDir>/versions/<v>` of the running daemon when it is a versioned install. */
   runningRoot: string | null;
-  /** The running version's `bin/frogg` launcher, used to run the self-update. */
+  /** The running version's `bin/<cliName>` launcher, used to run the self-update. */
   cliLauncher: string | null;
 }
 
@@ -41,9 +41,9 @@ export function resolveInstallDir(
   if (explicit) return explicit;
   if (platform === "win32") {
     const base = env.LOCALAPPDATA?.trim() || path.join(os.homedir(), "AppData", "Local");
-    return path.join(base, "frogg");
+    return path.join(base, brand.id);
   }
-  return path.join(os.homedir(), ".local", "share", "frogg");
+  return path.join(os.homedir(), ".local", "share", brand.id);
 }
 
 function safeRealpath(target: string): string | null {
@@ -70,6 +70,9 @@ export function describeDaemonInstall(input: DescribeDaemonInstallInput): Daemon
   const platform = input.platform ?? process.platform;
   const installDir = resolveInstallDir(env, platform);
   const base = { installDir, runningRoot: null, cliLauncher: null };
+  if (brand.distribution.updateMode === "disabled") {
+    return { ...base, updatable: false, reason: `Updates are disabled for ${brand.name}` };
+  }
   if (env.FROGG_DOCKER === "1" || existsSync("/.dockerenv")) {
     return { ...base, updatable: false, reason: DOCKER_UPDATE_HINT };
   }

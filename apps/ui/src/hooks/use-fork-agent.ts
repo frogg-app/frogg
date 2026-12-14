@@ -87,7 +87,7 @@ function buildChatHistoryAttachment(input: {
   };
 }
 
-function buildForkDraftSetup(agent: ForkAgentSource): WorkspaceDraftTabSetup | undefined {
+export function buildForkDraftSetup(agent: ForkAgentSource): WorkspaceDraftTabSetup | undefined {
   if (!agent.provider) {
     return undefined;
   }
@@ -128,6 +128,7 @@ export function useForkAgent(
   const router = useRouter();
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const supportsAgentForkContext = useHostFeature(serverId, "agentForkContext") && !readOnly;
+  const supportsAgentBranch = useHostFeature(serverId, "agentBranch") && !readOnly;
 
   return useStableEvent(async ({ agentId, agent, workspaceId, target, boundary }) => {
     try {
@@ -159,6 +160,20 @@ export function useForkAgent(
       if (target === "tab") {
         if (!workspaceId) {
           throw new Error(t("message.actions.forkMissingWorkspace"));
+        }
+        // A native branch is a real agent whose history is the source's up to the
+        // boundary. Providers without a native fork answer null and take the
+        // chat-history attachment path below.
+        const branchedAgentId = supportsAgentBranch
+          ? await client.branchAgent(agentId, { ...boundary, workspaceId })
+          : null;
+        if (branchedAgentId) {
+          navigateToWorkspace({
+            serverId,
+            workspaceId,
+            target: { kind: "agent", agentId: branchedAgentId },
+          });
+          return;
         }
         const draftId = await prepareForkDraft();
         navigateToWorkspace({

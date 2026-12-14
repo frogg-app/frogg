@@ -21,11 +21,23 @@ function createConfig(brand) {
   const artifactName = `${brand.artifactPrefix}-\${version}-\${os}-\${arch}.\${ext}`;
   const icons = path.resolve(__dirname, "../../.generated/branding/icons");
   const windowsInstaller = path.resolve(__dirname, "../../.generated/branding/windows-installer");
+  // package.json carries no brand metadata: description, homepage and author
+  // flow into the .deb, AppImage and Windows file properties, so they come
+  // from the brand here.
+  const email = brand.publisherEmail ?? null;
+  const website = brand.links?.website ?? null;
+  const extraMetadata = {
+    description: brand.description,
+    author: email ? { name: brand.publisher, email } : { name: brand.publisher },
+    ...(website ? { homepage: website } : {}),
+  };
   return {
     appId: brand.applicationId,
     productName,
     executableName: brand.id,
     artifactName,
+    extraMetadata,
+    copyright: `Copyright © ${new Date().getFullYear()} ${brand.publisher}`,
     npmRebuild: false,
     asar: true,
     directories: { output: "release" },
@@ -40,6 +52,12 @@ function createConfig(brand) {
     extraResources: [
       { from: "../ui/dist", to: "app-dist" },
       { from: "../../.generated/branding/brand.json", to: "brand.json" },
+      // Only the PNG. getWindowIconCandidates prefers resources/icon.ico on
+      // Windows, but an Electron window icon built from our multi-size ICO
+      // renders as the generic app icon in the taskbar and window thumbnail;
+      // the PNG is what upstream ships and what actually works. The ICO is
+      // still stamped into the executable itself by electron-builder, which
+      // is what Explorer and the installer use.
       { from: path.join(icons, "icon.png"), to: "icon.png" },
     ],
     protocols: [{ name: brand.name, schemes: [brand.scheme] }],
@@ -58,7 +76,7 @@ function createConfig(brand) {
       category: "Development",
       icon: path.join(icons, "icon.png"),
       target: ["AppImage", "deb", "tar.gz"],
-      maintainer: `${brand.publisher} <hello@frogg.app>`,
+      maintainer: email ? `${brand.publisher} <${email}>` : brand.publisher,
     },
     win: {
       icon: path.join(icons, "icon.ico"),

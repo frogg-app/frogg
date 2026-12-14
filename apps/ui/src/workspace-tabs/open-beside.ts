@@ -7,7 +7,6 @@ import {
   useWorkspaceLayoutStore,
   type WorkspaceTabPlacement,
 } from "@/stores/workspace-layout-store";
-import { getPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
@@ -32,8 +31,6 @@ interface OpenWorkspaceTargetAtLocationInput extends OpenWorkspaceTargetInput {
 }
 
 interface OpenPreferredWorkspacePreviewInput extends OpenPreferredWorkspaceTargetInput {
-  serverId: string;
-  workspaceId: string;
   explorerSidebarPaneId: string | null;
   lastMainPaneId: string | null;
 }
@@ -59,25 +56,12 @@ function resolveMainPane(input: {
   );
 }
 
+/** Only the working diff reuses its tab; files always open their own tab. */
 function canReplacePreview(input: {
-  serverId: string;
-  workspaceId: string;
-  tabId: string;
   currentTarget: WorkspaceTabTarget;
   nextTarget: WorkspaceTabTarget;
 }): boolean {
-  if (input.nextTarget.kind === "working_diff") {
-    return input.currentTarget.kind === "working_diff";
-  }
-  return (
-    input.nextTarget.kind === "file" &&
-    input.currentTarget.kind === "file" &&
-    !getPanelInstanceAttributes({
-      serverId: input.serverId,
-      workspaceId: input.workspaceId,
-      tabId: input.tabId,
-    }).modified
-  );
+  return input.nextTarget.kind === "working_diff" && input.currentTarget.kind === "working_diff";
 }
 
 /** Opens an implicit target according to its source-specific desktop preference. */
@@ -119,7 +103,7 @@ export function openWorkspaceTargetAtLocation(
   });
 }
 
-/** Opens a tree selection while reusing an unmodified preview in its destination pane. */
+/** Opens a tree selection in its destination pane, reusing an open working diff tab. */
 export function openPreferredWorkspacePreview(
   input: OpenPreferredWorkspacePreviewInput,
 ): string | null {
@@ -150,9 +134,6 @@ export function openPreferredWorkspacePreview(
   if (
     activeTab &&
     canReplacePreview({
-      serverId: input.serverId,
-      workspaceId: input.workspaceId,
-      tabId: activeTab.tabId,
       currentTarget: activeTab.target,
       nextTarget: input.target,
     })

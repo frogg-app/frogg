@@ -2,10 +2,12 @@ import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { loadConfig, resolveFroggHome } from "@frogg/server";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { bundleLauncherPath, type BundlePlatform } from "../self-update/bundle.js";
+import { currentLinkPath, resolveInstallDir } from "../self-update/layout.js";
 import {
   DEFAULT_SERVICE_LISTEN,
   resolveServicePlan,
@@ -44,30 +46,72 @@ export interface ServiceActionResult {
   message: string;
 }
 
-/** How to launch the CLI again from a service manager, with no shell in between. */
-export function resolveCliCommand(env: NodeJS.ProcessEnv = process.env): ServiceCommand {
-  const launcher = brandEnv(brand, env, "CLI");
-  if (launcher && existsSync(launcher)) {
-    return { program: launcher, args: [] };
+function bundlePlatform(platform: NodeJS.Platform): BundlePlatform {
+  if (platform === "win32") {
+    return "win";
+  }
+  return platform === "darwin" ? "darwin" : "linux";
+}
+
+/**
+ * How to launch the CLI again from a service manager, with no shell in
+ * between.
+ *
+ * This used to ask whether `process.argv[1]` looked like it was running out
+ * of `versions/<v>/…`, on the theory that only then could `current/bin/<cli>`
+ * be trusted to exist. That question is never true for the normal way this
+ * process starts: `~/.local/bin/<cli>` symlinks to `current/bin/<cli>`, and
+ * that launcher script (`scripts/release/build-daemon-bundle.mjs`) resolves
+ * its own directory with a plain `cd .. && pwd`, which every POSIX shell
+ * answers *logically* — through the `current` symlink, never resolving it to
+ * `versions/<v>`. So `argv[1]` always reads `.../current/daemon/apps/cli/dist/
+ * index.js`, `versionsIndex` was always `-1`, and this fell through to
+ * invoking Node directly on every install, not just a broken one — which is
+ * exactly the shape `serviceFileTargetsInstall` in self-update did not
+ * recognize as this install's own unit (see its comment for how that surfaced).
+ *
+ * The actual question — "does this install have a rolling launcher" — does
+ * not need `argv[1]` at all: it is answered directly against the install
+ * directory both installers (`deploy/install.sh` and self-update's own bundle
+ * extraction) already guarantee has one. A versioned install that somehow
+ * lacks it is not a case to route around quietly; both installers refuse to
+ * lay down a version missing `bin/<cli>`, so seeing that happen here means
+ * the install is corrupt, and that should stop the caller rather than start a
+ * daemon under a unit nothing can find later.
+ */
+export function resolveCliCommand(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir(),
+): ServiceCommand {
+  const override = brandEnv(brand, env, "CLI");
+  if (override) {
+    if (!existsSync(override)) {
+      throw new Error(`${brand.envPrefix}_CLI is set to ${override}, which does not exist`);
+    }
+    return { program: override, args: [] };
   }
 
-  const entry = process.argv[1];
-  if (entry) {
-    // A bundle install keeps a rolling `current/bin/frogg` symlink; prefer it so
-    // the service survives an upgrade to a new version directory.
-    const versionsIndex = entry.split(path.sep).indexOf("versions");
-    if (versionsIndex > 0) {
-      const root = entry.split(path.sep).slice(0, versionsIndex).join(path.sep);
-      const rolling = path.join(
-        root,
-        "current",
-        "bin",
-        process.platform === "win32" ? `${brand.cliName}.cmd` : brand.cliName,
-      );
-      if (existsSync(rolling)) return { program: rolling, args: [] };
-    }
-    return { program: process.execPath, args: [path.resolve(entry)] };
+  const installDir = resolveInstallDir(env, homeDir);
+  const rolling = bundleLauncherPath(currentLinkPath(installDir), bundlePlatform(process.platform));
+  if (existsSync(rolling)) return { program: rolling, args: [] };
+
+  if (existsSync(installDir)) {
+    throw new Error(
+      `${installDir} has no launcher at current/bin/${brand.cliName}; this install looks ` +
+        `incomplete or corrupted. Reinstall it (rerun the installer, or ` +
+        `${brand.envPrefix}_INSTALL_DIR=${installDir} ${brand.cliName} daemon self-update) before ` +
+        `registering a login service.`,
+    );
   }
+
+  // No versioned install at this path at all — a from-source checkout
+  // (`npm run dev:server`) or a test harness. There is no `current` to find a
+  // launcher under, so fall back to re-invoking whatever script is actually
+  // running. A checkout on a machine that also has a real install never gets
+  // here: it takes that install's launcher above. Set `<PREFIX>_CLI` to
+  // register the checkout instead.
+  const entry = process.argv[1];
+  if (entry) return { program: process.execPath, args: [path.resolve(entry)] };
   return { program: process.execPath, args: [] };
 }
 
@@ -81,14 +125,19 @@ function buildPlanInput(
   const configuredHome =
     options.home ?? brandEnv(brand, env, "HOME") ?? path.join(homeDir, brand.homeDir);
   const froggHome = resolveFroggHome({ ...env, [`${brand.envPrefix}_HOME`]: configuredHome });
-  const explicitListen = options.listen?.trim() || env.FROGG_LISTEN?.trim() || undefined;
+  const explicitListen = options.listen?.trim() || brandEnv(brand, env, "LISTEN");
   const configControlsListen = action === "install" && explicitListen === undefined;
   const configuredListen = configControlsListen
-    ? loadConfig(froggHome, { env: { ...env, FROGG_LISTEN: undefined } }).listen
+    ? loadConfig(froggHome, {
+        env: { ...env, FROGG_LISTEN: undefined, [`${brand.envPrefix}_LISTEN`]: undefined },
+      }).listen
     : DEFAULT_SERVICE_LISTEN;
   const listen = explicitListen ?? configuredListen;
   const persistListen = explicitListen !== undefined;
-  const cli = resolveCliCommand(env);
+  const installDir = resolveInstallDir(env, homeDir);
+  // Uninstall needs only the unit's path and label, and a broken install is the
+  // likeliest one to be removed, so it must not trip resolveCliCommand's refusal.
+  const cli = action === "install" ? resolveCliCommand(env, homeDir) : safeCliCommand(env, homeDir);
   const args = [...cli.args, "daemon", "start", "--foreground"];
   // Windows tasks carry no environment block, so the settings ride on argv.
   if (platform === "win32") {
@@ -105,7 +154,16 @@ function buildPlanInput(
     persistListen,
     froggHome,
     pathPrepend: path.dirname(cli.program),
+    installDir,
   };
+}
+
+function safeCliCommand(env: NodeJS.ProcessEnv, homeDir: string): ServiceCommand {
+  try {
+    return resolveCliCommand(env, homeDir);
+  } catch {
+    return { program: process.execPath, args: [] };
+  }
 }
 
 function runCommand(command: ServiceCommand): string | null {
@@ -128,7 +186,10 @@ export function installLoginService(options: ServiceActionOptions = {}): Service
 
   if (plan.file) {
     mkdirSync(path.dirname(plan.file.path), { recursive: true });
-    writeFileSync(plan.file.path, plan.file.contents);
+    // A unit carrying the release token is readable by this user only.
+    const secret = plan.file.contents.includes("_RELEASES_TOKEN");
+    writeFileSync(plan.file.path, plan.file.contents, secret ? { mode: 0o600 } : undefined);
+    if (secret) chmodSync(plan.file.path, 0o600);
   }
   for (const command of plan.install) {
     const failure = runCommand(command);

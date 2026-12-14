@@ -1,0 +1,3 @@
+#!/bin/sh
+# Agent-facing triage command: acts on your current Discord item. See .claude/agents/discord-triage.md.
+exec node "$(dirname "$0")/discord.mjs" triage "$@"

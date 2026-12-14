@@ -54,13 +54,15 @@ describe("parseClaudeSubagentMeta", () => {
   it("reads the real sidecar shape", () => {
     expect(
       parseClaudeSubagentMeta(
-        '{"agentType":"general-purpose","description":"Reply banana","toolUseId":"toolu_013i","spawnDepth":1}',
+        '{"agentType":"general-purpose","description":"Reply banana","toolUseId":"toolu_013i","spawnDepth":1,"requestShape":"background","finished":true}',
       ),
     ).toEqual({
       agentType: "general-purpose",
       description: "Reply banana",
       toolUseId: "toolu_013i",
       spawnDepth: 1,
+      finished: true,
+      requestShape: "background",
     });
   });
 
@@ -295,6 +297,71 @@ describe("observeReplaySubagents", () => {
       convertEntry: () => [],
     });
     expect(observations.some((o) => o.kind === "status")).toBe(false);
+  });
+
+  it("finishes a subagent whose sidecar says it finished when nothing else records an outcome", () => {
+    const observations = observeReplaySubagents({
+      subagents: [
+        { agentId: AGENT_ID, meta: { toolUseId: TOOL_USE_ID, finished: true }, entries: [] },
+      ],
+      parent: { ...parentWithTaskCall(), outcomesByToolCallId: new Map() },
+      convertEntry: () => [],
+    });
+    expect(observations.at(-1)).toMatchObject({ kind: "status", status: "completed" });
+  });
+
+  describe("a background subagent", () => {
+    function backgroundParent(notificationStatus?: string): ClaudeReplayParentFacts {
+      return {
+        ...emptyParent(),
+        toolCalls: new Map([[TOOL_USE_ID, { title: "general-purpose", background: true }]]),
+        ...(notificationStatus
+          ? { notificationStatusByToolCallId: new Map([[TOOL_USE_ID, notificationStatus]]) }
+          : {}),
+      };
+    }
+
+    function replayedStatus(
+      parent: ClaudeReplayParentFacts,
+      meta: { toolUseId: string; finished?: boolean; requestShape?: string } = {
+        toolUseId: TOOL_USE_ID,
+      },
+    ) {
+      return observeReplaySubagents({
+        subagents: [{ agentId: AGENT_ID, meta, entries: [] }],
+        parent,
+        convertEntry: () => [],
+      }).findLast((observation) => observation.kind === "status");
+    }
+
+    it.each([
+      ["completed", "completed"],
+      ["failed", "failed"],
+      ["killed", "canceled"],
+      ["stopped", "canceled"],
+    ])("takes a %s task notification as %s", (notified, expected) => {
+      expect(replayedStatus(backgroundParent(notified))).toMatchObject({ status: expected });
+    });
+
+    it("shows canceled when nothing records its end", () => {
+      // The process that ran it is gone by the time replay runs.
+      expect(replayedStatus(backgroundParent())).toMatchObject({ status: "canceled" });
+    });
+
+    it("trusts the sidecar's finished flag without a notification", () => {
+      expect(
+        replayedStatus(backgroundParent(), { toolUseId: TOOL_USE_ID, finished: true }),
+      ).toMatchObject({ status: "completed" });
+    });
+
+    it("is recognised from the sidecar when the parent call does not say", () => {
+      expect(
+        replayedStatus(
+          { ...emptyParent(), toolCalls: new Map([[TOOL_USE_ID, { title: "general-purpose" }]]) },
+          { toolUseId: TOOL_USE_ID, requestShape: "background" },
+        ),
+      ).toMatchObject({ status: "canceled" });
+    });
   });
 
   it("reports a failed outcome as failed", () => {

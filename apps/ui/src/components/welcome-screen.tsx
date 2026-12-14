@@ -13,6 +13,7 @@ import {
   Server,
   Settings,
   Terminal,
+  Rocket,
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { HostProfile } from "@/types/host-connection";
@@ -31,6 +32,8 @@ import { isFdroidBuild } from "@/constants/build-profile";
 import { isWeb, isNative } from "@/constants/platform";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isElectronRuntime } from "@/desktop/host";
+import { isSshDeployAvailable } from "@/desktop/ssh-deploy/ssh-deploy-bridge";
+import { openAddHostFlow } from "@/hosts/add-host-flow";
 import { HEADER_INNER_HEIGHT } from "@/constants/layout";
 import { TITLEBAR_DRAG_SURFACE_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { useLocalDaemonBundle } from "@/desktop/hooks/use-local-daemon-bundle";
@@ -40,12 +43,14 @@ import {
 } from "@/desktop/components/local-daemon-bundle-card";
 
 interface WelcomeAction {
-  key: "scan-qr" | "direct-connection" | "remote-ssh" | "paste-pairing-link";
+  key: "scan-qr" | "direct-connection" | "remote-ssh" | "deploy" | "paste-pairing-link";
   label: string;
   testID: string;
   primary: boolean;
   icon: typeof QrCode;
   onPress: () => void;
+  /** Shown under the label of an option this build lists but cannot run. */
+  disabledReason?: string;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -119,6 +124,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   actionTextPrimary: {
     color: theme.colors.accentForeground,
+  },
+  actionButtonDisabled: {
+    opacity: 0.5,
+  },
+  actionDisabledReason: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   setupLink: {
     flexDirection: "row",
@@ -285,6 +297,7 @@ export function WelcomeScreen({ onHostAdded }: WelcomeScreenProps) {
   const handleOpenDirect = useCallback(() => setIsDirectOpen(true), []);
   const handleCloseDirect = useCallback(() => setIsDirectOpen(false), []);
   const handleOpenRemoteSsh = useCallback(() => setIsRemoteSshOpen(true), []);
+  const handleOpenDeploy = useCallback(() => openAddHostFlow("deploy"), []);
   const handleCloseRemoteSsh = useCallback(() => setIsRemoteSshOpen(false), []);
   const handleOpenPasteLink = useCallback(() => setIsPasteLinkOpen(true), []);
   const handleClosePasteLink = useCallback(() => setIsPasteLinkOpen(false), []);
@@ -356,6 +369,44 @@ export function WelcomeScreen({ onHostAdded }: WelcomeScreenProps) {
       icon: Terminal,
       onPress: handleOpenRemoteSsh,
     });
+    if (isSshDeployAvailable()) {
+      actions.splice(2, 0, {
+        key: "deploy",
+        label: t("pairing.connectionMethods.deploy.title"),
+        testID: "welcome-deploy",
+        primary: false,
+        icon: Rocket,
+        onPress: handleOpenDeploy,
+      });
+    }
+  }
+
+  // A browser cannot spawn `ssh`, so the web build lists the SSH options
+  // disabled and says why instead of hiding them.
+  if (isWeb && !isElectronRuntime()) {
+    const desktopOnly = t("pairing.connectionMethods.desktopOnly");
+    actions.splice(
+      1,
+      0,
+      {
+        key: "remote-ssh",
+        label: t("pairing.connectionMethods.remoteSsh.title"),
+        testID: "welcome-remote-ssh",
+        primary: false,
+        icon: Terminal,
+        onPress: () => undefined,
+        disabledReason: desktopOnly,
+      },
+      {
+        key: "deploy",
+        label: t("pairing.connectionMethods.deploy.title"),
+        testID: "welcome-deploy",
+        primary: false,
+        icon: Rocket,
+        onPress: () => undefined,
+        disabledReason: desktopOnly,
+      },
+    );
   }
 
   const scrollContentContainerStyle = useMemo(
@@ -526,24 +577,47 @@ interface WelcomeActionButtonProps {
   action: WelcomeAction;
 }
 
+const DISABLED_STATE = { disabled: true } as const;
+const ENABLED_STATE = { disabled: false } as const;
+
 function WelcomeActionButton({ action }: WelcomeActionButtonProps) {
   const { theme } = useUnistyles();
   const Icon = action.icon;
   const buttonStyle = useMemo(
-    () => [styles.actionButton, action.primary ? styles.actionButtonPrimary : null],
-    [action.primary],
+    () => [
+      styles.actionButton,
+      action.primary ? styles.actionButtonPrimary : null,
+      action.disabledReason ? styles.actionButtonDisabled : null,
+    ],
+    [action.primary, action.disabledReason],
   );
   const textStyle = useMemo(
     () => [styles.actionText, action.primary ? styles.actionTextPrimary : null],
     [action.primary],
   );
   return (
-    <Pressable style={buttonStyle} onPress={action.onPress} testID={action.testID}>
+    <Pressable
+      style={buttonStyle}
+      onPress={action.onPress}
+      disabled={Boolean(action.disabledReason)}
+      accessibilityState={action.disabledReason ? DISABLED_STATE : ENABLED_STATE}
+      accessibilityLabel={
+        action.disabledReason ? `${action.label}. ${action.disabledReason}` : action.label
+      }
+      testID={action.testID}
+    >
       <Icon
         size={18}
         color={action.primary ? theme.colors.accentForeground : theme.colors.foreground}
       />
-      <Text style={textStyle}>{action.label}</Text>
+      {action.disabledReason ? (
+        <View>
+          <Text style={textStyle}>{action.label}</Text>
+          <Text style={styles.actionDisabledReason}>{action.disabledReason}</Text>
+        </View>
+      ) : (
+        <Text style={textStyle}>{action.label}</Text>
+      )}
     </Pressable>
   );
 }

@@ -9,7 +9,7 @@ import type { AgentManager, ManagedAgent } from "../src/server/agent/agent-manag
 import type { AgentStorage, StoredAgentRecord } from "../src/server/agent/agent-storage.js";
 import type { AgentProvider, ProviderSnapshotEntry } from "../src/server/agent/agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "../src/server/agent/provider-snapshot-manager.js";
-import type { BrowserToolsBroker } from "../src/server/browser-tools/broker.js";
+import type { BrowserToolsAgentBridge } from "../src/server/browser-tools/agent-bridge.js";
 import type { BrowserToolsResponsePayload } from "../src/server/browser-tools/errors.js";
 
 type CatalogScope = "agent" | "top-level";
@@ -185,7 +185,8 @@ async function measureCatalog(params: {
     providerSnapshotManager:
       new MeasurementProviderSnapshotManager() as unknown as ProviderSnapshotManager,
     browserToolsEnabled: params.browserToolsEnabled,
-    browserToolsBroker: new MeasurementBrowserToolsBroker() as unknown as BrowserToolsBroker,
+    browserToolsAgentBridge:
+      new MeasurementBrowserToolsAgentBridge() as unknown as BrowserToolsAgentBridge,
     callerAgentId: params.scope === "agent" ? MEASUREMENT_AGENT_ID : undefined,
     logger: pino({ level: "silent" }),
   });
@@ -349,7 +350,7 @@ class MeasurementProviderSnapshotManager {
   }
 }
 
-class MeasurementBrowserToolsBroker {
+class MeasurementBrowserToolsAgentBridge {
   public async execute(): Promise<BrowserToolsResponsePayload> {
     throw new Error("Browser tools are not executed by the measurement script");
   }

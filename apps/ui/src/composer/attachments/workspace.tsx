@@ -5,6 +5,7 @@ import type {
   UserComposerAttachment,
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
+import { isChatHistoryComposerAttachment } from "@/attachments/chat-history";
 import { getWorkspaceAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { AttachmentLabel, AttachmentPill } from "@/components/attachment-pill";
 import {
@@ -277,6 +278,8 @@ function WorkspaceAttachmentPill({
 
 export const composerWorkspaceAttachment = {
   is: isWorkspaceAttachment,
+  // Fork context shows as the forked conversation itself, so it has no pill.
+  isHiddenPill: isChatHistoryComposerAttachment,
   renderPill,
   toSubmitAttachment: workspaceAttachmentToSubmitAttachment,
   userAttachmentsOnly,

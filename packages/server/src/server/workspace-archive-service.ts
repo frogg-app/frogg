@@ -32,7 +32,10 @@ export interface ArchiveDependencies {
   froggWorktreesBaseRoot?: string;
   github: ForgeService;
   workspaceGitService: Pick<WorkspaceGitService, "getSnapshot">;
-  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;
+  agentManager: Pick<
+    AgentManager,
+    "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot" | "closeAgent"
+  >;
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
   // path uniquely identifies a worktree workspace; this is a directory lookup for
@@ -67,6 +70,18 @@ export interface ArchiveResult {
   archivedAgentIds: string[];
   archivedWorkspaceIds: string[];
   removedDirectory: boolean;
+  /**
+   * The Frogg-owned worktree folder this archive would have removed but kept: another active
+   * session still uses it, or its teardown or removal failed. Absent when it went, or when
+   * there was no Frogg-owned folder to remove.
+   */
+  keptDirectory?: KeptDirectory;
+}
+
+export interface KeptDirectory {
+  path: string;
+  reason: "in_use" | "failed";
+  error?: string;
 }
 
 export interface ArchiveByScopeRequest {
@@ -139,6 +154,7 @@ async function archiveByScopeWithPriority(
   }
 
   let removedDirectory = false;
+  let keptDirectory: KeptDirectory | undefined;
 
   try {
     if (targetWorkspaceIds.length > 0) {
@@ -166,18 +182,21 @@ async function archiveByScopeWithPriority(
     }
 
     if (target.backing !== null) {
-      removedDirectory = await maybeRemoveDirectory(
+      const outcome = await maybeRemoveDirectory(
         dependencies,
         request,
         target,
         archivedWorkspaceIds,
       );
+      removedDirectory = outcome === "removed";
+      if (outcome !== "removed" && outcome !== "not_owned") keptDirectory = outcome;
     }
 
     return {
       archivedAgentIds: Array.from(archivedAgents),
       archivedWorkspaceIds,
       removedDirectory,
+      ...(keptDirectory ? { keptDirectory } : {}),
     };
   } finally {
     if (targetWorkspaceIds.length > 0) {
@@ -185,6 +204,91 @@ async function archiveByScopeWithPriority(
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
     }
   }
+}
+
+/**
+ * The part of archiving a workspace that deletes nothing but its folder: stops its setup,
+ * terminals and live agents, then removes its Frogg-owned folder unless another active
+ * workspace still uses it (teardown first, as an archive does). Records are left alone, so a
+ * session delete can run it before deleting anything and stop when the folder cannot go.
+ */
+export async function releaseWorkspaceFolder(
+  dependencies: ArchiveDependencies,
+  request: { workspaceId: string; requestId: string },
+): Promise<{ removedDirectory: boolean; keptDirectory?: KeptDirectory }> {
+  return runWithGitCommandPriority("high", async () => {
+    const { workspaceId, requestId } = request;
+    const target = await resolveArchiveTarget(dependencies, { kind: "workspace", workspaceId });
+    await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, requestId);
+    await dependencies.killTerminalsForWorkspace(workspaceId);
+    for (const agent of dependencies.agentManager.listAgents()) {
+      // A running provider would keep writing into the folder as it goes.
+      if (agent.workspaceId === workspaceId) {
+        await dependencies.agentManager.closeAgent(agent.id);
+      }
+    }
+    if (target.backing === null) return { removedDirectory: false };
+    const outcome = await maybeRemoveDirectory(dependencies, { requestId }, target, [workspaceId]);
+    if (outcome === "removed") return { removedDirectory: true };
+    if (outcome === "not_owned") return { removedDirectory: false };
+    return { removedDirectory: false, keptDirectory: outcome };
+  });
+}
+
+/** The slice of `inspectProviderWorktree`'s answer the archive inspect reads. */
+export type WorktreeLossState =
+  | { kind: "missing" }
+  | { kind: "clean" }
+  | { kind: "at_risk"; reasons: string[] };
+
+// Removing a locked worktree loses nothing by itself, and an archive never touches branches,
+// so unpushed commits on a kept branch lose nothing either: neither warns.
+const ARCHIVE_LOSSLESS_REASONS = new Set(["locked"]);
+
+/**
+ * What archiving the workspace would take from disk, for a dialog that warns only when
+ * unrestorable work is at risk. Only removing the workspace's Frogg-owned folder can lose
+ * anything — the records and branches are kept — so the losses are uncommitted changes and
+ * commits no ref holds. Null when the archive keeps everything on disk: no Frogg-owned
+ * folder, it is already gone, or another active session still uses it.
+ */
+export async function inspectArchiveLoss(
+  dependencies: ArchiveDependencies,
+  input: {
+    workspaceId: string;
+    /** `inspectProviderWorktree`: the one shared read of what removing a worktree loses. */
+    inspectWorktree: (worktree: {
+      path: string;
+      repoRoot: string | null;
+    }) => Promise<WorktreeLossState>;
+    /** A project delete inspects archived sessions too; their folder is usually gone. */
+    includeArchived?: boolean;
+  },
+): Promise<{ path: string; reasons: string[] } | null> {
+  if (!input.includeArchived) {
+    await requireActiveWorkspaceForArchive(dependencies, input.workspaceId);
+  }
+  const target = await resolveArchiveTarget(dependencies, {
+    kind: "workspace",
+    workspaceId: input.workspaceId,
+  });
+  const backing = target.backing;
+  if (!backing?.isFroggOwnedWorktree) return null;
+  const activeWorkspaces = await dependencies.listActiveWorkspaces();
+  const unreferenced = await isDirectoryUnreferenced(
+    activeWorkspaces,
+    backing.path,
+    new Set([input.workspaceId]),
+    dependencies,
+  );
+  if (!unreferenced) return null;
+  const state = await input.inspectWorktree({ path: backing.path, repoRoot: backing.mainRepoRoot });
+  if (state.kind === "missing") return null;
+  if (state.kind === "clean") return { path: backing.path, reasons: [] };
+  return {
+    path: backing.path,
+    reasons: state.reasons.filter((reason) => !ARCHIVE_LOSSLESS_REASONS.has(reason)),
+  };
 }
 
 async function resolveArchiveTarget(
@@ -350,10 +454,23 @@ async function maybeRemoveDirectory(
   request: Pick<ArchiveByScopeRequest, "requestId">,
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
-): Promise<boolean> {
+): Promise<"removed" | "not_owned" | KeptDirectory> {
   const backing = target.backing;
   if (!backing?.isFroggOwnedWorktree) {
-    return false;
+    return "not_owned";
+  }
+
+  // Teardown runs only when the folder goes: a session still using it keeps its services.
+  const remainingActive = await dependencies.listActiveWorkspaces();
+  if (
+    !(await isDirectoryUnreferenced(
+      remainingActive,
+      backing.path,
+      new Set(archivedWorkspaceIds),
+      dependencies,
+    ))
+  ) {
+    return { path: backing.path, reason: "in_use" };
   }
 
   const archivedWorkspaceIdSet = new Set(archivedWorkspaceIds);
@@ -381,21 +498,9 @@ async function maybeRemoveDirectory(
         { err: error, targetPath: backing.path, requestId: request.requestId },
         "Worktree teardown failed during archive; workspace already archived",
       );
-      return false;
+      return { path: backing.path, reason: "failed", error: error.message };
     }
     throw error;
-  }
-
-  const remainingActive = await dependencies.listActiveWorkspaces();
-  if (
-    !(await isDirectoryUnreferenced(
-      remainingActive,
-      backing.path,
-      new Set(archivedWorkspaceIds),
-      dependencies,
-    ))
-  ) {
-    return false;
   }
 
   try {
@@ -408,13 +513,17 @@ async function maybeRemoveDirectory(
       worktreesBaseRoot: dependencies.froggWorktreesBaseRoot,
     });
     dependencies.github.invalidate({ cwd: backing.path });
-    return true;
+    return "removed";
   } catch (error) {
     dependencies.sessionLogger?.warn(
       { err: error, targetPath: backing.path, requestId: request.requestId },
       "Worktree disk removal failed during archive; workspace already archived",
     );
-    return false;
+    return {
+      path: backing.path,
+      reason: "failed",
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 

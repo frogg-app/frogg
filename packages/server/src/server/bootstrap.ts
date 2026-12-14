@@ -1,4 +1,8 @@
+import { installManagedProviderPath } from "../executable-resolution/managed-providers.js";
+import { createArchivedChatRecorder } from "./archived-chats.js";
+import { configurePromptImageStore } from "./agent/prompt-image-store.js";
 import { brand } from "@frogg/branding";
+import { brandEnv } from "@frogg/branding/identity";
 import { DaemonHomeGuard } from "./file-explorer/daemon-home-guard.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
@@ -15,6 +19,22 @@ import { z } from "zod";
 import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
 
 import { parseListenString, type ListenTarget } from "./listen-target.js";
+
+/**
+ * Worktree roots holding sessions this daemon does not show: the other channels' homes. Their
+ * worktrees are never swept here.
+ */
+function otherSessionWorktreeRoots(config: Pick<FroggDaemonConfig, "froggHome" | "worktreesRoot">) {
+  const ownRoot = path.resolve(
+    resolveFroggWorktreesBaseRoot({
+      froggHome: config.froggHome,
+      worktreesRoot: config.worktreesRoot,
+    }),
+  );
+  return [config.froggHome, ...siblingChannelHomes(config.froggHome)]
+    .map((home) => path.resolve(home, "worktrees"))
+    .filter((root) => root !== ownRoot);
+}
 
 /** The state homes of this host's other channel daemons (stable, beta), not this daemon's own. */
 function siblingChannelHomes(froggHome: string): string[] {
@@ -96,14 +116,18 @@ import { DownloadTokenStore } from "./file-download/token-store.js";
 import type { OpenAiSpeechProviderConfig } from "./speech/providers/openai/config.js";
 import type { LocalSpeechProviderConfig } from "./speech/providers/local/config.js";
 import type { RequestedSpeechProviders } from "./speech/speech-types.js";
-import { createSpeechService } from "./speech/speech-runtime.js";
+import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { mountNotificationAudioRoute } from "./notifications/audio-route.js";
 import {
   createSpokenAlertService,
   isSpokenNotificationsEnabled,
 } from "./notifications/spoken-alerts.js";
 import { createTtsCache } from "./notifications/tts-cache.js";
-import { resolveCompanionCapability } from "./companion/capability.js";
+import {
+  COMPANION_PLUGIN_ID,
+  applyCompanionPluginGate,
+  resolveCompanionCapability,
+} from "./companion/capability.js";
 import {
   resolveCompanionModelConfig,
   isCompanionNativeVoiceAvailable,
@@ -119,14 +143,17 @@ import { CompanionDeferredJobs } from "./companion/deferred-jobs.js";
 import { watchCompanionAgent } from "./companion/watch-agent.js";
 import type { CompanionRuntime } from "./companion/session.js";
 import { resolveChatsRoot } from "./agent/chat-profile.js";
+import { buildAgentCliPrompt } from "./agent/agent-cli-prompt.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentStorage } from "./agent/agent-storage.js";
+import { listRegisteredWorktrees } from "./agent/agent-data/index.js";
 import {
   collectMidTurnAgentIds,
   DAEMON_RESTART_INTERRUPT_REASON,
   resumeInterruptedAgents,
 } from "./agent/interrupted-turns.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
+import { UploadReferenceStore } from "./file-upload/upload-references.js";
 import { createAgentMcpServer } from "./agent/mcp-server.js";
 import {
   createFroggToolCatalog,
@@ -136,6 +163,7 @@ import type { FroggToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
+import { adoptOrphanedWorkspaces } from "./orphaned-workspace-adoption.js";
 import {
   FileBackedProjectRegistry,
   FileBackedWorkspaceRegistry,
@@ -151,7 +179,7 @@ import {
   resolvePairingBaseUrl,
   type CliConfigOverrides,
 } from "./config.js";
-import { BrowserToolsBroker } from "./browser-tools/broker.js";
+import { BrowserToolsAgentBridge } from "./browser-tools/agent-bridge.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
@@ -166,7 +194,10 @@ import { setupUsageLimitAutoResume } from "./agent/usage-limit-auto-resume.js";
 import { maybeAutoCleanCut, type AutoCleanCutDeps } from "./agent/auto-clean-cut.js";
 import { sendPromptToAgent } from "./agent/agent-prompt.js";
 import { PluginService } from "./plugins/plugin-service.js";
+import { createPluginSpeechBridge } from "./plugins/speech-bridge.js";
 import { createPluginAgentBridge } from "./plugins/agent-bridge.js";
+import { createPluginTodosBridge, createPluginWorkspacesBridge } from "./plugins/host-bridges.js";
+import { PLUGIN_HOST_FEATURES } from "./plugins/host-features.js";
 import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
@@ -198,6 +229,7 @@ import { ScriptHealthMonitor } from "./script-health-monitor.js";
 import { createScriptStatusEmitter } from "./script-status-projection.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { createWorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
+import { getLocalCiRunStore } from "../services/ci/local-run-store.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import {
   createManagedProcessRegistry,
@@ -230,6 +262,8 @@ import { buildDirectClaimOffer, type ClaimOfferSource } from "./claim-offer.js";
 import { renderPairingQrSvg } from "./pairing-qr.js";
 import { renderClaimGatePage } from "./claim-gate-page.js";
 import { mountPairingCodeRoutes } from "./pairing-code-route.js";
+import { daemonKeyFingerprint, formatPairingCode } from "@frogg/protocol/device-access";
+import { mountDevPairingCodeRoute } from "./dev-pairing-code-route.js";
 
 import { createIdentityPreflightHandler, createIdentityRouteHandler } from "./identity-route.js";
 import { mountSetupRoutes } from "./setup-routes.js";
@@ -280,10 +314,16 @@ import { DaemonUpdateService } from "./session/daemon/daemon-update-service.js";
 import { createHostResources } from "./host/host-resources.js";
 import { sweepFroggDebris } from "./host/debris-sweep.js";
 import { startStaleWorktreeSweep } from "./host/worktree-inventory.js";
+import { StorageAlertMonitor } from "./host/storage-alerts.js";
 import { ProviderAccountStore } from "./provider-accounts/provider-account-store.js";
 import { resolveFroggWorktreesBaseRoot } from "../utils/worktree.js";
 import { getActiveImageAttachmentDir } from "./agent/providers/provider-image-output.js";
-import type { DaemonAutoUpdateConfig, MutableCleanCutConfig } from "@frogg/protocol/messages";
+import type {
+  DaemonAutoUpdateConfig,
+  MutableCleanCutConfig,
+  MutableStorageAlertsConfig,
+} from "@frogg/protocol/messages";
+import { DEFAULT_STORAGE_ALERTS } from "@frogg/protocol/messages";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 
@@ -509,6 +549,8 @@ export interface FroggDaemonConfig {
   /** `features.companion.model`; null means the backend default. */
   companionModel?: string | null;
   hostSettingsHiddenSections?: readonly HostSettingsSection[];
+  /** Thresholds for the growing-storage alert. */
+  storageAlerts?: MutableStorageAlertsConfig;
   autoUpdate?: DaemonAutoUpdateConfig;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
@@ -575,7 +617,7 @@ export interface FroggDaemon {
   terminalManager: TerminalManager;
   serviceProxy: ServiceProxySubsystem;
   scriptRuntimeStore: WorkspaceScriptRuntimeStore;
-  browserToolsBroker: BrowserToolsBroker;
+  browserToolsAgentBridge: BrowserToolsAgentBridge;
   claimStore: ClaimStore;
   pairingCodes: PairingCodeStore;
   pairingRequests: PairingRequestStore;
@@ -667,9 +709,9 @@ function createWebUiServer(input: {
 }
 
 /**
- * The claim page replaces the app only while nobody can authenticate yet
- * (no password, no paired device) and the visitor is not on loopback. A
- * single-machine setup opening http://localhost keeps working untouched.
+ * The claim page replaces the app while nobody can authenticate yet (no
+ * password, no paired device), for every visitor: loopback included, because
+ * the app cannot connect until its device is registered.
  */
 function createClaimGate(input: {
   auth: DaemonAuthConfig;
@@ -679,8 +721,7 @@ function createClaimGate(input: {
 }): WebUiGate {
   const { auth, claimStore, offerSource } = input;
   return {
-    shouldGate: (req) =>
-      !auth.password && !claimStore.isClaimed() && auth.access?.isTrustedClient(req) === false,
+    shouldGate: () => !auth.password && !claimStore.isClaimed(),
     render: async (req) => {
       const requestHost = typeof req.headers.host === "string" ? req.headers.host : undefined;
       const built = buildDirectClaimOffer(offerSource, {
@@ -811,6 +852,7 @@ function createInitialMutableDaemonConfig(config: FroggDaemonConfig): MutableDae
     hostSettings: {
       hiddenSections: [...(config.hostSettingsHiddenSections ?? brand.hostSettings.hiddenSections)],
     },
+    storage: { alerts: config.storageAlerts ?? DEFAULT_STORAGE_ALERTS },
     autoUpdate: resolveAutoUpdate(config),
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     appendSystemPrompt: config.appendSystemPrompt ?? "",
@@ -823,9 +865,19 @@ function createInitialMutableDaemonConfig(config: FroggDaemonConfig): MutableDae
   return initialConfig;
 }
 
+/** The effective alert thresholds, defaulted for a config written before they existed. */
+function resolveStorageAlerts(config: MutableDaemonConfig): MutableStorageAlertsConfig {
+  return { ...DEFAULT_STORAGE_ALERTS, ...config.storage?.alerts };
+}
+
 /** Both automatic triggers on and no overrides when the launcher resolved none. */
 function resolveInitialCleanCut(config: FroggDaemonConfig): MutableCleanCutConfig {
-  return config.cleanCut ?? { auto: { usageLimit: true, daemonRestart: true }, providers: {} };
+  return (
+    config.cleanCut ?? {
+      auto: { usageLimit: true, daemonRestart: true },
+      providers: {},
+    }
+  );
 }
 
 export async function createFroggDaemon(
@@ -834,6 +886,10 @@ export async function createFroggDaemon(
   dependencies: FroggDaemonDependencies = {},
 ): Promise<FroggDaemon> {
   configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
+  // Every host (the daemon worker, the execution-service worker, embedders)
+  // needs provider CLIs in the managed prefix, and their `env node` shims, to
+  // run whatever PATH the host was started with.
+  installManagedProviderPath(process.env, { home: config.froggHome });
   const logger = rootLogger.child({ module: "bootstrap" });
   const obsoleteTimelineDirectory = path.join(config.froggHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
@@ -873,7 +929,7 @@ export async function createFroggDaemon(
       logger.warn({ err: error }, "Failed to remove skills older daemons installed");
     });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
-  const browserToolsBroker = new BrowserToolsBroker({});
+  const browserToolsAgentBridge = new BrowserToolsAgentBridge({});
 
   const serverId = getOrCreateServerId(config.froggHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.froggHome, logger);
@@ -988,6 +1044,14 @@ export async function createFroggDaemon(
     publicBaseUrl: serviceProxyPublicBaseUrl,
   });
   const scriptRuntimeStore = new WorkspaceScriptRuntimeStore();
+  // Local CI runs left "running" by a previous daemon or a CLI that died are closed now, so the
+  // CI pane never shows a run that nothing is going to finish.
+  try {
+    const closed = getLocalCiRunStore(config.froggHome).reconcile();
+    if (closed > 0) logger.info({ closed }, "Closed orphaned local CI runs");
+  } catch (error) {
+    logger.warn({ err: error }, "Failed to reconcile local CI runs");
+  }
   const workspaceSetupRuntime = new WorkspaceSetupRuntime();
   let configuredHostnames = config.hostnames ?? config.allowedHosts;
   // `app.pairingBaseUrl` is the current name and `app.baseUrl` the pre-rename
@@ -1016,6 +1080,7 @@ export async function createFroggDaemon(
   let wsServer: VoiceAssistantWebSocketServer | null = null;
   let autoUpdater: DaemonAutoUpdater | null = null;
   let stopWorktreeSweep: (() => void) | null = null;
+  let storageAlertMonitor: StorageAlertMonitor | null = null;
   let serviceProxyListenTarget: ListenTarget | null = null;
   const scriptHealthMonitor = new ScriptHealthMonitor({
     serviceProxy,
@@ -1139,6 +1204,20 @@ export async function createFroggDaemon(
     offers: claimOffers,
     pairingBaseUrl: () => appBaseUrl,
   });
+  // Development daemon only: the daemon that launched it mints web-client pairing codes here,
+  // authorised by the launcher control token. Before bearer auth, since it has its own.
+  mountDevPairingCodeRoute(app, {
+    controlFile: process.env.FROGG_DEV_CONTROL_FILE,
+    issue: (ttlSeconds) => {
+      const issued = pairingCodes.issue({ role: "owner", ttlSeconds });
+      return {
+        code: formatPairingCode(issued.code),
+        fingerprint: daemonKeyFingerprint(daemonKeyPair.publicKeyB64),
+        serverId,
+        role: "owner",
+      };
+    },
+  });
 
   // The web client has its own server and port (web-ui-server.ts); the daemon's port serves none.
   const webUiServer = createWebUiServer({
@@ -1183,8 +1262,8 @@ export async function createFroggDaemon(
       connectedClients: () => wsServer?.getConnectedClientCount() ?? 0,
       isClaimed: () => isDaemonClaimed(claimStore, authConfig.password),
       trustLan: () => authConfig.access?.trustLan() ?? DEFAULT_TRUST_LAN,
-      isTrustedClient: (req) => authConfig.access?.isTrustedClient(req) ?? false,
       needsCredential: (req) => requestNeedsBearer(authConfig, req),
+      acceptsOrigin: (origin, host) => wsServer?.acceptsOrigin(origin, host) ?? true,
     }),
   );
   // Presence and the device-access RPCs share the stores the HTTP pairing
@@ -1199,7 +1278,10 @@ export async function createFroggDaemon(
     endpoints: () => {
       const target = publicListenTarget();
       if (target.type !== "tcp") return [];
-      return buildOfferEndpoints({ listenHost: target.host, port: target.port }).map((endpoint) => {
+      return buildOfferEndpoints({
+        listenHost: target.host,
+        port: target.port,
+      }).map((endpoint) => {
         const separator = endpoint.lastIndexOf(":");
         return {
           host: endpoint.slice(0, separator),
@@ -1326,7 +1408,9 @@ export async function createFroggDaemon(
 
     // Re-check at serve time: the path may have been swapped for a symlink
     // into the daemon home since the token was issued.
-    if (await downloadHomeGuard.isProtected(entry.absolutePath).catch(() => true)) {
+    if (
+      await downloadHomeGuard.isProtected(entry.absolutePath, { readFile: true }).catch(() => true)
+    ) {
       res.status(403).json({ error: "Access to the daemon home is not allowed" });
       return;
     }
@@ -1456,6 +1540,15 @@ export async function createFroggDaemon(
   });
   await skillCatalog.initialize();
 
+  const uploadReferences = new UploadReferenceStore({
+    froggHome: config.froggHome,
+    logger,
+  });
+  // Not fatal: the store retries on first use, and a send whose claim cannot be written fails.
+  await uploadReferences.start().catch((error: unknown) => {
+    logger.error({ err: error }, "Failed to start upload tracking");
+  });
+  configurePromptImageStore(config.froggHome);
   const agentManager = new AgentManager({
     resolveSkillLaunchPolicy: () => skillCatalog.launchPolicy(),
     clients: initialAgentManagerState.clients,
@@ -1473,7 +1566,12 @@ export async function createFroggDaemon(
     // COMPAT(agentProviderAccountTransfer): where an account's history lives.
     resolveProviderAccountConfigDir: (provider, accountId) =>
       providerSnapshotManager.resolveProviderAccountConfigDir(provider, accountId),
+    listProviderAccountConfigDirs: (provider) =>
+      providerSnapshotManager.listProviderAccountConfigDirs(provider),
     appendSystemPrompt: config.appendSystemPrompt,
+    builtInSystemPrompt: buildAgentCliPrompt(brand, {
+      cliPathKnown: Boolean(brandEnv(brand, process.env, "CLI")),
+    }),
     onWorkspaceFilesMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceFilesMayHaveChanged(cwd);
     },
@@ -1482,6 +1580,7 @@ export async function createFroggDaemon(
     },
     mcpAuthToken: agentMcpAuthToken,
     chatsRoot: resolveChatsRoot(config.froggHome),
+    uploadReferences,
     logger,
   });
 
@@ -1521,7 +1620,19 @@ export async function createFroggDaemon(
     logger: logger.child({ module: "project-todos" }),
   });
   // Archiving an agent releases every to-do claim it holds.
-  agentManager.setAgentArchivedCallback((agentId) => projectTodoService.releaseAgent(agentId));
+  // Archiving an agent also keeps its minimal transcript for Archive › Chats.
+  const recordArchivedChat = createArchivedChatRecorder({
+    froggHome: config.froggHome,
+    getRecord: (agentId) => agentStorage.get(agentId),
+    readRows: (agentId) => agentManager.readRetainedTimelineRows(agentId),
+    getWorkspace: async (workspaceId) => (await workspaceRegistry?.get(workspaceId)) ?? null,
+  });
+  agentManager.setAgentArchivedCallback(async (agentId) => {
+    await recordArchivedChat(agentId).catch((error: unknown) => {
+      logger.warn({ err: error, agentId }, "Failed to keep an archived chat's transcript");
+    });
+    await projectTodoService.releaseAgent(agentId);
+  });
   const teardownArchivedWorkspaceRuntime = (workspaceId: string): void => {
     scriptRuntimeStore.removeForWorkspace(workspaceId);
     releaseWorkspaceServicePortPlan(workspaceId);
@@ -1545,6 +1656,30 @@ export async function createFroggDaemon(
   await workspaceReconciliation.start();
   void workspaceReconciliation.reconcileNow().catch((error) => {
     logger.warn({ err: error }, "Initial workspace reconciliation failed");
+  });
+  // Orphaned-workspace adoption: re-adding a folder whose project was removed by
+  // an older daemon adopts the removed project's workspaces, and the start sweep heals ones
+  // already orphaned. Adoption is daemon-lifetime, like the registries themselves.
+  projectRegistry.subscribeToMutations?.((mutation) => {
+    if (mutation.kind !== "upsert" || !mutation.project || mutation.project.archivedAt) return;
+    void adoptOrphanedWorkspaces({
+      projectRegistry,
+      workspaceRegistry,
+      projectId: mutation.projectId,
+      logger,
+    }).catch((error) => {
+      logger.warn(
+        { err: error, projectId: mutation.projectId },
+        "Orphaned-workspace adoption failed for added project",
+      );
+    });
+  });
+  void adoptOrphanedWorkspaces({
+    projectRegistry,
+    workspaceRegistry,
+    logger,
+  }).catch((error) => {
+    logger.warn({ err: error }, "Orphaned-workspace adoption sweep failed");
   });
   const checkoutDiffManager = new CheckoutDiffManager({
     logger,
@@ -1638,7 +1773,9 @@ export async function createFroggDaemon(
     workspaceRegistry,
     workspaceGitService,
     providerSnapshotManager,
-    readDaemonConfig: () => ({ metadataGeneration: daemonConfigStore.get().metadataGeneration }),
+    readDaemonConfig: () => ({
+      metadataGeneration: daemonConfigStore.get().metadataGeneration,
+    }),
     gitMutation: createGitMutationService({
       workspaceGitService,
       logger,
@@ -1680,13 +1817,34 @@ export async function createFroggDaemon(
     if (value === false) usageLimitAutoResume.cancelAll();
   });
 
+  // Assigned once the speech service exists, further down.
+  let pluginSpeechService: SpeechService | null = null;
   const pluginService = new PluginService({
     froggHome: config.froggHome,
     logger,
     policy: brand.plugins,
     // Beta builds are the developer channel: local plugin folders link out of the box.
     localLinking: !isStableVersion(daemonVersion),
-    agents: createPluginAgentBridge({ agentManager, agentStorage, logger }),
+    agents: createPluginAgentBridge({
+      agentManager,
+      agentStorage,
+      logger,
+      workspaceGit: workspaceGitService,
+      workspaces: workspaceRegistry,
+    }),
+    speech: createPluginSpeechBridge({
+      resolve: () => pluginSpeechService,
+      logger,
+    }),
+    host: {
+      version: daemonVersion,
+      features: PLUGIN_HOST_FEATURES,
+      workspaces: createPluginWorkspacesBridge({
+        projects: projectRegistry,
+        workspaces: workspaceRegistry,
+      }),
+      todos: createPluginTodosBridge({ todos: projectTodoService }),
+    },
   });
 
   setupAutoArchiveOnMerge({
@@ -1869,7 +2027,9 @@ export async function createFroggDaemon(
   const persistedRecords = await agentStorage.list();
   logger.info(
     { elapsed: elapsed() },
-    `Agent registry loaded (${persistedRecords.length} record${persistedRecords.length === 1 ? "" : "s"}); agents will initialize on demand`,
+    `Agent registry loaded (${persistedRecords.length} record${
+      persistedRecords.length === 1 ? "" : "s"
+    }); agents will initialize on demand`,
   );
   logger.info(
     "Voice mode configured for agent-scoped resume flow (no dedicated voice assistant provider)",
@@ -1918,13 +2078,14 @@ export async function createFroggDaemon(
       emit: (message) => wsServer?.broadcast(wrapSessionMessage(message)),
       spawnWorkspaceScript,
       globalServicePorts: loadPersistedConfig(config.froggHome).worktrees?.servicePorts,
+      localCiRuns: getLocalCiRunStore(config.froggHome),
     }),
     markWorkspaceArchiving: markWorkspaceArchivingExternal,
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     ensureWorkspaceForCreate: createAgentCommandDependencies.ensureWorkspaceForCreate,
     createFroggWorktree: createAgentCommandDependencies.createFroggWorktree,
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
-    browserToolsBroker,
+    browserToolsAgentBridge,
     projectTodos: projectTodoService,
     froggHome: config.froggHome,
     worktreesRoot: config.worktreesRoot,
@@ -1994,9 +2155,9 @@ export async function createFroggDaemon(
         authorizationHeader: req.header("authorization"),
       });
       if (!mcpAuth.ok) {
-        res
-          .status(mcpAuth.status)
-          .json({ error: mcpAuth.status === 429 ? "Too many failed attempts" : "Unauthorized" });
+        res.status(mcpAuth.status).json({
+          error: mcpAuth.status === 429 ? "Too many failed attempts" : "Unauthorized",
+        });
         return;
       }
       if (config.mcpDebug) {
@@ -2071,6 +2232,7 @@ export async function createFroggDaemon(
     openaiConfig: config.openai,
     speechConfig: config.speech,
   });
+  pluginSpeechService = speechService;
   logger.info({ elapsed: elapsed() }, "Speech service created");
 
   const spokenAlerts = createSpokenAlertService({
@@ -2091,6 +2253,15 @@ export async function createFroggDaemon(
     env: process.env,
     persisted: companionPersisted,
   });
+  // The plugin system starts after listen, so the Companion begins locked and unlocks on the
+  // first plugins.changed once its plugin loads.
+  let companionBaseCapability = resolveCompanionCapability(companionModelInputs);
+  const gatedCompanionCapability = () =>
+    applyCompanionPluginGate(companionBaseCapability, {
+      // A build with plugins switched off keeps the Companion as a plain built-in.
+      unlocked: !pluginService.enabled || pluginService.isFeatureUnlocked("companion"),
+      source: pluginService.featurePluginSource(COMPANION_PLUGIN_ID),
+    });
   const companion: CompanionRuntime = {
     speechReadiness: () => speechService.getReadiness().realtimeVoice,
     acceptedMessages: new CompanionMessageReceipts(
@@ -2098,9 +2269,11 @@ export async function createFroggDaemon(
     ),
     cwd: config.froggHome,
     nativeVoicePreview: isCompanionNativeVoiceAvailable(companionModelInputs),
-    capability: resolveCompanionCapability(companionModelInputs),
+    capability: gatedCompanionCapability(),
     modelConfig: resolveCompanionModelConfig(companionModelInputs),
-    notebook: new CompanionNotebookStore({ filePath: companionNotebookPath(config.froggHome) }),
+    notebook: new CompanionNotebookStore({
+      filePath: companionNotebookPath(config.froggHome),
+    }),
     fillers: companionFillers,
     createBackend: createCompanionBackendFactory(config.froggHome),
     createTools: ({ deferredJobs, logger: sessionLogger, endConversation, conversationId }) =>
@@ -2137,7 +2310,10 @@ export async function createFroggDaemon(
           if (!result.ok) throw result.cause;
           const workspace = result.createdWorktree.workspace;
           await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
-          return { workspaceId: workspace.workspaceId, title: workspace.title ?? null };
+          return {
+            workspaceId: workspace.workspaceId,
+            title: workspace.title ?? null,
+          };
         },
       }),
     runDeferredJob: createCompanionSubagentRunner({
@@ -2148,7 +2324,9 @@ export async function createFroggDaemon(
       },
       agentManager,
       providerSnapshotManager,
-      daemonConfig: { metadataGeneration: daemonConfigStore.get().metadataGeneration },
+      daemonConfig: {
+        metadataGeneration: daemonConfigStore.get().metadataGeneration,
+      },
       cwd: config.froggHome,
       logger,
     }),
@@ -2170,7 +2348,8 @@ export async function createFroggDaemon(
       });
       companion.nativeVoicePreview = isCompanionNativeVoiceAvailable(inputs);
       companion.modelConfig = resolveCompanionModelConfig(inputs);
-      companion.capability = resolveCompanionCapability(inputs);
+      companionBaseCapability = resolveCompanionCapability(inputs);
+      companion.capability = gatedCompanionCapability();
       companionRefreshedAt = Date.now();
     })();
     try {
@@ -2179,6 +2358,18 @@ export async function createFroggDaemon(
       companionRefresh = null;
     }
   };
+  pluginService.onEvent((event) => {
+    if (event.type !== "plugins.changed") return;
+    const next = gatedCompanionCapability();
+    if (
+      next.enabled === companion.capability.enabled &&
+      next.reason === companion.capability.reason &&
+      next.plugin?.repoUrl === companion.capability.plugin?.repoUrl
+    )
+      return;
+    companion.capability = next;
+    companion.onCapabilityChange?.();
+  });
   companion.jobs = new CompanionDeferredJobs({
     run: companion.runDeferredJob,
     logger,
@@ -2296,7 +2487,9 @@ export async function createFroggDaemon(
             // Self-update lives next to the listener: the CLI verifies the restarted
             // daemon on this exact address (self-hosting/updates.mdx).
             const updateService = new DaemonUpdateService({
-              install: describeDaemonInstall({ desktopManaged: config.desktopManaged === true }),
+              install: describeDaemonInstall({
+                desktopManaged: config.desktopManaged === true,
+              }),
               daemonVersion,
               froggHome: config.froggHome,
               listen: formatListenTarget(publicListenTarget()),
@@ -2344,6 +2537,13 @@ export async function createFroggDaemon(
                     .map((workspace) => workspace.cwd),
                   ...agentManager.listAgents().map((agent) => agent.cwd),
                 ],
+                protectedRoots: otherSessionWorktreeRoots(config),
+                listRegisteredWorktrees: async () =>
+                  (await listRegisteredWorktrees(agentStorage)).map((entry) => ({
+                    path: entry.worktree.path,
+                    agentId: entry.agentId,
+                    live: entry.live,
+                  })),
               },
               logger,
             });
@@ -2435,6 +2635,7 @@ export async function createFroggDaemon(
                 webUi: webUiServer,
                 hostResources,
                 skills: skillCatalog,
+                getStorageAlerts: () => resolveStorageAlerts(daemonConfigStore.get()),
                 getSecurityPosture,
                 setSecurityFindingAcknowledged,
                 getRelayConfig: () =>
@@ -2447,7 +2648,7 @@ export async function createFroggDaemon(
                   },
               },
               serviceProxyPublicBaseUrl,
-              browserToolsBroker,
+              browserToolsAgentBridge,
               hubRelationships,
               workspaceSetupRuntime,
               workspaceLabelService,
@@ -2469,6 +2670,18 @@ export async function createFroggDaemon(
               const server = wsServer;
               updateService.setBroadcaster((msg) => server.broadcast(wrapSessionMessage(msg)));
               betaChannelService.setBroadcaster((msg) => server.broadcast(wrapSessionMessage(msg)));
+            }
+            {
+              const server = wsServer;
+              storageAlertMonitor = new StorageAlertMonitor({
+                storage: hostResources.storage,
+                getAlerts: () => resolveStorageAlerts(daemonConfigStore.get()),
+                onLevelChange: (alert, previousLevel) =>
+                  server.broadcastStorageAlert(alert, previousLevel),
+                logger: logger.child({ module: "storage-alerts" }),
+              });
+              hostResources.storageAlerts = storageAlertMonitor;
+              storageAlertMonitor.start();
             }
             autoUpdater.start();
             // Fire-and-forget: continue agents a previous daemon stop cut off mid-turn.
@@ -2553,6 +2766,7 @@ export async function createFroggDaemon(
     autoUpdater?.stop();
     await pluginService.stop().catch(() => undefined);
     stopWorktreeSweep?.();
+    storageAlertMonitor?.stop();
     await hubRelationships.stop();
     workspaceReconciliation.dispose();
     scriptHealthMonitor.stop();
@@ -2609,7 +2823,7 @@ export async function createFroggDaemon(
     terminalManager,
     serviceProxy,
     scriptRuntimeStore,
-    browserToolsBroker,
+    browserToolsAgentBridge,
     claimStore,
     pairingCodes,
     pairingRequests,

@@ -1,3 +1,4 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import path from "node:path";
 import type { Command } from "commander";
@@ -32,7 +33,7 @@ export async function runCreateCommand(
   const projectPath = resolveProjectPath({
     pathArg,
     cwd: process.cwd(),
-    daemonTarget: options.host ?? process.env.FROGG_HOST,
+    daemonTarget: options.host ?? brandEnv(brand, process.env, "HOST"),
   });
   const client = await connectToDaemon({ host: options.host }).catch((error: unknown) => {
     throw buildDaemonConnectionCommandError({ host: options.host, error });

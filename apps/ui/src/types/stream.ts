@@ -1,4 +1,10 @@
-import type { AgentProvider, CleanCutMarker, ToolCallDetail } from "@frogg/protocol/agent-types";
+import type {
+  AgentMessageFailure,
+  AgentProvider,
+  CleanCutMarker,
+  ToolCallDetail,
+  UserMessageImage,
+} from "@frogg/protocol/agent-types";
 import type { AgentAttachment, AgentStreamEventPayload } from "@frogg/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
@@ -93,6 +99,8 @@ export interface UserMessageItem {
   text: string;
   timestamp: Date;
   images?: UserMessageImageAttachment[];
+  /** Daemon-stored copies of the prompt's images, read back by absolute path. */
+  storedImages?: UserMessageImage[];
   attachments?: AgentAttachment[];
 }
 
@@ -105,6 +113,8 @@ export interface UserMessageInput {
   text: string;
   timestamp: Date;
   images?: UserMessageImageAttachment[];
+  /** Daemon-stored copies of the prompt's images, read back by absolute path. */
+  storedImages?: UserMessageImage[];
   attachments?: AgentAttachment[];
 }
 
@@ -123,6 +133,9 @@ export function createUserMessage(input: UserMessageInput): UserMessageItem {
     text: input.text,
     timestamp: input.timestamp,
     ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
+    ...(input.storedImages && input.storedImages.length > 0
+      ? { storedImages: input.storedImages }
+      : {}),
     ...(input.attachments && input.attachments.length > 0
       ? { attachments: input.attachments }
       : {}),
@@ -251,6 +264,10 @@ function produceUserMessage(
   const presentation = presentationPolicy === "incoming" ? incoming : existing;
   const merged = createUserMessage({
     ...presentation,
+    // The canonical row from the daemon never carries the sender's local image copies, and an
+    // optimistic row never carries the daemon's stored ones: keep whichever side has them.
+    images: presentation.images ?? incoming.images ?? existing.images,
+    storedImages: presentation.storedImages ?? incoming.storedImages ?? existing.storedImages,
     clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
     messageId: incoming.messageId ?? existing.messageId,
     timelineCursor: incoming.timelineCursor ?? existing.timelineCursor,
@@ -263,6 +280,7 @@ function produceUserMessage(
     existing.text === merged.text &&
     existing.timestamp === merged.timestamp &&
     existing.images === merged.images &&
+    existing.storedImages === merged.storedImages &&
     existing.attachments === merged.attachments
   ) {
     return { items, index, message: existing, matched: true };
@@ -468,7 +486,8 @@ function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): S
     };
     return next;
   }
-  if (retained.kind === "compaction" && retained.status === "completed") {
+  // A clean cut is its own divider, never the end of an earlier compaction.
+  if (retained.kind === "compaction" && retained.status === "completed" && !retained.cleanCut) {
     const tailIndex = tail.findIndex(
       (item) => item.kind === "compaction" && item.status === "loading",
     );
@@ -544,7 +563,11 @@ function preserveReplacementHead(
   );
   const liveAssistantIndex = unreconciledHead[0]?.kind === "assistant_message" ? 0 : -1;
   if (liveAssistantIndex < 0) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
+    return {
+      tail: reconciledTail,
+      head: unreconciledHead,
+      acknowledgedClientMessageIds: [],
+    };
   }
 
   const liveAssistant = unreconciledHead[liveAssistantIndex];
@@ -554,7 +577,11 @@ function preserveReplacementHead(
     !tailAssistant ||
     tailAssistant.kind !== "assistant_message"
   ) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
+    return {
+      tail: reconciledTail,
+      head: unreconciledHead,
+      acknowledgedClientMessageIds: [],
+    };
   }
 
   const hasNewerCursor =
@@ -586,7 +613,11 @@ function preserveReplacementHead(
     };
   }
   if (!liveAssistant.text.startsWith(tailAssistant.text)) {
-    return { tail: reconciledTail, head: unreconciledHead, acknowledgedClientMessageIds: [] };
+    return {
+      tail: reconciledTail,
+      head: unreconciledHead,
+      acknowledgedClientMessageIds: [],
+    };
   }
 
   const head = [
@@ -685,6 +716,8 @@ export interface AssistantMessageItem {
   timestamp: Date;
   blockGroupId?: string;
   blockIndex?: number;
+  /** Set when this message reports a failed turn rather than a model reply. */
+  failure?: AgentMessageFailure;
 }
 
 export interface TimelinePosition {
@@ -853,9 +886,10 @@ function appendUserMessage(
   clientMessageId?: string,
   timelineCursor?: TimelinePosition,
   turnId?: string,
+  storedImages?: UserMessageImage[],
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
-  if (!hasContent) {
+  if (!hasContent && (storedImages?.length ?? 0) === 0) {
     return state;
   }
 
@@ -868,6 +902,7 @@ function appendUserMessage(
     turnId,
     text: chunk,
     timestamp,
+    storedImages,
   });
   return upsertUserMessage(state, nextItem);
 }
@@ -880,6 +915,7 @@ function appendAssistantMessage(
   messageId?: string,
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
+  failure?: AgentMessageFailure,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
@@ -887,9 +923,12 @@ function appendAssistantMessage(
   }
 
   const last = state[state.length - 1];
+  // A failure report never coalesces with a model reply: manager-reported failures
+  // carry no messageId, and merging would mark the whole merged row as failed.
   const shouldAppendToLast =
     last &&
     last.kind === "assistant_message" &&
+    (last.failure === undefined) === (failure === undefined) &&
     (messageId === undefined || last.messageId === messageId);
   if (shouldAppendToLast) {
     const updated: AssistantMessageItem = {
@@ -897,6 +936,7 @@ function appendAssistantMessage(
       text: `${last.text}${chunk}`,
       timestamp,
       ...(timelineCursor ? { timelineCursor } : {}),
+      ...(failure ? { failure } : {}),
     };
     return [...state.slice(0, -1), updated];
   }
@@ -908,6 +948,8 @@ function appendAssistantMessage(
     source === "live" &&
     last?.kind === "user_message" &&
     secondLast?.kind === "assistant_message" &&
+    secondLast.failure === undefined &&
+    failure === undefined &&
     (messageId === undefined || secondLast.messageId === messageId)
   ) {
     const updated: AssistantMessageItem = {
@@ -930,6 +972,7 @@ function appendAssistantMessage(
     id: entryId,
     ...(messageId ? { messageId } : {}),
     ...(timelineCursor ? { timelineCursor } : {}),
+    ...(failure ? { failure } : {}),
     text: chunk,
     timestamp,
   };
@@ -1378,7 +1421,9 @@ function reduceTimelineCompaction(
   timestamp: Date,
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
-  if (item.status === "completed") {
+  // A clean cut is its own divider. Merging it into a loading compaction left
+  // by an interrupted or failed compaction would drop the marker.
+  if (item.status === "completed" && !item.cleanCut) {
     const loadingIdx = state.findIndex((s) => s.kind === "compaction" && s.status === "loading");
     const existing = loadingIdx >= 0 ? state[loadingIdx] : undefined;
     if (loadingIdx >= 0 && existing && existing.kind === "compaction") {
@@ -1429,6 +1474,7 @@ function reduceTimelineEvent(
           item.clientMessageId,
           timelineCursor,
           event.turnId,
+          item.images,
         ),
       );
     case "assistant_message":
@@ -1441,6 +1487,7 @@ function reduceTimelineEvent(
           item.messageId,
           reservedItemIds,
           timelineCursor,
+          item.failure,
         ),
       );
     case "reasoning":
@@ -1578,7 +1625,10 @@ export function hydrateStreamState(
   options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds">,
 ): StreamItem[] {
   const hydrated = events.reduce<StreamItem[]>((state, { event, timestamp, timelineCursor }) => {
-    return reduceStreamUpdate(state, event, timestamp, { ...options, timelineCursor });
+    return reduceStreamUpdate(state, event, timestamp, {
+      ...options,
+      timelineCursor,
+    });
   }, []);
 
   return finalizeActiveThoughts(hydrated);
@@ -1723,7 +1773,9 @@ function promoteCompletedAssistantBlocks(params: { tail: StreamItem[]; head: Str
   const blockGroupId = activeItem.blockGroupId ?? activeItem.id;
   const firstBlockIndex = activeItem.blockIndex ?? 0;
   const completedBlocks = blocks.slice(0, -1);
-  const liveBlock = `${blocks[blocks.length - 1] ?? ""}${getTrailingNewlineSuffix(activeItem.text)}`;
+  const liveBlock = `${
+    blocks[blocks.length - 1] ?? ""
+  }${getTrailingNewlineSuffix(activeItem.text)}`;
   const promotedItems = completedBlocks.map<AssistantMessageItem>((block, offset) => ({
     ...activeItem,
     id: createAssistantBlockId({

@@ -7,7 +7,7 @@ import type {
   ProviderOptions,
   ToolPolicy,
 } from "@frogg/protocol/agent-types";
-import type { AgentAttachment } from "@frogg/protocol/messages";
+import type { AgentAttachment, AgentSessionNotice } from "@frogg/protocol/messages";
 import type { FroggToolCatalog } from "./tools/types.js";
 
 export type { AgentProviderNotice, AgentTaskItem };
@@ -137,9 +137,13 @@ export interface ProviderSnapshotEntry {
   label?: string;
   description?: string;
   defaultModeId?: string | null;
+  /** COMPAT(hiddenProviders): added in v1.6.10. */
+  hidden?: boolean;
   // COMPAT(perAgentProviderAccounts): added in v1.3.6, remove after 2027-09-17.
   accounts?: ProviderSnapshotAccount[];
   defaultAccountId?: string | null;
+  // COMPAT(agentDelete): added in v1.6.11. The provider can delete its own conversations.
+  supportsSessionDelete?: boolean;
 }
 
 export interface AgentCreateConfigParent {
@@ -228,6 +232,55 @@ export interface RelocateNativeSessionInput {
   toConfigDir: string;
 }
 
+/** See {@link AgentClient.deleteNativeSession}. */
+export interface DeleteNativeSessionInput {
+  handle: AgentPersistenceHandle;
+  /** The agent's working directory: providers key their history by it. */
+  cwd: string;
+  /**
+   * The config directory of the account the agent ran as. Undefined when provider
+   * accounts are not in use, so the provider's own default location applies.
+   */
+  configDir?: string;
+  /**
+   * The provider's other accounts' config directories. An account transfer copies the
+   * conversation into another account, so those copies are deleted too.
+   */
+  otherConfigDirs?: string[];
+}
+
+/** See {@link AgentClient.listNativeSessionFiles}; the same accounts a delete covers. */
+export type ListNativeSessionFilesInput = DeleteNativeSessionInput;
+
+/** One file or folder a provider keeps for a session. */
+export interface NativeSessionFile {
+  path: string;
+  /** What it holds, in the provider's terms (`transcript`, `file-history`, ...). */
+  label: string;
+}
+
+/** See {@link AgentClient.scanNativeSessionsForUploads}. */
+export interface NativeUploadScanInput {
+  uploadIds: string[];
+  /** Every config directory the provider's accounts use; the default is added by the client. */
+  configDirs: string[];
+}
+
+export interface NativeUploadScanResult {
+  /** Where each upload id was found; sessionId is null when no session could be named. */
+  mentions: Array<{ uploadId: string; sessionId: string | null }>;
+  /** What could not be read; any error makes the scan unfit to prove an upload unused. */
+  errors: string[];
+}
+
+export interface DeleteNativeSessionResult {
+  /**
+   * What could not be removed or checked, in words for the user. Deleting is for redaction
+   * and reclaiming space, so anything left behind is reported, never silently skipped.
+   */
+  gaps: string[];
+}
+
 export type AgentPromptContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string }
@@ -256,10 +309,32 @@ export interface SteerActiveTurnOptions extends AgentSteerOptions {
 export interface AgentUsage {
   inputTokens?: number;
   cachedInputTokens?: number;
+  /** Input tokens written to the prompt cache (Claude); also part of inputTokens. */
+  cacheCreationInputTokens?: number;
   outputTokens?: number;
   totalCostUsd?: number;
   contextWindowMaxTokens?: number;
   contextWindowUsedTokens?: number;
+}
+
+/**
+ * Token usage summed over every turn this agent completed. Turns that reported
+ * no usage still count in `turns`.
+ */
+export interface AgentUsageTotals {
+  turns: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheCreationInputTokens: number;
+  outputTokens: number;
+  /**
+   * COMPAT(agentUsageTotalsCost): added in v1.6.15. The session's spend in USD. Providers
+   * report a running `totalCostUsd` per run (it resets when the provider process restarts),
+   * so the daemon adds each increase once. Absent when no turn reported a cost.
+   */
+  totalCostUsd?: number;
+  /** The provider's last running cost figure; kept on disk, never sent on the wire. */
+  lastReportedCostUsd?: number;
 }
 
 export const TOOL_CALL_ICON_NAMES = [
@@ -422,9 +497,37 @@ export interface CompactionTimelineItem {
 
 export type { CleanCutMarker };
 
+/**
+ * Marks an assistant_message that reports a failed turn rather than carrying a model reply.
+ * "auth": the provider refused the account's sign-in; "turn": any other turn failure.
+ */
+export interface AgentMessageFailure {
+  kind: "auth" | "turn";
+  /** Provider-specific error code, e.g. "authentication_failed". */
+  code?: string;
+  /**
+   * The provider never acknowledged the prompt this failure answers, so it has no record
+   * of it: the prompt can be dismissed from the timeline instead of rewound.
+   */
+  unrecorded?: boolean;
+}
+
+/** A durable daemon-side copy of an image sent with a prompt, read back by absolute path. */
+export interface UserMessageImage {
+  path: string;
+  mimeType: string;
+}
+
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      /** Images sent with the prompt, stored by the daemon (see prompt-image-store). */
+      images?: UserMessageImage[];
+    }
+  | { type: "assistant_message"; text: string; messageId?: string; failure?: AgentMessageFailure }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }
@@ -446,15 +549,29 @@ export type AgentStreamEvent =
       turnId?: string;
       /** The provider refused the turn because the account's usage limit was hit. */
       usageLimit?: UsageLimitSignal;
+      /**
+       * The provider refused the turn because of the account's sign-in
+       * (`auth_failed`): the reply, if any, is the provider's error text.
+       */
+      accountError?: "auth_failed";
     }
-  | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
+  | {
+      type: "usage_updated";
+      provider: AgentProvider;
+      usage: AgentUsage;
+      turnId?: string;
+    }
   | {
       type: "mode_changed";
       provider: AgentProvider;
       currentModeId: string | null;
       availableModes: AgentMode[];
     }
-  | { type: "model_changed"; provider: AgentProvider; runtimeInfo: AgentRuntimeInfo }
+  | {
+      type: "model_changed";
+      provider: AgentProvider;
+      runtimeInfo: AgentRuntimeInfo;
+    }
   | {
       type: "thinking_option_changed";
       provider: AgentProvider;
@@ -469,7 +586,23 @@ export type AgentStreamEvent =
       turnId?: string;
       usageLimit?: UsageLimitSignal;
     }
-  | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | {
+      type: "turn_canceled";
+      provider: AgentProvider;
+      reason: string;
+      turnId?: string;
+    }
+  | {
+      /**
+       * A structured, non-transcript notice about the session. The agent manager keeps it on
+       * the agent snapshot; clients without the session_notices capability receive
+       * `legacyText` as a live assistant_message instead. Never recorded in the timeline.
+       */
+      type: "session_notice";
+      provider: AgentProvider;
+      notice: AgentSessionNotice;
+      legacyText: string;
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -552,6 +685,8 @@ export interface AgentRunResult {
   usage?: AgentUsage;
   timeline: AgentTimelineItem[];
   canceled?: boolean;
+  /** Set when the turn completed with an account problem instead of a reply. */
+  accountFailure?: { code?: string; usageLimit?: UsageLimitSignal };
 }
 
 export interface AgentRuntimeInfo {
@@ -722,6 +857,12 @@ export interface AgentSession {
   interrupt(): Promise<void>;
   /** Release live runtime resources without archiving or deleting the durable native session. */
   close(): Promise<void>;
+  /**
+   * Where the provider keeps this conversation's full transcript on the daemon
+   * host, or null when it keeps none there. A clean cut hands it to the next
+   * conversation so the agent can look things up in what came before.
+   */
+  getTranscriptPath?(): string | null;
   listCommands?(): Promise<AgentSlashCommand[]>;
   setModel?(modelId: string | null): Promise<void>;
   setThinkingOption?(thinkingOptionId: string | null): Promise<void | AgentProviderNotice>;
@@ -729,6 +870,17 @@ export interface AgentSession {
   revertConversation?(input: { messageId: string }): Promise<void>;
   revertFiles?(input: { messageId: string }): Promise<void>;
   revertBoth?(input: { messageId: string }): Promise<void>;
+  /**
+   * Copies the conversation into a new native session, leaving this one untouched.
+   * `beforeMessageId` is the provider id of the first user message to leave out;
+   * null copies the whole conversation. `title` is the source agent's title; the returned
+   * handle's `metadata.title` is the title the harness itself gives a fork of it, so a
+   * branch is named the way the provider's own fork would be.
+   */
+  forkConversation?(input: {
+    beforeMessageId: string | null;
+    title: string | null;
+  }): Promise<AgentPersistenceHandle>;
   /**
    * Out-of-band prompt handler. When non-null, the manager runs the returned
    * handler instead of allocating a turn. The handler emits stream events
@@ -815,7 +967,8 @@ export interface AgentClient {
    * Check if this provider is available (CLI binary is installed).
    * Returns true if available, false otherwise.
    */
-  isAvailable(signal?: AbortSignal): Promise<boolean>;
+  /** `force` bypasses any cached availability result. */
+  isAvailable(signal?: AbortSignal, options?: { force?: boolean }): Promise<boolean>;
   getDiagnostic?(): Promise<{ diagnostic: string }>;
   /**
    * Archive a durable native session (best-effort). Runtime release belongs to AgentSession.close().
@@ -827,6 +980,32 @@ export interface AgentClient {
    * Called before Frogg clears its archived flag so provider resume can succeed.
    */
   unarchiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
+   * Permanently delete a durable native session through the provider's own delete,
+   * removing that session's records and nothing else. Throws when the session cannot
+   * be found or removed; there is no best-effort mode.
+   *
+   * Optional: a provider without a real delete does not implement it, and the daemon
+   * refuses to delete its agents rather than dropping only Frogg's copy.
+   */
+  deleteNativeSession?(input: DeleteNativeSessionInput): Promise<DeleteNativeSessionResult>;
+  /**
+   * The files and folders on disk that hold the session, in every account a delete would
+   * cover: exactly what {@link deleteNativeSession} removes, and only those that exist.
+   * Optional; a provider without it reports no session files.
+   */
+  listNativeSessionFiles?(input: ListNativeSessionFilesInput): Promise<NativeSessionFile[]>;
+  /**
+   * The config directory the provider reads when no account is chosen, for work that has to
+   * cover every place the provider keeps per-directory state (a chat delete's memory sweep).
+   */
+  defaultConfigDir?(): string;
+  /**
+   * Search every conversation this provider keeps on this machine for the upload ids, for the
+   * upload backfill and record rebuild. Optional: a provider without it cannot be audited, and
+   * nothing is deleted while one of its agents exists unless a person accepts that.
+   */
+  scanNativeSessionsForUploads?(input: NativeUploadScanInput): Promise<NativeUploadScanResult>;
   /**
    * Copy a durable native session into another of the provider's config
    * directories, so resuming it under a different sign-in finds its history.

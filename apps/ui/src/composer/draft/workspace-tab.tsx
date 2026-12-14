@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import ReanimatedAnimated from "react-native-reanimated";
@@ -14,6 +14,14 @@ import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { AgentStreamView } from "@/agent-stream/view";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
+import {
+  findChatHistoryAttachment,
+  resolveForkSourceRequest,
+  type ForkSource,
+} from "@/composer/draft/fork-preview";
+import { useForkPreview } from "@/composer/draft/use-fork-preview";
+import { useHostFeature } from "@/runtime/host-features";
+import { useSessionStore } from "@/stores/session-store";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
 import { resolveTurnPresentation, TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
@@ -36,13 +44,17 @@ import {
 import type { AgentCapabilityFlags } from "@frogg/protocol/agent-types";
 import type { AgentSnapshotPayload } from "@frogg/protocol/messages";
 import type { DaemonClient } from "@frogg/client/internal/daemon-client";
-import type { WorkspaceComposerAttachment } from "@/attachments/types";
+import type {
+  ChatHistoryContextAttachment,
+  WorkspaceComposerAttachment,
+} from "@/attachments/types";
 import {
   useDraftWorkspaceAttachmentScopeKey,
+  useWorkspaceAttachments,
   useWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
-import type { UserMessageImageAttachment } from "@/types/stream";
+import type { StreamItem, UserMessageImageAttachment } from "@/types/stream";
 import {
   COMPACT_FORM_FACTOR_WIDTH,
   MAX_CONTENT_WIDTH,
@@ -55,6 +67,8 @@ import {
 } from "@/workspace-tabs/model";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
+import { requestQuoteReply, takeDraftQuote } from "@/composer/quote/reply-bus";
+import { appendQuoteBlock } from "@/composer/quote/text";
 
 const EMPTY_PENDING_PERMISSIONS = new Map();
 const EMPTY_ONLINE_SERVER_IDS: string[] = [];
@@ -169,6 +183,7 @@ async function submitDraftCreateRequest(input: {
     // is left off the launch config entirely; null is the explicit "Default".
     effectiveProviderAccountId: string | null | undefined;
   };
+  forkSource?: ForkSource;
   hostDisconnectedMessage: string;
   selectModelMessage: string;
 }): Promise<{ agentId: string | null; result: AgentSnapshotPayload }> {
@@ -227,12 +242,48 @@ async function submitDraftCreateRequest(input: {
     clientMessageId: attempt.clientMessageId,
     ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
     ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
+    // COMPAT(agentForkTimelineSeed): only set when the daemon advertises it.
+    ...(input.forkSource ? { forkSource: input.forkSource } : {}),
   });
 
   return {
     agentId: result.id,
     result,
   };
+}
+
+/**
+ * Shows the forked history under the new agent until its own (daemon-seeded)
+ * timeline arrives, so the hand-off from the draft never flashes empty. Only
+ * fills an empty tail: authoritative history replaces it as usual.
+ */
+function stripTimelineCursor(item: StreamItem): StreamItem {
+  if (!("timelineCursor" in item) || !item.timelineCursor) {
+    return item;
+  }
+  const { timelineCursor: _timelineCursor, ...rest } = item;
+  return rest as StreamItem;
+}
+
+function primeForkedAgentTimeline(input: {
+  serverId: string;
+  agentId: string;
+  items: StreamItem[] | null;
+}): void {
+  const { serverId, agentId, items } = input;
+  if (!items || items.length === 0) {
+    return;
+  }
+  useSessionStore.getState().setAgentStreamTail(serverId, (current) => {
+    if ((current.get(agentId)?.length ?? 0) > 0) {
+      return current;
+    }
+    const next = new Map(current);
+    // Source cursors belong to the source timeline's epoch; dropping them keeps
+    // the new agent's history sync from paging against a foreign cursor.
+    next.set(agentId, items.map(stripTimelineCursor));
+    return next;
+  });
 }
 
 function buildDraftAgentSnapshot(input: {
@@ -462,6 +513,28 @@ export function WorkspaceDraftAgentTab({
     workspaceId,
   });
   const draftAttachmentScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
+  const draftWorkspaceAttachments = useWorkspaceAttachments(draftAttachmentScopeKey);
+  const draftForkAttachment = useMemo(
+    () => findChatHistoryAttachment(draftWorkspaceAttachments),
+    [draftWorkspaceAttachments],
+  );
+  // The composer drops sent context attachments, so the fork submitted from
+  // this draft is held here for the request and the in-flight preview.
+  const [submittedForkAttachment, setSubmittedForkAttachment] =
+    useState<ChatHistoryContextAttachment | null>(null);
+  const submittedForkAttachmentRef = useRef<ChatHistoryContextAttachment | null>(null);
+  const supportsForkTimelineSeed = useHostFeature(serverId, "agentForkTimelineSeed");
+  const forkPreview = useForkPreview(draftForkAttachment ?? submittedForkAttachment);
+  const forkPreviewRef = useRef(forkPreview);
+  forkPreviewRef.current = forkPreview;
+  const captureSubmittedFork = useCallback(
+    (attachments: readonly unknown[] | undefined) => {
+      const attachment = findChatHistoryAttachment(attachments) ?? draftForkAttachment;
+      submittedForkAttachmentRef.current = attachment;
+      setSubmittedForkAttachment(attachment);
+    },
+    [draftForkAttachment],
+  );
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const attachmentScopeKeys = useMemo(
     () => [draftAttachmentScopeKey, workspaceAttachmentScopeKey].filter(Boolean),
@@ -541,6 +614,10 @@ export function WorkspaceDraftAgentTab({
         workspaceId: workspaceFields?.id ?? null,
         autoSubmitConfig,
         composerState,
+        ...resolveForkSourceRequest({
+          attachment: submittedForkAttachmentRef.current,
+          supportsTimelineSeed: supportsForkTimelineSeed,
+        }),
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
       }),
@@ -548,6 +625,13 @@ export function WorkspaceDraftAgentTab({
       clearDraftInput("sent");
       clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
       useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
+      if (supportsForkTimelineSeed && submittedForkAttachmentRef.current) {
+        primeForkedAgentTimeline({
+          serverId,
+          agentId: result.id,
+          items: forkPreviewRef.current?.items ?? null,
+        });
+      }
       onCreated(result);
     },
   });
@@ -585,6 +669,18 @@ export function WorkspaceDraftAgentTab({
       },
     },
   });
+  // A side chat opened from a timeline selection lands here with its quote.
+  const { isHydrated: isDraftHydrated, text: draftText } = draftInput;
+  useEffect(() => {
+    if (!isDraftHydrated) return;
+    const markdown = takeDraftQuote(serverId, draftId);
+    if (!markdown) return;
+    // Same path as Reply: the composer inserts it, places the caret below and focuses.
+    if (requestQuoteReply(serverId, tabId, markdown)) return;
+    const edit = appendQuoteBlock(draftText, markdown);
+    if (edit) replaceDraftText(edit.text);
+  }, [draftId, draftText, isDraftHydrated, replaceDraftText, serverId, tabId]);
+
   const isReadyForPendingAutoSubmit = Boolean(
     pendingAutoSubmit &&
     draftInput.isHydrated &&
@@ -606,6 +702,7 @@ export function WorkspaceDraftAgentTab({
       return;
     }
     autoSubmitKeyRef.current = submitKey;
+    captureSubmittedFork(submission.attachments);
     replaceDraftText("");
     setDraftAttachments([]);
     const preparedAttempt =
@@ -628,6 +725,7 @@ export function WorkspaceDraftAgentTab({
       autoSubmitKeyRef.current = null;
     });
   }, [
+    captureSubmittedFork,
     continueCreateFromAttempt,
     consumePendingAutoSubmit,
     draftId,
@@ -639,6 +737,18 @@ export function WorkspaceDraftAgentTab({
     replaceDraftText,
     workspaceId,
   ]);
+
+  const handleSubmitMessage = useCallback(
+    (payload: Parameters<typeof handleCreateFromInput>[0]) => {
+      captureSubmittedFork(payload.attachments);
+      return handleCreateFromInput(payload);
+    },
+    [captureSubmittedFork, handleCreateFromInput],
+  );
+  const submittingStreamItems = useMemo(
+    () => (forkPreview ? [...forkPreview.items, ...submittedStreamItems] : submittedStreamItems),
+    [forkPreview, submittedStreamItems],
+  );
 
   const focusInputRef = useRef<(() => void) | null>(null);
 
@@ -671,6 +781,26 @@ export function WorkspaceDraftAgentTab({
     }),
     [composerState.agentControls, handleDropdownCloseFocus, isSubmitting],
   );
+  const forkPreviewContent = forkPreview ? (
+    <View style={styles.streamContainer} testID="fork-draft-preview">
+      {formErrorMessage ? (
+        <View style={styles.errorContainer}>
+          <Text style={styles.errorText}>{formErrorMessage}</Text>
+        </View>
+      ) : null}
+      <AgentStreamView
+        agentId={forkPreview.streamId}
+        serverId={serverId}
+        context={forkPreview.context}
+        streamItems={forkPreview.items}
+        turnPresentation={turnPresentation}
+        pendingPermissions={EMPTY_PENDING_PERMISSIONS}
+        isAuthoritativeHistoryReady
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        readOnly
+      />
+    </View>
+  ) : null;
   return (
     <FileDropZone style={styles.container}>
       <View style={styles.contentContainer}>
@@ -680,7 +810,7 @@ export function WorkspaceDraftAgentTab({
               agentId={tabId}
               serverId={serverId}
               context={draftAgent}
-              streamItems={submittedStreamItems}
+              streamItems={submittingStreamItems}
               pendingMessageSubmissions={pendingMessageSubmissions}
               turnPresentation={turnPresentation}
               pendingPermissions={EMPTY_PENDING_PERMISSIONS}
@@ -688,15 +818,20 @@ export function WorkspaceDraftAgentTab({
             />
           </View>
         ) : (
-          <ScrollView style={styles.scrollView} contentContainerStyle={styles.configScrollContent}>
-            <View style={styles.configSection}>
-              {formErrorMessage ? (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>{formErrorMessage}</Text>
-                </View>
-              ) : null}
-            </View>
-          </ScrollView>
+          (forkPreviewContent ?? (
+            <ScrollView
+              style={styles.scrollView}
+              contentContainerStyle={styles.configScrollContent}
+            >
+              <View style={styles.configSection}>
+                {formErrorMessage ? (
+                  <View style={styles.errorContainer}>
+                    <Text style={styles.errorText}>{formErrorMessage}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </ScrollView>
+          ))
         )}
       </View>
 
@@ -714,7 +849,7 @@ export function WorkspaceDraftAgentTab({
           workspaceId={workspaceId}
           externalKeyboardShift
           isPaneFocused={isPaneFocused}
-          onSubmitMessage={handleCreateFromInput}
+          onSubmitMessage={handleSubmitMessage}
           isSubmitLoading={isSubmitting}
           blurOnSubmit={true}
           value={draftInput.text}

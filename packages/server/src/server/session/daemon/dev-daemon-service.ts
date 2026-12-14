@@ -1,6 +1,6 @@
 import { brand } from "@frogg/branding";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, openSync, closeSync, readFileSync } from "node:fs";
+import { existsSync, openSync, closeSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -11,6 +11,7 @@ import type {
   DaemonDevDaemonStatus,
 } from "@frogg/protocol/messages";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import { DEV_PAIRING_CODE_PATH, type DevPairingCode } from "../../dev-pairing-code-route.js";
 
 /**
  * Launches and stops dev builds: `npm run dev:live` in a source checkout of this repo, which runs
@@ -51,6 +52,8 @@ interface LaunchRecord {
   startedAt: string;
 }
 
+export type DevDaemonPairingCodeResult = { pairing: DevPairingCode } | { error: string };
+
 export type SpawnDevLauncher = (
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -73,6 +76,8 @@ export interface DevDaemonServiceOptions {
   fetchImpl?: typeof fetch;
   now?: () => Date;
   startupCheckMs?: number;
+  /** The mount table's text, for the noexec check; read from /proc on Linux when omitted. */
+  readMountTable?: () => string | null;
 }
 
 const defaultSpawnLauncher: SpawnDevLauncher = (cwd, env, logPath) => {
@@ -198,6 +203,105 @@ function liveDir(cwd: string): string {
   return path.join(cwd, ".dev", "live");
 }
 
+/** Why a checkout can or cannot run `dev:live` right now. */
+export type DevCheckoutReadiness = "ready" | "needs_deps" | "noexec";
+
+/** `\040`-style escapes in /proc mount tables. */
+function unescapeMountPath(value: string): string {
+  return value.replace(/\\([0-7]{3})/g, (_, octal: string) =>
+    String.fromCharCode(parseInt(octal, 8)),
+  );
+}
+
+/**
+ * The mount options of the filesystem holding `target`, from /proc/self/mountinfo (or the
+ * older /proc/mounts layout): the longest mount point that contains it wins. Null when the
+ * table has no entry for it.
+ */
+export function mountOptionsFor(table: string, target: string): string[] | null {
+  let best: { point: string; options: string[] } | null = null;
+  for (const line of table.split("\n")) {
+    const fields = line.trim().split(" ");
+    let point: string | undefined;
+    let options: string[] = [];
+    const dash = fields.indexOf("-");
+    if (dash >= 6) {
+      // mountinfo: id parent major:minor root mount-point options ... - fstype source super
+      point = fields[4];
+      options = (fields[5] ?? "").split(",");
+    } else if (fields.length >= 4) {
+      // /proc/mounts: source mount-point fstype options dump pass
+      point = fields[1];
+      options = (fields[3] ?? "").split(",");
+    }
+    if (!point) continue;
+    const mount = unescapeMountPath(point);
+    const inside =
+      mount === "/" ||
+      target === mount ||
+      target.startsWith(mount.endsWith("/") ? mount : `${mount}/`);
+    if (!inside || (best && best.point.length > mount.length)) continue;
+    best = { point: mount, options };
+  }
+  return best?.options ?? null;
+}
+
+export interface DevCheckoutReadinessOptions {
+  platform?: NodeJS.Platform;
+  /** The mount table's text; read from /proc on Linux when omitted. */
+  readMountTable?: () => string | null;
+}
+
+function readProcMountTable(): string | null {
+  for (const file of ["/proc/self/mountinfo", "/proc/mounts"]) {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      // Try the next layout.
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether `dev:live` can start in `cwd`. It runs `node --import tsx`, whose esbuild binary must
+ * execute from the checkout, so a checkout on a noexec mount (a Windows share under WSL, say)
+ * can never run it, and one without tsx installed needs `npm ci` first. A bare `node_modules`
+ * is not enough: a workspace-links-only folder passes that and then fails on tsx.
+ */
+export function devCheckoutReadiness(
+  cwd: string,
+  options: DevCheckoutReadinessOptions = {},
+): DevCheckoutReadiness {
+  const platform = options.platform ?? process.platform;
+  if (platform === "linux") {
+    const table = (options.readMountTable ?? readProcMountTable)();
+    let target = cwd;
+    try {
+      target = realpathSync(cwd);
+    } catch {
+      // Judge the path as given.
+    }
+    if (table && mountOptionsFor(table, target)?.includes("noexec")) return "noexec";
+  }
+  if (!existsSync(path.join(cwd, "node_modules", "tsx", "package.json"))) return "needs_deps";
+  return "ready";
+}
+
+/** The launch error for a checkout that is not ready, or null when it is. */
+export function devCheckoutReadinessError(
+  cwd: string,
+  readiness: DevCheckoutReadiness,
+): string | null {
+  if (readiness === "noexec") {
+    return `${cwd} is on a noexec mount, so its tools (esbuild, tsx) cannot run there. Create a worktree on a normal filesystem (for example under ~/${brand.homeDir}/worktrees or /tmp), run npm ci in it, and launch that.`;
+  }
+  if (readiness === "needs_deps") {
+    return `${cwd} is missing its dependencies (tsx does not resolve); run npm ci there first.`;
+  }
+  return null;
+}
+
 export class DevDaemonService {
   private readonly logger: pino.Logger;
   private readonly env: NodeJS.ProcessEnv;
@@ -211,6 +315,7 @@ export class DevDaemonService {
   private readonly siblingWorkspaceFiles: string[];
   /** Checkouts seen by the last status call, so a bare `stop` can find every running build. */
   private knownCheckouts = new Set<string>();
+  private readonly readMountTable: (() => string | null) | undefined;
 
   constructor(options: DevDaemonServiceOptions) {
     this.siblingWorkspaceFiles = options.siblingWorkspaceFiles ?? [];
@@ -232,6 +337,14 @@ export class DevDaemonService {
     this.fetchImpl = options.fetchImpl;
     this.now = options.now ?? (() => new Date());
     this.startupCheckMs = options.startupCheckMs ?? STARTUP_CHECK_MS;
+    this.readMountTable = options.readMountTable;
+  }
+
+  private readiness(cwd: string): DevCheckoutReadiness {
+    return devCheckoutReadiness(cwd, {
+      platform: this.platform,
+      readMountTable: this.readMountTable,
+    });
   }
 
   unsupportedReason(): string | null {
@@ -325,6 +438,55 @@ export class DevDaemonService {
     }
   }
 
+  /**
+   * Mints a single-use owner pairing code on a dev build this daemon runs (the one in `cwd`, else
+   * the only one running), through that build's loopback-only `POST /api/dev/pairing-code`,
+   * authorised by its launcher's control token. Never logs the code or the token.
+   */
+  async createPairingCode(cwd?: string): Promise<DevDaemonPairingCodeResult> {
+    if (this.isSelf && (cwd === undefined || cwd === this.selfRoot)) {
+      return { error: "This is the dev build itself; pair with it directly." };
+    }
+    const resolved =
+      cwd ?? [...this.knownCheckouts].find((candidate) => this.controlFor(candidate)) ?? null;
+    const control = resolved ? this.controlFor(resolved) : null;
+    if (!control) return { error: "That dev build's launcher is not running." };
+    if (!control.daemonPort) return { error: "That dev build has not reported its daemon port." };
+    try {
+      const response = await (this.fetchImpl ?? fetch)(
+        `http://127.0.0.1:${control.daemonPort}${DEV_PAIRING_CODE_PATH}`,
+        {
+          method: "POST",
+          headers: { authorization: `Bearer ${control.token}` },
+          signal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
+        },
+      );
+      const body = (await response.json().catch(() => ({}))) as Partial<DevPairingCode> & {
+        error?: string;
+      };
+      if (!response.ok) {
+        return { error: body.error ?? `The dev build's daemon answered ${response.status}.` };
+      }
+      if (
+        typeof body.code !== "string" ||
+        typeof body.fingerprint !== "string" ||
+        typeof body.serverId !== "string"
+      ) {
+        return { error: "The dev build's daemon returned no pairing code." };
+      }
+      return {
+        pairing: {
+          code: body.code,
+          fingerprint: body.fingerprint,
+          serverId: body.serverId,
+          role: "owner",
+        },
+      };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   /** The other channels' workspaces, read straight from their registry files; unreadable ones are skipped. */
   private readSiblingWorkspaces(): Pick<
     PersistedWorkspaceRecord,
@@ -366,6 +528,7 @@ export class DevDaemonService {
         cwd: workspace.cwd,
         name: workspace.title || workspace.displayName,
         branch: workspace.branch ?? null,
+        readiness: this.readiness(workspace.cwd),
       });
     }
     const selfRoot = this.isSelf ? this.selfRoot : null;
@@ -374,6 +537,7 @@ export class DevDaemonService {
         cwd: selfRoot,
         name: path.basename(selfRoot),
         branch: null,
+        readiness: this.readiness(selfRoot),
       });
     }
     this.knownCheckouts = new Set(checkouts.keys());
@@ -413,9 +577,8 @@ export class DevDaemonService {
     const reason = this.unsupportedReason();
     if (reason) return reason;
     if (!isDevCheckout(cwd)) return `${cwd} is not a ${brand.name} source checkout.`;
-    if (!existsSync(path.join(cwd, "node_modules"))) {
-      return `${cwd} has no node_modules; run npm ci there first.`;
-    }
+    const notReady = devCheckoutReadinessError(cwd, this.readiness(cwd));
+    if (notReady) return notReady;
     if (this.launcherPid(cwd) !== null) return null;
 
     const logDir = liveDir(cwd);

@@ -48,8 +48,12 @@ check is not installed and the reason is shown.
 Each client plugin runs in its own sandbox with no access to the app's windows, storage or
 other plugins. It can only use what its permissions allow: device-local settings
 (`settings.store`), toasts (`ui.contribute`), answering its own commands, session actions and
-panels, and calling its host half (`rpc`), and network requests only with `network`. Commands,
-session actions and panels from client plugins appear alongside those from hosts.
+panels, and calling its host half (`rpc`), and network requests only with `network`. With the
+matching permissions it can also draw its own views (`ui.view`), use the microphone
+(`media.microphone`) and play audio (`media.audio`) through the app, which asks for microphone
+access itself and lets only one voice feature hold the microphone at a time, and add composer
+buttons that insert text (`composer`). Commands, session actions, panels and views from client
+plugins appear alongside those from hosts.
 
 The **Installed** list shows each plugin's status (Starting, Active, Error, Disabled, Blocked),
 source and a switch. **Uninstall** asks for confirmation. Your brand's allow and deny lists
@@ -84,6 +88,17 @@ any. **Uninstall** asks for confirmation, because it also removes the plugin's s
 Plugins your brand preinstalls cannot be uninstalled. A plugin that failed to load shows its
 error under the description.
 
+### Remote control
+
+Some plugins relay people from outside Frogg into your agents, such as Discord users or Google Doc
+commenters. The permissions that allow this are **start, stop and archive agents**, **approve or
+deny permission requests** and **create and update project to-dos**. For plugins built on plugin
+API v2, sending messages to agents counts too. They are granted when you install the plugin but
+stay off until you turn on **Remote control** on its row. Only a host owner can switch it, it
+takes effect immediately, and the brand can forbid it. Every action a plugin takes this way is
+logged to `plugins/audit.jsonl` in the host's Frogg home, with the outside identity that caused it
+(for example `discord:1234` or `google:alice@example.com`).
+
 ## Browse and install
 
 **Browse** lists every plugin from the host's repositories, grouped by category, with a search
@@ -107,6 +122,11 @@ added yourself carry an extra warning.
 | `settings.store`       | Store its own settings                  |
 | `ui.contribute`        | Add commands, buttons and panels        |
 | `rpc`                  | Answer requests from the app            |
+| `ui.view`              | Show its own views in the app           |
+| `media.microphone`     | Use the microphone                      |
+| `media.audio`          | Play audio                              |
+| `composer`             | Add composer buttons and insert text    |
+| `speech`               | Use the host's speech recognition and voices |
 
 ## Repositories
 
@@ -138,8 +158,17 @@ in which case the option is hidden on hosts and in the desktop app alike.
 - **Session actions** and **panels** appear under the puzzle button in the session header.
   Actions run against the focused agent and the workspace directory. Panels open as workspace
   tabs and show a list, formatted text or a form the plugin provides.
+- **Views** are listed under the same puzzle button and open as workspace tabs too, but the
+  plugin draws them itself in a sandbox. They need the plugin installed on this device and run
+  in the desktop and web apps.
+- **Composer actions** appear under a puzzle button in the composer toolbar and run against the
+  composer's agent and directory.
 - **Settings** appear on the plugin's settings page.
 - **Notifications** from a plugin show as toasts.
+- **Frogg features** are optional parts of Frogg, such as
+  [Companion](/docs/using-frogg/voice-and-companion/#companion), that ship with the app but stay
+  off on a host until their plugin is installed there. Only plugins from the official or a brand
+  repository can switch a feature on.
 
 <Screenshot src={pluginsPanelImg} alt="A plugin panel open as a workspace tab" />
 

@@ -1,5 +1,6 @@
 // Project to-do MCP tools. The caller's identity (agent, session, workspace,
 // branch) and the project come from the MCP caller context, never from args.
+import { brand } from "@frogg/branding";
 import { z } from "zod";
 import {
   PROJECT_TODO_NOTE_MAX,
@@ -84,7 +85,7 @@ export function registerTodoTools(deps: TodoToolDependencies): void {
     if (!callerAgentId) {
       throw new ProjectTodoError(
         "invalid_request",
-        "Project to-do tools are only available to agents running in a Frogg workspace",
+        `Project to-do tools are only available to agents running in a ${brand.name} workspace`,
       );
     }
     const agent = agentManager.getAgent(callerAgentId);

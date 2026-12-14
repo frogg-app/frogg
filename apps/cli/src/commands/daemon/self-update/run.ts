@@ -108,6 +108,9 @@ interface ResolvedCandidate {
 
 export function describeNotUpdatable(installDir: string, env: NodeJS.ProcessEnv): string | null {
   if (brand.distribution.updateMode === "disabled") return `Updates are disabled for ${brand.name}`;
+  if (brand.distribution.provider === "gitlab" && !brandEnv(brand, env, "RELEASES_API")) {
+    return `${brand.cliName} update does not read GitLab releases yet; re-run install.sh to update`;
+  }
   if (brandEnv(brand, env, "DOCKER") === "1" || existsSync("/.dockerenv")) {
     return "this daemon runs in Docker; pull the new image and re-run install-docker.sh --update";
   }

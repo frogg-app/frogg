@@ -1,12 +1,76 @@
-import { useMemo } from "react";
-import { Text, View } from "react-native";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { Text, View, type ScrollView } from "react-native";
+import type { ASTNode, RenderRules } from "react-native-markdown-display";
 import { StyleSheet } from "react-native-unistyles";
-import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { useTranslation } from "react-i18next";
+import { createSharedMarkdownRules, MarkdownRenderer } from "@/components/markdown/renderer";
 import { MAX_CONTENT_WIDTH } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
+import { useToast } from "@/contexts/toast-context";
+import { clearMarkdownAnchor, useMarkdownAnchorRequest } from "./anchor-requests";
 import { parseMarkdownPreviewDocument } from "./document";
+import { MarkdownHeading } from "./heading";
+import { compareDocumentOrder, HeadingRegistry } from "./heading-registry";
+import { markdownHeadingSlug } from "./links";
 
-export function FileMarkdownPreview({ source }: { source: string }) {
+const HEADING_LEVELS = [1, 2, 3, 4, 5, 6] as const;
+
+function markdownNodeText(node: ASTNode): string {
+  return (node.content ?? "") + node.children.map(markdownNodeText).join("");
+}
+
+export function FileMarkdownPreview({
+  source,
+  documentPath,
+  scrollRef,
+  onLinkPress,
+}: {
+  source: string;
+  documentPath: string;
+  scrollRef: RefObject<ScrollView | null>;
+  onLinkPress: (href: string) => boolean;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
+  const headingsRef = useRef(
+    new HeadingRegistry<View>(
+      isWeb
+        ? (left, right) => compareDocumentOrder(left as unknown as Node, right as unknown as Node)
+        : null,
+    ),
+  );
+  const rules = useMemo<RenderRules>(() => {
+    const headingRules: RenderRules = {};
+    for (const level of HEADING_LEVELS) {
+      headingRules[`heading${level}`] = (node, children, _parent, styles) => (
+        <MarkdownHeading
+          key={node.key}
+          slug={markdownHeadingSlug(markdownNodeText(node))}
+          headings={headingsRef.current}
+          style={styles[`_VIEW_SAFE_heading${level}`]}
+        >
+          {children}
+        </MarkdownHeading>
+      );
+    }
+    return { ...createSharedMarkdownRules(), ...headingRules };
+  }, []);
+
+  const anchor = useMarkdownAnchorRequest(documentPath);
+  useEffect(() => {
+    if (anchor === null || !document.body) return;
+    const frame = requestAnimationFrame(() => {
+      clearMarkdownAnchor(documentPath, anchor);
+      const heading = headingsRef.current.find(anchor);
+      if (!heading) {
+        toast.error(t("panels.file.linkHeadingNotFound", { anchor }));
+        return;
+      }
+      scrollToHeading(heading, scrollRef.current);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [anchor, document.body, documentPath, scrollRef, t, toast]);
 
   return (
     <View style={styles.outerGutter}>
@@ -32,10 +96,20 @@ export function FileMarkdownPreview({ source }: { source: string }) {
             ))}
           </View>
         ) : null}
-        <MarkdownRenderer text={document.body} />
+        <MarkdownRenderer text={document.body} rules={rules} onLinkPress={onLinkPress} />
       </View>
     </View>
   );
+}
+
+function scrollToHeading(heading: View, scrollView: ScrollView | null): void {
+  if (isWeb) {
+    (heading as unknown as HTMLElement).scrollIntoView?.({ block: "start" });
+    return;
+  }
+  const content = scrollView?.getInnerViewNode();
+  if (!scrollView || !content) return;
+  heading.measureLayout(content, (_x, y) => scrollView.scrollTo({ y, animated: true }));
 }
 
 const styles = StyleSheet.create((theme) => ({

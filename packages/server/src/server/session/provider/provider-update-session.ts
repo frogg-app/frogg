@@ -10,6 +10,11 @@ import type { ProviderUpdatePreferencesStore } from "../../../services/provider-
 
 export interface ProviderUpdateSessionHost {
   emit(msg: SessionOutboundMessage): void;
+  /**
+   * Called after every install attempt, successful or not, so provider
+   * availability (the Providers list's "Not installed") is re-probed.
+   */
+  onProviderInstallFinished?(provider: string): void | Promise<void>;
 }
 
 export class ProviderUpdateSession {
@@ -59,6 +64,14 @@ export class ProviderUpdateSession {
   ): Promise<void> {
     try {
       const result = await this.service.update(msg.provider);
+      try {
+        await this.host.onProviderInstallFinished?.(result.provider);
+      } catch (error) {
+        this.logger.warn(
+          { err: error, provider: result.provider },
+          "provider snapshot refresh after install failed",
+        );
+      }
       this.host.emit({
         type: "provider.update.install.response",
         payload: {

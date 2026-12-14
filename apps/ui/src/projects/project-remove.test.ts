@@ -17,9 +17,11 @@ function createProjectRemoveClient() {
   return {
     removedProjectKeys,
     client: {
-      async removeProject(projectKey: string): Promise<{ removedWorkspaceIds: string[] }> {
+      async removeProject(
+        projectKey: string,
+      ): Promise<{ removedWorkspaceIds: string[]; gaps: string[] }> {
         removedProjectKeys.push(projectKey);
-        return { removedWorkspaceIds: [] };
+        return { removedWorkspaceIds: [], gaps: [] };
       },
     },
   };

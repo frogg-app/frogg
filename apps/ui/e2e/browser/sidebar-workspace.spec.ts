@@ -316,7 +316,7 @@ test.describe("Half-screen desktop layout", () => {
 
     await expect(page.getByTestId("settings-sidebar")).toBeVisible();
     await expect(page.getByTestId("settings-detail-pane")).toBeVisible();
-    await expect(page.getByTestId("sidebar-settings")).not.toBeVisible();
+    await expect(page.getByTestId("sidebar-home")).not.toBeVisible();
   });
 
   test("keeps app navigation beside the Explorer pane", async ({ page }) => {

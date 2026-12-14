@@ -1,0 +1,10 @@
+[Unit]
+Description=Backstop for the frogg.discord listener: dispatch #frogg-app hourly
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=60min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

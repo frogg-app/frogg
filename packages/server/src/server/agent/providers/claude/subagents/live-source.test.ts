@@ -51,6 +51,28 @@ function taskProgress(usage: Record<string, number>, taskId = "a1730a6215e1f5cf6
   } as unknown as SDKMessage;
 }
 
+const OWNED_JOB_TASK_ID = "bq1hx1pr8";
+
+/** A Bash `run_in_background` job started by the subagent itself (Claude Code 2.1.311). */
+function ownedJobStarted(overrides: Record<string, unknown> = {}): SDKMessage {
+  return {
+    type: "system",
+    subtype: "task_started",
+    task_id: OWNED_JOB_TASK_ID,
+    owned_by_subagent: true,
+    tool_use_id: "toolu_018HGssrmK43j5goS5DnXp8o",
+    description: "Sleep for 60 seconds",
+    is_backgrounded: true,
+    parent_task_id: "a1730a6215e1f5cf6",
+    task_type: "local_bash",
+    ...overrides,
+  } as unknown as SDKMessage;
+}
+
+function parentResult(): SDKMessage {
+  return { type: "result", subtype: "success", result: "launched" } as unknown as SDKMessage;
+}
+
 beforeEach(() => {
   seedClaudeModelCatalog();
 });
@@ -159,6 +181,30 @@ describe("ClaudeTaskProtocolSource", () => {
         id: "toolu_original",
         subtitle: "general-purpose · Opus 5 · 12.3k tokens",
       },
+    ]);
+  });
+
+  it("treats a subagent resumed in the background as outliving the turn", () => {
+    // Claude resumes a subagent in the background and says so on the re-announcement only.
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ tool_use_id: "toolu_original" }));
+    source.observe(taskUpdated("completed"));
+    source.observe(taskStarted({ tool_use_id: "toolu_resumed", is_backgrounded: true }));
+
+    expect(source.hasRunningBackgroundedTasks()).toBe(true);
+    expect(source.isRunningInBackground("toolu_original")).toBe(true);
+    expect(source.cancelRunningForegroundTasks()).toEqual([]);
+  });
+
+  it("treats a subagent resumed in the foreground as ending with the turn", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ tool_use_id: "toolu_original", is_backgrounded: true }));
+    source.observe(taskUpdated("completed"));
+    source.observe(taskStarted({ tool_use_id: "toolu_resumed", is_backgrounded: false }));
+
+    expect(source.isRunningInBackground("toolu_original")).toBe(false);
+    expect(source.cancelRunningForegroundTasks()).toEqual([
+      { kind: "status", id: "toolu_original", status: "canceled" },
     ]);
   });
 
@@ -440,6 +486,22 @@ describe("ClaudeTaskProtocolSource", () => {
     expect(source.cancelRunningForegroundTasks()).toEqual([]);
   });
 
+  it("reports running background work only while a backgrounded subagent runs", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted());
+    expect(source.hasRunningBackgroundedTasks()).toBe(false);
+    source.observe(taskStarted({ is_backgrounded: true }));
+    source.observe({
+      type: "system",
+      subtype: "task_updated",
+      task_id: "a1730a6215e1f5cf6",
+      patch: { is_backgrounded: true },
+    } as unknown as SDKMessage);
+    expect(source.hasRunningBackgroundedTasks()).toBe(true);
+    source.observe(taskNotification("completed"));
+    expect(source.hasRunningBackgroundedTasks()).toBe(false);
+  });
+
   it("still routes a backgrounded subagent that settles after the interrupt", () => {
     // The headline case: interrupt, continue, and the child that was told to outlive the turn
     // reports completion later. Wiping the routing table on cancel drops this on the floor and
@@ -460,6 +522,27 @@ describe("ClaudeTaskProtocolSource", () => {
     expect(source.isActive).toBe(true);
   });
 
+  it("keeps a subagent launched in the background running through a turn interrupt", () => {
+    // `run_in_background: true` registers the task backgrounded from the start, so no
+    // task_updated ever flips is_backgrounded; task_started carries it instead.
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+
+    expect(source.cancelRunningForegroundTasks()).toEqual([]);
+    expect(source.observe(taskNotification("completed"))).toEqual([
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "completed" },
+    ]);
+  });
+
+  it("treats a Task call with run_in_background as backgrounded on older CLIs", () => {
+    const source = new ClaudeTaskProtocolSource({
+      getToolInput: () => ({ run_in_background: true }),
+    });
+    source.observe(taskStarted());
+
+    expect(source.cancelRunningForegroundTasks()).toEqual([]);
+  });
+
   it("lets a late notification correct a cancellation it guessed wrong", () => {
     const source = new ClaudeTaskProtocolSource();
     source.observe(taskStarted());
@@ -468,6 +551,113 @@ describe("ClaudeTaskProtocolSource", () => {
     expect(source.observe(taskNotification("completed"))).toEqual([
       { kind: "status", id: "toolu_01DgLoPMW9", status: "completed" },
     ]);
+  });
+
+  it("keeps a subagent running while a background job it started is still going", () => {
+    // Real wire order (Claude Code 2.1.311): the subagent backgrounds `sleep`, ends its turn and
+    // is reported completed while the sleep runs. When the sleep ends Claude resumes the subagent
+    // under the same task id, and only that second completion is the subagent really finishing.
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+    expect(source.observe(ownedJobStarted())).toEqual([]);
+
+    expect(source.observe(taskUpdated("completed"))).toEqual([]);
+    expect(source.observe(taskNotification("completed"))).toEqual([]);
+    expect(source.observe(parentResult())).toEqual([]);
+    expect(source.hasRunningBackgroundedTasks()).toBe(true);
+
+    expect(source.observe(taskUpdated("completed", OWNED_JOB_TASK_ID))).toEqual([]);
+    expect(source.observe(taskNotification("completed", OWNED_JOB_TASK_ID))).toEqual([]);
+    expect(source.observe(taskStarted({ is_backgrounded: true, prompt: undefined }))).toEqual([]);
+
+    expect(source.observe(taskUpdated("completed"))).toEqual([
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "completed" },
+    ]);
+    expect(source.observe(taskNotification("completed"))).toEqual([]);
+    expect(source.hasRunningBackgroundedTasks()).toBe(false);
+  });
+
+  it("settles a held subagent at the next turn end when Claude does not resume it", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+    source.observe(ownedJobStarted());
+    source.observe(taskNotification("completed"));
+    source.observe(taskNotification("completed", OWNED_JOB_TASK_ID));
+
+    expect(source.observe(parentResult())).toEqual([
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "completed" },
+    ]);
+    expect(source.observe(parentResult())).toEqual([]);
+  });
+
+  it("waits for every job the subagent started", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+    source.observe(ownedJobStarted());
+    source.observe(ownedJobStarted({ task_id: "b2second", tool_use_id: "toolu_second" }));
+    source.observe(taskNotification("completed"));
+    source.observe(taskNotification("completed", OWNED_JOB_TASK_ID));
+
+    expect(source.observe(parentResult())).toEqual([]);
+    source.observe(taskNotification("killed", "b2second"));
+    expect(source.observe(parentResult())).toEqual([
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "completed" },
+    ]);
+  });
+
+  it("keeps a subagent running while a subagent it started is held on its own job", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+    source.observe(
+      taskStarted({
+        task_id: "nested",
+        tool_use_id: "toolu_nested",
+        parent_task_id: "a1730a6215e1f5cf6",
+        is_backgrounded: true,
+      }),
+    );
+    source.observe(ownedJobStarted({ parent_task_id: "nested" }));
+    source.observe(taskNotification("completed", "nested"));
+
+    expect(source.observe(taskNotification("completed"))).toEqual([]);
+    source.observe(taskNotification("completed", OWNED_JOB_TASK_ID));
+    expect(source.observe(parentResult())).toEqual([
+      { kind: "status", id: "toolu_nested", status: "completed" },
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "completed" },
+    ]);
+  });
+
+  it("does not hold a subagent that failed or was stopped", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+    source.observe(ownedJobStarted());
+
+    expect(source.observe(taskNotification("killed"))).toEqual([
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "canceled" },
+    ]);
+  });
+
+  it("ignores a background job the parent itself started", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+    source.observe(ownedJobStarted({ parent_task_id: undefined, owned_by_subagent: undefined }));
+
+    expect(source.observe(taskNotification("completed"))).toEqual([
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "completed" },
+    ]);
+  });
+
+  it("fails a held subagent when the Claude process is lost", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.observe(taskStarted({ is_backgrounded: true }));
+    source.observe(ownedJobStarted());
+    source.observe(taskNotification("completed"));
+
+    expect(source.failRunningTasks()).toEqual([
+      { kind: "status", id: "toolu_01DgLoPMW9", status: "failed" },
+    ]);
+    source.observe(taskNotification("completed", OWNED_JOB_TASK_ID));
+    expect(source.observe(parentResult())).toEqual([]);
   });
 
   it("ignores unrelated system messages", () => {

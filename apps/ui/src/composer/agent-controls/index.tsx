@@ -1571,16 +1571,21 @@ export const AgentControls = memo(function AgentControls({
   const canCleanCutProvider = useCleanCut(serverId, agentId).available;
   const agentModelSelectorProviders = useMemo(() => {
     if (canCleanCutProvider && snapshotEntries && snapshotEntries.length > 1) {
-      return buildSelectableProviderSelectorProviders(snapshotEntries);
+      return buildSelectableProviderSelectorProviders(snapshotEntries, {
+        keepProvider: agent?.provider,
+      });
     }
     if (snapshotSelectedEntry) {
-      return buildSelectableProviderSelectorProviders([snapshotSelectedEntry]);
+      return buildSelectableProviderSelectorProviders([snapshotSelectedEntry], {
+        keepProvider: snapshotSelectedEntry.provider,
+      });
     }
     return buildProviderSelectorProviders({
       providerDefinitions: agentProviderDefinitions,
       modelsByProvider: agentProviderModels,
     });
   }, [
+    agent?.provider,
     agentProviderDefinitions,
     agentProviderModels,
     canCleanCutProvider,

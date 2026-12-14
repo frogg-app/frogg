@@ -1,4 +1,5 @@
 import { brand } from "@frogg/branding";
+import { brandEnv } from "@frogg/branding/identity";
 import { type Command } from "commander";
 import { collectMultiple } from "../../utils/command-options.js";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
@@ -30,6 +31,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   wait?: boolean;
+  interrupt?: boolean;
   image?: string[];
   prompt?: string;
   promptFile?: string;
@@ -43,7 +45,15 @@ export function addSendOptions(cmd: Command): Command {
     .option("--prompt <text>", "Provide the message inline as a flag")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
-    .option("--no-wait", "Return immediately without waiting for completion");
+    .option("--wait", "Wait for the message to be delivered and for the agent to finish (default)")
+    .option(
+      "--no-wait",
+      "Do not wait: fail at once if the agent's running turn cannot take the message now, and return without waiting for the agent to finish",
+    )
+    .option(
+      "--interrupt",
+      "Interrupt the agent's running turn, as stop followed by a send: its tool calls in progress are canceled and its background subagents stopped",
+    );
 }
 
 /**
@@ -138,6 +148,12 @@ async function resolvePromptInput(options: {
   }
 }
 
+export function resolveSenderAgentId(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  return brandEnv(brand, env, "AGENT_ID");
+}
+
 type SendWaitState = Awaited<
   ReturnType<Awaited<ReturnType<typeof connectToDaemon>>["waitForFinish"]>
 >;
@@ -202,8 +218,34 @@ export async function runSendCommand(
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
-    // Send the message
-    await client.sendAgentMessage(agentIdArg, promptInput, { images });
+    // Inside an agent's session the message is that agent's, never the user's.
+    const senderAgentId = resolveSenderAgentId();
+    // By default the message joins the agent's running turn. When the turn cannot take it (a
+    // slash command, compaction, or a provider that cannot steer), this waits for the turn to end
+    // rather than interrupt it; --no-wait fails instead.
+    try {
+      await client.sendAgentMessage(agentIdArg, promptInput, {
+        images,
+        ...(senderAgentId ? { senderAgentId } : {}),
+        ...(options.interrupt
+          ? { activeTurnBehavior: "interrupt" as const }
+          : {
+              activeTurnBehavior: "steer" as const,
+              whenSteerRefused: options.wait === false ? ("reject" as const) : ("wait" as const),
+            }),
+      });
+    } catch (err) {
+      if (err instanceof Error && (err as { code?: unknown }).code === "steer_refused") {
+        const error: CommandError = {
+          code: "AGENT_BUSY",
+          message: err.message,
+          details:
+            "Send again without --no-wait to wait for the turn to end, or with --interrupt to interrupt it.",
+        };
+        throw error;
+      }
+      throw err;
+    }
 
     // If --no-wait, return immediately
     if (options.wait === false) {
@@ -214,7 +256,7 @@ export async function runSendCommand(
         data: {
           agentId: agentIdArg,
           status: "sent",
-          message: "Message sent, not waiting for completion",
+          message: "Message delivered, not waiting for completion",
         },
         schema: agentSendSchema,
       };

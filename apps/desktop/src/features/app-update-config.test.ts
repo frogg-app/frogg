@@ -2,7 +2,9 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it, expect, vi } from "vitest";
+import { channelOfVersion } from "@frogg/protocol/release-version";
 import {
+  electronUpdaterChannel,
   isUpdateRateLimitError,
   writeElectronUpdateConfig,
   resolveElectronUpdateUrl,
@@ -271,5 +273,105 @@ describe("isUpdateRateLimitError", () => {
     expect(isUpdateRateLimitError(new Error("Release discovery failed (404)."))).toBe(false);
     expect(isUpdateRateLimitError(new Error("version 1.4290.0"))).toBe(false);
     expect(isUpdateRateLimitError(null)).toBe(false);
+  });
+});
+
+describe("GitLab distribution feed", () => {
+  const updateFeedBase =
+    "https://git.example.test/api/v4/projects/studio%2Ftools%2Facme/packages/generic/acme-updates";
+
+  it("routes each build to its own channel's generic package without GitHub lookups", async () => {
+    const fetchReleases = vi.fn();
+    const fetchDescriptor = vi.fn();
+    for (const buildChannel of ["stable", "beta"] as const) {
+      // The release-channel setting does not move a GitLab build off its own channel.
+      await expect(
+        resolveFeed({
+          releaseBase: "https://git.example.test/studio/tools/acme/-/releases",
+          releaseChannel: buildChannel === "beta" ? "stable" : "beta",
+          gitlab: { updateFeedBase, buildChannel },
+          fetchReleases,
+          fetchDescriptor,
+        }),
+      ).resolves.toEqual({
+        url: `${updateFeedBase}/${buildChannel}/`,
+        channel: buildChannel === "beta" ? "electron-beta" : "electron-latest",
+      });
+    }
+    expect(fetchReleases).not.toHaveBeenCalled();
+    expect(fetchDescriptor).not.toHaveBeenCalled();
+    expect(
+      resolveElectronUpdateUrl(undefined, null, {
+        updateFeedBase: `${updateFeedBase}/`,
+        buildChannel: "beta",
+      }),
+    ).toBe(`${updateFeedBase}/beta/`);
+  });
+
+  it("FROGG_ELECTRON_UPDATE_URL still overrides the GitLab feed", async () => {
+    const gitlab = { updateFeedBase, buildChannel: "stable" as const };
+    expect(resolveElectronUpdateUrl("https://mirror.example/feed", null, gitlab)).toBe(
+      "https://mirror.example/feed",
+    );
+    await expect(
+      resolveElectronUpdateFeed({
+        override: "https://mirror.example/feed",
+        releaseBase: null,
+        releaseChannel: "stable",
+        gitlab,
+      }),
+    ).resolves.toEqual({ url: "https://mirror.example/feed", channel: "electron-latest" });
+  });
+
+  it("refuses a non-HTTPS GitLab feed", async () => {
+    await expect(
+      resolveFeed({
+        releaseBase: null,
+        releaseChannel: "stable",
+        gitlab: { updateFeedBase: "http://git.example/feed", buildChannel: "stable" },
+      }),
+    ).rejects.toThrow("HTTPS");
+  });
+
+  it("sets the channel explicitly for stamped GitLab versions, never acme.yml", async () => {
+    // A GitLab release job stamps the tag's full version into the app, so the running
+    // app reports 1.6.6-acme.1 or 1.6.6-beta.2. electron-release-manifests.mjs names the feed files
+    // after channelOfVersion of that same version.
+    const cases = [
+      { version: "1.6.6-acme.1", buildChannel: "stable", files: ["electron-latest.yml"] },
+      { version: "1.6.6-acme.12", buildChannel: "stable", files: ["electron-latest-linux.yml"] },
+      { version: "1.6.6-beta.2", buildChannel: "beta", files: ["electron-beta.yml"] },
+    ] as const;
+    for (const { version, buildChannel, files } of cases) {
+      expect(channelOfVersion(version)).toBe(buildChannel);
+      const gitlab = { updateFeedBase, buildChannel };
+      for (const releaseChannel of ["stable", "beta"] as const) {
+        const channel = electronUpdaterChannel({ releaseChannel, gitlab });
+        expect(channel).toBe(buildChannel === "beta" ? "electron-beta" : "electron-latest");
+        const feed = await resolveFeed({
+          releaseBase: null,
+          releaseChannel,
+          gitlab,
+          currentVersion: version,
+        });
+        expect(feed?.channel).toBe(channel);
+        const override = await resolveFeed({
+          override: "https://mirror.example/feed",
+          releaseBase: null,
+          releaseChannel,
+          gitlab,
+          currentVersion: version,
+        });
+        expect(override?.channel).toBe(channel);
+        for (const file of files) {
+          expect(file.startsWith(channel)).toBe(true);
+          expect(file).not.toMatch(/^gl/);
+        }
+      }
+    }
+    expect(electronUpdaterChannel({ releaseChannel: "beta" })).toBe("electron-beta");
+    expect(electronUpdaterChannel({ releaseChannel: "stable", gitlab: null })).toBe(
+      "electron-latest",
+    );
   });
 });

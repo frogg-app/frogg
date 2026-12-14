@@ -20,11 +20,18 @@ function addWorktree(name: string, branch: string): string {
   return dir;
 }
 
-function inventory(options: { now?: number; referenced?: string[] } = {}): WorktreeInventory {
+function inventory(
+  options: {
+    now?: number;
+    referenced?: string[];
+    registered?: Array<{ path: string; agentId: string; live: boolean }>;
+  } = {},
+): WorktreeInventory {
   return new WorktreeInventory({
     worktreesBaseRoot: path.join(root, "frogg-worktrees"),
     listRepoRoots: async () => [repo],
     listReferencedPaths: async () => options.referenced ?? [],
+    listRegisteredWorktrees: async () => options.registered ?? [],
     now: () => options.now ?? Date.now(),
     logger: pino({ level: "silent" }),
   });
@@ -73,6 +80,23 @@ describe("WorktreeInventory", () => {
     expect(late?.stale).toBe(true);
   });
 
+  it("keeps a detached worktree only while it holds commits no ref has", async () => {
+    git(repo, "branch", "feature", "HEAD");
+    const dir = path.join(repo, ".claude", "worktrees", "detached");
+    git(repo, "worktree", "add", "-q", "--detach", dir, "feature");
+    writeFileSync(path.join(dir, "c.txt"), "c");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "loose");
+
+    const [holding] = await inventory({ now: Date.now() + 30 * DAY_MS }).list();
+    expect(holding).toMatchObject({ merged: false, stale: false });
+
+    // On a branch other than the default, the commit is no longer only here.
+    git(repo, "branch", "-f", "feature", git(dir, "rev-parse", "HEAD").trim());
+    const [held] = await inventory({ now: Date.now() + 30 * DAY_MS }).list();
+    expect(held).toMatchObject({ merged: false, stale: true });
+  });
+
   it("never marks dirty, referenced or locked worktrees stale", async () => {
     const dirty = addWorktree("agent-dirty", "dirty");
     writeFileSync(path.join(dirty, "untracked.txt"), "x");
@@ -97,6 +121,64 @@ describe("WorktreeInventory", () => {
     expect(result.removed).toEqual([dir]);
     expect(existsSync(dir)).toBe(false);
     expect(git(repo, "branch", "--list", "done").trim()).toContain("done");
+  });
+
+  it("reports a registered worktree as its agent's and keeps it while the agent is live", async () => {
+    const dir = addWorktree("agent-registered", "registered");
+    const later = Date.now() + 30 * DAY_MS;
+
+    const [live] = await inventory({
+      now: later,
+      registered: [{ path: dir, agentId: "agent-1", live: true }],
+    }).list();
+    expect(live).toMatchObject({
+      path: dir,
+      owner: "agent",
+      agentId: "agent-1",
+      referenced: true,
+      stale: false,
+    });
+
+    const swept = await inventory({
+      now: later,
+      registered: [{ path: dir, agentId: "agent-1", live: true }],
+    }).removeStale();
+    expect(swept.removed).toEqual([]);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("lets the sweep reclaim an archived agent's registered worktree", async () => {
+    const dir = addWorktree("agent-archived", "archived");
+    const [archived] = await inventory({
+      now: Date.now() + 2 * DAY_MS,
+      registered: [{ path: dir, agentId: "agent-1", live: false }],
+    }).list();
+    expect(archived).toMatchObject({ owner: "agent", agentId: "agent-1", referenced: false });
+    expect(archived?.stale).toBe(true);
+  });
+
+  it("leaves unregistered worktrees external with no agent", async () => {
+    addWorktree("agent-plain", "plain");
+    const [plain] = await inventory().list();
+    expect(plain).toMatchObject({ owner: "external", agentId: null });
+  });
+
+  it("never marks a worktree under a protected root stale", async () => {
+    const otherChannelRoot = path.join(root, "other-channel-home", "worktrees");
+    const dir = path.join(otherChannelRoot, "abc", "merged");
+    git(repo, "worktree", "add", "-q", "-b", "other-channel", dir);
+    const later = new WorktreeInventory({
+      worktreesBaseRoot: path.join(root, "frogg-worktrees"),
+      listRepoRoots: async () => [repo],
+      listReferencedPaths: async () => [],
+      protectedRoots: [otherChannelRoot],
+      now: () => Date.now() + 2 * DAY_MS,
+      logger: pino({ level: "silent" }),
+    });
+    const [entry] = await later.list();
+    expect(entry).toMatchObject({ path: dir, owner: "external", merged: true, stale: false });
+    expect((await later.removeStale()).removed).toEqual([]);
+    expect(existsSync(dir)).toBe(true);
   });
 
   it("discovers repositories from worktrees under account dirs", async () => {

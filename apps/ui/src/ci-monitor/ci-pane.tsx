@@ -8,6 +8,7 @@ import {
   GitBranch,
   MessageSquarePlus,
   RotateCw,
+  SquareTerminal,
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import {
@@ -37,14 +38,19 @@ import {
   formatCiDuration,
   formatRunStart,
   isCiActive,
+  isLocalCiJob,
   type CiJob,
   type CiRun,
 } from "./model";
 import { useCiNow, useCiRuns, type CiRunsState } from "./use-ci-runs";
 import { useCiJobLogToChat, type CiJobLogToChat } from "./use-ci-job-log-to-chat";
+import { useCiLocalLog, type CiLocalLog } from "./use-ci-local-log";
 
 /** How a job row attaches its log to the focused chat; null where that is not possible. */
 const CiJobLogContext = createContext<CiJobLogToChat | null>(null);
+/** How a local job row reads its log from the daemon; null on a daemon without local runs. */
+const CiLocalLogContext = createContext<CiLocalLog | null>(null);
+const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
@@ -79,6 +85,7 @@ export function CiPane({
   isOpen?: boolean;
 }) {
   const jobLogToChat = useCiJobLogToChat({ serverId, workspaceId, cwd });
+  const localLog = useCiLocalLog({ serverId, cwd });
   const state = useCiRuns({ serverId, cwd, enabled: isOpen });
   // Off by default: the pane opens on the whole project.
   const [branchOnly, setBranchOnly] = useState(false);
@@ -90,15 +97,17 @@ export function CiPane({
   const now = useCiNow(runs.some((run) => isCiActive(run.status)));
   return (
     <CiJobLogContext.Provider value={jobLogToChat}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} testID="ci-pane">
-        <CiToolbar
-          state={state}
-          runs={runs}
-          branchOnly={branchOnly}
-          onToggleBranchOnly={toggleBranchOnly}
-        />
-        <CiPaneBody state={state} runs={runs} branchOnly={branchOnly} now={now} />
-      </ScrollView>
+      <CiLocalLogContext.Provider value={localLog}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.content} testID="ci-pane">
+          <CiToolbar
+            state={state}
+            runs={runs}
+            branchOnly={branchOnly}
+            onToggleBranchOnly={toggleBranchOnly}
+          />
+          <CiPaneBody state={state} runs={runs} branchOnly={branchOnly} now={now} />
+        </ScrollView>
+      </CiLocalLogContext.Provider>
     </CiJobLogContext.Provider>
   );
 }
@@ -345,8 +354,9 @@ function JobRow({ job, now }: { job: CiJob; now: number }) {
   const [open, setOpen] = useState(false);
   const hasSteps = job.steps.length > 0;
   const handlePress = useCallback(() => {
-    // Nothing to expand into means the only useful thing to do is go to the job itself.
-    if (hasSteps) setOpen((value) => !value);
+    // Nothing to expand into means the only useful thing to do is go to the job itself. A job
+    // with no url (a local run) expands into its log actions instead.
+    if (hasSteps || !job.url) setOpen((value) => !value);
     else void openExternalUrl(job.url);
   }, [hasSteps, job.url]);
   const openJobUrl = useCallback(() => void openExternalUrl(job.url), [job.url]);
@@ -396,7 +406,73 @@ function JobRow({ job, now }: { job: CiJob; now: number }) {
               <Text style={styles.stepLink}>{t("ciMonitor.openLogs")}</Text>
             </Pressable>
           ) : null}
+          {isLocalCiJob(job) ? <LocalJobLog job={job} /> : null}
           <AddJobLogToChat job={job} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * A local run's log, read from the daemon on demand: the tail of it, refreshed each time it is
+ * opened. Local runs have no web page, so this is where their output is read.
+ */
+function LocalJobLog({ job }: { job: CiJob }) {
+  const { t } = useTranslation();
+  const source = useContext(CiLocalLogContext);
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<
+    | { kind: "idle" }
+    | { kind: "loading" }
+    | { kind: "loaded"; text: string; truncated: boolean }
+    | { kind: "failed"; message: string }
+  >({ kind: "idle" });
+  const load = useCallback(async () => {
+    if (!source) return;
+    setState({ kind: "loading" });
+    try {
+      const result = await source.read(job.id);
+      setState({ kind: "loaded", ...result });
+    } catch (cause) {
+      setState({ kind: "failed", message: cause instanceof Error ? cause.message : String(cause) });
+    }
+  }, [job.id, source]);
+  const toggle = useCallback(() => {
+    setOpen((value) => {
+      if (!value) void load();
+      return !value;
+    });
+  }, [load]);
+
+  if (!source) return null;
+  return (
+    <View>
+      <Pressable
+        onPress={toggle}
+        style={styles.step}
+        accessibilityRole="button"
+        testID="ci-job-view-log"
+      >
+        <ThemedSquareTerminal size={ICON_SIZE.xs} uniProps={foregroundMutedColorMapping} />
+        <Text style={styles.stepLink}>
+          {open ? t("ciMonitor.hideLog") : t("ciMonitor.viewLog")}
+        </Text>
+      </Pressable>
+      {open && state.kind === "loading" ? (
+        <Text style={styles.stepText}>{t("ciMonitor.loadingLog")}</Text>
+      ) : null}
+      {open && state.kind === "failed" ? (
+        <Text style={styles.stepError}>{t("ciMonitor.logFailed", { message: state.message })}</Text>
+      ) : null}
+      {open && state.kind === "loaded" ? (
+        <View style={styles.localLog} testID="ci-job-log">
+          {state.truncated ? (
+            <Text style={styles.stepTextPending}>{t("ciMonitor.logTruncated")}</Text>
+          ) : null}
+          <Text style={styles.localLogText} selectable>
+            {state.text.length > 0 ? state.text : t("ciMonitor.logEmpty")}
+          </Text>
         </View>
       ) : null}
     </View>
@@ -655,6 +731,16 @@ const styles = StyleSheet.create((theme) => ({
   stepError: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.destructive,
+  },
+  localLog: {
+    maxHeight: 320,
+    overflow: "hidden",
+    paddingVertical: theme.spacing[1],
+  },
+  localLogText: {
+    fontSize: theme.fontSize.sm,
+    fontFamily: theme.fontFamily.mono,
+    color: theme.colors.foreground,
   },
   divider: {
     height: theme.spacing[1],

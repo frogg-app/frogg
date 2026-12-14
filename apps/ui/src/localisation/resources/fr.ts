@@ -4,10 +4,6 @@ import type { TranslationResources } from "./en";
 
 export const fr: TranslationResources = {
   devBar: {
-    title: "Build de dév",
-    launch: "Lancer un build de dév",
-    launching: "Lancement du build de dév…",
-    launchHint: "Exécute le daemon et l'app web de ce worktree sur leurs propres ports",
     others: "Autres builds de dév",
     openNamed: "Ouvrir {{name}}",
     stopNamed: "Arrêter {{name}}",
@@ -19,6 +15,9 @@ export const fr: TranslationResources = {
     restartWeb: "Redémarrer avec un cache vide",
     openWeb: "Ouvrir",
     stop: "Arrêter le build de dév",
+    startIn: "Démarrer dans {{name}}",
+    noCheckouts:
+      "Aucun checkout des sources de {{brandName}} sur cet hôte. Ajoutez le dépôt comme projet pour en démarrer un ici.",
     lastError: "La dernière recompilation a échoué : {{error}}",
     behindMain_one: "{{count}} commit de retard sur main",
     behindMain_other: "{{count}} commits de retard sur main",
@@ -27,6 +26,7 @@ export const fr: TranslationResources = {
       stale: "Obsolète",
       busy: "Recompilation…",
       starting: "Démarrage…",
+      stopped: "Arrêté",
     },
   },
   releaseStreams: {
@@ -149,6 +149,12 @@ export const fr: TranslationResources = {
     addLogToChat: "Ajouter au chat",
     addingLogToChat: "Téléchargement du journal…",
     addLogToChatFailed: "Impossible de joindre le journal : {{message}}",
+    viewLog: "Voir le journal",
+    hideLog: "Masquer le journal",
+    loadingLog: "Chargement du journal…",
+    logEmpty: "Aucune sortie pour le moment",
+    logTruncated: "Fin d'un journal plus long",
+    logFailed: "Impossible de charger le journal : {{message}}",
     unsupportedTitle: "Mettez à jour le démon",
     unsupportedDescription: "Le démon de cet hôte est trop ancien pour afficher les exécutions CI.",
     errorTitle: "Impossible de charger la CI",
@@ -172,6 +178,7 @@ export const fr: TranslationResources = {
     provider: {
       githubActions: "GitHub Actions",
       jenkins: "Jenkins",
+      local: "Local",
       other: "CI",
     },
     status: {
@@ -187,37 +194,50 @@ export const fr: TranslationResources = {
   },
   projectImport: projectImportCopies["fr"],
   plugins: pluginsCopies["fr"],
+  addProject: {
+    methods: {
+      localDirectory: {
+        label: "Dossier local",
+        description: "Parcourir un dossier sur {{host}}",
+      },
+      systemPicker: {
+        label: "Sélecteur de dossier du système",
+        description: "Choisir un dossier avec la boîte de dialogue du système",
+      },
+      clone: {
+        label: "Cloner un dépôt",
+        description: "Rechercher les dépôts accessibles à votre compte GitHub",
+        manualDescription: "Saisissez une URL GitHub ou propriétaire/dépôt",
+        updateHost: "Mettez à jour cet hôte pour cloner des dépôts GitHub",
+      },
+    },
+  },
   directoryBrowser: {
     pathLabel: "Dossier actuel",
     pathPlaceholder: "Saisissez ou collez un chemin, puis appuyez sur Entrée",
+    choose: "Utiliser ce dossier",
+    parent: "Aller au dossier parent",
+    navigatePath: "Naviguer vers {{path}}",
+    empty: "Aucun sous-dossier",
+    placeholder: "Filtrer les dossiers ou saisir un chemin...",
+    failed: "Impossible de lister ce dossier",
+    cloneHere: "Cloner ici",
+    cloneInto: "Clone dans {{path}}",
+    newFolder: "Nouveau dossier",
+    newFolderPlaceholder: "Nom du dossier",
+    newFolderInvalid: "Saisissez un nom de dossier",
+    newFolderFailed: "Impossible de créer le dossier",
+    newFolderUpdateHost: "Mettez à jour {{host}} pour créer des dossiers ici",
+    create: "Créer",
+    useHint: "Utiliser le dossier",
+    openHint: "Ouvrir le dossier",
+
+    places: { home: "Dossier personnel", projects: "Projets", root: "Ordinateur" },
+    placesHeading: "Emplacements",
+    locationsHeading: "Emplacements des projets",
+    adds: "Ajoute {{path}}",
+    search: "Rechercher des dossiers",
     editPath: "Modifier le chemin",
-    up: "Dossier parent",
-    refresh: "Actualiser",
-    showHidden: "Afficher les éléments masqués",
-    hideHidden: "Masquer les éléments masqués",
-    filterPlaceholder: "Filtrer ce dossier ou saisir un chemin…",
-    choose: "Sélectionner ce dossier",
-    empty: "Ce dossier est vide",
-    noMatches: "Aucun élément ne correspond à « {{filter}} »",
-    failed: "Impossible d’ouvrir ce dossier",
-    goTo: "Aller à {{path}}",
-    nameLabel: "Nom du nouveau dossier",
-    namePlaceholder: "Nom du dossier",
-    createHere: "Créer ici",
-    createPreview: "Créera {{path}}",
-    nameEmpty: "Saisissez un nom de dossier",
-    nameInvalid: "Un nom de dossier ne peut pas contenir de barre oblique ni être . ou ..",
-    hintNavigate: "Naviguer",
-    hintOpen: "Ouvrir",
-    hintUp: "Remonter",
-    hintSelect: "Sélectionner",
-    hintCreate: "Créer",
-    selectTitle: "Choisir le dossier du projet",
-    createTitle: "Créer le dossier du projet",
-    opening: "Ajout du projet…",
-    creating: "Création du dossier…",
-    folder: "Dossier",
-    file: "Fichier",
   },
   common: {
     back: "Dos",
@@ -329,8 +349,24 @@ export const fr: TranslationResources = {
       warning: "Cache expiré : l'envoi refacture {{tokens}} jetons d'entrée",
       warningUnknown: "Cache expiré : l'envoi renvoie toute la conversation",
     },
+    // COMPAT(agentShellEscape): added in v1.6.15.
+    shellEscape: {
+      note: "Commande shell : s'exécute dans {{cwd}}, et la sortie part à l'agent avec votre prochain message",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
+      failure: {
+        title: "Échec de la coupure nette",
+        authExpired:
+          "La connexion de {{account}} sur {{provider}} a expiré. Reconnectez-vous à ce compte ou rédigez le résumé avec un autre compte.",
+        usageLimit:
+          "{{account}} sur {{provider}} a atteint sa limite d'utilisation. Rédigez le résumé avec un autre compte ou réessayez plus tard.",
+        openAccounts: "Ouvrir les réglages des comptes",
+        summariserLabel: "Rédiger le résumé avec",
+        summariserPlaceholder: "Choisir un compte",
+        noAlternatives: "Aucun autre compte connecté ne peut rédiger le résumé.",
+        retry: "Réessayer",
+      },
       action: "Coupure nette",
       pending: "Résumé en cours...",
       progress: "Résumé de la conversation, {{seconds}} s",
@@ -501,6 +537,18 @@ export const fr: TranslationResources = {
     },
   },
   agentStream: {
+    find: {
+      placeholder: "Rechercher dans la session",
+      searching: "Recherche…",
+      disconnected: "L'hôte est hors ligne",
+      failed: "Échec de la recherche : {{message}}",
+      noResults: "Aucun résultat",
+      position: "{{current}} sur {{total}}",
+      previous: "Résultat précédent",
+      next: "Résultat suivant",
+      close: "Fermer la recherche",
+      jumpFailed: "Impossible d'afficher ce résultat",
+    },
     // COMPAT(agentCleanCut): added in v1.6.2.
     cleanCut: {
       title: "Coupure nette : nouvelle conversation",
@@ -513,11 +561,39 @@ export const fr: TranslationResources = {
       cost: "Coût du résumé {{input}} en entrée, {{output}} en sortie",
       costWithUsd: "Coût du résumé {{input}} en entrée, {{output}} en sortie ({{usd}})",
       fromContext: "A remplacé {{tokens}} de contexte",
+      fromContextCold: "A remplacé {{tokens}} de contexte (cache expiré)",
+      fromContextWarm: "A remplacé {{tokens}} de contexte (cache actif)",
+      continuationCost: "Continuer sur {{model}} : ~{{warm}} cache actif / ~{{cold}} cache expiré",
+      cutCost: "Coupure : {{usd}} de résumé ({{model}})",
+      cutCostNoModel: "Coupure : {{usd}} de résumé",
+      cutPreamble: "+ {{usd}} de première lecture ({{model}})",
+      compact: "Contexte de {{tokens}} · continuer ~{{continue}} contre couper {{cut}}",
+      compactNoCost: "{{tokens}} de contexte remplacés",
+      details: "Détails",
+      copyTranscript: "Copier le chemin de la transcription",
+      transcriptCopied: "Chemin de la transcription copié",
     },
     empty: "Commencez à discuter avec cet agent...",
     scrollToBottom: "Faire défiler vers le bas",
+    quoteReply: {
+      startSideChat: "Démarrer une discussion annexe",
+      sideChatFailed: "Impossible d'ouvrir une discussion annexe",
+      button: "Répondre",
+      accessibilityLabel: "Répondre en citant le texte sélectionné",
+    },
+    contextMenu: {
+      copyAsMarkdown: "Copier en Markdown",
+    },
     historyLoadFailed: "Impossible de charger l’historique de l’agent",
     messageCapped: "Ce message a été tronqué ({{bytes}} octets).",
+    agentMessage: {
+      header: "Message de",
+      unknownSender: "une autre session",
+      expand: "Afficher le message complet",
+      collapse: "Réduire le message",
+      from: "Message de {{title}} ({{id}})",
+      fromUnnamed: "Message de l'agent {{id}}",
+    },
     permission: {
       plan: "Plan",
       required: "Autorisation requise",
@@ -555,11 +631,33 @@ export const fr: TranslationResources = {
       lost: "Connexion perdue avec {{serverLabel}}",
       reconnecting: "Reconnexion · hors ligne depuis {{duration}}",
       reconnected: "Reconnecté à {{serverLabel}}",
+      notPaired: "Non appairé avec {{serverLabel}}",
+      openHostSettingsHint: "Ouvre les réglages de cet hôte",
+      pairAgain:
+        "Le daemon a refusé cette application. Relancez l'appairage depuis les paramètres de cet hôte.",
       composerOffline: "Daemon hors ligne. Vous pourrez envoyer dès la reconnexion.",
     },
     archived: {
       callout: "Cet agent est archivé",
       unarchive: "Désarchiver",
+    },
+  },
+  archive: {
+    title: "Archives",
+    chats: {
+      title: "Discussions",
+      searchPlaceholder: "Rechercher dans les discussions archivées",
+      empty: "Aucune discussion archivée pour l'instant",
+      noMatches: "Aucune discussion archivée ne correspond",
+      loadFailed: "Impossible de charger les discussions archivées : {{error}}",
+      unsupported:
+        "Le daemon de cet hôte ne peut pas encore parcourir les discussions archivées. Mettez-le à jour pour utiliser les archives.",
+      untitled: "Discussion sans titre",
+      back: "Retour aux discussions archivées",
+      readOnly: "Archivée · lecture seule",
+      you: "Vous",
+      assistant: "Assistant",
+      open: "Discussions archivées",
     },
   },
   sessions: {
@@ -602,9 +700,15 @@ export const fr: TranslationResources = {
       hostOffline: "Hosthors ligne",
       runningAgent: "Cet agent est toujours en cours d'exécution. L’archiver arrêtera l’agent.",
       archive: "Archive",
+      archivedAgent: "Conversation archivée",
+      cannotDelete: "Son fournisseur ne peut pas supprimer de conversations.",
+      delete: "Supprimer",
+      unarchiveChecking: "Vérification de sa session...",
+      unarchiveUnsupported: "Cette application ne peut pas la désarchiver ; mettez-la à jour.",
     },
   },
   message: {
+    sending: "Envoi…",
     diagram: {
       diagram: "Diagramme",
       zoomIn: "Zoomer",
@@ -640,6 +744,10 @@ export const fr: TranslationResources = {
       textAttachment: "Texte en pièce jointe",
       text: "Texte",
       file: "Fichier",
+    },
+    failedTurn: {
+      authTitle: "Échec de connexion",
+      turnTitle: "Échec du tour",
     },
     speak: {
       header: "Rayon",
@@ -737,6 +845,7 @@ export const fr: TranslationResources = {
       scriptsAccessibility: "ScriptsWorkspace",
       copyPath: "Copier le chemin",
       copySessionId: "Copier l'ID de session",
+      copyWorkspaceId: "Copier l'ID de l'espace de travail",
       copyBranchName: "Copier le nom de la branche",
       copied: "Copié",
     },
@@ -1203,7 +1312,7 @@ export const fr: TranslationResources = {
           failedMergeFromBase: "Échec de la fusion à partir de la base",
         },
         archiveWarning: {
-          title: "Archiver «{{workspaceName}}»?",
+          title: "Archiver « {{workspaceName}} » ?",
           confirm: "Archive",
           cancel: "Annuler",
           consequence:
@@ -1216,6 +1325,11 @@ export const fr: TranslationResources = {
           deletedLines: "{{count}}lignes supprimées",
           unpushedCommit: "Validation non poussée{{count}}",
           unpushedCommits: "Validations non poussées{{count}}",
+          inspectFailed: "Impossible de vérifier cette session : {{error}}",
+          keptFolderInUse:
+            "La session a été archivée, mais son dossier a été conservé : une autre session utilise encore {{path}}.",
+          keptFolderFailed:
+            "La session a été archivée, mais son dossier n'a pas pu être supprimé : {{path}}. {{error}}",
         },
       },
       diff: {
@@ -1412,6 +1526,27 @@ export const fr: TranslationResources = {
       addHost: "Ajouter un hôte",
       hosts: "Vos hôtes",
       noHosts: "Aucun hôte pour le moment",
+      active: "actif",
+      remove: "Retirer {{name}}",
+      options: {
+        address: {
+          title: "Adresse",
+          tag: "connexion seule",
+          description:
+            "Joignez un daemon en cours d'exécution via hôte:port. Autorisez plus tard avec un code d'appairage.",
+        },
+        pairLink: {
+          title: "Lien d'appairage",
+          tag: "connexion + autorisation",
+          description:
+            "Collez un lien venu d'un autre appareil. Ajoute l'hôte et autorise cette app en une seule étape.",
+        },
+        deploy: {
+          title: "Déployer sur un hôte",
+          tag: "installation + autorisation",
+          description: "Installe et démarre le daemon via SSH. Arrive connecté et autorisé.",
+        },
+      },
     },
     display: {
       trigger: "Préférences d'affichage",
@@ -1454,6 +1589,12 @@ export const fr: TranslationResources = {
         iconAndText: "Icône et texte",
         icon: "Icône seule",
         none: "Masqué",
+      },
+      subagents: {
+        label: "Sous-agents",
+        none: "Aucun",
+        active: "Actifs",
+        all: "Tous",
       },
       hostFilter: {
         label: "Hôte",
@@ -1525,13 +1666,30 @@ export const fr: TranslationResources = {
         openFolderFailed: "Couldn't open folder",
         remove: "Supprimer le projet",
         removing: "Suppression...",
+        delete: "Supprimer le projet",
+        deleting: "Suppression...",
       },
-      confirmations: {
-        removeTitle: "Supprimer le projet?",
-        removeMessage:
-          "Supprimer «{{projectName}}» de la barre latérale?\n\nLes fichiers sur le disque ne seront pas modifiés.",
-        removeConfirm: "Retirer",
-        cancel: "Annuler",
+      delete: {
+        title: "Supprimer le projet « {{projectName}} » ?",
+        message_one:
+          "Ceci supprime définitivement de cette machine la session du projet et son historique de conversations, y compris la copie de chaque fournisseur.",
+        message_other:
+          "Ceci supprime définitivement de cette machine les {{count}} sessions du projet et leur historique de conversations, y compris la copie de chaque fournisseur.",
+        messageNoSessions: "Ceci supprime définitivement le projet de cette machine.",
+        importedConversations_one: "Cela supprime aussi {{count}} conversation importée.",
+        importedConversations_other: "Cela supprime aussi {{count}} conversations importées.",
+        importedConversationsUnknown: "Ses conversations importées sont également supprimées.",
+        atRiskWorktrees_one:
+          "{{count}} worktree contient du travail qui n'existe nulle part ailleurs ; supprimer le projet le perd.",
+        atRiskWorktrees_other:
+          "{{count}} worktrees contiennent du travail qui n'existe nulle part ailleurs ; supprimer le projet le perd.",
+        branchesKept: "Les branches git des sessions sont conservées.",
+        confirm: "Supprimer",
+        inspectFailed: "Impossible de vérifier ce projet : {{error}}",
+        blocked:
+          "{{providers}} ne peut pas supprimer de conversations. Ce projet ne peut pas être supprimé.",
+        partial:
+          "{{deleted}} session(s) sur {{total}} supprimée(s), puis arrêt : {{error}} Le projet a été conservé.",
       },
       toasts: {
         hostDisconnected: "Hostn'est pas connecté",
@@ -1566,6 +1724,7 @@ export const fr: TranslationResources = {
         showLess: "Afficher moins",
         createWorkspaceFor: "Créer une nouvelle session pour{{projectName}}",
         copySessionId: "Copier l'ID de session",
+        copyWorkspaceId: "Copier l'ID de l'espace de travail",
         copyBranchName: "Copier le nom de la branche",
         rename: "Renommer la session",
         pin: "Épingler en haut",
@@ -1573,8 +1732,56 @@ export const fr: TranslationResources = {
         archive: "Archive",
         archiveWorkspace: "Archiver la session",
         hideFromSidebar: "Masquer de la barre latérale",
+        markAsRead: "Marquer comme lu",
+        markAsUnread: "Marquer comme non lu",
         archiving: "Archivage...",
         hiding: "Dissimulation...",
+        delete: "Supprimer",
+      },
+      delete: {
+        checking: "Vérification de ce qui serait supprimé...",
+        inspectFailed: "Impossible de vérifier cette session : {{error}}",
+        blocked:
+          "{{providers}} ne peut pas supprimer de conversations. Archivez plutôt cette session.",
+        title: "Supprimer « {{workspaceName}} » ?",
+        message_one:
+          "Cela supprime définitivement la conversation de cette session, y compris la copie du fournisseur.",
+        message_other:
+          "Cela supprime définitivement les {{count}} conversations de cette session, y compris la copie de chaque fournisseur.",
+        worktreesToRemove: "Worktrees à supprimer (du travail peut être perdu) :",
+        deleteBranchesOption: "Supprimer les branches",
+        listItem: "{{item}} — {{details}}",
+        worktreeMadeBy: "{{path}} (créé par « {{agent}} »)",
+        worktreeMadeByUntitled: "{{path}} (créé par l'agent {{id}})",
+        refusedWorktrees:
+          "Rien n'a été supprimé. Ces worktrees contiennent du travail depuis votre confirmation : {{list}}. Supprimez à nouveau pour les examiner.",
+        attachedFiles_one:
+          "Cela supprime aussi {{count}} fichier joint que rien d'autre n'utilise.",
+        attachedFiles_other:
+          "Cela supprime aussi {{count}} fichiers joints que rien d'autre n'utilise.",
+        cannotBeUndone: "Cette action est irréversible.",
+        worktreesToKeep: "Worktrees à conserver :",
+        branchesToKeep: "Branches à conserver :",
+        branchesToDelete: "Branches à supprimer (facultatif) :",
+        sessionFolder: "{{path}} (le dossier de cette session)",
+        usedBy: "Encore utilisé par {{users}}",
+        branchOnlyCommits_one: "{{count}} commit uniquement sur cette branche",
+        branchOnlyCommits_other: "{{count}} commits uniquement sur cette branche",
+        branchNoOnlyCommits:
+          "Chaque commit est aussi sur une autre branche, un tag ou un dépôt distant",
+        branchCommitsUnknown: "Impossible de compter les commits",
+        deleteBranchesLoss_one:
+          "{{count}} commit qu'aucune autre branche, aucun tag ni dépôt distant n'a sera perdu.",
+        deleteBranchesLoss_other:
+          "{{count}} commits qu'aucune autre branche, aucun tag ni dépôt distant n'a seront perdus.",
+        deleteBranchesNoLoss:
+          "Aucun commit n'est perdu : chacun est aussi sur une autre branche, un tag ou un dépôt distant.",
+        deleteBranchesLossUnknown:
+          "Certains commits n'ont pas pu être comptés ; ceux qu'aucune autre branche, aucun tag ni dépôt distant n'a seront perdus.",
+        confirm: "Supprimer",
+        partial:
+          "{{deleted}} conversation(s) sur {{total}} supprimée(s), puis arrêt : {{error}} La session a été conservée.",
+        leftBehind: "Supprimé, mais tout n'a pas pu être retiré : {{details}}",
       },
       confirmations: {
         hideTitle: "Masquer la session?",
@@ -1590,6 +1797,12 @@ export const fr: TranslationResources = {
       },
       toasts: {
         sessionIdCopied: "ID de session copié",
+        nothingToMarkRead: "Rien à marquer comme lu : cette session n'attend pas de relecture",
+        nothingToMarkUnread:
+          "Rien à marquer comme non lu : cette session est déjà non lue, en cours ou en échec",
+        markUnreadUnsupported:
+          "Cet hôte ne peut pas marquer les sessions comme non lues ; mettez-le à jour pour l'utiliser",
+        workspaceIdCopied: "ID de l'espace de travail copié",
         branchNameCopied: "Nom de la succursale copié",
         hostDisconnected: "Hostn'est pas connecté",
         hideFailed: "Échec du masquage de la session",
@@ -1636,6 +1849,11 @@ export const fr: TranslationResources = {
     },
   },
   newWorkspace: {
+    progress: {
+      creatingWorktree: "Création du worktree…",
+      creatingWorkspace: "Préparation de l’espace de travail…",
+      startingAgent: "Démarrage de l’agent…",
+    },
     title: "Nouvelle session",
     create: "Créer",
     isolation: {
@@ -2372,6 +2590,8 @@ export const fr: TranslationResources = {
   pairing: {
     connectionMethods: {
       title: "Ajouter une connexion",
+      desktopOnly:
+        "Nécessite l'application de bureau. Un navigateur ne peut pas ouvrir de connexions SSH.",
       direct: {
         title: "Connexion directe",
         description: "Réseau local ou VPN.",
@@ -2448,11 +2668,41 @@ export const fr: TranslationResources = {
         invalidKeyFile: "Saisissez un chemin absolu ou commençant par ~/.",
         userRequired: "Saisissez l'utilisateur SSH.",
       },
+      sshPassword: {
+        title: "Mot de passe SSH requis",
+        explain:
+          "{{host}} n'a pas accepté les clés SSH de cet ordinateur, mais accepte un mot de passe.",
+        rejected: "Ce mot de passe a été refusé. Réessayez.",
+        password: "Mot de passe SSH",
+        privacy:
+          "Le mot de passe sert à ce déploiement et reste en mémoire jusqu'à la fermeture de l'application. Il n'est jamais enregistré ni affiché dans le journal.",
+        submit: "Continuer",
+      },
+      downloadAuth: {
+        title: "Le téléchargement du paquet demande des identifiants",
+        explain:
+          "{{origin}} a refusé le paquet du daemon (HTTP {{status}}). Il se trouve sans doute dans un registre ou dépôt privé.",
+        rejected:
+          "Cet identifiant a été refusé. Vérifiez qu’il est valide et qu’il a la portée ci-dessous.",
+        scope: "Portée minimale : {{scope}}",
+        createToken: "Créer un jeton",
+        token: "Jeton d’accès",
+        username:
+          "Nom d’utilisateur (uniquement pour une connexion par identifiant et mot de passe)",
+        privacy:
+          "Le jeton sert à ce déploiement et reste en mémoire jusqu’à la fermeture de l’app. Il n’apparaît jamais dans le journal ni sur une ligne de commande, et il est supprimé de l’hôte après l’installation.",
+        uploadHint:
+          "Ou laissez cet ordinateur télécharger le paquet et le copier sur l’hôte via SSH ; l’hôte n’a alors pas besoin d’accéder au registre.",
+        retry: "Réessayer avec le jeton",
+        upload: "Télécharger ici et envoyer",
+      },
       errors: {
         ssh_failed: "Connexion SSH impossible. {{detail}}",
         unsupported_platform:
           "{{detail}} n’est pas pris en charge. Le daemon tourne sous Linux et macOS, x86_64 ou arm64.",
         install_failed: "L’installation a échoué. {{detail}}",
+        download_auth_required:
+          "L’hôte n’a pas pu télécharger le paquet du daemon sans identifiants. {{detail}}",
         harden_failed:
           "Le daemon a été installé mais sa confiance envers le réseau de l'hôte n'a pas pu être désactivée, l'appairage a donc été arrêté. {{detail}}",
         pair_code_unavailable:
@@ -2483,6 +2733,9 @@ export const fr: TranslationResources = {
       unverified:
         "Le daemon n'a délivré aucun identifiant à cet appareil : la connexion repose sur la seule clé d'hôte SSH et ne peut pas être révoquée depuis l'hôte.",
     },
+    localDaemon: {
+      title: "Sur cet ordinateur",
+    },
     networkScan: {
       searching: "Recherche…",
       empty: "Aucun serveur trouvé.",
@@ -2500,6 +2753,9 @@ export const fr: TranslationResources = {
       connect: "Se connecter",
       connecting: "Connexion…",
       needsPairing: "Appairage requis",
+      originBlocked: "Bloque cette page",
+      originBlockedHint:
+        "Les paramètres de sécurité du serveur bloquent les connexions depuis cette adresse. Ajoutez-la comme origine de confiance dans le fichier de configuration du serveur.",
       needsUpgrade: "Mettre à jour le daemon",
       upgradeHint:
         "Cet hôte exécute le daemon {{version}}. Cette application nécessite la version 0.6.0 ou ultérieure du daemon. Mettez à jour le daemon sur cet hôte, redémarrez son service, puis relancez la recherche. Si vous avez déjà installé une mise à jour, l’ancien daemon est toujours en cours d’exécution.",
@@ -2579,6 +2835,8 @@ export const fr: TranslationResources = {
         hostUnreachable: "Hostest inaccessible. Vérifiez votre réseau et votre pare-feu.",
         tlsError:
           "Erreur TLS. Les connexions directes utilisent SSL uniquement lorsqu'un terminateur TLS se trouve devant le démon.",
+        passwordRequiredLocal:
+          "Ce daemon exige un mot de passe. Pour ouvrir ce client web déjà appairé, utilisez Ouvrir l'interface web dans les réglages Développeur de l'app, ou collez un lien d'appairage.",
         unableToConnect:
           "Impossible de se connecter. Vérifiez l'hôte/portet que le démon est accessible.",
         details: "Détails:{{detail}}",
@@ -2702,6 +2960,13 @@ export const fr: TranslationResources = {
     },
   },
   companion: {
+    plugin: {
+      required: "Le plugin Compagnon n’est pas installé sur cet hôte",
+      description:
+        "L’hôte exécute Compagnon une fois son plugin installé. Aucune autorisation supplémentaire n’est requise.",
+      install: "Installer le plugin",
+      installing: "Installation…",
+    },
     behavior: {
       nextSession: "Les modifications s’appliquent au prochain démarrage de Companion.",
       verbosity: "Longueur des réponses",
@@ -2829,6 +3094,17 @@ export const fr: TranslationResources = {
       },
     },
   },
+  sessionNotices: {
+    mcpUnavailable: {
+      title: "Certains serveurs MCP sont indisponibles dans cette session",
+      dismiss: "Ignorer les avis des serveurs MCP",
+      needsAuth: "{{server}} nécessite une connexion : lancez `claude` dans un terminal, puis /mcp",
+      failed: "{{server}} n'a pas pu se connecter",
+      failedWithError: "{{server}} n'a pas pu se connecter : {{error}}",
+      dropped:
+        "{{server}} a été remplacé par un connecteur claude.ai avec la même URL ; ses outils sont indisponibles",
+    },
+  },
   spokenAlerts: {
     notification: {
       title: "Du nouveau de {{name}}",
@@ -2884,6 +3160,10 @@ export const fr: TranslationResources = {
     },
   },
   rewind: {
+    failedMessage: {
+      retry: "Réessayer : retirer ce message et le replacer dans le champ de saisie",
+      remove: "Supprimer : le fournisseur n'a jamais reçu ce message",
+    },
     tooltip: "Revenez à ce message",
     warning: "Cette action ne peut pas être annulée",
     actions: {
@@ -2918,13 +3198,32 @@ export const fr: TranslationResources = {
   menu: {
     backdrop: "Toile de fond du menu",
   },
+  sessionLinks: {
+    open: "Ouvrir {{title}}",
+    kind: {
+      workspace: "Espace de travail",
+      agent: "Agent",
+      subagent: "Sous-agent",
+    },
+    status: {
+      needsInput: "Saisie requise",
+      failed: "Échec",
+      attention: "Prêt à relire",
+      running: "En cours",
+      done: "Terminé",
+    },
+  },
   subagents: {
-    expandWorkspace: "Afficher les agents de {{label}}",
-    collapseWorkspace: "Masquer les agents de {{label}}",
-    expand: "Développer les sous-agents de {{label}}",
-    collapse: "Réduire les sous-agents de {{label}}",
     offline: "Hors ligne · activité enregistrée",
+    linked: "Sous-agent lié",
     loadFailedRetry: "Échec du chargement des sous-agents · Réessayer",
+    group: {
+      summary: "{{group}} · {{total}}",
+      summaryAllRunning: "{{group}} · {{total}} en cours",
+      summaryRunning: "{{group}} · {{total}} ({{running}} en cours)",
+      expand: "Afficher les agents de {{group}}",
+      collapse: "Masquer les agents de {{group}}",
+    },
     activityFailedRetry: "Échec du chargement de l’activité · Réessayer",
     title: "Sous-agents",
     pillLabelOne: "1 sous-agent",
@@ -2942,6 +3241,22 @@ export const fr: TranslationResources = {
     copySessionIdTooltip: "Copier l'ID de session",
     archiveAction: "Archiver{{label}}",
     archiveTooltip: "Sous-agent d'archivage",
+    deleteTooltip: "Supprimer le sous-agent",
+    detachAgentTooltip: "Détacher l'agent",
+    archiveAgentTooltip: "Archiver l'agent",
+    deleteAgentTooltip: "Supprimer l'agent",
+    deleteConfirmTitle: "Supprimer « {{label}} » ?",
+    deleteConfirmTitleUnnamed: "Supprimer cet agent ?",
+    deleteConfirmMessage:
+      "Cela arrête l'agent et supprime définitivement sa conversation de « {{provider}} » et de {{brandName}}.",
+    deleteConfirm: "Supprimer",
+    worktreeRisk: {
+      uncommittedChanges: "Modifications non validées",
+      locked: "Verrouillé",
+      unreachableCommits: "Commits sur aucune branche",
+      unknownState: "État inconnu",
+      other: "Travail menacé",
+    },
     archiveFinishedAction: "Archiver les sous-agents terminés",
     actionsMenu: "Actions pour {{label}}",
     archiveFinishedRetry: "Réessayer ({{failed}}/{{total}})",
@@ -2954,8 +3269,15 @@ export const fr: TranslationResources = {
     file: {
       directoryMissing: "Répertoire Workspace introuvable.",
       loading: "Chargement du fichier...",
+      findPlaceholder: "Rechercher dans le document",
       noPreview: "Aucun aperçu disponible",
       binaryPreviewUnavailable: "Aperçu binaire indisponible",
+      linkTargetNotFound: "Aucun fichier ou dossier à {{path}}",
+      linkHeadingNotFound: "Aucun titre #{{anchor}} dans ce document",
+      linkCheckFailed: "Impossible de vérifier {{path}} : {{message}}",
+      linkUnsupported: "Ce lien ne peut pas être ouvert ici : {{href}}",
+      linkFolderOutsideSession:
+        "{{path}} est hors du dossier de cette session ; la vue Fichiers ne peut pas l'afficher",
       tooLargeToDisplay: "Ce fichier est trop volumineux pour être affiché",
       failedToLoad: "Échec du chargement du fichier",
       failedToLoadPreview: "Échec du chargement de l'aperçu du fichier",
@@ -3155,6 +3477,18 @@ export const fr: TranslationResources = {
     sessionCost: "Coût de la séance{{cost}}",
     accessibility: "Fenêtre contextuelle{{percentage}}% utilisé",
   },
+  usageMeter: {
+    thisSession: "Cette session",
+    thisSessionTurns_one: "Cette session · {{count}} tour",
+    thisSessionTurns_other: "Cette session · {{count}} tours",
+    lastTurn: "Dernier tour",
+    tokens: "Jetons",
+    input: "Entrée",
+    cached: "En cache",
+    output: "Sortie",
+    cost: "Coût",
+    costAccessibility: "Coût de la session {{cost}}",
+  },
   review: {
     comment: {
       add: "Ajouter un commentaire",
@@ -3234,6 +3568,7 @@ export const fr: TranslationResources = {
       webClient: "Client web",
       terminals: "Terminals",
       host: "Aperçu",
+      resources: "Ressources",
       deploy: "Déployer",
       automation: "Automatisation",
       updates: "Mises à jour",
@@ -3304,6 +3639,24 @@ export const fr: TranslationResources = {
     },
     general: {
       title: "Général",
+      sessionRead: {
+        label: "Marquer les sessions comme lues",
+        description:
+          "Automatiquement : une session est marquée comme lue après être restée affichée pendant le délai ci-dessous. Manuellement : c'est à vous de le faire.",
+        automatic: "Automatiquement",
+        manual: "Manuellement",
+      },
+      sessionReadDelay: {
+        label: "Délai de lecture (secondes)",
+        description:
+          "Durée pendant laquelle une session doit rester affichée avant d'être marquée comme lue. 0 la marque dès l'ouverture.",
+        accessibilityLabel: "Secondes avant qu'une session soit marquée comme lue",
+      },
+      archiveWithLastSession: {
+        label: "Archiver l'espace de travail avec sa dernière session",
+        description:
+          "Archiver la dernière session ouverte d'un espace de travail archive aussi l'espace, sauf si supprimer son dossier ferait perdre du travail.",
+      },
       hiddenFolders: {
         label: "Afficher les dossiers masqués",
         description:
@@ -3476,6 +3829,9 @@ export const fr: TranslationResources = {
         running: "En cours d'exécution sur le port {{port}}",
         starting: "Démarrage…",
         noCheckouts: "Aucun espace de travail de cet hôte n'est une copie des sources de ce dépôt.",
+        needsDeps: "Dépendances manquantes : exécutez npm ci dans cette copie avant de la lancer.",
+        noexec:
+          "Sur un montage noexec, elle ne peut pas s'exécuter ici. Utilisez un worktree sur un système de fichiers normal (par exemple sous {{worktrees}} ou /tmp).",
         launch: "Lancer",
       },
       betaApp: {
@@ -3561,6 +3917,8 @@ export const fr: TranslationResources = {
       title: "À propos",
       appVersion: "Version de l'application",
       thisDevice: "Cet appareil",
+      source: "Code source",
+      sourceOpen: "Ouvrir",
       connectedHosts: "Hôtes connectés",
       updateHost: "Mettre à jour",
       offline: "Hors ligne",
@@ -3651,6 +4009,10 @@ export const fr: TranslationResources = {
         animate: {
           label: "Animer les changements",
           description: "Faire glisser l’anneau et sa couleur au lieu de sauter",
+        },
+        showCost: {
+          label: "Afficher le coût de la session",
+          description: "Affiche ce que la session a dépensé à côté des jauges du compositeur",
         },
       },
       sidebar: {
@@ -3753,6 +4115,7 @@ export const fr: TranslationResources = {
         toggleVoiceMode: "Changer le mode vocal",
         startStopDictation: "Démarrer la dictée/stop",
         interruptAgent: "Agent d'interruption",
+        findInSession: "Rechercher dans la session ou le document",
         sendMessage: "Envoyer un message",
         queueMessage: "Message de file d'attente",
         muteUnmuteVoiceMode: "Mode vocal/unmutemuet",
@@ -3853,7 +4216,48 @@ export const fr: TranslationResources = {
         cleanConfirmMessage:
           "Cela supprime définitivement environ {{size}} de {{category}} sur l'hôte.",
         cleanSuccess: "{{category}} nettoyé : {{size}} libérés ({{count}} éléments supprimés).",
+        draftUploads: {
+          title: "Fichiers retenus par des brouillons non envoyés",
+          hint: "Chaque appareil conserve les fichiers de ses brouillons non envoyés. Un appareil qui ne se connecte plus les garde jusqu'à ce que vous le libériez.",
+          lastSeen: "Vu {{time}}",
+          files: "Fichiers : {{count}}",
+          notReporting: "appli trop ancienne pour signaler ses brouillons",
+          thisDevice: "des brouillons sur cet appareil les utilisent encore",
+          release: "Libérer",
+          releaseConfirmTitle: "Libérer les fichiers des brouillons de « {{device}} » ?",
+          releaseConfirmMessage:
+            "Fichiers : {{count}} ({{size}}) : {{files}}. Ceux qu'une conversation utilise aussi sont conservés ; les autres sont supprimés définitivement. Les brouillons de cet appareil perdent ces pièces jointes.",
+          releaseSuccess: "{{device}} libéré. Fichiers supprimés : {{count}}.",
+          releaseFailed: "Impossible de libérer {{device}} : {{error}}",
+          unreadable:
+            "Le registre des envois est illisible ({{reason}}) : aucun fichier n'est supprimé. Lancez `uploads rebuild --yes` sur l'hôte pour le récupérer.",
+        },
         cleanFailed: "Impossible de nettoyer {{category}}",
+        unsupported: "Ce démon est trop ancien pour signaler ses ressources.",
+        disconnected: "Connectez-vous à cet hôte pour voir ses ressources.",
+        alerts: {
+          title: "Alertes de stockage",
+          info: "Avertir lorsque le stockage de ce démon dépasse un seuil.",
+          enabled: "Alerter en cas de stockage croissant",
+          enabledHint: "Désactivé, les tailles restent mesurées ici ; aucun niveau n'est signalé.",
+          warnThreshold: "Seuil d'avertissement",
+          warnThresholdHint: "Au-delà, le stockage est considéré comme croissant.",
+          criticalThreshold: "Seuil critique",
+          criticalThresholdHint: "Au-delà, l'alerte est critique.",
+          criticalOnly: "Notifier seulement en critique",
+          criticalOnlyHint: "Les avertissements restent affichés ici, sans notification.",
+          ownerOnly: "Seul le propriétaire de cet hôte peut modifier ces seuils.",
+          unit: "Gio",
+          invalidThreshold: "Saisissez un nombre entier de Gio entre {{min}} et {{max}}.",
+          warnTitle: "Le stockage augmente",
+          criticalTitle: "Le stockage est très volumineux",
+          banner:
+            "{{size}} utilisés, au-delà de {{threshold}}. {{reclaimable}} peuvent être récupérés en nettoyant les worktrees obsolètes et le stockage des agents.",
+          notifyWarnTitle: "Le stockage augmente",
+          notifyCriticalTitle: "Le stockage est très volumineux",
+          notifyBody: "{{size}} utilisés sur cet hôte.",
+          notifyBodyReclaimable: "{{size}} utilisés, {{reclaimable}} récupérables.",
+        },
         categories: {
           logs: "Journaux",
           agents: "État des agents",
@@ -3966,14 +4370,14 @@ export const fr: TranslationResources = {
           docker: {
             label: "Docker",
             available: "Disponible",
-            container: "Disponible, conteneur frogg-daemon présent",
+            container: "Disponible, conteneur {{serviceName}} présent",
             missing: "Non disponible",
           },
           curlMissing:
             "curl est absent de l'hôte ; l'installation native en a besoin pour télécharger le bundle.",
           noService:
             "Sans gestionnaire de services utilisateur, le daemon ne redémarrera pas après un redémarrage.",
-          installDir: "Les installations natives vont dans {{home}}/.local/share/frogg",
+          installDir: "Les installations natives vont dans {{home}}/.local/share/{{brandId}}",
           failed: "Impossible d'inspecter l'hôte. {{detail}}",
         },
         method: {
@@ -3988,7 +4392,7 @@ export const fr: TranslationResources = {
             "Par défaut, 0.0.0.0 permet l’accès réseau. Utilisez 127.0.0.1 pour un accès uniquement par le tunnel SSH ou depuis le serveur.",
           version: "Version",
           versionHint:
-            "Version à installer. Par défaut, celle de cette app ; la version doit fournir un bundle du daemon pour la plateforme de l'hôte.",
+            "Laissez vide pour installer la version de cette app si elle est publiée, sinon la plus récente. Une version imposée doit fournir un bundle du daemon pour la plateforme de l'hôte.",
         },
         actions: {
           deploy: "Déployer",
@@ -4304,6 +4708,8 @@ export const fr: TranslationResources = {
       addProvider: "Ajouter un fournisseur",
       providerDetails: "Détails du fournisseur{{name}}",
       enableProvider: "Activer{{name}}",
+      showHiddenProviders: "Afficher les fournisseurs masqués ({{count}})",
+      hideHiddenProviders: "Masquer les fournisseurs masqués",
       unavailable: "Connectez-vous à cet hôte pour voir les fournisseurs",
       loading: "Chargement...",
       addErrorTitle: "Unable to add provider",
@@ -4322,6 +4728,25 @@ export const fr: TranslationResources = {
       settingsModal: {
         dangerZoneTitle: "Zone dangereuse",
         uninstallTitle: "Désinstaller le fournisseur",
+        inlineLogin: {
+          hint: "La connexion ouvre la page de connexion de {{provider}} dans votre navigateur. Collez ici le code qu'elle affiche.",
+          title: "Se connecter à {{provider}}",
+          instructions:
+            "Connectez-vous sur la page ouverte dans votre navigateur, puis collez ci-dessous le code affiché.",
+          openInBrowser: "Ouvrir dans le navigateur",
+          copyLink: "Copier le lien",
+          linkCopied: "Lien copié",
+          codePlaceholder: "Collez le code ici",
+          submit: "Valider",
+          starting: "Démarrage de la connexion…",
+          checking: "Vérification du code auprès de {{provider}}…",
+          signedIn: "Connecté.",
+          signedInAs: "Connecté en tant que {{account}}.",
+          failed: "La connexion n'a pas abouti. Réessayez ou connectez-vous dans un terminal.",
+          useTerminal: "Se connecter dans un terminal",
+          showDetails: "Afficher les détails",
+          hideDetails: "Masquer les détails",
+        },
         account: {
           providerSignIn: "Connexion du fournisseur",
           signedIn: "Connecté",
@@ -4374,6 +4799,12 @@ export const fr: TranslationResources = {
           delete: "Supprimer",
         },
         accounts: {
+          title: "Comptes",
+          enable: "Plusieurs comptes",
+          enableDescription:
+            "Connectez plusieurs comptes pour ce fournisseur et choisissez-en un par agent.",
+          enableDescriptionUnverified:
+            "Connectez plusieurs comptes pour ce fournisseur et choisissez-en un par agent. Expérimental pour ce fournisseur : chaque compte supplémentaire a son propre dossier personnel.",
           signOut: "Se déconnecter",
           signOutConfirmTitle: "Déconnecter {{name}} ?",
           signOutConfirmMessage:
@@ -4557,5 +4988,30 @@ export const fr: TranslationResources = {
         cancel: "Annuler",
       },
     },
+  },
+  rail: {
+    label: "Navigation",
+    keepOpen: "Garder le rail ouvert",
+    collapse: "Replier le rail",
+    tools: {
+      projects: "Projets",
+      sessions: "Sessions",
+      search: "Rechercher",
+      files: "Fichiers",
+      scm: "Contrôle de source",
+      prs: "PR et CI",
+      tasks: "Tâches",
+      hosts: "Hôtes",
+      usage: "Utilisation",
+      storage: "Stockage",
+      plugins: "Plugins",
+      settings: "Réglages",
+    },
+  },
+  projectFirst: {
+    newSession: "Nouvelle session",
+    noSessions: "Aucune session pour l'instant",
+    noSessionsHint: "Lancez-en une quand vous voulez",
+    added: "Projet ajouté",
   },
 };

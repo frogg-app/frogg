@@ -40,7 +40,7 @@ import {
 import { runGitCommand } from "./run-git-command.js";
 import { spawnProcess } from "./spawn.js";
 import { resolveFroggHome } from "../server/frogg-home.js";
-import { createExternalProcessEnv } from "../server/frogg-env.js";
+import { createExternalProcessEnv, withBrandEnvAliases } from "../server/frogg-env.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import { expandTilde, getRealpathAwareRelativePath, isPathInsideRoot } from "./path.js";
 import { terminateWithTreeKill } from "./tree-kill.js";
@@ -732,7 +732,7 @@ export async function resolveWorktreeRuntimeEnv(options: {
     await assertPortAvailable(worktreePort);
   }
 
-  return {
+  return withBrandEnvAliases({
     // Source checkout path is the original git repo root (shared across worktrees), not the
     // worktree itself. This allows setup scripts to copy local files (e.g. .env) from the
     // source checkout.
@@ -742,7 +742,7 @@ export async function resolveWorktreeRuntimeEnv(options: {
     FROGG_WORKTREE_PATH: options.worktreePath,
     FROGG_BRANCH_NAME: branchName,
     FROGG_WORKTREE_PORT: String(worktreePort),
-  };
+  });
 }
 
 export async function runWorktreeTeardownCommands(options: {
@@ -767,17 +767,20 @@ export async function runWorktreeTeardownCommands(options: {
   const worktreePort = readFroggWorktreeRuntimePort(options.worktreePath);
 
   const teardownEnv: NodeJS.ProcessEnv = createStringCommandShellEnv(
-    createExternalProcessEnv(process.env, {
-      // Source checkout path is the original git repo root (shared across worktrees), not the
-      // worktree itself. This allows lifecycle scripts to copy or clean resources using paths
-      // from the source checkout.
-      FROGG_SOURCE_CHECKOUT_PATH: repoRootPath,
-      // Backward-compatible alias.
-      FROGG_ROOT_PATH: repoRootPath,
-      FROGG_WORKTREE_PATH: options.worktreePath,
-      FROGG_BRANCH_NAME: branchName,
-      ...(worktreePort !== null ? { FROGG_WORKTREE_PORT: String(worktreePort) } : {}),
-    }),
+    createExternalProcessEnv(
+      process.env,
+      withBrandEnvAliases({
+        // Source checkout path is the original git repo root (shared across worktrees), not the
+        // worktree itself. This allows lifecycle scripts to copy or clean resources using paths
+        // from the source checkout.
+        FROGG_SOURCE_CHECKOUT_PATH: repoRootPath,
+        // Backward-compatible alias.
+        FROGG_ROOT_PATH: repoRootPath,
+        FROGG_WORKTREE_PATH: options.worktreePath,
+        FROGG_BRANCH_NAME: branchName,
+        ...(worktreePort !== null ? { FROGG_WORKTREE_PORT: String(worktreePort) } : {}),
+      }),
+    ),
   );
 
   const results: WorktreeTeardownCommandResult[] = [];

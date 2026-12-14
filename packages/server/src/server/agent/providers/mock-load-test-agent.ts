@@ -8,6 +8,8 @@ import type {
   AgentMode,
   AgentModelDefinition,
   AgentPersistenceHandle,
+  DeleteNativeSessionInput,
+  DeleteNativeSessionResult,
   AgentPermissionRequest,
   AgentPermissionResponse,
   AgentPermissionResult,
@@ -242,7 +244,14 @@ function shouldEmitPlanApprovalPrompt(prompt: AgentPromptInput): boolean {
 }
 
 function shouldEmitTurnFailure(prompt: AgentPromptInput): boolean {
-  return /emit\s+(?:a\s+)?synthetic\s+(?:turn\s+failure|usage\s+limit)/i.test(promptToText(prompt));
+  return /emit\s+(?:a\s+)?synthetic\s+(?:(?:unrecorded\s+)?turn\s+failure|usage\s+limit)/i.test(
+    promptToText(prompt),
+  );
+}
+
+/** A failure before the provider records the prompt: the prompt is never echoed back. */
+function isUnrecordedTurnFailure(prompt: AgentPromptInput): boolean {
+  return /synthetic\s+unrecorded\s+turn\s+failure/i.test(promptToText(prompt));
 }
 
 /** A provider-shaped usage-limit refusal, so the auto-resume path can be exercised locally. */
@@ -714,6 +723,12 @@ export class MockLoadTestAgentClient implements AgentClient {
     return true;
   }
 
+  // The mock keeps nothing of its own outside Frogg's records, so its delete removes nothing;
+  // having one lets the preview and load tests exercise the delete flows end to end.
+  async deleteNativeSession(_input: DeleteNativeSessionInput): Promise<DeleteNativeSessionResult> {
+    return { gaps: [] };
+  }
+
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     return {
       diagnostic: "Mock load-test provider is available in development builds.",
@@ -899,6 +914,10 @@ export class MockLoadTestAgentSession implements AgentSession {
         this.finishTurnWithText(turn, "Synthetic pre-echo stream complete");
       }, 0);
       turn.timer.unref?.();
+      return { turnId };
+    }
+    if (isUnrecordedTurnFailure(prompt)) {
+      scheduleTurn();
       return { turnId };
     }
     const userMessageDelayMs = parseUserMessageDelayMs(prompt);

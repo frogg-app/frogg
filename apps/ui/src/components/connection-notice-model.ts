@@ -9,13 +9,15 @@ export interface ConnectionNoticeHostInput {
   label: string;
   status: HostRuntimeConnectionStatus;
   statusSince: number | null;
+  /** The daemon refused this app's credential (`pairing_required`); the client has stopped retrying. */
+  pairingRequired?: boolean;
 }
 
 export interface ConnectionNotice {
   serverId: string;
   label: string;
-  kind: "offline" | "reconnected";
-  /** When the current state began: offline start, or reconnect time. */
+  kind: "offline" | "reconnected" | "unpaired";
+  /** When the current state began: offline start, refusal, or reconnect time. */
   since: number;
   /** When the card becomes visible. */
   showAt: number;
@@ -24,6 +26,10 @@ export interface ConnectionNotice {
 /**
  * Only hosts this client has seen online can "lose" their connection; a saved host that was never
  * reachable is the host list's concern, not an interruption. `seenOnline` is mutated.
+ *
+ * A host whose daemon refuses this app's credential is different: nothing reconnects until the app
+ * is paired again, so it gets an `unpaired` notice at once, seen online or not, and keeps it until
+ * the daemon accepts a connection.
  */
 export function reconcileConnectionNotices(input: {
   previous: readonly ConnectionNotice[];
@@ -37,7 +43,10 @@ export function reconcileConnectionNotices(input: {
     const previous = previousById.get(host.serverId);
     if (host.status === "online") {
       input.seenOnline.add(host.serverId);
-      if (previous?.kind === "offline" && input.now >= previous.showAt) {
+      if (
+        (previous?.kind === "offline" || previous?.kind === "unpaired") &&
+        input.now >= previous.showAt
+      ) {
         next.push({
           serverId: host.serverId,
           label: host.label,
@@ -51,6 +60,23 @@ export function reconcileConnectionNotices(input: {
       ) {
         next.push({ ...previous, label: host.label });
       }
+      continue;
+    }
+    // A retry after a refusal (a dropped stale credential, a new pairing) is not an accepted
+    // connection yet: keep the notice instead of flashing it off and on.
+    if (host.pairingRequired || (previous?.kind === "unpaired" && host.status === "connecting")) {
+      if (previous?.kind === "unpaired") {
+        next.push({ ...previous, label: host.label });
+        continue;
+      }
+      const since = host.statusSince ?? input.now;
+      next.push({
+        serverId: host.serverId,
+        label: host.label,
+        kind: "unpaired",
+        since,
+        showAt: since,
+      });
       continue;
     }
     if (!input.seenOnline.has(host.serverId) || host.status === "idle") {

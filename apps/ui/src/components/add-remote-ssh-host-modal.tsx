@@ -4,7 +4,8 @@ import type { TFunction } from "i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Terminal } from "lucide-react-native";
-import { DEFAULT_SSH_DAEMON_PORT, type SshTransportTarget } from "@frogg/protocol/ssh-transport";
+import type { SshTransportTarget } from "@frogg/protocol/ssh-transport";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 import type { HostProfile } from "@/types/host-connection";
 import { isElectronRuntime } from "@/desktop/host";
 import {
@@ -23,6 +24,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "./adaptive-modal-sheet";
 import { RemoteSshDeployOffer } from "./remote-ssh-deploy-offer";
 import { classifyRemoteSshFailure, type RemoteSshFailure } from "./remote-ssh-failure";
 import { RemoteSshPasswordFields } from "./remote-ssh-password-fields";
+import { SshPasswordDialog } from "./ssh-password-dialog";
 import {
   resolveRemoteSshTarget,
   type RemoteSshFormError,
@@ -125,7 +127,9 @@ export function AddRemoteSshHostModal({
   const [connectionError, setConnectionError] = useState("");
   // What the last failure asked for; decides which password field shows.
   const [failure, setFailure] = useState<RemoteSshFailure | null>(null);
-  const [rememberSshPassword, setRememberSshPassword] = useState(true);
+  // ssh refused our keys but takes a password: asked in its own popup.
+  const [passwordAsk, setPasswordAsk] = useState<{ host: string; rejected: boolean } | null>(null);
+  const rememberSshPasswordRef = useRef(true);
   // The target of the last failed connect: the deploy offer probes it.
   const [failedTarget, setFailedTarget] = useState<SshTransportTarget | null>(null);
 
@@ -162,7 +166,8 @@ export function AddRemoteSshHostModal({
     setFormError(null);
     setConnectionError("");
     setFailure(null);
-    setRememberSshPassword(true);
+    rememberSshPasswordRef.current = true;
+    setPasswordAsk(null);
     setFailedTarget(null);
   }, []);
 
@@ -231,12 +236,20 @@ export function AddRemoteSshHostModal({
       });
     } catch (error) {
       const outcome = describeConnectFailure({ error, host: target.host, sshPasswordTried, t });
+      if (outcome.failure?.kind === "ssh-auth") {
+        if (sshPasswordTried) {
+          // A rejected password must not be retried by reconnects or probes.
+          forgetSessionSshPassword(sshKey);
+          sshPasswordRef.current = "";
+        }
+        // A password host is normal, not an error: ask in a popup.
+        setFailure(null);
+        setConnectionError("");
+        setPasswordAsk({ host: target.host, rejected: sshPasswordTried });
+        return;
+      }
       setFailure(outcome.failure);
       setConnectionError(outcome.message);
-      if (outcome.failure?.kind === "ssh-auth" && sshPasswordTried) {
-        // A rejected password must not be retried by reconnects or probes.
-        forgetSessionSshPassword(sshKey);
-      }
       // ssh reached the host and the daemon answered, or ssh itself needs
       // something from the user: no point probing for a missing daemon.
       if (hasDesktopBridge && outcome.failure === null) setFailedTarget(target);
@@ -245,7 +258,7 @@ export function AddRemoteSshHostModal({
       setIsSaving(false);
     }
 
-    if (sshPasswordTried && !rememberSshPassword) {
+    if (sshPasswordTried && !rememberSshPasswordRef.current) {
       forgetSessionSshPassword(sshKey);
     }
     clear();
@@ -263,11 +276,20 @@ export function AddRemoteSshHostModal({
     onClose,
     onSaved,
     probeAndUpsertRemoteSshConnection,
-    rememberSshPassword,
     selectedAlias,
     t,
   ]);
   const handleSubmit = useCallback(() => void handleSave(), [handleSave]);
+  const handlePasswordSubmit = useCallback(
+    (password: string, remember: boolean) => {
+      sshPasswordRef.current = password;
+      rememberSshPasswordRef.current = remember;
+      setPasswordAsk(null);
+      void handleSave();
+    },
+    [handleSave],
+  );
+  const handlePasswordCancel = useCallback(() => setPasswordAsk(null), []);
   // The daemon was just installed: give it a moment to bind, then retry.
   const handleDeployed = useCallback(() => {
     setTimeout(() => void handleSave(), SSH_DEPLOY_RECONNECT_GRACE_MS);
@@ -280,6 +302,9 @@ export function AddRemoteSshHostModal({
   }, []);
   const handleDaemonPasswordChange = useCallback((value: string) => {
     daemonPasswordRef.current = value;
+  }, []);
+  const handleRememberChange = useCallback((value: boolean) => {
+    rememberSshPasswordRef.current = value;
   }, []);
   const handleSshPasswordChange = useCallback((value: string) => {
     sshPasswordRef.current = value;
@@ -356,6 +381,17 @@ export function AddRemoteSshHostModal({
           {connectionError}
         </Text>
       ) : null}
+      {passwordAsk ? (
+        <SshPasswordDialog
+          host={passwordAsk.host}
+          rejected={passwordAsk.rejected}
+          privacy={t("pairing.remoteSsh.hints.sshPassword")}
+          remember={rememberSshPasswordRef.current}
+          onSubmit={handlePasswordSubmit}
+          onCancel={handlePasswordCancel}
+          testID="remote-ssh-password-dialog"
+        />
+      ) : null}
       <RemoteSshPasswordFields
         failure={failure}
         size={size}
@@ -364,8 +400,8 @@ export function AddRemoteSshHostModal({
         initialDaemonPassword={daemonPasswordRef.current}
         onSshPasswordChange={handleSshPasswordChange}
         onDaemonPasswordChange={handleDaemonPasswordChange}
-        rememberSshPassword={rememberSshPassword}
-        onRememberSshPasswordChange={setRememberSshPassword}
+        rememberSshPassword={rememberSshPasswordRef.current}
+        onRememberSshPasswordChange={handleRememberChange}
         onSubmit={handleSubmit}
       />
       {failedTarget ? (

@@ -1,3 +1,4 @@
+import { CLIENT_STATE_STORE_VERSIONS } from "@frogg/protocol/client-state-migration";
 import {
   NEW_WORKSPACE_PICKER_ATTACHMENT_OWNER,
   type AttachmentMetadata,
@@ -5,7 +6,8 @@ import {
 } from "@/attachments/types";
 import { z } from "zod";
 
-export const DRAFT_STORE_VERSION = 5;
+// Shared with the client state import, which carries this store between channels.
+export const DRAFT_STORE_VERSION = CLIENT_STATE_STORE_VERSIONS["frogg-drafts"];
 export const FINALIZED_DRAFT_TTL_MS = 5 * 60 * 1000;
 
 export interface LegacyDraftImage {

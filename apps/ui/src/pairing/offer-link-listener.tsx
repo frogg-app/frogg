@@ -1,10 +1,11 @@
 import { useEffect } from "react";
 import * as Linking from "expo-linking";
-import { useRouter, type Href } from "expo-router";
+import type { Href } from "expo-router";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { getDesktopHost } from "@/desktop/host";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { extractPairTarget, setPendingPairTarget } from "./pending-offer";
+import { usePushWhenReady } from "@/navigation/use-push-when-ready";
+import { extractPairTarget, peekPendingPairTarget, setPendingPairTarget } from "./pending-offer";
 
 export const PAIR_OFFER_ROUTE = "/pair-offer" as Href;
 
@@ -15,15 +16,20 @@ export const PAIR_OFFER_ROUTE = "/pair-offer" as Href;
  * `<scheme>://pair/direct?…` deep link. Each is parked in the pending slot and
  * `/pair-offer` asks the user to confirm before anything is paired: a link
  * that arrives from outside must never pair, or claim a machine, on its own.
+ * A link that launched the app waits for `storeReady` before the screen opens.
  */
-export function OfferLinkListener() {
-  const router = useRouter();
+export function OfferLinkListener({ storeReady = true }: { storeReady?: boolean }) {
+  const openPairOffer = usePushWhenReady({
+    ready: storeReady,
+    route: PAIR_OFFER_ROUTE,
+    hasPending: hasPendingPairTarget,
+  });
 
   const openOffer = useStableEvent((rawUrl: string | null | undefined) => {
     const target = extractPairTarget(rawUrl);
     if (!target) return;
     setPendingPairTarget(target);
-    router.push(PAIR_OFFER_ROUTE);
+    openPairOffer();
   });
 
   useEffect(() => {
@@ -74,4 +80,8 @@ export function OfferLinkListener() {
   }, [openOffer]);
 
   return null;
+}
+
+function hasPendingPairTarget(): boolean {
+  return peekPendingPairTarget() !== null;
 }

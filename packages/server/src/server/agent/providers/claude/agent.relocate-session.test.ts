@@ -21,7 +21,10 @@ describe("ClaudeAgentClient.relocateNativeSession", () => {
   let toConfigDir: string;
   let client: ClaudeAgentClient;
 
-  const handle: AgentPersistenceHandle = { provider: "claude", sessionId: "session-1" };
+  const handle: AgentPersistenceHandle = {
+    provider: "claude",
+    sessionId: "session-1",
+  };
 
   function transcriptIn(configDir: string, sessionId = "session-1"): string {
     return path.join(claudeProjectDirSync(cwd, { configDir }), `${sessionId}.jsonl`);
@@ -50,7 +53,12 @@ describe("ClaudeAgentClient.relocateNativeSession", () => {
   it("copies the transcript into the target account and leaves the source in place", async () => {
     const source = writeTranscript(fromConfigDir, '{"type":"user"}\n');
 
-    await client.relocateNativeSession({ handle, cwd, fromConfigDir, toConfigDir });
+    await client.relocateNativeSession({
+      handle,
+      cwd,
+      fromConfigDir,
+      toConfigDir,
+    });
 
     const destination = transcriptIn(toConfigDir);
     expect(readFileSync(destination, "utf8")).toBe('{"type":"user"}\n');
@@ -68,7 +76,11 @@ describe("ClaudeAgentClient.relocateNativeSession", () => {
     writeFileSync(target, "native\n");
 
     await client.relocateNativeSession({
-      handle: { provider: "claude", sessionId: "session-1", nativeHandle: "native" },
+      handle: {
+        provider: "claude",
+        sessionId: "session-1",
+        nativeHandle: "native",
+      },
       cwd,
       fromConfigDir,
       toConfigDir,
@@ -100,7 +112,12 @@ describe("ClaudeAgentClient.relocateNativeSession", () => {
     writeTranscript(fromConfigDir, "current\n");
     writeTranscript(toConfigDir, "stale\n");
 
-    await client.relocateNativeSession({ handle, cwd, fromConfigDir, toConfigDir });
+    await client.relocateNativeSession({
+      handle,
+      cwd,
+      fromConfigDir,
+      toConfigDir,
+    });
 
     expect(readFileSync(transcriptIn(toConfigDir), "utf8")).toBe("current\n");
   });

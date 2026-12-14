@@ -449,7 +449,12 @@ async function startInterruptedToolTurn(sessionId: string): Promise<{
           type: "assistant",
           message: {
             content: [
-              { type: "tool_use", id: "toolu_slow", name: "Bash", input: { command: "sleep 5" } },
+              {
+                type: "tool_use",
+                id: "toolu_slow",
+                name: "Bash",
+                input: { command: "sleep 5" },
+              },
             ],
           },
           session_id: sessionId,
@@ -859,7 +864,10 @@ test("creates an autonomous live turn when assistant output arrives without a fo
   const timeline = await subscribedEvents.next();
   const completed = await subscribedEvents.next();
 
-  expect(started.value).toMatchObject({ type: "turn_started", provider: "claude" });
+  expect(started.value).toMatchObject({
+    type: "turn_started",
+    provider: "claude",
+  });
   expect(timeline.value).toMatchObject({
     type: "timeline",
     provider: "claude",
@@ -943,7 +951,10 @@ test("steers an autonomous turn through its existing query without restarting it
     turnId: autonomousTurnId,
     item: { type: "assistant_message", text: "STEERED_RESPONSE" },
   });
-  expect(completion.value).toMatchObject({ type: "turn_completed", turnId: autonomousTurnId });
+  expect(completion.value).toMatchObject({
+    type: "turn_completed",
+    turnId: autonomousTurnId,
+  });
   expect(
     [autonomousStart.value, autonomousTimeline.value, steeredTimeline.value, completion.value].map(
       (event) => event?.turnId,

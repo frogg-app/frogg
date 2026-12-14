@@ -4,6 +4,7 @@ import { getErrorMessage } from "@frogg/protocol/error-utils";
 import { readFroggConfigJson } from "../../utils/frogg-config-file.js";
 import { listGitHubActionsRuns, type GitHubApiGet } from "./github-actions.js";
 import { listJenkinsRuns, type FetchLike, type JenkinsCredentials } from "./jenkins.js";
+import type { LocalCiRunRecord, LocalCiRunStore } from "./local-run-store.js";
 
 export interface ListCiRunsResult {
   runs: CiRun[];
@@ -122,6 +123,12 @@ export async function listCiRuns(input: {
   githubApi: GitHubApiGet | null;
   env?: NodeJS.ProcessEnv;
   fetch?: FetchLike;
+  /**
+   * Local build runs (`ci run` and workspace scripts). Listed for `projectRoot`, the main checkout
+   * shared by every worktree, so the pane shows the whole project like the remote providers do.
+   */
+  localRuns?: LocalCiRunStore | null;
+  projectRoot?: string | null;
 }): Promise<ListCiRunsResult> {
   const config = readCiConfig(input.repoRoot);
   const tasks: Array<{ provider: string; load: () => Promise<CiRun[]> }> = [];
@@ -148,6 +155,17 @@ export async function listCiRuns(input: {
     });
   }
 
+  const localRuns = input.localRuns;
+  const projectRoot = input.projectRoot ?? input.repoRoot;
+  if (localRuns && projectRoot && config.local !== false) {
+    // Listed only once the project has a local run, so a checkout with no CI at all still gets
+    // the pane's "nothing configured" state rather than an empty local list.
+    const records = localRuns.list({ repoRoot: projectRoot });
+    if (records.length > 0) {
+      tasks.push({ provider: "local", load: async () => records.map(localRunToCiRun) });
+    }
+  }
+
   const settled = await Promise.allSettled(tasks.map((task) => task.load()));
   const result: ListCiRunsResult = {
     runs: [],
@@ -164,4 +182,45 @@ export async function listCiRuns(input: {
       });
   });
   return result;
+}
+
+export const LOCAL_RUN_ID_PREFIX = "local:run:";
+export const LOCAL_JOB_ID_PREFIX = "local:job:";
+
+/** The local run id inside a `local:job:<id>` or `local:run:<id>` CiJob/CiRun id, else null. */
+export function parseLocalRunId(id: string): string | null {
+  for (const prefix of [LOCAL_JOB_ID_PREFIX, LOCAL_RUN_ID_PREFIX]) {
+    if (id.startsWith(prefix)) return id.slice(prefix.length) || null;
+  }
+  return null;
+}
+
+/** A local run is one run with one job; the log lives on the daemon, so there is no url. */
+export function localRunToCiRun(record: LocalCiRunRecord): CiRun {
+  return {
+    id: `${LOCAL_RUN_ID_PREFIX}${record.id}`,
+    provider: "local",
+    pipeline: record.name,
+    branch: record.branch,
+    number: null,
+    trigger: record.source === "script" ? "script" : "cli",
+    status: record.status,
+    progress: null,
+    startedAt: record.startedAt,
+    completedAt: record.completedAt,
+    url: null,
+    jobs: [
+      {
+        id: `${LOCAL_JOB_ID_PREFIX}${record.id}`,
+        name: record.command ?? record.name,
+        status: record.status,
+        progress: null,
+        startedAt: record.startedAt,
+        completedAt: record.completedAt,
+        url: null,
+        runner: null,
+        steps: record.steps.map((step) => ({ name: step.name, status: step.status })),
+      },
+    ],
+  };
 }

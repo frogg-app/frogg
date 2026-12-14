@@ -8,6 +8,11 @@ import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 interface FileUploadStoreOptions {
   froggHome: string;
   staleUploadTimeoutMs?: number;
+  /**
+   * Records who holds a finished upload before it is confirmed (see UploadReferenceStore).
+   * When it throws, the upload is removed and refused, so no confirmed upload lacks a claim.
+   */
+  claimUpload?: (uploadId: string) => Promise<void>;
 }
 
 interface PendingUpload {
@@ -29,12 +34,14 @@ export class FileUploadStore {
 
   private readonly froggHome: string;
   private readonly staleUploadTimeoutMs: number;
+  private readonly claimUpload: ((uploadId: string) => Promise<void>) | undefined;
   private readonly pending = new Map<string, PendingUpload>();
 
   constructor(options: FileUploadStoreOptions) {
     this.froggHome = options.froggHome;
     this.staleUploadTimeoutMs =
       options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
+    this.claimUpload = options.claimUpload;
   }
 
   beginUpload(request: FileUploadRequest): void {
@@ -130,6 +137,15 @@ export class FileUploadStore {
       return buildUploadResponse(
         upload,
         `Upload size mismatch: expected ${upload.size}, received ${upload.receivedBytes}.`,
+      );
+    }
+    try {
+      await this.claimUpload?.(upload.id);
+    } catch (error) {
+      await this.removeUploadDirectory(upload);
+      return buildUploadResponse(
+        upload,
+        `The file was not kept: could not record it (${getErrorMessage(error)}).`,
       );
     }
     return buildUploadResponse(upload, null);

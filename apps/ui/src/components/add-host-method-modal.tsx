@@ -23,6 +23,14 @@ export function isDeployAddHostAvailable(): boolean {
   return isSshDeployAvailable();
 }
 
+/**
+ * The web build lists the SSH options disabled so people know they exist: a
+ * browser cannot spawn `ssh`, so they need the desktop app.
+ */
+export function isSshAddHostDesktopOnly(): boolean {
+  return !isNative && !isElectronRuntime();
+}
+
 /** QR pairing needs a camera scanner, which only native (non-F-Droid) builds ship. */
 export function isScanQrAddHostAvailable(): boolean {
   return isNative && !isFdroidBuild;
@@ -61,6 +69,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   optionBody: {
     flex: 1,
+  },
+  optionDisabled: {
+    opacity: 0.5,
   },
 }));
 
@@ -169,6 +180,23 @@ export function AddHostMethodModal({
         </Pressable>
       ) : null}
 
+      {isSshAddHostDesktopOnly() ? (
+        <>
+          <DesktopOnlyOption
+            icon={ThemedTerminal}
+            title={t("pairing.connectionMethods.remoteSsh.title")}
+            reason={t("pairing.connectionMethods.desktopOnly")}
+            testID="add-host-method-remote-ssh-disabled"
+          />
+          <DesktopOnlyOption
+            icon={ThemedRocket}
+            title={t("pairing.connectionMethods.deploy.title")}
+            reason={t("pairing.connectionMethods.desktopOnly")}
+            testID="add-host-method-deploy-disabled"
+          />
+        </>
+      ) : null}
+
       {isScanQrAddHostAvailable() ? (
         <Pressable
           style={styles.option}
@@ -216,5 +244,31 @@ export function AddHostMethodModal({
         </View>
       </Pressable>
     </AdaptiveModalSheet>
+  );
+}
+
+const DISABLED_STATE = { disabled: true } as const;
+
+function DesktopOnlyOption(props: {
+  icon: typeof ThemedTerminal;
+  title: string;
+  reason: string;
+  testID: string;
+}) {
+  return (
+    <Pressable
+      style={[styles.option, styles.optionDisabled]}
+      disabled
+      accessibilityRole="button"
+      accessibilityState={DISABLED_STATE}
+      accessibilityLabel={`${props.title}. ${props.reason}`}
+      testID={props.testID}
+    >
+      <props.icon size={18} uniProps={foregroundIconMapping} />
+      <View style={styles.optionBody}>
+        <Text style={styles.optionText}>{props.title}</Text>
+        <Text style={styles.optionSubtext}>{props.reason}</Text>
+      </View>
+    </Pressable>
   );
 }

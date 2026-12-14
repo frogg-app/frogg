@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect } from "../support/fixtures";
 import {
@@ -9,13 +9,13 @@ import {
   addProjectFlowHost,
   addProjectFlowInput,
   addProjectFlowMethod,
+  browseAddProjectDirectory,
   chooseAddProjectMethod,
   expectAddProjectPage,
+  expectBrowsedDirectory,
   expectNewWorkspaceForAddedProject,
   openAddProjectFlow,
   openAddProjectHostSelection,
-  explorerEntry,
-  explorerGoTo,
 } from "../support/helpers/add-project-flow";
 import { gotoAppShell } from "../support/helpers/app";
 import {
@@ -75,9 +75,8 @@ test.describe("Add Project command-center flow", () => {
 
     await openAddProjectFlow(page);
 
-    await expect(addProjectFlowMethod(page, "directory-search")).toBeVisible();
-    await expect(addProjectFlowMethod(page, "github")).toContainText("Clone from GitHub");
-    await expect(addProjectFlowMethod(page, "new-directory")).toContainText("New directory");
+    await expect(addProjectFlowMethod(page, "local-directory")).toContainText("Local directory");
+    await expect(addProjectFlowMethod(page, "github")).toContainText("Clone repository");
     await expect(addProjectFlowInput(page)).toHaveCount(0);
     await expect(addProjectFlow(page).getByRole("textbox")).toHaveCount(0);
     await expect(page.getByTestId("add-project-flow-page-host")).toHaveCount(0);
@@ -93,7 +92,7 @@ test.describe("Add Project command-center flow", () => {
     await openAddProjectFlow(page);
 
     await expect(addProjectFlowHost(page, "add-project-flow-offline")).toHaveCount(0);
-    await expect(addProjectFlowMethod(page, "directory-search")).toBeVisible();
+    await expect(addProjectFlowMethod(page, "local-directory")).toBeVisible();
   });
 
   test.describe("with two connected hosts", () => {
@@ -147,14 +146,12 @@ test.describe("Add Project command-center flow", () => {
       await page.keyboard.press("Enter");
       await expectAddProjectPage(page, "method");
 
-      await chooseAddProjectMethod(page, "new-directory");
-      await expectAddProjectPage(page, "new-directory-parent");
+      await chooseAddProjectMethod(page, "local-directory");
       await page.keyboard.press("Escape");
 
       await expectAddProjectPage(page, "method");
       await expect(addProjectFlowInput(page)).toHaveCount(0);
-      await chooseAddProjectMethod(page, "new-directory");
-      await expectAddProjectPage(page, "new-directory-parent");
+      await chooseAddProjectMethod(page, "local-directory");
       await addProjectFlowBack(page).click();
 
       await expectAddProjectPage(page, "method");
@@ -171,7 +168,9 @@ test.describe("Add Project command-center flow", () => {
       await expect(addProjectFlow(page)).not.toBeVisible();
     });
 
-    test("New directory creates a Project on the selected remote host", async ({ page }) => {
+    test("New folder creates a folder on the selected remote host and adds it", async ({
+      page,
+    }) => {
       const parentDirectory = await mkdtemp(path.join(tmpdir(), "frogg-e2e-remote-project-"));
       const directoryName = `remote-${randomUUID().slice(0, 8)}`;
       const directoryPath = path.join(parentDirectory, directoryName);
@@ -191,13 +190,16 @@ test.describe("Add Project command-center flow", () => {
         await addProjectFlowHost(page, SECONDARY_HOST_ID).click();
         await expectAddProjectPage(page, "method");
 
-        await expect(addProjectFlowMethod(page, "new-directory")).toContainText(
-          `Create an empty directory on ${SECONDARY_HOST_LABEL}`,
+        await expect(addProjectFlowMethod(page, "local-directory")).toContainText(
+          `Browse to a directory on ${SECONDARY_HOST_LABEL}`,
         );
-        await chooseAddProjectMethod(page, "new-directory");
-        await explorerGoTo(page, parentDirectory);
-        await page.getByTestId("directory-explorer-name").fill(directoryName);
-        await page.getByTestId("directory-explorer-primary").click();
+        await chooseAddProjectMethod(page, "local-directory");
+        await browseAddProjectDirectory(page, parentDirectory);
+        await page.getByTestId("add-project-flow-new-folder").click();
+        await page.getByTestId("add-project-flow-new-folder-input").fill(directoryName);
+        await page.getByTestId("add-project-flow-new-folder-input").press("Enter");
+        await expectBrowsedDirectory(page, directoryPath);
+        await page.getByTestId("add-project-flow-choose-directory").click();
 
         const projectId = await expectOpenedProject(page, directoryName);
         await expectNewWorkspaceForAddedProject(page, {
@@ -222,17 +224,13 @@ test.describe("Add Project command-center flow", () => {
     await openAddProjectFlow(page);
 
     await page.keyboard.press("Enter");
-    await expectAddProjectPage(page, "directory-search");
-    // A typed path in the filter field offers "Go to" and Enter follows it.
-    await page.keyboard.type(projectPickerFixture.projectPath);
-    await expect(page.getByTestId("directory-explorer-go-to")).toBeVisible();
+    await expectAddProjectPage(page, "directory-browser");
+    await addProjectFlowInput(page).fill(projectPickerFixture.projectPath);
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("directory-explorer-path-bar")).toContainText(
-      projectPickerFixture.projectName,
-      { timeout: 30_000 },
-    );
-    await expect(page.getByTestId("directory-explorer-primary")).toBeEnabled();
-    await page.keyboard.press("Control+Enter");
+    await expectBrowsedDirectory(page, projectPickerFixture.projectPath);
+    await expect(page.getByTestId("add-project-flow-choose-directory")).toBeEnabled();
+    // Nothing is highlighted after navigating, so Enter uses the shown directory.
+    await page.keyboard.press("Enter");
 
     const projectId = await expectOpenedProject(page, projectPickerFixture.projectName);
     projectPickerFixture.rememberProjectId(projectId);
@@ -245,7 +243,7 @@ test.describe("Add Project command-center flow", () => {
     await expectProjectHasNoWorkspaces(projectId);
   });
 
-  test("directory explorer navigates by keyboard, breadcrumbs and double-click, and recovers from a failed path", async ({
+  test("directory browsing starts at home, navigates children, and recovers from a failed path", async ({
     page,
   }) => {
     const root = await mkdtemp(path.join(tmpdir(), "frogg-e2e-browse-"));
@@ -253,42 +251,94 @@ test.describe("Add Project command-center flow", () => {
     const missing = path.join(root, "missing");
     try {
       await mkdir(path.join(child, "grandchild"), { recursive: true });
-      await writeFile(path.join(root, "notes.txt"), "");
       await gotoAppShell(page);
       await openAddProjectFlow(page);
-      await chooseAddProjectMethod(page, "directory-search");
-      const primary = page.getByTestId("directory-explorer-primary");
-      await expect(primary).toBeEnabled();
+      await chooseAddProjectMethod(page, "local-directory");
+      const choose = page.getByTestId("add-project-flow-choose-directory");
+      const home = homedir();
+      await expect(choose).toBeEnabled();
+      await addProjectFlowInput(page).fill("~");
+      await page.getByTestId("add-project-flow-navigate-directory").click();
+      await expect(addProjectFlowInput(page)).toHaveValue("");
+      await expect(choose).toBeEnabled();
+      await expectBrowsedDirectory(page, home);
 
-      await explorerGoTo(page, root);
-      const childRow = explorerEntry(page, child);
-      await expect(childRow).toBeVisible();
-      await expect(explorerEntry(page, path.join(root, "notes.txt"))).toBeDisabled();
-      await expect(explorerEntry(page, path.join(child, "grandchild"))).toHaveCount(0);
-
-      // Single click selects; double-click opens.
-      await childRow.click();
-      await expect(page.getByTestId("directory-explorer-path-bar")).not.toContainText("grandchild");
-      await childRow.dblclick();
-      await expect(explorerEntry(page, path.join(child, "grandchild"))).toBeVisible();
-
-      // Backspace goes up; arrows + Enter open.
-      await page.getByTestId("directory-explorer-filter").focus();
-      await page.keyboard.press("Backspace");
-      await expect(childRow).toBeVisible();
-      await page.keyboard.press("ArrowDown");
+      await addProjectFlowInput(page).fill(root);
       await page.keyboard.press("Enter");
-      await expect(explorerEntry(page, path.join(child, "grandchild"))).toBeVisible();
-      await page.getByTestId(`directory-explorer-crumb-${encodeURIComponent(root)}`).click();
+      await expectBrowsedDirectory(page, root);
+      const childRow = page.getByTestId(`add-project-flow-path-${encodeURIComponent(child)}`);
       await expect(childRow).toBeVisible();
+      await expect(
+        page.getByTestId(
+          `add-project-flow-path-${encodeURIComponent(path.join(child, "grandchild"))}`,
+        ),
+      ).toHaveCount(0);
+      // One click selects a folder; the target follows the selection.
+      await childRow.click();
+      await expect(page.getByTestId("add-project-flow-target")).toContainText(child);
+      await childRow.dblclick();
+      await expectBrowsedDirectory(page, child);
+      await page.getByTestId("add-project-flow-up-directory").click();
+      await expect(childRow).toBeVisible();
+      await childRow.dblclick();
+      await expectBrowsedDirectory(page, child);
+      await page.getByTestId(`add-project-flow-crumb-${encodeURIComponent(root)}`).click();
+      await expectBrowsedDirectory(page, root);
 
-      await explorerGoTo(page, missing);
-      await expect(page.getByTestId("directory-explorer-error")).toBeVisible();
-      await expect(primary).toBeDisabled();
+      await addProjectFlowInput(page).fill(missing);
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("add-project-flow-query-error")).toBeVisible();
+      await expect(choose).toBeDisabled();
+      await expect(childRow).toHaveCount(0);
       await mkdir(missing);
-      await page.getByTestId("directory-explorer-retry").click();
-      await expect(primary).toBeEnabled();
-      await expect(page.getByTestId("directory-explorer-error")).toHaveCount(0);
+      await page.getByTestId("add-project-flow-retry-directory").click();
+      await expect(choose).toBeEnabled();
+      await expectBrowsedDirectory(page, missing);
+      await expect(page.getByTestId("add-project-flow-query-error")).toHaveCount(0);
+      await addProjectFlowBack(page).click();
+      await chooseAddProjectMethod(page, "local-directory");
+      await expect(choose).toBeEnabled();
+      await expectBrowsedDirectory(page, home);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("right-click menus open, create and use folders without leaving the browser", async ({
+    page,
+  }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "frogg-e2e-context-"));
+    const child = path.join(root, "child");
+    try {
+      await mkdir(child);
+      await gotoAppShell(page);
+      await openAddProjectFlow(page);
+      await chooseAddProjectMethod(page, "local-directory");
+      await browseAddProjectDirectory(page, root);
+
+      const childRow = page.getByTestId(`add-project-flow-path-${encodeURIComponent(child)}`);
+      await childRow.click({ button: "right" });
+      await expect(page.getByTestId("add-project-flow-menu-open")).toBeVisible();
+      // Right-clicking selects the folder, as a file manager does.
+      await expect(page.getByTestId("add-project-flow-target")).toContainText(child);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("add-project-flow-menu-open")).toHaveCount(0);
+      await expectAddProjectPage(page, "directory-browser");
+
+      await childRow.click({ button: "right" });
+      await page.getByTestId("add-project-flow-menu-open").click();
+      await expectBrowsedDirectory(page, child);
+
+      await page
+        .getByTestId("add-project-flow-list-area")
+        .click({ button: "right", position: { x: 200, y: 200 } });
+      await page.getByTestId("add-project-flow-menu-new-folder").click();
+      const nameInput = page.getByTestId("add-project-flow-new-folder-input");
+      await expect(nameInput).toBeFocused();
+      await nameInput.fill("made-from-menu");
+      await nameInput.press("Enter");
+      await expectBrowsedDirectory(page, path.join(child, "made-from-menu"));
+      await expectProjectDirectory(path.join(child, "made-from-menu"));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -306,16 +356,16 @@ test.describe("Add Project command-center flow", () => {
     await expect(addProjectFlow(page).getByText("manual", { exact: true })).toBeVisible();
     await page.keyboard.press("Enter");
 
-    await expectAddProjectPage(page, "github-location");
+    await expectAddProjectPage(page, "directory-browser");
     const title = addProjectFlow(page).getByTestId("add-project-flow-title");
-    await expect(title.getByText("Choose destination", { exact: true })).toBeVisible();
+    await expect(title.getByText("manual", { exact: true })).toBeVisible();
     await expect(title.getByText("localhost", { exact: true })).toBeVisible();
-    await expect(title).not.toContainText("Where should Frogg create");
+    await expect(page.getByTestId("add-project-flow-choose-directory")).toContainText("Clone here");
     await addProjectFlowBack(page).click();
     await expect(addProjectFlowInput(page)).toHaveValue(remote);
   });
 
-  test("New directory validates the name in the explorer, then creates a Project", async ({
+  test("New folder validates the name, steps into the folder, then adds it as a Project", async ({
     page,
   }) => {
     const parentDirectory = await mkdtemp(path.join(tmpdir(), "frogg-e2e-new-project-"));
@@ -326,20 +376,28 @@ test.describe("Add Project command-center flow", () => {
     try {
       await gotoAppShell(page);
       await openAddProjectFlow(page);
-      await chooseAddProjectMethod(page, "new-directory");
-      await explorerGoTo(page, parentDirectory);
+      await chooseAddProjectMethod(page, "local-directory");
+      await browseAddProjectDirectory(page, parentDirectory);
 
-      const name = page.getByTestId("directory-explorer-name");
-      await name.fill("../invalid");
-      await name.press("Enter");
-      const error = page.getByTestId("directory-explorer-name-error");
-      await expect(error).toBeVisible();
-      await expect(error).toContainText(/name|slash/i);
+      await page.getByTestId("add-project-flow-new-folder").click();
+      const nameInput = page.getByTestId("add-project-flow-new-folder-input");
+      await expect(nameInput).toBeFocused();
+      await nameInput.fill("../invalid");
+      await nameInput.press("Enter");
+      const error = page.getByTestId("add-project-flow-error");
+      await expect(error).toContainText("Enter a folder name");
 
-      await name.fill(directoryName);
-      await expect(error).toHaveCount(0);
-      await expect(page.getByTestId("directory-explorer-destination")).toContainText(directoryName);
-      await name.press("Enter");
+      // Escape closes the row without leaving the browser.
+      await nameInput.press("Escape");
+      await expect(nameInput).toHaveCount(0);
+      await expectAddProjectPage(page, "directory-browser");
+
+      await page.getByTestId("add-project-flow-new-folder").click();
+      await nameInput.fill(directoryName);
+      await nameInput.press("Enter");
+      await expectBrowsedDirectory(page, directoryPath);
+      await expectProjectDirectory(directoryPath);
+      await page.keyboard.press("ControlOrMeta+Enter");
 
       projectId = await expectOpenedProject(page, directoryName);
       await expectNewWorkspaceForAddedProject(page, {

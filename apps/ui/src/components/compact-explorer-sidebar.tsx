@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { FileDiff, Files, Workflow, X } from "lucide-react-native";
 import { CiPane } from "@/ci-monitor/ci-pane";
+import { useCiAggregate } from "@/ci-monitor/use-ci-aggregate";
 import { useTranslation } from "react-i18next";
 import { formatPrTabLabel, PullRequestTabIcon } from "@/git/pull-request-panel";
 import {
@@ -350,6 +351,9 @@ function ExplorerSidebarContent({
     enabled: isOpen,
     timelineEnabled: activeTab === "pr",
   });
+  // The CI tab's icon takes the CI status colour so a run is noticeable from another tab.
+  // Same query as the CI pane below, so this adds no request of its own.
+  const ci = useCiAggregate({ serverId, cwd: workspaceRoot, enabled: isOpen });
   const requestedTab: ExplorerTab =
     !isGit && (activeTab === "changes" || activeTab === "pr") ? "files" : activeTab;
   const resolvedTab: ExplorerTab = requestedTab === "pr" && !showPrTab ? "changes" : requestedTab;
@@ -387,6 +391,15 @@ function ExplorerSidebarContent({
     labels: tabLabels,
     availableWidth: tabStripWidth,
   });
+  // A CI result takes the tab icon's colour; with none, it follows the tab's active state.
+  let ciIconColor = resolvedTab === "ci" ? theme.colors.foreground : theme.colors.foregroundMuted;
+  if (ci.status === "running") {
+    ciIconColor = theme.colors.statusWarning;
+  } else if (ci.status === "failure") {
+    ciIconColor = theme.colors.statusDanger;
+  } else if (ci.status === "success") {
+    ciIconColor = theme.colors.statusSuccess;
+  }
 
   return (
     <View style={styles.sidebarContent} pointerEvents="auto">
@@ -458,10 +471,7 @@ function ExplorerSidebarContent({
             onTabPress={onTabPress}
             testID="explorer-tab-ci"
           >
-            <Workflow
-              size={13}
-              color={resolvedTab === "ci" ? theme.colors.foreground : theme.colors.foregroundMuted}
-            />
+            <Workflow size={13} color={ciIconColor} />
           </ExplorerTabButton>
         </View>
         <View style={styles.headerRightSection}>

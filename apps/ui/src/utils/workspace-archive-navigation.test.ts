@@ -40,7 +40,9 @@ describe("buildWorkspaceArchiveRedirectRoute", () => {
         archivedWorkspaceId: "/repo/.frogg/worktrees/feature",
         workspaces,
       }),
-    ).toBe("/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1");
+    ).toBe(
+      "/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1&draftId=project%3A8%3Aserver-1%3Aproject-1",
+    );
   });
 
   it("redirects to the new workspace route when no sibling workspace target exists", () => {
@@ -58,7 +60,9 @@ describe("buildWorkspaceArchiveRedirectRoute", () => {
         archivedWorkspaceId: "/repo/.frogg/worktrees/feature",
         workspaces,
       }),
-    ).toBe("/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1");
+    ).toBe(
+      "/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1&draftId=project%3A8%3Aserver-1%3Aproject-1",
+    );
   });
 
   it("redirects to the new workspace route instead of another workspace", () => {
@@ -78,7 +82,9 @@ describe("buildWorkspaceArchiveRedirectRoute", () => {
         archivedWorkspaceId: "/notes",
         workspaces,
       }),
-    ).toBe("/new?serverId=server-1&dir=%2Fnotes&name=Project&projectId=notes");
+    ).toBe(
+      "/new?serverId=server-1&dir=%2Fnotes&name=Project&projectId=notes&draftId=project%3A8%3Aserver-1%3Anotes",
+    );
   });
 });
 
@@ -136,6 +142,8 @@ describe("redirectIfArchivingActiveWorkspace", () => {
       ),
     ).toBe(true);
 
-    expect(routes).toEqual(["/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1"]);
+    expect(routes).toEqual([
+      "/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1&draftId=project%3A8%3Aserver-1%3Aproject-1",
+    ]);
   });
 });

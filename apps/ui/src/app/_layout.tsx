@@ -1,3 +1,5 @@
+import { brand } from "@frogg/branding";
+import { startDraftUploadSync } from "@/uploads/draft-upload-sync";
 import "@/styles/unistyles";
 import { ReduceMotionSync } from "@/hooks/use-reduce-motion";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
@@ -41,12 +43,16 @@ import { PluginCommandCenterActions } from "@/plugins/command-center-actions";
 import { PluginEventsHost } from "@/plugins/events-host";
 import { ClientPluginRuntimeHost } from "@/plugins/client-runtime/runtime-host";
 import { PluginsModalHost } from "@/plugins/plugins-modal";
+import { AppRail } from "@/app-rail/app-rail";
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/menu-header";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
 import { WindowTitlebarDragStrip } from "@/components/desktop/titlebar-drag-region";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
-import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
+import {
+  WorkspacePinShortcutHandler,
+  WorkspaceReadShortcutHandler,
+} from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
 import { CompactExplorerSidebarHost } from "@/components/compact-explorer-sidebar-host";
 import { ProviderSettingsHost } from "@/components/provider-settings-host";
@@ -137,13 +143,19 @@ import {
   parseHostWorkspaceRouteFromPathname,
   parseServerIdFromPathname,
 } from "@/utils/host-routes";
-import { buildNotificationRoute, resolveNotificationTarget } from "@/utils/notification-routing";
+import {
+  buildNotificationRoute,
+  resolveNotificationTarget,
+  resolveNotificationTerminalNavigation,
+} from "@/utils/notification-routing";
 import { receiveSpokenAlertFromNotificationData } from "@/spoken-alerts/receive";
 import { VoiceReplySheet } from "@/components/voice-reply-sheet";
 import { SpokenAlertNotifications } from "@/components/spoken-alert-notifications";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { HostAddLinkListener } from "@/host-add/host-add-link-listener";
 import { OfferLinkListener } from "@/pairing/offer-link-listener";
+import { BackgroundPairingListener } from "@/pairing/background-pairing-listener";
 import {
   ensureOsNotificationPermission,
   WEB_NOTIFICATION_CLICK_EVENT,
@@ -177,6 +189,11 @@ function PushNotificationRouter() {
     const agentId = target.agentId;
     if (serverId && workspaceId && agentId) {
       navigateToAgent({ serverId, workspaceId, agentId, pin: true });
+      return;
+    }
+    const terminalNavigation = resolveNotificationTerminalNavigation(data);
+    if (terminalNavigation) {
+      navigateToWorkspace(terminalNavigation);
       return;
     }
 
@@ -584,12 +601,13 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       {isCompactLayout ? sidebarChrome : null}
       <DownloadToast />
       <RosettaCalloutSource />
-      <UpdateCalloutSource />
-      <MobileUpdateCalloutSource />
+      {brand.distribution.updateMode === "disabled" ? null : <UpdateCalloutSource />}
+      {brand.distribution.updateMode === "disabled" ? null : <MobileUpdateCalloutSource />}
       <WorktreeSetupCalloutSource />
       <CommandCenterRootActions />
       <CommandCenterWorkspaceActions />
       <WorkspacePinShortcutHandler />
+      <WorkspaceReadShortcutHandler />
       <WorkspaceRenameHost />
       <CommandCenter />
       <AddProjectFlowHost />
@@ -610,11 +628,19 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     </View>
   );
 
-  const content = isCompactLayout ? (
-    <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>
-  ) : (
-    surface
-  );
+  // Frogg Next's left rail sits outside the window chrome, at the far left; phones have none.
+  const showRail = !isCompactLayout && chromeEnabled && !isWorkspaceFocusModeEnabled;
+  let content: ReactNode = surface;
+  if (isCompactLayout) {
+    content = <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>;
+  } else if (showRail) {
+    content = (
+      <View style={layoutStyles.railRow}>
+        <AppRail />
+        {surface}
+      </View>
+    );
+  }
 
   return <CommandCenterProvider>{content}</CommandCenterProvider>;
 }
@@ -660,13 +686,15 @@ function MobileGestureWrapper({
 }
 
 function ProvidersWrapper({ children }: { children: ReactNode }) {
+  const storeReady = useStoreReady();
   return (
     <AppearanceProvider>
       <VoiceProvider>
         <ReduceMotionSync />
         <DesktopWindowControlsSync />
-        <OfferLinkListener />
-        <HostAddLinkListener />
+        <OfferLinkListener storeReady={storeReady} />
+        <HostAddLinkListener storeReady={storeReady} />
+        <BackgroundPairingListener />
         <HostSessionManager />
         <FaviconStatusSync />
         <AppearanceStyleBoundary>{children}</AppearanceStyleBoundary>
@@ -823,6 +851,7 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
       pathname === "/new" ||
       pathname === "/new-chat" ||
       pathname === "/sessions" ||
+      pathname === "/archive" ||
       routeHasKnownHost);
 
   return <AppContainer chromeEnabled={shouldShowAppChrome}>{children}</AppContainer>;
@@ -851,6 +880,7 @@ function RootStack() {
         <Stack.Screen name="new-chat" />
         <Stack.Screen name="open-project" />
         <Stack.Screen name="sessions" />
+        <Stack.Screen name="archive" />
         <Stack.Screen name="pair-scan" />
         <Stack.Screen name="pair-offer" />
         <Stack.Screen name="host-add" />
@@ -941,6 +971,9 @@ function RootAppTree() {
 }
 
 export default function RootLayout() {
+  // COMPAT(uploadDraftClaims): hosts learn which uploads this install's drafts still hold.
+  useEffect(() => startDraftUploadSync(), []);
+
   useEffect(() => installWebScrollbarStyles(), []);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
@@ -965,6 +998,11 @@ export default function RootLayout() {
 }
 
 const layoutStyles = StyleSheet.create((theme) => ({
+  railRow: {
+    flex: 1,
+    flexDirection: "row",
+    backgroundColor: theme.colors.surface0,
+  },
   surfaceFill: {
     flex: 1,
     backgroundColor: theme.colors.surface0,

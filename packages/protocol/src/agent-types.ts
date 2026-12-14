@@ -124,9 +124,14 @@ export interface ProviderSnapshotEntry {
   label?: string;
   description?: string;
   defaultModeId?: string | null;
+  // COMPAT(hiddenProviders): added in v1.6.10. Hidden by config and not
+  // explicitly enabled; clients keep it out of pickers.
+  hidden?: boolean;
   // COMPAT(perAgentProviderAccounts): added in v1.3.6, remove after 2027-09-17.
   accounts?: ProviderSnapshotAccount[];
   defaultAccountId?: string | null;
+  // COMPAT(agentDelete): added in v1.6.11. The provider can delete its own conversations.
+  supportsSessionDelete?: boolean;
 }
 
 export interface AgentFeatureToggle {
@@ -190,6 +195,8 @@ export interface AgentRunOptions {
 export interface AgentUsage {
   inputTokens?: number;
   cachedInputTokens?: number;
+  /** Input tokens written to the prompt cache (Claude); also part of inputTokens. */
+  cacheCreationInputTokens?: number;
   outputTokens?: number;
   totalCostUsd?: number;
   contextWindowMaxTokens?: number;
@@ -379,6 +386,57 @@ export interface CleanCutMarker {
    * which were all manual. Other strings may appear from newer daemons.
    */
   reason?: CleanCutReason | (string & {});
+  /** COMPAT(cleanCutMetadata): added in v1.6.11. When the cut was made (ISO 8601). */
+  cutAt?: string;
+  /**
+   * COMPAT(cleanCutMetadata): added in v1.6.11. Where the ended conversation's
+   * full transcript lives on the daemon host, when the provider keeps one.
+   */
+  previousTranscriptPath?: string;
+  /**
+   * COMPAT(cleanCutMetadata): added in v1.6.11. How long the ended conversation
+   * had sat idle at the cut, and whether its prompt cache was still warm then:
+   * continuing a cold one re-reads `previousContextTokens` uncached.
+   */
+  previousIdleMs?: number;
+  previousCacheState?: "warm" | "cold" | "unknown" | (string & {});
+  /**
+   * COMPAT(cleanCutCost): added in v1.6.11, remove after 2027-11-23. What the
+   * next message in the ended conversation would have paid to re-read its
+   * context on `previousModel` (USD): `warm` from the prompt cache, `cold`
+   * writing it again. Absent when the model's price or the context size is unknown.
+   */
+  previousContinuationCostUsd?: { warm: number; cold: number };
+  /**
+   * COMPAT(cleanCutCost): added in v1.6.11. What the summary cost on
+   * `summaryModel` (USD): the provider's reported cost, else its token usage
+   * at list price. Absent when neither is known.
+   */
+  summaryCostUsd?: number;
+  /**
+   * COMPAT(cleanCutCost): added in v1.6.11. Set only when `model` differs from
+   * `previousModel`: what the new conversation pays on `model` to read the
+   * summary on its first message (USD, uncached).
+   */
+  nextPreambleCostUsd?: number;
+}
+
+/**
+ * Token usage summed over every turn this agent completed. Turns that reported
+ * no usage still count in `turns`.
+ */
+export interface AgentUsageTotals {
+  turns: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheCreationInputTokens: number;
+  outputTokens: number;
+  /**
+   * COMPAT(agentUsageTotalsCost): added in v1.6.15. The session's spend in USD. Providers
+   * report a running `totalCostUsd` per run (it resets when the provider process restarts),
+   * so the daemon adds each increase once. Absent when no turn reported a cost.
+   */
+  totalCostUsd?: number;
 }
 
 export interface CleanCutUsage {
@@ -410,9 +468,38 @@ export interface AgentTaskItem {
   activeForm?: string;
 }
 
+/**
+ * Marks an assistant_message that is a turn-failure report rather than a model reply: the
+ * provider's error text for a turn that failed ("auth" — the account's sign-in was refused;
+ * "turn" — any other failure). Clients render these as errors and offer retry on the prompt
+ * they answer instead of rewind, plus dismiss when the provider never recorded the prompt.
+ */
+export interface AgentMessageFailure {
+  kind: "auth" | "turn";
+  /** Provider-specific error code, e.g. "authentication_failed". */
+  code?: string;
+  /**
+   * The provider never acknowledged the prompt this failure answers, so it has no record
+   * of it: the prompt can be dismissed from the timeline instead of rewound.
+   */
+  unrecorded?: boolean;
+}
+
+export interface UserMessageImage {
+  path: string;
+  mimeType: string;
+}
+
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      /** Images sent with the prompt, stored by the daemon and read back by absolute path. */
+      images?: UserMessageImage[];
+    }
+  | { type: "assistant_message"; text: string; messageId?: string; failure?: AgentMessageFailure }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }

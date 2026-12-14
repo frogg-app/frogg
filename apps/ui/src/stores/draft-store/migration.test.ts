@@ -170,6 +170,33 @@ describe("draft-store migration", () => {
     });
   });
 
+  it("carries the pre-upgrade shared New Workspace draft and per-project drafts through untouched", async () => {
+    // Project-scoped drafts now use fork-style keys. The older shared key keeps
+    // whatever was typed before the upgrade and is still what the new-workspace
+    // screen reads when no project has been picked, so nothing is dropped here.
+    const sharedDraft = activeDraft("typed before the upgrade", 1700000000010);
+    const projectA = activeDraft("project a prompt", 1700000000011);
+    const projectB = activeDraft("project b prompt", 1700000000012);
+
+    const migrated = await migratePersistedState(
+      {
+        drafts: {
+          "new-workspace": sharedDraft,
+          "new-workspace:draft:project:8:server-a:project-a": projectA,
+          "new-workspace:draft:project:8:server-a:project-b": projectB,
+        },
+        createModalDraft: null,
+      },
+      { migrateLegacyImages: passThroughMigrateLegacyImages, nowMs: 1700000000013 },
+    );
+
+    expect(migrated.drafts).toEqual({
+      "new-workspace": sharedDraft,
+      "new-workspace:draft:project:8:server-a:project-a": projectA,
+      "new-workspace:draft:project:8:server-a:project-b": projectB,
+    });
+  });
+
   it("drops unowned checkout PR context when promoting a scoped New Workspace draft", async () => {
     const issue = githubIssueAttachment(101);
     const migrated = await migratePersistedState(

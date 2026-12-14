@@ -69,9 +69,12 @@ export interface LocalDaemonVersionResult {
   error: string | null;
 }
 
-const RELEASE_DOWNLOAD_BASE_URL = brand.distribution.releaseBase
-  ? `${brand.distribution.releaseBase}/download`
-  : null;
+// GitHub's `<releaseBase>/download/v<version>/<file>` layout. GitLab release files live in its
+// token-gated package registry, so a GitLab build links to its releases page instead.
+const RELEASE_DOWNLOAD_BASE_URL =
+  brand.distribution.releaseBase && brand.distribution.provider !== "gitlab"
+    ? `${brand.distribution.releaseBase}/download`
+    : null;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

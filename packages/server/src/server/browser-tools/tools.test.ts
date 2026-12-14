@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "./broker.js";
+import type { BrowserToolsAgentBridge, BrowserToolsExecuteInput } from "./agent-bridge.js";
 import type { BrowserToolsResponsePayload } from "./errors.js";
 import { registerBrowserTools, type RegisterBrowserToolsOptions } from "./tools.js";
 import type {
@@ -22,7 +22,7 @@ interface RegisteredTool {
   handler: (args: unknown, context: FroggToolExecutionContext) => Promise<FroggToolResult>;
 }
 
-class FakeBrowserBroker {
+class FakeBrowserAgentBridge {
   public readonly calls: BrowserToolsExecuteInput[] = [];
 
   public constructor(private response: BrowserToolsResponsePayload = listTabsPayload()) {}
@@ -38,7 +38,7 @@ class FakeBrowserBroker {
 }
 
 class BrowserToolHarness {
-  public readonly broker = new FakeBrowserBroker();
+  public readonly agentBridge = new FakeBrowserAgentBridge();
   private readonly tools = new Map<string, RegisteredTool>();
 
   public constructor(
@@ -53,7 +53,7 @@ class BrowserToolHarness {
       registerTool: (name, config, handler) => {
         this.tools.set(name, { config, handler });
       },
-      broker: this.broker as Pick<BrowserToolsBroker, "execute">,
+      agentBridge: this.agentBridge as Pick<BrowserToolsAgentBridge, "execute">,
       ...(this.callerAgentId ? { callerAgentId: this.callerAgentId } : {}),
       resolveCallerAgent: () => this.callerAgent,
     });
@@ -471,7 +471,7 @@ const routedToolCases = [
   content: FroggToolResult["content"];
 }>;
 
-const brokerErrorCases = [
+const agentBridgeErrorCases = [
   {
     name: "typed timeout errors",
     toolName: "browser_snapshot",
@@ -568,7 +568,7 @@ describe("registerBrowserTools", () => {
 
     const response = await harness.execute("browser_list_tabs", {});
 
-    expect(harness.broker.calls).toEqual([
+    expect(harness.agentBridge.calls).toEqual([
       {
         agentId: "agent-1",
         cwd: "/repo",
@@ -586,11 +586,11 @@ describe("registerBrowserTools", () => {
 
   test("new tab sends workspace in the request envelope", async () => {
     const harness = new BrowserToolHarness();
-    harness.broker.setResponse(newTabPayload());
+    harness.agentBridge.setResponse(newTabPayload());
 
     const response = await harness.execute("browser_new_tab", { url: "https://example.com" });
 
-    expect(harness.broker.calls).toEqual([
+    expect(harness.agentBridge.calls).toEqual([
       {
         agentId: "agent-1",
         cwd: "/repo",
@@ -688,7 +688,7 @@ describe("registerBrowserTools", () => {
 
     const response = await harness.execute("browser_list_tabs", {});
 
-    expect(harness.broker.calls).toEqual([]);
+    expect(harness.agentBridge.calls).toEqual([]);
     expect(response.content).toEqual([{ type: "text", text: WORKSPACE_CONTEXT_MESSAGE }]);
     expect(response.structuredContent).toEqual({
       ok: false,
@@ -709,7 +709,7 @@ describe("registerBrowserTools", () => {
 
     const response = await harness.execute("browser_new_tab", {});
 
-    expect(harness.broker.calls).toEqual([]);
+    expect(harness.agentBridge.calls).toEqual([]);
     expect(response.content).toEqual([{ type: "text", text: WORKSPACE_CONTEXT_MESSAGE }]);
     expect(response.structuredContent).toEqual({
       ok: false,
@@ -749,11 +749,11 @@ describe("registerBrowserTools", () => {
 
   test("snapshot sends browser id in command args only", async () => {
     const harness = new BrowserToolHarness();
-    harness.broker.setResponse(snapshotPayload());
+    harness.agentBridge.setResponse(snapshotPayload());
 
     const response = await harness.execute("browser_snapshot", { browserId: BROWSER_ID });
 
-    expect(harness.broker.calls).toEqual([
+    expect(harness.agentBridge.calls).toEqual([
       {
         agentId: "agent-1",
         cwd: "/repo",
@@ -787,11 +787,11 @@ describe("registerBrowserTools", () => {
     "$name routes browser id in command args and workspace id in the envelope",
     async ({ toolName, input, command, payload, content, structuredResult }) => {
       const harness = new BrowserToolHarness();
-      harness.broker.setResponse(payload);
+      harness.agentBridge.setResponse(payload);
 
       const response = await harness.execute(toolName, input);
 
-      expect(harness.broker.calls).toEqual([
+      expect(harness.agentBridge.calls).toEqual([
         {
           agentId: "agent-1",
           cwd: "/repo",
@@ -813,11 +813,11 @@ describe("registerBrowserTools", () => {
     },
   );
 
-  test.each(brokerErrorCases)(
-    "$name keep broker error summaries model-actionable",
+  test.each(agentBridgeErrorCases)(
+    "$name keep agent bridge error summaries model-actionable",
     async ({ toolName, input, payload, content, context }) => {
       const harness = new BrowserToolHarness();
-      harness.broker.setResponse(payload);
+      harness.agentBridge.setResponse(payload);
 
       const response = await harness.execute(toolName, input);
 
@@ -845,7 +845,7 @@ describe("registerBrowserTools", () => {
         },
       ],
     };
-    harness.broker.setResponse(payload);
+    harness.agentBridge.setResponse(payload);
 
     const response = await harness.execute("browser_click", { browserId: BROWSER_ID, ref: "@e1" });
 
@@ -887,7 +887,7 @@ describe("registerBrowserTools", () => {
         },
       ],
     };
-    harness.broker.setResponse(payload);
+    harness.agentBridge.setResponse(payload);
 
     const response = await harness.execute("browser_wait", {
       browserId: BROWSER_ID,
@@ -950,9 +950,9 @@ describe("registerBrowserTools", () => {
     });
   });
 
-  test("wait sends the text condition and extends the broker timeout", async () => {
+  test("wait sends the text condition and extends the agent bridge timeout", async () => {
     const harness = new BrowserToolHarness();
-    harness.broker.setResponse({
+    harness.agentBridge.setResponse({
       requestId: "req-wait",
       ok: true,
       result: { command: "wait", browserId: BROWSER_ID, matched: "text" },
@@ -964,7 +964,7 @@ describe("registerBrowserTools", () => {
       timeoutMs: 1000,
     });
 
-    expect(harness.broker.calls).toEqual([
+    expect(harness.agentBridge.calls).toEqual([
       {
         agentId: "agent-1",
         cwd: "/repo",
@@ -981,11 +981,11 @@ describe("registerBrowserTools", () => {
 
   test("tab tools keep empty context when there is no caller agent", async () => {
     const harness = new BrowserToolHarness(null, null);
-    harness.broker.setResponse(snapshotPayload());
+    harness.agentBridge.setResponse(snapshotPayload());
 
     const response = await harness.execute("browser_snapshot", { browserId: BROWSER_ID });
 
-    expect(harness.broker.calls).toEqual([
+    expect(harness.agentBridge.calls).toEqual([
       { command: { command: "snapshot", args: { browserId: BROWSER_ID } } },
     ]);
     expect(response.structuredContent).toEqual({

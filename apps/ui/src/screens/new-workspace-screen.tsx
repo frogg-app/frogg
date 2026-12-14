@@ -1,9 +1,11 @@
+import { useIsFocused } from "@react-navigation/native";
 import { useNewWorkspaceDraftNavigation } from "./new-workspace/use-draft-navigation";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ReactElement, RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Pressable, StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { PressableStateCallbackType } from "react-native";
 import ReanimatedAnimated from "react-native-reanimated";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
@@ -41,6 +43,7 @@ import { LaunchControl } from "@/new-workspace-launch/launch-control";
 import { resolveLaunchTarget, type LaunchTarget } from "@/new-workspace-launch/target";
 import { useTerminalComposerState } from "@/new-workspace-launch/composer-state";
 import { runCreateTerminalWorkspace } from "./new-workspace-terminal";
+import { resolveNewWorkspaceProgress } from "./new-workspace-progress";
 import {
   useHostRuntimeClient,
   useHostRuntimeConnectionStatuses,
@@ -85,11 +88,20 @@ import {
 import { useProjectIcons } from "@/projects/icons";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { ComposerAttachment } from "@/attachments/types";
-import { useDraftWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
+import {
+  useDraftWorkspaceAttachmentScopeKey,
+  useWorkspaceAttachments,
+} from "@/attachments/workspace-attachments-store";
+import { AgentStreamView } from "@/agent-stream/view";
+import { findChatHistoryAttachment, resolveForkSourceRequest } from "@/composer/draft/fork-preview";
+import { useForkPreview } from "@/composer/draft/use-fork-preview";
+import { TURN_LIVENESS_IDLE, resolveTurnPresentation } from "@/timeline/turn-liveness";
 import type { MessagePayload } from "@/composer/types";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { AgentAttachment, ForgeSearchItem } from "@frogg/protocol/messages";
-import type { CreateFroggWorktreeInput } from "@frogg/client/internal/daemon-client";
+import type { CreateFroggWorktreeInput, DaemonClient } from "@frogg/client/internal/daemon-client";
+import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
+import { createWorkspaceAgentInBackground } from "./new-workspace/background-create";
 import type { AgentProvider } from "@frogg/protocol/agent-types";
 import type { WorkspaceDraftTabSetup, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { isEmptyWorkspaceSubmission, runCreateEmptyWorkspace } from "./new-workspace-empty";
@@ -121,6 +133,7 @@ import { useNewWorkspaceProjectPicker } from "./new-workspace/project-picker";
 
 const ThemedFolderPlus = withUnistyles(FolderPlus);
 const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, foregroundMutedColorMapping);
 const addProjectIcon = (
   <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={foregroundMutedColorMapping} />
 );
@@ -860,6 +873,7 @@ async function createMultiplicityWorkspace(input: {
 
 interface CreateChatAgentInput {
   payload: MessagePayload;
+  supportsForkTimelineSeed: boolean;
   composerState: ReturnType<typeof useAgentInputDraft>["composerState"];
   forkDraftSetup?: PendingWorkspaceDraftSetup | null;
   ensureWorkspace: (input: {
@@ -872,6 +886,9 @@ interface CreateChatAgentInput {
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   draftId?: string;
   supportsForgeSearch: boolean;
+  /** False once the user has left this draft while creation was in flight. */
+  isStillActive: () => boolean;
+  getClient: () => DaemonClient;
   labels: {
     composerStateRequired: string;
     selectModel: string;
@@ -964,7 +981,7 @@ async function runCreateChatAgent(input: CreateChatAgentInput): Promise<void> {
     provider,
     composerState,
   });
-  submitWorkspaceDraft({
+  const draftInput: SubmitDraftInput = {
     serverId,
     clearDraft,
     draftId: input.draftId,
@@ -976,6 +993,48 @@ async function runCreateChatAgent(input: CreateChatAgentInput): Promise<void> {
     provider,
     composerState,
     supportsForgeSearch: input.supportsForgeSearch,
+  };
+  if (input.isStillActive()) {
+    submitWorkspaceDraft(draftInput);
+    return;
+  }
+  // The user moved on while the workspace was being created: start the agent
+  // without taking over their view.
+  const draftId = input.draftId?.trim() || generateDraftId();
+  const submission = resolveWorkspaceDraftSubmissionConfig({
+    draftId,
+    workspaceDirectory: ensuredWorkspace.workspaceDirectory,
+    provider,
+    composerState,
+    initialSetup,
+  });
+  const wirePayload = splitComposerAttachmentsForSubmit(attachments, {
+    format: attachmentSubmitFormat,
+  });
+  await createWorkspaceAgentInBackground({
+    client: input.getClient(),
+    serverId,
+    draftId,
+    workspaceId: ensuredWorkspace.id,
+    config: buildWorkspaceDraftAgentConfig({
+      provider: submission.provider,
+      cwd: submission.cwd,
+      ...(submission.modeId ? { modeId: submission.modeId } : {}),
+      ...(submission.model ? { model: submission.model } : {}),
+      ...(submission.thinkingOptionId ? { thinkingOptionId: submission.thinkingOptionId } : {}),
+      ...(submission.featureValues ? { featureValues: submission.featureValues } : {}),
+      ...(submission.providerAccountId !== undefined
+        ? { providerAccountId: submission.providerAccountId }
+        : {}),
+    }),
+    text,
+    images: wirePayload.images,
+    attachments: wirePayload.attachments,
+    ...resolveForkSourceRequest({
+      attachment: findChatHistoryAttachment(attachments),
+      supportsTimelineSeed: input.supportsForkTimelineSeed,
+    }),
+    clearDraft,
   });
 }
 
@@ -1588,6 +1647,7 @@ function NewWorkspaceForm({
   initialIsolation,
   navigation: {
     initialDraft,
+    isStillActive,
     remember: rememberDraft,
     complete: completeDraft,
     recordCreatedWorkspace,
@@ -1597,8 +1657,12 @@ function NewWorkspaceForm({
     errorMessage,
     createdWorkspace,
   },
-}: NewWorkspaceScreenProps & { navigation: ReturnType<typeof useNewWorkspaceDraftNavigation> }) {
+}: NewWorkspaceScreenProps & {
+  navigation: ReturnType<typeof useNewWorkspaceDraftNavigation>;
+}) {
   const queryClient = useQueryClient();
+  // The root stack keeps this screen mounted under a pushed one; only the screen on show is active.
+  const isFocused = useIsFocused();
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -1706,6 +1770,11 @@ function NewWorkspaceForm({
   const draftKey = buildNewWorkspaceDraftKey(draftId);
   const forkDraftSetup = usePendingWorkspaceDraftSetup(draftId);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
+  const draftContextAttachments = useWorkspaceAttachments(draftContextScopeKey);
+  const forkPreview = useForkPreview(
+    useMemo(() => findChatHistoryAttachment(draftContextAttachments), [draftContextAttachments]),
+  );
+  const supportsForkTimelineSeed = useHostFeature(selectedServerId, "agentForkTimelineSeed");
   const visibleDraftContextScopeKeys = useMemo(
     () => resolveVisibleDraftContextScopeKeys({ isDraftHandoffActive, draftContextScopeKey }),
     [draftContextScopeKey, isDraftHandoffActive],
@@ -1776,6 +1845,13 @@ function NewWorkspaceForm({
       worktreeSupport,
       initialIsolation,
     });
+  const progress = resolveNewWorkspaceProgress({
+    isPending,
+    pendingAction,
+    hasCreatedWorkspace: Boolean(createdWorkspace),
+    isDraftHandoffActive,
+    createsWorktree: !supportsWorkspaceMultiplicity || effectiveIsolation === "worktree",
+  });
 
   // Keep navigation metadata separate from the existing text/attachment draft owner.
   useEffect(() => {
@@ -2132,8 +2208,9 @@ function NewWorkspaceForm({
             payload,
             ensureWorkspace,
             serverId: selectedServerId,
-            navigate: (targetServerId, workspaceId) =>
-              navigateToWorkspace({ serverId: targetServerId, workspaceId }),
+            navigate: (targetServerId, workspaceId) => {
+              if (isStillActive()) navigateToWorkspace({ serverId: targetServerId, workspaceId });
+            },
           });
           completeDraft();
           return;
@@ -2141,6 +2218,7 @@ function NewWorkspaceForm({
 
         await runCreateChatAgent({
           payload,
+          supportsForkTimelineSeed,
           composerState,
           forkDraftSetup,
           ensureWorkspace,
@@ -2148,6 +2226,8 @@ function NewWorkspaceForm({
           clearDraft: chatDraft.clear,
           draftId,
           supportsForgeSearch,
+          isStillActive,
+          getClient: withConnectedClient,
           labels: {
             composerStateRequired: t("newWorkspace.errors.composerStateRequired"),
             selectModel: t("newWorkspace.errors.selectModel"),
@@ -2169,10 +2249,13 @@ function NewWorkspaceForm({
       chatDraft.clear,
       ensureWorkspace,
       forkDraftSetup,
+      isStillActive,
       selectedServerId,
       supportsForgeSearch,
+      supportsForkTimelineSeed,
       t,
       toast,
+      withConnectedClient,
     ],
   );
 
@@ -2202,8 +2285,11 @@ function NewWorkspaceForm({
           withConnectedClient().sendTerminalInput(terminalId, { type: "input", data });
         },
         serverId: selectedServerId,
-        navigate: (targetServerId, workspaceId, target) =>
-          navigateToWorkspace({ serverId: targetServerId, workspaceId, target }),
+        navigate: (targetServerId, workspaceId, target) => {
+          if (isStillActive()) {
+            navigateToWorkspace({ serverId: targetServerId, workspaceId, target });
+          }
+        },
       });
       completeDraft();
       setTerminalPromptText("");
@@ -2217,6 +2303,7 @@ function NewWorkspaceForm({
     failSubmission,
     completeDraft,
     ensureWorkspace,
+    isStillActive,
     selectedServerId,
     selectedSourceDirectory,
     selectedTerminalProfile,
@@ -2262,8 +2349,11 @@ function NewWorkspaceForm({
   );
 
   const contentStyle = useMemo(
-    () => getContentStyle({ isCompact, insetBottom: insets.bottom }),
-    [isCompact, insets.bottom],
+    () => [
+      getContentStyle({ isCompact, insetBottom: insets.bottom }),
+      forkPreview ? styles.contentWithForkPreview : null,
+    ],
+    [forkPreview, isCompact, insets.bottom],
   );
 
   const { style: composerKeyboardStyle } = useKeyboardShiftStyle({
@@ -2360,6 +2450,7 @@ function NewWorkspaceForm({
       <ScreenHeader left={screenHeaderLeft} borderless />
       <View style={contentStyle}>
         <TitlebarDragRegion />
+        <ForkDraftPreview preview={forkPreview} />
         <ReanimatedAnimated.View style={centeredStyle}>
           <View style={styles.composerTitleContainer}>
             <Text style={styles.composerTitle}>{t("newWorkspace.title")}</Text>
@@ -2375,7 +2466,7 @@ function NewWorkspaceForm({
               submitLabel={terminalSubmitLabel}
               agentId={draftKey}
               serverId={selectedServerId}
-              isPaneFocused={true}
+              isPaneFocused={isFocused}
               onSubmitMessage={handleSubmitTerminalLaunch}
               allowEmptySubmit={true}
               submitButtonAccessibilityLabel={t("newWorkspace.launch.submit")}
@@ -2399,7 +2490,7 @@ function NewWorkspaceForm({
               externalKeyboardShift
               agentId={draftKey}
               serverId={selectedServerId}
-              isPaneFocused={true}
+              isPaneFocused={isFocused}
               onSubmitMessage={handleSubmitNewWorkspace}
               allowEmptySubmit={true}
               submitButtonAccessibilityLabel={t("newWorkspace.create")}
@@ -2425,12 +2516,50 @@ function NewWorkspaceForm({
               agentControls={agentControlsWithDisabled}
             />
           )}
+          <NewWorkspaceProgressRow progress={progress} />
           {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
         </ReanimatedAnimated.View>
       </View>
     </FileDropZone>
   );
 }
+
+/** The forked conversation, read-only above the composer, while a fork draft is open. */
+function ForkDraftPreview({ preview }: { preview: ReturnType<typeof useForkPreview> }) {
+  if (!preview) return null;
+  return (
+    <View style={styles.forkPreview} testID="fork-draft-preview">
+      <AgentStreamView
+        agentId={preview.streamId}
+        serverId={preview.context.serverId}
+        context={preview.context}
+        streamItems={preview.items}
+        turnPresentation={FORK_PREVIEW_TURN_PRESENTATION}
+        pendingPermissions={FORK_PREVIEW_PERMISSIONS}
+        isAuthoritativeHistoryReady
+        readOnly
+      />
+    </View>
+  );
+}
+
+function NewWorkspaceProgressRow({
+  progress,
+}: {
+  progress: ReturnType<typeof resolveNewWorkspaceProgress>;
+}) {
+  const { t } = useTranslation();
+  if (!progress) return null;
+  return (
+    <View style={styles.progressRow} testID="new-workspace-progress">
+      <ThemedLoadingSpinner />
+      <Text style={styles.progressText}>{t(`newWorkspace.progress.${progress}`)}</Text>
+    </View>
+  );
+}
+
+const FORK_PREVIEW_TURN_PRESENTATION = resolveTurnPresentation(TURN_LIVENESS_IDLE, false);
+const FORK_PREVIEW_PERMISSIONS = new Map();
 
 const animatedStaticStyles = RNStyleSheet.create({
   centered: {
@@ -2457,6 +2586,17 @@ const styles = StyleSheet.create((theme) => ({
   contentCompact: {
     justifyContent: "flex-end",
   },
+  contentWithForkPreview: {
+    justifyContent: "flex-end",
+    paddingBottom: theme.spacing[4],
+  },
+  forkPreview: {
+    flex: 1,
+    minHeight: 0,
+    width: "100%",
+    maxWidth: MAX_CONTENT_WIDTH,
+    marginBottom: theme.spacing[4],
+  },
   composerTitleContainer: {
     marginBottom: theme.spacing[8],
     paddingLeft: theme.spacing[6],
@@ -2466,6 +2606,16 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize["2xl"],
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foreground,
+  },
+  progressRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginTop: theme.spacing[3],
+  },
+  progressText: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.foregroundMuted,
   },
   errorText: {
     fontSize: theme.fontSize.base,

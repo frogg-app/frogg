@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { getDesktopHost } from "@/desktop/host";
+import { openDesktopTarget } from "@/workspace/desktop-open-targets";
 import type { InlinePathTarget } from "./parse";
 import {
   useAssistantFileLinkResolverContext,
@@ -12,6 +14,7 @@ import {
 import {
   classifyForResolution,
   fetchDaemonResolution,
+  getAssistantFileLinkToken,
   type AssistantFileLinkResolution,
   type AssistantFileLinkSource,
 } from "./resolver";
@@ -160,6 +163,9 @@ function openAssistantFileLink(input: {
   queryClient: ReturnType<typeof useQueryClient>;
   formatNoFileFoundMessage: (token: string) => string;
 }): void {
+  if (revealWindowsPathInExplorer(input.source)) {
+    return;
+  }
   const capturedConfig = input.context.configRef.current;
   const capturedResolution = classifyForResolution(input.source, {
     workspaceRoot: capturedConfig.workspaceRoot,
@@ -216,6 +222,29 @@ function openAssistantFileLink(input: {
   };
 
   void run();
+}
+
+const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
+
+// A Windows path (S:\foo\) names a place on the Windows host, not in the daemon's workspace, so
+// on the Windows desktop app it opens in Explorer: a folder (trailing slash) is opened, a file is
+// revealed. Returns false where that does not apply, so the link takes its usual route.
+function revealWindowsPathInExplorer(source: AssistantFileLinkSource): boolean {
+  if (getDesktopHost()?.platform?.toLowerCase() !== "win32") {
+    return false;
+  }
+  const token = getAssistantFileLinkToken(source).trim();
+  if (!WINDOWS_ABSOLUTE_PATH.test(token)) {
+    return false;
+  }
+  const path = token.replace(/\//g, "\\").replace(/#L?\d+(?:[-:]\d+)*$/, "");
+  const isFolder = path.endsWith("\\");
+  void openDesktopTarget({
+    editorId: "explorer",
+    workspacePath: path,
+    filePath: isFolder ? undefined : path,
+  }).catch((error) => console.warn("[file-link] Explorer reveal failed", error));
+  return true;
 }
 
 function canOpenAssistantFileLink(

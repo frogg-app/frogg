@@ -1,3 +1,4 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { cancel, confirm, isCancel, log } from "@clack/prompts";
 
@@ -6,10 +7,10 @@ import { installLoginService, uninstallLoginService } from "./daemon/service/ins
 /**
  * "Start the Frogg daemon automatically when you log in?" — the same code as
  * `frogg daemon install-service`. Interactive runs are asked (default yes);
- * non-interactive runs honour FROGG_AUTOSTART=0|1 and otherwise change nothing.
+ * non-interactive runs honour <PREFIX>_AUTOSTART=0|1 and otherwise change nothing.
  */
 export function resolveNonInteractiveAutostart(env: NodeJS.ProcessEnv): boolean | null {
-  const raw = env.FROGG_AUTOSTART?.trim().toLowerCase();
+  const raw = brandEnv(brand, env, "AUTOSTART")?.toLowerCase();
   if (raw === undefined || raw === "") return null;
   if (["0", "false", "no", "off"].includes(raw)) return false;
   if (["1", "true", "yes", "on"].includes(raw)) return true;
@@ -39,9 +40,18 @@ export async function configureAutostart(args: {
   }
 
   if (wanted === null) return;
-  const result = wanted
-    ? installLoginService({ listen: args.listen, home: args.home })
-    : uninstallLoginService({ home: args.home });
-  log.message(result.message);
-  for (const hint of result.hints) log.message(hint);
+  try {
+    const result = wanted
+      ? installLoginService({ listen: args.listen, home: args.home })
+      : uninstallLoginService({ home: args.home });
+    log.message(result.message);
+    for (const hint of result.hints) log.message(hint);
+  } catch (error) {
+    // Not fatal to onboarding: the daemon this session started is already
+    // running either way, only the "start on login" registration failed. This
+    // now only throws for an install that looks corrupt — worth telling the
+    // person, not hiding.
+    const message = error instanceof Error ? error.message : String(error);
+    log.message(`Could not set up autostart: ${message}`);
+  }
 }

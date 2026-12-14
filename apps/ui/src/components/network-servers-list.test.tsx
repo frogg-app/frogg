@@ -15,6 +15,15 @@ vi.mock("@/network-scan/local-addresses", () => ({
   reverseLookupHostname: async () => null,
 }));
 vi.mock("@/network-scan/probe", () => ({ probeDaemon: mocks.probe }));
+// This suite is about the scan itself, so it must not inherit the ambient
+// brand's `discovery.networkScan`: a brand that ships scanning disabled renders
+// no scan section at all and every assertion below would fail for the wrong
+// reason. `network-servers-list.discovery.test.tsx` covers the disabled case.
+vi.mock("@/network-scan/discovery", () => ({ isNetworkScanEnabled: true }));
+// This suite is about the network scan; the always-on local check has its own.
+vi.mock("@/network-scan/use-local-daemon", () => ({
+  useLocalDaemon: () => ({ status: "absent", server: null, recheck: vi.fn() }),
+}));
 vi.mock("@/network-scan/subnets", () => ({
   resolveCandidateSubnets: () => ["10.0.0"],
   buildProbeTargets: () => [
@@ -24,7 +33,9 @@ vi.mock("@/network-scan/subnets", () => ({
   subnetOf: () => "10.0.0",
   parseIpv4: (ip: string) => ip.split(".").map(Number),
 }));
-vi.mock("./add-host-connection-errors", () => ({ formatConnectionFailureMessage: vi.fn() }));
+vi.mock("./add-host-connection-errors", () => ({
+  formatConnectionFailureMessage: vi.fn(),
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [],
   useHostMutations: () => ({ probeAndUpsertDirectConnection: vi.fn() }),
@@ -34,7 +45,9 @@ vi.mock("react-native-unistyles", () => ({
   withUnistyles: (component: unknown) => component,
 }));
 vi.mock("lucide-react-native", () => ({ RefreshCw: () => null }));
-vi.mock("@/components/ui/loading-spinner", () => ({ LoadingSpinner: () => null }));
+vi.mock("@/components/ui/loading-spinner", () => ({
+  LoadingSpinner: () => null,
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, onPress }: React.PropsWithChildren<{ onPress: () => void }>) => (
     <button type="button" onClick={onPress}>
@@ -52,6 +65,7 @@ const found: DiscoveredServer = {
   serverId: "srv",
   source: "identity",
   pairingRequired: false,
+  originAllowed: null,
 };
 const i18n = createInstance();
 await i18n.init({

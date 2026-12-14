@@ -43,6 +43,9 @@ export interface ForegroundRunAgentState {
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
 
+  /** Called after an agent's tracked run is cleared, so callers can act on the idle edge. */
+  constructor(private readonly onRunCleared?: (agentId: string) => void) {}
+
   createPendingRun(agentId: string): PendingForegroundRun {
     const pendingRun = createPendingForegroundRun();
     this.runs.set(agentId, pendingRun);
@@ -181,7 +184,9 @@ export class AgentRunState {
     options?: { terminal?: boolean },
   ): void {
     const waiters = this.getMatchingWaiters(agent, getAgentStreamEventTurnId(event));
-    this.notifyWaiters(waiters, event, { terminal: options?.terminal ?? false });
+    this.notifyWaiters(waiters, event, {
+      terminal: options?.terminal ?? false,
+    });
   }
 
   cancelWaiters(
@@ -214,6 +219,7 @@ export class AgentRunState {
   private clearRun(agentId: string, run: TrackedAgentRun): void {
     this.runs.delete(agentId);
     settleTrackedRun(run);
+    this.onRunCleared?.(agentId);
   }
 }
 

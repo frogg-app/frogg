@@ -24,6 +24,8 @@ export interface UsageMeterPreferences {
   criticalThresholdPct: number;
   /** Ease the arc and its colour between values instead of snapping. */
   animate: boolean;
+  /** Write the session's spend beside the composer's meters. Off by default. */
+  showCost: boolean;
 }
 
 export const MIN_USAGE_REFRESH_INTERVAL_SECONDS = 5;
@@ -39,6 +41,7 @@ export const DEFAULT_USAGE_METER_PREFERENCES: UsageMeterPreferences = {
   warningThresholdPct: 65,
   criticalThresholdPct: 90,
   animate: true,
+  showCost: false,
 };
 
 function clamp(value: number, min: number, max: number): number {

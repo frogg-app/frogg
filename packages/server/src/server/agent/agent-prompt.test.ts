@@ -8,10 +8,15 @@ import { join } from "node:path";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
+import { parseAgentMessageEnvelope } from "@frogg/protocol/agent-message-envelope";
 import {
   formatSystemNotificationPrompt,
+  frameAgentMessagePrompt,
   isSystemInjectedEnvelope,
+  sendPromptToAgent,
   setupFinishNotification,
+  startAgentRun,
+  SteerRefusedError,
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
 import type { AgentManagerEvent, ManagedAgent } from "./agent-manager.js";
@@ -109,9 +114,11 @@ function createFinishNotificationScenario(
   });
   Reflect.set(agentManager, "tryRunOutOfBand", () => false);
   Reflect.set(agentManager, "hasInFlightRun", () => Boolean(options?.parentPromptError));
-  Reflect.set(agentManager, "steerOrReplaceActiveTurn", async () => {
+  Reflect.set(agentManager, "steerAgentRun", async (_agentId: string, prompt: string) => {
     steerAttemptCount += 1;
-    return { status: "inactive" };
+    resolveParentPrompt?.(prompt);
+    if (options?.parentPromptError) throw options.parentPromptError;
+    return { status: "accepted" };
   });
   Reflect.set(agentManager, "streamAgent", (_agentId: string, prompt: string) => {
     parentPrompted = true;
@@ -277,7 +284,8 @@ test("finish notifications tell the parent the child's last assistant message", 
       "Agent child-agent (Child Agent) finished.\n\n<agent-response>\nImplemented the cleanup and all checks pass.\n</agent-response>",
     ),
   );
-  expect(scenario.steerAttemptCount()).toBe(1);
+  // The caller is idle, so the notification starts its next turn; there is no turn to steer.
+  expect(scenario.steerAttemptCount()).toBe(0);
 });
 
 test("finish notifications truncate oversized child responses", async () => {
@@ -432,7 +440,7 @@ test("follow-up finish notifications do not require a parent relationship", asyn
 test("finish notifications log a rejected parent prompt without an unhandled rejection", async () => {
   const captured = createCapturedLogger();
   const scenario = createFinishNotificationScenario({
-    parentPromptError: new Error("parent provider rejected replacement"),
+    parentPromptError: new Error("parent provider rejected the steer"),
     logger: captured.logger,
   });
 
@@ -446,7 +454,7 @@ test("finish notifications log a rejected parent prompt without an unhandled rej
       childAgentId: "child-agent",
       callerAgentId: "caller-agent",
       reason: "finished",
-      err: expect.objectContaining({ message: "parent provider rejected replacement" }),
+      err: expect.objectContaining({ message: "parent provider rejected the steer" }),
     }),
   ]);
 });
@@ -761,4 +769,229 @@ test("waiting for a run start still gives up at the run start budget", async () 
     vi.useRealTimers();
     await scenario.cleanup();
   }
+});
+
+test("frames another agent's prompt with its stable ID and stored title", async () => {
+  const agentStorage = {
+    get: vi.fn(async (id: string) => (id === "sender-1" ? { title: "Orchestrator" } : null)),
+  } as unknown as Pick<AgentStorage, "get">;
+
+  const framed = await frameAgentMessagePrompt({
+    prompt: "Ship it?",
+    senderAgentId: "sender-1",
+    agentStorage,
+  });
+
+  expect(typeof framed).toBe("string");
+  expect(parseAgentMessageEnvelope(framed as string)).toEqual({
+    sender: { agentId: "sender-1", title: "Orchestrator" },
+    body: "Ship it?",
+    interruptedTurn: false,
+  });
+});
+
+test("frames an unknown sender by ID and keeps image blocks after the framed text", async () => {
+  const agentStorage = { get: vi.fn(async () => null) } as unknown as Pick<AgentStorage, "get">;
+  const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+
+  const framed = await frameAgentMessagePrompt({
+    prompt: [{ type: "text", text: "Look" }, image, { type: "text", text: "at this" }],
+    senderAgentId: "elsewhere",
+    agentStorage,
+  });
+
+  expect(Array.isArray(framed)).toBe(true);
+  const [first, ...rest] = framed as Exclude<typeof framed, string>;
+  expect(first?.type === "text" && parseAgentMessageEnvelope(first.text)).toEqual({
+    sender: { agentId: "elsewhere", title: null },
+    body: "Look\nat this",
+    interruptedTurn: false,
+  });
+  expect(rest).toEqual([image]);
+});
+
+test("refuses an empty sender rather than sending the prompt as the user's", async () => {
+  const agentStorage = { get: vi.fn() } as unknown as Pick<AgentStorage, "get">;
+
+  await expect(
+    frameAgentMessagePrompt({ prompt: "hi", senderAgentId: "  ", agentStorage }),
+  ).rejects.toThrow("The sending agent's ID is empty");
+});
+
+function runController() {
+  const iterator = (async function* () {})();
+  return {
+    getAgent: vi.fn().mockReturnValue(undefined),
+    tryRunOutOfBand: vi.fn().mockReturnValue(false),
+    hasInFlightRun: vi.fn().mockReturnValue(true),
+    replaceAgentRun: vi.fn().mockResolvedValue(iterator),
+    steerOrReplaceActiveTurn: vi.fn().mockResolvedValue({ status: "steered" }),
+    steerAgentRun: vi.fn().mockResolvedValue({ status: "accepted" }),
+    streamAgent: vi.fn().mockReturnValue(iterator),
+    subscribe: vi.fn().mockReturnValue(() => undefined),
+  };
+}
+
+test("an explicit interrupt replaces the turn, background subagents or not", async () => {
+  // Break-glass: the same as stop followed by a send.
+  const controller = runController();
+  await startAgentRun(controller, "agent-1", "hi", createTestLogger(), {
+    replaceRunning: true,
+    activeTurnBehavior: "interrupt",
+  });
+  expect(controller.steerOrReplaceActiveTurn).not.toHaveBeenCalled();
+  expect(controller.steerAgentRun).not.toHaveBeenCalled();
+  expect(controller.replaceAgentRun).toHaveBeenCalled();
+});
+
+test("a steer that must not interrupt joins the running turn", async () => {
+  const controller = runController();
+  const result = await startAgentRun(controller, "agent-1", "hi", createTestLogger(), {
+    replaceRunning: true,
+    activeTurnBehavior: "steer",
+    whenSteerRefused: "wait",
+  });
+  expect(result.disposition).toBe("steered");
+  expect(controller.steerAgentRun).toHaveBeenCalledWith("agent-1", "hi", undefined);
+  expect(controller.replaceAgentRun).not.toHaveBeenCalled();
+  expect(controller.steerOrReplaceActiveTurn).not.toHaveBeenCalled();
+});
+
+test("a refused steer is rejected rather than interrupting the turn", async () => {
+  const controller = runController();
+  controller.steerAgentRun.mockResolvedValue({ status: "unavailable" });
+  await expect(
+    startAgentRun(controller, "agent-1", "/compact", createTestLogger(), {
+      replaceRunning: true,
+      activeTurnBehavior: "steer",
+      whenSteerRefused: "reject",
+    }),
+  ).rejects.toBeInstanceOf(SteerRefusedError);
+  expect(controller.replaceAgentRun).not.toHaveBeenCalled();
+  expect(controller.streamAgent).not.toHaveBeenCalled();
+});
+
+test("a refused steer waits for the turn to end, then starts a turn with the message", async () => {
+  const controller = runController();
+  controller.getAgent.mockReturnValue({ lifecycle: "running" });
+  controller.steerAgentRun.mockResolvedValue({ status: "unavailable" });
+  let notify: ((event: AgentManagerEvent) => void) | null = null;
+  controller.subscribe.mockImplementation((callback: (event: AgentManagerEvent) => void) => {
+    notify = callback;
+    return () => undefined;
+  });
+
+  const run = startAgentRun(controller, "agent-1", "/compact", createTestLogger(), {
+    replaceRunning: true,
+    activeTurnBehavior: "steer",
+    whenSteerRefused: "wait",
+  });
+  await vi.waitFor(() => expect(notify).not.toBeNull());
+  expect(controller.streamAgent).not.toHaveBeenCalled();
+
+  // The running turn ends.
+  controller.hasInFlightRun.mockReturnValue(false);
+  controller.getAgent.mockReturnValue({ lifecycle: "idle" });
+  notify!({ type: "agent_state", agent: { lifecycle: "idle" } as ManagedAgent });
+
+  await expect(run).resolves.toEqual({ disposition: "turn_started" });
+  expect(controller.streamAgent).toHaveBeenCalledWith("agent-1", "/compact", undefined);
+  expect(controller.replaceAgentRun).not.toHaveBeenCalled();
+});
+
+test("a message to an idle agent starts a turn without steering", async () => {
+  const controller = runController();
+  controller.hasInFlightRun.mockReturnValue(false);
+  const result = await startAgentRun(controller, "agent-1", "hi", createTestLogger(), {
+    replaceRunning: true,
+    activeTurnBehavior: "steer",
+    whenSteerRefused: "wait",
+  });
+  expect(result.disposition).toBe("turn_started");
+  expect(controller.steerAgentRun).not.toHaveBeenCalled();
+  expect(controller.streamAgent).toHaveBeenCalled();
+});
+
+function sendController() {
+  const controller = runController();
+  controller.getAgent.mockReturnValue({ id: "agent-1", lifecycle: "running" });
+  return Object.assign(controller, { setAgentMode: vi.fn() });
+}
+
+function sendStorage() {
+  return {
+    get: vi.fn(async (id: string) => (id === "sender-1" ? { title: "Orchestrator" } : null)),
+  } as unknown as AgentStorage;
+}
+
+test("a message steers into the running turn by default and waits if it cannot", async () => {
+  const controller = sendController();
+  await sendPromptToAgent({
+    agentManager: controller as unknown as AgentManager,
+    agentStorage: sendStorage(),
+    agentId: "agent-1",
+    prompt: "hi",
+    clearPendingPermissions: true,
+    logger: createTestLogger(),
+  });
+  expect(controller.steerAgentRun).toHaveBeenCalledWith("agent-1", "hi", {
+    clearPendingPermissions: true,
+  });
+  expect(controller.replaceAgentRun).not.toHaveBeenCalled();
+});
+
+test("another agent's message never answers the user's pending question", async () => {
+  const controller = sendController();
+  await sendPromptToAgent({
+    agentManager: controller as unknown as AgentManager,
+    agentStorage: sendStorage(),
+    agentId: "agent-1",
+    prompt: "status?",
+    clearPendingPermissions: true,
+    senderAgentId: "sender-1",
+    logger: createTestLogger(),
+  });
+  const [, , steerOptions] = controller.steerAgentRun.mock.calls[0] ?? [];
+  expect(steerOptions).toBeUndefined();
+});
+
+test("another agent's interrupting message says it interrupted the turn", async () => {
+  const controller = sendController();
+  await sendPromptToAgent({
+    agentManager: controller as unknown as AgentManager,
+    agentStorage: sendStorage(),
+    agentId: "agent-1",
+    prompt: "stop and do this instead",
+    activeTurnBehavior: "interrupt",
+    senderAgentId: "sender-1",
+    logger: createTestLogger(),
+  });
+  const [, prompt] = controller.replaceAgentRun.mock.calls[0] ?? [];
+  expect(parseAgentMessageEnvelope(prompt as string)).toMatchObject({
+    sender: { agentId: "sender-1" },
+    body: "stop and do this instead",
+    interruptedTurn: true,
+  });
+  expect(prompt).toContain("not by your user");
+});
+
+test("a waiting message is dropped when its sender goes away", async () => {
+  const controller = runController();
+  controller.getAgent.mockReturnValue({ lifecycle: "running" });
+  controller.steerAgentRun.mockResolvedValue({ status: "unavailable" });
+  const sender = new AbortController();
+
+  const run = startAgentRun(controller, "agent-1", "/compact", createTestLogger(), {
+    replaceRunning: true,
+    activeTurnBehavior: "steer",
+    whenSteerRefused: "wait",
+    signal: sender.signal,
+  });
+  await vi.waitFor(() => expect(controller.subscribe).toHaveBeenCalled());
+  sender.abort();
+
+  await expect(run).rejects.toThrow("The sender went away");
+  controller.hasInFlightRun.mockReturnValue(false);
+  expect(controller.streamAgent).not.toHaveBeenCalled();
+  expect(controller.replaceAgentRun).not.toHaveBeenCalled();
 });

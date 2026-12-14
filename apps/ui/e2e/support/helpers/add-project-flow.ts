@@ -1,20 +1,29 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-export type AddProjectFlowPage =
-  | "host"
-  | "method"
-  | "directory-search"
-  | "github-search"
-  | "github-location"
-  | "new-directory-parent";
+export type AddProjectFlowPage = "host" | "method" | "directory-browser" | "github-search";
 
-export type AddProjectMethod = "directory-search" | "browse" | "github" | "new-directory";
+export type AddProjectMethod = "local-directory" | "browse" | "github";
 
 const METHOD_DESTINATIONS: Record<Exclude<AddProjectMethod, "browse">, AddProjectFlowPage> = {
-  "directory-search": "directory-search",
+  "local-directory": "directory-browser",
   github: "github-search",
-  "new-directory": "new-directory-parent",
 };
+
+/** Waits until the browser shows `directory`: its breadcrumb is the last, current one. */
+export async function expectBrowsedDirectory(page: Page, directory: string): Promise<void> {
+  const crumb = page.getByTestId(`add-project-flow-crumb-${encodeURIComponent(directory)}`);
+  await expect(crumb).toBeVisible({ timeout: 30_000 });
+  await expect(crumb).toBeDisabled();
+}
+
+/** Opens a directory in the browser by typing it into the path editor (Ctrl+L). */
+export async function browseAddProjectDirectory(page: Page, directory: string): Promise<void> {
+  await page.getByTestId("add-project-flow-edit-path").click();
+  const pathInput = page.getByTestId("add-project-flow-path-bar-input");
+  await pathInput.fill(directory);
+  await pathInput.press("Enter");
+  await expectBrowsedDirectory(page, directory);
+}
 
 export function addProjectFlow(page: Page): Locator {
   return page.getByTestId("add-project-flow");
@@ -78,6 +87,10 @@ export async function expectNewWorkspaceForAddedProject(
     projectPath: string;
   },
 ): Promise<void> {
+  // An added project is listed on its own; its first session starts from the empty row.
+  const emptyRow = page.getByTestId(`project-first-empty-${input.projectId}`);
+  await expect(emptyRow).toBeVisible({ timeout: 30_000 });
+  await emptyRow.click();
   await expect(page).toHaveURL(/\/new\?.*projectId=/u, { timeout: 30_000 });
   const url = new URL(page.url());
   expect(url.pathname).toBe("/new");
@@ -88,18 +101,4 @@ export async function expectNewWorkspaceForAddedProject(
     input.projectName,
     { timeout: 30_000 },
   );
-}
-
-export async function explorerGoTo(page: Page, directory: string): Promise<void> {
-  await page.getByTestId("directory-explorer-edit-path").click();
-  const input = page.getByTestId("directory-explorer-path-input");
-  await input.fill(directory);
-  await input.press("Enter");
-  const segments = directory.split(/[\\/]/).filter(Boolean);
-  const leaf = segments.at(-1) ?? directory;
-  await expect(page.getByTestId("directory-explorer-path-bar")).toContainText(leaf);
-}
-
-export function explorerEntry(page: Page, entryPath: string): Locator {
-  return page.getByTestId(`directory-explorer-entry-${encodeURIComponent(entryPath)}`);
 }

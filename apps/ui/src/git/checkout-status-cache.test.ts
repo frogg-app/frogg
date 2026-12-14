@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CheckoutStatusUpdate } from "@frogg/protocol/messages";
 import {
   checkoutCommitsQueryKey,
@@ -11,11 +11,6 @@ import {
   prPanePipelineQueryKey,
   prPaneTimelineQueryKey,
 } from "@/git/pull-request-panel/query-keys";
-import {
-  resetWorkingDiffComparisons,
-  resolveWorkingDiffComparison,
-  selectWorkingDiffComparison,
-} from "@/git/working-diff-comparison";
 import {
   applyCheckoutStatusUpdateFromEvent,
   ensureCheckoutStatus,
@@ -91,22 +86,9 @@ function checkoutStatusUpdate(
   };
 }
 
-function selectBaseComparison(isDirtyAtSelection: boolean): void {
-  selectWorkingDiffComparison({
-    serverId,
-    cwd,
-    comparison: "base",
-    isDirty: isDirtyAtSelection,
-  });
-}
-
 function createQueryClient(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
-
-beforeEach(() => {
-  resetWorkingDiffComparisons();
-});
 
 describe("fetchCheckoutStatus", () => {
   it("fetches from the client and returns the payload", async () => {
@@ -117,16 +99,6 @@ describe("fetchCheckoutStatus", () => {
 
     expect(result).toEqual(fetched);
     expect(client.getCheckoutStatus).toHaveBeenCalledExactlyOnceWith(cwd);
-  });
-
-  it("expires a manual working-diff comparison when the fetched dirty state flipped", async () => {
-    selectBaseComparison(true);
-    const client = { getCheckoutStatus: vi.fn(async () => checkoutStatus({ isDirty: false })) };
-
-    await fetchCheckoutStatus({ client, serverId, cwd });
-
-    expect(resolveWorkingDiffComparison({ serverId, cwd, isDirty: false })).toBe("base");
-    expect(resolveWorkingDiffComparison({ serverId, cwd, isDirty: true })).toBe("uncommitted");
   });
 });
 
@@ -238,32 +210,6 @@ describe("applyCheckoutStatusUpdateFromEvent", () => {
         checkoutStatusQueryKey(serverId, cwd),
       )?.prStatus?.authState,
     ).toBe("unauthenticated");
-  });
-
-  it("expires a manual working-diff comparison when the pushed dirty state flipped", () => {
-    const queryClient = createQueryClient();
-    selectBaseComparison(false);
-
-    applyCheckoutStatusUpdateFromEvent({
-      queryClient,
-      serverId,
-      message: checkoutStatusUpdate(checkoutStatus({ isDirty: true })),
-    });
-
-    expect(resolveWorkingDiffComparison({ serverId, cwd, isDirty: true })).toBe("uncommitted");
-  });
-
-  it("keeps a manual working-diff comparison while the pushed dirty state still matches", () => {
-    const queryClient = createQueryClient();
-    selectBaseComparison(true);
-
-    applyCheckoutStatusUpdateFromEvent({
-      queryClient,
-      serverId,
-      message: checkoutStatusUpdate(checkoutStatus({ isDirty: true })),
-    });
-
-    expect(resolveWorkingDiffComparison({ serverId, cwd, isDirty: true })).toBe("base");
   });
 
   it("invalidates PR detail queries when the prStatus changes, ignoring the volatile requestId", () => {

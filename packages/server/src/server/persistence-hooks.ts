@@ -113,6 +113,9 @@ export function extractTimestamps(record: StoredAgentRecord): {
   labels?: Record<string, string>;
   workspaceId?: string;
   owner?: StoredAgentRecord["owner"];
+  lastUsage?: StoredAgentRecord["lastUsage"];
+  lastUsageAt?: Date | null;
+  usageTotals?: StoredAgentRecord["usageTotals"];
 } {
   return {
     createdAt: new Date(record.createdAt),
@@ -121,6 +124,12 @@ export function extractTimestamps(record: StoredAgentRecord): {
     labels: record.labels,
     workspaceId: record.workspaceId,
     owner: record.owner,
+    // The last turn's usage and time: without them an agent loaded after a
+    // restart has no context size or cache clock, so a clean cut records no
+    // `previousContextTokens` and an "unknown" cache state.
+    lastUsage: record.lastUsage,
+    lastUsageAt: record.lastUsageAt ? new Date(record.lastUsageAt) : null,
+    usageTotals: record.usageTotals,
   };
 }
 

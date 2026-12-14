@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import type { Command } from "commander";
+import { brand } from "@frogg/branding";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCli } from "../../cli.js";
 import {
@@ -74,6 +75,10 @@ describe("frogg plugins authoring", () => {
     expect(await fs.readFile(path.join(pluginDir, "src", "daemon.ts"), "utf8")).toContain(
       '"acme.hello.hello"',
     );
+    const readme = await fs.readFile(path.join(pluginDir, "README.md"), "utf8");
+    expect(readme).toContain(`${brand.name} plugin \`acme.hello\``);
+    expect(readme).toContain(`${brand.cliName} plugins pack`);
+    expect(readme).not.toMatch(/\{\{\w+\}\}/);
     await expect(runNewCommand("acme.hello", { dir: pluginDir }, cmd)).rejects.toMatchObject({
       message: expect.stringMatching(/not empty/),
     });

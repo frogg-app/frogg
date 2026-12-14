@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { isNative } from "@/constants/platform";
 import {
   getActiveConfirmDialogRequest,
   settleConfirmDialogRequest,
   subscribeConfirmDialogRequests,
 } from "@/utils/confirm-dialog";
+
+/** A confirmation's title names what it acts on, often a conversation's sentence-long title. */
+const CONFIRM_TITLE_LINES = 3;
 
 /**
  * Renders whatever `confirmDialog()` is currently asking, in Frogg's own modal.
@@ -26,12 +30,17 @@ export function ConfirmDialogHost() {
   );
 
   const requestId = request?.id ?? null;
+  // Every request opens with its option off: opting in is always a deliberate act.
+  const [optionChecked, setOptionChecked] = useState(false);
+  useEffect(() => {
+    setOptionChecked(false);
+  }, [requestId]);
   const settle = useCallback(
     (confirmed: boolean) => {
       if (requestId === null) return;
-      settleConfirmDialogRequest(requestId, confirmed);
+      settleConfirmDialogRequest(requestId, confirmed, optionChecked);
     },
-    [requestId],
+    [optionChecked, requestId],
   );
   const handleCancel = useCallback(() => settle(false), [settle]);
   const handleConfirm = useCallback(() => settle(true), [settle]);
@@ -46,20 +55,20 @@ export function ConfirmDialogHost() {
       if (event.key !== "Enter") return;
       event.preventDefault();
       event.stopPropagation();
-      settleConfirmDialogRequest(requestId, true);
+      settleConfirmDialogRequest(requestId, true, optionChecked);
     };
     target.addEventListener("keydown", onKeyDown, true);
     return () => target.removeEventListener("keydown", onKeyDown, true);
-  }, [requestId]);
+  }, [optionChecked, requestId]);
 
   const header = useMemo<SheetHeader>(
-    () => ({ title: request?.input.title ?? "" }),
+    () => ({ title: request?.input.title ?? "", titleLines: CONFIRM_TITLE_LINES }),
     [request?.input.title],
   );
 
   if (!request) return null;
 
-  const { message, confirmLabel, cancelLabel, destructive } = request.input;
+  const { message, confirmLabel, cancelLabel, destructive, option } = request.input;
 
   return (
     <AdaptiveModalSheet
@@ -73,6 +82,24 @@ export function ConfirmDialogHost() {
         <Text style={styles.message} testID="confirm-dialog-message">
           {message}
         </Text>
+        {option ? (
+          <View style={styles.option}>
+            <View style={styles.optionRow}>
+              <Text style={styles.optionLabel}>{option.label}</Text>
+              <Switch
+                value={optionChecked}
+                onValueChange={setOptionChecked}
+                accessibilityLabel={option.label}
+                testID="confirm-dialog-option"
+              />
+            </View>
+            {optionChecked && option.warning ? (
+              <Text style={styles.optionWarning} testID="confirm-dialog-option-warning">
+                {option.warning}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
         <View style={styles.actions}>
           <Button
             variant="secondary"
@@ -107,6 +134,25 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     lineHeight: theme.fontSize.base * 1.5,
+  },
+  option: {
+    gap: theme.spacing[2],
+  },
+  optionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[3],
+  },
+  optionLabel: {
+    flex: 1,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
+  optionWarning: {
+    color: theme.colors.destructive,
+    fontSize: theme.fontSize.sm,
+    lineHeight: theme.fontSize.sm * 1.5,
   },
   actions: {
     flexDirection: "row",

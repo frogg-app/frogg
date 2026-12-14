@@ -33,8 +33,14 @@ export function createProjectCommand(): Command {
   addJsonAndDaemonHostOptions(
     project
       .command("delete")
-      .description("Delete a project and its workspaces")
-      .argument("<project-id>", "Project id"),
+      .description(
+        "Delete a project everywhere: every session and its conversations, imported conversations, icon and record",
+      )
+      .argument("<project-id>", "Project id")
+      .option(
+        "--force-worktrees",
+        "Also delete worktrees that hold uncommitted or unreachable work",
+      ),
   ).action(withOutput(runDeleteCommand));
 
   return project;

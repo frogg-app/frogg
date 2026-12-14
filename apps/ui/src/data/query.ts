@@ -32,6 +32,8 @@ type FetchQueryInput<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = 
   dataShape: "list" | "value";
   queryFn: QueryFnOption<TQueryFnData, TError, TData, TQueryKey>;
   staleTimeMs: number;
+  /** Opt-in: a remount within staleTimeMs reads the cache instead of refetching. */
+  remountReadsCache?: boolean;
 };
 
 export function useReplicaQuery<
@@ -100,7 +102,7 @@ function fetchQueryOptions<
     throw new Error("Fetch queries must declare a finite staleTimeMs.");
   }
 
-  const { dataShape, meta, staleTimeMs, ...options } = input;
+  const { dataShape, meta, staleTimeMs, remountReadsCache, ...options } = input;
   return {
     ...options,
     ...(dataShape === "list" ? { placeholderData: keepPreviousData } : {}),
@@ -111,7 +113,7 @@ function fetchQueryOptions<
         dataShape,
       },
     },
-    refetchOnMount: "always",
+    refetchOnMount: remountReadsCache ? true : "always",
     staleTime: staleTimeMs,
   };
 }

@@ -3,6 +3,10 @@ import { z } from "zod";
 const INTERNAL_PREFIX = "/_internal/opencode";
 
 export default async function froggPlugin(input, options) {
+  // The daemon passes OpenCode its server password in the environment. OpenCode
+  // has read it by the time plugins load, and everything it spawns later (shell
+  // tools, PTYs) inherits process.env, so drop it here to keep it from agents.
+  delete process.env.OPENCODE_SERVER_PASSWORD;
   const request = async (pathname, init) => {
     const response = await fetch(new URL(pathname, options.baseUrl), {
       ...init,

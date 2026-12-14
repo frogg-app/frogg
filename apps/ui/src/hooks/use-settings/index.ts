@@ -35,6 +35,8 @@ import {
   parseTerminalScrollbackLines,
   sanitizeFontFamily,
   saveAppSettings as saveAppSettingsPure,
+  parseSessionReadDelaySeconds,
+  type SessionReadMode,
   type AppSettings,
   type AppSettingsUpdate,
   type OpenInSidePanePreferences,
@@ -70,8 +72,10 @@ export {
   parseClampedFontSize,
   parseTerminalScrollbackLines,
   sanitizeFontFamily,
+  parseSessionReadDelaySeconds,
 };
 export type {
+  SessionReadMode,
   AppSettings,
   AppSettingsUpdate,
   AppLanguage,

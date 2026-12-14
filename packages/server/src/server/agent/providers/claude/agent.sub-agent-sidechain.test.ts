@@ -422,7 +422,10 @@ describe("ClaudeAgentSession sub-agent sidechain updates", () => {
               type: "tool_use",
               id: "task-original",
               name: "Task",
-              input: { subagent_type: "Explore", description: "Original child" },
+              input: {
+                subagent_type: "Explore",
+                description: "Original child",
+              },
             },
           },
         },
@@ -464,7 +467,10 @@ describe("ClaudeAgentSession sub-agent sidechain updates", () => {
         {
           type: "assistant",
           parent_tool_use_id: "task-resumed",
-          message: { model: "claude-opus-5", content: [{ type: "text", text: "resumed output" }] },
+          message: {
+            model: "claude-opus-5",
+            content: [{ type: "text", text: "resumed output" }],
+          },
         },
         {
           type: "system",
@@ -475,7 +481,11 @@ describe("ClaudeAgentSession sub-agent sidechain updates", () => {
         {
           type: "result",
           subtype: "success",
-          usage: { input_tokens: 1, cache_read_input_tokens: 0, output_tokens: 1 },
+          usage: {
+            input_tokens: 1,
+            cache_read_input_tokens: 0,
+            output_tokens: 1,
+          },
           total_cost_usd: 0,
         },
       ]),

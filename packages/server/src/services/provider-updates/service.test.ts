@@ -1,7 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import pino from "pino";
 
-import { ProviderUpdateService } from "./service.js";
+import {
+  buildManagedNpmInstallCommand,
+  describeInstallError,
+  ProviderUpdateService,
+} from "./service.js";
 import { compareVersions, extractVersion, isNewerVersion } from "./version.js";
 import type { ProviderUpdateDescriptor } from "@frogg/protocol/provider-updates";
 
@@ -295,5 +299,49 @@ describe("ProviderUpdateService.update", () => {
     await Promise.all([service.update("claude"), service.update("claude")]);
 
     expect(installer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("managed npm install", () => {
+  it("runs the bundled npm on the daemon's Node into the daemon-owned prefix", () => {
+    expect(
+      buildManagedNpmInstallCommand("@anthropic-ai/claude-code", {
+        npmCli: "/opt/node/lib/node_modules/npm/bin/npm-cli.js",
+        execPath: "/opt/node/bin/node",
+        prefix: "/home/u/.acme/providers",
+      }),
+    ).toEqual({
+      command: "/opt/node/bin/node",
+      args: [
+        "/opt/node/lib/node_modules/npm/bin/npm-cli.js",
+        "install",
+        "--global",
+        "--prefix",
+        "/home/u/.acme/providers",
+        "@anthropic-ai/claude-code@latest",
+      ],
+      prefix: "/home/u/.acme/providers",
+    });
+  });
+
+  it("falls back to npm on PATH, still into the managed prefix, when Node has no npm", () => {
+    const install = buildManagedNpmInstallCommand("pkg", { npmCli: null, prefix: "/p" });
+    expect(install.command).toBe("npm");
+    expect(install.args).toEqual(["install", "--global", "--prefix", "/p", "pkg@latest"]);
+  });
+
+  it("explains a missing npm instead of a bare spawn ENOENT", () => {
+    const error = Object.assign(new Error("spawn npm ENOENT"), { code: "ENOENT" });
+    expect(describeInstallError(error, "npm")).toMatch(/npm was not found/);
+  });
+
+  it("keeps npm's own explanation from stderr", () => {
+    const error = Object.assign(new Error("Command failed: node npm-cli.js install"), {
+      code: 1,
+      stderr: "npm error code EACCES\nnpm error path /usr/lib/node_modules\n",
+    });
+    expect(describeInstallError(error, "/opt/node/bin/node")).toBe(
+      "npm error code EACCES\nnpm error path /usr/lib/node_modules",
+    );
   });
 });

@@ -57,6 +57,8 @@ export interface WorkspaceFilesSessionOptions {
   host: WorkspaceFilesSessionHost;
   downloadTokenStore: DownloadTokenStore;
   froggHome: string;
+  /** Claims a finished upload for this client's drafts before it is confirmed. */
+  claimUpload?: (uploadId: string) => Promise<void>;
   /** Configured worktrees root; exempted from the daemon-home deny. */
   worktreesRoot?: string;
   logger: pino.Logger;
@@ -92,7 +94,10 @@ export class WorkspaceFilesSession {
     this.host = options.host;
     this.downloadTokenStore = options.downloadTokenStore;
     this.logger = options.logger;
-    this.fileUploads = new FileUploadStore({ froggHome: options.froggHome });
+    this.fileUploads = new FileUploadStore({
+      froggHome: options.froggHome,
+      claimUpload: options.claimUpload,
+    });
     this.fileObserver = options.fileObserver ?? workspaceFileObserver;
     this.homeGuard = new DaemonHomeGuard({
       froggHome: options.froggHome,
@@ -108,6 +113,12 @@ export class WorkspaceFilesSession {
    */
   private async assertAccess(cwd: string, ...relativePaths: string[]): Promise<void> {
     await this.homeGuard.assertAccessible(cwd, ...relativePaths);
+    if (this.getRole() === "viewer") await this.assertInsideWorkspace(cwd);
+  }
+
+  /** `assertAccess` for reading one file, which may be a stored chat image. */
+  private async assertReadAccess(cwd: string, relativePath: string): Promise<void> {
+    await this.homeGuard.assertReadable(cwd, relativePath);
     if (this.getRole() === "viewer") await this.assertInsideWorkspace(cwd);
   }
 
@@ -327,7 +338,11 @@ export class WorkspaceFilesSession {
     }
 
     try {
-      await this.assertAccess(cwd, requestedPath);
+      if (mode === "list") {
+        await this.assertAccess(cwd, requestedPath);
+      } else {
+        await this.assertReadAccess(cwd, requestedPath);
+      }
       if (mode === "list") {
         const directory = await listDirectoryEntries({
           root: cwd,
@@ -506,7 +521,7 @@ export class WorkspaceFilesSession {
     );
 
     try {
-      await this.assertAccess(cwd, requestedPath);
+      await this.assertReadAccess(cwd, requestedPath);
       const info = await getDownloadableFileInfo({
         root: cwd,
         relativePath: requestedPath,

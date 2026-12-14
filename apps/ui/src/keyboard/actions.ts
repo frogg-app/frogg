@@ -18,6 +18,7 @@ export type MessageInputKeyboardActionKind =
 
 export type KeyboardActionId =
   | "agent.interrupt"
+  | "agent.find"
   | "agent.new"
   | "host.add"
   | "workspace.tab.menu.open"
@@ -54,6 +55,8 @@ export type KeyboardActionId =
   | "workspace.project.pick"
   | "worktree.new"
   | "workspace.pin"
+  | "workspace.mark-read"
+  | "workspace.mark-unread"
   | "view.toggle.focus"
   | "theme.cycle"
   | "message-input.action";

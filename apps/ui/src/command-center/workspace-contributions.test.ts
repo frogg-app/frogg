@@ -71,6 +71,8 @@ function source(gitActions: GitActions): {
         copyBranchName: "Copy branch name",
         pin: "Pin to top",
         unpin: "Unpin",
+        markAsRead: "Mark as read",
+        markAsUnread: "Mark as unread",
         showSetup: "Show setup",
         labelsGroup: "Labels",
       },
@@ -82,6 +84,8 @@ function source(gitActions: GitActions): {
         isGit: false,
         canPin: false,
         canShowSetup: false,
+        canMarkRead: false,
+        canMarkUnread: false,
       },
       activeTabKind: null,
       activeTabIndex: -1,
@@ -178,6 +182,8 @@ describe("workspace command center contributions", () => {
       isGit: false,
       canPin: false,
       canShowSetup: false,
+      canMarkRead: false,
+      canMarkUnread: false,
     };
 
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
@@ -276,6 +282,33 @@ describe("workspace command center contributions", () => {
         (item) => item.id === "workspace:pin",
       ),
     ).toBe(false);
+  });
+
+  it("offers mark as read or unread only when it applies, dispatching the shortcut action", () => {
+    const neither = source({ primary: null, secondary: [], menu: [] });
+    const neitherIds = buildWorkspaceCommandCenterContributions(neither.value).map(
+      (item) => item.id,
+    );
+    expect(neitherIds).not.toContain("workspace:mark-read");
+    expect(neitherIds).not.toContain("workspace:mark-unread");
+
+    const unread = source({ primary: null, secondary: [], menu: [] });
+    unread.value.capabilities.canMarkRead = true;
+    const markRead = buildWorkspaceCommandCenterContributions(unread.value).find(
+      (item) => item.id === "workspace:mark-read",
+    );
+    expect(markRead?.presentation).toMatchObject({ title: "Mark as read" });
+    markRead?.run();
+    expect(unread.dispatched).toEqual([{ id: "workspace.mark-read", scope: "sidebar" }]);
+
+    const read = source({ primary: null, secondary: [], menu: [] });
+    read.value.capabilities.canMarkUnread = true;
+    const markUnread = buildWorkspaceCommandCenterContributions(read.value).find(
+      (item) => item.id === "workspace:mark-unread",
+    );
+    expect(markUnread?.presentation).toMatchObject({ title: "Mark as unread" });
+    markUnread?.run();
+    expect(read.dispatched).toEqual([{ id: "workspace.mark-unread", scope: "sidebar" }]);
   });
 
   it("lists Show setup only when the workspace has setup to show", () => {

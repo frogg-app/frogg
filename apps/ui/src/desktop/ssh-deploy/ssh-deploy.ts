@@ -1,4 +1,4 @@
-import { DEFAULT_SSH_DAEMON_PORT } from "@frogg/protocol/ssh-transport";
+import { DEFAULT_SSH_DAEMON_PORT } from "@/constants/ssh-daemon-port";
 import { getSessionSshPassword } from "@/desktop/daemon/ssh-session-passwords";
 import { invokeSshDeploy, listenToSshDeploy } from "./ssh-deploy-bridge";
 
@@ -54,16 +54,77 @@ export interface SshDeployProbe {
   homeDir: string;
 }
 
+/**
+ * The daemon package download was refused (401/403, or 404 from a host that
+ * hides private resources). See packages/protocol/src/ssh-deploy/download-auth.ts.
+ */
+export interface SshDeployDownloadAuthFailure {
+  kind: "download-auth";
+  status: number;
+  url: string;
+  origin: string;
+  host: "gitlab" | "github" | "generic";
+  resource: "api" | "bundle" | "checksum";
+  /** The package URL; null while releases were being listed. */
+  bundleUrl: string | null;
+  authSent: boolean;
+  tokenUrl: string | null;
+  scope: string | null;
+  scheme: SshDeployDownloadAuth["scheme"];
+  /** The app can download the package itself and upload it over SSH. */
+  clientTransfer: boolean;
+}
+
+export interface SshDeployDownloadAuth {
+  scheme: "gitlab-token" | "bearer" | "basic";
+  token: string;
+  username?: string;
+}
+
 export type SshDeployEvent =
   | { jobId: string; kind: "log"; text: string; stream: "stdout" | "stderr" }
-  | { jobId: string; kind: "done"; text: string | null }
-  | { jobId: string; kind: "error"; detail: string; cancelled: boolean };
+  | { jobId: string; kind: "done"; text: string | null; listen: string | null }
+  | {
+      jobId: string;
+      kind: "error";
+      detail: string;
+      cancelled: boolean;
+      downloadAuth?: SshDeployDownloadAuthFailure;
+    };
 
 export interface SshDeployStartInput extends SshDeployTarget {
   method: SshDeployMethod;
   version?: string;
   listen?: string;
   bundleUrl?: string;
+  /** Credentials for a private package registry; never logged. */
+  downloadAuth?: SshDeployDownloadAuth;
+  downloadAuthOrigin?: string;
+  /** `client`: this computer downloads the package and uploads it over SSH. */
+  transfer?: "host" | "client";
+}
+
+export function parseDownloadAuthFailure(raw: unknown): SshDeployDownloadAuthFailure | null {
+  if (!isRecord(raw) || raw.kind !== "download-auth") return null;
+  const url = text(raw.url);
+  const origin = text(raw.origin);
+  if (!url || !origin || typeof raw.status !== "number") return null;
+  const host = raw.host === "gitlab" || raw.host === "github" ? raw.host : "generic";
+  const scheme = raw.scheme === "gitlab-token" || raw.scheme === "basic" ? raw.scheme : "bearer";
+  return {
+    kind: "download-auth",
+    status: raw.status,
+    url,
+    origin,
+    host,
+    resource: raw.resource === "api" || raw.resource === "checksum" ? raw.resource : "bundle",
+    bundleUrl: text(raw.bundleUrl) || null,
+    authSent: flag(raw.authSent),
+    tokenUrl: text(raw.tokenUrl) || null,
+    scope: text(raw.scope) || null,
+    scheme,
+    clientTransfer: flag(raw.clientTransfer),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -109,14 +170,22 @@ export function parseSshDeployEvent(raw: unknown): SshDeployEvent | null {
         stream: raw.stream === "stderr" ? "stderr" : "stdout",
       };
     case "done":
-      return { jobId, kind: "done", text: text(raw.text) || null };
-    case "error":
+      return {
+        jobId,
+        kind: "done",
+        text: text(raw.text) || null,
+        listen: text(raw.listen) || null,
+      };
+    case "error": {
+      const downloadAuth = parseDownloadAuthFailure(raw.failure);
       return {
         jobId,
         kind: "error",
         detail: text(raw.detail) || "Unknown error",
         cancelled: flag(raw.cancelled),
+        ...(downloadAuth ? { downloadAuth } : {}),
       };
+    }
     default:
       return null;
   }
@@ -262,20 +331,28 @@ export async function fetchSshDeployPairCode(target: SshDeployTarget): Promise<S
  * Starts a deploy job and settles when it finishes: resolves on `done`,
  * rejects with the job's detail on `error`. Aborting cancels the remote job.
  */
+/** `listen`: where the installer verified the daemon, when it said. */
+export interface SshDeployJobResult {
+  listen: string | null;
+}
+
 export async function runSshDeployJob(
   input: SshDeployStartInput,
   options: { onLog?: (text: string) => void; signal?: AbortSignal } = {},
-): Promise<void> {
+): Promise<SshDeployJobResult> {
   let jobId: string | null = null;
   const pending: SshDeployEvent[] = [];
-  let settle: { resolve: () => void; reject: (error: Error) => void } | null = null;
-  const finished = new Promise<void>((resolve, reject) => {
+  let settle: {
+    resolve: (result: SshDeployJobResult) => void;
+    reject: (error: Error) => void;
+  } | null = null;
+  const finished = new Promise<SshDeployJobResult>((resolve, reject) => {
     settle = { resolve, reject };
   });
   const handle = (event: SshDeployEvent) => {
     if (event.kind === "log") options.onLog?.(event.text);
-    else if (event.kind === "done") settle?.resolve();
-    else settle?.reject(new SshDeployJobError(event.detail, event.cancelled));
+    else if (event.kind === "done") settle?.resolve({ listen: event.listen });
+    else settle?.reject(new SshDeployJobError(event.detail, event.cancelled, event.downloadAuth));
   };
   const unlisten = await listenToSshDeployEvents((event) => {
     if (jobId === null) pending.push(event);
@@ -290,7 +367,7 @@ export async function runSshDeployJob(
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
     for (const event of pending.splice(0)) if (event.jobId === jobId) handle(event);
-    await finished;
+    return await finished;
   } finally {
     options.signal?.removeEventListener("abort", abort);
     unlisten();
@@ -301,6 +378,7 @@ export class SshDeployJobError extends Error {
   constructor(
     message: string,
     readonly cancelled: boolean,
+    readonly downloadAuth?: SshDeployDownloadAuthFailure,
   ) {
     super(message);
     this.name = "SshDeployJobError";

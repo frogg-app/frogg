@@ -14,6 +14,7 @@ import {
   type NavigateToWorkspaceDeps,
   type NavigateToWorkspaceInput,
 } from "./navigation";
+import { useSidebarSectionStore } from "@/stores/sidebar-section-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/utils/host-route-browser";
@@ -40,6 +41,11 @@ function navigateDeps(): NavigateToWorkspaceDeps {
     isWorkspaceLayoutHydrated: () => useWorkspaceLayoutStore.persist.hasHydrated(),
     openTab: (input) => useWorkspaceLayoutStore.getState().openTab(input),
     rememberLastWorkspace: (selection) => lastWorkspaceSelectionStore.remember(selection),
+    showSidebarSection: (section) => {
+      if (useSidebarSectionStore.getState().section !== section) {
+        useSidebarSectionStore.getState().setSection(section);
+      }
+    },
     navigateToRoute: (route) => {
       navigateToHostWorkspaceRoute(route);
       stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit();

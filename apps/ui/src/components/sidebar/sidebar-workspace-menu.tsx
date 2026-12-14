@@ -11,6 +11,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   Archive,
   CircleCheck,
+  CircleDot,
   Copy,
   Eye,
   EyeOff,
@@ -20,14 +21,19 @@ import {
   Pin,
   PinOff,
   Tag,
+  Trash2,
 } from "lucide-react-native";
+import * as Clipboard from "expo-clipboard";
 import { isWeb } from "@/constants/platform";
+import { useToast } from "@/contexts/toast-context";
+import { useWorkspaceSoleSessionId } from "@/hooks/use-workspace-sole-session-id";
 import { useSidebarHiddenStore } from "@/stores/sidebar-hidden-store";
 import { useSidebarHideToggles } from "@/stores/sidebar-hidden-store/use-hide-toggles";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
 import type { Theme } from "@/styles/theme";
+import { useWorkspaceDelete } from "@/workspace/use-workspace-delete";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   DropdownMenu,
@@ -65,12 +71,14 @@ const ThemedCopy = withUnistyles(Copy);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
+const ThemedCircleDot = withUnistyles(CircleDot);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
 const ThemedHash = withUnistyles(Hash);
 const ThemedEye = withUnistyles(Eye);
 const ThemedEyeOff = withUnistyles(EyeOff);
+const ThemedTrash = withUnistyles(Trash2);
 const hideLeadingIcon = <ThemedEyeOff size={14} uniProps={foregroundMutedColorMapping} />;
 const unhideLeadingIcon = <ThemedEye size={14} uniProps={foregroundMutedColorMapping} />;
 
@@ -80,7 +88,11 @@ const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColor
 const markAsReadLeadingIcon = (
   <ThemedCircleCheck size={14} uniProps={foregroundMutedColorMapping} />
 );
+const markAsUnreadLeadingIcon = (
+  <ThemedCircleDot size={14} uniProps={foregroundMutedColorMapping} />
+);
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
+const deleteLeadingIcon = <ThemedTrash size={14} uniProps={foregroundMutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
 
@@ -102,6 +114,7 @@ export interface SidebarWorkspaceMenuProps {
   onCopyBranchName?: () => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
+  onMarkAsUnread?: () => void;
   onArchive: () => void;
   archiveLabel?: string;
   archiveStatus?: "idle" | "pending" | "success";
@@ -140,6 +153,39 @@ function WorkspaceMenuItem({
   return <DropdownMenuItem {...props}>{children}</DropdownMenuItem>;
 }
 
+/**
+ * Delete mirrors Archive's placement and availability: wherever Archive is offered, Delete
+ * sits under it. It is mounted only while the menu is open, which is when it asks the daemon
+ * what the delete would remove.
+ */
+function WorkspaceDeleteMenuItem({
+  surface,
+  workspaceKey,
+  serverId,
+  workspaceId,
+}: {
+  surface: MenuSurface;
+  workspaceKey: string;
+  serverId: string;
+  workspaceId: string;
+}) {
+  const { t } = useTranslation();
+  const controller = useWorkspaceDelete({ serverId, workspaceId });
+  if (!controller) return null;
+  return (
+    <WorkspaceMenuItem
+      surface={surface}
+      testID={`sidebar-workspace-menu-delete-${workspaceKey}`}
+      leading={deleteLeadingIcon}
+      disabled={controller.disabled}
+      description={controller.reason ?? undefined}
+      onSelect={controller.onDelete}
+    >
+      {t("sidebar.workspace.actions.delete")}
+    </WorkspaceMenuItem>
+  );
+}
+
 function SidebarWorkspaceMenuItems({
   surface,
   workspaceKey,
@@ -149,6 +195,7 @@ function SidebarWorkspaceMenuItems({
   onCopyBranchName,
   onRename,
   onMarkAsRead,
+  onMarkAsUnread,
   onArchive,
   archiveLabel,
   archiveStatus,
@@ -173,6 +220,13 @@ function SidebarWorkspaceMenuItems({
     () => toggleWorkspace(workspaceKey),
     [toggleWorkspace, workspaceKey],
   );
+  const toast = useToast();
+  const soleSessionId = useWorkspaceSoleSessionId(serverId, workspaceId);
+  const handleCopySoleSessionId = useCallback(() => {
+    if (!soleSessionId) return;
+    void Clipboard.setStringAsync(soleSessionId);
+    toast.copied(t("sidebar.workspace.toasts.sessionIdCopied"));
+  }, [soleSessionId, t, toast]);
 
   return (
     <>
@@ -182,6 +236,16 @@ function SidebarWorkspaceMenuItems({
           testID={`sidebar-workspace-menu-copy-session-id-${workspaceKey}`}
           leading={sessionIdLeadingIcon}
           onSelect={onCopySessionId}
+        >
+          {t("sidebar.workspace.actions.copyWorkspaceId")}
+        </WorkspaceMenuItem>
+      ) : null}
+      {onCopySessionId && soleSessionId ? (
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={`sidebar-workspace-menu-copy-agent-session-id-${workspaceKey}`}
+          leading={sessionIdLeadingIcon}
+          onSelect={handleCopySoleSessionId}
         >
           {t("sidebar.workspace.actions.copySessionId")}
         </WorkspaceMenuItem>
@@ -213,7 +277,17 @@ function SidebarWorkspaceMenuItems({
           leading={markAsReadLeadingIcon}
           onSelect={onMarkAsRead}
         >
-          Mark as read
+          {t("sidebar.workspace.actions.markAsRead")}
+        </WorkspaceMenuItem>
+      ) : null}
+      {onMarkAsUnread ? (
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={`sidebar-workspace-menu-mark-as-unread-${workspaceKey}`}
+          leading={markAsUnreadLeadingIcon}
+          onSelect={onMarkAsUnread}
+        >
+          {t("sidebar.workspace.actions.markAsUnread")}
         </WorkspaceMenuItem>
       ) : null}
       {onTogglePin ? (
@@ -261,6 +335,14 @@ function SidebarWorkspaceMenuItems({
           {archiveLabel ?? t("sidebar.workspace.actions.archive")}
         </WorkspaceMenuItem>
       ) : null}
+      {onArchive && serverId && workspaceId ? (
+        <WorkspaceDeleteMenuItem
+          surface={surface}
+          workspaceKey={workspaceKey}
+          serverId={serverId}
+          workspaceId={workspaceId}
+        />
+      ) : null}
     </>
   );
 }
@@ -274,6 +356,7 @@ export function SidebarWorkspaceMenu({
   onCopyBranchName,
   onRename,
   onMarkAsRead,
+  onMarkAsUnread,
   onArchive,
   archiveLabel,
   archiveStatus,
@@ -319,6 +402,7 @@ export function SidebarWorkspaceMenu({
           onCopyBranchName={onCopyBranchName}
           onRename={onRename}
           onMarkAsRead={onMarkAsRead}
+          onMarkAsUnread={onMarkAsUnread}
           onArchive={onArchive}
           archiveLabel={archiveLabel}
           archiveStatus={archiveStatus}
@@ -351,6 +435,7 @@ export function SidebarWorkspaceContextMenu({
   onCopyBranchName,
   onRename,
   onMarkAsRead,
+  onMarkAsUnread,
   onArchive,
   archiveLabel,
   archiveStatus,
@@ -430,6 +515,7 @@ export function SidebarWorkspaceContextMenu({
           onCopyBranchName={onCopyBranchName}
           onRename={onRename}
           onMarkAsRead={onMarkAsRead}
+          onMarkAsUnread={onMarkAsUnread}
           onArchive={onArchive}
           archiveLabel={archiveLabel}
           archiveStatus={archiveStatus}

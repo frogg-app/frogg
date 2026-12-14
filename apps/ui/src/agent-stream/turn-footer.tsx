@@ -20,6 +20,7 @@ import type { TurnFooterHost } from "./layout";
 import { AssistantForkMenu } from "@/components/assistant-fork-menu";
 import { SyncedLoader } from "@/components/synced-loader";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useRegisterForkTurn } from "./fork-turn-registry";
 
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -147,8 +148,13 @@ function RunningTurnFooter({
   inFlightTurnStartedAt: Date | null;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
+  const forkTurnDataSet = useRegisterForkTurn(onForkInFlightTurn);
   return (
-    <View style={stylesheet.turnFooterSlot} testID="turn-working-indicator">
+    <View
+      style={stylesheet.turnFooterSlot}
+      testID="turn-working-indicator"
+      dataSet={forkTurnDataSet}
+    >
       <WorkingIndicator
         inFlightTurnStartedAt={inFlightTurnStartedAt}
         onForkInFlightTurn={onForkInFlightTurn}
@@ -195,8 +201,11 @@ function CompletedTurnFooter({
     },
     [boundary, onForkAssistantTurn],
   );
+  const forkTurnDataSet = useRegisterForkTurn(
+    boundary && onForkAssistantTurn ? handleFork : undefined,
+  );
   return (
-    <View style={stylesheet.turnFooterSlot}>
+    <View style={stylesheet.turnFooterSlot} dataSet={forkTurnDataSet}>
       <AssistantTurnFooter
         getContent={getContent}
         completedAt={timing?.completedAt}

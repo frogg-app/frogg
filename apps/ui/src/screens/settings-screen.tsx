@@ -2,7 +2,10 @@ import { isDev } from "@/constants/platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import { ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import {
+  EditingTextInput as TextInput,
+  type EditingTextInputHandle,
+} from "@/components/ui/text-input";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -16,8 +19,10 @@ import { SettingsSection } from "@/screens/settings/settings-section";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import {
   useAppSettings,
+  parseSessionReadDelaySeconds,
   parseTerminalScrollbackLines,
   type AppSettings,
+  type SessionReadMode,
   type SendBehavior,
   type ServiceUrlBehavior,
 } from "@/hooks/use-settings";
@@ -39,6 +44,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { DesktopDownloadsSection } from "@/desktop/components/desktop-downloads-section";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
+import { brand } from "@frogg/branding";
 import { CompanionSection } from "@/screens/settings/companion-section";
 import { VoiceAlertsSection } from "@/screens/settings/voice-alerts-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
@@ -65,6 +71,7 @@ import {
   HostProvidersPage,
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
+import { HostResourcesPage } from "@/screens/settings/host-resources-section";
 import { HostSkillsSection } from "@/screens/settings/skills-section";
 import { HostWebClientSection } from "@/screens/settings/host-web-client-section";
 import { HostDeveloperPage } from "@/screens/settings/developer/host-developer-page";
@@ -122,6 +129,8 @@ function renderHostSettingsContent(
       return <HostWebClientSection serverId={view.serverId} />;
     case "developer":
       return <HostDeveloperPage serverId={view.serverId} />;
+    case "resources":
+      return <HostResourcesPage serverId={view.serverId} />;
     case "host":
       return <HostSettingsPage serverId={view.serverId} onHostRemoved={onHostRemoved} />;
   }
@@ -403,8 +412,38 @@ function GeneralSection({
           />
         </View>
         <ShowHiddenFoldersRow />
+        <ArchiveWithLastSessionRow />
+        <SessionReadRows />
       </View>
     </SettingsSection>
+  );
+}
+
+function ArchiveWithLastSessionRow() {
+  const { t } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
+  const handleChange = useCallback(
+    (archiveWorkspaceWithLastSession: boolean) =>
+      void updateSettings({ archiveWorkspaceWithLastSession }),
+    [updateSettings],
+  );
+  return (
+    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>
+          {t("settings.general.archiveWithLastSession.label")}
+        </Text>
+        <Text style={settingsStyles.rowHint}>
+          {t("settings.general.archiveWithLastSession.description")}
+        </Text>
+      </View>
+      <Switch
+        value={settings.archiveWorkspaceWithLastSession}
+        onValueChange={handleChange}
+        accessibilityLabel={t("settings.general.archiveWithLastSession.label")}
+        testID="archive-workspace-with-last-session-toggle"
+      />
+    </View>
   );
 }
 
@@ -430,6 +469,128 @@ function ShowHiddenFoldersRow() {
         testID="show-hidden-folders-toggle"
       />
     </View>
+  );
+}
+
+const SESSION_READ_MODE_VALUES: readonly SessionReadMode[] = ["automatic", "manual"];
+
+function SessionReadModeMenuItem({
+  value,
+  label,
+  selected,
+  onChange,
+}: {
+  value: SessionReadMode;
+  label: string;
+  selected: boolean;
+  onChange: (value: SessionReadMode) => void;
+}) {
+  const handleSelect = useCallback(() => {
+    onChange(value);
+  }, [onChange, value]);
+  return (
+    <DropdownMenuItem selected={selected} onSelect={handleSelect}>
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+/**
+ * When a "ready to review" session counts as read: after it has stayed in view for a delay, or
+ * only when the user marks it read. The delay row is only shown in automatic mode.
+ */
+function SessionReadRows() {
+  const { t } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
+  // The field is uncontrolled, so what it shows is written back explicitly: digits only while
+  // typing, and the stored value once committed (an out-of-range entry shows what was saved).
+  const delayInputRef = useRef<EditingTextInputHandle>(null);
+  const delayTextRef = useRef(String(settings.sessionReadDelaySeconds));
+  const showDelay = useCallback((text: string) => {
+    delayTextRef.current = text;
+    if (delayInputRef.current && delayInputRef.current.getText() !== text) {
+      delayInputRef.current.replaceText(text);
+    }
+  }, []);
+  useEffect(() => {
+    showDelay(String(settings.sessionReadDelaySeconds));
+  }, [settings.sessionReadDelaySeconds, showDelay]);
+  const handleModeChange = useCallback(
+    (sessionReadMode: SessionReadMode) => void updateSettings({ sessionReadMode }),
+    [updateSettings],
+  );
+  const handleDelayChangeText = useCallback(
+    (value: string) => {
+      showDelay(value.replace(/[^\d]/g, ""));
+    },
+    [showDelay],
+  );
+  const commitDelay = useCallback(() => {
+    const nextValue =
+      parseSessionReadDelaySeconds(delayTextRef.current) ?? settings.sessionReadDelaySeconds;
+    showDelay(String(nextValue));
+    if (nextValue !== settings.sessionReadDelaySeconds) {
+      void updateSettings({ sessionReadDelaySeconds: nextValue });
+    }
+  }, [settings.sessionReadDelaySeconds, showDelay, updateSettings]);
+  const modeLabel = t(`settings.general.sessionRead.${settings.sessionReadMode}`);
+  return (
+    <>
+      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+        <View style={settingsStyles.rowContent}>
+          <Text style={settingsStyles.rowTitle}>{t("settings.general.sessionRead.label")}</Text>
+          <Text style={settingsStyles.rowHint}>
+            {t("settings.general.sessionRead.description")}
+          </Text>
+        </View>
+        <DropdownMenu>
+          <DropdownTrigger
+            accessibilityRole="button"
+            accessibilityLabel={`${t("settings.general.sessionRead.label")}: ${modeLabel}`}
+            style={themeTriggerStyle}
+            testID="session-read-mode-trigger"
+          >
+            <Text style={styles.themeTriggerText}>{modeLabel}</Text>
+          </DropdownTrigger>
+          <DropdownMenuContent side="bottom" align="end" width={200}>
+            {SESSION_READ_MODE_VALUES.map((value) => (
+              <SessionReadModeMenuItem
+                key={value}
+                value={value}
+                label={t(`settings.general.sessionRead.${value}`)}
+                selected={settings.sessionReadMode === value}
+                onChange={handleModeChange}
+              />
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </View>
+      {settings.sessionReadMode === "automatic" ? (
+        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+          <View style={settingsStyles.rowContent}>
+            <Text style={settingsStyles.rowTitle}>
+              {t("settings.general.sessionReadDelay.label")}
+            </Text>
+            <Text style={settingsStyles.rowHint}>
+              {t("settings.general.sessionReadDelay.description")}
+            </Text>
+          </View>
+          <TextInput
+            ref={delayInputRef}
+            initialValue={delayTextRef.current}
+            onChangeText={handleDelayChangeText}
+            onBlur={commitDelay}
+            onSubmitEditing={commitDelay}
+            keyboardType="number-pad"
+            inputMode="numeric"
+            selectTextOnFocus
+            style={styles.terminalScrollbackInput}
+            accessibilityLabel={t("settings.general.sessionReadDelay.accessibilityLabel")}
+            testID="session-read-delay-input"
+          />
+        </View>
+      ) : null}
+    </>
   );
 }
 
@@ -777,7 +938,7 @@ export default function SettingsScreen({ view, openAddHostIntent = null }: Setti
                 handleTerminalScrollbackLinesChange={handleTerminalScrollbackLinesChange}
               />
               <VoiceAlertsSection />
-              <CompanionSection />
+              {brand.companion.enabled ? <CompanionSection /> : null}
               {isDesktopApp ? (
                 <>
                   <DesktopDownloadsSection />

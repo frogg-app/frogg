@@ -10,9 +10,15 @@ import { addSendOptions, runSendCommand } from "./send.js";
 import { addInspectOptions, runInspectCommand } from "./inspect.js";
 import { addWaitOptions, runWaitCommand } from "./wait.js";
 import { addAttachOptions, runAttachCommand } from "./attach.js";
-import { addReloadOptions, runReloadCommand } from "./reload.js";
+import {
+  addReloadOptions,
+  runReloadCommand,
+  type AgentReloadResult,
+  type AgentReloadWhenIdleRow,
+} from "./reload.js";
 import { runUpdateCommand } from "./update.js";
 import { runDetachCommand } from "./detach.js";
+import { createAgentWorktreeCommand } from "./worktree.js";
 import { withOutput } from "../../output/index.js";
 import {
   addDaemonHostOption,
@@ -69,7 +75,7 @@ export function createAgentCommand(): Command {
   );
 
   addJsonAndDaemonHostOptions(addReloadOptions(agent.command("reload"))).action(
-    withOutput(runReloadCommand),
+    withOutput<AgentReloadResult | AgentReloadWhenIdleRow, [string | undefined]>(runReloadCommand),
   );
 
   addJsonAndDaemonHostOptions(
@@ -93,6 +99,8 @@ export function createAgentCommand(): Command {
         [],
       ),
   ).action(withOutput(runUpdateCommand));
+
+  agent.addCommand(createAgentWorktreeCommand());
 
   return agent;
 }

@@ -6,6 +6,7 @@ import { runStatusCommand } from "./status.js";
 import { runExecutionStatusCommand } from "./execution-status.js";
 import { runStopCommand } from "./stop.js";
 import { runRestartCommand } from "./restart.js";
+import { runMigrateCommand } from "./migrate.js";
 import { runSetPasswordCommand } from "./set-password.js";
 import { runClaimModeCommand } from "./claim-mode.js";
 import { runTrustLanCommand } from "./trust-lan.js";
@@ -16,7 +17,11 @@ import { runAuthClaimCommand } from "./auth-claim.js";
 import { selfUpdateCommand } from "./self-update/command.js";
 import { runInstallServiceCommand, runUninstallServiceCommand } from "./service/command.js";
 import { withOutput } from "../../output/index.js";
-import { addJsonAndDaemonHostOptions, addJsonOption } from "../../utils/command-options.js";
+import {
+  addJsonAndDaemonHostOptions,
+  addJsonOption,
+  collectMultiple,
+} from "../../utils/command-options.js";
 
 function resolveHostnamesOption(hostnames: unknown, allowedHosts: unknown): string | undefined {
   if (typeof hostnames === "string") return hostnames;
@@ -40,8 +45,11 @@ export function addDaemonLifecycleCommands(program: Command): Command {
   )
     .option("--home <path>", `${brand.name} home directory (default: ~/${brand.homeDir})`)
     .action(withOutput(runConfigFormatCommand));
-  // Renamed from `self-update`: there is nothing else it could update.
-  program.addCommand(selfUpdateCommand().name("update"));
+  // Renamed from `self-update`: there is nothing else it could update. Absent when the brand
+  // ships without updates.
+  if (brand.distribution.updateMode !== "disabled") {
+    program.addCommand(selfUpdateCommand().name("update"));
+  }
 
   addJsonAndDaemonHostOptions(
     program.command("reload").description("Reload config.json without restarting the daemon"),
@@ -64,6 +72,44 @@ export function addDaemonLifecycleCommands(program: Command): Command {
     .option("--all", "Also stop independent execution and all of its agents")
     .option("--kill-timeout <seconds>", "Wait after SIGKILL before failing (default: 3)")
     .action(withOutput(runStopCommand));
+
+  const otherChannel = brand.channel === "beta" ? "stable" : "beta";
+  addJsonOption(
+    program
+      .command("migrate")
+      .description(
+        `Move sessions, workspaces, projects and worktrees from the ${otherChannel} channel into this one`,
+      ),
+  )
+    .option("--from <channel>", `The channel to import from (${otherChannel})`)
+    .option(
+      "--project <name|id>",
+      "Move this project's workspaces (repeatable)",
+      collectMultiple,
+      [],
+    )
+    .option("--unit <id>", "Move this unit from the plan (repeatable)", collectMultiple, [])
+    .option(
+      "--attach <workspace=project>",
+      "Move a workspace whose project is gone into this destination project (repeatable)",
+      collectMultiple,
+      [],
+    )
+    .option(
+      "--leave-behind <workspace>",
+      "Keep a workspace whose project is gone in the source (repeatable)",
+      collectMultiple,
+      [],
+    )
+    .option("--chats", "Move the standalone chats")
+    .option("--all", "Move everything")
+    .option("--yes", "Run the migration; without it only the plan is shown")
+    .option(
+      "--accept-older",
+      "Import into a build that may be older than the one that wrote the sessions",
+    )
+    .option("--recover", "Finish or undo a migration that was interrupted")
+    .action(runMigrateCommand);
 
   addJsonOption(program.command("restart").description("Restart the local daemon"))
     .option("--home <path>", `${brand.name} home directory (default: ~/${brand.homeDir})`)

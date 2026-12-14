@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { AlertTriangle, CheckCircle2, Info } from "lucide-react-native";
+import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react-native";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import type { Theme } from "@/styles/theme";
 import {
@@ -157,6 +157,7 @@ export function ToastViewport({
   placement?: ToastViewportPlacement;
 }) {
   const { theme } = useUnistyles();
+  const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const isMobile = useIsCompactFormFactor();
   const opacity = useRef(new Animated.Value(0)).current;
@@ -317,6 +318,18 @@ export function ToastViewport({
           </View>
         )}
         {toast.action ? <ToastActionButton action={toast.action} onDone={animateOut} /> : null}
+        {toast.variant === "error" ? (
+          <Pressable
+            testID="app-toast-dismiss"
+            accessibilityRole="button"
+            accessibilityLabel={t("common.actions.dismiss")}
+            hitSlop={8}
+            style={styles.dismissSlot}
+            onPress={animateOut}
+          >
+            <X size={16} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
       </Animated.View>
     </View>
   );
@@ -375,6 +388,13 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+  },
+  dismissSlot: {
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
   },
   actionLabel: {

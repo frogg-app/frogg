@@ -11,7 +11,7 @@ import { isInsideSystemdUnit } from "../service/state.js";
 /**
  * How the daemon gets restarted after `current` is flipped. The installer
  * registers a systemd user unit on Linux or a launchd agent on macOS; a
- * `FROGG_NO_SERVICE=1` install, Windows, or a hand-started daemon falls back to
+ * `<PREFIX>_NO_SERVICE=1` install, Windows, or a hand-started daemon falls back to
  * the CLI's own stop/start through the pid-lock contract.
  */
 export const SYSTEMD_UNIT = brand.serviceName;
@@ -61,11 +61,17 @@ function listenPort(listen: string | null | undefined): string | null {
  * `force` (a foreign daemon was seen on our port) still spares a legacy
  * service whose configured port is known to differ: it cannot be the holder.
  */
+const LISTEN_PREFIXES = Array.from(new Set(["FDE", "FROGG", brand.envPrefix]))
+  .map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
+const UNIT_LISTEN = new RegExp(`\\b(?:${LISTEN_PREFIXES})_LISTEN=("?)([^"\\s<]+)\\1`);
+const PLIST_LISTEN = new RegExp(
+  `<key>(?:${LISTEN_PREFIXES})_LISTEN</key>\\s*<string>([^<]+)</string>`,
+);
+
 function legacyServiceConflicts(contents: string, ourPort: string | null, force: boolean): boolean {
-  const configured = /\b(?:FDE|FROGG)_LISTEN=("?)([^"\s<]+)\1/.exec(contents)?.[2] ?? null;
-  const theirPort =
-    listenPort(configured) ??
-    listenPort(/<key>(?:FDE|FROGG)_LISTEN<\/key>\s*<string>([^<]+)<\/string>/.exec(contents)?.[1]);
+  const configured = UNIT_LISTEN.exec(contents)?.[2] ?? null;
+  const theirPort = listenPort(configured) ?? listenPort(PLIST_LISTEN.exec(contents)?.[1]);
   if (force) return theirPort === null || ourPort === null || theirPort === ourPort;
   return ourPort !== null && theirPort === ourPort;
 }
@@ -315,13 +321,34 @@ export function createUnmanagedServiceManager(options: UnmanagedServiceOptions):
  * True when the service definition at `filePath` launches `<installDir>/current`.
  * A unit that belongs to another install (a developer's real daemon while a
  * scratch install is under test) must never be restarted on its behalf.
+ *
+ * Before its fix, `resolveCliCommand` (service/install.ts) had a second way to
+ * spell that launch: whenever it decided (wrongly — see that function's own
+ * comment) that this install had no rolling `current/bin/<cli>` launcher, it
+ * invoked the Node runtime directly against
+ * `current/daemon/apps/cli/dist/index.js` instead — the very script the
+ * launcher itself execs (see `scripts/release/build-daemon-bundle.mjs`), just
+ * spelled out without it. That bug is fixed, but a unit an old build already
+ * wrote this way is still this install's own daemon, so it is still
+ * recognized here for the installs that already have one on disk.
  */
 export function serviceFileTargetsInstall(filePath: string, installDir: string): boolean {
   try {
     const content = readFileSync(filePath, "utf8");
     const launcher = path.join(installDir, "current", "bin", brand.cliName);
+    const directEntry = path.join(
+      installDir,
+      "current",
+      "daemon",
+      "apps",
+      "cli",
+      "dist",
+      "index.js",
+    );
     return (
-      content.includes(launcher) || content.includes(`${brand.envPrefix}_INSTALL_DIR=${installDir}`)
+      content.includes(launcher) ||
+      content.includes(directEntry) ||
+      content.includes(`${brand.envPrefix}_INSTALL_DIR=${installDir}`)
     );
   } catch {
     return false;
@@ -344,27 +371,32 @@ export function detectServiceManager(options: UnmanagedServiceOptions): ServiceM
   return createUnmanagedServiceManager(options);
 }
 
-const SUPERVISOR_ENV_KEYS = [
-  "FROGG_EXECUTION_SERVICE",
-  ...["HOME", "INSTALL_DIR", "RELEASE_BASE", "RELEASES_API", "GITHUB_TOKEN"].map(
-    (key) => `${brand.envPrefix}_${key}`,
-  ),
-  "PATH",
+const SUPERVISOR_BRAND_ENV_SUFFIXES = [
+  "EXECUTION_SERVICE",
   "HOME",
-  "USERPROFILE",
-  "LOCALAPPDATA",
-  "XDG_CONFIG_HOME",
-  "XDG_RUNTIME_DIR",
-  "DBUS_SESSION_BUS_ADDRESS",
-  "FROGG_HOME",
-  "FROGG_LISTEN",
-  "FROGG_WEB_UI_ENABLED",
-  "FROGG_INSTALL_DIR",
-  "FROGG_HOME",
-  "FROGG_RELEASE_BASE",
-  "FROGG_RELEASES_API",
-  "FROGG_GITHUB_TOKEN",
+  "LISTEN",
+  "WEB_UI_ENABLED",
+  "INSTALL_DIR",
+  "RELEASE_BASE",
+  "RELEASES_API",
+  "GITHUB_TOKEN",
 ];
+
+// The supervisor reads these through `brandEnv`, so they pass under the brand's own prefix. The
+// upstream `FROGG_*` names only matter to a brand that still accepts them.
+const SUPERVISOR_ENV_KEYS = Array.from(
+  new Set([
+    ...SUPERVISOR_BRAND_ENV_SUFFIXES.map((suffix) => `${brand.envPrefix}_${suffix}`),
+    ...(brand.legacyFrogg ? SUPERVISOR_BRAND_ENV_SUFFIXES.map((suffix) => `FROGG_${suffix}`) : []),
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+  ]),
+);
 
 /**
  * Starts the apply step in a process that outlives the daemon. Inside the

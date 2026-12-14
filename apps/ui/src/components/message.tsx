@@ -1,4 +1,5 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SessionLinkedText } from "@/session-links/session-linked-text";
 import { TaskListRow } from "@/components/task-list-row";
 import {
   View,
@@ -62,6 +63,13 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "reac
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { MarkdownRenderer, type MarkdownStyles } from "@/components/markdown/renderer";
+import {
+  hasQuoteLines,
+  QUOTE_BAR_WIDTH,
+  QUOTE_BLOCK_GAP,
+  QUOTE_TEXT_GAP,
+  splitQuoteSegments,
+} from "@/composer/quote/text";
 import type { TaskActivity, TodoEntry, UserMessageImageAttachment } from "@/types/stream";
 import type { AgentAttachment } from "@frogg/protocol/messages";
 import type { ToolCallDetail } from "@frogg/protocol/agent-types";
@@ -87,6 +95,7 @@ import { setAssistantMarkdownBlockHeight } from "@/utils/assistant-message-heigh
 import { isRenderProfileEnabled } from "@/utils/render-profiler";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { PlanCard } from "./plan-card";
+import { PeerMessageCard } from "./peer-message-card";
 import { useToolCallSheet } from "./tool-call-sheet";
 import { ToolCallDetailsContent } from "./tool-call-details";
 import {
@@ -108,12 +117,14 @@ import {
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { DaemonClient } from "@frogg/client/internal/daemon-client";
 import { isWeb, isNative } from "@/constants/platform";
-import type { AgentCapabilityFlags } from "@frogg/protocol/agent-types";
+import type { AgentCapabilityFlags, UserMessageImage } from "@frogg/protocol/agent-types";
 import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
+import { FailedMessageActions } from "@/components/rewind/failed-message-actions";
 import { useRewindAgentMutation } from "@/components/rewind/use-rewind-agent-mutation";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { AssistantCleanCutButton } from "@/components/assistant-clean-cut-button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { withoutChatHistoryTextAttachments } from "@/attachments/chat-history";
 import {
   markdownCopyDataSet,
   markdownCopyOrderedListDataSet,
@@ -130,6 +141,8 @@ interface UserMessageProps {
   messageId?: string;
   message: string;
   images?: UserMessageImageAttachment[];
+  /** Daemon-stored images, shown when this client has no local copy (history, other devices). */
+  storedImages?: UserMessageImage[];
   attachments?: AgentAttachment[];
   timestamp: number;
   capabilities?: AgentCapabilityFlags;
@@ -138,6 +151,14 @@ interface UserMessageProps {
   isLastInGroup?: boolean;
   isPending?: boolean;
   disableOuterSpacing?: boolean;
+  /**
+   * Set when this prompt's turn failed without a reply. Swaps the rewind menu for inline
+   * retry/remove. Remove only appears when the provider never recorded the prompt; a
+   * recorded prompt can only be retried, by rewinding, while the failure is trailing.
+   */
+  failedTurn?: { unrecorded: boolean; retractable: boolean };
+  /** A turn is running; rewinding or retrying now would race it. */
+  turnActive?: boolean;
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -184,14 +205,18 @@ const ThemedTriangleAlertIcon = withUnistyles(TriangleAlertIcon);
 const ThemedChevronRightIcon = withUnistyles(ChevronRight);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
-const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
+const foregroundColorMapping = (theme: Theme) => ({
+  color: theme.colors.foreground,
+});
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
 const mutedForegroundColorMapping = (theme: Theme) => ({
   color: theme.colors.mutedForeground,
 });
-const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
+const destructiveColorMapping = (theme: Theme) => ({
+  color: theme.colors.destructive,
+});
 const WEB_TOOLCALL_SHIMMER_KEYFRAME_CSS = `
   @keyframes ${WEB_TOOLCALL_SHIMMER_ANIMATION_NAME} {
     0% {
@@ -335,6 +360,30 @@ function shouldStopDetailWheelPropagation(detailRoot: HTMLElement, event: WheelE
   return canScrollHorizontally;
 }
 
+/** Shown under an optimistic user message until the daemon acknowledges it. */
+function UserMessageSending() {
+  const { t } = useTranslation();
+  const pulse = useSharedValue(0.35);
+  useEffect(() => {
+    pulse.value = withRepeat(
+      withTiming(1, { duration: 520, easing: Easing.inOut(Easing.quad) }),
+      -1,
+      true,
+    );
+    return () => cancelAnimation(pulse);
+  }, [pulse]);
+  const dotStyle = useAnimatedStyle(() => ({
+    opacity: pulse.value,
+    transform: [{ scale: 0.7 + pulse.value * 0.3 }],
+  }));
+  return (
+    <View style={userMessageStylesheet.sendingRow} testID="user-message-sending">
+      <Animated.View style={[userMessageStylesheet.sendingDot, dotStyle]} />
+      <Text style={userMessageStylesheet.timestampText}>{t("message.sending")}</Text>
+    </View>
+  );
+}
+
 const userMessageStylesheet = StyleSheet.create((theme) => ({
   container: {
     flexDirection: "row",
@@ -363,9 +412,46 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[4],
     minWidth: 0,
     flexShrink: 1,
+    ...(isWeb ? { transition: "opacity 160ms ease-out" } : {}),
+  },
+  bubblePending: {
+    opacity: 0.72,
+  },
+  sendingRow: {
+    alignSelf: "flex-end",
+    flexDirection: "row",
+    alignItems: "center",
+    height: 24,
+    gap: theme.spacing[2],
+    marginTop: theme.spacing[2],
+  },
+  sendingDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: theme.colors.accentBright,
   },
   text: {
     color: theme.colors.foreground,
+    fontSize: theme.fontSize.content,
+    ...(isWeb
+      ? {
+          lineHeight: Math.round(theme.fontSize.content * 1.4),
+          overflowWrap: "anywhere" as const,
+        }
+      : {}),
+  },
+  segmentGap: {
+    marginTop: QUOTE_BLOCK_GAP,
+  },
+  quote: {
+    borderLeftWidth: QUOTE_BAR_WIDTH,
+    borderLeftColor: theme.colors.foregroundMuted,
+    paddingLeft: QUOTE_TEXT_GAP,
+    opacity: 0.8,
+  },
+  quoteText: {
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.content,
     ...(isWeb
       ? {
@@ -431,13 +517,69 @@ function UserMessageImagePill({ image, onOpen, accessibilityLabel }: UserMessage
   );
 }
 
+/**
+ * The user's text, with `>` quote lines drawn as quotes (bar, muted, indented)
+ * and the rest as plain text. Only quotes get special rendering; user messages
+ * are otherwise not markdown.
+ */
+const quoteAfterStyle = [userMessageStylesheet.quote, userMessageStylesheet.segmentGap];
+const textAfterStyle = [userMessageStylesheet.text, userMessageStylesheet.segmentGap];
+
+function UserMessageText({ message }: { message: string }) {
+  const segments = useMemo(
+    () =>
+      hasQuoteLines(message)
+        ? splitQuoteSegments(message).map((segment, position) => ({
+            quote: segment.quote,
+            text: segment.text,
+            id: `${position}`,
+            spaced: position > 0,
+          }))
+        : null,
+    [message],
+  );
+  if (!segments) {
+    return (
+      <Text selectable style={userMessageStylesheet.text}>
+        <SessionLinkedText text={message} />
+      </Text>
+    );
+  }
+  return (
+    <View>
+      {segments.map((segment) =>
+        segment.quote ? (
+          <View
+            key={segment.id}
+            style={segment.spaced ? quoteAfterStyle : userMessageStylesheet.quote}
+            testID="user-message-quote"
+          >
+            <Text selectable style={userMessageStylesheet.quoteText}>
+              {segment.text}
+            </Text>
+          </View>
+        ) : (
+          <Text
+            key={segment.id}
+            selectable
+            style={segment.spaced ? textAfterStyle : userMessageStylesheet.text}
+          >
+            <SessionLinkedText text={segment.text} />
+          </Text>
+        ),
+      )}
+    </View>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   serverId,
   agentId,
   messageId,
   message,
   images = [],
-  attachments = [],
+  storedImages,
+  attachments: messageAttachments,
   timestamp,
   capabilities,
   client,
@@ -445,6 +587,8 @@ export const UserMessage = memo(function UserMessage({
   isLastInGroup = true,
   isPending = false,
   disableOuterSpacing,
+  failedTurn,
+  turnActive = false,
 }: UserMessageProps) {
   const isCompact = useIsCompactFormFactor();
   const { t } = useTranslation();
@@ -458,13 +602,24 @@ export const UserMessage = memo(function UserMessage({
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
   const hasImages = images.length > 0;
+  const shownStoredImages = storedImagesToShow(images, storedImages);
+  // Fork context renders as the forked conversation itself, never as a pill.
+  const attachments = useMemo(
+    () => withoutChatHistoryTextAttachments(messageAttachments ?? []),
+    [messageAttachments],
+  );
   const hasAttachments = attachments.length > 0;
   const showTrailingRow = !isPending && hasText && (isCompact || isNative || isHovered);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
-  const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
+  const rewindMutation = useRewindAgentMutation({
+    serverId,
+    agentId,
+    client,
+    messageId,
+  });
 
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -473,6 +628,11 @@ export const UserMessage = memo(function UserMessage({
     (input: { mode: RewindMode; rewoundText: string }) => {
       return rewindMutation.rewindAgent(input);
     },
+    [rewindMutation],
+  );
+  const handleFailedAction = useCallback(
+    (input: { dismiss: boolean; rewoundText: string }) =>
+      rewindMutation.rewindAgent({ mode: "conversation", ...input }),
     [rewindMutation],
   );
 
@@ -501,6 +661,10 @@ export const UserMessage = memo(function UserMessage({
     ],
     [hasText],
   );
+  const bubbleStyle = useMemo(
+    () => [userMessageStylesheet.bubble, isPending && userMessageStylesheet.bubblePending],
+    [isPending],
+  );
   const trailingRowStyle = useMemo(
     () => [
       userMessageStylesheet.trailingRow,
@@ -511,6 +675,12 @@ export const UserMessage = memo(function UserMessage({
     [showTrailingRow],
   );
 
+  // A message carrying only fork context continues the forked conversation
+  // shown above it; there is nothing of its own to render.
+  if (!hasAnyUserMessageContent(hasText, hasImages || shownStoredImages !== null, hasAttachments)) {
+    return null;
+  }
+
   return (
     <View style={containerStyle} testID="user-message" aria-busy={isPending}>
       <View
@@ -518,7 +688,7 @@ export const UserMessage = memo(function UserMessage({
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
       >
-        <View style={userMessageStylesheet.bubble}>
+        <View style={bubbleStyle}>
           {hasImages ? (
             <View style={imagePreviewContainerStyle}>
               {images.map((image) => (
@@ -530,6 +700,14 @@ export const UserMessage = memo(function UserMessage({
                 />
               ))}
             </View>
+          ) : null}
+          {shownStoredImages ? (
+            <UserMessageStoredImages
+              images={shownStoredImages}
+              occurrencePrefix={`user:${messageId ?? timestamp}`}
+              client={client}
+              serverId={serverId}
+            />
           ) : null}
           {hasAttachments ? (
             <View style={attachmentPreviewContainerStyle}>
@@ -549,13 +727,10 @@ export const UserMessage = memo(function UserMessage({
               })}
             </View>
           ) : null}
-          {hasText ? (
-            <Text selectable style={userMessageStylesheet.text}>
-              {message}
-            </Text>
-          ) : null}
+          {hasText ? <UserMessageText message={message} /> : null}
         </View>
-        {hasText ? (
+        {isPending ? <UserMessageSending /> : null}
+        {hasText && !isPending ? (
           <View
             style={trailingRowStyle}
             pointerEvents={showTrailingRow ? "auto" : "none"}
@@ -564,11 +739,14 @@ export const UserMessage = memo(function UserMessage({
             <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
               {formattedTimestamp}
             </Text>
-            {capabilities && messageId ? (
-              <RewindMenu
+            {messageId ? (
+              <UserMessageRewindActions
                 capabilities={capabilities}
+                failedTurn={failedTurn}
+                message={message}
+                turnActive={turnActive}
                 isPending={rewindMutation.isPending}
-                rewoundText={message}
+                onFailedAction={handleFailedAction}
                 onRewind={handleRewind}
               />
             ) : null}
@@ -584,6 +762,46 @@ export const UserMessage = memo(function UserMessage({
     </View>
   );
 });
+
+/** Inline retry/remove for a prompt whose turn failed, else the rewind menu. */
+function UserMessageRewindActions({
+  capabilities,
+  failedTurn,
+  message,
+  turnActive,
+  isPending,
+  onFailedAction,
+  onRewind,
+}: {
+  capabilities?: AgentCapabilityFlags;
+  failedTurn?: { unrecorded: boolean; retractable: boolean };
+  message: string;
+  turnActive: boolean;
+  isPending: boolean;
+  onFailedAction: (input: { dismiss: boolean; rewoundText: string }) => Promise<void> | void;
+  onRewind: (input: { mode: RewindMode; rewoundText: string }) => Promise<void> | void;
+}) {
+  if (failedTurn) {
+    return (
+      <FailedMessageActions
+        failedTurn={failedTurn}
+        canRewind={capabilities?.supportsRewindConversation === true}
+        messageText={message}
+        disabled={turnActive || isPending}
+        onAction={onFailedAction}
+      />
+    );
+  }
+  if (!capabilities) return null;
+  return (
+    <RewindMenu
+      capabilities={capabilities}
+      isPending={isPending || turnActive}
+      rewoundText={message}
+      onRewind={onRewind}
+    />
+  );
+}
 
 interface AssistantTurnFooterProps {
   getContent: () => string;
@@ -823,6 +1041,58 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
 }));
 
 const ASSISTANT_IMAGE_MIN_HEIGHT = 160;
+
+function hasAnyUserMessageContent(
+  hasText: boolean,
+  hasImages: boolean,
+  hasAttachments: boolean,
+): boolean {
+  return hasText || hasImages || hasAttachments;
+}
+
+/** Local copies win; the daemon's stored copies fill in when this client has none. */
+function storedImagesToShow(
+  images: UserMessageImageAttachment[],
+  storedImages: UserMessageImage[] | undefined,
+): UserMessageImage[] | null {
+  return images.length === 0 && storedImages && storedImages.length > 0 ? storedImages : null;
+}
+
+/**
+ * Images the daemon stored for a prompt, shown when this client has no local copy (history after
+ * a reload, or a prompt sent from another device). Read through the file RPC like provider images.
+ */
+function UserMessageStoredImages({
+  images,
+  occurrencePrefix,
+  client,
+  serverId,
+}: {
+  images: UserMessageImage[];
+  occurrencePrefix: string;
+  client?: DaemonClient | null;
+  serverId?: string;
+}) {
+  // A stored image's path is a hash of its bytes, so the same image twice shares a key.
+  const keyed = useMemo(() => {
+    const seen = new Map<string, number>();
+    return images.map((image) => {
+      const count = seen.get(image.path) ?? 0;
+      seen.set(image.path, count + 1);
+      return { image, key: count === 0 ? image.path : `${image.path}#${count}` };
+    });
+  }, [images]);
+  return keyed.map(({ image, key }, position) => (
+    <AssistantMarkdownImage
+      key={key}
+      source={image.path}
+      occurrenceKey={`${occurrencePrefix}:${key}`}
+      hasLeadingContent={position > 0}
+      client={client}
+      serverId={serverId}
+    />
+  ));
+}
 
 function AssistantMarkdownImage({
   source,
@@ -1468,7 +1738,11 @@ interface MarkdownListItemContentProps {
   children: ReactNode;
 }
 
-const MARKDOWN_LIST_ITEM_CONTENT_FLEX: ViewStyle = { flex: 1, flexShrink: 1, minWidth: 0 };
+const MARKDOWN_LIST_ITEM_CONTENT_FLEX: ViewStyle = {
+  flex: 1,
+  flexShrink: 1,
+  minWidth: 0,
+};
 
 function MarkdownListItemContent({ contentStyle, children }: MarkdownListItemContentProps) {
   const style = useMemo(() => [contentStyle, MARKDOWN_LIST_ITEM_CONTENT_FLEX], [contentStyle]);
@@ -1640,7 +1914,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           inheritedStyles={inheritedStyles}
           textStyle={styles.text}
         >
-          {node.content}
+          <SessionLinkedText text={node.content} surface="markdown" />
         </MarkdownInheritedText>
       ),
       textgroup: (
@@ -1829,7 +2103,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             textStyle={styles.code_inline}
             monoSurface
           >
-            {content}
+            <SessionLinkedText text={content} surface="markdown" />
           </MarkdownInheritedText>
         );
       },
@@ -1990,7 +2264,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   const revealDataSet = useMemo(
     () =>
       isRenderProfileEnabled()
-        ? { revealKey: occurrenceKey, revealLength: String(revealedMessage.length) }
+        ? {
+            revealKey: occurrenceKey,
+            revealLength: String(revealedMessage.length),
+          }
         : undefined,
     [occurrenceKey, revealedMessage.length],
   );
@@ -2627,7 +2904,10 @@ function renderExpandableBadgeIcon({
 }: {
   isError: boolean;
   isActive: boolean;
-  ThemedIcon: ComponentType<{ size?: number; uniProps?: typeof foregroundColorMapping }> | null;
+  ThemedIcon: ComponentType<{
+    size?: number;
+    uniProps?: typeof foregroundColorMapping;
+  }> | null;
 }): ReactNode {
   if (isError) {
     return (
@@ -3218,6 +3498,8 @@ export const ToolCall = memo(function ToolCall({
     effectiveDetail,
   ]);
 
+  const toggleInline = useCallback(() => setIsExpanded((prev) => !prev), []);
+
   useEffect(() => {
     if (!onInlineDetailsHoverChange || !shouldRenderInline || isExpanded) {
       return;
@@ -3271,6 +3553,18 @@ export const ToolCall = memo(function ToolCall({
       <PlanCard
         text={effectiveDetail.text}
         testID="timeline-plan-card"
+        disableOuterSpacing={disableOuterSpacing}
+      />
+    );
+  }
+
+  if (toolName === "peer_message" && effectiveDetail?.type === "plain_text") {
+    return (
+      <PeerMessageCard
+        body={effectiveDetail.text ?? ""}
+        metadata={metadata}
+        isExpanded={isExpanded}
+        onToggle={toggleInline}
         disableOuterSpacing={disableOuterSpacing}
       />
     );

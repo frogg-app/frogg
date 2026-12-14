@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelSshDeploy,
   listenToSshDeployEvents,
+  type SshDeployDownloadAuthFailure,
   type SshDeployEvent,
 } from "@/desktop/ssh-deploy/ssh-deploy";
 
@@ -11,7 +12,14 @@ export type SshDeployJobState =
   | { status: "idle" }
   | { status: "running"; action: SshDeployAction; jobId: string | null }
   | { status: "done"; action: SshDeployAction }
-  | { status: "failed"; action: SshDeployAction; detail: string; cancelled: boolean };
+  | {
+      status: "failed";
+      action: SshDeployAction;
+      detail: string;
+      cancelled: boolean;
+      /** The package download was refused; the card asks for a credential. */
+      downloadAuth?: SshDeployDownloadAuthFailure;
+    };
 
 export interface SshDeployJob {
   state: SshDeployJobState;
@@ -63,7 +71,13 @@ export function useSshDeployJob(onFinished?: (action: SshDeployAction) => void):
         finishedRef.current?.(action);
         return;
       }
-      setState({ status: "failed", action, detail: event.detail, cancelled: event.cancelled });
+      setState({
+        status: "failed",
+        action,
+        detail: event.detail,
+        cancelled: event.cancelled,
+        ...(event.downloadAuth ? { downloadAuth: event.downloadAuth } : {}),
+      });
     },
     [detach],
   );

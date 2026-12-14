@@ -1,30 +1,38 @@
-import { createContext, useContext, useMemo, useState, useCallback, type ReactNode } from "react";
-import { type GestureResponderEvent } from "react-native";
-import { ChevronDown, ChevronRight } from "lucide-react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
-import { SIDEBAR_ROW_DISCLOSURE_WIDTH } from "@/components/sidebar/row-metrics";
-import type { Theme } from "@/styles/theme";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useSidebarAgents } from "./provider";
 import type { SidebarAgentNode } from "./model";
+import { visibleSubagents } from "./model";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+
+function isParentElsewhere(node: SidebarAgentNode): boolean {
+  return node.parentElsewhere === true;
+}
+
+/**
+ * The roots the workspace owns: its agents with no parent, or a parent that is gone. A
+ * workspace holding only subagents of agents elsewhere is owned by those subagents.
+ */
+function ownedRoots(roots: readonly SidebarAgentNode[]): readonly SidebarAgentNode[] {
+  const owned = roots.filter((node) => !isParentElsewhere(node));
+  return owned.length > 0 ? owned : roots;
+}
 
 const EMPTY_NODES: SidebarAgentNode[] = [];
 interface WorkspaceAgentTree {
   /** Every agent the workspace owns a row for, before the single-root collapse below. */
   roots: SidebarAgentNode[];
+  /** Every row the tree covers, finished subagents included. */
   nodes: SidebarAgentNode[];
-  expanded: boolean;
+  /** The rows the sidebar shows: active subagents unless finished ones are switched on. */
+  visible: SidebarAgentNode[];
   singleRootKey: string | undefined;
-  toggle: () => void;
 }
 const WorkspaceAgentTreeContext = createContext<WorkspaceAgentTree>({
   roots: EMPTY_NODES,
   nodes: EMPTY_NODES,
-  expanded: false,
+  visible: EMPTY_NODES,
   singleRootKey: undefined,
-  toggle: () => {},
 });
 
 /** A single root is represented by the workspace itself; only its live children need rows. */
@@ -50,14 +58,36 @@ export function WorkspaceAgentTreeState({
   roots: SidebarAgentNode[];
   children: ReactNode;
 }) {
-  const nodes = roots.length === 1 ? roots[0].children : roots;
-  const [expandedOverride, setExpanded] = useState<boolean | null>(null);
-  const expanded = expandedOverride ?? nodes.length > 0;
-  const toggle = useCallback(() => setExpanded(!expanded), [expanded]);
-  const singleRootKey = roots.length === 1 ? roots[0].key : undefined;
+  // A single owned root is the workspace row itself, so its subagents are the group. Several
+  // owned roots are the session's own agents, which stay listed whatever their status.
+  // Subagents of an agent in another workspace are listed here too, but always as subagents:
+  // they follow Show > Subagents and never count as a root.
+  const display = useSidebarViewStore((state) => state.subagentsDisplay);
+  const owned = useMemo(() => ownedRoots(roots), [roots]);
+  const singleRoot = owned.length === 1;
+  const shownIn = roots[0]?.workspaceId;
+  const nodes = useMemo(
+    () =>
+      singleRoot
+        ? [
+            ...owned[0].children,
+            ...roots.filter((node) => node !== owned[0] && isParentElsewhere(node)),
+          ]
+        : roots,
+    [singleRoot, owned, roots],
+  );
+  const visible = useMemo(() => {
+    if (singleRoot) return visibleSubagents(nodes, display, shownIn);
+    return roots.flatMap((node) =>
+      isParentElsewhere(node) && !owned.includes(node)
+        ? visibleSubagents([node], display, shownIn)
+        : [node],
+    );
+  }, [singleRoot, owned, nodes, roots, display, shownIn]);
+  const singleRootKey = singleRoot ? owned[0].key : undefined;
   const value = useMemo(
-    () => ({ roots, nodes, expanded, singleRootKey, toggle }),
-    [roots, nodes, expanded, singleRootKey, toggle],
+    () => ({ roots, nodes, visible, singleRootKey }),
+    [roots, nodes, visible, singleRootKey],
   );
   return (
     <WorkspaceAgentTreeContext.Provider value={value}>
@@ -70,54 +100,19 @@ export function useSidebarWorkspaceTarget(workspace: { serverId: string; workspa
   const { trees } = useSidebarAgents();
   const key = buildWorkspaceTabPersistenceKey(workspace);
   const roots = key ? trees.get(key) : undefined;
-  return roots?.length === 1 ? roots[0].target : undefined;
+  const owned = roots ? ownedRoots(roots) : EMPTY_NODES;
+  return owned.length === 1 ? owned[0].target : undefined;
+}
+
+/** The node key of a workspace's single root agent: the agent the workspace row stands for. */
+export function useSidebarWorkspaceRootKey(workspace: { serverId: string; workspaceId: string }) {
+  const { trees } = useSidebarAgents();
+  const key = buildWorkspaceTabPersistenceKey(workspace);
+  const roots = key ? trees.get(key) : undefined;
+  const owned = roots ? ownedRoots(roots) : EMPTY_NODES;
+  return owned.length === 1 ? owned[0].key : undefined;
 }
 
 export function useWorkspaceAgentTree() {
   return useContext(WorkspaceAgentTreeContext);
 }
-
-const ThemedChevronDown = withUnistyles(ChevronDown);
-const ThemedChevronRight = withUnistyles(ChevronRight);
-const chevronProps = (theme: Theme) => ({
-  size: theme.iconSize.sm,
-  color: theme.colors.foregroundMuted,
-});
-
-export function WorkspaceAgentDisclosure({ label }: { label: string }) {
-  const { t } = useTranslation();
-  const { nodes, expanded, toggle } = useWorkspaceAgentTree();
-  const state = useMemo(() => ({ expanded }), [expanded]);
-  const onPress = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
-      toggle();
-    },
-    [toggle],
-  );
-  // Dropped rather than held open when there is nothing to disclose: a column reserved on
-  // every row for a chevron only rows with subagents ever draw is dead width, and the title is
-  // what wants it. A row that grows a subagent gains the chevron and gives that width back.
-  if (nodes.length === 0) return null;
-  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
-  return (
-    <Button
-      variant="ghost"
-      size="xs"
-      style={styles.disclosure}
-      accessibilityLabel={t(
-        expanded ? "subagents.collapseWorkspace" : "subagents.expandWorkspace",
-        { label },
-      )}
-      accessibilityState={state}
-      aria-expanded={expanded}
-      onPress={onPress}
-    >
-      <Chevron uniProps={chevronProps} />
-    </Button>
-  );
-}
-
-const styles = StyleSheet.create({
-  disclosure: { width: SIDEBAR_ROW_DISCLOSURE_WIDTH, paddingHorizontal: 0, flexShrink: 0 },
-});

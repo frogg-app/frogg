@@ -1,4 +1,11 @@
 {
   "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    // tsx reads this file for the root dev scripts (probe, shot, memprobe, memsnap), which import
+    // app modules that use the app's "@/" alias.
+    "paths": {
+      "@/*": ["./apps/ui/src/*"]
+    }
+  },
   "exclude": ["node_modules", "website"]
 }

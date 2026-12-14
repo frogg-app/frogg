@@ -18,7 +18,7 @@ import {
 } from "@/utils/status-indicator-geometry";
 import { StatusRing } from "@/components/status-ring";
 import { ChecksProgressRing } from "@/git/checks-progress-ring";
-import type { ChecksProgress } from "@/git/checks-progress";
+import { ciAggregateToProgress, type CiAggregate } from "@/ci-monitor/status-aggregate";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 
@@ -80,8 +80,8 @@ export function ProjectLeadingVisual({
   projectViewKey: string;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
-  /** CI across the project's open change requests; null or idle draws no ring. */
-  ciProgress?: ChecksProgress | null;
+  /** CI runs and open change-request checks; null or "none" draws no ring. */
+  ciProgress?: CiAggregate | null;
   chevron?: "expand" | "collapse" | null;
   showChevron?: boolean;
   isArchiving?: boolean;
@@ -135,8 +135,8 @@ export function ProjectStatusIndicator({
   statusBucket: SidebarStateBucket | null;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
-  /** CI across the project's open change requests; null or idle draws no ring. */
-  ciProgress?: ChecksProgress | null;
+  /** CI runs and open change-request checks; null or "none" draws no ring. */
+  ciProgress?: CiAggregate | null;
   loading?: boolean;
   testID?: string;
 }) {
@@ -148,6 +148,7 @@ export function ProjectStatusIndicator({
   // and they share one badge.
   const badgeBucket = loading ? "running" : statusBucket;
   const badgeContent = getProjectStatusBadgeContent(badgeBucket);
+  const ciTone = ciProgress && ciProgress.status !== "none" ? ciProgress.status : null;
 
   return (
     <View
@@ -160,9 +161,13 @@ export function ProjectStatusIndicator({
       }
     >
       <View style={styles.projectIconBox}>
-        {ciProgress?.running ? (
+        {ciProgress && ciTone ? (
           <View style={styles.ciRingOverlay} pointerEvents="none" testID="project-ci-ring">
-            <ChecksProgressRing progress={ciProgress} size={CI_RING_SIZE} />
+            <ChecksProgressRing
+              progress={ciAggregateToProgress(ciProgress)}
+              tone={ciTone}
+              size={CI_RING_SIZE}
+            />
           </View>
         ) : null}
         <ProjectIcon

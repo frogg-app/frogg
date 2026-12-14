@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { brand } from "@frogg/branding";
 
 /**
  * Triggers: external events (GitHub, Slack, Discord, Linear) that create a
@@ -30,14 +31,19 @@ const DISABLED_SUBCOMMANDS: ReadonlyArray<{ name: string; description: string }>
   { name: "logout", description: "Remove the stored trigger service login" },
 ];
 
-export const TRIGGERS_DISABLED_MESSAGE =
-  "Triggers are disabled pending a rewrite.\n" +
-  "\n" +
-  "The previous implementation enrolled this daemon with an upstream-hosted\n" +
-  "service that could create workspaces and run agents\n" +
-  "here. Nothing connects to it now.\n" +
-  "\n" +
-  "Follow progress at https://github.com/frogg-app/frogg/issues.";
+/** The disabled notice; points at the brand's support link when it has one. */
+export function triggersDisabledMessage(supportUrl: string | null): string {
+  return (
+    "Triggers are disabled pending a rewrite.\n" +
+    "\n" +
+    "The previous implementation enrolled this daemon with an upstream-hosted\n" +
+    "service that could create workspaces and run agents\n" +
+    "here. Nothing connects to it now." +
+    (supportUrl ? `\n\nFollow progress at ${supportUrl}.` : "")
+  );
+}
+
+export const TRIGGERS_DISABLED_MESSAGE = triggersDisabledMessage(brand.links.support);
 
 function addDisabledSubcommand(parent: Command, spec: { name: string; description: string }): void {
   parent

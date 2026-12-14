@@ -6,6 +6,7 @@ import React, {
   type ComponentType,
   type ReactNode,
 } from "react";
+import { SessionLinkedText } from "@/session-links/session-linked-text";
 import {
   Image,
   Pressable,
@@ -41,6 +42,7 @@ import {
 import { resolveInlineImageSize, type InlineImageDimensions } from "./inline-image-size";
 import { groupMarkdownParts, type MarkdownPartGroup } from "./part-groups";
 import { colorMarkdownLinkChildren } from "./link-children";
+import { LinkHoverTooltip } from "./link-hover-tooltip";
 import { MarkdownLinkText } from "./link-text";
 
 export type MarkdownStyles = Record<string, TextStyle & ViewStyle & { [key: string]: unknown }>;
@@ -488,9 +490,11 @@ function SharedMarkdownLink({
 
   if (!isNative) {
     return (
-      <MarkdownLinkText style={style} onPress={handlePress}>
-        {children}
-      </MarkdownLinkText>
+      <LinkHoverTooltip destination={href || null}>
+        <MarkdownLinkText style={style} onPress={handlePress}>
+          {children}
+        </MarkdownLinkText>
+      </LinkHoverTooltip>
     );
   }
 
@@ -525,7 +529,7 @@ export function createSharedMarkdownRules(): RenderRules {
         inheritedStyles={inheritedStyles}
         textStyle={styles.text}
       >
-        {node.content}
+        <SessionLinkedText text={node.content} surface="markdown" />
       </MarkdownInheritedText>
     ),
     textgroup: (
@@ -644,7 +648,7 @@ export function createSharedMarkdownRules(): RenderRules {
         textStyle={styles.code_inline}
         monoSurface
       >
-        {node.content ?? ""}
+        <SessionLinkedText text={node.content ?? ""} surface="markdown" />
       </MarkdownInheritedText>
     ),
     bullet_list: (

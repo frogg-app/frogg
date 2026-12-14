@@ -1,4 +1,5 @@
 import React, { useMemo, type ReactNode } from "react";
+import { SessionLinkedText } from "@/session-links/session-linked-text";
 import {
   View,
   Text,
@@ -176,7 +177,7 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
               <Text selectable style={styles.scrollText}>
                 <Text style={styles.shellPrompt}>$ </Text>
                 {normalizedCommand}
-                {hasOutput ? `\n\n${commandOutput}` : ""}
+                {hasOutput ? <SessionLinkedText text={`\n\n${commandOutput}`} /> : ""}
               </Text>
             </View>
           </ScrollView>
@@ -459,7 +460,7 @@ function ScrollableTextSection({
           <HighlightedLines lines={keyedLines} startLine={startLine} />
         ) : (
           <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-            {content}
+            <SessionLinkedText text={content} />
           </Text>
         )}
       </ScrollView>
@@ -504,7 +505,7 @@ function ScrollablePlainTextSection({ text, ds }: { text: string; ds: DetailStyl
         showsVerticalScrollIndicator
       >
         <Text selectable style={styles.plainText}>
-          {text}
+          <SessionLinkedText text={text} />
         </Text>
       </ScrollView>
     </View>
@@ -532,7 +533,7 @@ function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[
         >
           <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
             <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-              {detail.content}
+              <SessionLinkedText text={detail.content} />
             </Text>
           </ScrollView>
         </ScrollView>
@@ -622,7 +623,7 @@ function buildUnknownSections(detail: UnknownDetail, ds: DetailStyles, t: TFunct
           showsHorizontalScrollIndicator={true}
         >
           <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-            {value}
+            <SessionLinkedText text={value} />
           </Text>
         </ScrollView>
       </View>,
@@ -637,7 +638,7 @@ function FroggDetailSection({ section }: { section: FroggToolDetailSection }) {
       <Text style={styles.froggSectionTitle}>{section.title}</Text>
       {section.kind === "prose" ? (
         <Text selectable style={styles.froggProse}>
-          {section.text}
+          <SessionLinkedText text={section.text} />
         </Text>
       ) : (
         <View style={styles.froggFields}>
@@ -645,7 +646,7 @@ function FroggDetailSection({ section }: { section: FroggToolDetailSection }) {
             <View key={field.label} style={styles.froggFieldRow}>
               <Text style={styles.froggFieldLabel}>{field.label}</Text>
               <Text selectable style={styles.froggFieldValue}>
-                {field.value}
+                <SessionLinkedText text={field.value} />
               </Text>
             </View>
           ))}

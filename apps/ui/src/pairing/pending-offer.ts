@@ -1,5 +1,9 @@
 import { brand } from "@frogg/branding";
-import { extractPairingCode, hasOfferFragment } from "@frogg/protocol/connection-offer";
+import {
+  buildPairingUrl,
+  extractPairingCode,
+  hasOfferFragment,
+} from "@frogg/protocol/connection-offer";
 import { parseDirectPairingDeepLink, type DirectPairingLink } from "@frogg/protocol/device-access";
 
 /**
@@ -99,6 +103,14 @@ export function extractPairTarget(url: string | null | undefined): PendingPairTa
   if (link) return { kind: "direct", link };
   const offer = extractOfferLink(trimmed);
   return offer ? { kind: "offer", url: offer } : null;
+}
+
+/**
+ * Example shown in the "paste pairing link" field: the brand's pairing page
+ * (`<pairingUrl>/code/...`), or a bare `https://...` when the brand has none.
+ */
+export function pairLinkPlaceholder(pairingUrl: string | null = brand.services.pairingUrl): string {
+  return pairingUrl ? buildPairingUrl(pairingUrl, "...") : "https://...";
 }
 
 /**

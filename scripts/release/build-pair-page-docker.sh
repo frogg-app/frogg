@@ -9,7 +9,7 @@
 #   scripts/release/build-pair-page-docker.sh --platform linux/arm64
 #
 # Environment:
-#   FROGG_PAIR_IMAGE_REPO   image repository (default: froggapp/frogg-pair-page)
+#   FROGG_PAIR_IMAGE_REPO   image repository (default: the brand's distribution.pairingImage)
 #   FROGG_PLATFORMS         platforms for --push builds (default: linux/amd64,linux/arm64)
 set -euo pipefail
 

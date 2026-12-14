@@ -1357,7 +1357,11 @@ test("assembles assistant timeline when message_delta arrives before message_sta
               type: "stream_event",
               event: {
                 type: "message_start",
-                message: { id: "message-1", role: "assistant", model: "opus" },
+                message: {
+                  id: "message-1",
+                  role: "assistant",
+                  model: "opus",
+                },
               },
             },
           };

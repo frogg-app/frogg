@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -14,12 +14,14 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
+import { UploadReferenceStore } from "../file-upload/upload-references.js";
 import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 import { toAgentPayload } from "./agent-projections.js";
 import { projectTimelineRows } from "./timeline-projection.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
 import { formatSystemNotificationPrompt, startAgentRun } from "./agent-prompt.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
+import { prependCleanCutSummary } from "./clean-cut.js";
 import { deriveAgentMcpToken } from "../auth.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
@@ -43,6 +45,7 @@ import type {
   AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
+  CleanCutMarker,
   ImportProviderSessionInput,
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
@@ -456,7 +459,11 @@ class TestAgentSession implements AgentSession {
     // Use setTimeout so events arrive after the caller sets up the foreground waiter
     setTimeout(() => {
       this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-      this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId,
+      });
       this.runtimeModel = "gpt-5.2-codex";
     }, 0);
     return { turnId };
@@ -545,7 +552,15 @@ class SteeringTestSession extends TestAgentSession {
   override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
     this.startPrompts.push(prompt);
     const turnId = `active-turn-${++this.startCount}`;
-    setTimeout(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }), 0);
+    setTimeout(
+      () =>
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        }),
+      0,
+    );
     return { turnId };
   }
 
@@ -588,7 +603,15 @@ class UnsupportedSteeringSession extends TestAgentSession {
 
   override async startTurn(): Promise<{ turnId: string }> {
     const turnId = `unsupported-turn-${++this.startCount}`;
-    setTimeout(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }), 0);
+    setTimeout(
+      () =>
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        }),
+      0,
+    );
     return { turnId };
   }
 
@@ -644,14 +667,21 @@ test("uses an injected timeline store without making it a production requirement
       workspaceId: undefined,
     });
     agentId = agent.id;
-    await manager.appendTimelineItem(agent.id, { type: "assistant_message", text: "stored" });
+    await manager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "stored",
+    });
     await manager.flush();
 
     expect(store.writes.flat()).toContainEqual(
-      expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),
+      expect.objectContaining({
+        item: { type: "assistant_message", text: "stored" },
+      }),
     );
     await expect(manager.getTimelineRows(agent.id)).resolves.toContainEqual(
-      expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),
+      expect.objectContaining({
+        item: { type: "assistant_message", text: "stored" },
+      }),
     );
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
@@ -680,7 +710,10 @@ test("retries provider history hydration after a stream failure", async () => {
           _handle: AgentPersistenceHandle,
           config?: Partial<AgentSessionConfig>,
         ): Promise<AgentSession> {
-          return new RetryingHistorySession({ provider: "codex", cwd: config?.cwd ?? workdir });
+          return new RetryingHistorySession({
+            provider: "codex",
+            cwd: config?.cwd ?? workdir,
+          });
         }
       })(),
     },
@@ -711,14 +744,20 @@ test("retries provider history hydration after a stream failure", async () => {
 });
 
 test("unavailable steer interrupts once and starts one replacement turn", async () => {
-  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const session = new SteeringTestSession({
+    provider: "codex",
+    cwd: process.cwd(),
+  });
   session.steerResult = "unavailable";
   const { manager, agentId, workdir } = await startAndSteerThroughManager(session);
   try {
     expect(session.interruptCount).toBe(1);
     expect(session.startCount).toBe(2);
     expect(manager.getTimeline(agentId)).toContainEqual(
-      expect.objectContaining({ type: "user_message", clientMessageId: "replacement-client" }),
+      expect.objectContaining({
+        type: "user_message",
+        clientMessageId: "replacement-client",
+      }),
     );
   } finally {
     await manager.closeAgent(agentId);
@@ -741,7 +780,10 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
       return { status: "accepted" };
     }
   }
-  const session = new HeldAcceptedSteerSession({ provider: "codex", cwd: process.cwd() });
+  const session = new HeldAcceptedSteerSession({
+    provider: "codex",
+    cwd: process.cwd(),
+  });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-order-"));
   const manager = new AgentManager({
     clients: {
@@ -782,7 +824,10 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
       turnId: "active-turn-1",
     });
     expect(manager.getTimeline(agent.id)).not.toContainEqual(
-      expect.objectContaining({ type: "assistant_message", text: "terminal output" }),
+      expect.objectContaining({
+        type: "assistant_message",
+        text: "terminal output",
+      }),
     );
 
     release.resolve();
@@ -795,7 +840,10 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
       );
     });
     expect(rows).toMatchObject([
-      { item: { type: "user_message", text: "hello" }, turnId: "active-turn-1" },
+      {
+        item: { type: "user_message", text: "hello" },
+        turnId: "active-turn-1",
+      },
       {
         item: { type: "assistant_message", text: "terminal output" },
         turnId: "active-turn-1",
@@ -809,7 +857,10 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
 });
 
 test("orders buffered pre-steer output before an immediately accepted steer", async () => {
-  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const session = new SteeringTestSession({
+    provider: "codex",
+    cwd: process.cwd(),
+  });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-buffer-order-"));
   const manager = new AgentManager({
     clients: {
@@ -842,7 +893,9 @@ test("orders buffered pre-steer output before an immediately accepted steer", as
       item: { type: "assistant_message", text: "pre-steer output" },
     });
     await expect(
-      manager.steerAgentRun(agent.id, "hello", { clientMessageId: "hello-client" }),
+      manager.steerAgentRun(agent.id, "hello", {
+        clientMessageId: "hello-client",
+      }),
     ).resolves.toEqual({ status: "accepted" });
 
     const rows = manager.fetchTimeline(agent.id, { limit: 0 }).rows.filter((row) => {
@@ -856,7 +909,10 @@ test("orders buffered pre-steer output before an immediately accepted steer", as
         item: { type: "assistant_message", text: "pre-steer output" },
         turnId: "active-turn-1",
       },
-      { item: { type: "user_message", text: "hello" }, turnId: "active-turn-1" },
+      {
+        item: { type: "user_message", text: "hello" },
+        turnId: "active-turn-1",
+      },
     ]);
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
@@ -878,7 +934,10 @@ test("orders a concurrent replacement after a pending accepted steer", async () 
       return { status: "accepted" };
     }
   }
-  const session = new HeldAcceptedSteerSession({ provider: "codex", cwd: process.cwd() });
+  const session = new HeldAcceptedSteerSession({
+    provider: "codex",
+    cwd: process.cwd(),
+  });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-replace-order-"));
   const manager = new AgentManager({
     clients: {
@@ -943,7 +1002,10 @@ test("orders a concurrent replacement after a pending accepted steer", async () 
 test("does not replace a newer foreground turn after unavailable steer fallback is admitted", async () => {
   const entered = deferred<void>();
   const release = deferred<void>();
-  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const session = new SteeringTestSession({
+    provider: "codex",
+    cwd: process.cwd(),
+  });
   session.steerResult = "unavailable";
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-steer-"));
   const client = new (class extends TestAgentClient {
@@ -981,7 +1043,11 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
       "Active turn changed before steering could be delivered",
     );
     await entered.promise;
-    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: "active-turn-1",
+    });
     await consumeA;
     const b = manager.streamAgent(agent.id, "B");
     consumeB = (async () => {
@@ -1011,7 +1077,10 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
 });
 
 test("steers a tracked autonomous turn without creating a replacement run", async () => {
-  const session = new SteeringTestSession({ provider: "claude", cwd: process.cwd() });
+  const session = new SteeringTestSession({
+    provider: "claude",
+    cwd: process.cwd(),
+  });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-autonomous-steer-"));
   const client = new (class extends TestAgentClient {
     override async createSession() {
@@ -1026,7 +1095,11 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
       workspaceId: undefined,
     });
     agentId = agent.id;
-    session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-0" });
+    session.pushEvent({
+      type: "turn_started",
+      provider: "claude",
+      turnId: "active-turn-0",
+    });
     await vi.waitFor(() => expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-0"));
 
     const result = await startAgentRun(manager, agent.id, "autonomous follow-up", logger, {
@@ -1053,7 +1126,10 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
 });
 
 test("isolated rewind falls back from steering to the normal replacement path", async () => {
-  const session = new SteeringTestSession({ provider: "claude", cwd: process.cwd() });
+  const session = new SteeringTestSession({
+    provider: "claude",
+    cwd: process.cwd(),
+  });
   session.steerResult = "unavailable";
   const { manager, agentId, workdir } = await startAndSteerThroughManager(session);
   try {
@@ -1066,7 +1142,10 @@ test("isolated rewind falls back from steering to the normal replacement path", 
     expect(session.interruptCount).toBe(2);
     expect(session.startPrompts).toContain("/rewind submitted-message-id");
     expect(manager.getTimeline(agentId)).toContainEqual(
-      expect.objectContaining({ type: "user_message", clientMessageId: "rewind-client" }),
+      expect.objectContaining({
+        type: "user_message",
+        clientMessageId: "rewind-client",
+      }),
     );
   } finally {
     await manager.closeAgent(agentId);
@@ -1075,13 +1154,19 @@ test("isolated rewind falls back from steering to the normal replacement path", 
 });
 
 test("missing steer operation interrupts once and starts one replacement turn", async () => {
-  const session = new UnsupportedSteeringSession({ provider: "codex", cwd: process.cwd() });
+  const session = new UnsupportedSteeringSession({
+    provider: "codex",
+    cwd: process.cwd(),
+  });
   const { manager, agentId, workdir } = await startAndSteerThroughManager(session);
   try {
     expect(session.interruptCount).toBe(1);
     expect(session.startCount).toBe(2);
     expect(manager.getTimeline(agentId)).toContainEqual(
-      expect.objectContaining({ type: "user_message", clientMessageId: "replacement-client" }),
+      expect.objectContaining({
+        type: "user_message",
+        clientMessageId: "replacement-client",
+      }),
     );
   } finally {
     await manager.closeAgent(agentId);
@@ -1090,7 +1175,10 @@ test("missing steer operation interrupts once and starts one replacement turn", 
 });
 
 test("ambiguous steer failure leaves the active turn untouched", async () => {
-  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const session = new SteeringTestSession({
+    provider: "codex",
+    cwd: process.cwd(),
+  });
   session.steerResult = new Error("connection lost after delivery");
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-ambiguous-"));
   const client = new (class extends TestAgentClient {
@@ -1157,8 +1245,14 @@ test("steering records concurrent early echoes as canonical submitted prompts", 
     const rows = manager.getTimeline(agent.id).filter((item) => item.type === "user_message");
     expect(rows).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ messageId: "client-one", clientMessageId: "client-one" }),
-        expect.objectContaining({ messageId: "client-two", clientMessageId: "client-two" }),
+        expect.objectContaining({
+          messageId: "client-one",
+          clientMessageId: "client-one",
+        }),
+        expect.objectContaining({
+          messageId: "client-two",
+          clientMessageId: "client-two",
+        }),
       ]),
     );
     expect(rows.filter((item) => item.clientMessageId === "client-one")).toHaveLength(1);
@@ -1206,7 +1300,11 @@ class ControlledInterruptSession extends TestAgentSession {
 
   override async startTurn(): Promise<{ turnId: string }> {
     setTimeout(() => {
-      this.pushEvent({ type: "turn_started", provider: this.provider, turnId: this.turnId });
+      this.pushEvent({
+        type: "turn_started",
+        provider: this.provider,
+        turnId: this.turnId,
+      });
     }, 0);
     return { turnId: this.turnId };
   }
@@ -1352,7 +1450,11 @@ class StreamingAssistantSession implements AgentSession {
         turnId,
         item: { type: "assistant_message", text: "reply" },
       });
-      this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId,
+      });
     }, 0);
     return { turnId };
   }
@@ -1445,11 +1547,24 @@ function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-fake-codex";
       setTimeout(() => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         for (const item of turnItems) {
-          this.pushEvent({ type: "timeline", provider: this.provider, item, turnId });
+          this.pushEvent({
+            type: "timeline",
+            provider: this.provider,
+            item,
+            turnId,
+          });
         }
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       }, 0);
       return { turnId };
     }
@@ -1500,7 +1615,10 @@ test("does not register a session that finishes starting after shutdown begins",
   client.finishCreating();
 
   await expect(creation).rejects.toThrow("Agent manager is shutting down");
-  expect({ agents: manager.listAgents(), sessionClosed: client.createdSessionClosed }).toEqual({
+  expect({
+    agents: manager.listAgents(),
+    sessionClosed: client.createdSessionClosed,
+  }).toEqual({
     agents: [],
     sessionClosed: true,
   });
@@ -1576,7 +1694,10 @@ test("does not persist an initializing session after shutdown closes it", async 
     await expect(creation).rejects.toBeInstanceOf(AgentManagerShuttingDownError);
     await closing;
     await storage.flush();
-    expect({ agents: manager.listAgents(), record: await storage.get(agentId) }).toMatchObject({
+    expect({
+      agents: manager.listAgents(),
+      record: await storage.get(agentId),
+    }).toMatchObject({
       agents: [],
       record: { lastStatus: "closed" },
     });
@@ -1954,7 +2075,11 @@ test("listDraftFeatures uses client feature listing without a model", async () =
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-features-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
-  const draftFeature = createFeature({ id: "auto_accept", label: "Auto Accept", value: false });
+  const draftFeature = createFeature({
+    id: "auto_accept",
+    label: "Auto Accept",
+    value: false,
+  });
   class DraftFeatureClient extends TestAgentClient {
     fetchCatalogCalls = 0;
     createSessionCalls = 0;
@@ -2009,7 +2134,11 @@ test("listDraftFeatures uses explicit model config without default model fetchin
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-features-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
-  const draftFeature = createFeature({ id: "fast_mode", label: "Fast mode", value: false });
+  const draftFeature = createFeature({
+    id: "fast_mode",
+    label: "Fast mode",
+    value: false,
+  });
   class DraftFeatureClient extends TestAgentClient {
     fetchCatalogCalls = 0;
     createSessionCalls = 0;
@@ -2211,7 +2340,14 @@ test("setAgentMode persists the selected mode across session reload", async () =
 
     async fetchCatalog() {
       return {
-        models: [{ provider: "codex", id: "gpt-5.4", label: "GPT-5.4", isDefault: true }],
+        models: [
+          {
+            provider: "codex",
+            id: "gpt-5.4",
+            label: "GPT-5.4",
+            isDefault: true,
+          },
+        ],
         modes: [],
       };
     }
@@ -2515,6 +2651,7 @@ test("createAgent passes daemon launch env through the provider launch context",
     env: {
       FROGG_AGENT_ID: snapshot.id,
       FROGG_AGENT_CWD: workdir,
+      FROGG_SESSION_ID: expect.stringMatching(/^s_/),
     },
   });
 });
@@ -2733,7 +2870,10 @@ test("createAgent closes and rejects a provider session that cannot honor MCP se
 test("resumeAgentFromPersistence closes and rejects a session that cannot honor external MCP", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const replacement = new CloseRecordingTestAgentSession({ provider: "codex", cwd: workdir });
+  const replacement = new CloseRecordingTestAgentSession({
+    provider: "codex",
+    cwd: workdir,
+  });
 
   class UnsupportedResumeClient extends TestAgentClient {
     override async resumeSession(): Promise<AgentSession> {
@@ -2760,7 +2900,10 @@ test("resumeAgentFromPersistence closes and rejects a session that cannot honor 
         {
           cwd: workdir,
           mcpServers: {
-            hub: { type: "http", url: "https://hub.test/mcp/executions/resume" },
+            hub: {
+              type: "http",
+              url: "https://hub.test/mcp/executions/resume",
+            },
           },
         },
         agentId,
@@ -2777,8 +2920,14 @@ test("resumeAgentFromPersistence closes and rejects a session that cannot honor 
 
 test("reloadAgentSession preserves the live session when its replacement cannot honor external MCP", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
-  const original = new CloseRecordingTestAgentSession({ provider: "codex", cwd: workdir });
-  const replacement = new CloseRecordingTestAgentSession({ provider: "codex", cwd: workdir });
+  const original = new CloseRecordingTestAgentSession({
+    provider: "codex",
+    cwd: workdir,
+  });
+  const replacement = new CloseRecordingTestAgentSession({
+    provider: "codex",
+    cwd: workdir,
+  });
 
   class UnsupportedReloadClient extends TestAgentClient {
     override async createSession(): Promise<AgentSession> {
@@ -2944,7 +3093,9 @@ test("createAgent allows best-effort internal MCP when the provider session repo
     url: "http://127.0.0.1:9999/mcp/agents",
     // The bearer is derived per agent, so the endpoint can tell which agent
     // is calling without trusting anything in the request it can rewrite.
-    headers: { Authorization: `Bearer ${deriveAgentMcpToken("cap-token", snapshot.id)}` },
+    headers: {
+      Authorization: `Bearer ${deriveAgentMcpToken("cap-token", snapshot.id)}`,
+    },
   });
 
   rmSync(workdir, { recursive: true, force: true });
@@ -3487,6 +3638,7 @@ test("resumeAgentFromPersistence keeps metadata config, applies overrides, and p
     env: {
       FROGG_AGENT_ID: resumed.id,
       FROGG_AGENT_CWD: workdir,
+      FROGG_SESSION_ID: expect.stringMatching(/^s_/),
     },
   });
 });
@@ -3522,7 +3674,10 @@ test("importProviderSession imports the selected session without listing and pub
         },
         timeline: [
           {
-            item: { type: "user_message" as const, text: "Trace provider imports" },
+            item: {
+              type: "user_message" as const,
+              text: "Trace provider imports",
+            },
             timestamp: "2026-01-02T00:00:00.000Z",
           },
           {
@@ -3563,7 +3718,10 @@ test("importProviderSession imports the selected session without listing and pub
             event: {
               type: "timeline" as const,
               id: "thread-child",
-              item: { type: "assistant_message" as const, text: "Child result" },
+              item: {
+                type: "assistant_message" as const,
+                text: "Child result",
+              },
             },
           },
         ],
@@ -3589,12 +3747,16 @@ test("importProviderSession imports the selected session without listing and pub
   });
 
   expect(client.listCalls).toBe(0);
-  expect(client.importInput).toEqual({ providerHandleId: "thread-selected", cwd: workdir });
+  expect(client.importInput).toEqual({
+    providerHandleId: "thread-selected",
+    cwd: workdir,
+  });
   expect(client.importLaunchContext).toEqual({
     agentId: imported.id,
     env: {
       FROGG_AGENT_ID: imported.id,
       FROGG_AGENT_CWD: workdir,
+      FROGG_SESSION_ID: expect.stringMatching(/^s_/),
     },
   });
   expect(imported.lifecycle).toBe("idle");
@@ -3617,10 +3779,16 @@ test("importProviderSession imports the selected session without listing and pub
     },
   ]);
   expect(manager.listProviderSubagents(imported.id)).toEqual([
-    expect.objectContaining({ id: "thread-child", title: "Imported child", status: "completed" }),
+    expect.objectContaining({
+      id: "thread-child",
+      title: "Imported child",
+      status: "completed",
+    }),
   ]);
   expect(manager.fetchProviderSubagentTimeline(imported.id, "thread-child").rows).toEqual([
-    expect.objectContaining({ item: { type: "assistant_message", text: "Child result" } }),
+    expect.objectContaining({
+      item: { type: "assistant_message", text: "Child result" },
+    }),
   ]);
   expect(events).toHaveLength(3);
   expect(events[0]).toMatchObject({
@@ -3698,6 +3866,7 @@ test("reloadAgentSession passes daemon launch env through the provider launch co
     env: {
       FROGG_AGENT_ID: snapshot.id,
       FROGG_AGENT_CWD: workdir,
+      FROGG_SESSION_ID: expect.stringMatching(/^s_/),
     },
   });
 
@@ -3710,6 +3879,7 @@ test("reloadAgentSession passes daemon launch env through the provider launch co
     env: {
       FROGG_AGENT_ID: snapshot.id,
       FROGG_AGENT_CWD: workdir,
+      FROGG_SESSION_ID: expect.stringMatching(/^s_/),
     },
   });
 });
@@ -3836,11 +4006,18 @@ test("reloadAgentSession clears provider children before rehydrating from disk",
   activeSession?.pushEvent({
     type: "provider_subagent",
     provider: "codex",
-    event: { type: "upsert", id: "stale-child", title: "Stale child", status: "running" },
+    event: {
+      type: "upsert",
+      id: "stale-child",
+      title: "Stale child",
+      status: "running",
+    },
   });
   await vi.waitFor(() => expect(manager.listProviderSubagents(snapshot.id)).toHaveLength(1));
 
-  await manager.reloadAgentSession(snapshot.id, undefined, { rehydrateFromDisk: true });
+  await manager.reloadAgentSession(snapshot.id, undefined, {
+    rehydrateFromDisk: true,
+  });
 
   expect(manager.listProviderSubagents(snapshot.id)).toEqual([]);
 });
@@ -3877,7 +4054,12 @@ test("reloadAgentSession terminalizes running provider children when preserving 
   activeSession?.pushEvent({
     type: "provider_subagent",
     provider: "codex",
-    event: { type: "upsert", id: "running-child", title: "Running child", status: "running" },
+    event: {
+      type: "upsert",
+      id: "running-child",
+      title: "Running child",
+      status: "running",
+    },
   });
   await vi.waitFor(() => expect(manager.listProviderSubagents(snapshot.id)).toHaveLength(1));
 
@@ -3925,7 +4107,10 @@ test("hydrateTimelineFromProvider restores and broadcasts provider children from
     replayState: false,
   });
 
-  await manager.hydrateTimelineFromProvider(snapshot.id, { force: true, broadcast: true });
+  await manager.hydrateTimelineFromProvider(snapshot.id, {
+    force: true,
+    broadcast: true,
+  });
 
   expect(manager.listProviderSubagents(snapshot.id)).toEqual([
     expect.objectContaining({
@@ -3984,7 +4169,10 @@ test("force provider hydration removes children absent from current history", as
     replayState: false,
   });
 
-  await manager.hydrateTimelineFromProvider(snapshot.id, { force: true, broadcast: true });
+  await manager.hydrateTimelineFromProvider(snapshot.id, {
+    force: true,
+    broadcast: true,
+  });
 
   expect(manager.listProviderSubagents(snapshot.id)).toEqual([]);
   expect(events).toContainEqual({
@@ -4277,6 +4465,58 @@ test("session config drift events update state through the stream channel", asyn
   expect(streams.map((event) => event.type)).toEqual([]);
 });
 
+// COMPAT(sessionNotices): added in v1.6.11.
+test("session notices land on the agent snapshot, idempotently, and are not timeline items", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-session-notices-"));
+  let capturedSession: TestAgentSession | null = null;
+  class NoticeClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new NoticeClient() },
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000134",
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const streams: AgentStreamEvent[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_stream") streams.push(event.event);
+    },
+    { agentId: snapshot.id, replayState: false },
+  );
+
+  const event: AgentStreamEvent = {
+    type: "session_notice",
+    provider: "codex",
+    notice: {
+      type: "session_notice",
+      id: "mcp_unavailable:needs-auth:plugin:jira:atlassian",
+      severity: "warning",
+      kind: "mcp_unavailable",
+      items: [{ server: "plugin:jira:atlassian", issue: "needs-auth" }],
+    },
+    legacyText: "legacy",
+  };
+  capturedSession?.pushEvent(event);
+  capturedSession?.pushEvent(event);
+  await manager.flush();
+
+  const agent = manager.getAgent(snapshot.id);
+  expect(agent ? toAgentPayload(agent).sessionNotices : undefined).toEqual([event.notice]);
+  // Dispatched live (for the legacy fallback) but never recorded as a timeline row.
+  expect(streams.map((streamEvent) => streamEvent.type)).toEqual([
+    "session_notice",
+    "session_notice",
+  ]);
+  expect(manager.fetchTimeline(snapshot.id, { limit: 0 }).rows).toEqual([]);
+});
+
 test("setLabels merges and persists labels", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-labels-"));
   const storagePath = join(workdir, "agents");
@@ -4489,6 +4729,87 @@ test("runAgent persists finished attention and idle status without an external s
   expect(persisted?.attentionTimestamp).toEqual(expect.any(String));
 });
 
+test("markAgentUnread restores finished attention after a clear, without a notification", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-mark-unread-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const notifiedReasons: string[] = [];
+  const manager = new AgentManager({
+    clients: {
+      codex: new TestAgentClient(),
+    },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000136",
+    onAgentAttention: ({ reason }) => {
+      notifiedReasons.push(reason);
+    },
+  });
+
+  const snapshot = await manager.createAgent(
+    {
+      provider: "codex",
+      cwd: workdir,
+      title: "Mark unread test",
+    },
+    undefined,
+    { workspaceId: undefined },
+  );
+  await manager.runAgent(snapshot.id, "say hello");
+  await manager.flush();
+  await manager.clearAgentAttention(snapshot.id);
+  expect((await storage.get(snapshot.id))?.requiresAttention).toBe(false);
+
+  expect(notifiedReasons).toEqual(["finished"]);
+  await manager.markAgentUnread(snapshot.id);
+  await manager.flush();
+
+  expect(manager.getAgent(snapshot.id)?.attention).toEqual({
+    requiresAttention: true,
+    attentionReason: "finished",
+    attentionTimestamp: expect.any(Date),
+  });
+  expect(notifiedReasons).toEqual(["finished"]);
+  const persisted = await storage.get(snapshot.id);
+  expect(persisted?.requiresAttention).toBe(true);
+  expect(persisted?.attentionReason).toBe("finished");
+});
+
+test("markAgentUnread refuses an agent that is not settled", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-mark-unread-busy-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: {
+      codex: new TestAgentClient(),
+    },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000137",
+  });
+  const snapshot = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Mark unread busy test" },
+    undefined,
+    { workspaceId: undefined },
+  );
+  // getAgent hands out a copy; the lifecycle has to change on the managed agent itself.
+  const live = (Reflect.get(manager, "agents") as Map<string, ManagedAgent>).get(snapshot.id)!;
+
+  for (const lifecycle of ["running", "error", "initializing"] as const) {
+    live.lifecycle = lifecycle;
+    await expect(manager.markAgentUnread(snapshot.id)).rejects.toThrow(
+      `only a settled agent can be marked unread`,
+    );
+    expect(live.attention).toEqual({ requiresAttention: false });
+  }
+
+  live.lifecycle = "idle";
+  live.pendingPermissions.set("permission-1", {} as never);
+  await expect(manager.markAgentUnread(snapshot.id)).rejects.toThrow(
+    `only a settled agent can be marked unread`,
+  );
+  expect(live.attention).toEqual({ requiresAttention: false });
+});
+
 test("archiveSnapshot clears persisted attention and normalizes running status", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archive-attention-"));
   const storagePath = join(workdir, "agents");
@@ -4606,7 +4927,11 @@ test("reloadAgentSession cancels active run and resumes existing session once th
       this.activeTurnId = turnId;
       // Push turn_started, then thread_started, then wait on gate
       setTimeout(async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         this.persistenceReady = true;
         this.pushEvent({
           type: "thread_started",
@@ -4622,7 +4947,11 @@ test("reloadAgentSession cancels active run and resumes existing session once th
             turnId,
           });
         } else {
-          this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+          this.pushEvent({
+            type: "turn_completed",
+            provider: this.provider,
+            turnId,
+          });
         }
       }, 0);
       return { turnId };
@@ -5456,9 +5785,17 @@ test("waitForAgentEvent does not resolve idle until foreground turn is finalized
       this.interrupted = false;
       const turnId = `turn-${++this.turnIdCounter}`;
       void (async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         await releaseTurnCompleted.promise;
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       })();
       return { turnId };
     }
@@ -5562,7 +5899,11 @@ test("waitForAgentRunStart ignores a prior turn error while the next run starts"
       const turnId = `turn-${++this.turnIdCounter}`;
       if (this.turnIdCounter === 1) {
         void (async () => {
-          this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+          this.pushEvent({
+            type: "turn_started",
+            provider: this.provider,
+            turnId,
+          });
           this.pushEvent({
             type: "turn_failed",
             provider: this.provider,
@@ -5576,8 +5917,16 @@ test("waitForAgentRunStart ignores a prior turn error while the next run starts"
       retryStartEntered.resolve();
       await releaseRetryStart.promise;
       void (async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       })();
       return { turnId };
     }
@@ -5647,7 +5996,11 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
       const turnNum = this.turnIdCounter;
 
       void (async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         if (turnNum === 1) {
           await allowFirstRunToEnd.promise;
           this.pushEvent({
@@ -5658,7 +6011,11 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
           });
         } else {
           await allowSecondRunToEnd.promise;
-          this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+          this.pushEvent({
+            type: "turn_completed",
+            provider: this.provider,
+            turnId,
+          });
         }
       })();
       return { turnId };
@@ -5771,7 +6128,11 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
 
       if (turnNum === 1) {
         setTimeout(() => {
-          this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+          this.pushEvent({
+            type: "turn_started",
+            provider: this.provider,
+            turnId,
+          });
         }, 0);
         return { turnId };
       }
@@ -5779,9 +6140,17 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
       secondStartEntered.resolve();
       await allowSecondStartToResolve.promise;
       setTimeout(async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         await allowSecondTurnToComplete.promise;
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       }, 0);
       return { turnId };
     }
@@ -5873,7 +6242,11 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   await secondStartEntered.promise;
 
   const replaceGapSnapshot = manager.getAgent(snapshot.id) as
-    | { pendingReplacement: boolean; activeForegroundTurnId: string | null; lifecycle: string }
+    | {
+        pendingReplacement: boolean;
+        activeForegroundTurnId: string | null;
+        lifecycle: string;
+      }
     | undefined;
   expect(replaceGapSnapshot?.pendingReplacement).toBe(true);
   expect(replaceGapSnapshot?.activeForegroundTurnId).toBeNull();
@@ -5886,7 +6259,11 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   ]);
   expect(prematureStart).toBe("pending");
 
-  capturedSession!.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-1" });
+  capturedSession!.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "turn-1",
+  });
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   expect(manager.getAgent(snapshot.id)?.lifecycle).toBe("running");
@@ -5898,7 +6275,11 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   allowSecondStartToResolve.resolve();
 
   await replacementStart;
-  capturedSession!.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-1" });
+  capturedSession!.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "turn-1",
+  });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(
     manager
@@ -6061,7 +6442,11 @@ test("ignores stale autonomous terminals without lowering the active turn lifecy
     expect(priorFailure?.lastUsage).toEqual({ inputTokens: 7 });
   });
 
-  capturedSession!.pushEvent({ type: "turn_started", provider: "codex", turnId: "turn-b" });
+  capturedSession!.pushEvent({
+    type: "turn_started",
+    provider: "codex",
+    turnId: "turn-b",
+  });
   await vi.waitFor(() => {
     const running = manager.getAgent(snapshot.id);
     expect(running?.lifecycle).toBe("running");
@@ -6084,8 +6469,18 @@ test("ignores stale autonomous terminals without lowering the active turn lifecy
       turnId: "turn-a",
       usage: { inputTokens: 99 },
     },
-    { type: "turn_failed", provider: "codex", turnId: "turn-a", error: "late failure" },
-    { type: "turn_canceled", provider: "codex", turnId: "turn-a", reason: "late cancel" },
+    {
+      type: "turn_failed",
+      provider: "codex",
+      turnId: "turn-a",
+      error: "late failure",
+    },
+    {
+      type: "turn_canceled",
+      provider: "codex",
+      turnId: "turn-a",
+      reason: "late cancel",
+    },
   ];
   for (const terminal of staleTerminals) {
     const processed = new Promise<void>((resolve) => {
@@ -6114,7 +6509,11 @@ test("ignores stale autonomous terminals without lowering the active turn lifecy
     expect(manager.getTimeline(snapshot.id)).toEqual(timelineBeforeStaleTerminals);
   }
 
-  capturedSession!.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-b" });
+  capturedSession!.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "turn-b",
+  });
   await vi.waitFor(() => {
     const settled = manager.getAgent(snapshot.id);
     expect(settled?.lifecycle).toBe("idle");
@@ -6348,7 +6747,9 @@ test("waitForAgentEvent waitForActive resolves for autonomous live-event run", a
   );
 
   const autonomousTurnId = "autonomous-wait-1";
-  const waitPromise = manager.waitForAgentEvent(snapshot.id, { waitForActive: true });
+  const waitPromise = manager.waitForAgentEvent(snapshot.id, {
+    waitForActive: true,
+  });
   capturedSession!.pushEvent({
     type: "turn_started",
     provider: "codex",
@@ -6376,9 +6777,17 @@ test("autonomous events arriving during foreground run are processed via subscri
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "fg-turn-1";
       setTimeout(async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         await releaseForeground.promise;
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       }, 0);
       return { turnId };
     }
@@ -6598,7 +7007,10 @@ test("keeps updatedAt monotonic when user message and run start happen in the sa
 
   const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_750_000_000_000);
   try {
-    await manager.appendTimelineItem(snapshot.id, { type: "user_message", text: "hello" });
+    await manager.appendTimelineItem(snapshot.id, {
+      type: "user_message",
+      text: "hello",
+    });
     const afterMessage = manager.getAgent(snapshot.id);
     expect(afterMessage).toBeDefined();
     const messageUpdatedAt = afterMessage!.updatedAt.getTime();
@@ -6904,9 +7316,16 @@ test("subscribe hides provider subagents of internal parents from global subscri
   });
   const globalEvents: AgentManagerEvent[] = [];
   const scopedEvents: AgentManagerEvent[] = [];
-  manager.subscribe((event) => globalEvents.push(event), { replayState: false });
+  manager.subscribe((event) => globalEvents.push(event), {
+    replayState: false,
+  });
   await manager.createAgent(
-    { provider: "codex", cwd: workdir, title: "Internal Agent", internal: true },
+    {
+      provider: "codex",
+      cwd: workdir,
+      title: "Internal Agent",
+      internal: true,
+    },
     undefined,
     { workspaceId: undefined },
   );
@@ -6918,7 +7337,12 @@ test("subscribe hides provider subagents of internal parents from global subscri
   sessionHolder.current?.pushEvent({
     type: "provider_subagent",
     provider: "codex",
-    event: { type: "upsert", id: "hidden-child", title: "Hidden child", status: "running" },
+    event: {
+      type: "upsert",
+      id: "hidden-child",
+      title: "Hidden child",
+      status: "running",
+    },
   });
   await manager.flush();
 
@@ -7063,7 +7487,10 @@ test("onAgentAttention is not called for delegated child agents", async () => {
       title: "Delegated Child Agent",
     },
     undefined,
-    { labels: { [PARENT_AGENT_ID_LABEL]: "parent-agent" }, workspaceId: undefined },
+    {
+      labels: { [PARENT_AGENT_ID_LABEL]: "parent-agent" },
+      workspaceId: undefined,
+    },
   );
 
   await manager.runAgent(agent.id, "hello");
@@ -7084,7 +7511,11 @@ test("clearAgentAttention on errored agent stays cleared until a new error trans
       const attempt = this.attempt;
       const turnId = `fail-turn-${attempt}`;
       setTimeout(() => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         this.pushEvent({
           type: "turn_failed",
           provider: this.provider,
@@ -7295,7 +7726,9 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
     expect(manager.hasInFlightRun(agent.id)).toBe(true);
 
-    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({
+      status: "settled",
+    });
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
 
@@ -7387,7 +7820,10 @@ test("fires onAgentArchived for archived parent and cascaded children", async ()
   const liveChild = await manager.createAgent(
     { provider: "codex", cwd: workdir, title: "Child" },
     undefined,
-    { labels: { [PARENT_AGENT_ID_LABEL]: liveParent.id }, workspaceId: undefined },
+    {
+      labels: { [PARENT_AGENT_ID_LABEL]: liveParent.id },
+      workspaceId: undefined,
+    },
   );
 
   await manager.archiveAgent(liveParent.id);
@@ -7689,7 +8125,10 @@ test("archiveAgent re-reads a child before deciding whether to cascade", async (
       if (parentIsArchived && staleChild) {
         await super.upsert({
           ...staleChild,
-          labels: { ...staleChild.labels, [MOBILE_OPEN_AGENT_TAB_LABEL]: "true" },
+          labels: {
+            ...staleChild.labels,
+            [MOBILE_OPEN_AGENT_TAB_LABEL]: "true",
+          },
         });
       }
       return records;
@@ -7793,9 +8232,17 @@ test("archiveAgent cascade closes a running child runtime", async () => {
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "running-child-turn";
       void (async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         await finishRun.promise;
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       })();
       return { turnId };
     }
@@ -8032,7 +8479,11 @@ test("turn_failed emits a system error assistant timeline message and keeps erro
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-failed-1";
       setTimeout(() => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         this.pushEvent({
           type: "turn_failed",
           provider: this.provider,
@@ -8097,7 +8548,113 @@ test("turn_failed emits a system error assistant timeline message and keeps erro
     );
   expect(systemErrors).toHaveLength(1);
   expect(systemErrors[0]?.text).toContain("invalid model id");
+  expect(systemErrors[0]?.failure).toEqual({ kind: "turn" });
 });
+
+async function runUnacknowledgedOrEchoedFailedPrompt(echo: "none" | "with-id" | "without-id") {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-failed-prompt-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+
+  class FailingSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-failed-prompt";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        if (echo !== "none") {
+          this.pushEvent({
+            type: "timeline",
+            provider: this.provider,
+            turnId,
+            item: {
+              type: "user_message",
+              text: "hello",
+              clientMessageId: "msg-client-1",
+              ...(echo === "with-id" ? { messageId: "provider-msg-1" } : {}),
+            },
+          });
+        }
+        this.pushEvent({
+          type: "turn_failed",
+          provider: this.provider,
+          error: "sign-in refused",
+          turnId,
+        });
+      }, 0);
+      return { turnId };
+    }
+  }
+
+  class FailingClient implements AgentClient {
+    readonly provider = "codex" as const;
+    readonly capabilities = TEST_CAPABILITIES;
+    async isAvailable(): Promise<boolean> {
+      return true;
+    }
+    async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new FailingSession(config);
+    }
+    async resumeSession(config?: Partial<AgentSessionConfig>): Promise<AgentSession> {
+      return new FailingSession({ provider: "codex", cwd: config?.cwd ?? process.cwd() });
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new FailingClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000132",
+  });
+  const events: AgentManagerEvent[] = [];
+  manager.subscribe((event) => events.push(event), { replayState: false });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await expect(
+    manager.runAgent(agent.id, "hello", { clientMessageId: "msg-client-1" }),
+  ).rejects.toThrow("sign-in refused");
+  return { manager, agentId: agent.id, events };
+}
+
+test("turn_failed marks the failure unrecorded when the provider never echoed the prompt", async () => {
+  const { manager, agentId, events } = await runUnacknowledgedOrEchoedFailedPrompt("none");
+  const failure = manager
+    .getTimeline(agentId)
+    .find(
+      (item): item is Extract<AgentTimelineItem, { type: "assistant_message" }> =>
+        item.type === "assistant_message",
+    )?.failure;
+  expect(failure).toEqual({ kind: "turn", unrecorded: true });
+
+  const epochBefore = manager.fetchTimeline(agentId, { limit: 0 }).epoch;
+  await manager.dismissFailedPrompt(agentId, "msg-client-1");
+
+  expect(manager.getTimeline(agentId)).toEqual([]);
+  const replacement = events.find((event) => event.type === "timeline_replacement");
+  expect(replacement).toMatchObject({ agentId });
+  expect(manager.fetchTimeline(agentId, { limit: 0 }).epoch).not.toBe(epochBefore);
+});
+
+test.each(["with-id", "without-id"] as const)(
+  "a prompt the provider echoed (%s) cannot be dismissed",
+  async (echo) => {
+    const { manager, agentId } = await runUnacknowledgedOrEchoedFailedPrompt(echo);
+    const failure = manager
+      .getTimeline(agentId)
+      .find(
+        (item): item is Extract<AgentTimelineItem, { type: "assistant_message" }> =>
+          item.type === "assistant_message",
+      )?.failure;
+    expect(failure).toEqual({ kind: "turn" });
+
+    await expect(manager.dismissFailedPrompt(agentId, "msg-client-1")).rejects.toThrow(
+      "The provider has a record of this prompt; rewind it instead",
+    );
+    expect(manager.getTimeline(agentId).map((item) => item.type)).toEqual([
+      "user_message",
+      "assistant_message",
+    ]);
+  },
+);
 
 test("turn_failed surfaces provider code and diagnostic in system error message", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-turn-failed-detail-"));
@@ -8108,7 +8665,11 @@ test("turn_failed surfaces provider code and diagnostic in system error message"
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-detailed-fail-1";
       setTimeout(() => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         this.pushEvent({
           type: "turn_failed",
           provider: this.provider,
@@ -8187,7 +8748,11 @@ test("permission request notifies once without forcing unread attention state", 
     override async startTurn(): Promise<{ turnId: string }> {
       const turnId = "turn-perm-1";
       setTimeout(async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         this.pushEvent({
           type: "permission_requested",
           provider: this.provider,
@@ -8207,7 +8772,11 @@ test("permission request notifies once without forcing unread attention state", 
           resolution: { behavior: "allow" },
           turnId,
         });
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       }, 0);
       return { turnId };
     }
@@ -8262,7 +8831,9 @@ test("permission request notifies once without forcing unread attention state", 
 
   const withPermissionPending = manager.getAgent(agent.id);
   expect(withPermissionPending?.pendingPermissions.size).toBe(1);
-  expect(withPermissionPending?.attention).toEqual({ requiresAttention: false });
+  expect(withPermissionPending?.attention).toEqual({
+    requiresAttention: false,
+  });
 
   // Release permission resolution and drain the rest of the stream
   releasePermissionResolution.resolve();
@@ -8312,7 +8883,12 @@ test("respondToPermission updates currentModeId after plan approval", async () =
     async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
 
     async getRuntimeInfo() {
-      return { provider: this.provider, sessionId: this.id, model: null, modeId: sessionMode };
+      return {
+        provider: this.provider,
+        sessionId: this.id,
+        model: null,
+        modeId: sessionMode,
+      };
     }
 
     async getAvailableModes() {
@@ -8613,7 +9189,9 @@ test("respondToPermission emits refreshed state before permission_resolved", asy
     if (event.type === "agent_state" && event.agent.id === snapshot.id) {
       const fastMode = event.agent.features?.find((feature) => feature.id === "fast_mode");
       seen.push(
-        `state:${event.agent.currentModeId}:${String(fastMode?.type === "toggle" ? fastMode.value : null)}`,
+        `state:${event.agent.currentModeId}:${String(
+          fastMode?.type === "toggle" ? fastMode.value : null,
+        )}`,
       );
       return;
     }
@@ -8654,7 +9232,11 @@ test("close during in-flight stream does not clear persistence sessionId", async
       const turnId = `turn-${++this.turnIdCounter}`;
       // Push turn_started, then block until closed
       setTimeout(() => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         // The turn will be canceled when close() is called
       }, 0);
       return { turnId };
@@ -8965,7 +9547,11 @@ test("ensureUnarchivedAgentLoaded closes a runtime archived while it resumes", a
       return super.resumeSession(handle, config, launchContext);
     }
   })();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
 
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -9008,7 +9594,11 @@ test("ensureUnarchivedAgentLoaded fences an archived agent after joining a share
       return super.resumeSession(handle, config, launchContext);
     }
   })();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
 
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -9064,7 +9654,11 @@ test("a shared agent load upgrades provider history hydration to broadcast", asy
       })({ provider: "codex", cwd: config?.cwd ?? workdir });
     }
   })();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
 
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -9073,7 +9667,10 @@ test("a shared agent load upgrades provider history hydration to broadcast", asy
     await manager.closeAgent(agent.id);
     await manager.deleteAgentState(agent.id);
     const events: AgentManagerEvent[] = [];
-    manager.subscribe((event) => events.push(event), { agentId: agent.id, replayState: false });
+    manager.subscribe((event) => events.push(event), {
+      agentId: agent.id,
+      replayState: false,
+    });
 
     const quietLoad = ensureAgentLoaded(agent.id, {
       agentManager: manager,
@@ -9112,7 +9709,11 @@ test("explicit close cancels running provider subagents before resume", async ()
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-closed-provider-child-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const client = new SessionRecordingAgentClient();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
 
   try {
     const parent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -9196,7 +9797,11 @@ test("load waits for an in-flight explicit close and creates one resumed runtime
       return super.resumeSession(handle, config);
     }
   })();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
 
   try {
     const created = await manager.createAgent(
@@ -9207,8 +9812,16 @@ test("load waits for an in-flight explicit close and creates one resumed runtime
     const close = manager.closeAgent(created.id);
     await closeStarted.promise;
     const loads = Promise.all([
-      ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger }),
-      ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger }),
+      ensureAgentLoaded(created.id, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      }),
+      ensureAgentLoaded(created.id, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      }),
     ]);
 
     expect(client.resumeCount).toBe(0);
@@ -9278,7 +9891,11 @@ test("provider close failure still persists and emits a resumable closed agent",
       })(config);
     }
   })();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
 
   try {
     const created = await manager.createAgent(
@@ -9295,7 +9912,11 @@ test("provider close failure still persists and emits a resumable closed agent",
     expect(stored?.archivedAt).toBeFalsy();
 
     await expect(
-      ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger }),
+      ensureAgentLoaded(created.id, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      }),
     ).resolves.toMatchObject({ id: created.id, lifecycle: "idle" });
   } finally {
     await manager.closeAgent("00000000-0000-4000-8000-000000000217").catch(() => undefined);
@@ -9314,7 +9935,11 @@ test("hydrateTimeline keeps provider user_message items when no canonical user h
       yield {
         type: "timeline",
         provider: this.provider,
-        item: { type: "user_message", text: "hello from user", messageId: "msg_history_1" },
+        item: {
+          type: "user_message",
+          text: "hello from user",
+          messageId: "msg_history_1",
+        },
       };
       yield {
         type: "timeline",
@@ -9324,7 +9949,11 @@ test("hydrateTimeline keeps provider user_message items when no canonical user h
       yield {
         type: "timeline",
         provider: this.provider,
-        item: { type: "user_message", text: "second question", messageId: "msg_history_2" },
+        item: {
+          type: "user_message",
+          text: "second question",
+          messageId: "msg_history_2",
+        },
       };
       yield {
         type: "timeline",
@@ -9389,7 +10018,11 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
         type: "timeline",
         provider: this.provider,
         timestamp: "2026-05-01T10:00:00.000Z",
-        item: { type: "user_message", text: "hello", messageId: "msg_history_1" },
+        item: {
+          type: "user_message",
+          text: "hello",
+          messageId: "msg_history_1",
+        },
       };
       yield {
         type: "timeline",
@@ -9435,7 +10068,10 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
   );
 
   await manager.hydrateTimelineFromProvider(snapshot.id, { force: true });
-  const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 }).rows;
+  const timeline = manager.fetchTimeline(snapshot.id, {
+    direction: "tail",
+    limit: 0,
+  }).rows;
 
   expect(timeline).toHaveLength(2);
   expect(timeline[0]).toMatchObject({
@@ -9468,7 +10104,11 @@ test("provider user_message is recorded from the live stream", async () => {
         item: { type: "assistant_message", text: "continuation reply" },
         turnId,
       });
-      this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId,
+      });
       return { turnId };
     }
   }
@@ -9529,12 +10169,19 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
       const turnId = "turn-submitted-user-message";
       const text = typeof prompt === "string" ? prompt : "";
       setTimeout(async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         this.pushEvent({
           type: "timeline",
           provider: this.provider,
           turnId,
-          item: { type: "assistant_message", text: "output before provider echo" },
+          item: {
+            type: "assistant_message",
+            text: "output before provider echo",
+          },
         });
         await allowProviderEcho.promise;
         this.pushEvent({
@@ -9548,7 +10195,11 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
             clientMessageId: options?.clientMessageId,
           },
         });
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_completed",
+          provider: this.provider,
+          turnId,
+        });
       }, 0);
       return { turnId };
     }
@@ -9636,12 +10287,16 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
       { type: "turn_completed" },
     ]);
 
-    const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 20 }).rows;
+    const timeline = manager.fetchTimeline(snapshot.id, {
+      direction: "tail",
+      limit: 20,
+    }).rows;
     expect(timeline).toEqual([
       {
         seq: 1,
         timestamp: expect.any(String),
         providerMessageId: "provider-message-1",
+        providerEchoed: true,
         turnId: "turn-submitted-user-message",
         item: {
           type: "user_message",
@@ -9654,7 +10309,10 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
         seq: 2,
         timestamp: expect.any(String),
         turnId: "turn-submitted-user-message",
-        item: { type: "assistant_message", text: "output before provider echo" },
+        item: {
+          type: "assistant_message",
+          text: "output before provider echo",
+        },
       },
     ]);
 
@@ -9739,7 +10397,10 @@ test("authoritative timeline records a daemon-handled submitted prompt before it
       { type: "assistant_message", text: "Handled by the daemon" },
     ]);
 
-    const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 20 }).rows;
+    const timeline = manager.fetchTimeline(snapshot.id, {
+      direction: "tail",
+      limit: 20,
+    }).rows;
     expect(timeline.map((row) => row.item)).toEqual([
       {
         type: "user_message",
@@ -9748,6 +10409,131 @@ test("authoritative timeline records a daemon-handled submitted prompt before it
       },
       { type: "assistant_message", text: "Handled by the daemon" },
     ]);
+  } finally {
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "!cmd runs on the daemon as a shell tool call and its output rides with the next turn",
+  async () => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shell-escape-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const prompts: AgentPromptInput[] = [];
+
+    class RecordingSession extends TestAgentSession {
+      override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+        prompts.push(prompt);
+        return super.startTurn();
+      }
+    }
+    class RecordingClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new RecordingSession(config);
+      }
+    }
+    const manager = new AgentManager({
+      clients: { codex: new RecordingClient() },
+      registry: storage,
+      logger,
+      idFactory: () => "00000000-0000-4000-8000-000000000404",
+    });
+
+    try {
+      const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      await startAgentRun(manager, snapshot.id, "!echo shell-escape-ok", logger, {
+        runOptions: { clientMessageId: "msg-shell" },
+        allowShellEscape: true,
+      });
+      await vi.waitFor(() => {
+        const items = manager
+          .fetchTimeline(snapshot.id, { direction: "tail", limit: 20 })
+          .rows.map((row) => row.item);
+        expect(items[0]).toEqual({
+          type: "user_message",
+          text: "!echo shell-escape-ok",
+          clientMessageId: "msg-shell",
+        });
+        // Running, then completed under the same callId (the client merges them).
+        expect(items.slice(1).map((item) => item.type === "tool_call" && item.status)).toEqual([
+          "running",
+          "completed",
+        ]);
+        expect(items[2]).toMatchObject({
+          name: "Bash",
+          detail: {
+            type: "shell",
+            command: "echo shell-escape-ok",
+            cwd: workdir,
+            output: "shell-escape-ok\n",
+            exitCode: 0,
+          },
+        });
+      });
+      expect(prompts).toEqual([]);
+
+      await startAgentRun(manager, snapshot.id, "what did it print?", logger, {
+        runOptions: { clientMessageId: "msg-next" },
+      });
+      await vi.waitFor(() => expect(prompts).toHaveLength(1));
+      expect(prompts[0]).toBe(
+        "<bash-input>echo shell-escape-ok</bash-input>\n" +
+          "<bash-stdout>shell-escape-ok\n</bash-stdout><bash-stderr></bash-stderr>\n\n" +
+          "what did it print?",
+      );
+      // The bubble shows what was typed, not the handed-over context.
+      await vi.waitFor(() =>
+        expect(
+          manager
+            .fetchTimeline(snapshot.id, { direction: "tail", limit: 20 })
+            .rows.map((row) => row.item)
+            .filter((item) => item.type === "user_message")
+            .map((item) => (item.type === "user_message" ? item.text : "")),
+        ).toEqual(["!echo shell-escape-ok", "what did it print?"]),
+      );
+    } finally {
+      await manager.flush().catch(() => undefined);
+      await storage.flush().catch(() => undefined);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("!cmd stays text unless the caller allows a shell escape", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shell-escape-off-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const prompts: AgentPromptInput[] = [];
+
+  class RecordingSession extends TestAgentSession {
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      prompts.push(prompt);
+      return super.startTurn();
+    }
+  }
+  class RecordingClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new RecordingSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new RecordingClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000405",
+  });
+
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const result = await startAgentRun(manager, snapshot.id, "!touch pwned", logger);
+    expect(result.disposition).toBe("turn_started");
+    await vi.waitFor(() => expect(prompts).toEqual(["!touch pwned"]));
+    expect(existsSync(join(workdir, "pwned"))).toBe(false);
   } finally {
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
@@ -9771,14 +10557,22 @@ test("replaceAgentRun succeeds when foreground turn terminal event is never deli
       const turnNum = this.turnIdCounter;
 
       setTimeout(async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
         if (turnNum === 1) {
           // First turn: emit turn_started but NEVER emit a terminal event.
           // This simulates the provider suppressing the result.
         } else {
           // Subsequent turns: complete normally
           await allowSecondRunToEnd.promise;
-          this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+          this.pushEvent({
+            type: "turn_completed",
+            provider: this.provider,
+            turnId,
+          });
         }
       }, 0);
       return { turnId };
@@ -9896,7 +10690,10 @@ test.each([
     const includedClient = new RecordingPersistedAgentsClient(includedProvider);
     const skippedClient = new RecordingPersistedAgentsClient(skippedProvider);
     const manager = new AgentManager({
-      clients: { [includedProvider]: includedClient, [skippedProvider]: skippedClient },
+      clients: {
+        [includedProvider]: includedClient,
+        [skippedProvider]: skippedClient,
+      },
       providerDefinitions,
       logger,
     });
@@ -10241,7 +11038,10 @@ test("startFreshAgentSession moves provider and primes only the next prompt with
   const codex = new (class extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
       this.createdConfigs.push(config);
-      const session = new SteeringTestSession({ provider: "codex", cwd: config.cwd });
+      const session = new SteeringTestSession({
+        provider: "codex",
+        cwd: config.cwd,
+      });
       codexSessions.push(session);
       return session;
     }
@@ -10250,14 +11050,24 @@ test("startFreshAgentSession moves provider and primes only the next prompt with
   let agentId: string | null = null;
   try {
     const agent = await manager.createAgent(
-      { provider: "claude", cwd: workdir, modeId: "plan", model: "claude-model" },
+      {
+        provider: "claude",
+        cwd: workdir,
+        modeId: "plan",
+        model: "claude-model",
+      },
       undefined,
       { workspaceId: undefined },
     );
     agentId = agent.id;
-    await manager.appendTimelineItem(agent.id, { type: "user_message", text: "earlier" });
+    await manager.appendTimelineItem(agent.id, {
+      type: "user_message",
+      text: "earlier",
+    });
 
-    const moved = await manager.startFreshAgentSession(agent.id, { provider: "codex" });
+    const moved = await manager.startFreshAgentSession(agent.id, {
+      provider: "codex",
+    });
     expect(moved.provider).toBe("codex");
     expect(codex.createdConfigs.at(-1)).toMatchObject({ provider: "codex" });
     expect(codex.createdConfigs.at(-1)?.modeId).toBeUndefined();
@@ -10269,9 +11079,11 @@ test("startFreshAgentSession moves provider and primes only the next prompt with
       trigger: "manual",
       cleanCut: { summary: "SUMMARY TEXT" },
     });
-    expect(manager.getPendingCleanCutSummary(agent.id)).toBe("SUMMARY TEXT");
+    expect(manager.getPendingCleanCut(agent.id)?.marker.summary).toBe("SUMMARY TEXT");
 
-    const run = manager.streamAgent(agent.id, "next message", { clientMessageId: "c1" });
+    const run = manager.streamAgent(agent.id, "next message", {
+      clientMessageId: "c1",
+    });
     void (async () => {
       for await (const _event of run) {
       }
@@ -10281,12 +11093,511 @@ test("startFreshAgentSession moves provider and primes only the next prompt with
     const sent = codexSessions.at(-1)?.startPrompts[0];
     expect(typeof sent === "string" && sent.includes("SUMMARY TEXT")).toBe(true);
     expect(typeof sent === "string" && sent.endsWith("next message")).toBe(true);
+    expect(typeof sent === "string" && sent.startsWith("<frogg_clean_cut_metadata>")).toBe(true);
     expect(manager.getTimeline(agent.id)).toContainEqual(
       expect.objectContaining({ type: "user_message", text: "next message" }),
     );
-    expect(manager.getPendingCleanCutSummary(agent.id)).toBeNull();
+    expect(manager.getPendingCleanCut(agent.id)).toBeNull();
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("reload when idle reloads an idle agent immediately", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-when-idle-now-"));
+  const client = new TestAgentClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000501",
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const { results } = await manager.requestReloadWhenIdle();
+    expect(results).toEqual([{ agentId: agent.id, status: "reloaded" }]);
+    expect(client.resumeOverrides).toHaveLength(1);
+    expect(manager.hasPendingIdleReload(agent.id)).toBe(false);
+  } finally {
+    await manager.closeAgent("00000000-0000-4000-8000-000000000501").catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("reload when idle defers a busy agent until its turn ends and never cancels it", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "reload-when-idle-busy",
+    agentId: "00000000-0000-4000-8000-000000000502",
+    turnId: "turn-busy",
+    interrupt: async () => {},
+  });
+  try {
+    await fixture.startForegroundRun();
+    const first = await fixture.manager.requestReloadWhenIdle([fixture.agentId]);
+    // A repeat request is idempotent: still one queued reload.
+    const second = await fixture.manager.requestReloadWhenIdle([fixture.agentId]);
+    expect(first.results).toEqual([{ agentId: fixture.agentId, status: "queued" }]);
+    expect(second.results).toEqual([{ agentId: fixture.agentId, status: "queued" }]);
+    expect(fixture.manager.hasPendingIdleReload(fixture.agentId)).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fixture.manager.getAgent(fixture.agentId)?.lifecycle).toBe("running");
+    expect(fixture.session.interruptCalled).toBe(false);
+
+    fixture.session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: fixture.session.turnId,
+    });
+    const [done, repeat] = await Promise.all([...first.completions, ...second.completions]);
+    expect(done).toEqual({ agentId: fixture.agentId, status: "reloaded" });
+    expect(repeat).toEqual({ agentId: fixture.agentId, status: "reloaded" });
+    expect(fixture.session.interruptCalled).toBe(false);
+    expect(fixture.manager.hasPendingIdleReload(fixture.agentId)).toBe(false);
+    expect(fixture.manager.getAgent(fixture.agentId)?.session).not.toBe(fixture.session);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("reload when idle isolates one agent's reload failure from the others", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-when-idle-fail-"));
+  const failingDir = join(workdir, "failing");
+  const okDir = join(workdir, "ok");
+  mkdirSync(failingDir);
+  mkdirSync(okDir);
+  const ids = ["00000000-0000-4000-8000-000000000503", "00000000-0000-4000-8000-000000000504"];
+  let nextId = 0;
+  const client = new (class extends TestAgentClient {
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      if (config?.cwd === failingDir) {
+        throw new Error("resume exploded");
+      }
+      return super.resumeSession(handle, config, launchContext);
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    idFactory: () => ids[nextId++]!,
+  });
+  try {
+    await manager.createAgent({ provider: "codex", cwd: failingDir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.createAgent({ provider: "codex", cwd: okDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const { results } = await manager.requestReloadWhenIdle();
+    expect(results).toEqual([
+      {
+        agentId: ids[0],
+        status: "failed",
+        error: expect.stringContaining("resume exploded"),
+      },
+      { agentId: ids[1], status: "reloaded" },
+    ]);
+  } finally {
+    for (const agent of manager.listAgents()) {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+    }
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("sums turn usage into usageTotals and persists it", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-usage-totals-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let capturedSession: TestAgentSession | null = null;
+
+  class LiveEventClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new LiveEventClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000136",
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  capturedSession!.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "turn-1",
+    usage: {
+      inputTokens: 30_000,
+      cachedInputTokens: 14_500,
+      cacheCreationInputTokens: 15_000,
+      outputTokens: 40,
+    },
+  });
+  capturedSession!.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "turn-2",
+    usage: { inputTokens: 31_000, cachedInputTokens: 30_000, outputTokens: 60 },
+  });
+  // A turn that reports no usage still counts as a turn.
+  capturedSession!.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "turn-3",
+  });
+
+  const expected = {
+    turns: 3,
+    inputTokens: 61_000,
+    cachedInputTokens: 44_500,
+    cacheCreationInputTokens: 15_000,
+    outputTokens: 100,
+  };
+  await vi.waitFor(() => {
+    expect(manager.getAgent(snapshot.id)?.usageTotals).toEqual(expected);
+  });
+  expect(toAgentPayload(manager.getAgent(snapshot.id)!).usageTotals).toEqual(expected);
+});
+
+test("records the uploads every prompt sends, so a delete keeps the ones another agent sent", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-manager-uploads-"));
+  const workdir = join(home, "work");
+  mkdirSync(workdir, { recursive: true });
+  const uploadFile = (id: string) => {
+    mkdirSync(join(home, "uploads", id), { recursive: true });
+    const path = join(home, "uploads", id, "spec.txt");
+    writeFileSync(path, "spec");
+    return {
+      type: "uploaded_file" as const,
+      id,
+      fileName: "spec.txt",
+      mimeType: "text/plain",
+      size: 4,
+      path,
+    };
+  };
+  const uploadReferences = new UploadReferenceStore({ froggHome: home, logger });
+  await uploadReferences.trackingSince(); // tracking begins before these uploads exist
+  const own = uploadFile("upload_own");
+  const shared = uploadFile("upload_shared");
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    uploadReferences,
+    logger,
+  });
+  const send = async (agentId: string, prompt: AgentPromptInput) => {
+    for await (const _event of manager.streamAgent(agentId, prompt)) {
+      // drain the turn
+    }
+  };
+  try {
+    const first = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const second = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await send(first.id, [{ type: "text", text: "read these" }, own, shared]);
+    await send(second.id, [{ type: "text", text: "and this" }, shared]);
+
+    await expect(manager.deleteAgentOwnUploads(first.id)).resolves.toEqual(["upload_own"]);
+    expect(existsSync(join(home, "uploads", "upload_own"))).toBe(false);
+    expect(existsSync(join(home, "uploads", "upload_shared"))).toBe(true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("does not send a prompt whose attached files cannot be recorded", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-upload-claim-"));
+  const startTurn = vi.fn();
+  class CountingSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      startTurn();
+      return super.startTurn();
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new CountingSession(config);
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    uploadReferences: {
+      recordPrompt: async () => {
+        throw new Error("disk full");
+      },
+    } as unknown as UploadReferenceStore,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const drain = async () => {
+      const prompt: AgentPromptInput = [
+        { type: "text", text: "see attached" },
+        {
+          type: "uploaded_file",
+          id: "upload_a",
+          fileName: "a.txt",
+          mimeType: "text/plain",
+          size: 1,
+          path: join(workdir, "uploads", "upload_a", "a.txt"),
+        },
+      ];
+      for await (const _event of manager.streamAgent(agent.id, prompt)) {
+        // drain the turn
+      }
+    };
+    await expect(drain()).rejects.toThrow(
+      /Not sent: could not record its attached files \(disk full\)/,
+    );
+    expect(startTurn).not.toHaveBeenCalled();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("plans a delete the way archive cascades: detach what archive detaches, delete the rest", async () => {
+  const stored = (id: string, extra: Partial<StoredAgentRecord> = {}) =>
+    ({
+      id,
+      provider: "claude",
+      cwd: "/repo",
+      workspaceId: "ws-1",
+      labels: {},
+      ...extra,
+    }) as StoredAgentRecord;
+  const records = [
+    stored("root"),
+    stored("child", { labels: { "frogg.parent-agent-id": "root" } }),
+    stored("archived-child", {
+      labels: { "frogg.parent-agent-id": "root" },
+      archivedAt: "2026-11-01T00:00:00.000Z",
+    }),
+    stored("grandchild", { labels: { "frogg.parent-agent-id": "child" } }),
+    stored("other-workspace", {
+      workspaceId: "ws-2",
+      labels: { "frogg.parent-agent-id": "root" },
+    }),
+    stored("unrelated"),
+  ];
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: { list: async () => records } as unknown as AgentStorage,
+    logger,
+  });
+
+  const plan = await manager.planDeleteCascade("root");
+
+  expect(plan.detachIds).toEqual(["other-workspace"]);
+  expect(plan.deletions.map((record) => record.id)).toEqual([
+    "grandchild",
+    "child",
+    "archived-child",
+    "root",
+  ]);
+  await expect(manager.planDeleteCascade("missing")).rejects.toThrow(/no stored record/);
+});
+
+test("lists a provider's default config dir and every account's, resolved and once each", () => {
+  const client = new (class extends TestAgentClient {
+    defaultConfigDir(): string {
+      return "/home/u/.claude/";
+    }
+  })("claude");
+  const manager = new AgentManager({
+    clients: { claude: client, codex: new TestAgentClient() },
+    listProviderAccountConfigDirs: (provider) =>
+      provider === "claude" ? ["/home/u/.claude", "/accounts/work"] : [],
+    logger,
+  });
+  expect(manager.listProviderConfigDirs("claude")).toEqual(["/home/u/.claude", "/accounts/work"]);
+  expect(manager.listProviderConfigDirs("codex")).toEqual([]);
+});
+
+function cleanCutHistoryClient(histories: Record<string, AgentTimelineItem[]>): AgentClient & {
+  resumed: string[];
+} {
+  class HistorySession extends TestAgentSession {
+    constructor(
+      config: AgentSessionConfig,
+      private readonly sessionId: string,
+    ) {
+      super(config);
+    }
+    override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+      for (const item of histories[this.sessionId] ?? []) {
+        yield { type: "timeline", provider: "codex", item };
+      }
+    }
+    override describePersistence() {
+      return { provider: "codex" as const, sessionId: this.sessionId };
+    }
+  }
+  const resumed: string[] = [];
+  return {
+    provider: "codex",
+    capabilities: TEST_CAPABILITIES,
+    resumed,
+    async isAvailable() {
+      return true;
+    },
+    async createSession(config: AgentSessionConfig) {
+      return new HistorySession(config, "s1");
+    },
+    async resumeSession(handle: AgentPersistenceHandle, overrides?: Partial<AgentSessionConfig>) {
+      resumed.push(handle.sessionId);
+      return new HistorySession(
+        { provider: "codex", cwd: process.cwd(), ...overrides } as AgentSessionConfig,
+        handle.sessionId,
+      );
+    },
+  };
+}
+
+test("restoring an agent after a clean cut puts the ended conversation back from the first message's metadata", async () => {
+  const marker: CleanCutMarker = {
+    summary: "did the first thing",
+    previousSessionId: "s1",
+    previousProvider: "codex",
+    provider: "codex",
+    previousContextTokens: 1234,
+    cutAt: "2026-11-23T10:00:00.000Z",
+    reason: "manual",
+  };
+  const firstPrompt = prependCleanCutSummary("second", marker, { agentId: "a" }) as string;
+  const client = cleanCutHistoryClient({
+    s1: [
+      { type: "user_message", text: "first" },
+      { type: "assistant_message", text: "a1" },
+    ],
+    s2: [
+      { type: "user_message", text: firstPrompt },
+      { type: "assistant_message", text: "a2" },
+    ],
+  });
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const agent = await manager.resumeAgentFromPersistence(
+    { provider: "codex", sessionId: "s2", nativeHandle: "s2" },
+    { cwd: process.cwd() },
+  );
+  await manager.hydrateTimelineFromProvider(agent.id);
+
+  const items = manager.getTimeline(agent.id);
+  expect(items.map((item) => (item.type === "compaction" ? "cut" : item.text))).toEqual([
+    "first",
+    "a1",
+    "cut",
+    "second",
+    "a2",
+  ]);
+  const cut = items[2];
+  expect(cut.type === "compaction" && cut.cleanCut).toMatchObject(marker);
+  expect(client.resumed).toEqual(["s2", "s1"]);
+  expect(manager.getPendingCleanCut(agent.id)).toBeNull();
+});
+
+test("a clean cut stored on the agent survives a restart before the next message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clean-cut-restore-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const histories: Record<string, AgentTimelineItem[]> = {
+    s1: [
+      { type: "user_message", text: "first" },
+      { type: "assistant_message", text: "a1" },
+    ],
+  };
+  const agentId = "00000000-0000-4000-8000-0000000000cc";
+  try {
+    const before = new AgentManager({
+      clients: { codex: cleanCutHistoryClient(histories) },
+      registry: storage,
+      logger,
+      idFactory: () => agentId,
+    });
+    await before.createAgent({ provider: "codex", cwd: workdir }, agentId, {
+      workspaceId: undefined,
+    });
+    await storage.flush();
+    const marker: CleanCutMarker = {
+      summary: "did the first thing",
+      previousSessionId: "s1",
+      previousProvider: "codex",
+      provider: "codex",
+    };
+    await before.recordCleanCut(agentId, marker);
+    await storage.flush();
+
+    // The fresh session after the cut has no messages yet.
+    const after = new AgentManager({
+      clients: { codex: cleanCutHistoryClient(histories) },
+      registry: new AgentStorage(join(workdir, "agents"), logger),
+      logger,
+    });
+    await after.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "s2", nativeHandle: "s2" },
+      { cwd: workdir },
+      agentId,
+    );
+    await after.hydrateTimelineFromProvider(agentId);
+
+    const items = after.getTimeline(agentId);
+    expect(items.map((item) => (item.type === "compaction" ? "cut" : item.text))).toEqual([
+      "first",
+      "a1",
+      "cut",
+    ]);
+    expect(after.getPendingCleanCut(agentId)?.marker).toMatchObject(marker);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a submitted prompt's images are stored durably and referenced from the timeline", async () => {
+  const { configurePromptImageStore } = await import("./prompt-image-store.js");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-prompt-images-"));
+  configurePromptImageStore(join(workdir, "home"));
+  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const data = Buffer.from("image bytes").toString("base64");
+    await manager.runAgent(
+      agent.id,
+      [
+        { type: "text", text: "look" },
+        { type: "image", data, mimeType: "image/png" },
+      ],
+      { clientMessageId: "with-image" },
+    );
+    const prompt = manager
+      .fetchTimeline(agent.id, { limit: 0 })
+      .rows.map((row) => row.item)
+      .find((item) => item.type === "user_message");
+    expect(prompt).toMatchObject({ text: "look", clientMessageId: "with-image" });
+    const images = prompt?.type === "user_message" ? prompt.images : undefined;
+    expect(images).toHaveLength(1);
+    expect(images?.[0]?.path.startsWith(join(workdir, "home", "prompt-images"))).toBe(true);
+    expect(existsSync(images![0]!.path)).toBe(true);
+    await manager.closeAgent(agent.id).catch(() => undefined);
+  } finally {
+    configurePromptImageStore(null);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

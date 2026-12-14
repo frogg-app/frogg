@@ -19,10 +19,23 @@
 #                     channel: the Latest release for stable, the newest -beta.N for beta)
 #   FROGG_INSTALL_DIR   install root (default: ~/.local/share/frogg)
 #   FROGG_BIN_DIR       where frogg/frogg are linked (default: ~/.local/bin)
-#   FROGG_RELEASE_BASE  release download base (default: GitHub releases)
+#   FROGG_RELEASE_BASE  release download base (default: GitHub releases). A GitLab distribution
+#                     reads its releases API and generic package registry instead unless this
+#                     points somewhere else (a mirror with the GitHub download layout)
+#   FROGG_RELEASES_TOKEN  GitLab read token for a private project, sent as PRIVATE-TOKEN to the
+#                     GitLab host only; also written into the service so the daemon's own
+#                     release checks and updates can read the project
 #   FROGG_BUNDLE_URL    download this exact bundle URL (plus its .sha256 sidecar)
 #                     instead of resolving one from FROGG_RELEASE_BASE
 #   FROGG_BUNDLE_FILE   install from a local bundle tarball instead of downloading
+#   FROGG_DOWNLOAD_HEADER_FILE  file of HTTP header lines (curl -H @file) sent with downloads from
+#                     FROGG_DOWNLOAD_AUTH_ORIGIN only, never to redirect targets; for daemons
+#                     hosted in a private registry. The file is deleted when the installer exits.
+#                     A download refused with 401/403/404 prints one machine-readable line,
+#                     FROGG_DOWNLOAD_AUTH_REQUIRED {"status":N,"url":"...","kind":"api|bundle|checksum",
+#                     "bundleUrl":"..."|null,"authSent":bool}, on stderr.
+#   FROGG_DOWNLOAD_AUTH_ORIGIN  scheme://host[:port] the header file belongs to
+#   FROGG_BUNDLE_FILE_TEMPORARY=1  delete FROGG_BUNDLE_FILE (and its .sha256) when done
 #   FROGG_NO_SERVICE=1  skip service installation
 #   FROGG_NO_MODIFY_PATH=1  leave shell startup files unchanged
 #   FROGG_LISTEN        daemon listen address for the service (default: the distribution's bind
@@ -49,6 +62,9 @@ BRAND_PORT='9999'
 BRAND_WEB_PORT='9998'
 BRAND_BIND_HOST='0.0.0.0'
 BRAND_RELEASE_BASE='https://github.com/frogg-app/frogg/releases'
+BRAND_RELEASE_PROVIDER='github'
+BRAND_RELEASES_API='https://api.github.com/repos/frogg-app/frogg/releases'
+BRAND_PACKAGE_BASE=''
 BRAND_DOCKER_IMAGE='froggapp/frogg'
 BRAND_LEGACY='true'
 BRAND_CHANNEL='stable'
@@ -58,7 +74,7 @@ BRAND_COMMANDS=(frogg frogg)
 # Environment names inside this script remain implementation details. Only the
 # selected product's public overrides are imported for a custom distribution.
 if [ "${BRAND_LEGACY}" != "true" ]; then
-  for suffix in INSTALL_DIR BIN_DIR RELEASE_BASE LISTEN VERSION BUNDLE_FILE BUNDLE_URL NO_SERVICE NO_MODIFY_PATH HOME PURGE IMAGE PORT BIND WORKSPACE PASSWORD CONTAINER NO_PULL UPDATE HEALTH_TIMEOUT; do
+  for suffix in INSTALL_DIR BIN_DIR RELEASE_BASE LISTEN VERSION BUNDLE_FILE BUNDLE_URL NO_SERVICE NO_MODIFY_PATH HOME PURGE IMAGE PORT BIND WORKSPACE PASSWORD CONTAINER NO_PULL UPDATE HEALTH_TIMEOUT RELEASES_TOKEN DOWNLOAD_HEADER_FILE DOWNLOAD_AUTH_ORIGIN BUNDLE_FILE_TEMPORARY PREFERRED_VERSION REQUIRE_LINGER; do
     key="${BRAND_ENV_PREFIX}_${suffix}"
     printf -v "FROGG_${suffix}" '%s' "${!key-}"
   done
@@ -69,11 +85,20 @@ FROGG_BIN_DIR="${FROGG_BIN_DIR:-${HOME}/.local/bin}"
 FROGG_RELEASE_BASE="${FROGG_RELEASE_BASE:-${BRAND_RELEASE_BASE}}"
 FROGG_LISTEN="${FROGG_LISTEN:-${BRAND_BIND_HOST}:${BRAND_PORT}}"
 FROGG_VERSION="${FROGG_VERSION:-}"
+# Used instead of the newest release when it is published (e.g. the app's own
+# version); unlike FROGG_VERSION it is never assumed to exist.
+FROGG_PREFERRED_VERSION="${FROGG_PREFERRED_VERSION:-}"
+# 1: fail when the user service would stop at logout (remote deploys need it running).
+FROGG_REQUIRE_LINGER="${FROGG_REQUIRE_LINGER:-0}"
 FROGG_BUNDLE_FILE="${FROGG_BUNDLE_FILE:-}"
 FROGG_BUNDLE_URL="${FROGG_BUNDLE_URL:-}"
 FROGG_NO_SERVICE="${FROGG_NO_SERVICE:-0}"
 FROGG_NO_MODIFY_PATH="${FROGG_NO_MODIFY_PATH:-0}"
 FROGG_HOME="${FROGG_HOME:-}"
+FROGG_RELEASES_TOKEN="${FROGG_RELEASES_TOKEN:-}"
+FROGG_DOWNLOAD_HEADER_FILE="${FROGG_DOWNLOAD_HEADER_FILE:-}"
+FROGG_DOWNLOAD_AUTH_ORIGIN="${FROGG_DOWNLOAD_AUTH_ORIGIN:-}"
+FROGG_BUNDLE_FILE_TEMPORARY="${FROGG_BUNDLE_FILE_TEMPORARY:-0}"
 
 SERVICE_NAME="${BRAND_SERVICE}"
 LAUNCHD_LABEL="${BRAND_LAUNCHD}"
@@ -141,7 +166,7 @@ resolve_newest_stable_version() {
   # does not start with a channel name.
   tag="$(printf '%s\n' "${body}" | tr ',{' '\n\n' |
     sed -nE 's/^ *"tag_name" *: *"(v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)" *$/\1/p' |
-    grep -Ev -- "${CHANNEL_SUFFIX}" | sed -n '1p')"
+    grep -Eiv -- "${CHANNEL_SUFFIX}" | sed -n '1p')"
   FROGG_VERSION="${tag#v}"
   [ -n "${FROGG_VERSION}" ] || die "no stable release found at ${api}"
 }
@@ -149,6 +174,18 @@ resolve_newest_stable_version() {
 # A version suffix that starts with an upstream channel name marks a beta
 # (scripts/release/release-channel.mjs has the same list).
 CHANNEL_SUFFIX='-(alpha|beta|rc|pre|preview|next|canary|dev|nightly|snapshot)(\.|$)'
+
+# Keeps FROGG_PREFERRED_VERSION when the release list ($1, one version per
+# line) has it; otherwise leaves the newest release already chosen.
+prefer_listed_version() {
+  local preferred="${FROGG_PREFERRED_VERSION#v}"
+  [ -n "${preferred}" ] || return 0
+  if printf '%s\n' "$1" | grep -qxF -- "${preferred}"; then
+    FROGG_VERSION="${preferred}"
+  else
+    log "${preferred} is not published; installing ${FROGG_VERSION:-the newest release}"
+  fi
+}
 
 # The beta build installs betas only: newest vX.Y.Z-beta.N from the API. GitHub has
 # no "latest prerelease" alias, and a stable release carries no beta bundles.
@@ -159,16 +196,126 @@ resolve_newest_beta_version() {
   [ -n "${api}" ] || die "set ${BRAND_ENV_PREFIX}_VERSION: ${FROGG_RELEASE_BASE} is not a GitHub releases URL"
   body="$(curl -fsSL "${api}")" || die "could not list releases from ${api}"
   # A beta's suffix starts with a channel name: v1.6.0-beta.2, or a fork's v1.8.0-rc.1.acme.2.
-  tag="$(printf '%s\n' "${body}" | tr ',{' '\n\n' |
+  local tags
+  tags="$(printf '%s\n' "${body}" | tr ',{' '\n\n' |
     sed -nE 's/^ *"tag_name" *: *"(v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+)" *$/\1/p' |
-    grep -E -- "${CHANNEL_SUFFIX}" | sed 's/^v//' | sort -V | tail -n1)"
+    grep -Ei -- "${CHANNEL_SUFFIX}" | sed 's/^v//')"
+  tag="$(printf '%s\n' "${tags}" | sort -V | tail -n1)"
   FROGG_VERSION="${tag}"
   [ -n "${FROGG_VERSION}" ] || die "no beta release found at ${api}"
+  prefer_listed_version "${tags}"
+}
+
+# A GitLab distribution lists releases through its API and downloads from its generic package
+# registry, unless FROGG_RELEASE_BASE was pointed at a mirror with the GitHub layout.
+gitlab_source() {
+  [ "${BRAND_RELEASE_PROVIDER}" = "gitlab" ] && [ -n "${BRAND_PACKAGE_BASE}" ] &&
+    [ "${FROGG_RELEASE_BASE%/}" = "${BRAND_RELEASE_BASE%/}" ]
+}
+
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+url_origin() { printf '%s' "$1" | sed -E 's#^(https?://[^/?#]+).*#\1#'; }
+
+# Removes what the installer was handed for this run only: the download header file and a
+# temporary (uploaded) bundle.
+cleanup_inputs() {
+  [ -z "${FROGG_DOWNLOAD_HEADER_FILE}" ] || rm -f "${FROGG_DOWNLOAD_HEADER_FILE}"
+  if [ "${FROGG_BUNDLE_FILE_TEMPORARY}" = "1" ] && [ -n "${FROGG_BUNDLE_FILE}" ]; then
+    rm -f "${FROGG_BUNDLE_FILE}" "${FROGG_BUNDLE_FILE}.sha256"
+    rmdir "$(dirname "${FROGG_BUNDLE_FILE}")" 2>/dev/null || true
+  fi
+}
+
+# The GitLab read token becomes a header file too, so it never reaches curl's argv.
+prepare_download_auth() {
+  if [ -z "${FROGG_DOWNLOAD_HEADER_FILE}" ] && [ -n "${FROGG_RELEASES_TOKEN}" ] && [ -n "${BRAND_RELEASES_API}" ]; then
+    FROGG_DOWNLOAD_HEADER_FILE="${WORK_DIR}/download-headers"
+    (umask 077; printf 'PRIVATE-TOKEN: %s\n' "${FROGG_RELEASES_TOKEN}" > "${FROGG_DOWNLOAD_HEADER_FILE}")
+    FROGG_DOWNLOAD_AUTH_ORIGIN="$(url_origin "${BRAND_RELEASES_API}")"
+  fi
+  if [ -n "${FROGG_DOWNLOAD_HEADER_FILE}" ]; then
+    [ -f "${FROGG_DOWNLOAD_HEADER_FILE}" ] || die "download header file does not exist"
+    [ -n "${FROGG_DOWNLOAD_AUTH_ORIGIN}" ] || die "a download header file needs ${BRAND_ENV_PREFIX}_DOWNLOAD_AUTH_ORIGIN"
+  fi
+}
+
+# GET $1 into $2. Credentials go to FROGG_DOWNLOAD_AUTH_ORIGIN only: a redirect (package files
+# may be served from object storage) is followed by hand, without them. On an HTTP error
+# HTTP_STATUS holds the status; 401/403/404 also print FROGG_DOWNLOAD_AUTH_REQUIRED.
+HTTP_STATUS=""
+# The bundle URL once it is known, for the refusal report (null while listing releases).
+RESOLVED_BUNDLE_URL=""
+http_get() {
+  local url="$1" out="$2" kind="${3:-bundle}" first="$1" result status next hops=0
+  local auth=()
+  while :; do
+    auth=()
+    if [ -n "${FROGG_DOWNLOAD_HEADER_FILE}" ] && [ "$(url_origin "${url}")" = "${FROGG_DOWNLOAD_AUTH_ORIGIN%/}" ]; then
+      auth=(-H "@${FROGG_DOWNLOAD_HEADER_FILE}")
+    fi
+    result="$(curl -sS --retry 3 -o "${out}" -w '%{http_code} %{redirect_url}' ${auth[@]+"${auth[@]}"} "${url}")" || return 1
+    status="${result%% *}"
+    next="${result#* }"
+    [ "${next}" = "${result}" ] && next=""
+    HTTP_STATUS="${status}"
+    case "${status}" in
+      2??) return 0 ;;
+      3??)
+        [ -n "${next}" ] || return 1
+        case "${next}" in https://*) ;; http://*) case "${first}" in http://*) ;; *) return 1 ;; esac ;; *) return 1 ;; esac
+        hops=$((hops + 1))
+        [ "${hops}" -le 5 ] || return 1
+        url="${next}"
+        ;;
+      401 | 403 | 404)
+        rm -f "${out}"
+        # Only the URL the user asked for: a redirect target may carry a signed query.
+        printf 'FROGG_DOWNLOAD_AUTH_REQUIRED {"status":%s,"url":"%s","kind":"%s","bundleUrl":%s,"authSent":%s}\n' "${status}" \
+          "$(json_escape "${first}")" "${kind}" \
+          "$([ -n "${RESOLVED_BUNDLE_URL}" ] && printf '"%s"' "$(json_escape "${RESOLVED_BUNDLE_URL}")" || echo null)" \
+          "$([ -n "${FROGG_DOWNLOAD_HEADER_FILE}" ] && echo true || echo false)" >&2
+        return 1
+        ;;
+      *) rm -f "${out}"; return 1 ;;
+    esac
+  done
+}
+
+# A refused download names the status rather than dumping curl's output.
+download_failed() {
+  case "${HTTP_STATUS}" in
+    401 | 403) die "$1 was refused (HTTP ${HTTP_STATUS}): ${2} needs credentials" ;;
+    404) die "$1 was not found (HTTP 404): ${2} (a private registry reports 404 without credentials)" ;;
+    "") die "$1 failed: ${2}" ;;
+    *) die "$1 failed (HTTP ${HTTP_STATUS}): ${2}" ;;
+  esac
+}
+
+# Newest release of this build's channel from the GitLab releases API.
+resolve_gitlab_version() {
+  local body tags
+  body="$(mktemp)"
+  http_get "${BRAND_RELEASES_API}?per_page=100" "${body}" api ||
+    { rm -f "${body}"; download_failed "listing releases" "${BRAND_RELEASES_API}"; }
+  tags="$(tr ',{' '\n\n' < "${body}" |
+    sed -nE 's/^ *"tag_name" *: *"(v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)" *$/\1/p' | sed 's/^v//')"
+  rm -f "${body}"
+  if [ "${BRAND_CHANNEL}" = "beta" ]; then
+    FROGG_VERSION="$(printf '%s\n' "${tags}" | grep -Ei -- "${CHANNEL_SUFFIX}" | sort -V | tail -n1)"
+  else
+    FROGG_VERSION="$(printf '%s\n' "${tags}" | grep -Eiv -- "${CHANNEL_SUFFIX}" | sed '/^$/d' | sort -V | tail -n1)"
+  fi
+  [ -n "${FROGG_VERSION}" ] || die "no ${BRAND_CHANNEL} release found at ${BRAND_RELEASES_API}"
+  prefer_listed_version "${tags}"
 }
 
 resolve_latest_version() {
   [ -n "${FROGG_RELEASE_BASE}" ] || die "No release source configured; supply ${BRAND_ENV_PREFIX}_BUNDLE_FILE or ${BRAND_ENV_PREFIX}_BUNDLE_URL"
   need curl
+  if gitlab_source; then
+    resolve_gitlab_version
+    return
+  fi
   if [ "${BRAND_CHANNEL}" = "beta" ]; then
     resolve_newest_beta_version
     return
@@ -230,12 +377,30 @@ acquire_bundle() {
       name="${BRAND_ARTIFACT_PREFIX}-${artifact_version}-${public_platform}-${public_arch}-daemon.tar.gz"
     fi
     url="${FROGG_RELEASE_BASE}/download/v${FROGG_VERSION}/${name}"
+    if gitlab_source; then
+      # Generic package version = the tag without its v.
+      url="${BRAND_PACKAGE_BASE%/}/${FROGG_VERSION}/${name}"
+      BUNDLE_PATH="${WORK_DIR}/${name}"
+      RESOLVED_BUNDLE_URL="${url}"
+      log "downloading ${name}"
+      http_get "${url}" "${BUNDLE_PATH}" || download_failed "download" "${url}"
+      if ! http_get "${url}.sha256" "${BUNDLE_PATH}.sha256" checksum 2>/dev/null; then
+        # No sidecar: take the bundle's line from the release's SHA256SUMS.
+        http_get "${BRAND_PACKAGE_BASE%/}/${FROGG_VERSION}/SHA256SUMS" "${WORK_DIR}/SHA256SUMS" checksum ||
+          download_failed "checksum download for ${name}" "${BRAND_PACKAGE_BASE%/}/${FROGG_VERSION}/SHA256SUMS"
+        grep -E "^[0-9a-fA-F]{64}[[:space:]]+\*?(\./)?${name//./\\.}\$" "${WORK_DIR}/SHA256SUMS" > "${BUNDLE_PATH}.sha256" ||
+          die "SHA256SUMS lists no checksum for ${name}"
+      fi
+      verify_bundle "${BUNDLE_PATH}" "${BUNDLE_PATH}.sha256"
+      return
+    fi
   fi
   BUNDLE_PATH="${WORK_DIR}/${name}"
+  RESOLVED_BUNDLE_URL="${url}"
   log "downloading ${name}"
-  curl -fsSL --retry 3 -o "${BUNDLE_PATH}" "${url}" || die "download failed: ${url}"
-  curl -fsSL --retry 3 -o "${BUNDLE_PATH}.sha256" "${url}.sha256" ||
-    die "checksum download failed for ${name}"
+  http_get "${url}" "${BUNDLE_PATH}" || download_failed "download" "${url}"
+  http_get "${url}.sha256" "${BUNDLE_PATH}.sha256" checksum ||
+    download_failed "checksum download for ${name}" "${url}.sha256"
   verify_bundle "${BUNDLE_PATH}" "${BUNDLE_PATH}.sha256"
 }
 
@@ -345,6 +510,7 @@ Environment=${BRAND_ENV_PREFIX}_WEB_UI_ENABLED=true
 Environment=$(systemd_quote "PATH=${FROGG_BIN_DIR}:${PATH}")
 Environment=$(systemd_quote "${BRAND_ENV_PREFIX}_INSTALL_DIR=${FROGG_INSTALL_DIR}")
 ${FROGG_HOME:+Environment=$(systemd_quote "${BRAND_ENV_PREFIX}_HOME=${FROGG_HOME}")}
+${FROGG_RELEASES_TOKEN:+Environment=$(systemd_quote "${BRAND_ENV_PREFIX}_RELEASES_TOKEN=${FROGG_RELEASES_TOKEN}")}
 Restart=on-failure
 RestartSec=5
 ${execution_env}
@@ -355,7 +521,27 @@ TimeoutStopSec=30
 [Install]
 WantedBy=default.target
 EOF
+  # The unit can carry the release token; keep it to this user.
+  [ -z "${FROGG_RELEASES_TOKEN}" ] || chmod 600 "${unit}"
   log "wrote ${unit}"
+}
+
+# A user service stops with the user's last session unless lingering is on.
+# logind lets users turn it on for themselves on most distributions.
+ensure_linger() {
+  [ "$(id -u)" != "0" ] || return 0
+  command -v loginctl >/dev/null 2>&1 || return 0
+  local user
+  user="$(id -un)"
+  [ "$(loginctl show-user "${user}" --property=Linger --value 2>/dev/null)" = "yes" ] && return 0
+  if loginctl enable-linger "${user}" >/dev/null 2>&1; then
+    log "enabled lingering so the daemon keeps running after logout"
+    return 0
+  fi
+  if [ "${FROGG_REQUIRE_LINGER}" = "1" ]; then
+    die "the daemon would stop when you log out of this host. Run on the host: sudo loginctl enable-linger ${user}   then try again"
+  fi
+  log "to keep the daemon running after logout: sudo loginctl enable-linger ${user}"
 }
 
 install_systemd_service() {
@@ -367,9 +553,7 @@ install_systemd_service() {
     return
   fi
   systemctl --user enable "${SERVICE_NAME}" >/dev/null 2>&1 || true
-  if [ "$(id -u)" != "0" ]; then
-    log "to keep the daemon running after logout: sudo loginctl enable-linger $(id -un)"
-  fi
+  ensure_linger
   restart_systemd_service
 }
 
@@ -450,6 +634,7 @@ write_launchd_plist() {
     <key>PATH</key><string>$(xml "${FROGG_BIN_DIR}:${PATH}")</string>
     <key>${BRAND_ENV_PREFIX}_INSTALL_DIR</key><string>$(xml "${FROGG_INSTALL_DIR}")</string>
 ${FROGG_HOME:+    <key>${BRAND_ENV_PREFIX}_HOME</key><string>$(xml "${FROGG_HOME}")</string>}
+${FROGG_RELEASES_TOKEN:+    <key>${BRAND_ENV_PREFIX}_RELEASES_TOKEN</key><string>$(xml "${FROGG_RELEASES_TOKEN}")</string>}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -458,6 +643,7 @@ ${FROGG_HOME:+    <key>${BRAND_ENV_PREFIX}_HOME</key><string>$(xml "${FROGG_HOME
 </dict>
 </plist>
 EOF
+  [ -z "${FROGG_RELEASES_TOKEN}" ] || chmod 600 "${plist}"
   log "wrote ${plist}"
   LAUNCHD_PLIST="${plist}"
 }
@@ -534,6 +720,8 @@ function get(route) {
 })();
 JS
   log "verified running daemon ${BUNDLE_VERSION}"
+  # For deploy tools: the address the running daemon answered on.
+  printf 'FROGG_DAEMON_LISTEN %s\n' "${FROGG_LISTEN#tcp://}"
 }
 
 # Keep this inline: install.sh also runs standalone through curl | bash.
@@ -640,12 +828,14 @@ print_next_steps() {
 }
 
 main() {
+  trap cleanup_inputs EXIT
   need tar
   need uname
   detect_platform
   validate_install_owner
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/frogg-install.XXXXXX")"
-  trap 'rm -rf "${WORK_DIR}"' EXIT
+  trap 'rm -rf "${WORK_DIR}"; cleanup_inputs' EXIT
+  prepare_download_auth
 
   SERVICE_RESTART_HANDED_OFF=0
   PREVIOUS_VERSION=""

@@ -11,6 +11,7 @@ import {
   resolveWorkspaceMapKeyByIdentity,
 } from "@/utils/workspace-identity";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { SidebarSection } from "@/stores/sidebar-section-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { prepareWorkspaceTab, type PrepareWorkspaceTabDeps } from "@/utils/prepare-workspace-tab";
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
@@ -37,6 +38,8 @@ export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   isWorkspaceLayoutHydrated: () => boolean;
   rememberLastWorkspace: (selection: ActiveWorkspaceSelection) => void;
   navigateToRoute: (route: string) => void;
+  /** Switches the left pane to the view that lists the workspace being opened. */
+  showSidebarSection: (section: SidebarSection) => void;
 }
 
 export interface NavigateToLastWorkspaceDeps extends NavigateToWorkspaceDeps {
@@ -82,6 +85,12 @@ export function parseActiveWorkspaceSelection(
   return parseWorkspaceSelectionFromRouteParams(input.params);
 }
 
+function deferrableOpenTarget(target: WorkspaceTabTarget | undefined): string | null {
+  if (target?.kind === "agent") return `agent:${target.agentId}`;
+  if (target?.kind === "terminal") return `terminal:${target.terminalId}`;
+  return null;
+}
+
 export function navigateToWorkspace(
   input: NavigateToWorkspaceInput,
   deps: NavigateToWorkspaceDeps,
@@ -91,11 +100,20 @@ export function navigateToWorkspace(
     workspaces,
     workspaceId: input.workspaceId,
   });
-  const shouldDeferAgentOpen = Boolean(
-    input.target?.kind === "agent" && (!resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated()),
+  // Show the target's row: chats live in the Chats view, everything else under Projects. A
+  // workspace this client has not loaded yet leaves the view alone; its kind is unknown.
+  const workspace = resolvedWorkspaceId ? workspaces?.get(resolvedWorkspaceId) : undefined;
+  if (workspace) {
+    deps.showSidebarSection(workspace.chat ? "chats" : "projects");
+  }
+  // An agent or terminal tab opened before the workspace or layout is ready would be lost, so
+  // it rides on the open route instead and is opened once the workspace screen is up.
+  const deferredOpenTarget = deferrableOpenTarget(input.target);
+  const shouldDeferOpen = Boolean(
+    deferredOpenTarget && (!resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated()),
   );
   if (input.target) {
-    if (!shouldDeferAgentOpen) {
+    if (!shouldDeferOpen) {
       prepareWorkspaceTab({ ...input, target: input.target }, deps);
     }
   } else {
@@ -115,12 +133,8 @@ export function navigateToWorkspace(
   }
 
   const route =
-    input.target?.kind === "agent" && shouldDeferAgentOpen
-      ? buildHostWorkspaceOpenRoute(
-          input.serverId,
-          input.workspaceId,
-          `agent:${input.target.agentId}`,
-        )
+    deferredOpenTarget && shouldDeferOpen
+      ? buildHostWorkspaceOpenRoute(input.serverId, input.workspaceId, deferredOpenTarget)
       : buildHostWorkspaceRoute(input.serverId, input.workspaceId);
   deps.rememberLastWorkspace({ serverId: input.serverId, workspaceId: input.workspaceId });
   deps.navigateToRoute(route);

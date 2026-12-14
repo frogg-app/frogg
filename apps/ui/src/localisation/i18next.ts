@@ -36,6 +36,10 @@ observeI18nInit(
         brandName: brand.name,
         brandFullName: brand.fullName,
         cliName: brand.cliName,
+        // Install identity: the native install dir (~/.local/share/<id>) and the
+        // daemon's service and Docker container name.
+        brandId: brand.id,
+        serviceName: brand.serviceName,
       },
     },
     react: {

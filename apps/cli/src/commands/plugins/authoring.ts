@@ -2,12 +2,13 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Command } from "commander";
+import { brand } from "@frogg/branding";
 import {
   PluginToolingError,
   buildPluginIndex,
   generatePluginRepoKeyPair,
   packPlugin,
-  serializePluginIndex,
+  writePluginIndexFiles,
   signPluginIndexFile,
   verifyPluginIndexFile,
 } from "@frogg/server";
@@ -68,7 +69,13 @@ export async function runNewCommand(
   for (const [rel, template] of Object.entries(PLUGIN_SCAFFOLD_FILES)) {
     const target = path.join(dir, ...rel.split("/"));
     await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, template.replaceAll("{{id}}", id).replaceAll("{{name}}", name));
+    // Brand placeholders first, so a user-supplied name cannot inject one.
+    const content = template
+      .replaceAll("{{brandName}}", brand.name)
+      .replaceAll("{{cliName}}", brand.cliName)
+      .replaceAll("{{id}}", id)
+      .replaceAll("{{name}}", name);
+    await fs.writeFile(target, content);
   }
   return fields({ id, name, dir });
 }
@@ -113,9 +120,13 @@ export async function runIndexBuildCommand(
       ...(options.categories ? { categoriesFile: path.resolve(options.categories) } : {}),
     }),
   );
-  await fs.mkdir(path.dirname(path.resolve(options.out)), { recursive: true });
-  await fs.writeFile(options.out, serializePluginIndex(index));
-  return fields({ index: path.resolve(options.out), plugins: index.plugins.length });
+  const written = await wrap(() => writePluginIndexFiles(index, path.resolve(options.out)));
+  return fields({
+    index: written.v1File,
+    plugins: written.v1Plugins,
+    indexV2: written.v2File,
+    pluginsV2: written.v2Plugins,
+  });
 }
 
 export async function runIndexSignCommand(

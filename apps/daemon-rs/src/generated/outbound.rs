@@ -38,6 +38,8 @@ pub enum SessionMessage {
     PluginsUninstallResponse(PluginsUninstallResponse),
     #[serde(rename = "plugins.set_enabled.response")]
     PluginsSetEnabledResponse(PluginsSetEnabledResponse),
+    #[serde(rename = "plugins.set_remote_control.response")]
+    PluginsSetRemoteControlResponse(PluginsSetRemoteControlResponse),
     #[serde(rename = "plugins.update.response")]
     PluginsUpdateResponse(PluginsUpdateResponse),
     #[serde(rename = "plugins.dev.link.response")]
@@ -58,6 +60,8 @@ pub enum SessionMessage {
     PluginsChanged(PluginsChanged),
     #[serde(rename = "plugins.notify")]
     PluginsNotify(PluginsNotify),
+    #[serde(rename = "plugins.event")]
+    PluginsEvent(PluginsEvent),
     #[serde(rename = "auth.device.list.response")]
     AuthDeviceListResponse(AuthDeviceListResponse),
     #[serde(rename = "auth.device.rename.response")]
@@ -484,6 +488,8 @@ pub enum SessionMessage {
     ProviderAccountSetActiveResponse(ProviderAccountSetActiveResponse),
     #[serde(rename = "provider.account.rename.response")]
     ProviderAccountRenameResponse(ProviderAccountRenameResponse),
+    #[serde(rename = "provider.account.set_enabled.response")]
+    ProviderAccountSetEnabledResponse(ProviderAccountSetEnabledResponse),
     #[serde(rename = "provider.account.sign_out.response")]
     ProviderAccountSignOutResponse(ProviderAccountSignOutResponse),
     #[serde(rename = "provider.account.export.response")]
@@ -645,8 +651,12 @@ pub struct PluginsListResponsePayloadPluginsItem {
     #[serde(rename = "updateAvailable", skip_serializing_if = "Option::is_none")]
     pub update_available: Option<String>,
     pub preinstalled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
     #[serde(rename = "installedAt", skip_serializing_if = "Option::is_none")]
     pub installed_at: Option<String>,
+    #[serde(rename = "remoteControl", skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -660,6 +670,8 @@ pub struct PluginsListResponsePayloadPolicy {
     pub developer_mode_enabled: bool,
     #[serde(rename = "apiVersions")]
     pub api_versions: Vec<f64>,
+    #[serde(rename = "remoteControl", skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -826,6 +838,19 @@ pub struct PluginsSetEnabledResponsePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsSetRemoteControlResponse {
+    pub payload: PluginsSetRemoteControlResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsSetRemoteControlResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub error: serde_json::Value,
+    pub plugin: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginsUpdateResponse {
     pub payload: PluginsUpdateResponsePayload,
 }
@@ -888,6 +913,8 @@ pub struct PluginsDevSetEnabledResponsePayloadPolicy {
     pub developer_mode_enabled: bool,
     #[serde(rename = "apiVersions")]
     pub api_versions: Vec<f64>,
+    #[serde(rename = "remoteControl", skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -929,6 +956,11 @@ pub struct PluginsGetContributionsResponsePayloadContributionsItem {
     pub session_actions:
         Vec<PluginsGetContributionsResponsePayloadContributionsItemSessionActionsItem>,
     pub panels: Vec<PluginsGetContributionsResponsePayloadContributionsItemPanelsItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub views: Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemViewsItem>>,
+    #[serde(rename = "composerActions", skip_serializing_if = "Option::is_none")]
+    pub composer_actions:
+        Option<Vec<PluginsGetContributionsResponsePayloadContributionsItemComposerActionsItem>>,
     pub settings: Vec<PluginsGetContributionsResponsePayloadContributionsItemSettingsItem>,
     pub badges: serde_json::Value,
 }
@@ -964,6 +996,22 @@ pub enum PluginsGetContributionsResponsePayloadContributionsItemPanelsItemKind {
     Markdown,
     #[serde(rename = "form")]
     Form,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetContributionsResponsePayloadContributionsItemViewsItem {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsGetContributionsResponsePayloadContributionsItemComposerActionsItem {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1090,6 +1138,20 @@ pub struct PluginsNotifyPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsEvent {
+    pub payload: PluginsEventPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsEventPayload {
+    #[serde(rename = "pluginId")]
+    pub plugin_id: String,
+    pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthDeviceListResponse {
     pub payload: AuthDeviceListResponsePayload,
 }
@@ -1144,6 +1206,8 @@ pub enum AuthDeviceListResponsePayloadDevicesItemPairedVia {
     Password,
     #[serde(rename = "legacy")]
     Legacy,
+    #[serde(rename = "local")]
+    Local,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7739,6 +7803,8 @@ pub struct DaemonStorageListResponsePayload {
     pub computed_at: Option<String>,
     pub categories: Vec<DaemonStorageListResponsePayloadCategoriesItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub alert: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -8243,6 +8309,8 @@ pub struct GetDaemonConfigResponsePayloadConfig {
     pub auto_update: Option<GetDaemonConfigResponsePayloadConfigAutoUpdate>,
     #[serde(rename = "hostSettings", skip_serializing_if = "Option::is_none")]
     pub host_settings: Option<GetDaemonConfigResponsePayloadConfigHostSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<GetDaemonConfigResponsePayloadConfigStorage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8387,6 +8455,32 @@ pub enum GetDaemonConfigResponsePayloadConfigHostSettingsHiddenSectionsItem {
     Terminals,
     #[serde(rename = "host")]
     Host,
+    #[serde(rename = "resources")]
+    Resources,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetDaemonConfigResponsePayloadConfigStorage {
+    pub alerts: GetDaemonConfigResponsePayloadConfigStorageAlerts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetDaemonConfigResponsePayloadConfigStorageAlerts {
+    pub enabled: bool,
+    #[serde(rename = "warnBytes")]
+    pub warn_bytes: i64,
+    #[serde(rename = "criticalBytes")]
+    pub critical_bytes: i64,
+    #[serde(rename = "notifyAt")]
+    pub notify_at: GetDaemonConfigResponsePayloadConfigStorageAlertsNotifyAt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GetDaemonConfigResponsePayloadConfigStorageAlertsNotifyAt {
+    #[serde(rename = "warn")]
+    Warn,
+    #[serde(rename = "critical")]
+    Critical,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8447,6 +8541,8 @@ pub struct SetDaemonConfigResponsePayloadConfig {
     pub auto_update: Option<SetDaemonConfigResponsePayloadConfigAutoUpdate>,
     #[serde(rename = "hostSettings", skip_serializing_if = "Option::is_none")]
     pub host_settings: Option<SetDaemonConfigResponsePayloadConfigHostSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<SetDaemonConfigResponsePayloadConfigStorage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8591,6 +8687,32 @@ pub enum SetDaemonConfigResponsePayloadConfigHostSettingsHiddenSectionsItem {
     Terminals,
     #[serde(rename = "host")]
     Host,
+    #[serde(rename = "resources")]
+    Resources,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDaemonConfigResponsePayloadConfigStorage {
+    pub alerts: SetDaemonConfigResponsePayloadConfigStorageAlerts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDaemonConfigResponsePayloadConfigStorageAlerts {
+    pub enabled: bool,
+    #[serde(rename = "warnBytes")]
+    pub warn_bytes: i64,
+    #[serde(rename = "criticalBytes")]
+    pub critical_bytes: i64,
+    #[serde(rename = "notifyAt")]
+    pub notify_at: SetDaemonConfigResponsePayloadConfigStorageAlertsNotifyAt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SetDaemonConfigResponsePayloadConfigStorageAlertsNotifyAt {
+    #[serde(rename = "warn")]
+    Warn,
+    #[serde(rename = "critical")]
+    Critical,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12093,6 +12215,104 @@ pub enum ProviderAccountRenameResponsePayloadCapabilitiesItemConfigDirMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderAccountRenameResponsePayloadCapabilitiesItemLoginCommand {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledResponse {
+    pub payload: ProviderAccountSetEnabledResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub accounts: Vec<ProviderAccountSetEnabledResponsePayloadAccountsItem>,
+    pub capabilities: Vec<ProviderAccountSetEnabledResponsePayloadCapabilitiesItem>,
+    #[serde(rename = "activeAccountIds")]
+    pub active_account_ids: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledResponsePayloadAccountsItem {
+    pub id: String,
+    pub provider: String,
+    pub name: String,
+    #[serde(rename = "configDir")]
+    pub config_dir: String,
+    #[serde(rename = "linkedFolders")]
+    pub linked_folders: Vec<String>,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(
+        rename = "lastAuthenticatedAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_authenticated_at: Option<String>,
+    pub authenticated: bool,
+    #[serde(rename = "isActive")]
+    pub is_active: bool,
+    #[serde(rename = "allowedModels", skip_serializing_if = "Option::is_none")]
+    pub allowed_models: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferences: Option<ProviderAccountSetEnabledResponsePayloadAccountsItemPreferences>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledResponsePayloadAccountsItemPreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(rename = "systemPrompt", skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(rename = "defaultModelId", skip_serializing_if = "Option::is_none")]
+    pub default_model_id: Option<String>,
+    #[serde(
+        rename = "defaultThinkingOptionId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_thinking_option_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledResponsePayloadCapabilitiesItem {
+    pub provider: String,
+    #[serde(rename = "configDirMode", skip_serializing_if = "Option::is_none")]
+    pub config_dir_mode:
+        Option<ProviderAccountSetEnabledResponsePayloadCapabilitiesItemConfigDirMode>,
+    #[serde(rename = "configDirEnv")]
+    pub config_dir_env: String,
+    #[serde(rename = "homeLinks", skip_serializing_if = "Option::is_none")]
+    pub home_links: Option<Vec<String>>,
+    #[serde(rename = "primaryDirName")]
+    pub primary_dir_name: String,
+    #[serde(rename = "linkableFolders")]
+    pub linkable_folders: Vec<String>,
+    #[serde(rename = "loginCommand")]
+    pub login_command: ProviderAccountSetEnabledResponsePayloadCapabilitiesItemLoginCommand,
+    #[serde(rename = "credentialFiles")]
+    pub credential_files: Vec<String>,
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    #[serde(rename = "verificationNote", skip_serializing_if = "Option::is_none")]
+    pub verification_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProviderAccountSetEnabledResponsePayloadCapabilitiesItemConfigDirMode {
+    #[serde(rename = "env")]
+    Env,
+    #[serde(rename = "home")]
+    Home,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledResponsePayloadCapabilitiesItemLoginCommand {
     pub command: String,
     pub args: Vec<String>,
 }

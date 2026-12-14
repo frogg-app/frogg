@@ -1,5 +1,6 @@
 import type pino from "pino";
-import { isAbsolute } from "node:path";
+import { rm } from "node:fs/promises";
+import { dirname, isAbsolute } from "node:path";
 import { getErrorMessage } from "@frogg/protocol/error-utils";
 import { getForgeDefinitionOrNeutral } from "@frogg/protocol/forge-manifest";
 import { validateBranchSlug } from "@frogg/protocol/branch-slug";
@@ -55,7 +56,8 @@ import {
 import { runGitCommand } from "../../../utils/run-git-command.js";
 import { expandTilde } from "../../../utils/path.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
-import { listCiRuns } from "../../../services/ci/ci-service.js";
+import { listCiRuns, parseLocalRunId } from "../../../services/ci/ci-service.js";
+import { getLocalCiRunStore, type LocalCiRunStore } from "../../../services/ci/local-run-store.js";
 import { getReleaseStreams } from "../../../services/release-streams/release-streams-service.js";
 import {
   fetchGitHubActionsJobLog,
@@ -75,6 +77,8 @@ import { saveCiJobLog } from "../../../services/ci/job-log-file.js";
  */
 export interface CheckoutSessionHost {
   emit(msg: SessionOutboundMessage): void;
+  /** Claims a saved CI log for this client's drafts; throws when the claim cannot be saved. */
+  claimUpload?(uploadId: string): Promise<void>;
   emitWorkspaceUpdateForCwd(cwd: string): Promise<void>;
   handleWorkspaceGitBranchSnapshot(cwd: string, branchName: string | null): void;
   renameCurrentBranch(
@@ -133,6 +137,8 @@ export interface CheckoutSessionOptions {
   froggHome: string;
   worktreesRoot: string | undefined;
   logger: pino.Logger;
+  /** Defaults to the shared store for `froggHome`. */
+  localCiRuns?: LocalCiRunStore;
 }
 
 /**
@@ -160,6 +166,7 @@ export class CheckoutSession {
   private readonly froggHome: string;
   private readonly worktreesRoot: string | undefined;
   private readonly logger: pino.Logger;
+  private readonly localCiRuns: LocalCiRunStore;
   private readonly diffSubscriptions = new Map<string, () => void>();
   private readonly statusUpdateFingerprints = new Map<string, string>();
 
@@ -173,6 +180,7 @@ export class CheckoutSession {
     this.froggHome = options.froggHome;
     this.worktreesRoot = options.worktreesRoot;
     this.logger = options.logger;
+    this.localCiRuns = options.localCiRuns ?? getLocalCiRunStore(options.froggHome);
   }
 
   private async resolveForgeService(
@@ -1085,6 +1093,18 @@ export class CheckoutSession {
     }
   }
 
+  /** A saved CI log is an upload like any other: claimed for the drafts it is attached to. */
+  private async claimCiLog(file: { id: string; path: string }): Promise<void> {
+    try {
+      await this.host.claimUpload?.(file.id);
+    } catch (error) {
+      await rm(dirname(file.path), { recursive: true, force: true });
+      throw new Error(
+        `The log was not kept: could not record it (${error instanceof Error ? error.message : String(error)})`,
+        { cause: error },
+      );
+    }
+  }
   private async resolveCurrentPullRequest(
     cwd: string,
     operation: "merge" | "auto-merge",
@@ -1346,6 +1366,8 @@ export class CheckoutSession {
         branch,
         repoRoot: snapshot.git.repoRoot,
         githubApi,
+        localRuns: this.localCiRuns,
+        projectRoot: snapshot.git.mainRepoRoot ?? snapshot.git.repoRoot,
       });
       this.host.emit({
         type: responseType,
@@ -1435,9 +1457,31 @@ export class CheckoutSession {
         payload: { cwd, jobId, file: null, error: { code: "UNKNOWN", message }, requestId },
       });
     try {
+      const localRunId = parseLocalRunId(jobId);
+      if (localRunId !== null) {
+        const run = this.localCiRuns.get(localRunId);
+        if (!run) {
+          fail("That local run no longer exists");
+          return;
+        }
+        const { text } = this.localCiRuns.readLog(localRunId, 4 * 1024 * 1024);
+        const file = await saveCiJobLog({
+          froggHome: this.froggHome,
+          jobKey: `local-${localRunId}`,
+          jobName: jobName ?? run.name,
+          text,
+          now: Date.now(),
+        });
+        await this.claimCiLog(file);
+        this.host.emit({
+          type: responseType,
+          payload: { cwd, jobId, file, error: null, requestId },
+        });
+        return;
+      }
       const githubJobId = parseGitHubActionsJobId(jobId);
       if (githubJobId === null) {
-        fail("Logs can only be attached for GitHub Actions jobs");
+        fail("Logs can only be attached for GitHub Actions and local jobs");
         return;
       }
       const resolvedCwd = expandTilde(cwd);
@@ -1462,12 +1506,118 @@ export class CheckoutSession {
         text,
         now: Date.now(),
       });
+      await this.claimCiLog(file);
       this.host.emit({
         type: responseType,
         payload: { cwd, jobId, file, error: null, requestId },
       });
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
+   * Register a local build run (the CLI's `ci run`). The run's project and branch come from the
+   * checkout at `cwd`, so the pane lists it with the project's other CI runs.
+   */
+  async handleCheckoutCiStartLocalRunRequest(
+    msg: Extract<SessionInboundMessage, { type: "checkout.ci.start_local_run.request" }>,
+  ): Promise<void> {
+    const { cwd, name, command, pid, host, requestId } = msg;
+    const responseType = "checkout.ci.start_local_run.response" as const;
+    try {
+      const resolvedCwd = expandTilde(cwd);
+      const snapshot = await this.workspaceGitService.getSnapshot(resolvedCwd);
+      const run = this.localCiRuns.start({
+        name,
+        command: command ?? null,
+        cwd: resolvedCwd,
+        repoRoot: snapshot.git.mainRepoRoot ?? snapshot.git.repoRoot ?? resolvedCwd,
+        branch: snapshot.git.currentBranch ?? null,
+        source: "cli",
+        pid: pid ?? null,
+        host: host ?? null,
+      });
+      this.host.emit({
+        type: responseType,
+        payload: { cwd, runId: run.id, error: null, requestId },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: responseType,
+        payload: {
+          cwd,
+          runId: null,
+          error: {
+            code: "UNKNOWN",
+            message: error instanceof Error ? error.message : String(error),
+          },
+          requestId,
+        },
+      });
+    }
+  }
+
+  /** Append to a local run's log and, when `status` is set, record how it ended. */
+  async handleCheckoutCiUpdateLocalRunRequest(
+    msg: Extract<SessionInboundMessage, { type: "checkout.ci.update_local_run.request" }>,
+  ): Promise<void> {
+    const { cwd, runId, log, status, exitCode, requestId } = msg;
+    const responseType = "checkout.ci.update_local_run.response" as const;
+    try {
+      const run = this.localCiRuns.get(runId);
+      if (!run || run.source !== "cli") throw new Error(`Unknown local run: ${runId}`);
+      if (log) this.localCiRuns.appendLog(runId, log);
+      if (status) this.localCiRuns.finish(runId, { status, exitCode: exitCode ?? null });
+      this.host.emit({ type: responseType, payload: { cwd, runId, error: null, requestId } });
+    } catch (error) {
+      this.host.emit({
+        type: responseType,
+        payload: {
+          cwd,
+          runId,
+          error: {
+            code: "UNKNOWN",
+            message: error instanceof Error ? error.message : String(error),
+          },
+          requestId,
+        },
+      });
+    }
+  }
+
+  /** The tail of a local run's log, for the CI pane's log view. */
+  async handleCheckoutCiGetLocalRunLogRequest(
+    msg: Extract<SessionInboundMessage, { type: "checkout.ci.get_local_run_log.request" }>,
+  ): Promise<void> {
+    const { cwd, jobId, maxBytes, requestId } = msg;
+    const responseType = "checkout.ci.get_local_run_log.response" as const;
+    try {
+      const runId = parseLocalRunId(jobId);
+      if (runId === null) throw new Error("Not a local CI job");
+      const { text, truncated } = this.localCiRuns.readLog(
+        runId,
+        Math.min(maxBytes ?? 256 * 1024, 4 * 1024 * 1024),
+      );
+      this.host.emit({
+        type: responseType,
+        payload: { cwd, jobId, text, truncated, error: null, requestId },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: responseType,
+        payload: {
+          cwd,
+          jobId,
+          text: null,
+          truncated: false,
+          error: {
+            code: "UNKNOWN",
+            message: error instanceof Error ? error.message : String(error),
+          },
+          requestId,
+        },
+      });
     }
   }
 

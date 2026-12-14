@@ -1,6 +1,11 @@
+import {
+  agentSessionId,
+  formatAgentNotFound,
+  workspaceShortId,
+} from "@frogg/protocol/session-reference";
 import { brand } from "@frogg/branding";
 import type { Command } from "commander";
-import { PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
+import { FORKED_FROM_AGENT_ID_LABEL, PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
 import type { AgentSnapshotPayload } from "@frogg/protocol/messages";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
@@ -14,6 +19,10 @@ export function addInspectOptions(cmd: Command): Command {
 /** Agent inspect data for display (matches CLI spec format) */
 interface AgentInspect {
   Id: string;
+  /** The `s_…` ID the agent's sidebar row shows; resolves wherever an agent ID does. */
+  SessionId: string;
+  /** The `w_…` ID of the agent's workspace, when it has one. */
+  Workspace: string | null;
   Name: string;
   Provider: string;
   Model: string;
@@ -29,7 +38,16 @@ interface AgentInspect {
     InputTokens: number;
     OutputTokens: number;
     CachedTokens: number;
+    CacheWriteTokens: number;
     CostUsd: number;
+  } | null;
+  // Summed over every completed turn; null on daemons older than v1.6.10.
+  TotalUsage: {
+    Turns: number;
+    InputTokens: number;
+    OutputTokens: number;
+    CachedTokens: number;
+    CacheWriteTokens: number;
   } | null;
   Capabilities: {
     Streaming: boolean;
@@ -47,6 +65,7 @@ interface AgentInspect {
   }>;
   Worktree: string | null;
   ParentAgentId: string | null;
+  ForkedFrom: string | null;
 }
 
 /** Key-value row for table display */
@@ -112,7 +131,20 @@ function buildLastUsage(snapshot: AgentSnapshotPayload): AgentInspect["LastUsage
     InputTokens: snapshot.lastUsage.inputTokens ?? 0,
     OutputTokens: snapshot.lastUsage.outputTokens ?? 0,
     CachedTokens: snapshot.lastUsage.cachedInputTokens ?? 0,
+    CacheWriteTokens: snapshot.lastUsage.cacheCreationInputTokens ?? 0,
     CostUsd: snapshot.lastUsage.totalCostUsd ?? 0,
+  };
+}
+
+function buildTotalUsage(snapshot: AgentSnapshotPayload): AgentInspect["TotalUsage"] {
+  const totals = snapshot.usageTotals;
+  if (!totals) return null;
+  return {
+    Turns: totals.turns,
+    InputTokens: totals.inputTokens,
+    OutputTokens: totals.outputTokens,
+    CachedTokens: totals.cachedInputTokens,
+    CacheWriteTokens: totals.cacheCreationInputTokens,
   };
 }
 
@@ -130,6 +162,8 @@ function buildCapabilities(snapshot: AgentSnapshotPayload): AgentInspect["Capabi
 function toInspectData(snapshot: AgentSnapshotPayload): AgentInspect {
   return {
     Id: snapshot.id,
+    SessionId: agentSessionId(snapshot),
+    Workspace: workspaceShortId(snapshot),
     Name: snapshot.title ?? "-",
     Provider: snapshot.provider,
     Model: resolveModel(snapshot) ?? "-",
@@ -142,6 +176,7 @@ function toInspectData(snapshot: AgentSnapshotPayload): AgentInspect {
     CreatedAt: snapshot.createdAt,
     UpdatedAt: snapshot.updatedAt,
     LastUsage: buildLastUsage(snapshot),
+    TotalUsage: buildTotalUsage(snapshot),
     Capabilities: buildCapabilities(snapshot),
     AvailableModes: snapshot.availableModes
       ? snapshot.availableModes.map((m) => ({ id: m.id, label: m.label }))
@@ -152,6 +187,7 @@ function toInspectData(snapshot: AgentSnapshotPayload): AgentInspect {
     })),
     Worktree: snapshot.labels?.["frogg.worktree"] ?? null,
     ParentAgentId: snapshot.labels?.[PARENT_AGENT_ID_LABEL] ?? null,
+    ForkedFrom: snapshot.labels?.[FORKED_FROM_AGENT_ID_LABEL] ?? null,
   };
 }
 
@@ -159,6 +195,8 @@ function toInspectData(snapshot: AgentSnapshotPayload): AgentInspect {
 function toInspectRows(agent: AgentInspect): InspectRow[] {
   const rows: InspectRow[] = [
     { key: "Id", value: agent.Id },
+    { key: "SessionId", value: agent.SessionId },
+    ...(agent.Workspace ? [{ key: "Workspace", value: agent.Workspace }] : []),
     { key: "Name", value: agent.Name },
     { key: "Provider", value: agent.Provider },
     { key: "Model", value: agent.Model },
@@ -175,7 +213,14 @@ function toInspectRows(agent: AgentInspect): InspectRow[] {
   if (agent.LastUsage) {
     rows.push({
       key: "LastUsage",
-      value: `InputTokens: ${agent.LastUsage.InputTokens}, OutputTokens: ${agent.LastUsage.OutputTokens}, CachedTokens: ${agent.LastUsage.CachedTokens}, CostUsd: ${formatCost(agent.LastUsage.CostUsd)}`,
+      value: `InputTokens: ${agent.LastUsage.InputTokens}, OutputTokens: ${agent.LastUsage.OutputTokens}, CachedTokens: ${agent.LastUsage.CachedTokens}, CacheWriteTokens: ${agent.LastUsage.CacheWriteTokens}, CostUsd: ${formatCost(agent.LastUsage.CostUsd)}`,
+    });
+  }
+
+  if (agent.TotalUsage) {
+    rows.push({
+      key: "TotalUsage",
+      value: `Turns: ${agent.TotalUsage.Turns}, InputTokens: ${agent.TotalUsage.InputTokens}, OutputTokens: ${agent.TotalUsage.OutputTokens}, CachedTokens: ${agent.TotalUsage.CachedTokens}, CacheWriteTokens: ${agent.TotalUsage.CacheWriteTokens}`,
     });
   }
 
@@ -203,6 +248,7 @@ function toInspectRows(agent: AgentInspect): InspectRow[] {
 
   rows.push({ key: "Worktree", value: agent.Worktree ?? "null" });
   rows.push({ key: "ParentAgentId", value: agent.ParentAgentId ?? "null" });
+  rows.push({ key: "ForkedFrom", value: agent.ForkedFrom ?? "null" });
 
   return rows;
 }
@@ -248,7 +294,7 @@ export async function runInspectCommand(
     if (!fetchResult) {
       const error: CommandError = {
         code: "AGENT_NOT_FOUND",
-        message: `Agent not found: ${agentIdArg}`,
+        message: formatAgentNotFound(agentIdArg),
         details: `Use "${brand.cliName} ls" to list available agents`,
       };
       throw error;

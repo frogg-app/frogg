@@ -26,6 +26,7 @@ import {
 } from "../../script-status-projection.js";
 import { deriveProjectServiceSlug, deriveProjectSlug } from "../../workspace-git-metadata.js";
 import type { FroggServicePortAllocation } from "@frogg/protocol/frogg-config-schema";
+import type { LocalCiRunStore } from "../../../services/ci/local-run-store.js";
 
 type WorkspaceScriptsPayload = WorkspaceDescriptorPayload["scripts"];
 
@@ -67,6 +68,8 @@ export function createWorkspaceScriptsService(deps: {
   logger: pino.Logger;
   emit: (message: SessionOutboundMessage) => void;
   spawnWorkspaceScript: (options: SpawnWorkspaceScriptOptions) => Promise<WorktreeScriptResult>;
+  /** Where plain script runs are recorded as local CI runs; omitted, they are not recorded. */
+  localCiRuns?: LocalCiRunStore | null;
 }): WorkspaceScriptsService {
   const {
     serviceProxy,
@@ -83,6 +86,7 @@ export function createWorkspaceScriptsService(deps: {
     logger,
     emit,
     spawnWorkspaceScript,
+    localCiRuns,
   } = deps;
 
   function resolveGitMetadata(
@@ -171,6 +175,7 @@ export function createWorkspaceScriptsService(deps: {
     const workspace = await getWorkspace(input.workspaceId);
     const project = await projectRegistry.get(workspace.projectId);
     const gitMetadata = resolveGitMetadata(workspace, project);
+    const git = workspaceGitService.peekSnapshot(workspace.cwd)?.git;
     const result = await spawnWorkspaceScript({
       repoRoot: workspace.cwd,
       workspaceId: workspace.workspaceId,
@@ -188,6 +193,15 @@ export function createWorkspaceScriptsService(deps: {
       onLifecycleChanged: () => {
         void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
       },
+      ...(localCiRuns
+        ? {
+            localCiRuns: {
+              store: localCiRuns,
+              // The CI pane lists by the repo's main checkout, shared by its worktrees.
+              projectRoot: git?.mainRepoRoot ?? git?.repoRoot ?? workspace.cwd,
+            },
+          }
+        : {}),
     });
     return { workspace, project, terminalId: result.terminalId };
   }

@@ -34,6 +34,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       version: { type: "string" },
       assets: { type: "string" },
       out: { type: "string" },
+      platforms: { type: "string" },
       "retain-desktop-from": { type: "string" },
     },
   });
@@ -42,7 +43,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const platformVersions = {};
   if (values["retain-desktop-from"]) {
     const previous = JSON.parse(await readFile(values["retain-desktop-from"], "utf8"));
-    for (const platform of ["-linux", "-mac"]) {
+    const retained = values.platforms
+      ? ["-linux", "-mac"].filter((key) => values.platforms.split(",").includes(key.slice(1)))
+      : ["-linux", "-mac"];
+    for (const platform of retained) {
       const entry = previous.updatePaths?.["electron-updater"]?.platforms?.[platform];
       if (!entry) throw new Error(`Missing previous platform: ${platform}`);
       platformVersions[platform] = entry.version ?? previous.version;

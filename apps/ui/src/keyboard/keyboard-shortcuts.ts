@@ -168,6 +168,8 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "workspace-prev",
     "workspace-next",
     "pin-workspace",
+    "mark-session-read",
+    "mark-session-unread",
   ],
   "tabs-panes": [
     "workspace-tab-new",
@@ -206,6 +208,7 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "dictation-toggle",
     "agent-interrupt",
     "voice-mute-toggle",
+    "find-in-session",
   ],
 };
 
@@ -253,6 +256,7 @@ const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "voice-toggle": "settings.shortcuts.help.toggleVoiceMode",
   "dictation-toggle": "settings.shortcuts.help.startStopDictation",
   "agent-interrupt": "settings.shortcuts.help.interruptAgent",
+  "find-in-session": "settings.shortcuts.help.findInSession",
   "voice-mute-toggle": "settings.shortcuts.help.muteUnmuteVoiceMode",
 };
 
@@ -373,6 +377,32 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "pin-workspace",
       section: "workspaces",
       label: "Pin chat",
+    },
+  },
+
+  // --- Mark the open session read or unread (Outlook's keys) ---
+  // Not in a terminal, where Ctrl+U deletes the line and Ctrl+Q resumes output, and not in a
+  // text field or editor, which have their own uses for them; the composer is fine.
+  {
+    id: "workspace-mark-read-ctrl-q",
+    action: "workspace.mark-read",
+    combo: "Ctrl+Q",
+    when: { commandCenter: false, focusScope: ["message-input", "other"] },
+    help: {
+      id: "mark-session-read",
+      section: "workspaces",
+      label: "Mark session as read",
+    },
+  },
+  {
+    id: "workspace-mark-unread-ctrl-u",
+    action: "workspace.mark-unread",
+    combo: "Ctrl+U",
+    when: { commandCenter: false, focusScope: ["message-input", "other"] },
+    help: {
+      id: "mark-session-unread",
+      section: "workspaces",
+      label: "Mark session as unread",
     },
   },
 
@@ -1162,6 +1192,38 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "agent-interrupt",
       section: "agent-input",
       label: "Interrupt agent",
+    },
+  },
+  {
+    id: "agent-find-cmd-f-mac",
+    action: "agent.find",
+    combo: "Cmd+F",
+    when: {
+      mac: true,
+      commandCenter: false,
+      terminal: false,
+      focusScope: ["message-input", "editable", "other"],
+    },
+    help: {
+      id: "find-in-session",
+      section: "agent-input",
+      label: "Find in session or document",
+    },
+  },
+  {
+    id: "agent-find-ctrl-f-non-mac",
+    action: "agent.find",
+    combo: "Ctrl+F",
+    when: {
+      mac: false,
+      commandCenter: false,
+      terminal: false,
+      focusScope: ["message-input", "editable", "other"],
+    },
+    help: {
+      id: "find-in-session",
+      section: "agent-input",
+      label: "Find in session or document",
     },
   },
   {

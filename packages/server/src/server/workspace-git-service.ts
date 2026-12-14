@@ -41,11 +41,8 @@ import {
   type ForgeResolver,
 } from "../services/forge-resolver.js";
 import { parseGitRevParsePath } from "../utils/git-rev-parse-path.js";
-import {
-  createRealpathAwarePathMatcher,
-  getRealpathAwareRelativePath,
-  isRealpathInsideRoot,
-} from "../utils/path.js";
+import { createRealpathAwarePathMatcher } from "../utils/path.js";
+import { RealpathVariantCache } from "../utils/realpath-variant-cache.js";
 import {
   createRunGitCommand,
   runGitCommand,
@@ -540,6 +537,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     rejectOnClear: true,
   });
   private readonly disposeController = new AbortController();
+  private readonly realpathVariants = new RealpathVariantCache();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
@@ -1449,6 +1447,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     options?: { replaceFallback?: boolean },
   ): Promise<boolean> {
     const ignore = [join(target.watchPath, ".git"), ...target.ignoredDirectories];
+    await this.primeRealpathVariants([target.watchPath, ...ignore]);
     let watcherErrored = false;
     let subscribeSettled = false;
     const markSubscribeSettled = () => {
@@ -1619,7 +1618,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.closed || target.subscription) {
       return;
     }
-    const recovered = await this.startWorkingTreeSubscription(target, { replaceFallback: true });
+    const recovered = await this.startWorkingTreeSubscription(target, {
+      replaceFallback: true,
+    });
     if (!recovered) {
       this.scheduleWorkingTreeWatchRecovery(target);
       return;
@@ -1651,18 +1652,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     events: FileChange[],
   ): boolean {
     const gitDir = join(target.watchPath, ".git");
-    const matchesWatchPath = createRealpathAwarePathMatcher(target.watchPath);
+    const paths = this.realpathVariants;
     return events.some((event) => {
+      const candidates = paths.candidateVariants(target.watchPath, event.path);
       // Directory metadata changes at the watch root do not change Git state.
       // FSEvents may emit these when every changed descendant was ignored.
-      if (matchesWatchPath(event.path)) {
+      if (paths.matches(target.watchPath, candidates)) {
         return false;
       }
-      if (isRealpathInsideRoot(gitDir, event.path)) {
+      if (paths.isInside(gitDir, candidates)) {
         return false;
       }
       for (const ignoredDirectory of target.ignoredDirectories) {
-        if (isRealpathInsideRoot(ignoredDirectory, event.path)) {
+        if (paths.isInside(ignoredDirectory, candidates)) {
           return false;
         }
       }
@@ -1708,6 +1710,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
 
+    await this.primeRealpathVariants(ignoredDirectories);
     target.ignoredDirectories = ignoredDirectories;
     if (target.fallbackPolling) {
       return;
@@ -1768,7 +1771,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     for (const workspaceKey of target.workspaceKeys) {
       const workspaceTarget = this.workspaceTargets.get(workspaceKey);
       if (workspaceTarget) {
-        this.scheduleWorkspaceRefresh(workspaceTarget, { scope: "worktree", reason });
+        this.scheduleWorkspaceRefresh(workspaceTarget, {
+          scope: "worktree",
+          reason,
+        });
       }
     }
   }
@@ -1872,7 +1878,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ignore = getPrunedGitMetadataPaths("common").map((path) =>
       join(target.repoGitRoot, path),
     );
-    const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
+    await this.primeRealpathVariants([target.repoGitRoot, ...ignore]);
+    const paths = this.realpathVariants;
     const canary = this.deps.createWatcherLivenessCanary(target.repoGitRoot);
     let openedSubscription: FileObserverSubscription | null = null;
     let watcherErrored = false;
@@ -1910,11 +1917,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (liveEvents.length === 0) {
             return;
           }
-          const relevantEvents = liveEvents.filter(
-            (event) =>
-              !matchesRepoGitRoot(event.path) &&
-              ignore.every((ignoredPath) => !isRealpathInsideRoot(ignoredPath, event.path)),
-          );
+          const relevantEvents = liveEvents.filter((event) => {
+            const candidates = paths.candidateVariants(target.repoGitRoot, event.path);
+            return (
+              !paths.matches(target.repoGitRoot, candidates) &&
+              ignore.every((ignoredPath) => !paths.isInside(ignoredPath, candidates))
+            );
+          });
           if (relevantEvents.length > 0) {
             const immediateEvents = target.fetchInFlight
               ? relevantEvents.filter((event) => {
@@ -2015,7 +2024,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.closed || target.subscription) {
       return;
     }
-    const recovered = await this.startRepoMetadataObservation(target, { replaceFallback: true });
+    const recovered = await this.startRepoMetadataObservation(target, {
+      replaceFallback: true,
+    });
     if (!recovered) {
       this.scheduleRepoMetadataWatchRecovery(target);
       return;
@@ -2023,12 +2034,31 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.logger.info({ repoGitRoot: target.repoGitRoot }, "Repository metadata watcher recovered");
   }
 
+  private async primeRealpathVariants(roots: Iterable<string>): Promise<void> {
+    await Promise.all([...roots].map((root) => this.realpathVariants.prime(root)));
+  }
+
+  /** Event-path containment without per-event filesystem access; see RealpathVariantCache. */
+  private getRepoMetadataEventRelativePath(
+    target: RepoGitTarget,
+    root: string,
+    event: FileChange,
+  ): string | null {
+    const paths = this.realpathVariants;
+    return paths.relativePath(root, paths.candidateVariants(target.repoGitRoot, event.path));
+  }
+
+  private createDirectoryMatcher(root: string): (path: string) => boolean {
+    const paths = this.realpathVariants;
+    return (path) => paths.matches(root, paths.get(path));
+  }
+
   private routeRepoMetadataEvents(
     target: RepoGitTarget,
     events: FileChange[],
   ): Map<string, RepoMetadataWorkspaceRefresh> | null {
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
-    const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
+    const matchesRepoGitRoot = this.createDirectoryMatcher(target.repoGitRoot);
 
     for (const event of events) {
       if (!this.routeRepoMetadataEvent(target, event, matchesRepoGitRoot, refreshes)) return null;
@@ -2043,9 +2073,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): void {
     const workspaceKeys = new Set<string>();
     for (const event of events) {
-      const commonRelativePath = getRealpathAwareRelativePath(
+      const commonRelativePath = this.getRepoMetadataEventRelativePath(
+        target,
         target.repoGitRoot,
-        event.path,
+        event,
       )?.replaceAll("\\", "/");
       if (commonRelativePath === "config" || commonRelativePath === "info/exclude") {
         for (const workspaceKey of target.workspaceKeys) workspaceKeys.add(workspaceKey);
@@ -2056,8 +2087,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         if (
           facts?.isGit &&
           facts.absoluteGitDir &&
-          getRealpathAwareRelativePath(facts.absoluteGitDir, event.path)?.replaceAll("\\", "/") ===
-            "config.worktree"
+          this.getRepoMetadataEventRelativePath(target, facts.absoluteGitDir, event)?.replaceAll(
+            "\\",
+            "/",
+          ) === "config.worktree"
         ) {
           workspaceKeys.add(workspaceKey);
         }
@@ -2073,7 +2106,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private isFetchRemoteMetadataEvent(target: RepoGitTarget, event: FileChange): boolean {
-    const relativePath = getRealpathAwareRelativePath(target.repoGitRoot, event.path);
+    const relativePath = this.getRepoMetadataEventRelativePath(target, target.repoGitRoot, event);
     const effect = classifyGitMetadataPath("common", relativePath ?? "");
     return (
       (effect.kind === "ref" && effect.namespace === "remote") ||
@@ -2085,12 +2118,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private routeRepoMetadataEvent(
     target: RepoGitTarget,
     event: FileChange,
-    matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
+    matchesRepoGitRoot: (path: string) => boolean,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
   ): boolean {
     if (this.routePrivateGitDirEvent(target, event, matchesRepoGitRoot, refreshes)) return true;
 
-    const commonRelativePath = getRealpathAwareRelativePath(target.repoGitRoot, event.path);
+    const commonRelativePath = this.getRepoMetadataEventRelativePath(
+      target,
+      target.repoGitRoot,
+      event,
+    );
     const effect = classifyGitMetadataPath("common", commonRelativePath ?? "");
     switch (effect.kind) {
       case "ignore":
@@ -2115,7 +2152,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           } else {
             target.recentFetchRemoteRefChanges.delete(effect.ref);
             if (target.knownRemoteRefs?.has(effect.ref)) {
-              this.routeRemoteBranchRef(target, effect.ref, refreshes, { narrow: true });
+              this.routeRemoteBranchRef(target, effect.ref, refreshes, {
+                narrow: true,
+              });
             } else if (
               event.type === "create" &&
               target.knownRemoteRefs &&
@@ -2142,7 +2181,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private routePrivateGitDirEvent(
     target: RepoGitTarget,
     event: FileChange,
-    matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
+    matchesRepoGitRoot: (path: string) => boolean,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
   ): boolean {
     let matched = false;
@@ -2151,7 +2190,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (!facts?.isGit || !facts.absoluteGitDir || matchesRepoGitRoot(facts.absoluteGitDir)) {
         continue;
       }
-      const relativePath = getRealpathAwareRelativePath(facts.absoluteGitDir, event.path);
+      const relativePath = this.getRepoMetadataEventRelativePath(
+        target,
+        facts.absoluteGitDir,
+        event,
+      );
       if (relativePath === null) continue;
       matched = true;
       const effect = classifyGitMetadataPath("worktree", relativePath);
@@ -2166,7 +2209,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private routeMainCheckoutMetadata(
     target: RepoGitTarget,
-    matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
+    matchesRepoGitRoot: (path: string) => boolean,
     refreshBase: boolean,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
   ): void {
@@ -2904,7 +2947,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           return this.combineSnapshot(target);
         } catch (error) {
           this.logger.debug(
-            { err: error, cwd: target.cwd, movedRemoteRefs: [...request.movedRemoteRefs] },
+            {
+              err: error,
+              cwd: target.cwd,
+              movedRemoteRefs: [...request.movedRemoteRefs],
+            },
             "Narrow remote ref refresh failed; using structural refresh",
           );
         }
@@ -3242,7 +3289,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.flushBufferedFetchMetadataEvents(target);
       if (result) {
         this.logger.warn(
-          { err: result.error, repoGitRoot: target.repoGitRoot, cwd: target.cwd },
+          {
+            err: result.error,
+            repoGitRoot: target.repoGitRoot,
+            cwd: target.cwd,
+          },
           "Background git fetch ref classification failed; using structural refresh",
         );
       }
@@ -3265,7 +3316,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     target.recentFetchRemoteRefChanges.clear();
     for (const change of result.changes) {
-      target.recentFetchRemoteRefChanges.set(change.ref, { change, expiresAtMs });
+      target.recentFetchRemoteRefChanges.set(change.ref, {
+        change,
+        expiresAtMs,
+      });
     }
     this.flushBufferedFetchMetadataEvents(target);
     if (
@@ -3281,7 +3335,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
     for (const change of result.changes) {
-      this.routeRemoteBranchRef(target, change.ref, refreshes, { narrow: true });
+      this.routeRemoteBranchRef(target, change.ref, refreshes, {
+        narrow: true,
+      });
     }
     this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
   }

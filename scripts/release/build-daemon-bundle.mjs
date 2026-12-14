@@ -111,8 +111,8 @@ while [ -L "$self" ]; do
   esac
 done
 root="$(cd "$(dirname "$self")/.." && pwd)"
-FROGG_NODE_ENV="\${FROGG_NODE_ENV:-production}"
-export FROGG_NODE_ENV
+${brand.envPrefix}_NODE_ENV="\${${brand.envPrefix}_NODE_ENV:-production}"
+export ${brand.envPrefix}_NODE_ENV
 exec "$root/node/bin/node" --disable-warning=DEP0040 "$root/daemon/apps/cli/dist/index.js" "$@"
 `;
 
@@ -123,7 +123,7 @@ export const WINDOWS_LAUNCHER = [
   "@echo off",
   "setlocal",
   'set "FROGG_ROOT=%~dp0.."',
-  'if not defined FROGG_NODE_ENV set "FROGG_NODE_ENV=production"',
+  `if not defined ${brand.envPrefix}_NODE_ENV set "${brand.envPrefix}_NODE_ENV=production"`,
   '"%FROGG_ROOT%\\node\\node.exe" --disable-warning=DEP0040 "%FROGG_ROOT%\\daemon\\apps\\cli\\dist\\index.js" %*',
   "",
 ].join("\r\n");
@@ -152,7 +152,7 @@ function parseCli() {
       "keep-staging": { type: "boolean", default: false },
       // The version recorded in manifest.json, which is what install.sh uses for
       // its `versions/<v>` directory. Defaults to package.json. A downstream
-      // rebuild of the same upstream release (`vX.Y.Z-gl.N`) must pass the full
+      // rebuild of the same upstream release (`vX.Y.Z-acme.N`) must pass the full
       // tag here, or every rebuild installs over the same directory and looks
       // already-current to anything comparing installed versions. Artifact
       // *filenames* deliberately keep the bare upstream version.

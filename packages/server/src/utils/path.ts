@@ -62,6 +62,11 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
   return getRelativePathInsideRoot(root, candidate) !== null;
 }
 
+/** String-only counterpart of getRealpathAwareRelativePath: no filesystem access. */
+export function getLexicalRelativePath(root: string, candidate: string): string | null {
+  return getRelativePathInsideRoot(root, candidate);
+}
+
 export function normalizePathForIdentity(value: string): string {
   const canonicalPath = resolveRealpathVariants(value)[0] ?? value;
   return normalizePathForComparison(canonicalPath, looksLikeDefiniteWindowsPath(canonicalPath));

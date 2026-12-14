@@ -37,14 +37,29 @@ export function writeElectronUpdateConfig(
   return destination;
 }
 
+/**
+ * A GitLab distribution's electron-updater feed: the generic package `<updates>/<channel>/`,
+ * where `channel` is the running build's own channel, so a beta app follows beta and a stable
+ * app follows stable.
+ */
+export interface GitLabUpdateFeed {
+  updateFeedBase: string;
+  buildChannel: "stable" | "beta";
+}
+
+export function gitLabUpdateFeedUrl(feed: GitLabUpdateFeed): string {
+  return `${feed.updateFeedBase.replace(/\/+$/, "")}/${feed.buildChannel}/`;
+}
+
 /** App-only production releases share a branded feed; metadata channels stay Electron-specific. */
 export function resolveElectronUpdateUrl(
   override: string | undefined,
   releaseBase: string | null,
+  gitlab?: GitLabUpdateFeed | null,
 ): string | null {
-  return (
-    override?.trim() || (releaseBase ? `${releaseBase.replace(/\/$/, "")}/latest/download` : null)
-  );
+  if (override?.trim()) return override.trim();
+  if (gitlab) return gitLabUpdateFeedUrl(gitlab);
+  return releaseBase ? `${releaseBase.replace(/\/$/, "")}/latest/download` : null;
 }
 
 export const UPDATE_RATE_LIMITED_MESSAGE =
@@ -60,6 +75,20 @@ export function isUpdateRateLimitError(error: unknown): boolean {
 export interface ElectronUpdateFeed {
   url: string;
   channel: "electron-latest" | "electron-beta";
+}
+
+/**
+ * The electron-updater channel, always set explicitly. Left unset, electron-updater derives it
+ * from the app version's prerelease tag, and a stamped GitLab stable build (`1.6.6-acme.1`) would
+ * request `acme.yml`. A GitLab build follows its own build channel whatever the release-channel
+ * setting says: the beta app is a separate install.
+ */
+export function electronUpdaterChannel(input: {
+  releaseChannel: "stable" | "beta";
+  gitlab?: GitLabUpdateFeed | null;
+}): ElectronUpdateFeed["channel"] {
+  const channel = input.gitlab ? input.gitlab.buildChannel : input.releaseChannel;
+  return channel === "beta" ? "electron-beta" : "electron-latest";
 }
 
 async function fetchPublishedReleases(url: string): Promise<unknown> {
@@ -120,9 +149,17 @@ export async function resolveElectronUpdateFeed(input: {
   fetchReleases?: (url: string) => Promise<unknown>;
   currentVersion?: string;
   fetchDescriptor?: (url: string) => Promise<unknown | null>;
+  /** Set for a GitLab distribution; its generic-package feed replaces the GitHub lookups. */
+  gitlab?: GitLabUpdateFeed | null;
 }): Promise<ElectronUpdateFeed | null> {
+  if (!input.override?.trim() && input.gitlab) {
+    const url = gitLabUpdateFeedUrl(input.gitlab);
+    if (new URL(url).protocol !== "https:") throw new Error("Electron update URL must use HTTPS.");
+    return { url, channel: electronUpdaterChannel(input) };
+  }
   const legacy = await resolveLegacyFeed(input);
-  if (!legacy || input.override?.trim()) return legacy;
+  if (!legacy) return null;
+  if (input.override?.trim()) return { ...legacy, channel: electronUpdaterChannel(input) };
   const base = new URL(input.releaseBase!);
   if (base.hostname !== "github.com" || !/^\/[^/]+\/[^/]+\/releases\/?$/.test(base.pathname))
     return legacy;

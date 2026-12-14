@@ -98,6 +98,7 @@ describe("sidebar view store", () => {
       labelFilter: { labels: [] },
       sortMode: "recent",
       sortReversed: false,
+      subagentsDisplay: "active",
     });
   });
 
@@ -114,6 +115,7 @@ describe("sidebar view store", () => {
       labelFilter: { labels: [] },
       sortMode: "recent",
       sortReversed: false,
+      subagentsDisplay: "active",
     });
   });
 
@@ -130,6 +132,7 @@ describe("sidebar view store", () => {
       labelFilter: { labels: [] },
       sortMode: "recent",
       sortReversed: false,
+      subagentsDisplay: "active",
     });
   });
 
@@ -144,6 +147,7 @@ describe("sidebar view store", () => {
     expect(migrateSidebarViewState({ sortMode: "bogus" })).toMatchObject({
       sortMode: "recent",
       sortReversed: false,
+      subagentsDisplay: "active",
     });
     const store = useSidebarViewStore.getState();
     store.setSortMode("status");
@@ -158,11 +162,24 @@ describe("sidebar view store", () => {
     expect(migrateSidebarViewState({ groupMode: "project", hostFilters: [] })).toMatchObject({
       sortMode: "recent",
       sortReversed: false,
+      subagentsDisplay: "active",
     });
     // A key written by the removed upgrade heuristic is tolerated and dropped.
     const migrated = migrateSidebarViewState({ sortMode: "manual", sortMigrationPending: true });
     expect(migrated).toMatchObject({ sortMode: "manual" });
     expect(migrated).not.toHaveProperty("sortMigrationPending");
+  });
+
+  it("carries the old show-finished flag over to the subagents choice", () => {
+    expect(migrateSidebarViewState({ showFinishedSubagents: true })).toMatchObject({
+      subagentsDisplay: "all",
+    });
+    expect(migrateSidebarViewState({ showFinishedSubagents: false })).toMatchObject({
+      subagentsDisplay: "active",
+    });
+    const migrated = migrateSidebarViewState({ subagentsDisplay: "none" });
+    expect(migrated).toMatchObject({ subagentsDisplay: "none" });
+    expect(migrated).not.toHaveProperty("showFinishedSubagents");
   });
 
   it("clears only the label facet", () => {
@@ -274,6 +291,7 @@ describe("sidebar view store", () => {
       labelFilter: { labels: [] },
       sortMode: "recent",
       sortReversed: false,
+      subagentsDisplay: "active",
     });
   });
 
@@ -285,6 +303,7 @@ describe("sidebar view store", () => {
       labelFilter: { labels: [] },
       sortMode: "recent",
       sortReversed: false,
+      subagentsDisplay: "active",
     });
   });
 

@@ -10,6 +10,7 @@ import type { OpenCodeEventSource } from "./opencode/event-consumer.js";
 import {
   __openCodeInternals,
   OpenCodeAgentClient,
+  openCodeForkedTitle,
   type OpenCodeEventTranslationState,
   translateOpenCodeEvent,
 } from "./opencode-agent.js";
@@ -465,6 +466,70 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     ]);
     expect(runtime.acquisitions.every((acquisition) => acquisition.releaseCount === 1)).toBe(true);
     rmSync(cwd, { recursive: true, force: true });
+  });
+
+  test("deletes the durable native session through OpenCode's session.delete", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const deleteClient = new TestOpenCodeClient();
+    const failingClient = new TestOpenCodeClient();
+    failingClient.sessionDeleteResponse = { error: { message: "not found" } };
+    runtime.enqueueClient(deleteClient);
+    runtime.enqueueClient(failingClient);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const handle = {
+      provider: "opencode" as const,
+      sessionId: "session-1",
+      metadata: { cwd },
+    };
+
+    await client.deleteNativeSession({ handle, cwd });
+    await expect(client.deleteNativeSession({ handle, cwd })).rejects.toThrow(
+      /Failed to delete OpenCode session/,
+    );
+
+    expect(deleteClient.calls.sessionDelete).toEqual([{ sessionID: "session-1", directory: cwd }]);
+    expect(runtime.acquisitions.every((acquisition) => acquisition.releaseCount === 1)).toBe(true);
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  test("scans every OpenCode session for upload ids through its API, crediting the root", async () => {
+    const runtime = new TestOpenCodeHarness();
+    const openCode = new TestOpenCodeClient();
+    openCode.experimentalSessionListResponse = {
+      data: [
+        { id: "root", directory: "/repo" },
+        { id: "child", directory: "/repo", parentID: "root" },
+        { id: "other", directory: "/elsewhere" },
+      ],
+    };
+    openCode.sessionMessagesImplementation = async (parameters) => {
+      const { sessionID } = parameters as { sessionID: string };
+      if (sessionID === "child") return { data: [{ parts: [{ text: "Path: upload_sub/x" }] }] };
+      if (sessionID === "other") return { error: { message: "gone" } };
+      return { data: [{ parts: [{ text: "nothing" }] }] };
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+
+    const result = await client.scanNativeSessionsForUploads({
+      uploadIds: ["upload_sub", "upload_none"],
+      configDirs: [],
+    });
+
+    expect(openCode.calls.experimentalSessionList[0]).toMatchObject({
+      archived: true,
+      roots: false,
+    });
+    expect(result.mentions).toEqual([{ uploadId: "upload_sub", sessionId: "root" }]);
+    expect(result.errors).toEqual([expect.stringMatching(/session other could not be read/)]);
+    expect(runtime.acquisitions.every((acquisition) => acquisition.releaseCount === 1)).toBe(true);
   });
 
   test("single turn completes with streaming deltas", async () => {
@@ -4157,7 +4222,13 @@ describe("OpenCode persisted sessions", () => {
       lastPromptPreview: null,
     });
     expect(sessions[0]?.lastActivityAt.toISOString()).toBe("1970-01-01T00:00:03.000Z");
-    expect(runtime.clientCreations).toEqual([{ baseUrl: runtime.server.url, directory: cwd }]);
+    expect(runtime.clientCreations).toEqual([
+      {
+        baseUrl: runtime.server.url,
+        authorization: runtime.server.authorization,
+        directory: cwd,
+      },
+    ]);
     expect(openCodeClient.calls.experimentalSessionList).toEqual([
       { archived: true, roots: true, limit: 200, directory: cwd },
     ]);
@@ -4423,8 +4494,16 @@ describe("OpenCode provider subagent contract", () => {
       { kind: "existing", url: runtime.server.url, releaseCount: 1 },
     ]);
     expect(runtime.clientCreations).toEqual([
-      { baseUrl: runtime.server.url, directory: "/workspace/repo" },
-      { baseUrl: runtime.server.url, directory: "/workspace/repo" },
+      {
+        baseUrl: runtime.server.url,
+        authorization: runtime.server.authorization,
+        directory: "/workspace/repo",
+      },
+      {
+        baseUrl: runtime.server.url,
+        authorization: runtime.server.authorization,
+        directory: "/workspace/repo",
+      },
     ]);
   });
 
@@ -5995,6 +6074,7 @@ describe("OpenCode provider subagent contract", () => {
           id: "ses_grandchild_a",
           description: "Grandchild A",
           status: "completed",
+          parentSubagentId: "ses_child_a",
         },
       },
     ]);
@@ -6080,6 +6160,59 @@ describe("OpenCode provider subagent contract", () => {
       { sessionID: "ses_child_with_history", directory: "/workspace/child" },
     ]);
     await session.close();
+  });
+
+  test.each([
+    { name: "an idle child whose last turn failed", statusFails: false },
+    { name: "a child whose status read fails", statusFails: true },
+  ])("hydrates $name as failed, never as running", async ({ statusFails }) => {
+    const runtime = new TestOpenCodeHarness();
+    const openCodeClient = new TestOpenCodeClient();
+    openCodeClient.sessionCreateResponse = { data: { id: "ses_parent_failed" } };
+    openCodeClient.sessionChildrenResponses = [
+      { data: [{ id: "ses_child_failed", parentID: "ses_parent_failed", title: "Failed child" }] },
+      { data: [] },
+    ];
+    openCodeClient.sessionStatusImplementation = async () => {
+      if (statusFails) throw new Error("status unavailable");
+      return { data: {} };
+    };
+    openCodeClient.sessionMessagesResponse = {
+      data: [
+        {
+          info: {
+            id: "msg_child_failed",
+            sessionID: "ses_child_failed",
+            role: "assistant",
+            error: { name: "ProviderError", data: { message: "child failed" } },
+          },
+          parts: [],
+        },
+      ],
+    };
+    runtime.enqueueClient(openCodeClient);
+    const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/workspace/repo" });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({
+        type: "provider_subagent",
+        provider: "opencode",
+        event: { type: "upsert", id: "ses_child_failed", status: "failed" },
+      }),
+    );
+    await session.close();
+    const statuses = events.flatMap((event) =>
+      event.type === "provider_subagent" && event.event.type === "upsert"
+        ? [event.event.status]
+        : [],
+    );
+    expect(statuses).not.toContain("running");
   });
 
   test("derives hydrated child presentation facts from the session record and last assistant message", async () => {
@@ -6598,5 +6731,13 @@ describe("OpenCode snapshot summary false-idle regression", () => {
 
     expect(events.some((event) => event.type === "turn_started")).toBe(false);
     await session.close();
+  });
+});
+
+describe("openCodeForkedTitle", () => {
+  test("follows OpenCode's own fork numbering", () => {
+    expect(openCodeForkedTitle("Fix login")).toBe("Fix login (fork #1)");
+    expect(openCodeForkedTitle("Fix login (fork #1)")).toBe("Fix login (fork #2)");
+    expect(openCodeForkedTitle("Fix login (fork #9)")).toBe("Fix login (fork #10)");
   });
 });

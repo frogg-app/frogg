@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  findWorkspaceForPath,
+  resolveCallerProviderModel,
+  resolveRunWorkspace,
   resolveExistingRunWorkspace,
   resolveRunCallerAgentId,
   runRunCommand,
+  validateForkOptions,
   type AgentRunOptions,
 } from "./run";
 
@@ -104,5 +108,168 @@ describe("runRunCommand option validation", () => {
       { newWorkspace: "worktree", worktreeMode: "container" },
       /Unsupported worktree mode/,
     );
+  });
+});
+
+describe("--fork-from option guard", () => {
+  it("accepts settings a fork may change", () => {
+    expect(() =>
+      validateForkOptions("review this", {
+        forkFrom: "base",
+        title: "t",
+        mode: "plan",
+        label: ["k=v"],
+        env: ["K=V"],
+      } as AgentRunOptions),
+    ).not.toThrow();
+  });
+
+  it("refuses settings that would break the source's cache or session", () => {
+    expect(() =>
+      validateForkOptions("review this", {
+        forkFrom: "base",
+        model: "other",
+        workspace: "w_1",
+      } as AgentRunOptions),
+    ).toThrow(
+      expect.objectContaining({
+        message: "--fork-from cannot be combined with --model, --workspace",
+      }),
+    );
+  });
+
+  it("requires a prompt", () => {
+    expect(() => validateForkOptions(" ", { forkFrom: "base" } as AgentRunOptions)).toThrow(
+      expect.objectContaining({ code: "MISSING_PROMPT" }),
+    );
+  });
+});
+
+describe("provider for a run inside an agent", () => {
+  const fetchAgent = vi.fn(async (id: string) =>
+    id === "caller-agent" ? { agent: { provider: "claude" } } : null,
+  );
+
+  it("takes the caller's provider when --provider is not given", async () => {
+    await expect(
+      resolveCallerProviderModel({ fetchAgent } as never, {}, "caller-agent"),
+    ).resolves.toEqual({ provider: "claude", model: undefined });
+  });
+
+  it("keeps an explicit --model with the caller's provider", async () => {
+    await expect(
+      resolveCallerProviderModel(
+        { fetchAgent } as never,
+        { model: "claude-sonnet-5-5" },
+        "caller-agent",
+      ),
+    ).resolves.toEqual({ provider: "claude", model: "claude-sonnet-5-5" });
+  });
+
+  it("still requires --provider without a caller", async () => {
+    await expect(
+      resolveCallerProviderModel({ fetchAgent } as never, {}, undefined),
+    ).rejects.toMatchObject({
+      code: "MISSING_PROVIDER",
+    });
+  });
+
+  it("fails when the caller is unknown to the daemon", async () => {
+    await expect(
+      resolveCallerProviderModel({ fetchAgent } as never, {}, "gone"),
+    ).rejects.toMatchObject({ code: "AGENT_NOT_FOUND" });
+  });
+});
+
+// Inside an agent, an explicit --cwd picks the workspace holding that path instead of the
+// caller's; without --cwd the daemon still uses the caller's workspace.
+describe("agent run --cwd inside an agent", () => {
+  const workspaces = [
+    { id: "ws-caller", workspaceDirectory: "/repos/caller" },
+    { id: "ws-other", workspaceDirectory: "/repos/other" },
+    { id: "ws-other-wt", workspaceDirectory: "/repos/other/.worktrees/fix" },
+    { id: "ws-chat", workspaceDirectory: "/repos/chat", chat: true },
+  ];
+  const client = {
+    fetchWorkspaces: vi.fn(async () => ({ entries: workspaces, pageInfo: { nextCursor: null } })),
+    listProjects: vi.fn(async () => ({
+      projects: [
+        { projectId: "p-other", projectRootPath: "/repos/other" },
+        { projectId: "p-bmc", projectRootPath: "/repos/bmc" },
+      ],
+    })),
+    createWorkspace: vi.fn(async ({ source }: { source: { path?: string; cwd?: string } }) => ({
+      workspace: {
+        id: "wks_3327b33e-0000-4000-8000-000000000000",
+        workspaceDirectory: source.path ?? source.cwd,
+      },
+    })),
+  };
+  const run = (options: AgentRunOptions, cwd: string) =>
+    resolveRunWorkspace(client as never, options, cwd, "caller-agent");
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it("runs in another project's workspace", async () => {
+    await expect(run({ cwd: "/repos/other" }, "/repos/other")).resolves.toEqual({
+      id: "ws-other",
+      cwd: "/repos/other",
+    });
+  });
+
+  it("picks the deepest workspace, so a worktree beats its checkout", async () => {
+    await expect(
+      run({ cwd: "/repos/other/.worktrees/fix/src" }, "/repos/other/.worktrees/fix/src"),
+    ).resolves.toEqual({ id: "ws-other-wt", cwd: "/repos/other/.worktrees/fix" });
+  });
+
+  it("still works inside the caller's own project", async () => {
+    await expect(run({ cwd: "/repos/caller" }, "/repos/caller")).resolves.toEqual({
+      id: "ws-caller",
+      cwd: "/repos/caller",
+    });
+  });
+
+  it("fails clearly for a path in no known project", async () => {
+    await expect(run({ cwd: "/elsewhere" }, "/elsewhere")).rejects.toMatchObject({
+      code: "WORKSPACE_NOT_FOUND",
+      message: "--cwd /elsewhere is not in a known project",
+      details: expect.stringContaining("--new-workspace"),
+    });
+    expect(findWorkspaceForPath(workspaces, "/repos/chat")).toBeNull();
+    expect(findWorkspaceForPath(workspaces, "/repos/other-sibling")).toBeNull();
+  });
+
+  it("creates a local workspace for a known project that has none yet", async () => {
+    client.createWorkspace.mockClear();
+    await expect(run({ cwd: "/repos/bmc/src" }, "/repos/bmc/src")).resolves.toEqual({
+      id: "wks_3327b33e-0000-4000-8000-000000000000",
+      cwd: "/repos/bmc",
+    });
+    expect(client.createWorkspace).toHaveBeenCalledTimes(1);
+    expect(client.createWorkspace.mock.calls[0]![0].source).toMatchObject({ path: "/repos/bmc" });
+  });
+
+  it("does not create a workspace when one already holds the path", async () => {
+    client.createWorkspace.mockClear();
+    await run({ cwd: "/repos/other" }, "/repos/other");
+    expect(client.createWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("prints the w_ short workspace ID, not the internal one", async () => {
+    const log = vi.mocked(console.error);
+    log.mockClear();
+    await run({ cwd: "/repos/bmc" }, "/repos/bmc");
+    const line = String(log.mock.calls.at(-1)?.[0]);
+    expect(line).toMatch(/^Using workspace w_\S+ for --cwd \/repos\/bmc$/);
+    expect(line).not.toContain("wks_");
+  });
+
+  it("keeps the caller's workspace without --cwd", async () => {
+    client.fetchWorkspaces.mockClear();
+    await expect(run({}, "/repos/anything")).resolves.toEqual({ cwd: "/repos/anything" });
+    expect(client.fetchWorkspaces).not.toHaveBeenCalled();
   });
 });

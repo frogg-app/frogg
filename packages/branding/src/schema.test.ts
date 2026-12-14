@@ -22,6 +22,7 @@ test("custom defaults have independent identities and no upstream services", () 
   assert.equal(brand.scheme, "acme");
   assert.equal(brand.serviceName, "acme-daemon");
   assert.equal(brand.envPrefix, "ACME");
+  assert.equal(brand.publisherEmail, null);
   assert.equal(brand.distribution.updateMode, "disabled");
   assert.equal(brand.distribution.releaseBase, null);
   assert.equal(brand.services.pairingUrl, null);
@@ -120,6 +121,146 @@ test("updates require a source and signed mode requires a public key", () => {
     distribution: { repository: "acme/studio" },
   });
   assert.equal(brand.distribution.releasesApi, "https://api.github.com/repos/acme/studio/releases");
+});
+test("a GitLab distribution derives its release API, packages and update feed", () => {
+  const input = {
+    ...minimal,
+    artifactPrefix: "Acme",
+    distribution: { gitlab: { host: "https://git.acme.test", project: "group/tools/acme" } },
+  };
+  const stable = resolveBrandManifest(input);
+  const api = "https://git.acme.test/api/v4/projects/group%2Ftools%2Facme";
+  assert.equal(stable.distribution.provider, "gitlab");
+  assert.equal(stable.distribution.updateMode, "gitlab-release");
+  assert.equal(stable.distribution.repository, null);
+  assert.equal(stable.distribution.releasesApi, `${api}/releases`);
+  assert.equal(
+    stable.distribution.releaseBase,
+    "https://git.acme.test/group/tools/acme/-/releases",
+  );
+  assert.equal(stable.distribution.packageBase, `${api}/packages/generic/acme`);
+  assert.equal(stable.distribution.updateFeedBase, `${api}/packages/generic/acme-updates`);
+  assert.equal(stable.links.source, "https://git.acme.test/group/tools/acme");
+  const beta = resolveBrandManifest(input, { channel: "beta" });
+  assert.equal(beta.distribution.packageBase, `${api}/packages/generic/acme-beta`);
+  assert.equal(beta.distribution.releasesApi, `${api}/releases`);
+
+  const named = resolveBrandManifest({
+    ...minimal,
+    distribution: {
+      gitlab: { project: "a/b", packages: { stable: "s", beta: "b", updates: "u" } },
+    },
+  });
+  assert.equal(named.distribution.gitlab?.host, "https://gitlab.com");
+  assert.equal(
+    named.distribution.updateFeedBase,
+    "https://gitlab.com/api/v4/projects/a%2Fb/packages/generic/u",
+  );
+  assert.equal(
+    resolveBrandManifest({ ...minimal, distribution: { repository: "acme/studio" } }).distribution
+      .provider,
+    "github",
+  );
+});
+test("GitLab distribution rejects invalid shapes and mismatched update modes", () => {
+  for (const distribution of [
+    { gitlab: { project: "single" } },
+    { gitlab: { project: "a/b", host: "http://insecure.test" } },
+    { gitlab: { project: "a/b", host: "https://x.test/path" } },
+  ]) {
+    assert.equal(BrandManifestSchema.safeParse({ ...minimal, distribution }).success, false);
+  }
+  assert.throws(
+    () =>
+      resolveBrandManifest({
+        ...minimal,
+        distribution: { repository: "a/b", gitlab: { project: "a/b" } },
+      }),
+    /mutually exclusive/,
+  );
+  assert.throws(
+    () =>
+      resolveBrandManifest({
+        ...minimal,
+        distribution: { repository: "a/b", updates: "gitlab-release" },
+      }),
+    /gitlab/,
+  );
+  assert.throws(
+    () =>
+      resolveBrandManifest({
+        ...minimal,
+        distribution: { gitlab: { project: "a/b" }, updates: "github-release" },
+      }),
+    /repository/,
+  );
+});
+test("local-network scanning is on unless a brand turns it off", () => {
+  assert.equal(resolveBrandManifest(minimal).discovery.networkScan, "enabled");
+  assert.equal(
+    resolveBrandManifest({ ...minimal, discovery: {} }).discovery.networkScan,
+    "enabled",
+  );
+  assert.equal(
+    resolveBrandManifest({ ...minimal, discovery: { networkScan: "disabled" } }).discovery
+      .networkScan,
+    "disabled",
+  );
+  assert.throws(
+    () => resolveBrandManifest({ ...minimal, discovery: { networkScan: "sometimes" } }),
+    /networkScan/,
+  );
+  assert.throws(
+    () => resolveBrandManifest({ ...minimal, discovery: { localhost: "disabled" } }),
+    /discovery/,
+  );
+});
+test("local pairing links ask for confirmation unless a brand opts in", () => {
+  assert.equal(resolveBrandManifest(minimal).pairing.autoConfirmLocal, false);
+  assert.equal(
+    resolveBrandManifest({ ...minimal, pairing: { autoConfirmLocal: true } }).pairing
+      .autoConfirmLocal,
+    true,
+  );
+  assert.throws(
+    () => resolveBrandManifest({ ...minimal, pairing: { autoConfirm: true } }),
+    /pairing/,
+  );
+});
+test("a brand can ship host settings sections hidden", () => {
+  assert.deepEqual(resolveBrandManifest(minimal).hostSettings.hiddenSections, []);
+  assert.deepEqual(
+    resolveBrandManifest({
+      ...minimal,
+      hostSettings: { hiddenSections: ["pair-device", "agents"] },
+    }).hostSettings.hiddenSections,
+    ["pair-device", "agents"],
+  );
+  assert.throws(
+    () => resolveBrandManifest({ ...minimal, hostSettings: { hiddenSections: ["nonsense"] } }),
+    /hiddenSections/,
+  );
+  assert.throws(
+    () => resolveBrandManifest({ ...minimal, hostSettings: { hidden: ["agents"] } }),
+    /hostSettings/,
+  );
+});
+test("project browsing starts at the brand's directory when it names one", () => {
+  assert.equal(resolveBrandManifest(minimal).projects.defaultDirectory, "~");
+  assert.equal(resolveBrandManifest({ ...minimal, projects: {} }).projects.defaultDirectory, "~");
+  assert.equal(
+    resolveBrandManifest({ ...minimal, projects: { defaultDirectory: "/mnt/projects" } }).projects
+      .defaultDirectory,
+    "/mnt/projects",
+  );
+  assert.throws(
+    () => resolveBrandManifest({ ...minimal, projects: { defaultDirectory: "" } }),
+    /defaultDirectory/,
+  );
+  assert.throws(
+    () => resolveBrandManifest({ ...minimal, projects: { root: "/mnt/projects" } }),
+    /projects/,
+  );
 });
 test("custom home selection ignores inherited Frogg homes", () => {
   const brand = resolveBrandManifest(minimal);
@@ -332,6 +473,13 @@ test("provider policy locks providers and keeps OpenCode's hosted models off for
   assert.throws(() => resolveBrandManifest({ ...minimal, providers: { allowed: [] } }), /allowed/);
 });
 
+test("companion defaults on and can be turned off", () => {
+  assert.equal(resolveBrandManifest(minimal).companion.enabled, true);
+  assert.equal(
+    resolveBrandManifest({ ...minimal, companion: { enabled: false } }).companion.enabled,
+    false,
+  );
+});
 test("the beta channel installs beside stable under its own identity", () => {
   const official = {
     ...minimal,
@@ -371,6 +519,8 @@ test("the beta channel installs beside stable under its own identity", () => {
   // Both builds know each other's identity.
   assert.deepEqual(stable.channels, beta.channels);
   assert.equal(stable.channels.beta.cliName, "frogg-beta");
+  assert.equal(stable.channels.stable.storagePrefix, "");
+  assert.equal(stable.channels.beta.storagePrefix, "app.frogg.frogg.beta:");
   assert.equal(beta.channels.stable.daemonPort, 9999);
   for (const key of [
     "applicationId",
@@ -469,4 +619,12 @@ test("plugins block defaults and overrides", () => {
     }),
   );
   assert.throws(() => resolveBrandManifest({ ...minimal, plugins: { autoUpdate: "sometimes" } }));
+});
+
+test("publisherEmail is optional and must be an address", () => {
+  assert.equal(
+    resolveBrandManifest({ ...minimal, publisherEmail: "dev@acme.example" }).publisherEmail,
+    "dev@acme.example",
+  );
+  assert.throws(() => resolveBrandManifest({ ...minimal, publisherEmail: "not an address" }));
 });

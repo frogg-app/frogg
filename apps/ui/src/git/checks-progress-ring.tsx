@@ -17,9 +17,20 @@ const CENTER = VIEW_BOX / 2;
 const RADIUS = (VIEW_BOX - STROKE_WIDTH) / 2;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
+/** What the ring reports: a run in flight, or the result of the last one. */
+export type ChecksRingTone = "running" | "failure" | "success";
+
+/**
+ * A run that has only just started still shows a sliver of arc, so the ring reads as
+ * "running" rather than as an empty track.
+ */
+const MIN_RUNNING_FRACTION = 0.125;
+
 interface RingPalette {
   track: string;
   arc: string;
+  failure: string;
+  success: string;
 }
 
 const paletteMapping = (theme: Theme): { palette: RingPalette } => ({
@@ -28,19 +39,31 @@ const paletteMapping = (theme: Theme): { palette: RingPalette } => ({
     // Pending is the warning tone everywhere else in the checks UI, and a run in flight
     // is that same state, so the ring carries the same colour rather than inventing one.
     arc: theme.colors.statusWarning,
+    failure: theme.colors.statusDanger,
+    success: theme.colors.statusSuccess,
   },
 });
 
 function ChecksProgressRingSvg({
   progress,
   size,
+  tone,
   palette,
 }: {
   progress: ChecksProgress;
   size: number;
+  tone: ChecksRingTone;
   palette: RingPalette;
 }) {
-  const dash = CIRCUMFERENCE * Math.min(Math.max(progress.fraction, 0), 1);
+  // A finished run has nothing left to fill, so its result closes the ring.
+  const fraction = tone === "running" ? Math.max(progress.fraction, MIN_RUNNING_FRACTION) : 1;
+  const dash = CIRCUMFERENCE * Math.min(Math.max(fraction, 0), 1);
+  let arcColor = palette.arc;
+  if (tone === "failure") {
+    arcColor = palette.failure;
+  } else if (tone === "success") {
+    arcColor = palette.success;
+  }
 
   return (
     <Svg
@@ -65,7 +88,7 @@ function ChecksProgressRingSvg({
           cy={CENTER}
           r={RADIUS}
           fill="none"
-          stroke={palette.arc}
+          stroke={arcColor}
           strokeWidth={STROKE_WIDTH}
           strokeLinecap="round"
           strokeDasharray={`${dash} ${CIRCUMFERENCE - dash}`}
@@ -77,8 +100,23 @@ function ChecksProgressRingSvg({
 
 const ThemedChecksProgressRingSvg = withUnistyles(ChecksProgressRingSvg);
 
-export function ChecksProgressRing({ progress, size }: { progress: ChecksProgress; size: number }) {
-  return <ThemedChecksProgressRingSvg progress={progress} size={size} uniProps={paletteMapping} />;
+export function ChecksProgressRing({
+  progress,
+  size,
+  tone = "running",
+}: {
+  progress: ChecksProgress;
+  size: number;
+  tone?: ChecksRingTone;
+}) {
+  return (
+    <ThemedChecksProgressRingSvg
+      progress={progress}
+      size={size}
+      tone={tone}
+      uniProps={paletteMapping}
+    />
+  );
 }
 
 const styles = StyleSheet.create(() => ({

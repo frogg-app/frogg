@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __private__,
   confirmDialog,
+  confirmDialogWithOption,
   getActiveConfirmDialogRequest,
   settleConfirmDialogRequest,
   subscribeConfirmDialogRequests,
@@ -140,5 +141,31 @@ describe("confirmDialog", () => {
     settleConfirmDialogRequest(id, false);
 
     await expect(pending).resolves.toBe(true);
+  });
+
+  describe("with an option", () => {
+    const input = {
+      title: "Delete feature?",
+      message: "This cannot be undone.",
+      option: { label: "Also delete branch feature", warning: "2 commits will be lost." },
+    };
+
+    it("reports the option off unless the host settles it on", async () => {
+      const pending = confirmDialogWithOption(input);
+      settleConfirmDialogRequest(getActiveConfirmDialogRequest()!.id, true);
+      await expect(pending).resolves.toEqual({ confirmed: true, optionChecked: false });
+    });
+
+    it("reports the option on when confirmed with it on", async () => {
+      const pending = confirmDialogWithOption(input);
+      settleConfirmDialogRequest(getActiveConfirmDialogRequest()!.id, true, true);
+      await expect(pending).resolves.toEqual({ confirmed: true, optionChecked: true });
+    });
+
+    it("never reports the option on for a cancelled dialog", async () => {
+      const pending = confirmDialogWithOption(input);
+      settleConfirmDialogRequest(getActiveConfirmDialogRequest()!.id, false, true);
+      await expect(pending).resolves.toEqual({ confirmed: false, optionChecked: false });
+    });
   });
 });

@@ -15,3 +15,7 @@ export function takePendingHostAdd(): HostAddDeepLinkTarget | null {
   pendingHostAdd = null;
   return target;
 }
+
+export function peekPendingHostAdd(): HostAddDeepLinkTarget | null {
+  return pendingHostAdd;
+}

@@ -10,6 +10,14 @@ import {
   isStableVersion,
   parseVersion,
 } from "@frogg/protocol/release-version";
+import {
+  DESKTOP_CHECKSUM_ASSET,
+  RELEASE_CHECKSUM_ASSET,
+  parseSha256Sums,
+  selectGitLabBetaRelease,
+} from "@frogg/protocol/release-listing";
+
+export { DESKTOP_CHECKSUM_ASSET, RELEASE_CHECKSUM_ASSET, parseSha256Sums };
 
 export interface BetaReleaseAsset {
   name: string;
@@ -29,8 +37,7 @@ export interface BetaInstallerAsset extends BetaReleaseAsset {
   kind: BetaInstallerKind;
 }
 
-/** Published checksum manifests, in preference order. */
-export const DESKTOP_CHECKSUM_ASSET = "SHA256SUMS-desktop";
+/** Published checksum manifests, in preference order: SHA256SUMS-desktop, SHA256SUMS, then this. */
 export const RELEASE_DESCRIPTOR_ASSET = "release.json";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -62,6 +69,17 @@ export function selectLatestBetaRelease(releases: unknown): BetaRelease | null {
   });
   candidates.sort((a, b) => -compareVersionStrings(a.version, b.version));
   return candidates[0] ?? null;
+}
+
+/** Newest published beta from a GitLab `/projects/:id/releases` response (asset links). */
+export function selectLatestGitLabBetaRelease(releases: unknown): BetaRelease | null {
+  const release = selectGitLabBetaRelease(releases);
+  if (!release) return null;
+  return {
+    tag: release.tag,
+    version: release.version,
+    assets: release.assets.map((asset) => ({ name: asset.name, url: asset.url, size: null })),
+  };
 }
 
 /**
@@ -119,16 +137,6 @@ export function selectBetaInstallerAsset(input: {
     if (asset) return { ...asset, kind: candidate.kind };
   }
   return null;
-}
-
-/** `sha256sum` output: `<hex>  <name>` (binary mode `*name` accepted). */
-export function parseSha256Sums(text: string): Map<string, string> {
-  const sums = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$/.exec(line);
-    if (match) sums.set(match[2]!, match[1]!.toLowerCase());
-  }
-  return sums;
 }
 
 /** sha256 for `assetName` from a `release.json` descriptor, when it lists the file. */

@@ -23,6 +23,12 @@ export interface ProbeOptions {
   onError?: (target: ProbeTarget, message: string) => void;
 }
 
+/** IPv6 literals need brackets in a URL and in a stored `host:port` endpoint. */
+export function formatProbeHost(ip: string): string {
+  if (!ip.includes(":") || ip.startsWith("[")) return ip;
+  return `[${ip}]`;
+}
+
 function readString(record: Record<string, unknown>, key: string): string | null {
   const value = record[key];
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
@@ -41,6 +47,7 @@ export function parseDaemonIdentity(payload: unknown): DaemonIdentity | null {
     version: readString(record, "version"),
     product: readString(record, "product"),
     pairingRequired: typeof record.pairingRequired === "boolean" ? record.pairingRequired : null,
+    originAllowed: typeof record.originAllowed === "boolean" ? record.originAllowed : null,
   };
   if (!identity.serverId && !identity.hostname && !identity.version) return null;
   return identity;
@@ -117,8 +124,9 @@ export async function probeDaemon(
     timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
     signal: options.signal,
   };
-  const base = `http://${target.ip}:${target.port}`;
-  const endpoint = `${target.ip}:${target.port}`;
+  const host = formatProbeHost(target.ip);
+  const base = `http://${host}:${target.port}`;
+  const endpoint = `${host}:${target.port}`;
 
   const identityResponse = await fetchJson(`${base}/api/identity`, transport);
   if (options.signal?.aborted) return null;
@@ -139,6 +147,7 @@ export async function probeDaemon(
         serverId: identity.serverId,
         source: "identity",
         pairingRequired: identity.pairingRequired,
+        originAllowed: identity.originAllowed,
       };
     }
   }
@@ -159,6 +168,7 @@ export async function probeDaemon(
       serverId: null,
       source: "health",
       pairingRequired: null,
+      originAllowed: null,
     };
   }
   return null;

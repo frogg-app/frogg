@@ -1,12 +1,13 @@
 import { useEffect } from "react";
 import * as Linking from "expo-linking";
-import { useRouter, type Href } from "expo-router";
+import type { Href } from "expo-router";
 import { brand } from "@frogg/branding";
 import { parseHostAddDeepLink } from "@frogg/protocol/host-add-deep-link";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { getDesktopHost } from "@/desktop/host";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { setPendingHostAdd } from "./pending-host-add";
+import { usePushWhenReady } from "@/navigation/use-push-when-ready";
+import { peekPendingHostAdd, setPendingHostAdd } from "./pending-host-add";
 
 export const HOST_ADD_ROUTE = "/host-add" as Href;
 
@@ -15,10 +16,15 @@ export const HOST_ADD_ROUTE = "/host-add" as Href;
  * path for daemons that need no pairing, so a rollout tool can hand the app a
  * daemon it deployed instead of walking the user through Add a host by hand.
  * The link is parked and `/host-add` runs the add, so progress and failures
- * are shown rather than logged.
+ * are shown rather than logged. A link that launched the app waits for
+ * `storeReady` before the screen opens.
  */
-export function HostAddLinkListener() {
-  const router = useRouter();
+export function HostAddLinkListener({ storeReady = true }: { storeReady?: boolean }) {
+  const openHostAddScreen = usePushWhenReady({
+    ready: storeReady,
+    route: HOST_ADD_ROUTE,
+    hasPending: hasPendingHostAdd,
+  });
 
   const openHostAdd = useStableEvent((rawUrl: string | null | undefined) => {
     if (!rawUrl) return;
@@ -26,7 +32,7 @@ export function HostAddLinkListener() {
       parseHostAddDeepLink(rawUrl, brand.scheme) ?? parseHostAddDeepLink(rawUrl, "frogg");
     if (!target) return;
     setPendingHostAdd(target);
-    router.push(HOST_ADD_ROUTE);
+    openHostAddScreen();
   });
 
   useEffect(() => {
@@ -77,4 +83,8 @@ export function HostAddLinkListener() {
   }, [openHostAdd]);
 
   return null;
+}
+
+function hasPendingHostAdd(): boolean {
+  return peekPendingHostAdd() !== null;
 }

@@ -2,6 +2,7 @@ import type { FetchAgentsEntry } from "@frogg/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@frogg/protocol/messages";
 import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
+import { agentHistoryLiveRefresh, archiveStateChanged } from "@/hooks/agent-history-live-refresh";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
 import {
@@ -136,8 +137,11 @@ export class AgentDirectoryReplica {
   }
 
   applyDelta(delta: AgentDirectoryDelta): void {
-    const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
+    const agentId = delta.kind === "remove" ? delta.agentId : delta.agent.id;
+    const before = this.members.has(agentId);
+    const previous = this.storedAgent(agentId);
     const result = applyAgentDirectoryDelta({ serverId: this.serverId, delta });
+    this.noteArchiveState(previous, this.storedAgent(agentId));
     if (delta.kind === "remove") {
       this.members.delete(delta.agentId);
       this.advance(delta.agentId);
@@ -174,6 +178,9 @@ export class AgentDirectoryReplica {
       serverId: this.serverId,
       entries: reconciled.entries,
     });
+    for (const agentId of new Set([...previous.keys(), ...agents.keys()])) {
+      this.noteArchiveState(previous.get(agentId), agents.get(agentId));
+    }
     for (const agentId of reconciled.stoppedRunningAgentIds) this.onStoppedRunning(agentId);
     return agents;
   }
@@ -199,6 +206,7 @@ export class AgentDirectoryReplica {
 
   archive(agentId: string, archivedAt: string): void {
     this.advance(agentId);
+    agentHistoryLiveRefresh.historyChanged(this.serverId);
     useSessionStore.getState().setAgents(this.serverId, (current) => {
       const agent = current.get(agentId);
       if (!agent) return current;
@@ -213,6 +221,16 @@ export class AgentDirectoryReplica {
     this.members.delete(agentId);
     this.advance(agentId);
     removeAgentDirectoryReplica(this.serverId, agentId);
+    agentHistoryLiveRefresh.historyChanged(this.serverId);
+  }
+
+  private storedAgent(agentId: string): Agent | undefined {
+    return useSessionStore.getState().sessions[this.serverId]?.agents.get(agentId);
+  }
+
+  /** History is fetched, not live: an archive, unarchive or removal makes it stale. */
+  private noteArchiveState(before: Agent | undefined, after: Agent | undefined): void {
+    if (archiveStateChanged(before, after)) agentHistoryLiveRefresh.historyChanged(this.serverId);
   }
 
   private advance(agentId: string): void {

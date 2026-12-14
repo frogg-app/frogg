@@ -29,7 +29,9 @@ describe("ClaudeAgentSession history for non-default provider accounts", () => {
     mkdirSync(cwd, { recursive: true });
     mkdirSync(daemonConfigDir, { recursive: true });
 
-    const historyDir = claudeProjectDirSync(cwd, { configDir: accountConfigDir });
+    const historyDir = claudeProjectDirSync(cwd, {
+      configDir: accountConfigDir,
+    });
     mkdirSync(historyDir, { recursive: true });
     writeFileSync(
       path.join(historyDir, "account-session.jsonl"),

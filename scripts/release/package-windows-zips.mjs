@@ -43,7 +43,7 @@ export function buildReadme(version) {
     "Requirements",
     "  - Windows 10 or 11 (64-bit).",
     "  - Microsoft Edge WebView2 Runtime. It ships with Windows 11 and most",
-    "    Windows 10 installs; if Frogg reports it is missing, install it from",
+    `    Windows 10 installs; if ${brand.name} reports it is missing, install it from`,
     "    https://developer.microsoft.com/microsoft-edge/webview2/",
     "",
     "Settings and data",

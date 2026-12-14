@@ -38,6 +38,21 @@ describe("service detection", () => {
     expect(serviceFileTargetsInstall(unit, "/opt/frogg")).toBe(true);
   });
 
+  test("also claims a unit written by the old, since-fixed resolveCliCommand fallback", () => {
+    // What `resolveCliCommand` used to write before its fix, on every install
+    // (not just a broken one) — see that function's comment. Old units in the
+    // wild still look like this; still ours.
+    const dir = makeDir();
+    const unit = path.join(dir, "frogg-daemon.service");
+    writeFileSync(
+      unit,
+      '[Service]\nExecStart="/home/me/.local/share/frogg/versions/1.2.3/node/bin/node" ' +
+        '"/home/me/.local/share/frogg/current/daemon/apps/cli/dist/index.js" "daemon" "start" "--foreground"\n',
+    );
+    expect(serviceFileTargetsInstall(unit, "/home/me/.local/share/frogg")).toBe(true);
+    expect(serviceFileTargetsInstall(unit, "/tmp/scratch/install")).toBe(false);
+  });
+
   test("a scratch install on a host with a real service falls back to unmanaged", () => {
     const manager = detectServiceManager({
       installDir: makeDir(),

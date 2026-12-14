@@ -29,6 +29,7 @@ const found: DiscoveredServer = {
   serverId: "srv",
   source: "identity",
   pairingRequired: false,
+  originAllowed: null,
 };
 
 describe("useNetworkScan", () => {

@@ -18,11 +18,14 @@ import { isHostSectionSlug, type HostSectionSlug } from "@/utils/host-routes";
  */
 export function resolveHiddenHostSections(
   daemonHiddenSections: readonly HostSettingsSection[] | undefined,
+  updatesDisabled: boolean = brand.distribution.updateMode === "disabled",
 ): readonly HostSectionSlug[] {
   const hidden: readonly string[] = daemonHiddenSections ?? brand.hostSettings.hiddenSections;
   // A retired section (`usage`, folded into Providers) may still be listed; it
   // hides nothing, and in particular not the section it moved into.
-  return hidden.filter(isHostSectionSlug);
+  const sections = hidden.filter(isHostSectionSlug);
+  // A build without updates has no Updates section, whatever the daemon config says.
+  return updatesDisabled ? [...new Set([...sections, "updates" as const])] : sections;
 }
 
 export function isHostSectionVisible(

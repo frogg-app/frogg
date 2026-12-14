@@ -31,6 +31,7 @@ export interface GenerateBranchNameFromFirstAgentContextOptions {
     provider?: string | null;
     model?: string | null;
     thinkingOptionId?: string | null;
+    providerAccountId?: string | null;
   };
   firstAgentContext: FirstAgentContext | undefined;
   logger: BranchNameGeneratorLogger;

@@ -4,6 +4,7 @@ import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   addProjectFlowInput,
+  browseAddProjectDirectory,
   chooseAddProjectMethod,
   openAddProjectFlow,
 } from "../support/helpers/add-project-flow";
@@ -62,11 +63,10 @@ async function removeProjectFromSidebar(page: Page, projectViewKey: string): Pro
 
 async function addProjectFromPicker(page: Page, projectPath: string): Promise<string> {
   await openAddProjectFlow(page);
-  await chooseAddProjectMethod(page, "directory-search");
+  await chooseAddProjectMethod(page, "local-directory");
 
-  const input = addProjectFlowInput(page);
-  await input.fill(projectPath);
-  await page.keyboard.press("Enter");
+  await browseAddProjectDirectory(page, projectPath);
+  await page.getByTestId("add-project-flow-choose-directory").click();
 
   const projectRow = page
     .locator('[data-testid^="sidebar-project-row-"]')
@@ -94,7 +94,7 @@ test.describe("Project picker search", () => {
     await gotoAppShell(page);
     await waitForSidebarProjectListReady(page);
     await openAddProjectFlow(page);
-    await chooseAddProjectMethod(page, "directory-search");
+    await chooseAddProjectMethod(page, "local-directory");
 
     const input = addProjectFlowInput(page);
     await input.fill(projectPickerFixture.fuzzyQuery);
@@ -113,7 +113,7 @@ test.describe("Project picker search", () => {
     await gotoAppShell(page);
     await waitForSidebarProjectListReady(page);
     await openAddProjectFlow(page);
-    await chooseAddProjectMethod(page, "directory-search");
+    await chooseAddProjectMethod(page, "local-directory");
 
     const input = addProjectFlowInput(page);
     await input.fill("frogg-loading-state-no-match");
@@ -141,9 +141,9 @@ test.describe("Project with no workspaces persists", () => {
       await expect(projectRow).toContainText(path.basename(repo.path));
       await expect(page.getByTestId(`sidebar-workspace-list-${projectId}`)).toHaveCount(0);
 
-      const newWorkspaceRow = page.getByTestId(`sidebar-project-new-workspace-row-${projectId}`);
+      const newWorkspaceRow = page.getByTestId(`project-first-empty-${projectId}`);
       await expect(newWorkspaceRow).toBeVisible({ timeout: 30_000 });
-      await expect(newWorkspaceRow).toContainText("New session");
+      await expect(newWorkspaceRow).toContainText("No sessions yet");
 
       const workspaces = await client.fetchWorkspaces({ filter: { projectId } });
       expect(workspaces.entries).toEqual([]);
@@ -164,9 +164,7 @@ test.describe("Project with no workspaces persists", () => {
     try {
       const projectViewKey = projectEquivalenceViewKey(workspace.projectKey);
       const projectRow = page.getByTestId(`sidebar-project-row-${projectViewKey}`);
-      const newWorkspaceRow = page.getByTestId(
-        `sidebar-project-new-workspace-row-${projectViewKey}`,
-      );
+      const newWorkspaceRow = page.getByTestId(`project-first-empty-${projectViewKey}`);
       const homeButton = page.getByTestId("sidebar-home");
 
       await gotoAppShell(page);
@@ -189,7 +187,7 @@ test.describe("Project with no workspaces persists", () => {
       expect(existsSync(workspace.repoPath)).toBe(true);
       await expect(projectRow).toBeVisible({ timeout: 30_000 });
       await expect(newWorkspaceRow).toBeVisible({ timeout: 30_000 });
-      await expect(newWorkspaceRow).toContainText("New session");
+      await expect(newWorkspaceRow).toContainText("No sessions yet");
       await expect(homeButton).toBeVisible({ timeout: 30_000 });
 
       // The project survives a reload after its last workspace is archived.
@@ -245,9 +243,7 @@ test.describe("Project remove", () => {
       await expect(projectRow).toContainText(workspace.projectDisplayName);
       await expect(projectRow).not.toContainText(workspace.repoPath);
       await expect(
-        page.getByTestId(
-          `sidebar-project-new-workspace-row-${projectEquivalenceViewKey(readdedProjectKey)}`,
-        ),
+        page.getByTestId(`project-first-empty-${projectEquivalenceViewKey(readdedProjectKey)}`),
       ).toBeVisible({ timeout: 30_000 });
     } finally {
       if (readdedProjectId) {

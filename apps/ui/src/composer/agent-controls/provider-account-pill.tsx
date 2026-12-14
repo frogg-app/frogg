@@ -125,7 +125,10 @@ export function useProviderAccountPillModel(
       authenticated: option.authenticated,
     }));
     const otherProviders = (entries ?? [])
-      .filter((candidate) => candidate.provider !== agent.provider && candidate.enabled)
+      .filter(
+        (candidate) =>
+          candidate.provider !== agent.provider && candidate.enabled && candidate.hidden !== true,
+      )
       .map((candidate) => {
         const models = (candidate.models ?? []).filter((m) => m.isSelectable !== false);
         const defaultModel = models.find((m) => m.isDefault) ?? models[0] ?? null;

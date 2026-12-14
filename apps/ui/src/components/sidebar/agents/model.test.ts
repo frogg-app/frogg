@@ -3,7 +3,7 @@ import type { Agent } from "@/stores/session-store";
 import type { ProviderSubagentDescriptorPayload } from "@frogg/protocol/messages";
 import { providerSubagentKey } from "@/subagents/provider-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-import { buildSidebarAgentTrees } from "./model";
+import { buildSidebarAgentTrees, visibleSubagents } from "./model";
 
 const SERVER_ID = "server-1";
 const WORKSPACE_ID = "ws-main";
@@ -126,6 +126,16 @@ describe("sidebar session tree", () => {
     })!;
     expect(nested.workspaceId).toBe("other");
     expect(tree.get(otherKey)).toEqual([nested]);
+    expect(nested.parentElsewhere).toBe(true);
+    expect(tree.get(workspaceKey)![0].parentElsewhere).toBeUndefined();
+  });
+
+  it("reads the group label onto the node", () => {
+    const tree = project([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent", labels: { "frogg.agent-group": "fan" } }),
+    ]);
+    expect(tree.get(workspaceKey)![0].children[0].group).toBe("fan");
   });
 
   it("reclassifies detached agents and removes archived children", () => {
@@ -141,26 +151,76 @@ describe("sidebar session tree", () => {
     expect(roots.every((node) => node.children.length === 0)).toBe(true);
   });
 
-  it("removes finished provider children immediately without archiving their transcripts", () => {
+  it("keeps finished provider children as inactive rows, and drops archived ones", () => {
     const parent = makeAgent({ id: "parent" });
-    expect(project([parent], [providerChild]).get(workspaceKey)![0].children).toHaveLength(1);
+    const running = project([parent], [providerChild]).get(workspaceKey)![0].children;
+    expect(running.map((node) => node.active)).toEqual([true]);
     for (const status of ["completed", "failed", "canceled"] as const) {
-      expect(
-        project([parent], [{ ...providerChild, status }]).get(workspaceKey)![0].children,
-      ).toEqual([]);
+      const children = project([parent], [{ ...providerChild, status }]).get(workspaceKey)![0]
+        .children;
+      expect(children.map((node) => [node.row.status, node.active])).toEqual([[status, false]]);
     }
     const hidden = new Set([providerSubagentKey(SERVER_ID, "parent", "native")]);
     expect(project([parent], [providerChild], hidden).get(workspaceKey)![0].children).toEqual([]);
   });
 
-  it("keeps idle workspace roots but removes idle, failed and closed managed children", () => {
+  it("nests provider children under the provider subagent that spawned them", () => {
+    const parent = makeAgent({ id: "parent" });
+    const workflow = { ...providerChild, id: "workflow" };
+    const step = { ...providerChild, id: "step", parentSubagentId: "workflow" };
+    const orphan = { ...providerChild, id: "orphan", parentSubagentId: "gone" };
+    const roots = project([parent], [step, workflow, orphan]).get(workspaceKey)!;
+    expect(roots[0].children.map((node) => node.row.id)).toEqual(["orphan", "workflow"]);
+    expect(roots[0].children[1].children.map((node) => node.row.id)).toEqual(["step"]);
+    // Showing active children only, a finished intermediate's running child rejoins the agent.
+    const finished = project([parent], [step, { ...workflow, status: "completed" }]);
+    const children = finished.get(workspaceKey)![0].children;
+    expect(visibleSubagents(children, "active").map((node) => node.row.id)).toEqual(["step"]);
+    expect(visibleSubagents(children, "all").map((node) => node.row.id)).toEqual(["workflow"]);
+  });
+
+  it("keeps cyclic provider children reachable under the agent", () => {
+    const parent = makeAgent({ id: "parent" });
+    const roots = project(
+      [parent],
+      [
+        { ...providerChild, id: "a", parentSubagentId: "b" },
+        { ...providerChild, id: "b", parentSubagentId: "a" },
+      ],
+    ).get(workspaceKey)!;
+    expect(roots[0].children.map((node) => node.row.id)).toEqual(["a", "b"]);
+  });
+
+  it("marks running, initializing and permission-waiting managed children active", () => {
     const parent = makeAgent({ id: "parent" });
     const children = ["idle", "error", "closed", "running", "initializing"].map((status) =>
       makeAgent({ id: status, parentAgentId: "parent", status: status as Agent["status"] }),
     );
-    const roots = project([parent, ...children]).get(workspaceKey)!;
+    const waiting = makeAgent({
+      id: "waiting",
+      parentAgentId: "parent",
+      pendingPermissions: [{} as Agent["pendingPermissions"][number]],
+    });
+    const roots = project([parent, ...children, waiting]).get(workspaceKey)!;
     expect(roots.map((node) => node.row.id)).toEqual(["parent"]);
-    expect(roots[0].children.map((node) => node.row.id)).toEqual(["initializing", "running"]);
+    expect(visibleSubagents(roots[0].children, "active").map((node) => node.row.id)).toEqual([
+      "initializing",
+      "running",
+      "waiting",
+    ]);
+  });
+
+  it.each([
+    ["none", []],
+    ["active", ["running"]],
+    ["all", ["done", "running"]],
+  ] as const)("shows %s children for a group in that mode", (mode, expected) => {
+    const roots = project([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "done", parentAgentId: "parent", status: "idle" }),
+      makeAgent({ id: "running", parentAgentId: "parent", status: "running" }),
+    ]).get(workspaceKey)!;
+    expect(visibleSubagents(roots[0].children, mode).map((node) => node.row.id)).toEqual(expected);
   });
 
   it("keeps running grandchildren reachable after an intermediate agent becomes idle", () => {
@@ -169,7 +229,7 @@ describe("sidebar session tree", () => {
       makeAgent({ id: "middle", parentAgentId: "parent" }),
       makeAgent({ id: "worker", parentAgentId: "middle", status: "running" }),
     ]).get(workspaceKey)!;
-    expect(roots[0].children.map((node) => node.target)).toEqual([
+    expect(visibleSubagents(roots[0].children, "active").map((node) => node.target)).toEqual([
       { kind: "agent", agentId: "worker" },
     ]);
   });

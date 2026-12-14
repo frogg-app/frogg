@@ -22,6 +22,7 @@ import {
   OpenCodeServerManager,
   type OpenCodeCommandPrefixResolver,
   type OpenCodePortAllocator,
+  type OpenCodeServerAuthVerifier,
   type OpenCodeServerProcessSpawner,
 } from "./opencode/server-manager.js";
 
@@ -304,6 +305,182 @@ describe("OpenCodeServerManager generations", () => {
   });
 });
 
+describe("OpenCodeServerManager server authentication", () => {
+  test("gives every generation its own password through the spawn env only", async () => {
+    const { logger, records } = createCapturingLogger();
+    const { manager, runtime } = createTestManager([4701, 4702], {
+      logger,
+      baseEnv: { OPENCODE_SERVER_PASSWORD: "from-base", OPENCODE_SERVER_USERNAME: "base" },
+      runtimeSettings: { env: { OPENCODE_SERVER_PASSWORD: "from-settings" } },
+    });
+
+    const first = await manager.acquireCurrent();
+    const second = await manager.acquireNew();
+
+    const passwords = runtime.spawnCalls.map(
+      (call) => call.options.envOverlay?.OPENCODE_SERVER_PASSWORD,
+    );
+    expect(passwords).toHaveLength(2);
+    for (const password of passwords) {
+      expect(password).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    }
+    expect(passwords[0]).not.toBe(passwords[1]);
+    expect(
+      runtime.spawnCalls.map((call) => call.options.envOverlay?.OPENCODE_SERVER_USERNAME),
+    ).toEqual(["opencode", "opencode"]);
+    expect(first.server.authorization).toBe(basicAuthorization(passwords[0]!));
+    expect(second.server.authorization).toBe(basicAuthorization(passwords[1]!));
+    expect(runtime.authCheckedUrls).toEqual(["http://127.0.0.1:4701", "http://127.0.0.1:4702"]);
+
+    await second.release();
+    await first.release();
+    await manager.shutdown();
+
+    const recorded = JSON.stringify([
+      records,
+      await runtime.managedProcesses.list(),
+      runtime.spawnCalls.map((call) => call.args),
+    ]);
+    for (const password of passwords) {
+      expect(recorded).not.toContain(password);
+    }
+    expect(recorded).not.toContain(first.server.authorization);
+  });
+
+  test("daemon-wide env rides the shared spawn and the scrub target stays the password alone", async () => {
+    const { manager, runtime } = createTestManager([4731], {
+      resolveServerEnv: () => ({ PATH: "/cli/dir:/usr/bin", FROGG_CLI: "/cli/dir/frogg" }),
+    });
+
+    const acquisition = await manager.acquireCurrent();
+
+    const overlay = runtime.spawnCalls[0]?.options.envOverlay;
+    expect(overlay?.PATH).toBe("/cli/dir:/usr/bin");
+    expect(overlay?.FROGG_CLI).toBe("/cli/dir/frogg");
+    expect(overlay?.OPENCODE_SERVER_PASSWORD).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    await acquisition.release();
+  });
+
+  test("daemon-wide env cannot replace the server password", async () => {
+    const { manager, runtime } = createTestManager([4732], {
+      resolveServerEnv: () => ({ OPENCODE_SERVER_PASSWORD: "daemon" }),
+    });
+
+    const acquisition = await manager.acquireCurrent();
+
+    expect(runtime.spawnCalls[0]?.options.envOverlay?.OPENCODE_SERVER_PASSWORD).not.toBe("daemon");
+    await acquisition.release();
+  });
+
+  test("a failing daemon-wide env resolver fails the spawn instead of starting without it", async () => {
+    const { manager, runtime } = createTestManager([4733], {
+      resolveServerEnv: () => {
+        throw new Error("FROGG_CLI is set to /nope, which does not exist");
+      },
+    });
+
+    await expect(manager.acquireCurrent()).rejects.toThrow(/does not exist/);
+    expect(runtime.spawnCalls).toHaveLength(0);
+  });
+
+  test("dedicated launch env cannot replace the server password", async () => {
+    const { manager, runtime } = createTestManager([4711]);
+
+    const acquisition = await manager.acquireDedicated({ OPENCODE_SERVER_PASSWORD: "launch" });
+
+    const password = runtime.spawnCalls[0]?.options.envOverlay?.OPENCODE_SERVER_PASSWORD;
+    expect(password).not.toBe("launch");
+    expect(acquisition.server.authorization).toBe(basicAuthorization(password!));
+    await acquisition.release();
+  });
+
+  test("acquireExisting hands out the same credentials as the original acquisition", async () => {
+    const { manager } = createTestManager([4721]);
+
+    const first = await manager.acquireCurrent();
+    const existing = manager.acquireExisting(first.server.url);
+
+    expect(existing?.server).toEqual(first.server);
+    await existing?.release();
+    await first.release();
+  });
+
+  test("the event stream authenticates with the generation's credentials", async () => {
+    const authorizations: Array<string | undefined> = [];
+    const upstream = createServer((request, response) => {
+      authorizations.push(request.headers.authorization);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.flushHeaders();
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const address = upstream.address();
+    if (!address || typeof address === "string") throw new Error("Missing upstream address");
+    const { manager } = createTestManager([address.port]);
+
+    const acquisition = await manager.acquireCurrent();
+    await vi.waitFor(() => expect(authorizations).toHaveLength(1));
+    expect(authorizations[0]).toBe(acquisition.server.authorization);
+
+    await acquisition.release();
+    await manager.shutdown();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  });
+
+  test("startup fails and kills the server when the auth check fails", async () => {
+    const { manager, runtime } = createTestManager([4731], {
+      verifyServerAuth: async () => {
+        throw new Error("auth not enforced");
+      },
+    });
+
+    await expect(manager.acquireCurrent()).rejects.toThrow("auth not enforced");
+    expect(runtime.terminatedPorts).toEqual([4731]);
+    expect(await runtime.managedProcesses.list()).toEqual([]);
+  });
+
+  test("the built-in auth check accepts only a server that answers 401 without credentials", async () => {
+    for (const [status, outcome] of [
+      [401, "accepted"],
+      [200, "rejected"],
+    ] as const) {
+      // The event stream connects concurrently (with credentials), so only the
+      // health probe's own request is checked.
+      const healthProbeAuthorizations: Array<string | undefined> = [];
+      const upstream = createServer((request, response) => {
+        if (request.url === "/global/health") {
+          healthProbeAuthorizations.push(request.headers.authorization);
+          response.writeHead(status).end();
+          return;
+        }
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.flushHeaders();
+      });
+      await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+      const address = upstream.address();
+      if (!address || typeof address === "string") throw new Error("Missing upstream address");
+      const { manager } = createTestManager([address.port], { verifyServerAuth: "real" });
+
+      const result = await manager.acquireCurrent().then(
+        async (acquisition) => {
+          await acquisition.release();
+          return "accepted";
+        },
+        (error: Error) => {
+          expect(error.message).toContain("accepted a request without credentials (HTTP 200)");
+          return "rejected";
+        },
+      );
+      expect(result).toBe(outcome);
+      expect(healthProbeAuthorizations).toEqual([undefined]);
+
+      await manager.shutdown();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+});
+
 describe("OpenCodeServerManager managed process ledger", () => {
   test("records helper server starts and removes the record on process exit", async () => {
     const { manager, runtime } = createTestManager([4601]);
@@ -423,6 +600,10 @@ function createTestManager(
     baseEnv?: Record<string, string>;
     opencodeHomeDir?: string;
     logger?: Logger;
+    runtimeSettings?: { env?: Record<string, string> };
+    /** "real" keeps the manager's own HTTP check instead of the recording fake. */
+    verifyServerAuth?: OpenCodeServerAuthVerifier | "real";
+    resolveServerEnv?: () => Record<string, string>;
   } = {},
 ): {
   manager: OpenCodeServerManager;
@@ -436,15 +617,24 @@ function createTestManager(
     manager: new OpenCodeServerManager({
       logger: options.logger ?? createTestLogger(),
       baseEnv: options.baseEnv,
+      runtimeSettings: options.runtimeSettings,
+      resolveServerEnv: options.resolveServerEnv,
       managedProcesses: runtime.managedProcesses,
       portAllocator: runtime.allocatePort,
       resolveCommandPrefix: runtime.resolveCommandPrefix,
       ...(opencodeHomeDir ? { resolveHomeDir: () => opencodeHomeDir } : {}),
       spawnServerProcess: runtime.spawnServerProcess,
       terminateProcess: runtime.terminateProcess,
+      ...(options.verifyServerAuth === "real"
+        ? {}
+        : { verifyServerAuth: options.verifyServerAuth ?? runtime.verifyServerAuth }),
     }),
     runtime,
   };
+}
+
+function basicAuthorization(password: string): string {
+  return `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
 }
 
 function createCapturingLogger(): { logger: Logger; records: Array<Record<string, unknown>> } {
@@ -461,6 +651,7 @@ function createCapturingLogger(): { logger: Logger; records: Array<Record<string
 class FakeOpenCodeServerRuntime {
   readonly managedProcesses = new FakeManagedProcesses();
   readonly terminatedPorts: number[] = [];
+  readonly authCheckedUrls: string[] = [];
   readonly spawnCalls: Array<{
     command: string;
     args: string[];
@@ -486,6 +677,10 @@ class FakeOpenCodeServerRuntime {
       throw new Error("No fake OpenCode port available");
     }
     return port;
+  };
+
+  readonly verifyServerAuth: OpenCodeServerAuthVerifier = async (url) => {
+    this.authCheckedUrls.push(url);
   };
 
   readonly resolveCommandPrefix: OpenCodeCommandPrefixResolver = async () => ({

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyDirectoryMentionDrill,
   applyFileMentionReplacement,
+  filterStaleFileSuggestions,
   findActiveFileMention,
   formatQuotedFileMentionPath,
 } from "./file-mention-autocomplete";
@@ -77,5 +79,44 @@ describe("applyFileMentionReplacement", () => {
       relativePath: 'src/"quoted".ts',
     });
     expect(next).toBe('"src/\\"quoted\\".ts"');
+  });
+});
+
+describe("applyDirectoryMentionDrill", () => {
+  it("keeps the mention open inside the picked folder so its contents are suggested next", () => {
+    const text = "Example @Ga please";
+    const mention = findActiveFileMention({ text, cursorIndex: 11 })!;
+    const drill = applyDirectoryMentionDrill({
+      text,
+      mention,
+      directoryPath: "Game",
+    });
+    expect(drill).toEqual({ text: "Example @Game/ please", cursorIndex: 14 });
+    expect(
+      findActiveFileMention({
+        text: drill!.text,
+        cursorIndex: drill!.cursorIndex,
+      })?.query,
+    ).toBe("Game/");
+  });
+
+  it("gives up on paths that cannot stay an open mention", () => {
+    const text = "@My";
+    const mention = findActiveFileMention({ text, cursorIndex: 3 })!;
+    expect(applyDirectoryMentionDrill({ text, mention, directoryPath: "My Folder" })).toBeNull();
+  });
+});
+
+describe("filterStaleFileSuggestions", () => {
+  it("drops previous results the new query no longer matches", () => {
+    const rootListing = [
+      { path: "Engine", kind: "directory" },
+      { path: "Game", kind: "directory" },
+      { path: "Game/UI/MapWidget.uasset", kind: "file" },
+    ];
+    expect(filterStaleFileSuggestions(rootListing, "MapWidget")).toEqual([
+      { path: "Game/UI/MapWidget.uasset", kind: "file" },
+    ]);
+    expect(filterStaleFileSuggestions(rootListing, "")).toEqual(rootListing);
   });
 });

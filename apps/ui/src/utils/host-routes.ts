@@ -1,5 +1,6 @@
 import { Buffer } from "buffer";
 import { buildAgentDeepLinkRoute } from "@frogg/protocol/agent-deep-link";
+import { buildProjectNewWorkspaceDraftId } from "@/stores/draft-keys";
 
 type NullableString = string | null | undefined;
 const BASE64_WORKSPACE_ID_PREFIX = "b64_";
@@ -456,8 +457,14 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   if (options.projectId) {
     params.set("projectId", options.projectId);
   }
-  if (options.draftId) {
-    params.set("draftId", options.draftId);
+  const draftId =
+    trimNonEmpty(options.draftId) ??
+    // A project-scoped entry point that names no draft still gets one: without it
+    // every project would share the single no-project draft key and the newest
+    // draft would overwrite whatever was pending elsewhere.
+    buildProjectNewWorkspaceDraftId({ serverId, projectId: options.projectId });
+  if (draftId) {
+    params.set("draftId", draftId);
   }
   if (options.isolation) {
     params.set("isolation", options.isolation);
@@ -541,6 +548,7 @@ export const HOST_SECTION_SLUGS = [
   "devices",
   "security",
   "host",
+  "resources",
   "updates",
   "web-client",
   "developer",

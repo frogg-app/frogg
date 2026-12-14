@@ -15,6 +15,17 @@ import {
   MARKDOWN_COPY_UNWRAP_ATTRIBUTE,
   TRAILING_CODE_LINE_BREAKS,
 } from "./markup";
+import { serializePlainText } from "./plain-text.web";
+
+/**
+ * What a copy of assistant content puts on the clipboard.
+ *
+ * `plainText` is readable text (Copy, Ctrl+C); `markdown` is the Markdown source
+ * (Copy as Markdown, Reply quotes); `html` is the rich half.
+ */
+export interface AssistantClipboardContent extends MarkdownClipboardContent {
+  markdown: string;
+}
 
 const ASSISTANT_MESSAGE_SELECTOR = '[data-testid="assistant-message"]';
 const CODE_BLOCK_SELECTOR = `[${MARKDOWN_COPY_TAG_ATTRIBUTE}="pre"]`;
@@ -58,12 +69,57 @@ turndown.addRule("compactListItem", {
 
 export function createAssistantSelectionClipboardContent(
   selection: Selection | null,
-): MarkdownClipboardContent | null {
+): AssistantClipboardContent | null {
   if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) {
     return null;
   }
 
-  const range = selection.getRangeAt(0);
+  return createAssistantRangeClipboardContent(clampToSoleAssistantMessage(selection.getRangeAt(0)));
+}
+
+/**
+ * A drag or triple-click that selects a whole reply often ends (or starts) just outside the
+ * message element, in the gap before the next row. When the only text selected is inside one
+ * assistant message, treat the selection as that message's so it still copies as Markdown.
+ * A selection that takes text from anywhere else is left as it is.
+ */
+function clampToSoleAssistantMessage(range: Range): Range {
+  const startMessage = closestAssistantMessage(range.startContainer);
+  if (startMessage && startMessage === closestAssistantMessage(range.endContainer)) {
+    return range;
+  }
+  const root = range.commonAncestorContainer;
+  const scope = root instanceof Element ? root : root.parentElement;
+  if (!scope) return range;
+  const messages = Array.from(scope.querySelectorAll(ASSISTANT_MESSAGE_SELECTOR)).filter(
+    (message) => range.intersectsNode(message),
+  );
+  const message = startMessage ?? closestAssistantMessage(range.endContainer) ?? messages[0];
+  if (!message || messages.some((other) => other !== message && !message.contains(other))) {
+    return range;
+  }
+  const clamped = range.cloneRange();
+  const bounds = document.createRange();
+  bounds.selectNodeContents(message);
+  if (clamped.compareBoundaryPoints(Range.START_TO_START, bounds) < 0) {
+    clamped.setStart(bounds.startContainer, bounds.startOffset);
+  }
+  if (clamped.compareBoundaryPoints(Range.END_TO_END, bounds) > 0) {
+    clamped.setEnd(bounds.endContainer, bounds.endOffset);
+  }
+  return clamped.toString().trim() === range.toString().trim() ? clamped : range;
+}
+
+/** The whole of one assistant message as clipboard content, Markdown included. */
+export function createAssistantMessageClipboardContent(
+  message: Element,
+): AssistantClipboardContent | null {
+  const range = document.createRange();
+  range.selectNodeContents(message);
+  return createAssistantRangeClipboardContent(range);
+}
+
+function createAssistantRangeClipboardContent(range: Range): AssistantClipboardContent | null {
   const startMessage = closestAssistantMessage(range.startContainer);
   const endMessage = closestAssistantMessage(range.endContainer);
   if (!startMessage || startMessage !== endMessage) {
@@ -85,7 +141,11 @@ export function createAssistantSelectionClipboardContent(
     return null;
   }
   const content = createMarkdownClipboardContent(markdown);
-  return { ...content, html: flattenClipboardListMarkup(content.html) };
+  return {
+    markdown,
+    plainText: serializePlainText(container) || markdown,
+    html: flattenClipboardListMarkup(content.html),
+  };
 }
 
 /**
@@ -100,7 +160,10 @@ export function createAssistantSelectionClipboardContent(
  * character. A selection that crosses the code boundary stays on the Markdown path so
  * a complete block retains its fence.
  */
-function createPartialCodeContent(range: Range, message: Element): MarkdownClipboardContent | null {
+function createPartialCodeContent(
+  range: Range,
+  message: Element,
+): AssistantClipboardContent | null {
   const region = closestCodeRegion(range.commonAncestorContainer, message);
   if (!region) {
     return null;
@@ -119,10 +182,11 @@ function createPartialCodeContent(range: Range, message: Element): MarkdownClipb
   // otherwise collapse the newlines. A single line stays undecorated, like every
   // other partial selection.
   const block = Boolean(fence) && code.includes("\n");
-  return createCodeClipboardContent(code, {
+  const content = createCodeClipboardContent(code, {
     language: fence?.getAttribute(MARKDOWN_COPY_LANGUAGE_ATTRIBUTE),
     block,
   });
+  return { ...content, markdown: code };
 }
 
 function closestCodeRegion(node: Node, message: Element): Element | null {
@@ -407,7 +471,40 @@ function closestAssistantMessage(node: Node): Element | null {
   return element?.closest(ASSISTANT_MESSAGE_SELECTOR) ?? null;
 }
 
-function restoreMarkdownElements(container: HTMLElement): void {
+/**
+ * Plain text and html for a selection that does not sit inside one assistant
+ * message (it starts above a message, ends in a tool card, spans two messages).
+ *
+ * `Selection.toString()` over React Native Web's flex views puts list markers and
+ * inline code on lines of their own; this walks the selected DOM instead, using the
+ * Markdown markers where the selection carries them and treating other views as
+ * blocks.
+ */
+export function createGenericSelectionClipboardContent(
+  selection: Selection | null,
+): MarkdownClipboardContent | null {
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  const html = document.createElement("div");
+  html.append(range.cloneContents());
+  for (const ignored of html.querySelectorAll(`[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}]`)) {
+    ignored.remove();
+  }
+  const semantic = html.cloneNode(true) as HTMLElement;
+  restoreMarkdownElements(semantic, { keepPresentational: true });
+  const plainText = serializePlainText(semantic);
+  if (!plainText) {
+    return null;
+  }
+  return { plainText, html: `<meta charset="utf-8">${html.innerHTML}` };
+}
+
+function restoreMarkdownElements(
+  container: HTMLElement,
+  options: { keepPresentational?: boolean } = {},
+): void {
   for (const ignored of container.querySelectorAll(`[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}]`)) {
     ignored.remove();
   }
@@ -453,6 +550,9 @@ function restoreMarkdownElements(container: HTMLElement): void {
     element.replaceWith(...element.childNodes);
   }
 
+  if (options.keepPresentational) {
+    return;
+  }
   const presentational = Array.from(container.querySelectorAll("div, span"));
   for (const element of presentational.toReversed()) {
     element.replaceWith(...element.childNodes);

@@ -1,3 +1,4 @@
+import { brand } from "@frogg/branding";
 import { lstat, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -256,12 +257,12 @@ export async function sweepFroggDebris(
           failed: result.failed,
           bytesFreed: result.bytesFreed,
         },
-        "Removed stale Frogg scratch files",
+        `Removed stale ${brand.name} scratch files`,
       );
     }
     return result;
   } catch (error) {
-    options.logger.warn({ err: error }, "Stale Frogg scratch sweep failed");
+    options.logger.warn({ err: error }, `Stale ${brand.name} scratch sweep failed`);
     return { removed: [], failed: [], bytesFreed: 0 };
   }
 }

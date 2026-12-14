@@ -6,6 +6,11 @@ import {
   type AgentConfigSessionHost,
 } from "./agent-config-session.js";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
+import {
+  CleanCutError,
+  type CleanCutSummariser,
+  type CleanCutTarget,
+} from "../../agent/clean-cut.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 
 class FakeAgentConfigOperations implements AgentConfigOperations {
@@ -54,6 +59,26 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
     this.callLog.push("thinking");
     if (this.failWith) throw this.failWith;
     return this.thinkingNotice;
+  }
+
+  readonly cleanCutCalls: Array<{
+    agentId: string;
+    target: CleanCutTarget;
+    summariser?: CleanCutSummariser;
+  }> = [];
+
+  async cleanCut(
+    agentId: string,
+    target: CleanCutTarget,
+    options: { includeSubagents: boolean; summariser?: CleanCutSummariser },
+  ): Promise<undefined> {
+    this.cleanCutCalls.push({
+      agentId,
+      target,
+      ...(options.summariser ? { summariser: options.summariser } : {}),
+    });
+    if (this.failWith) throw this.failWith;
+    return undefined;
   }
 
   async transferProviderAccount(agentId: string, providerAccountId: string | null): Promise<void> {
@@ -495,5 +520,31 @@ describe("AgentConfigSession", () => {
     // The error also reaches the activity log, so the failure is visible even if
     // the client drops the response.
     expect(emitted.some((msg) => msg.type === "activity_log")).toBe(true);
+  });
+
+  test("clean cut: forwards the summariser and reports a structured failure", async () => {
+    const { subsystem, emitted, operations } = makeSubsystem();
+    const failure = {
+      code: "auth_expired" as const,
+      provider: "claude",
+      providerAccountId: "acct-peter",
+      accountName: "Peter",
+      message:
+        "Claude sign-in for account Peter has expired. Sign in again in Settings → Accounts.",
+    };
+    operations.failWith = new CleanCutError(failure);
+    await subsystem.handleAgentCleanCutRequest({
+      type: "agent.clean_cut.request",
+      agentId: "a1",
+      requestId: "r1",
+      summariser: { provider: "codex", providerAccountId: null },
+    });
+    expect(operations.cleanCutCalls).toEqual([
+      { agentId: "a1", target: {}, summariser: { provider: "codex", providerAccountId: null } },
+    ]);
+    const response = emitted.find((msg) => msg.type === "agent.clean_cut.response");
+    expect(response).toMatchObject({
+      payload: { accepted: false, error: failure.message, failure },
+    });
   });
 });

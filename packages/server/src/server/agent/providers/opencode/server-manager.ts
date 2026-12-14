@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import net from "node:net";
@@ -27,9 +28,24 @@ export const OPENCODE_SERVER_STARTUP_TIMEOUT_MS = 30_000;
 export const OPENCODE_EVENT_STREAM_READY_TIMEOUT_MS = 45_000;
 const OPENCODE_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
 const OPENCODE_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
+const OPENCODE_SERVER_AUTH_PROBE_TIMEOUT_MS = 5_000;
+/** OpenCode's Basic-auth username; set explicitly so an inherited value cannot change it. */
+const OPENCODE_SERVER_USERNAME = "opencode";
+
+/**
+ * A spawned OpenCode server. Every generation gets its own random password,
+ * passed to OpenCode only through OPENCODE_SERVER_PASSWORD in the spawn env, so
+ * only the daemon can reach the server's HTTP API. `authorization` is the
+ * matching `Authorization` header value: it is a secret, never log it.
+ */
+export interface OpenCodeServerEndpoint {
+  port: number;
+  url: string;
+  authorization: string;
+}
 
 export interface OpenCodeServerAcquisition {
-  server: { port: number; url: string };
+  server: OpenCodeServerEndpoint;
   events: OpenCodeEventSource;
   release: () => Promise<void>;
 }
@@ -46,6 +62,7 @@ export interface OpenCodeServerGeneration {
   process: ChildProcess;
   port: number;
   url: string;
+  authorization: string;
   refCount: number;
   retired: boolean;
   ready: Promise<void>;
@@ -61,6 +78,8 @@ export type OpenCodeServerProcessSpawner = (
   args: string[],
   options: SpawnProcessOptions,
 ) => ChildProcess;
+/** Rejects unless the server refuses a request that carries no credentials. */
+export type OpenCodeServerAuthVerifier = (url: string) => Promise<void>;
 
 export interface OpenCodeServerManagerOptions {
   logger: Logger;
@@ -74,6 +93,14 @@ export interface OpenCodeServerManagerOptions {
   spawnServerProcess?: OpenCodeServerProcessSpawner;
   createEventSource?: OpenCodeEventConsumerFactory;
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
+  /**
+   * Env that is the same for every agent of this daemon (the CLI directory on PATH and
+   * the CLI path). It is set on the server process itself, so agents that share the
+   * server get it without a server of their own. Called on every spawn; an error fails
+   * that spawn rather than starting a server without it.
+   */
+  resolveServerEnv?: () => Record<string, string>;
+  verifyServerAuth?: OpenCodeServerAuthVerifier;
 }
 
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
@@ -95,6 +122,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private readonly spawnServerProcess: OpenCodeServerProcessSpawner;
   private readonly createEventSource: OpenCodeEventConsumerFactory;
   private readonly decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
+  private readonly resolveServerEnv?: () => Record<string, string>;
+  private readonly verifyServerAuth: OpenCodeServerAuthVerifier;
 
   constructor(options: OpenCodeServerManagerOptions) {
     this.logger = options.logger;
@@ -112,6 +141,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.createEventSource =
       options.createEventSource ?? ((input) => new OpenCodeEventConsumer(input));
     this.decorateServerEnv = options.decorateServerEnv;
+    this.resolveServerEnv = options.resolveServerEnv;
+    this.verifyServerAuth = options.verifyServerAuth ?? verifyOpenCodeServerRequiresAuth;
   }
 
   static getInstance(
@@ -208,7 +239,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     server.refCount += 1;
     let releasePromise: Promise<void> | null = null;
     return {
-      server: { port: server.port, url: server.url },
+      server: { port: server.port, url: server.url, authorization: server.authorization },
       events: server.events,
       release: async () => {
         if (releasePromise) {
@@ -331,6 +362,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     const bridgeEnv = this.decorateServerEnv?.(
       existingConfigContent ? { OPENCODE_CONFIG_CONTENT: existingConfigContent } : {},
     );
+    const password = randomBytes(32).toString("base64url");
+    const authorization = `Basic ${Buffer.from(`${OPENCODE_SERVER_USERNAME}:${password}`).toString("base64")}`;
+    // Last overlay, so neither the user's env nor a launch env can replace the secret.
+    const authEnv = {
+      OPENCODE_SERVER_USERNAME,
+      OPENCODE_SERVER_PASSWORD: password,
+    };
     const serverProcess = this.spawnServerProcess(launchPrefix.command, serverArgs, {
       cwd: serverCwd,
       detached: process.platform !== "win32",
@@ -338,7 +376,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       ...createProviderEnvSpec({
         baseEnv: this.baseEnv,
         runtimeSettings: this.runtimeSettings,
-        overlays: [launchEnv, bridgeEnv],
+        overlays: [this.resolveServerEnv?.(), launchEnv, bridgeEnv, authEnv],
       }),
     });
     const managedProcessRecord = this.recordManagedServerProcess({
@@ -355,10 +393,16 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       process: serverProcess,
       port,
       url,
+      authorization,
       refCount: 0,
       retired: false,
       ready: Promise.resolve(),
-      events: this.createEventSource({ serverUrl: url, processExit, logger: this.logger }),
+      events: this.createEventSource({
+        serverUrl: url,
+        authorization,
+        processExit,
+        logger: this.logger,
+      }),
       managedProcessRecord,
     };
     this.logger.info(
@@ -413,14 +457,25 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         }
       }, OPENCODE_SERVER_STARTUP_TIMEOUT_MS);
 
+      let listening = false;
       serverProcess.stdout?.on("data", (data: Buffer) => {
         const output = data.toString();
         stdoutBuffer = appendCapped(stdoutBuffer, output);
-        if (output.includes("listening on") && !settled) {
-          started = true;
-          settled = true;
-          clearTimeout(timeout);
-          resolve();
+        if (output.includes("listening on") && !listening && !settled) {
+          listening = true;
+          void this.verifyServerAuth(url).then(
+            () => {
+              if (settled) return undefined;
+              started = true;
+              settled = true;
+              clearTimeout(timeout);
+              resolve();
+              return undefined;
+            },
+            (error: unknown) => {
+              failStartup(error instanceof Error ? error : new Error(String(error)));
+            },
+          );
         }
       });
 
@@ -594,6 +649,33 @@ function generationLogContext(server: OpenCodeServerGeneration): Record<string, 
     refCount: server.refCount,
     retired: server.retired,
   };
+}
+
+/**
+ * Fails startup when the server answers a request without credentials. That
+ * happens with an OpenCode build that ignores OPENCODE_SERVER_PASSWORD, and the
+ * server would then be open to every local process.
+ */
+async function verifyOpenCodeServerRequiresAuth(url: string): Promise<void> {
+  let status: number;
+  try {
+    const response = await fetch(`${url}/global/health`, {
+      signal: AbortSignal.timeout(OPENCODE_SERVER_AUTH_PROBE_TIMEOUT_MS),
+    });
+    await response.body?.cancel();
+    status = response.status;
+  } catch (error) {
+    throw new Error(
+      `OpenCode server authentication check failed: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (status !== 401) {
+    throw new Error(
+      `OpenCode server accepted a request without credentials (HTTP ${status}). ` +
+        "This OpenCode version does not enforce OPENCODE_SERVER_PASSWORD; upgrade OpenCode.",
+    );
+  }
 }
 
 async function waitForServerAcquisition<T>(

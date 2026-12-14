@@ -30,6 +30,8 @@ import { resolveFilePreviewLifecycle } from "./preview-lifecycle/model";
 import { FilePanelBar } from "./bar";
 import { FileHtmlPreview } from "./html-preview";
 import { FileMarkdownPreview } from "./markdown-preview";
+import { MarkdownPreviewFind } from "./markdown-preview/find";
+import { useMarkdownPreviewLinkPress } from "./markdown-preview/use-link-press";
 import { FileEditorModel, getFileConflictCallout, type FileConflictCallout } from "./editor/model";
 import { createFileObservationSource } from "./editor/observation-source";
 import { FileEditorView } from "./editor/view";
@@ -54,6 +56,7 @@ interface FilePreviewBodyProps {
   location: WorkspaceFileLocation;
   navigationRevision: number;
   imagePreviewUri: string | null;
+  onMarkdownLinkPress: (href: string) => boolean;
 }
 
 type TextExplorerFile = ExplorerFile & { kind: "text" };
@@ -135,6 +138,7 @@ function FilePreviewBody({
   location,
   navigationRevision,
   imagePreviewUri,
+  onMarkdownLinkPress,
 }: FilePreviewBodyProps) {
   const { t } = useTranslation();
   const filePath = location.path;
@@ -177,13 +181,20 @@ function FilePreviewBody({
     if (renderKind === "markdown") {
       return (
         <View style={styles.previewScrollContainer}>
-          <RNScrollView
-            ref={previewScrollRef}
-            style={styles.previewContent}
-            showsVerticalScrollIndicator
-          >
-            <FileMarkdownPreview source={preview.content ?? ""} />
-          </RNScrollView>
+          <MarkdownPreviewFind>
+            <RNScrollView
+              ref={previewScrollRef}
+              style={styles.previewContent}
+              showsVerticalScrollIndicator
+            >
+              <FileMarkdownPreview
+                source={preview.content ?? ""}
+                documentPath={filePath}
+                scrollRef={previewScrollRef}
+                onLinkPress={onMarkdownLinkPress}
+              />
+            </RNScrollView>
+          </MarkdownPreviewFind>
         </View>
       );
     }
@@ -278,6 +289,12 @@ export function FilePane({
 
   useEffect(() => setPreviewMode("preview"), [targetKey]);
 
+  const handleMarkdownLinkPress = useMarkdownPreviewLinkPress({
+    serverId,
+    workspaceRoot: normalizedWorkspaceRoot,
+    documentPath: location.path,
+  });
+
   const { file: preview, imageAttachment } = resolveFilePreviewLifecycle(previewLifecycle);
   const imagePreviewUri = useAttachmentPreviewUrl(imageAttachment);
   const isRenderable = isRenderablePreview(preview, location.path);
@@ -316,6 +333,7 @@ export function FilePane({
       location={location}
       navigationRevision={navigationRevision}
       imagePreviewUri={imagePreviewUri}
+      onMarkdownLinkPress={handleMarkdownLinkPress}
     />
   );
 }
@@ -357,6 +375,7 @@ function FilePanePresentation({
   location,
   navigationRevision,
   imagePreviewUri,
+  onMarkdownLinkPress,
 }: {
   serverId: string;
   client: DaemonClient | null;
@@ -378,6 +397,7 @@ function FilePanePresentation({
   location: WorkspaceFileLocation;
   navigationRevision: number;
   imagePreviewUri: string | null;
+  onMarkdownLinkPress: (href: string) => boolean;
 }) {
   if (!client && readTarget) {
     return (
@@ -407,6 +427,7 @@ function FilePanePresentation({
         isMobile={isMobile}
         location={location}
         navigationRevision={navigationRevision}
+        onMarkdownLinkPress={onMarkdownLinkPress}
       />
     );
   }
@@ -449,6 +470,7 @@ function FilePanePresentation({
         location={location}
         navigationRevision={navigationRevision}
         imagePreviewUri={imagePreviewUri}
+        onMarkdownLinkPress={onMarkdownLinkPress}
       />
     </View>
   );
@@ -469,6 +491,7 @@ function EditableFilePane({
   isMobile,
   location,
   navigationRevision,
+  onMarkdownLinkPress,
 }: {
   client: DaemonClient;
   cwd: string;
@@ -484,6 +507,7 @@ function EditableFilePane({
   isMobile: boolean;
   location: WorkspaceFileLocation;
   navigationRevision: number;
+  onMarkdownLinkPress: (href: string) => boolean;
 }) {
   const { settings } = useAppSettings();
   const { t } = useTranslation();
@@ -521,7 +545,10 @@ function EditableFilePane({
   }, [liveFile, model]);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   const suspendPendingSave = useCallback(() => model.suspendAutosave(), [model]);
-  usePublishPanelInstanceAttributes({ modified: snapshot.modified, suspendPendingSave });
+  usePublishPanelInstanceAttributes({
+    modified: snapshot.modified,
+    suspendPendingSave,
+  });
   const theme = UnistylesRuntime.getTheme();
   const visualTheme = useMemo(
     () => ({
@@ -622,6 +649,7 @@ function EditableFilePane({
           location={location}
           navigationRevision={navigationRevision}
           imagePreviewUri={null}
+          onMarkdownLinkPress={onMarkdownLinkPress}
         />
       )}
     </View>
@@ -638,7 +666,11 @@ function fileConflictAlertState(input: {
   if (!input.callout) return undefined;
   if (input.callout.kind === "deleted") return { kind: "deleted" };
   if (input.callout.kind === "checkFailed") {
-    return { kind: "checkFailed", retrying: input.retrying, onRetry: input.onRetry };
+    return {
+      kind: "checkFailed",
+      retrying: input.retrying,
+      onRetry: input.onRetry,
+    };
   }
   return {
     kind: "changed",

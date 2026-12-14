@@ -60,6 +60,7 @@ const sessionMock = vi.hoisted(() => {
       this.args.clientCapabilities = capabilities;
     });
     clearAgentTimelineSubscription = vi.fn();
+    abandonPendingDeliveries = vi.fn();
     getClientActivity = vi.fn(() => null);
     getSessionId = vi.fn(() => "mock-session-id");
     getDevice = vi.fn(() => (this.args.device as unknown) ?? null);
@@ -1076,6 +1077,22 @@ describe("relay external socket reconnect behavior", () => {
     await vi.advanceTimersByTimeAsync(90_000);
     expect(session.cleanup).toHaveBeenCalledTimes(1);
 
+    await server.close();
+  });
+
+  test("drops held message deliveries as soon as the last socket closes", async () => {
+    // A client that gave up on a held send closes its socket; the message must not arrive later,
+    // so this cannot wait for the reconnect grace to clean the session up.
+    const server = createServer();
+    const socket = new MockSocket();
+    await attachRelayAndHello({ server, socket, clientId: "cid-held-delivery" });
+    const session = sessionMock.instances[0];
+
+    socket.emit("close", 1006, "");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(session.abandonPendingDeliveries).toHaveBeenCalledTimes(1);
+    expect(session.cleanup).not.toHaveBeenCalled();
     await server.close();
   });
 

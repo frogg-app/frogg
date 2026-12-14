@@ -10,6 +10,7 @@ import { cliPairCodeAdapter } from "@frogg/protocol/ssh-deploy/pair-code";
 import { cliHardenAdapter } from "@frogg/protocol/ssh-deploy/harden";
 import { deployScript } from "./scripts.js";
 import { SshForwardManager } from "./forward.js";
+import { createBundleFetcher } from "./fetch-bundle.js";
 
 export const DEPLOY_EVENT = "frogg:event:ssh-deploy-event";
 let manager: DeployManager | undefined;
@@ -38,6 +39,7 @@ export function createSshDeployCommandHandlers(): Record<string, DesktopCommandH
       forwards: new SshForwardManager({
         passwordEnvironment: createSshPasswordEnvironment,
       }),
+      fetchBundle: createBundleFetcher(),
       createJobId: () => `deploy-${randomUUID()}`,
       emit(event) {
         for (const window of BrowserWindow.getAllWindows()) {

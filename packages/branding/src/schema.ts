@@ -74,6 +74,7 @@ export const HOST_SETTINGS_SECTIONS = [
   "skills",
   "terminals",
   "host",
+  "resources",
 ] as const;
 
 /** Provider or model id pattern; `*` matches any run of characters. */
@@ -86,6 +87,7 @@ const modelPolicy = z.strictObject({
   deny: z.array(idPattern).optional(),
 });
 
+const packageName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/);
 const applicationId = z.string().regex(/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*){2,}$/);
 const daemonPort = z.number().int().min(1024).max(65535);
 
@@ -140,6 +142,8 @@ export const BrandManifestSchema = z.strictObject({
   fullName: text.optional(),
   description: text.optional(),
   publisher: text.optional(),
+  /** Contact address for `publisher`: the Linux package maintainer and the desktop app's author. */
+  publisherEmail: z.email().max(160).optional(),
   cliName: slug.optional(),
   desktopBinaryName: slug.optional(),
   homeDir: z
@@ -162,6 +166,7 @@ export const BrandManifestSchema = z.strictObject({
     .optional(),
   assets: z.strictObject({
     icon: assetPath,
+    logo: assetPath.optional(),
     ios: assetPath.optional(),
     foreground: assetPath.optional(),
     notification: assetPath.optional(),
@@ -192,7 +197,28 @@ export const BrandManifestSchema = z.strictObject({
         .string()
         .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/)
         .optional(),
-      updates: z.enum(["disabled", "github-release", "tauri-signed"]).optional(),
+      /**
+       * Releases on a GitLab instance instead of GitHub. Mutually exclusive with `repository`.
+       * `project` is the full project path, any group depth (`group/sub/project`).
+       */
+      gitlab: z
+        .strictObject({
+          host: z
+            .string()
+            .regex(/^https:\/\/[a-zA-Z0-9.-]+(:\d+)?$/)
+            .optional(),
+          project: z.string().regex(/^[a-zA-Z0-9_.-]+(\/[a-zA-Z0-9_.-]+)+$/),
+          /** Generic package registry names the release pipeline publishes to. */
+          packages: z
+            .strictObject({
+              stable: packageName.optional(),
+              beta: packageName.optional(),
+              updates: packageName.optional(),
+            })
+            .optional(),
+        })
+        .optional(),
+      updates: z.enum(["disabled", "github-release", "gitlab-release", "tauri-signed"]).optional(),
       updaterPublicKey: z.string().min(1).optional(),
       dockerImage: z
         .string()
@@ -204,6 +230,11 @@ export const BrandManifestSchema = z.strictObject({
         .optional(),
       iosStoreId: z.string().regex(/^\d+$/).optional(),
       expoProjectId: z.uuid().optional(),
+    })
+    .optional(),
+  discovery: z
+    .strictObject({
+      networkScan: z.enum(["enabled", "disabled"]).optional(),
     })
     .optional(),
   pairing: z
@@ -251,6 +282,7 @@ export const BrandManifestSchema = z.strictObject({
     })
     .optional(),
   mobile: z.strictObject({ enabled: z.boolean().optional() }).optional(),
+  companion: z.strictObject({ enabled: z.boolean().optional() }).optional(),
   plugins: z
     .strictObject({
       enabled: z.boolean().optional(),
@@ -281,6 +313,9 @@ export const BrandManifestSchema = z.strictObject({
         )
         .optional(),
       autoUpdate: z.enum(["off", "brand-repos", "all"]).optional(),
+      // Whether plugins may be given remote control of agents (plugin API v2 capabilities
+      // agent.manage, agent.permissions and todos.write). Default allowed.
+      remoteControl: z.enum(["allowed", "forbidden"]).optional(),
     })
     .optional(),
   channels: z.strictObject({ beta: channelOverrides.optional() }).optional(),
@@ -299,8 +334,7 @@ export function resolveBrandManifest(input: unknown, options: ResolveBrandOption
   // frogg's open defaults and theme, but installs under its own names beside frogg.
   const stock = base.id === "frogg";
   const manifest = channel === "beta" ? betaManifest(base) : base;
-  const distribution = resolveDistribution(manifest);
-  const repository = distribution.repository;
+  const distribution = resolveDistribution(manifest, channel, resolveIdentity(base).artifactPrefix);
   const light = manifest.colors?.light ?? {
     accent: "#525252",
     accentForeground: "#ffffff",
@@ -327,9 +361,10 @@ export function resolveBrandManifest(input: unknown, options: ResolveBrandOption
       light: { ...light, accentBright: light.accentBright ?? light.accent },
       dark: { ...dark, accentBright: dark.accentBright ?? dark.accent },
     },
-    ...resolveLinksAndServices(manifest, repository),
+    ...resolveLinksAndServices(manifest, distribution.repositoryUrl),
     installer: resolveInstaller(manifest, dark),
     distribution,
+    discovery: resolveDiscovery(manifest),
     pairing: resolvePairing(manifest),
     projects: resolveProjects(manifest),
     hostSettings: resolveHostSettings(manifest),
@@ -339,6 +374,7 @@ export function resolveBrandManifest(input: unknown, options: ResolveBrandOption
     // which stops printing a pairing QR nobody could scan; nothing else in the
     // daemon or the apps reads it.
     mobile: { enabled: manifest.mobile?.enabled ?? true },
+    companion: { enabled: manifest.companion?.enabled ?? true },
     plugins: resolvePlugins(manifest),
     channel,
     /** Built from the upstream frogg brand, whichever channel. Selects frogg's own theme. */
@@ -365,8 +401,14 @@ function channelSummary(manifest: BrandManifest) {
     webPort: identity.webPort,
     homeDir: identity.homeDir,
     serviceName: identity.serviceName,
+    /** Environment namespace (`FROGG`, `FROGG_BETA`), without the trailing underscore. */
+    envPrefix: identity.envPrefix,
     /** Desktop installer file prefix, so a build can find its sibling's release assets. */
     artifactPrefix: identity.artifactPrefix,
+    /** Daemon bundle file prefix; install.sh, the CLI self-update and CI publish under it. */
+    daemonArtifactPrefix: identity.daemonArtifactPrefix,
+    /** The app's localStorage key prefix, so a build can read its sibling's stored state. */
+    storagePrefix: identity.storagePrefix,
   };
 }
 
@@ -571,28 +613,142 @@ function resolveProjects(manifest: BrandManifest) {
   return { defaultDirectory: manifest.projects?.defaultDirectory ?? "~" };
 }
 
-function resolveDistribution(manifest: BrandManifest) {
+const DEFAULT_GITLAB_HOST = "https://gitlab.com";
+
+/**
+ * Where releases are read from and published to. GitHub (`repository: owner/repo`) or a
+ * GitLab project (`gitlab.project`), whose release links point at its generic package registry.
+ * `channel` picks this build's release package; `stablePrefix` names the default packages.
+ */
+function resolveDistribution(
+  manifest: BrandManifest,
+  channel: ReleaseChannel = "stable",
+  stablePrefix = manifest.artifactPrefix ?? manifest.id,
+) {
   const distribution = manifest.distribution ?? {};
-  const updateMode =
-    distribution.updates ?? (distribution.repository ? "github-release" : "disabled");
-  if (updateMode !== "disabled" && !distribution.repository) {
-    throw new Error("distribution.repository is required when updates are enabled");
-  }
-  if (updateMode === "tauri-signed" && !distribution.updaterPublicKey) {
-    throw new Error("distribution.updaterPublicKey is required for signed updates");
+  if (distribution.repository && distribution.gitlab) {
+    throw new Error("distribution.repository and distribution.gitlab are mutually exclusive");
   }
   const repository = distribution.repository ?? null;
+  const gitlab = distribution.gitlab ? resolveGitLab(distribution.gitlab, stablePrefix) : null;
+  const provider = releaseProvider(repository, gitlab);
+  const updateMode = distribution.updates ?? defaultUpdateMode(provider);
+  assertUpdateSource(updateMode, provider, distribution.updaterPublicKey);
+  const sources = gitlab ? gitLabSources(gitlab, channel) : gitHubSources(repository);
   return {
+    provider,
+    /** GitHub `owner/repo`; null for a GitLab distribution. */
     repository,
+    gitlab,
+    ...sources,
     updateMode,
     updaterPublicKey: distribution.updaterPublicKey ?? null,
-    releasesApi: repository ? `https://api.github.com/repos/${repository}/releases` : null,
-    releaseBase: repository ? `https://github.com/${repository}/releases` : null,
     dockerImage: distribution.dockerImage ?? null,
     pairingImage: distribution.pairingImage ?? null,
     iosStoreId: distribution.iosStoreId ?? null,
     expoProjectId: distribution.expoProjectId ?? null,
   };
+}
+
+type ReleaseProvider = "github" | "gitlab" | null;
+type ResolvedGitLab = ReturnType<typeof resolveGitLab>;
+
+function releaseProvider(
+  repository: string | null,
+  gitlab: ResolvedGitLab | null,
+): ReleaseProvider {
+  if (gitlab) return "gitlab";
+  return repository ? "github" : null;
+}
+
+function defaultUpdateMode(provider: ReleaseProvider) {
+  if (provider === "gitlab") return "gitlab-release" as const;
+  return provider === "github" ? ("github-release" as const) : ("disabled" as const);
+}
+
+function assertUpdateSource(
+  updateMode: string,
+  provider: ReleaseProvider,
+  updaterPublicKey: string | undefined,
+) {
+  if (updateMode !== "disabled" && !provider) {
+    throw new Error(
+      "distribution.repository or distribution.gitlab is required when updates are enabled",
+    );
+  }
+  if (updateMode === "github-release" && provider !== "github") {
+    throw new Error('distribution.updates "github-release" requires distribution.repository');
+  }
+  if (updateMode === "gitlab-release" && provider !== "gitlab") {
+    throw new Error('distribution.updates "gitlab-release" requires distribution.gitlab');
+  }
+  if (updateMode === "tauri-signed" && !updaterPublicKey) {
+    throw new Error("distribution.updaterPublicKey is required for signed updates");
+  }
+}
+
+interface ReleaseSources {
+  /** Web page of the source repository. */
+  repositoryUrl: string | null;
+  /** Release listing API: GitHub `/repos/:repo/releases` or GitLab `/projects/:id/releases`. */
+  releasesApi: string | null;
+  /** Web release page. On GitHub also the `<base>/download/v<version>/<file>` download root. */
+  releaseBase: string | null;
+  /** GitLab only: `<packageBase>/<version>/<file>` downloads this channel's release files. */
+  packageBase: string | null;
+  /** GitLab only: the electron-updater feeds, `<updateFeedBase>/<stable|beta>/`. */
+  updateFeedBase: string | null;
+}
+
+function gitHubSources(repository: string | null): ReleaseSources {
+  return {
+    repositoryUrl: repository ? `https://github.com/${repository}` : null,
+    releasesApi: repository ? `https://api.github.com/repos/${repository}/releases` : null,
+    releaseBase: repository ? `https://github.com/${repository}/releases` : null,
+    packageBase: null,
+    updateFeedBase: null,
+  };
+}
+
+function gitLabSources(gitlab: ResolvedGitLab, channel: ReleaseChannel): ReleaseSources {
+  const packages = `${gitlab.apiBase}/packages/generic`;
+  return {
+    repositoryUrl: `${gitlab.host}/${gitlab.project}`,
+    releasesApi: `${gitlab.apiBase}/releases`,
+    releaseBase: `${gitlab.host}/${gitlab.project}/-/releases`,
+    packageBase: `${packages}/${gitlab.packages[channel]}`,
+    updateFeedBase: `${packages}/${gitlab.packages.updates}`,
+  };
+}
+
+function resolveGitLab(
+  gitlab: NonNullable<NonNullable<BrandManifest["distribution"]>["gitlab"]>,
+  stablePrefix: string,
+) {
+  const host = gitlab.host ?? DEFAULT_GITLAB_HOST;
+  const base = stablePrefix.toLowerCase();
+  return {
+    host,
+    project: gitlab.project,
+    /** `/api/v4/projects/<url-encoded path>`. */
+    apiBase: `${host}/api/v4/projects/${encodeURIComponent(gitlab.project)}`,
+    packages: {
+      stable: gitlab.packages?.stable ?? base,
+      beta: gitlab.packages?.beta ?? `${base}-beta`,
+      updates: gitlab.packages?.updates ?? `${base}-updates`,
+    },
+  };
+}
+
+/**
+ * How this build looks for daemons it has not been told about. `networkScan`
+ * sweeps the local subnets and is enabled unless a brand turns it off; a build
+ * with it disabled neither scans nor offers to. Loopback detection is not part
+ * of this switch: every build checks whether a daemon is running on the same
+ * machine.
+ */
+function resolveDiscovery(manifest: BrandManifest) {
+  return { networkScan: manifest.discovery?.networkScan ?? "enabled" };
 }
 
 /**
@@ -623,6 +779,7 @@ function resolvePlugins(manifest: BrandManifest) {
     deny: p.deny ?? [],
     preinstalled: (p.preinstalled ?? []).map((e) => ({ id: e.id, version: e.version ?? null })),
     autoUpdate: p.autoUpdate ?? ("brand-repos" as "off" | "brand-repos" | "all"),
+    remoteControl: p.remoteControl ?? ("allowed" as "allowed" | "forbidden"),
   };
 }
 
@@ -636,6 +793,7 @@ function resolveIdentity(manifest: BrandManifest) {
     fullName: manifest.fullName ?? manifest.name,
     description: manifest.description ?? `${manifest.name}: run and monitor AI coding agents.`,
     publisher: manifest.publisher ?? manifest.name,
+    publisherEmail: manifest.publisherEmail ?? null,
     applicationId: manifest.applicationId,
     daemonPort: manifest.daemonPort,
     webPort: manifest.webPort ?? (manifest.daemonPort > 1024 ? manifest.daemonPort - 1 : 1025),
@@ -653,13 +811,13 @@ function resolveIdentity(manifest: BrandManifest) {
   };
 }
 
-function resolveLinksAndServices(manifest: BrandManifest, repository: string | null) {
+function resolveLinksAndServices(manifest: BrandManifest, repositoryUrl: string | null) {
   return {
     links: {
       website: manifest.links?.website ?? null,
       docs: manifest.links?.docs ?? null,
       support: manifest.links?.support ?? null,
-      source: manifest.links?.source ?? (repository ? `https://github.com/${repository}` : null),
+      source: manifest.links?.source ?? repositoryUrl,
       installer: manifest.links?.installer ?? null,
     },
     services: {

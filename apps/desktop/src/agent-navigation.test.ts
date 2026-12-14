@@ -13,7 +13,7 @@ describe("desktop agent navigation", () => {
   });
 
   it("accepts a branded scheme from the generated identity", () => {
-    expect(parseAgentDeepLinkFromArgv(["glade://h/server-1/agent/agent-2"], "glade")).toEqual({
+    expect(parseAgentDeepLinkFromArgv(["acme://h/server-1/agent/agent-2"], "acme")).toEqual({
       serverId: "server-1",
       agentId: "agent-2",
     });

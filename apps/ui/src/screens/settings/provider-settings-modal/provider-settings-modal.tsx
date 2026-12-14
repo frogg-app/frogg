@@ -22,12 +22,14 @@ import { parseProviderAccountDefaultId } from "@frogg/protocol/provider-accounts
 import { selectProviderAccounts } from "@/provider-accounts/model";
 import { useProviderAccounts } from "@/provider-accounts/use-provider-accounts";
 import { useAuthenticateProviderAccount } from "@/provider-accounts/use-authenticate-account";
+import { useInlineProviderLogin } from "@/provider-accounts/use-inline-login";
 import { useCreateAccountFlow } from "@/provider-accounts/use-create-account-flow";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import type { Theme } from "@/styles/theme";
 import { AccountPane } from "./account-pane";
 import { AccountTabs, isSynthesizedAccount, withDefaultAccount } from "./account-tabs";
 import { ProviderModelsSection } from "./provider-models-section";
+import { ProviderAccountsToggleSection } from "./provider-accounts-toggle-section";
 import { ProviderVersionSection } from "./provider-version-section";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -230,6 +232,7 @@ export function ProviderSettingsModal({
   const { entries } = useProvidersSnapshot(serverId);
   const accounts = useProviderAccounts(serverId);
   const auth = useAuthenticateProviderAccount(serverId);
+  const inlineLogin = useInlineProviderLogin(serverId, accounts.refresh);
   const createFlow = useCreateAccountFlow(serverId, providerId);
   const [selectedTab, setSelectedTab] = useState<string | null>(null);
 
@@ -333,6 +336,7 @@ export function ProviderSettingsModal({
         models={models}
         accounts={accounts}
         auth={auth}
+        inlineLogin={inlineLogin}
         canManage={canManage}
         canRestrictModels={canRestrictModels}
         canSetPreferences={canSetPreferences}
@@ -374,6 +378,7 @@ export function ProviderSettingsModal({
             a provider's version is not an account-scoped setting, so burying it
             on the provider tab put it where nobody looks. */}
         <ProviderVersionSection serverId={serverId} providerId={providerId} />
+        <ProviderAccountsToggleSection serverId={serverId} providerId={providerId} />
 
         {accounts.supported && accounts.isLoading ? (
           <View testID="provider-settings-accounts-loading">

@@ -33,6 +33,8 @@ export interface SearchDirectoryEntriesOptions {
   maxDepth?: number;
   maxEntriesScanned?: number;
   confidentResultScanThreshold?: number;
+  /** Wall-clock budget for a tree walk; the best results found so far are returned when it runs out. */
+  timeBudgetMs?: number;
   respectGitIgnore?: boolean;
 }
 
@@ -93,6 +95,9 @@ const DEFAULT_LIMIT = 30;
 const MAX_LIMIT = 100;
 const DEFAULT_MAX_DEPTH = 12;
 const DEFAULT_MAX_ENTRIES_SCANNED = 20_000;
+// Huge trees on slow mounts (large game repos over 9p) can take minutes to walk; the client
+// RPC gives up after 60s, so partial results beat a timeout.
+const DEFAULT_TIME_BUDGET_MS = 3_000;
 const DIRECTORY_LIST_CACHE_TTL_MS = 8_000;
 const DIRECTORY_LIST_CACHE_MAX_ENTRIES = 4_000;
 const GIT_IGNORED_PATHS_CACHE_TTL_MS = 8_000;
@@ -150,6 +155,11 @@ const IGNORED_DIRECTORY_NAMES = new Set([
   "vendor",
   "__pycache__",
   ".git",
+  // Unreal Engine build output and caches: huge, generated, never what a mention means.
+  "Intermediate",
+  "Saved",
+  "DerivedDataCache",
+  "Binaries",
 ]);
 const directoryListCache = new Map<string, DirectoryListCacheEntry>();
 const gitIgnoredPathsCache = new Map<string, GitIgnoredPathsCacheEntry>();
@@ -219,6 +229,7 @@ function buildSearchInput(
     maxDepth: options.maxDepth ?? DEFAULT_MAX_DEPTH,
     maxEntriesScanned: options.maxEntriesScanned ?? DEFAULT_MAX_ENTRIES_SCANNED,
     confidentResultScanThreshold: options.confidentResultScanThreshold,
+    timeBudgetMs: options.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS,
     gitIgnoredPaths,
   };
 }
@@ -254,6 +265,7 @@ interface SearchInput {
   maxDepth: number;
   maxEntriesScanned: number;
   confidentResultScanThreshold: number | undefined;
+  timeBudgetMs: number;
   gitIgnoredPaths: Set<string>;
 }
 
@@ -277,15 +289,20 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
 
 async function searchTree(input: SearchInput): Promise<RankedEntry[]> {
   if (!(input.maxEntriesScanned > 0)) return [];
-  const roots = (await readChildren(input.root)).filter((entry) =>
+  const start = await resolveWalkStart(input);
+  const roots = (await readChildren(start.resolvedPath)).filter((entry) =>
     isPathInsideRoot(input.root, entry.resolvedPath),
   );
-  const visited = new Set<string>([input.root]);
+  const visited = new Set<string>([input.root, start.resolvedPath]);
   const branches = roots.flatMap((entry) =>
     shouldDiscover(entry, input)
       ? [
           walkBranch(
-            { ...entry, visiblePath: path.join(input.root, entry.name), depth: 1 },
+            {
+              ...entry,
+              visiblePath: path.join(start.visiblePath, entry.name),
+              depth: start.depth + 1,
+            },
             input,
             visited,
           ),
@@ -293,13 +310,25 @@ async function searchTree(input: SearchInput): Promise<RankedEntry[]> {
       : [],
   );
   const ranked: RankedEntry[] = [];
+  if (start.depth > 0) {
+    const startEntry: TraversedEntry = {
+      name: path.basename(start.resolvedPath),
+      resolvedPath: start.resolvedPath,
+      kind: "directory",
+      visiblePath: start.visiblePath,
+      depth: start.depth,
+    };
+    if (shouldSuggest(startEntry, input)) ranked.push(rank(startEntry, input));
+  }
   let scanned = 0;
   const threshold = input.confidentResultScanThreshold;
+  const deadline = Date.now() + input.timeBudgetMs;
   for await (const entry of roundRobin(branches)) {
     scanned += 1;
     if (shouldSuggest(entry, input)) ranked.push(rank(entry, input));
     if (
       scanned >= input.maxEntriesScanned ||
+      Date.now() >= deadline ||
       (threshold &&
         scanned >= threshold &&
         hasConfidentResult(ranked, input.plan.normalizedQuery || input.plan.searchTerm))
@@ -307,6 +336,25 @@ async function searchTree(input: SearchInput): Promise<RankedEntry[]> {
       break;
   }
   return ranked;
+}
+
+// A path query whose folder part names a real folder ("Game/Source/Wid") only ever matches
+// below it, so walk from there instead of spending the scan budget on the whole tree.
+async function resolveWalkStart(
+  input: SearchInput,
+): Promise<{ resolvedPath: string; visiblePath: string; depth: number }> {
+  // Suffix mode matches the typed path at any depth, so only fuzzy queries can narrow.
+  const parentPart =
+    input.plan.isPathQuery && input.matchMode === "fuzzy" ? input.plan.parentPart : "";
+  if (parentPart && !path.isAbsolute(parentPart)) {
+    const visiblePath = path.join(input.root, parentPart);
+    const resolvedPath = await realpath(visiblePath).catch(() => null);
+    const info = resolvedPath ? await stat(resolvedPath).catch(() => null) : null;
+    if (resolvedPath && info?.isDirectory() && isPathInsideRoot(input.root, resolvedPath)) {
+      return { resolvedPath, visiblePath, depth: parentPart.split("/").length };
+    }
+  }
+  return { resolvedPath: input.root, visiblePath: input.root, depth: 0 };
 }
 
 async function* walkBranch(

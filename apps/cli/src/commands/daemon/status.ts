@@ -259,9 +259,9 @@ function describeDaemonAuthProbeFailure(host: string, failure: DaemonAuthProbeFa
     return `Daemon is reachable at ${host} but is temporarily refusing connections after too many failed attempts. Wait and retry.`;
   }
   if (failure === "auth_required") {
-    return `Daemon is reachable at ${host} but requires a password. Set FROGG_PASSWORD and retry.`;
+    return `Daemon is reachable at ${host} but requires a password. Set ${brand.envPrefix}_PASSWORD and retry.`;
   }
-  return `Daemon is reachable at ${host} but the supplied password was rejected. Check FROGG_PASSWORD and retry.`;
+  return `Daemon is reachable at ${host} but the supplied password was rejected. Check ${brand.envPrefix}_PASSWORD and retry.`;
 }
 
 async function probeDaemonOverWebsocket(args: {

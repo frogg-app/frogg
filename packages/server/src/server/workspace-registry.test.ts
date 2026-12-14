@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 
 import { beforeEach, afterEach, describe, expect, test } from "vitest";
 
@@ -98,6 +99,45 @@ describe("workspace registries", () => {
     await projectRegistry.remove("remote:github.com/acme/repo");
     expect(await projectRegistry.get("remote:github.com/acme/repo")).toBeNull();
     expect(await projectRegistry.list()).toEqual([]);
+  });
+
+  const projectRecord = (projectId: string) =>
+    createPersistedProjectRecord({
+      projectId,
+      rootPath: `/tmp/${projectId}`,
+      kind: "git",
+      displayName: projectId,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+  const projectsFile = () => path.join(tmpDir, "projects", "projects.json");
+  const readProjectsFile = async () =>
+    JSON.parse(await readFile(projectsFile(), "utf8")) as Record<string, unknown>[];
+
+  test("keeps a record it cannot read, and the others, when it rewrites the file", async () => {
+    await writeJsonFileAtomic(projectsFile(), [
+      { ...projectRecord("readable"), fromANewerBuild: "kept" },
+      { projectId: "unreadable", kind: "a-kind-from-a-newer-build" },
+    ]);
+    await projectRegistry.initialize();
+    expect((await projectRegistry.list()).map((record) => record.projectId)).toEqual(["readable"]);
+
+    await projectRegistry.upsert(projectRecord("added"));
+    const written = await readProjectsFile();
+    expect(written.map((record) => record.projectId)).toEqual(["readable", "added", "unreadable"]);
+    expect(written[0].fromANewerBuild).toBe("kept");
+    expect(written[2]).toEqual({ projectId: "unreadable", kind: "a-kind-from-a-newer-build" });
+  });
+
+  test("refuses to rewrite a registry file it could not read at all", async () => {
+    mkdirSync(path.dirname(projectsFile()), { recursive: true });
+    writeFileSync(projectsFile(), "{ not json");
+    await projectRegistry.initialize();
+    expect(await projectRegistry.list()).toEqual([]);
+    await expect(projectRegistry.upsert(projectRecord("added"))).rejects.toThrow(
+      /Refusing to rewrite .*projects\.json/,
+    );
+    expect(await readFile(projectsFile(), "utf8")).toBe("{ not json");
   });
 
   test("preserves a concurrent project update when archiving", async () => {

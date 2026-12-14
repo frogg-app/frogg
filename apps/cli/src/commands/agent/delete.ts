@@ -1,15 +1,25 @@
 import { brand } from "@frogg/branding";
 import type { Command } from "commander";
-import type { DaemonClient } from "@frogg/client/internal/daemon-client";
+import { type DaemonClient, WorktreesAtRiskError } from "@frogg/client/internal/daemon-client";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
 
 export function addDeleteOptions(cmd: Command): Command {
   return cmd
-    .description("Delete an agent (interrupt if running, then hard-delete)")
+    .description(
+      "Delete an agent's conversation everywhere: subagents, the provider's copy, uploads and worktrees",
+    )
     .argument("[id]", "Agent ID (or prefix) - optional if --all or --cwd specified")
     .option("--all", "Delete all agents")
-    .option("--cwd <path>", "Delete all agents in directory");
+    .option("--cwd <path>", "Delete all agents in directory")
+    .option(
+      "--force-worktrees",
+      "Also delete worktrees the agents made that hold uncommitted or unreachable work",
+    )
+    .option(
+      "--delete-branches",
+      "Also delete the branches the removed worktrees had checked out, unless something else uses them",
+    );
 }
 import type {
   CommandOptions,
@@ -21,6 +31,8 @@ import type {
 export interface DeleteResult {
   deletedCount: number;
   agentIds: string[];
+  /** What the deletes had to leave behind, each prefixed with its agent's short id. */
+  gaps: string[];
 }
 
 export const deleteSchema: OutputSchema<DeleteResult> = {
@@ -31,9 +43,46 @@ export const deleteSchema: OutputSchema<DeleteResult> = {
 export interface AgentDeleteOptions extends CommandOptions {
   all?: boolean;
   cwd?: string;
+  forceWorktrees?: boolean;
+  deleteBranches?: boolean;
 }
 
 export type AgentDeleteResult = SingleResult<DeleteResult>;
+
+interface DeleteFailure {
+  id: string;
+  message: string;
+  worktreesAtRisk: boolean;
+}
+
+const FORCE_WORKTREES_HINT =
+  "Rerun with --force-worktrees to delete those worktrees and the work in them too.";
+
+/** Warns about what was left; a named agent that could not be deleted fails the command. */
+function reportDeleteOutcome(
+  id: string | undefined,
+  gaps: readonly string[],
+  failures: readonly DeleteFailure[],
+): void {
+  for (const gap of gaps) {
+    console.error(`Warning: ${gap}`);
+  }
+  const first = failures[0];
+  if (id && first) {
+    const error: CommandError = {
+      code: first.worktreesAtRisk ? "WORKTREES_AT_RISK" : "DELETE_AGENT_FAILED",
+      message: `Failed to delete agent ${first.id.slice(0, 7)}: ${first.message}`,
+      ...(first.worktreesAtRisk ? { details: FORCE_WORKTREES_HINT } : {}),
+    };
+    throw error;
+  }
+  for (const failure of failures) {
+    console.error(`Warning: Failed to delete agent ${failure.id.slice(0, 7)}: ${failure.message}`);
+  }
+  if (failures.some((failure) => failure.worktreesAtRisk)) {
+    console.error(FORCE_WORKTREES_HINT);
+  }
+}
 
 export async function runDeleteCommand(
   id: string | undefined,
@@ -65,6 +114,15 @@ export async function runDeleteCommand(
   }
 
   try {
+    if (client.getLastServerInfoMessage()?.features?.agentDelete !== true) {
+      const error: CommandError = {
+        code: "DAEMON_UPDATE_REQUIRED",
+        message:
+          "Update the host to delete agents: this host's delete keeps the provider's conversation and uploads.",
+        details: `Use \`${brand.cliName} agent archive\` to hide an agent until then.`,
+      };
+      throw error;
+    }
     const fetchPayload = await client.fetchAgents({ filter: { includeArchived: true } });
     let agents = fetchPayload.entries.map((entry) => entry.agent);
     const deletedIds: string[] = [];
@@ -89,29 +147,37 @@ export async function runDeleteCommand(
       agents = [fetchResult.agent];
     }
 
-    const deleteResults = await Promise.all(
-      agents.map(async (agent) => {
-        try {
-          if (agent.status === "running") {
-            await client.cancelAgent(agent.id).catch(() => {});
-          }
-          await client.deleteAgent(agent.id);
-          return { ok: true as const, id: agent.id };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          return { ok: false as const, id: agent.id, message };
+    // One at a time: deleting a parent takes its create_agent children with it, so a
+    // child later in the list may already be gone.
+    const gaps: string[] = [];
+    const failures: DeleteFailure[] = [];
+    for (const agent of agents) {
+      if (agent.status === "running") {
+        await client.cancelAgent(agent.id).catch(() => {});
+      }
+      try {
+        const result = await client.deleteAgent(agent.id, {
+          forceWorktrees: options.forceWorktrees === true,
+          deleteBranches: options.deleteBranches === true,
+        });
+        deletedIds.push(agent.id);
+        gaps.push(...result.gaps.map((gap) => `${agent.id.slice(0, 7)}: ${gap}`));
+      } catch (err) {
+        const gone =
+          agents.length > 1 &&
+          (await client.fetchAgent({ agentId: agent.id }).catch(() => undefined)) === null;
+        if (gone) {
+          deletedIds.push(agent.id);
+          continue;
         }
-      }),
-    );
-    for (const result of deleteResults) {
-      if (result.ok) {
-        deletedIds.push(result.id);
-      } else {
-        console.error(
-          `Warning: Failed to delete agent ${result.id.slice(0, 7)}: ${result.message}`,
-        );
+        failures.push({
+          id: agent.id,
+          message: err instanceof Error ? err.message : String(err),
+          worktreesAtRisk: err instanceof WorktreesAtRiskError,
+        });
       }
     }
+    reportDeleteOutcome(id, gaps, failures);
 
     await client.close();
 
@@ -120,6 +186,7 @@ export async function runDeleteCommand(
       data: {
         deletedCount: deletedIds.length,
         agentIds: deletedIds,
+        gaps,
       },
       schema: deleteSchema,
     };

@@ -41,15 +41,19 @@ import { ProviderUsageCard } from "@/provider-usage/card";
 import type { ProviderUsage } from "@/provider-usage/types";
 import type { useProviderAccounts } from "@/provider-accounts/use-provider-accounts";
 import type { useAuthenticateProviderAccount } from "@/provider-accounts/use-authenticate-account";
+import type { useInlineProviderLogin } from "@/provider-accounts/use-inline-login";
+import { supportsInlineProviderLogin } from "@/provider-accounts/inline-login-support";
 import {
   useDefaultProviderAccountId,
   useDefaultProviderAccountStore,
 } from "@/stores/default-provider-account-store";
 import { AccountTransfer } from "./account-transfer";
+import { InlineLoginPanel } from "./inline-login-panel";
 import { providerAccountDisplayName } from "./account-tabs";
 
 type Accounts = ReturnType<typeof useProviderAccounts>;
 type Auth = ReturnType<typeof useAuthenticateProviderAccount>;
+type InlineLogin = ReturnType<typeof useInlineProviderLogin>;
 interface MutationPayload {
   error: string | null;
   warnings?: string[];
@@ -143,6 +147,8 @@ export interface AccountPaneProps {
   models: readonly AgentModelDefinition[];
   accounts: Accounts;
   auth: Auth;
+  /** Terminal-free sign-in; absent where the host cannot run one. */
+  inlineLogin?: InlineLogin;
   canManage: boolean;
   canRestrictModels: boolean;
   canSetPreferences: boolean;
@@ -190,6 +196,7 @@ function AccountHero({
   account,
   accounts: accountsState,
   auth,
+  inlineLogin,
   synthesized,
 }: AccountPaneProps) {
   const { t } = useTranslation();
@@ -219,8 +226,32 @@ function AccountHero({
     );
   }, [account.id, account.provider, isDefaultAccount, serverId, setDefaultAccountId]);
 
-  const handleAuthenticate = useCallback(() => auth.authenticate(account), [account, auth]);
-  const isAuthenticating = auth.pendingAccountId === account.id;
+  const useInline =
+    inlineLogin !== undefined &&
+    inlineLogin.supported &&
+    supportsInlineProviderLogin(account.provider);
+  const inlineForAccount =
+    useInline && inlineLogin.state?.accountId === account.id ? inlineLogin : null;
+  const handleTerminalAuthenticate = useCallback(() => auth.authenticate(account), [account, auth]);
+  const handleAuthenticate = useCallback(() => {
+    if (useInline) void inlineLogin.start(account.id);
+    else auth.authenticate(account);
+  }, [account, auth, inlineLogin, useInline]);
+  const isAuthenticating =
+    auth.pendingAccountId === account.id || inlineForAccount?.state?.phase === "starting";
+  const canAuthenticate = useInline || auth.canAuthenticate;
+  let signInHint: string;
+  if (useInline) {
+    signInHint = t("settings.providers.settingsModal.inlineLogin.hint", {
+      provider: providerLabel,
+    });
+  } else if (auth.canAuthenticate) {
+    signInHint = t("settings.providers.settingsModal.account.signInHint", {
+      provider: providerLabel,
+    });
+  } else {
+    signInHint = t("settings.host.providerAccounts.authenticateNoWorkspace");
+  }
 
   let signInBadge: ReactElement;
   if (synthesized) {
@@ -268,7 +299,7 @@ function AccountHero({
           size="sm"
           variant={account.authenticated || synthesized ? "outline" : "default"}
           onPress={handleAuthenticate}
-          disabled={!auth.canAuthenticate || isAuthenticating}
+          disabled={!canAuthenticate || isAuthenticating || inlineForAccount !== null}
           loading={isAuthenticating}
           testID="provider-account-authenticate"
         >
@@ -287,13 +318,14 @@ function AccountHero({
           </Button>
         )}
       </View>
-      <Text style={styles.hint}>
-        {auth.canAuthenticate
-          ? t("settings.providers.settingsModal.account.signInHint", {
-              provider: providerLabel,
-            })
-          : t("settings.host.providerAccounts.authenticateNoWorkspace")}
-      </Text>
+      {inlineForAccount ? (
+        <InlineLoginPanel
+          inline={inlineForAccount}
+          providerLabel={providerLabel}
+          onUseTerminal={handleTerminalAuthenticate}
+        />
+      ) : null}
+      <Text style={styles.hint}>{signInHint}</Text>
       {auth.error ? (
         <Text style={settingsStyles.rowError} testID="provider-account-auth-error">
           {auth.error}

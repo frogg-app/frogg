@@ -4,6 +4,7 @@ import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { CreateFroggWorktreeInput } from "../../frogg-worktree-service.js";
 import { expandUserPath, resolvePathFromBase } from "../../path-utils.js";
 import { toWorktreeRequestError } from "../../worktree-errors.js";
+import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 import type {
   AgentWorktreeSetupContinuation,
   CreateFroggWorktreeSetupContinuationInput,
@@ -65,9 +66,19 @@ export interface CreateAgentFromSessionInput {
   attachments?: AgentAttachment[];
   git?: GitSetupOptions;
   labels: Record<string, string>;
+  /** The caller recorded as parent (agent-scoped `agent run`). */
+  parentAgentId?: string | null;
+  /**
+   * The agent that made the request, recorded as parent or not (`agent run --detached`).
+   * When it runs the same provider, its model, thinking option and mode fill whatever the
+   * request leaves unset. A caller on another provider passes nothing on.
+   */
+  callerAgentId?: string | null;
   env?: Record<string, string>;
   provisionalTitle: string | null;
   firstAgentContext: FirstAgentContext;
+  /** Rows (seq from 1) seeded into the new agent's timeline, e.g. a fork's source history. */
+  timelineSeedRows?: AgentTimelineRow[];
   buildSessionConfig: (
     config: AgentSessionConfig,
     gitOptions?: GitSetupOptions,
@@ -228,12 +239,13 @@ async function resolveSessionCreateAgent(
   input: CreateAgentFromSessionInput,
 ): Promise<ResolvedCreateAgent> {
   const trimmedPrompt = input.initialPrompt?.trim();
+  const caller = resolveSameProviderCaller(dependencies.agentManager, input);
   const {
     sessionConfig: builtSessionConfig,
     setupContinuation,
     createdWorkspaceId,
   } = await input.buildSessionConfig(
-    input.config,
+    inheritCallerModel(input.config, caller),
     input.git,
     input.worktreeName,
     input.firstAgentContext,
@@ -256,7 +268,7 @@ async function resolveSessionCreateAgent(
     provider: builtSessionConfig.provider,
     requestedMode: builtSessionConfig.modeId,
     featureValues: builtSessionConfig.featureValues,
-    parent: null,
+    parent: caller,
     unattended: false,
   });
   const sessionConfig: AgentSessionConfig = {
@@ -283,6 +295,7 @@ async function resolveSessionCreateAgent(
       initialPrompt: trimmedPrompt,
       env: input.env,
       initialTitle: input.provisionalTitle,
+      ...(input.timelineSeedRows?.length ? { timelineRows: input.timelineSeedRows } : {}),
       // A legacy git/worktreeName worktree creates a fresh workspace, so the
       // agent belongs to that workspace, not the source one. createdWorkspaceId
       // is the freshly created worktree's workspace.
@@ -296,6 +309,31 @@ async function resolveSessionCreateAgent(
     promptLogger: dependencies.logger.child({
       clientMessageId: resolveClientMessageId(input.clientMessageId),
     }),
+  };
+}
+
+function resolveSameProviderCaller(
+  agentManager: AgentManager,
+  input: CreateAgentFromSessionInput,
+): ManagedAgent | null {
+  const callerAgentId = input.callerAgentId ?? input.parentAgentId;
+  const caller = callerAgentId ? agentManager.getAgent(callerAgentId) : null;
+  return caller?.provider === input.config.provider ? caller : null;
+}
+
+function inheritCallerModel(
+  config: AgentSessionConfig,
+  caller: ManagedAgent | null,
+): AgentSessionConfig {
+  if (!caller) {
+    return config;
+  }
+  const model = config.model ?? caller.config.model;
+  const thinkingOptionId = config.thinkingOptionId ?? caller.config.thinkingOptionId;
+  return {
+    ...config,
+    ...(model ? { model } : {}),
+    ...(thinkingOptionId ? { thinkingOptionId } : {}),
   };
 }
 

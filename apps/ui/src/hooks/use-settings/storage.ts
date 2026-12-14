@@ -1,3 +1,4 @@
+import { brand } from "@frogg/branding";
 import { isSyntaxThemeId, type SyntaxThemeId } from "@frogg/highlight";
 import type { ActiveTurnBehavior } from "@frogg/protocol/messages";
 import type { QueryClient } from "@tanstack/react-query";
@@ -67,6 +68,9 @@ export const DEFAULT_CODE_FONT_SIZE = 12; // == FONT_SIZE.code
 export const MIN_CODE_FONT_SIZE = 9;
 export const MAX_CODE_FONT_SIZE = 22; // line-height 1.5×22=33 stays safe
 export const MAX_FONT_FAMILY_LENGTH = 200;
+export type SessionReadMode = "automatic" | "manual";
+export const DEFAULT_SESSION_READ_DELAY_SECONDS = 5;
+export const MAX_SESSION_READ_DELAY_SECONDS = 60;
 
 export interface AppSettings {
   theme: ThemePreference;
@@ -93,6 +97,8 @@ export interface AppSettings {
   vimKeybindings: boolean;
   /** Show folders whose names start with "." in folder pickers. */
   showHiddenFolders: boolean;
+  /** Archiving a workspace's last live session archives the workspace too. On by default. */
+  archiveWorkspaceWithLastSession: boolean;
   /** Show the Developer settings section (beta app and beta daemons). Off by default. */
   developerOptions: boolean;
   /** Hold animations still. Off by default; the OS reduced-motion setting is ignored. */
@@ -125,6 +131,12 @@ export interface AppSettings {
   companionShowReplyText: boolean;
   /** How the composer's usage meters refresh themselves, and where they change colour. */
   usageMeters: UsageMeterPreferences;
+  /** Whether viewing a "ready to review" session marks it read, or only the user does. */
+  sessionReadMode: SessionReadMode;
+  /** In automatic mode, how long a session must stay in view before it counts as read. */
+  sessionReadDelaySeconds: number;
+  /** Whether the left rail stays expanded in flow instead of opening on hover. */
+  railPinned: boolean;
 }
 
 export type AppSettingsUpdate =
@@ -175,6 +187,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   chatOutlineEnabled: true,
   vimKeybindings: false,
   showHiddenFolders: false,
+  archiveWorkspaceWithLastSession: true,
   developerOptions: false,
   reduceMotion: false,
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
@@ -196,6 +209,9 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   companionInterruptDelayMs: 120,
   companionShowReplyText: true,
   usageMeters: DEFAULT_USAGE_METER_PREFERENCES,
+  sessionReadMode: "automatic",
+  sessionReadDelaySeconds: DEFAULT_SESSION_READ_DELAY_SECONDS,
+  railPinned: false,
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -290,6 +306,7 @@ const StoredAppSettingsSchema = z
     chatOutlineEnabled: z.boolean().catch(true),
     vimKeybindings: z.boolean().catch(false),
     showHiddenFolders: z.boolean().catch(false),
+    archiveWorkspaceWithLastSession: z.boolean().catch(true),
     developerOptions: z.boolean().catch(false),
     reduceMotion: z.boolean().catch(false),
     openInSidePane: z
@@ -355,11 +372,20 @@ const StoredAppSettingsSchema = z
           .max(MAX_USAGE_THRESHOLD_PCT)
           .catch(DEFAULT_USAGE_METER_PREFERENCES.criticalThresholdPct),
         animate: z.boolean().catch(DEFAULT_USAGE_METER_PREFERENCES.animate),
+        showCost: z.boolean().catch(DEFAULT_USAGE_METER_PREFERENCES.showCost),
       })
       // A crossed or out-of-range pair is repaired rather than discarded, so hand-edited
       // storage lands on working thresholds instead of silently reverting every field.
       .transform(normalizeUsageMeterPreferences)
       .catch(DEFAULT_USAGE_METER_PREFERENCES),
+    sessionReadMode: z.enum(["automatic", "manual"]).catch("automatic"),
+    sessionReadDelaySeconds: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_SESSION_READ_DELAY_SECONDS)
+      .catch(DEFAULT_SESSION_READ_DELAY_SECONDS),
+    railPinned: z.boolean().catch(false),
     // COMPAT(explorerSidebarRouting): replaced by source-specific side-pane preferences in v0.6.
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.
@@ -536,6 +562,8 @@ export function normalizeAppSettings(value: unknown): AppSettings {
     uiFontSize: _uiFontSize,
     ...settings
   } = StoredAppSettingsSchema.parse(value);
+  // A brand without the Companion never turns it on, whatever was stored.
+  if (!brand.companion.enabled) settings.companionEnabled = false;
   return settings;
 }
 
@@ -563,6 +591,11 @@ export function parseTerminalScrollbackLines(value: unknown): number | null {
     MAX_TERMINAL_SCROLLBACK_LINES,
     Math.max(MIN_TERMINAL_SCROLLBACK_LINES, Math.floor(numericValue)),
   );
+}
+
+/** A typed read delay in whole seconds, clamped to 0-60; null when it is not a number. */
+export function parseSessionReadDelaySeconds(value: unknown): number | null {
+  return parseClampedFontSize(value, { min: 0, max: MAX_SESSION_READ_DELAY_SECONDS });
 }
 
 export function parseClampedFontSize(

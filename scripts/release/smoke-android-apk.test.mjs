@@ -165,3 +165,22 @@ test("observes timed-out activity waits without accepting a crashed or backgroun
     assert.match(result.failure, /Activity launch 1 failed/);
   });
 });
+
+test("defaults the app id to the brand's applicationId", async () => {
+  let loaded = 0;
+  const loadBrand = () => {
+    loaded += 1;
+    return { applicationId: "com.example.app" };
+  };
+  // seconds: 0 fails validation after the app id passed it, before anything runs.
+  await assert.rejects(
+    smokeAndroidApk({ serial: "s", apk: "a.apk", seconds: 0 }, { loadBrand }),
+    /--seconds/,
+  );
+  assert.equal(loaded, 1);
+  await assert.rejects(
+    smokeAndroidApk({ serial: "s", apk: "a.apk", appId, seconds: 0 }, { loadBrand }),
+    /--seconds/,
+  );
+  assert.equal(loaded, 1);
+});

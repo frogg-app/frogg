@@ -3,23 +3,77 @@ import path from "node:path";
 import sharp from "sharp";
 import { root, outputRoot, uiOutput, type BrandBuild } from "./resolve.mjs";
 
-function ico(images: Buffer[]): Buffer {
-  const header = Buffer.alloc(6 + 16 * images.length);
+/** Sizes every generated .ico carries, small to large. */
+const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256] as const;
+
+/**
+ * A single icon directory entry plus its encoded image.
+ *
+ * Windows only reads PNG-compressed .ico entries reliably at 256x256. The shell
+ * and the taskbar icon cache decode the smaller PNG entries as raw DIB, which is
+ * what turned the packaged Windows taskbar icon into noise, so everything below
+ * 256 is written as a real BMP entry instead.
+ */
+interface IcoEntry {
+  size: number;
+  data: Buffer;
+}
+
+/** BITMAPINFOHEADER + bottom-up BGRA pixels + the (unused, but required) AND mask. */
+function bmpEntry(rgba: Buffer, size: number): Buffer {
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0);
+  header.writeInt32LE(size, 4);
+  header.writeInt32LE(size * 2, 8); // height covers the colour and mask planes
+  header.writeUInt16LE(1, 12);
+  header.writeUInt16LE(32, 14);
+  const pixels = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y += 1) {
+    const source = y * size * 4;
+    const target = (size - 1 - y) * size * 4; // BMP rows run bottom-up
+    for (let x = 0; x < size; x += 1) {
+      pixels[target + x * 4] = rgba[source + x * 4 + 2];
+      pixels[target + x * 4 + 1] = rgba[source + x * 4 + 1];
+      pixels[target + x * 4 + 2] = rgba[source + x * 4];
+      pixels[target + x * 4 + 3] = rgba[source + x * 4 + 3];
+    }
+  }
+  // The AND mask is ignored for 32-bit entries but must still be present and
+  // padded to a 4-byte row stride.
+  const mask = Buffer.alloc(Math.ceil(size / 32) * 4 * size);
+  return Buffer.concat([header, pixels, mask]);
+}
+
+function ico(entries: IcoEntry[]): Buffer {
+  const header = Buffer.alloc(6 + 16 * entries.length);
   header.writeUInt16LE(1, 2);
-  header.writeUInt16LE(images.length, 4);
+  header.writeUInt16LE(entries.length, 4);
   let offset = header.length;
-  images.forEach((image, index) => {
+  entries.forEach((image, index) => {
     const entry = 6 + index * 16;
-    const size = [16, 32, 48, 64, 128, 256][index];
-    header[entry] = size % 256;
-    header[entry + 1] = size % 256;
+    header[entry] = image.size % 256; // 256 is encoded as 0
+    header[entry + 1] = image.size % 256;
     header.writeUInt16LE(1, entry + 4);
     header.writeUInt16LE(32, entry + 6);
-    header.writeUInt32LE(image.length, entry + 8);
+    header.writeUInt32LE(image.data.length, entry + 8);
     header.writeUInt32LE(offset, entry + 12);
-    offset += image.length;
+    offset += image.data.length;
   });
-  return Buffer.concat([header, ...images]);
+  return Buffer.concat([header, ...entries.map((image) => image.data)]);
+}
+
+/** Render one source to every .ico size, PNG at 256 and BMP below it. */
+async function icoEntries(render: (size: number) => Promise<Buffer>): Promise<IcoEntry[]> {
+  return Promise.all(
+    ICO_SIZES.map(async (size) => {
+      if (size === 256) return { size, data: await render(size) };
+      const rgba = await sharp(await render(size))
+        .ensureAlpha()
+        .raw()
+        .toBuffer();
+      return { size, data: bmpEntry(rgba, size) };
+    }),
+  );
 }
 
 async function resize(source: string, size: number): Promise<Buffer> {
@@ -89,14 +143,23 @@ export async function generateAssets(input: BrandBuild): Promise<void> {
   const build = { ...input, assetFiles: await channelAssetFiles(input) };
   const sources = {
     "icon.png": "icon",
+    "logo.png": "logo",
     "icon-ios.png": "ios",
     "android-icon-foreground.png": "foreground",
     "notification-icon.png": "notification",
     "splash-icon.png": "splash",
   };
+  // Artwork that is composited onto something else - the Android adaptive
+  // foreground, the splash, the notification silhouette - falls back to the
+  // transparent logo before the app icon, because an opaque app tile turns into
+  // a filled square once it is masked or drawn over a splash background.
+  const transparentFirst = new Set(["logo", "foreground", "splash", "notification"]);
   for (const [name, key] of Object.entries(sources)) {
     const size = key === "notification" ? 96 : 1024;
-    const source = build.assetFiles[key] ?? build.assetFiles.icon;
+    const source =
+      build.assetFiles[key] ??
+      (transparentFirst.has(key) ? build.assetFiles.logo : undefined) ??
+      build.assetFiles.icon;
     if (build.brand.legacyFrogg) {
       await cp(source, path.join(assets, name));
     } else if (key === "notification" && !build.assetFiles.notification) {
@@ -131,11 +194,7 @@ export async function generateAssets(input: BrandBuild): Promise<void> {
   } else {
     await writeFile(
       path.join(publicDir, "favicon.ico"),
-      ico(
-        await Promise.all(
-          [16, 32, 48, 64, 128, 256].map((size) => resize(build.assetFiles.icon, size)),
-        ),
-      ),
+      ico(await icoEntries((size) => resize(build.assetFiles.icon, size))),
     );
     for (const [name, size] of Object.entries({
       "apple-touch-icon.png": 180,
@@ -203,8 +262,7 @@ async function generateDesktopIcons(build: BrandBuild, icons: string): Promise<v
   })) {
     await writeFile(path.join(icons, name), await render(size));
   }
-  const icon = ico(await Promise.all([16, 32, 48, 64, 128, 256].map((size) => render(size))));
-  await writeFile(path.join(icons, "icon.ico"), icon);
+  await writeFile(path.join(icons, "icon.ico"), ico(await icoEntries(render)));
   const chunks = [];
   for (const [type, size] of Object.entries({ ic07: 128, ic08: 256, ic09: 512, ic10: 1024 })) {
     const png = await render(size);

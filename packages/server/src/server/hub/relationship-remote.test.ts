@@ -4,7 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import type { HubExecutionAgents } from "./daemon-executions.js";
 import {
@@ -354,6 +354,11 @@ test("controller redials once after a failed upgrade without also handling its c
   const controller = await connectController(hub, clock);
 
   await hub.expectAttemptReleased(1);
+  // The hub destroys the socket, so its own close fires before the client has
+  // seen the reset. Wait for the client to react, then let any duplicate
+  // close/error handling run before checking only one redial was scheduled.
+  await vi.waitFor(() => expect(controller.status().state).toBe("reconnecting"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
 
   expect(controller.status().state).toBe("reconnecting");
   expect(clock.scheduledAttempts()).toEqual([0]);

@@ -141,6 +141,8 @@ vi.mock("react-i18next", () => ({
           "settings.providers.addErrorTitle": "Unable to add provider",
           "settings.providers.updateErrorTitle": "Unable to update provider",
           "settings.providers.actions.settings": "{{name}} settings",
+          "settings.providers.showHiddenProviders": "Show hidden providers ({{count}})",
+          "settings.providers.hideHiddenProviders": "Hide hidden providers",
         })[key] ?? key
       )
         .replaceAll("{{name}}", String(values?.name ?? ""))
@@ -496,5 +498,52 @@ describe("ProvidersSection", () => {
     expect(patchConfigMock).toHaveBeenCalledWith({
       providers: { claude: { enabled: false } },
     });
+  });
+  it("keeps hidden providers out of the list until revealed, then enables them explicitly", async () => {
+    const hiddenPi: ProviderSnapshotEntry = {
+      provider: "pi",
+      status: "ready",
+      enabled: true,
+      hidden: true,
+      label: "Pi",
+      defaultModeId: null,
+      modes: [],
+    };
+    snapshotState.entries = [claudeEntry, hiddenPi];
+    configState.config = makeConfig({ pi: { hidden: true } });
+
+    render();
+
+    expect(container?.textContent).not.toContain("Pi");
+    const toggle = container?.querySelector<HTMLElement>(
+      '[data-testid="providers-show-hidden-toggle"]',
+    );
+    expect(toggle?.textContent).toBe("Show hidden providers (1)");
+
+    await act(async () => {
+      toggle?.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+
+    const row = findRow("Pi provider details");
+    expect(toggle?.textContent).toBe("Hide hidden providers");
+    const switchEl = row.querySelector<HTMLElement>('[role="switch"]');
+    expect(switchEl?.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => {
+      switchEl?.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(patchConfigMock).toHaveBeenCalledWith({
+      providers: { pi: { enabled: true } },
+    });
+  });
+
+  it("renders no hidden-providers control when nothing is hidden", () => {
+    snapshotState.entries = [claudeEntry];
+    configState.config = makeConfig();
+
+    render();
+
+    expect(container?.querySelector('[data-testid="providers-show-hidden-toggle"]')).toBeNull();
   });
 });

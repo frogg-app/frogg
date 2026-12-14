@@ -6,6 +6,7 @@ import { Link } from "lucide-react-native";
 import { hasPairingCode } from "@frogg/protocol/connection-offer";
 import type { HostProfile } from "@/types/host-connection";
 import { usePairWithOffer, type PairSuccess } from "@/pairing/use-pair-with-offer";
+import { pairLinkPlaceholder } from "@/pairing/pending-offer";
 import { AdaptiveModalSheet, AdaptiveTextInput, type SheetHeader } from "./adaptive-modal-sheet";
 import { ClaimOfferPanel } from "./claim-offer-panel";
 import { Button } from "@/components/ui/button";
@@ -179,7 +180,7 @@ export function PairLinkModal({ visible, onClose, onCancel, onSaved }: PairLinkM
               nativeID="pair-link-input"
               accessibilityLabel={t("pairing.link.label")}
               onChangeText={handleChangeOfferUrl}
-              placeholder="https://pair.frogg.app/code/..."
+              placeholder={pairLinkPlaceholder()}
               placeholderTextColor={theme.colors.foregroundMuted}
               style={styles.input}
               autoFocus

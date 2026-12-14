@@ -122,6 +122,7 @@ export function UsageMetersSection() {
     [patch],
   );
   const setAnimate = useCallback((animate: boolean) => patch({ animate }), [patch]);
+  const setShowCost = useCallback((showCost: boolean) => patch({ showCost }), [patch]);
 
   const commitInterval = useCallback(() => {
     const next = parseUsageRefreshInterval(intervalDraft);
@@ -233,6 +234,12 @@ export function UsageMetersSection() {
               hint={t("settings.appearance.usage.animate.description")}
               value={preferences.animate}
               onChange={setAnimate}
+            />
+            <ToggleRow
+              title={t("settings.appearance.usage.showCost.label")}
+              hint={t("settings.appearance.usage.showCost.description")}
+              value={preferences.showCost}
+              onChange={setShowCost}
             />
           </View>
         ) : null}

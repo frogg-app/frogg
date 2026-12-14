@@ -179,7 +179,7 @@ export async function openNewWorkspaceComposer(
   await expect(projectRow).toBeVisible({ timeout: 30_000 });
   await projectRow.hover();
 
-  const button = page.getByTestId(`sidebar-project-new-worktree-${projectViewKey}`).first();
+  const button = page.getByTestId(`project-first-new-session-${projectViewKey}`).first();
   await expect(button).toBeVisible({ timeout: 30_000 });
   await button.click();
 

@@ -152,7 +152,7 @@ describe("release source", () => {
 });
 
 describe("selectRelease with downstream rebuild tags", () => {
-  // The fork rebuilds an upstream release under `vX.Y.Z-gl.N`; the artifact
+  // The fork rebuilds an upstream release under `vX.Y.Z-acme.N`; the artifact
   // filename keeps the bare upstream version.
   const releases = [release("v1.3.5"), release("v1.3.5-acme.1"), release("v1.3.5-acme.2")];
 

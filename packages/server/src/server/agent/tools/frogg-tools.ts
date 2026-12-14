@@ -72,7 +72,7 @@ import {
   createFroggWorktreeCommand,
 } from "../../worktree/commands.js";
 import { registerBrowserTools } from "../../browser-tools/tools.js";
-import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
+import type { BrowserToolsAgentBridge } from "../../browser-tools/agent-bridge.js";
 import type { ProjectTodoService } from "../../project-todos/service.js";
 import { registerTodoTools } from "./todo-tools.js";
 import type {
@@ -115,7 +115,7 @@ export interface FroggToolHostDependencies {
     firstAgentContext?: FirstAgentContext,
   ) => Promise<string>;
   browserToolsEnabled?: boolean;
-  browserToolsBroker?: BrowserToolsBroker | null;
+  browserToolsAgentBridge?: BrowserToolsAgentBridge | null;
   /** Project to-do service; the todo_* tools are registered only when present. */
   projectTodos?: ProjectTodoService | null;
   froggHome?: string;
@@ -816,6 +816,18 @@ export function createFroggToolCatalog(options: FroggToolHostDependencies): Frog
     agentId: z.string(),
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
+    interrupt: z
+      .boolean()
+      .optional()
+      .describe(
+        "Break-glass: interrupt the agent's running turn, as stop followed by a send. Its tool calls in progress are canceled and its background subagents stopped. Default false.",
+      ),
+    waitForDelivery: z
+      .boolean()
+      .optional()
+      .describe(
+        "When the running turn cannot take the prompt now (a slash command, compaction, or a provider that cannot steer), wait for the turn to end. False fails at once instead. Default true.",
+      ),
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
@@ -914,10 +926,10 @@ export function createFroggToolCatalog(options: FroggToolHostDependencies): Frog
     return toCatalog();
   }
 
-  if (options.browserToolsEnabled && options.browserToolsBroker) {
+  if (options.browserToolsEnabled && options.browserToolsAgentBridge) {
     registerBrowserTools({
       registerTool,
-      broker: options.browserToolsBroker,
+      agentBridge: options.browserToolsAgentBridge,
       callerAgentId,
       resolveCallerAgent,
     });
@@ -1592,6 +1604,8 @@ export function createFroggToolCatalog(options: FroggToolHostDependencies): Frog
       agentId,
       prompt,
       sessionMode,
+      interrupt = false,
+      waitForDelivery = true,
       background = Boolean(callerAgentId),
       notifyOnFinish = Boolean(callerAgentId),
     }) => {
@@ -1603,6 +1617,9 @@ export function createFroggToolCatalog(options: FroggToolHostDependencies): Frog
         agentId,
         prompt,
         sessionMode,
+        activeTurnBehavior: interrupt ? "interrupt" : "steer",
+        ...(waitForDelivery ? {} : { whenSteerRefused: "reject" as const }),
+        ...(callerAgentId ? { senderAgentId: callerAgentId } : {}),
         logger: childLogger,
       });
 

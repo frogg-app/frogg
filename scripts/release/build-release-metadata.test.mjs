@@ -198,3 +198,36 @@ test("selected releases retain exact preceding platform payloads and versions", 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a build that ships fewer desktop platforms names them, and a -acme.N rebuild is stable", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "frogg-update-subset-"));
+  const out = path.join(dir, "metadata");
+  try {
+    for (const suffix of ["win-x64.exe", "linux-x86_64.AppImage"]) {
+      await writeFile(path.join(dir, `acme-1.6.6-acme.1-${suffix}`), suffix);
+    }
+    await assert.rejects(
+      buildReleaseMetadata({ version: "1.6.6-acme.1", assets: dir, out }),
+      /Expected 2 Electron update assets for -mac/,
+    );
+    await assert.rejects(
+      buildReleaseMetadata({ version: "1.6.6-acme.1", assets: dir, out, platforms: "win,ios" }),
+      /Unknown desktop platform: ios/,
+    );
+    const descriptor = await buildReleaseMetadata({
+      version: "1.6.6-acme.1",
+      assets: dir,
+      out,
+      platforms: "win,linux",
+    });
+    assert.equal(descriptor.channel, "stable");
+    const update = descriptor.updatePaths["electron-updater"];
+    assert.equal(update.channel, "electron-latest");
+    assert.deepEqual(Object.keys(update.platforms).sort(), ["-linux", "-win"]);
+    const windows = JSON.parse(await readFile(path.join(out, "electron-latest.yml"), "utf8"));
+    assert.equal(windows.version, "1.6.6-acme.1");
+    assert.equal(windows.path, "acme-1.6.6-acme.1-win-x64.exe");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

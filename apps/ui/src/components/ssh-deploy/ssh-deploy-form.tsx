@@ -102,7 +102,8 @@ export function SshDeployForm({
         <FormTextInput
           size={size}
           accessibilityLabel={t("settings.host.sshDeploy.fields.version")}
-          initialValue={initialVersion}
+          initialValue=""
+          placeholder={initialVersion}
           onChangeText={onVersionChange}
           autoCapitalize="none"
           autoCorrect={false}

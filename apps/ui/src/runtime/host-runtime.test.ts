@@ -16,6 +16,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
+import { stopComposerAgent, type QueueWriter } from "@/composer/actions";
 import {
   HostRuntimeController,
   HostRuntimeStore,
@@ -24,6 +25,7 @@ import {
   type HostRuntimeStorage,
 } from "./host-runtime";
 import type { ReplicaRow, ReplicaRowStore } from "./replica-cache/row-store";
+import { DaemonConnectionTestError } from "@/utils/test-daemon-connection";
 
 class FakeDaemonClient {
   private state: ConnectionState = { status: "idle" };
@@ -74,9 +76,26 @@ class FakeDaemonClient {
     }
   }
 
+  /** When set, `connect()` is refused the way the real client reports a 4401 close. */
+  public refuseWith: DaemonClientErrorInfo | null = null;
+
   async connect(): Promise<void> {
     this.connectCalls += 1;
+    if (this.refuseWith?.code === "pairing_required") {
+      const reason = this.refuseWith.reason;
+      this.error = reason;
+      this.errorInfo = this.refuseWith;
+      this.setConnectionState({ status: "disconnected", reason });
+      throw new Error(reason);
+    }
     this.setConnectionState({ status: "connected" });
+  }
+
+  /** The daemon closes a live connection with 4401: the real client stops retrying. */
+  refuseLive(info: DaemonClientErrorInfo & { code: "pairing_required" }): void {
+    this.error = info.reason;
+    this.errorInfo = info;
+    this.setConnectionState({ status: "disconnected", reason: info.reason });
   }
 
   async close(): Promise<void> {
@@ -391,17 +410,59 @@ function encodeOfferUrl(payload: unknown): string {
   return `https://app.example.com/#offer=${encoded}`;
 }
 
+interface FakeDaemon {
+  /** Refuses new clients and probes the way the real daemon closes with 4401. */
+  refuseWith: DaemonClientErrorInfo | null;
+  /** Every connection a probe presented, in order. */
+  probed: HostConnection[];
+  /** Overrides the probe's answer; resolves to an Error to fail the probe. */
+  answerProbe?: (connection: HostConnection) => Promise<Error | null> | Error | null;
+}
+
+function makeDaemon(input?: Partial<FakeDaemon>): FakeDaemon {
+  return { refuseWith: null, probed: [], ...input };
+}
+
+function refusalError(info: DaemonClientErrorInfo & { code: "pairing_required" }) {
+  return new DaemonConnectionTestError(info.reason, {
+    reason: info.reason,
+    lastError: info.reason,
+    lastErrorInfo: info,
+  });
+}
+
+function directPassword(connection: HostConnection | undefined): string | undefined {
+  return connection?.type === "directTcp" ? connection.password : undefined;
+}
+
+function withDirectPassword(host: HostProfile, password: string): HostProfile {
+  return {
+    ...host,
+    connections: host.connections.map((connection) =>
+      connection.type === "directTcp" ? { ...connection, password } : connection,
+    ),
+  };
+}
+
 function makeDeps(
   latencyByConnectionId: Record<string, number | Error>,
   createdClients: FakeDaemonClient[],
+  daemon?: FakeDaemon,
 ): HostRuntimeControllerDeps {
   return {
     createClient: () => {
       const client = new FakeDaemonClient();
+      client.refuseWith = daemon?.refuseWith ?? null;
       createdClients.push(client);
       return client as unknown as DaemonClient;
     },
     connectToDaemon: async ({ host, connection }) => {
+      daemon?.probed.push(connection);
+      const answer = await daemon?.answerProbe?.(connection);
+      if (answer) throw answer;
+      if (daemon?.refuseWith?.code === "pairing_required") {
+        throw refusalError(daemon.refuseWith);
+      }
       const readLatency = (): number => {
         const value = latencyByConnectionId[connection.id];
         if (value instanceof Error) {
@@ -1149,6 +1210,281 @@ describe("HostRuntimeController", () => {
     clients[0]!.errorInfo = null;
     clients[0]!.setConnectionState({ status: "connected" });
     expect(controller.getSnapshot().lastErrorInfo).toBeNull();
+  });
+
+  it("reports a daemon that refuses a never-online host as pairing_required", async () => {
+    useHostRuntimeClock();
+    const info = {
+      code: "pairing_required" as const,
+      credentialRejected: false,
+      reason: "Password required",
+    };
+    const refused = new DaemonConnectionTestError("Password required", {
+      reason: "Password required",
+      lastError: "Password required",
+      lastErrorInfo: info,
+    });
+    const latencies: Record<string, number | Error> = {
+      "direct:lan:9999": refused,
+      "relay:relay.example.com:443": new Error("unreachable"),
+    };
+    const clients: FakeDaemonClient[] = [];
+    const controller = new HostRuntimeController({
+      host: makeHost(),
+      deps: makeDeps(latencies, clients),
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot()).toMatchObject({
+      activeConnectionId: null,
+      connectionStatus: "error",
+      lastError: "Password required",
+      lastErrorInfo: info,
+    });
+
+    // Still refused on the next cycle: the report stays.
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(info);
+
+    // The daemon stops answering at all: the refusal is no longer the reason.
+    latencies["direct:lan:9999"] = new Error("unreachable");
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot()).toMatchObject({
+      connectionStatus: "error",
+      lastErrorInfo: null,
+    });
+
+    // Refused again, then paired: the next probe connects and the error clears by itself.
+    latencies["direct:lan:9999"] = refused;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(info);
+
+    latencies["direct:lan:9999"] = 12;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot()).toMatchObject({
+      activeConnectionId: "direct:lan:9999",
+      connectionStatus: "online",
+      lastErrorInfo: null,
+    });
+  });
+
+  it("keeps a live refusal as pairing_required when the retried connect is refused too", async () => {
+    useHostRuntimeClock();
+    const refusal = {
+      code: "pairing_required" as const,
+      credentialRejected: false,
+      reason: "Password required",
+    };
+    const daemon = makeDaemon();
+    const clients: FakeDaemonClient[] = [];
+    const controller = new HostRuntimeController({
+      host: makeHost(),
+      deps: makeDeps(
+        { "direct:lan:9999": 12, "relay:relay.example.com:443": new Error("unreachable") },
+        clients,
+        daemon,
+      ),
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    // The daemon starts refusing this app (e.g. a password was set) and closes the live client.
+    daemon.refuseWith = refusal;
+    (controller.getSnapshot().client as unknown as FakeDaemonClient).refuseLive(refusal);
+    expect(controller.getSnapshot()).toMatchObject({
+      activeConnectionId: "direct:lan:9999",
+      connectionStatus: "error",
+      lastErrorInfo: refusal,
+    });
+
+    // Re-saving the connection (as dropping a rejected credential does) retries and is refused again.
+    await controller.updateHost(
+      makeHost({
+        connections: [
+          { id: "direct:lan:9999", type: "directTcp", endpoint: "lan:9999", password: "x" },
+        ],
+      }),
+    );
+    expect(controller.getSnapshot()).toMatchObject({
+      connectionStatus: "error",
+      lastErrorInfo: refusal,
+    });
+  });
+
+  it("reconnects once the daemon accepts again after refusing the live client", async () => {
+    useHostRuntimeClock();
+    const refusal = {
+      code: "pairing_required" as const,
+      credentialRejected: false,
+      reason: "Password required",
+    };
+    const daemon = makeDaemon();
+    const clients: FakeDaemonClient[] = [];
+    const controller = new HostRuntimeController({
+      host: makeHost(),
+      deps: makeDeps(
+        { "direct:lan:9999": 12, "relay:relay.example.com:443": new Error("unreachable") },
+        clients,
+        daemon,
+      ),
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    // The daemon starts refusing this app (e.g. a password was set) and closes the live client.
+    daemon.refuseWith = refusal;
+    (controller.getSnapshot().client as unknown as FakeDaemonClient).refuseLive(refusal);
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(refusal);
+    const clientsAfterRefusal = clients.length;
+
+    // Only another connection is due: the active one's "available" from before the refusal is
+    // stale and must not trigger a reconnect.
+    const relayChanged = makeHost();
+    relayChanged.connections = relayChanged.connections.map((connection) =>
+      connection.type === "relay"
+        ? { ...connection, daemonPublicKeyB64: "pk_rotated" }
+        : connection,
+    );
+    await controller.updateHost(relayChanged);
+    await controller.runProbeCycleNow();
+    expect(clients.length).toBe(clientsAfterRefusal);
+
+    // Probed and still refused: no reconnect either.
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(refusal);
+    expect(clients.length).toBe(clientsAfterRefusal);
+
+    // Nothing changes in the app; the daemon starts accepting (e.g. its password was removed).
+    daemon.refuseWith = null;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot()).toMatchObject({
+      activeConnectionId: "direct:lan:9999",
+      connectionStatus: "online",
+      lastErrorInfo: null,
+    });
+  });
+
+  it("stops presenting a probe credential the daemon rejects, without deleting it", async () => {
+    useHostRuntimeClock();
+    const rejected = {
+      code: "pairing_required" as const,
+      credentialRejected: true,
+      reason: "Incorrect password",
+    };
+    const missing = {
+      code: "pairing_required" as const,
+      credentialRejected: false,
+      reason: "Password required",
+    };
+    const daemon = makeDaemon({
+      answerProbe: (connection) => {
+        if (connection.type !== "directTcp") return new Error("unreachable");
+        return refusalError(connection.password ? rejected : missing);
+      },
+    });
+    const host = withDirectPassword(makeHost(), "old");
+    const controller = new HostRuntimeController({ host, deps: makeDeps({}, [], daemon) });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(rejected);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    const directProbes = daemon.probed.filter((connection) => connection.type === "directTcp");
+    // The next probe does not present the rejected value; the host is still refused, so the
+    // notice stays; the stored credential is untouched.
+    expect(directProbes.map(directPassword)).toEqual(["old", undefined]);
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(missing);
+    expect(directPassword(host.connections[0])).toBe("old");
+
+    // The daemon has blocked this address: that answer is not "no longer refused".
+    daemon.answerProbe = (connection) =>
+      connection.type === "directTcp"
+        ? new DaemonConnectionTestError("Too many failed attempts", {
+            reason: "Too many failed attempts",
+            lastError: "Too many failed attempts",
+            lastErrorInfo: null,
+          })
+        : new Error("unreachable");
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(missing);
+  });
+
+  it("does not hold a rejection against a credential saved while the probe was in flight", async () => {
+    useHostRuntimeClock();
+    const rejected = {
+      code: "pairing_required" as const,
+      credentialRejected: true,
+      reason: "Incorrect password",
+    };
+    const inFlight = createDeferred<Error | null>();
+    const daemon = makeDaemon({
+      answerProbe: (connection) =>
+        connection.type === "directTcp" ? inFlight.promise : new Error("unreachable"),
+    });
+    const controller = new HostRuntimeController({
+      host: withDirectPassword(makeHost(), "old"),
+      deps: makeDeps({ "direct:lan:9999": 12 }, [], daemon),
+    });
+
+    const started = controller.start({ autoProbe: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(daemon.probed.map(directPassword)).toContain("old");
+    // The user saves a new credential while the probe with the old one is still out.
+    const saved = controller.updateHost(withDirectPassword(makeHost(), "new"));
+    inFlight.resolve(refusalError(rejected));
+    await Promise.all([started, saved]);
+
+    daemon.answerProbe = (connection) =>
+      connection.type === "directTcp" ? null : new Error("unreachable");
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    const directProbes = daemon.probed.filter((connection) => connection.type === "directTcp");
+    expect(directProbes.map(directPassword)).toEqual(["old", "new"]);
+  });
+
+  it("probes a changed connection on the next cycle instead of waiting out its interval", async () => {
+    useHostRuntimeClock();
+    const refusal = {
+      code: "pairing_required" as const,
+      credentialRejected: false,
+      reason: "Password required",
+    };
+    const latencies: Record<string, number | Error> = {
+      "direct:lan:9999": new DaemonConnectionTestError("Password required", {
+        reason: "Password required",
+        lastError: "Password required",
+        lastErrorInfo: refusal,
+      }),
+      "relay:relay.example.com:443": new Error("unreachable"),
+    };
+    const controller = new HostRuntimeController({
+      host: makeHost(),
+      deps: makeDeps(latencies, []),
+    });
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().lastErrorInfo).toEqual(refusal);
+
+    // Paired again: the connection now carries a password the daemon accepts.
+    latencies["direct:lan:9999"] = 12;
+    const paired = makeHost();
+    paired.connections = paired.connections.map((connection) =>
+      connection.type === "directTcp" ? { ...connection, password: "new" } : connection,
+    );
+    await controller.updateHost(paired);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot()).toMatchObject({
+      activeConnectionId: "direct:lan:9999",
+      connectionStatus: "online",
+      lastErrorInfo: null,
+    });
   });
 
   it("preserves transport disconnect reasons on the runtime snapshot", async () => {
@@ -2659,6 +2995,100 @@ describe("HostRuntimeStore", () => {
     expect(
       Array.from(useSessionStore.getState().sessions[host.serverId]?.queuedMessages.values() ?? []),
     ).toEqual([[], []]);
+
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("does not drain the queue on a Stop from this client, and drains again on the next natural stop", async () => {
+    const host = makeHost({
+      serverId: "srv_stop_returns_queue",
+      connections: [{ id: "direct:lan:9998", type: "directTcp", endpoint: "lan:9998" }],
+    });
+    const fakeClient = new FakeDaemonClient();
+    fakeClient.setConnectionState({ status: "connected" });
+    const entry = makeFetchAgentsEntry({
+      id: "stopped",
+      cwd: "/repo",
+      updatedAt: "2026-07-12T10:00:00.000Z",
+    });
+    const running = { ...entry.agent, status: "running" as const };
+    const idle = { ...entry.agent, status: "idle" as const };
+    fakeClient.fetchAgentsResponses.push(
+      makeFetchAgentsPayload({ entries: [{ ...entry, agent: running }] }),
+    );
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => fakeClient as unknown as DaemonClient,
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_stop_returns_queue",
+      },
+    });
+    const sessionStore = useSessionStore.getState();
+    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
+    sessionStore.setAgents(
+      host.serverId,
+      new Map([["stopped", replicaAgent(running, host.serverId)]]),
+    );
+    sessionStore.setQueuedMessages(
+      host.serverId,
+      new Map([
+        [
+          "stopped",
+          [
+            { id: "queued-1", text: "first", attachments: [] },
+            { id: "queued-2", text: "second", attachments: [] },
+          ],
+        ],
+      ]),
+    );
+    const queue: QueueWriter = {
+      read: (agentId) =>
+        useSessionStore.getState().sessions[host.serverId]?.queuedMessages.get(agentId) ?? [],
+      write: (update) => useSessionStore.getState().setQueuedMessages(host.serverId, update),
+    };
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    await store.refreshAgentDirectory({ serverId: host.serverId });
+
+    const cancelled: string[] = [];
+    const stop = stopComposerAgent({
+      client: { cancelAgent: (agentId) => void cancelled.push(agentId) },
+      agentId: "stopped",
+      isAgentRunning: true,
+      isCancellingAgent: false,
+      isConnected: true,
+      queue,
+      draftText: "typed",
+    });
+    await stop?.cancellation;
+    expect(cancelled).toEqual(["stopped"]);
+
+    fakeClient.agentUpdate({ kind: "upsert", agent: idle, project: entry.project });
+    await vi.waitFor(() => {
+      expect(
+        useSessionStore.getState().sessions[host.serverId]?.agents.get("stopped")?.status,
+      ).toBe("idle");
+    });
+    store.drainQueuedAgentMessage(host.serverId, "stopped");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fakeClient.sentAgentMessages).toEqual([]);
+    expect(stop?.returnedDraft?.text).toBe("first\n\nsecond\n\ntyped");
+
+    // A later send that queues behind a new run drains when that run ends on its own.
+    fakeClient.agentUpdate({ kind: "upsert", agent: running, project: entry.project });
+    queue.write((prev) =>
+      new Map(prev).set("stopped", [{ id: "later", text: "later", attachments: [] }]),
+    );
+    fakeClient.agentUpdate({ kind: "upsert", agent: idle, project: entry.project });
+    await fakeClient.waitForSentMessages(1);
+    expect(fakeClient.sentAgentMessages.map(([agentId, text]) => [agentId, text])).toEqual([
+      ["stopped", "later"],
+    ]);
 
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);

@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+- **Add project: Local directory.** Add project offers Local directory, Clone repository and
+  Import. Local directory and the clone destination share one file-manager style browser: Up,
+  clickable breadcrumbs (Ctrl+L to type a path), search, a sidebar of places and existing
+  project locations, click to select and double-click to open, **New folder** in the toolbar
+  and right-click menus on folders and empty space. New folder creates a plain folder without
+  registering a project (`registerProject: false`); a host too old for that says to update it.
+  This replaces Search for directory and New directory.
+
+- **`!command` in the composer.** A message starting with `!` runs as a shell command on the host
+  in the agent's folder, shows as a shell tool call, and its output goes to the agent with the
+  next message, as in Claude Code's bash mode. Needs a device that may open a terminal; refused in
+  plan and read-only modes and in chats; never run for messages from other agents, schedules or
+  plugins. Advertised as `server_info.features.agentShellEscape`.
+- **Plugin API v2.** A strict superset of v1 for plugins that bridge Frogg to chat and office
+  tools. It adds agent timelines with a resume cursor (and the item on every timeline event),
+  attention events that follow push suppression, diff stats, providers, model, branch, PR and usage
+  on agent summaries; and new capabilities `agent.manage` (create, cancel, archive),
+  `agent.permissions` (list and answer permission requests), `workspaces.read`, `todos.read`,
+  `todos.write` and, for client plugins, `ui.external` (open an https link). The remote-control
+  capabilities, plus `sendMessage` for v2 plugins, stay off until the host owner turns on
+  **Remote control** for the plugin (Plugins → Installed, `frogg plugins remote-control <id> on`,
+  `plugins.set_remote_control`). Brands can forbid it with `plugins.remoteControl`. Each such
+  action is audit-logged to `plugins/audit.jsonl` with its outside actor. `frogg plugins index build`
+  now also writes `index.v2.json`; `index.json` keeps v1 versions only so hosts that predate v2 keep
+  reading it. Hosts and clients prefer `index.v2.json`, parse indexes per entry, and report
+  manifests for an unsupported API version as incompatible rather than invalid.
+
+- **Every device registers; no anonymous connections.** Loopback and trusted-LAN clients no
+  longer connect without a credential: every WebSocket and API caller presents a paired-device
+  credential, the daemon password or (on the host) the local token. A password or local-token
+  session is bound on its first hello to a device registered under its client id and device
+  name (the CLI registers as `<hostname> CLI`), so it appears in the device list and can be
+  renamed and, later, mentioned and notified. Local-token registrations (`pairedVia: "local"`)
+  do not claim the daemon. Until the daemon is claimed every visitor, loopback included, gets
+  the claim page, and `/api/identity` reports `pairingRequired` for all. A desktop app that
+  relied on loopback trust now shows **Pair again**.
+
+- **Resources is its own host settings section.** Live host load and the size of each
+  Frogg-owned storage area move out of the host Overview into a **Resources** section under the
+  Daemon group, alongside new storage alerts. Clearing stale worktrees, agent worktrees and
+  temp debris now needs write permission rather than owner, so any operator can reclaim the
+  scratch space the work leaves behind; rotated logs and the speech cache still need owner. The
+  daemon measures its storage hourly and raises a warning or critical level against
+  `daemon.storage.alerts` (`enabled`, `warnBytes` 20 GiB, `criticalBytes` 50 GiB, `notifyAt`),
+  editable in that section by the host's owner: a banner for everyone connected and a
+  notification on each step up, push included. New `storage_alert` status and `features.storageAlerts`;
+  `daemon.storage.list` now reports the level with the sizes.
+
 - **Dev builds per session.** The **Dev** menu in the top bar now follows the session in view:
   **Launch dev build** runs `dev:live` in that session's worktree, and the menu then shows,
   rebuilds, restarts, opens and stops that build, with other running dev builds listed below.

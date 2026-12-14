@@ -14,7 +14,9 @@ import { ensurePrivateFile, writePrivateFileAtomicSync } from "./private-files.j
 import {
   CleanCutProviderSettingsSchema,
   CleanCutSummaryModelSchema,
+  DEFAULT_STORAGE_ALERTS,
   HostSettingsSectionSchema,
+  MutableStorageAlertsConfigSchema,
   TerminalProfileSchema,
 } from "@frogg/protocol/messages";
 import { FroggServicePortAllocationSchema } from "@frogg/protocol/frogg-config-schema";
@@ -347,6 +349,9 @@ export const PersistedConfigSchema = z
         autoArchiveAfterMerge: z.boolean().optional(),
         worktreeRetentionDays: z.number().int().min(0).max(3650).optional(),
         autoResumeOnUsageLimit: z.boolean().optional(),
+        // COMPAT(nextDowngrade): Frogg Next betas (1.6.14-beta.1 to .10) write this opt-in. This
+        // line has no usage statistics; accept and keep the key so their config still loads.
+        usageStats: z.boolean().optional(),
         // COMPAT(cleanCutSettings): the v1.6.2 switch, superseded by `cleanCut.auto`
         // in v1.6.5. `false` still turns off both automatic triggers while
         // `cleanCut.auto` leaves them unset. Remove after 2027-09-27.
@@ -368,6 +373,14 @@ export const PersistedConfigSchema = z
         hostSettings: z
           .object({
             hiddenSections: z.array(HostSettingsSectionSchema).optional(),
+          })
+          .strict()
+          .optional(),
+        // COMPAT(storageAlerts): added in v1.6.11. Thresholds for the
+        // growing-storage alert; absent means the defaults below.
+        storage: z
+          .object({
+            alerts: MutableStorageAlertsConfigSchema.partial().optional(),
           })
           .strict()
           .optional(),
@@ -498,6 +511,7 @@ const DEFAULT_PERSISTED_CONFIG = PersistedConfigSchema.parse({
     // The brand decides which host settings sections a fresh install offers;
     // the admin of this host owns the value from here on.
     hostSettings: { hiddenSections: brand.hostSettings.hiddenSections },
+    storage: { alerts: DEFAULT_STORAGE_ALERTS },
     enableTerminalAgentHooks: false,
     appendSystemPrompt: "",
     autoUpdate: {

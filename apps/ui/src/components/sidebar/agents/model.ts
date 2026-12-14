@@ -1,7 +1,9 @@
 import type { Agent } from "@/stores/session-store";
 import type { ProviderSubagentDescriptorPayload } from "@frogg/protocol/messages";
 import type { SubagentRow } from "@/subagents/select";
+import type { SidebarSubagentsDisplay } from "@/stores/sidebar-view-store";
 import { providerSubagentKey } from "@/subagents/provider-store";
+import { getAgentGroupFromLabels } from "@frogg/protocol/agent-labels";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 export interface SidebarAgentNode {
@@ -16,8 +18,26 @@ export interface SidebarAgentNode {
    */
   providerAccountId?: string | null;
   target: WorkspaceTabTarget;
+  /** Running, initializing, or waiting on a permission. Finished children are `false`. */
+  active: boolean;
+  /** Every child, finished ones included; a group's mode decides which of them render. */
+  /** The agent that launched this one, when it is a linked (detached) subagent. */
+  parentAgentId?: string | null;
+  /**
+   * Set when the parent lives in another workspace: this workspace lists the node at its top,
+   * but as a subagent, so it follows Show > Subagents rather than standing for the workspace.
+   */
+  parentElsewhere?: boolean;
+  /** `agent run --group`: siblings sharing it collapse into one row. */
+  group?: string | null;
   children: SidebarAgentNode[];
 }
+
+/**
+ * "active" (the default) lists only working children; "all" includes finished ones; "none"
+ * lists no children at all.
+ */
+export type SubagentGroupMode = SidebarSubagentsDisplay;
 
 export interface SidebarAgentHost {
   serverId: string;
@@ -53,6 +73,12 @@ export function buildSidebarAgentTrees(input: {
         },
         target: { kind: "agent", agentId: agent.id },
         providerAccountId: agent.providerAccountId,
+        active:
+          agent.status === "running" ||
+          agent.status === "initializing" ||
+          agent.pendingPermissions.length > 0,
+        parentAgentId: agent.parentAgentId ?? null,
+        group: getAgentGroupFromLabels(agent.labels),
         children: [],
       });
     }
@@ -69,6 +95,7 @@ export function buildSidebarAgentTrees(input: {
       if (parent && !ancestorId) parent.children.push(node);
       // Cross-workspace children also appear in their own workspace, matching tab visibility.
       if (!parent || ancestorId || parent.workspaceId !== node.workspaceId) {
+        if (parent && !ancestorId) node.parentElsewhere = true;
         const key = buildWorkspaceTabPersistenceKey(node);
         if (!key) continue;
         const roots = workspaces.get(key) ?? [];
@@ -83,35 +110,28 @@ export function buildSidebarAgentTrees(input: {
       hidden: input.hidden,
     });
     for (const node of nodes.values()) node.children.sort(byCreatedAt);
-    pruneWorkspaceChildren(workspaces, host);
   }
   for (const roots of workspaces.values()) roots.sort(byCreatedAt);
   return workspaces;
 }
 
-function pruneWorkspaceChildren(
-  workspaces: Map<string, SidebarAgentNode[]>,
-  host: SidebarAgentHost,
-) {
-  for (const roots of workspaces.values()) {
-    if (roots[0]?.serverId !== host.serverId) continue;
-    for (const node of roots) node.children = activeChildren(node.children, host.agents);
-  }
-}
-
-// Preserve workspace instances, and promote running descendants of idle intermediates.
-function activeChildren(
-  children: SidebarAgentNode[],
-  agents: ReadonlyMap<string, Agent>,
+/**
+ * The children a group shows in a mode. "active" hides finished children but keeps their
+ * active descendants reachable by promoting them into the group, though never through a child
+ * that lives in another workspace than `shownIn`: that child is only a link, and its subagents
+ * are listed at its home.
+ */
+export function visibleSubagents(
+  children: readonly SidebarAgentNode[],
+  mode: SubagentGroupMode,
+  shownIn?: string,
 ): SidebarAgentNode[] {
+  if (mode === "none") return [];
+  if (mode === "all") return children.slice();
   return children.flatMap((node) => {
-    const descendants = activeChildren(node.children, agents);
-    const agent = node.row.kind === "frogg" ? agents.get(node.row.id) : undefined;
-    const active =
-      node.row.status === "running" ||
-      node.row.status === "initializing" ||
-      (agent?.pendingPermissions.length ?? 0) > 0;
-    return active ? [{ ...node, children: descendants }] : descendants;
+    if (node.active) return [node];
+    if (shownIn !== undefined && node.workspaceId !== shownIn) return [];
+    return visibleSubagents(node.children, "active", shownIn);
   });
 }
 
@@ -126,18 +146,19 @@ function appendProviderChildren({
   descriptors: ReadonlyMap<string, ProviderSubagentDescriptorPayload>;
   hidden: ReadonlySet<string>;
 }) {
+  const providerNodes = new Map<string, SidebarAgentNode>();
+  const parentKeys = new Map<string, string | null>();
+  const placements: {
+    node: SidebarAgentNode;
+    agent: SidebarAgentNode;
+    parentKey: string | null;
+  }[] = [];
   for (const [key, descriptor] of descriptors) {
     const parent = nodes.get(descriptor.parentAgentId);
     const expectedKey = providerSubagentKey(host.serverId, descriptor.parentAgentId, descriptor.id);
-    if (
-      !host.providerSubagentsSupported ||
-      !parent ||
-      key !== expectedKey ||
-      hidden.has(key) ||
-      descriptor.status !== "running"
-    )
+    if (!host.providerSubagentsSupported || !parent || key !== expectedKey || hidden.has(key))
       continue;
-    parent.children.push({
+    const node: SidebarAgentNode = {
       key: `${host.serverId}\0provider\0${descriptor.parentAgentId}\0${descriptor.id}`,
       serverId: host.serverId,
       workspaceId: parent.workspaceId,
@@ -160,9 +181,30 @@ function appendProviderChildren({
       },
       // A provider subagent runs inside its parent's process, so it runs as the same account.
       providerAccountId: parent.providerAccountId,
+      active: descriptor.status === "running",
       children: [],
-    });
+    };
+    const parentKey = descriptor.parentSubagentId
+      ? providerSubagentKey(host.serverId, descriptor.parentAgentId, descriptor.parentSubagentId)
+      : null;
+    providerNodes.set(key, node);
+    parentKeys.set(key, parentKey);
+    placements.push({ node, agent: parent, parentKey });
   }
+  for (const { node, agent, parentKey } of placements) {
+    // Nest under the provider's own parent row when it is shown. An unresolved or cyclic parent
+    // degrades to the agent, so a subagent is never hidden.
+    const seen = new Set<string>();
+    let cursor = parentKey;
+    while (cursor && providerNodes.has(cursor) && !seen.has(cursor)) {
+      seen.add(cursor);
+      cursor = parentKeys.get(cursor) ?? null;
+    }
+    const providerParent =
+      parentKey && !(cursor && seen.has(cursor)) ? providerNodes.get(parentKey) : undefined;
+    (providerParent ?? agent).children.push(node);
+  }
+  for (const node of providerNodes.values()) node.children.sort(byCreatedAt);
 }
 
 function byCreatedAt(left: SidebarAgentNode, right: SidebarAgentNode): number {

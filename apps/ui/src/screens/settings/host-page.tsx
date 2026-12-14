@@ -72,7 +72,6 @@ import { withDefaultAccount } from "@/screens/settings/provider-settings-modal/a
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
 import { HostDaemonUpdateSection } from "@/screens/settings/host-daemon-update-section";
 import { HostSshDeploySection } from "@/screens/settings/host-ssh-deploy-section";
-import { HostResourcesSection } from "@/screens/settings/host-resources-section";
 import { CleanCutSection } from "@/screens/settings/clean-cut-section";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
@@ -151,7 +150,9 @@ function HostConnectionError({ serverId, host }: { serverId: string; host: HostP
     <View>
       <Text style={styles.errorText} testID="host-connection-error" accessibilityRole="alert">
         {hasRemoteSsh && !needsPairing
-          ? t("settings.host.connectionErrors.remoteSsh", { detail: connectionError })
+          ? t("settings.host.connectionErrors.remoteSsh", {
+              detail: connectionError,
+            })
           : connectionError}
       </Text>
       {needsPairing ? (
@@ -399,7 +400,13 @@ export function HostSettingsPage({
       <DaemonConflictWarning serverId={serverId} />
       <ConnectionsSection host={host} />
 
-      <HostResourcesSection serverId={serverId} />
+      {/* A build without updates has no Updates section; its other cards live here. */}
+      {brand.distribution.updateMode === "disabled" ? (
+        <>
+          {isLocalDaemon ? <LocalDaemonSection /> : null}
+          <HostSshDeploySection host={host} />
+        </>
+      ) : null}
 
       <RemoveHostSection host={host} isLocalDaemon={isLocalDaemon} onRemoved={onHostRemoved} />
     </View>
@@ -1367,21 +1374,22 @@ function PairDeviceRow({ serverId }: { serverId: string }) {
   );
 }
 
-function RemoveHostSection({
+/** Confirms and removes a host, stopping the built-in daemon first when it is the local one. */
+export function RemoveHostConfirmSheet({
   host,
   isLocalDaemon,
+  onClose,
   onRemoved,
 }: {
-  host: HostProfile;
+  host: Pick<HostProfile, "serverId" | "label">;
   isLocalDaemon: boolean;
+  onClose: () => void;
   onRemoved?: () => void;
 }) {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
   const { removeHost } = useHostMutations();
   const { updateSettings } = useDesktopSettings();
   const { data: daemonStatusData, setStatus } = useDaemonStatus();
-  const [isConfirming, setIsConfirming] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
   const daemonStatus = daemonStatusData?.status ?? null;
   const removeHostHeader = useMemo<SheetHeader>(
@@ -1393,17 +1401,10 @@ function RemoveHostSection({
     [isLocalDaemon, t],
   );
 
-  const destructiveTextStyle = useMemo(
-    () => ({ color: theme.colors.destructive }),
-    [theme.colors.destructive],
-  );
-
-  const handleOpenConfirm = useCallback(() => setIsConfirming(true), []);
   const handleCloseConfirm = useCallback(() => {
     if (isRemoving) return;
-    setIsConfirming(false);
-  }, [isRemoving]);
-  const handleCancel = useCallback(() => setIsConfirming(false), []);
+    onClose();
+  }, [isRemoving, onClose]);
   const rollbackLocalhostRemoval = useCallback(
     async (shouldRestartDaemon: boolean) => {
       await updateSettings({ daemon: { manageBuiltInDaemon: true } });
@@ -1444,7 +1445,7 @@ function RemoveHostSection({
     };
     void remove()
       .then(() => {
-        setIsConfirming(false);
+        onClose();
         onRemoved?.();
         return;
       })
@@ -1462,6 +1463,7 @@ function RemoveHostSection({
     daemonStatus,
     host.serverId,
     isLocalDaemon,
+    onClose,
     onRemoved,
     removeHost,
     rollbackLocalhostRemoval,
@@ -1469,6 +1471,64 @@ function RemoveHostSection({
     t,
     updateSettings,
   ]);
+
+  return (
+    <AdaptiveModalSheet
+      header={removeHostHeader}
+      visible
+      onClose={handleCloseConfirm}
+      testID="remove-host-confirm-modal"
+    >
+      <Text style={styles.confirmText}>
+        {isLocalDaemon
+          ? t("settings.host.daemon.remove.localConfirmMessage")
+          : t("settings.host.daemon.remove.confirmMessage", {
+              name: host.label,
+            })}
+      </Text>
+      <View style={styles.confirmActions}>
+        <Button
+          variant="secondary"
+          size="sm"
+          style={FLEX_1_STYLE}
+          onPress={handleCloseConfirm}
+          disabled={isRemoving}
+        >
+          {t("common.actions.cancel")}
+        </Button>
+        <Button
+          variant="destructive"
+          size="sm"
+          style={FLEX_1_STYLE}
+          onPress={handleConfirmRemove}
+          disabled={isRemoving}
+          testID="remove-host-confirm"
+        >
+          {t("settings.host.connections.removeAction")}
+        </Button>
+      </View>
+    </AdaptiveModalSheet>
+  );
+}
+
+function RemoveHostSection({
+  host,
+  isLocalDaemon,
+  onRemoved,
+}: {
+  host: HostProfile;
+  isLocalDaemon: boolean;
+  onRemoved?: () => void;
+}) {
+  const { t } = useTranslation();
+  const { theme } = useUnistyles();
+  const [isConfirming, setIsConfirming] = useState(false);
+  const destructiveTextStyle = useMemo(
+    () => ({ color: theme.colors.destructive }),
+    [theme.colors.destructive],
+  );
+  const handleOpenConfirm = useCallback(() => setIsConfirming(true), []);
+  const handleCloseConfirm = useCallback(() => setIsConfirming(false), []);
 
   const removeIcon = useMemo(
     () => <Trash2 size={theme.iconSize.sm} color={theme.colors.destructive} />,
@@ -1510,41 +1570,12 @@ function RemoveHostSection({
       </View>
 
       {isConfirming ? (
-        <AdaptiveModalSheet
-          header={removeHostHeader}
-          visible
+        <RemoveHostConfirmSheet
+          host={host}
+          isLocalDaemon={isLocalDaemon}
           onClose={handleCloseConfirm}
-          testID="remove-host-confirm-modal"
-        >
-          <Text style={styles.confirmText}>
-            {isLocalDaemon
-              ? t("settings.host.daemon.remove.localConfirmMessage")
-              : t("settings.host.daemon.remove.confirmMessage", {
-                  name: host.label,
-                })}
-          </Text>
-          <View style={styles.confirmActions}>
-            <Button
-              variant="secondary"
-              size="sm"
-              style={FLEX_1_STYLE}
-              onPress={handleCancel}
-              disabled={isRemoving}
-            >
-              {t("common.actions.cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              style={FLEX_1_STYLE}
-              onPress={handleConfirmRemove}
-              disabled={isRemoving}
-              testID="remove-host-confirm"
-            >
-              {t("settings.host.connections.removeAction")}
-            </Button>
-          </View>
-        </AdaptiveModalSheet>
+          onRemoved={onRemoved}
+        />
       ) : null}
     </SettingsSection>
   );

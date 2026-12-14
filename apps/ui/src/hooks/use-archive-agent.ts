@@ -8,6 +8,11 @@ import {
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSessionStore } from "@/stores/session-store";
+import {
+  archiveWorkspaceAfterLastSession,
+  findLastLiveWorkspace,
+} from "@/archive/archive-with-last-session";
+import { APP_SETTINGS_QUERY_KEY, type AppSettings } from "@/hooks/use-settings/storage";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "./agent-history-query-key";
 
 export const ARCHIVE_AGENT_PENDING_QUERY_KEY = ["archive-agent-pending"] as const;
@@ -417,7 +422,24 @@ export function useArchiveAgent() {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      return await client.archiveAgent(input.agentId);
+      // Read before the archive; the agent's own state doesn't count, only its siblings'.
+      const lastWorkspaceId =
+        queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)
+          ?.archiveWorkspaceWithLastSession === false
+          ? null
+          : findLastLiveWorkspace(input);
+      const result = await client.archiveAgent(input.agentId);
+      if (lastWorkspaceId) {
+        void archiveWorkspaceAfterLastSession({
+          client,
+          serverId: input.serverId,
+          workspaceId: lastWorkspaceId,
+          canInspect:
+            useSessionStore.getState().sessions[input.serverId]?.serverInfo?.features
+              ?.workspaceArchiveInspect === true,
+        });
+      }
+      return result;
     },
     onMutate: (input) => {
       const context: ArchiveAgentMutationContext = {

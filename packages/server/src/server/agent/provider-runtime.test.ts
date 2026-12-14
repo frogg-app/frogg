@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { createAgentProviderRuntime } from "./provider-runtime.js";
+import { createAgentProviderRuntime, watchAccountCredentials } from "./provider-runtime.js";
+import type { ProviderAccountStore } from "../provider-accounts/provider-account-store.js";
 import { OpenCodeBridge } from "./providers/opencode/bridge.js";
 import type { FroggToolCatalog } from "./tools/types.js";
 
@@ -59,3 +60,35 @@ function emptyCatalog(): FroggToolCatalog {
     },
   };
 }
+
+describe("watchAccountCredentials", () => {
+  test("calls onChange only when an account's authenticated flag flips", () => {
+    vi.useFakeTimers();
+    try {
+      let authenticated = true;
+      const store = {
+        list: () => [{ id: "claude:default", authenticated }],
+      } as unknown as Pick<ProviderAccountStore, "list">;
+      const onChange = vi.fn();
+      const stop = watchAccountCredentials(store, onChange, createTestLogger(), 1_000);
+
+      vi.advanceTimersByTime(3_000);
+      expect(onChange).not.toHaveBeenCalled();
+
+      authenticated = false;
+      vi.advanceTimersByTime(1_000);
+      expect(onChange).toHaveBeenCalledTimes(1);
+
+      authenticated = true;
+      vi.advanceTimersByTime(1_000);
+      expect(onChange).toHaveBeenCalledTimes(2);
+
+      stop();
+      authenticated = false;
+      vi.advanceTimersByTime(5_000);
+      expect(onChange).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
-import { DevDaemonService } from "./dev-daemon-service.js";
+import { DevDaemonService, devCheckoutReadiness, mountOptionsFor } from "./dev-daemon-service.js";
 
 let root: string;
 
@@ -17,7 +17,10 @@ async function makeCheckout(name: string, withModules = true): Promise<string> {
     path.join(cwd, "package.json"),
     JSON.stringify({ scripts: { "dev:live": "node preview" } }),
   );
-  if (withModules) await mkdir(path.join(cwd, "node_modules"));
+  if (withModules) {
+    await mkdir(path.join(cwd, "node_modules", "tsx"), { recursive: true });
+    await writeFile(path.join(cwd, "node_modules", "tsx", "package.json"), "{}");
+  }
   return cwd;
 }
 
@@ -45,6 +48,7 @@ function createService(
     alive?: Set<number>;
     env?: NodeJS.ProcessEnv;
     siblingWorkspaceFiles?: string[];
+    mountTable?: string;
   } = {},
 ) {
   const alive = overrides.alive ?? new Set<number>();
@@ -70,6 +74,7 @@ function createService(
     isAlive: (pid) => alive.has(pid),
     killGroup,
     startupCheckMs: 0,
+    readMountTable: () => overrides.mountTable ?? null,
   });
   return { service, spawnLauncher, killGroup, alive };
 }
@@ -90,7 +95,9 @@ describe("DevDaemonService", () => {
       }),
     ]);
 
-    expect(status.checkouts).toEqual([{ cwd: checkout, name: "frogg", branch: "feature" }]);
+    expect(status.checkouts).toEqual([
+      { cwd: checkout, name: "frogg", branch: "feature", readiness: "ready" },
+    ]);
     expect(status).toMatchObject({
       supported: true,
       running: false,
@@ -124,7 +131,9 @@ describe("DevDaemonService", () => {
 
     const status = await service.status([]);
 
-    expect(status.checkouts).toEqual([{ cwd: checkout, name: "frogg", branch: "main" }]);
+    expect(status.checkouts).toEqual([
+      { cwd: checkout, name: "frogg", branch: "main", readiness: "ready" },
+    ]);
   });
 
   test("launches dev:live without the stable daemon's own settings or ports", async () => {
@@ -201,6 +210,33 @@ describe("DevDaemonService", () => {
 
     expect(await service.start(root)).toMatch(/not a .* source checkout/);
     expect(await service.start(bare)).toMatch(/npm ci/);
+    expect(spawnLauncher).not.toHaveBeenCalled();
+  });
+
+  test("a node_modules holding only workspace links is not ready: tsx must resolve", async () => {
+    const links = await makeCheckout("links", false);
+    await mkdir(path.join(links, "node_modules", "@frogg"), { recursive: true });
+    const { service, spawnLauncher } = createService();
+
+    expect(await service.start(links)).toBe(
+      `${links} is missing its dependencies (tsx does not resolve); run npm ci there first.`,
+    );
+    const status = await service.status([workspace(links)]);
+    expect(status.checkouts[0]?.readiness).toBe("needs_deps");
+    expect(spawnLauncher).not.toHaveBeenCalled();
+  });
+
+  test("refuses a checkout on a noexec mount and suggests a worktree elsewhere", async () => {
+    const checkout = await makeCheckout("frogg");
+    const mountTable = [
+      "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sdb rw",
+      `90 22 0:50 / ${root} rw,nosuid,nodev,noexec,relatime shared:9 - 9p drvfs rw`,
+    ].join("\n");
+    const { service, spawnLauncher } = createService({ mountTable });
+
+    expect(await service.start(checkout)).toMatch(/noexec mount.*worktree on a normal filesystem/);
+    const status = await service.status([workspace(checkout)]);
+    expect(status.checkouts[0]?.readiness).toBe("noexec");
     expect(spawnLauncher).not.toHaveBeenCalled();
   });
 
@@ -321,6 +357,89 @@ describe("DevDaemonService", () => {
     ]);
   });
 
+  test("mints a pairing code on a running dev build with the launcher token", async () => {
+    const checkout = await makeCheckout("frogg");
+    await mkdir(path.join(checkout, ".dev", "live"), { recursive: true });
+    await writeFile(
+      path.join(checkout, ".dev", "live", "control.json"),
+      JSON.stringify({
+        url: "http://launcher.test",
+        token: "launcher-token",
+        pid: 55,
+        daemonPort: 9899,
+      }),
+    );
+    const calls: { url: string; method?: string; auth: unknown }[] = [];
+    const service = new DevDaemonService({
+      logger: createTestLogger(),
+      platform: "linux",
+      env: {},
+      isAlive: (pid) => pid === 55,
+      fetchImpl: (async (url: string, init?: RequestInit) => {
+        calls.push({
+          url,
+          method: init?.method,
+          auth: (init?.headers as Record<string, string> | undefined)?.authorization,
+        });
+        if (url.startsWith("http://launcher.test")) return new Response("", { status: 500 });
+        return Response.json({
+          code: "ABCD-2345",
+          fingerprint: "fp",
+          serverId: "srv_dev",
+          role: "owner",
+        });
+      }) as typeof fetch,
+    });
+
+    // Not yet seen: no checkout is known to have a launcher.
+    expect(await service.createPairingCode()).toMatchObject({ error: expect.any(String) });
+    await service.status([workspace(checkout)]);
+    calls.length = 0;
+    expect(await service.createPairingCode()).toEqual({
+      pairing: { code: "ABCD-2345", fingerprint: "fp", serverId: "srv_dev", role: "owner" },
+    });
+    expect(calls).toEqual([
+      {
+        url: "http://127.0.0.1:9899/api/dev/pairing-code",
+        method: "POST",
+        auth: "Bearer launcher-token",
+      },
+    ]);
+  });
+
+  test("reports the dev daemon's refusal and refuses on the dev daemon itself", async () => {
+    const checkout = await makeCheckout("frogg");
+    const { service } = createService({ alive: new Set([4242]) });
+    await service.start(checkout);
+    await mkdir(path.join(checkout, ".dev", "live"), { recursive: true });
+    await writeFile(
+      path.join(checkout, ".dev", "live", "control.json"),
+      JSON.stringify({ url: "http://launcher.test", token: "t", pid: 4242, daemonPort: 9899 }),
+    );
+    const refusing = new DevDaemonService({
+      logger: createTestLogger(),
+      platform: "linux",
+      env: {},
+      isAlive: (pid) => pid === 4242,
+      fetchImpl: (async () =>
+        Response.json({ error: "Unauthorized" }, { status: 401 })) as typeof fetch,
+    });
+    expect(await refusing.createPairingCode(checkout)).toEqual({ error: "Unauthorized" });
+
+    const self = new DevDaemonService({
+      logger: createTestLogger(),
+      platform: "linux",
+      env: { FROGG_DEV_CONTROL_FILE: path.join(checkout, ".dev", "live", "control.json") },
+      isAlive: () => true,
+      fetchImpl: (async () => {
+        throw new Error("should not be called");
+      }) as typeof fetch,
+    });
+    expect(await self.createPairingCode()).toMatchObject({
+      error: expect.stringMatching(/dev build itself/),
+    });
+  });
+
   test("stop clears a launcher that already exited", async () => {
     const checkout = await makeCheckout("frogg");
     const { service, alive } = createService();
@@ -329,5 +448,36 @@ describe("DevDaemonService", () => {
 
     expect(await service.stop(checkout)).toBeNull();
     expect((await service.status([workspace(checkout)])).running).toBe(false);
+  });
+});
+
+describe("devCheckoutReadiness", () => {
+  const mountinfo = [
+    "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sdb rw",
+    "90 22 0:50 / /mnt/projects rw,noexec,relatime - 9p drvfs rw",
+    "91 22 0:51 / /mnt/my\\040share rw,noexec - 9p drvfs rw",
+    "92 90 0:52 / /mnt/projects/exec rw,relatime - ext4 /dev/sdc rw",
+  ].join("\n");
+
+  test("reads the longest containing mount from mountinfo", () => {
+    expect(mountOptionsFor(mountinfo, "/mnt/projects/acme")).toContain("noexec");
+    expect(mountOptionsFor(mountinfo, "/mnt/projectsX")).not.toContain("noexec");
+    expect(mountOptionsFor(mountinfo, "/mnt/projects/exec/x")).not.toContain("noexec");
+    expect(mountOptionsFor(mountinfo, "/mnt/my share/x")).toContain("noexec");
+    expect(mountOptionsFor(mountinfo, "/tmp/AI/x")).toEqual(["rw", "relatime"]);
+  });
+
+  test("also reads the /proc/mounts layout", () => {
+    const mounts = "/dev/sdb / ext4 rw,relatime 0 0\ndrvfs /mnt/c 9p rw,noexec 0 0\n";
+    expect(mountOptionsFor(mounts, "/mnt/c/src")).toContain("noexec");
+    expect(mountOptionsFor(mounts, "/home/me")).not.toContain("noexec");
+  });
+
+  test("skips the mount check off Linux", () => {
+    const table = () => "drvfs / 9p rw,noexec 0 0";
+    expect(devCheckoutReadiness(root, { platform: "darwin", readMountTable: table })).toBe(
+      "needs_deps",
+    );
+    expect(devCheckoutReadiness(root, { platform: "linux", readMountTable: table })).toBe("noexec");
   });
 });

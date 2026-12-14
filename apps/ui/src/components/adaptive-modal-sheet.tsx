@@ -60,6 +60,11 @@ export interface SheetHeaderBack {
 
 export interface SheetHeader {
   title: string;
+  /**
+   * Lines the title may wrap to before it is cut off; 1 by default. A title that names
+   * something the user wrote (a confirmation's "Delete "…"?") needs room for the whole name.
+   */
+  titleLines?: number;
   subtitle?: ReactNode;
   back?: SheetHeaderBack;
   leading?: ReactNode;
@@ -176,6 +181,9 @@ const styles = StyleSheet.create((theme) => ({
   desktopScroll: {
     flexShrink: 1,
     minHeight: 0,
+    // Keep the scrollbar's space reserved, so content that grows past the
+    // card's height does not narrow and reflow everything when it appears.
+    ...(Platform.OS === "web" ? ({ scrollbarGutter: "stable" } as object) : {}),
   },
   // The sheet's content inset — one definition for every presentation, always
   // applied through <SheetContent />.
@@ -330,7 +338,7 @@ export function SheetHeaderView({
         ) : null}
         {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
         <View style={styles.headerTitleGroup}>
-          <Text style={titleStyle} numberOfLines={1}>
+          <Text style={titleStyle} numberOfLines={header.titleLines ?? 1}>
             {header.title}
           </Text>
           {header.subtitle}

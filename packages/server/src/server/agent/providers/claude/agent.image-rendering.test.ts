@@ -22,7 +22,10 @@ async function createSession(): Promise<ClaudeImageTestSession> {
     logger: createTestLogger(),
     resolveBinary: async () => "/test/claude/bin",
   });
-  const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+  const session = await client.createSession({
+    provider: "claude",
+    cwd: process.cwd(),
+  });
   return session as unknown as ClaudeImageTestSession;
 }
 
@@ -115,7 +118,11 @@ function erroredImageToolResultUserMessage(): SDKMessage {
 function multiImageToolResultUserMessage(): SDKMessage {
   const imageBlock = {
     type: "image",
-    source: { type: "base64", media_type: "image/png", data: ONE_BY_ONE_PNG_BASE64 },
+    source: {
+      type: "base64",
+      media_type: "image/png",
+      data: ONE_BY_ONE_PNG_BASE64,
+    },
   };
   return {
     type: "user",

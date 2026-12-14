@@ -7,6 +7,7 @@ import {
 } from "./terminal.js";
 import { captureTerminalLines, type CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { randomBytes, randomUUID } from "node:crypto";
+import { withBrandEnvAliases } from "../server/frogg-env.js";
 import { resolve, sep } from "node:path";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
 import type { TerminalActivity, TerminalActivityState } from "@frogg/protocol/terminal-activity";
@@ -335,11 +336,11 @@ export function createTerminalManager(
         options.activityUrl === undefined
           ? (managerOptions.getTerminalActivityUrl?.() ?? null)
           : options.activityUrl;
-      const activityEnv = {
+      const activityEnv: Record<string, string> = withBrandEnvAliases({
         FROGG_TERMINAL_ID: terminalId,
         FROGG_ACTIVITY_TOKEN: activityToken,
         ...(terminalActivityUrl ? { FROGG_TERMINAL_ACTIVITY_URL: terminalActivityUrl } : {}),
-      };
+      });
       terminalActivityTokenById.set(terminalId, activityToken);
       let session: TerminalSession;
       try {

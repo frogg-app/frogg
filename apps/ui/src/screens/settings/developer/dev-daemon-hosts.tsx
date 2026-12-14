@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { brand } from "@frogg/branding";
 import type { DaemonDevDaemonStatusPayload } from "@frogg/client";
 import type { DaemonDevBuild, DaemonDevDaemonCheckout } from "@frogg/protocol/messages";
 import { devBuildsOf } from "@/components/dev-builds/use-dev-builds";
@@ -206,6 +207,8 @@ function CheckoutRow({
     () => (active ? onStop(checkout.cwd) : onLaunch(checkout.cwd)),
     [active, checkout.cwd, onLaunch, onStop],
   );
+  // Older daemons send no readiness; let them try and report their own error.
+  const blocked = !active && checkout.readiness !== undefined && checkout.readiness !== "ready";
   return (
     <View style={styles.checkout}>
       <View style={styles.flex}>
@@ -222,16 +225,34 @@ function CheckoutRow({
               : t("settings.developer.devDaemon.starting")}
           </Text>
         ) : null}
+        {checkout.readiness === "needs_deps" ? (
+          <Text style={settingsStyles.rowError}>{t("settings.developer.devDaemon.needsDeps")}</Text>
+        ) : null}
+        {checkout.readiness === "noexec" ? (
+          <Text style={settingsStyles.rowError}>
+            {t("settings.developer.devDaemon.noexec", {
+              worktrees: `~/${brand.homeDir}/worktrees`,
+            })}
+          </Text>
+        ) : null}
       </View>
-      {webUrl ? (
-        <OpenWebUiButton url={webUrl} testID={`developer-dev-daemon-open-${checkout.cwd}`} />
+      {webUrl && build?.daemonPort ? (
+        <OpenWebUiButton
+          url={webUrl}
+          host={host}
+          daemonPort={build.daemonPort}
+          anchorIsTarget={isSelf}
+          viaDevDaemonAnchor
+          devBuildCwd={checkout.cwd}
+          testID={`developer-dev-daemon-open-${checkout.cwd}`}
+        />
       ) : null}
       {isSelf ? null : (
         <Button
           variant={active ? "outline" : "default"}
           size="sm"
           loading={busy}
-          disabled={disabled}
+          disabled={disabled || blocked}
           onPress={handlePress}
           testID={`developer-dev-daemon-${active ? "stop" : "launch"}-${checkout.cwd}`}
         >

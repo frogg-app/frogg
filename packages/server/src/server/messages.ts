@@ -35,5 +35,16 @@ export function serializeAgentStreamEvent(event: AgentStreamEvent): AgentStreamE
     });
   }
 
+  if (event.type === "session_notice") {
+    // COMPAT(sessionNotices): the structured notice reaches capable clients on the agent
+    // snapshot; this live assistant_message is the fallback for clients without the
+    // session_notices capability (session.ts drops it for capable ones).
+    return validateStreamEventPayload({
+      type: "timeline",
+      provider: event.provider,
+      item: { type: "assistant_message", text: event.legacyText },
+    });
+  }
+
   return validateStreamEventPayload(event);
 }

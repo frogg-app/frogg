@@ -6,6 +6,8 @@ import { RefreshCw } from "lucide-react-native";
 import type { HostProfile } from "@/types/host-connection";
 import { useHostMutations, useHosts } from "@/runtime/host-runtime";
 import { useNetworkScan } from "@/network-scan/use-network-scan";
+import { useLocalDaemon } from "@/network-scan/use-local-daemon";
+import { isNetworkScanEnabled } from "@/network-scan/discovery";
 import type { DiscoveredServer } from "@/network-scan/types";
 import { resolveDiscoveredConnectionAction } from "@/network-scan/connection-action";
 import { Button } from "@/components/ui/button";
@@ -15,7 +17,9 @@ import { useDirectConnectionErrorLabels } from "./use-direct-connection-error-la
 import type { Theme } from "@/styles/theme";
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);
-const mutedSpinnerMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const mutedSpinnerMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
 
 export interface NetworkServerConnectedResult {
   profile: HostProfile;
@@ -30,6 +34,10 @@ export interface NetworkServersListProps {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  stack: {
+    marginTop: theme.spacing[4],
+    gap: theme.spacing[6],
+  },
   section: {
     gap: theme.spacing[3],
   },
@@ -101,7 +109,26 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-function describeServer(server: DiscoveredServer): { title: string; subtext: string } {
+const HINT_TEST_ID = {
+  upgrade: "upgrade",
+  blocked: "origin",
+  pair: "pairing",
+} as const;
+const HINT_KEY = {
+  upgrade: "pairing.networkScan.upgradeHint",
+  blocked: "pairing.networkScan.originBlockedHint",
+  pair: "pairing.networkScan.pairingHint",
+} as const;
+const BADGE_KEY = {
+  upgrade: "pairing.networkScan.needsUpgrade",
+  blocked: "pairing.networkScan.originBlocked",
+  pair: "pairing.networkScan.needsPairing",
+} as const;
+
+function describeServer(server: DiscoveredServer): {
+  title: string;
+  subtext: string;
+} {
   const details = [server.endpoint];
   if (server.version) details.push(`v${server.version}`);
   return {
@@ -176,21 +203,13 @@ function NetworkServerRow({
           </Text>
           <Text
             style={styles.rowHint}
-            testID={`network-server-${server.endpoint}-${connectionAction === "pair" ? "pairing" : "upgrade"}-hint`}
+            testID={`network-server-${server.endpoint}-${HINT_TEST_ID[connectionAction]}-hint`}
           >
-            {connectionAction === "upgrade"
-              ? t("pairing.networkScan.upgradeHint", { version: server.version })
-              : t("pairing.networkScan.pairingHint")}
+            {t(HINT_KEY[connectionAction], { version: server.version })}
           </Text>
         </View>
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>
-            {t(
-              connectionAction === "upgrade"
-                ? "pairing.networkScan.needsUpgrade"
-                : "pairing.networkScan.needsPairing",
-            )}
-          </Text>
+          <Text style={styles.badgeText}>{t(BADGE_KEY[connectionAction])}</Text>
         </View>
       </View>
     );
@@ -214,13 +233,36 @@ function NetworkServerRow({
   );
 }
 
-/** "Servers on your network": Frogg daemons found by sweeping the local subnets. */
-export function NetworkServersList({ onConnected, testID }: NetworkServersListProps) {
+/** A daemon running on this machine, found without touching the network. */
+function LocalDaemonSection({
+  server,
+  onConnected,
+}: {
+  server: DiscoveredServer;
+  onConnected: (result: NetworkServerConnectedResult) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.section} testID="local-daemon">
+      <View style={styles.header}>
+        <Text style={styles.title}>{t("pairing.localDaemon.title")}</Text>
+      </View>
+      <NetworkServerRow server={server} onConnected={onConnected} />
+    </View>
+  );
+}
+
+/** "Servers on your network": daemons found by sweeping the local subnets. */
+function NetworkScanSection({
+  onConnected,
+}: {
+  onConnected: (result: NetworkServerConnectedResult) => void;
+}) {
   const { t } = useTranslation();
   const scan = useNetworkScan();
 
   return (
-    <View style={styles.section} testID={testID ?? "network-servers"}>
+    <View style={styles.section} testID="network-scan">
       <View style={styles.header}>
         <Text style={styles.title}>{t("pairing.networkScan.title")}</Text>
         {scan.status === "scanning" ? (
@@ -251,6 +293,28 @@ export function NetworkServersList({ onConnected, testID }: NetworkServersListPr
       {scan.status === "failed" ? (
         <Text style={styles.rowError}>{t("pairing.networkScan.failed")}</Text>
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * Daemons this device can offer to connect to without being told an address:
+ * one running on this machine, and — unless the brand turned local-network
+ * scanning off at build time — those found on the local subnets. With scanning
+ * off nothing is scanned and nothing invites the user to scan; the whole block
+ * disappears when there is also no local daemon.
+ */
+export function NetworkServersList({ onConnected, testID }: NetworkServersListProps) {
+  // Nothing is said while the local check runs, and nothing is said when there
+  // is no local daemon: an absent daemon is the ordinary case, not a failure.
+  const local = useLocalDaemon();
+  const localServer = local.status === "found" ? local.server : null;
+  if (!localServer && !isNetworkScanEnabled) return null;
+
+  return (
+    <View style={styles.stack} testID={testID ?? "network-servers"}>
+      {localServer ? <LocalDaemonSection server={localServer} onConnected={onConnected} /> : null}
+      {isNetworkScanEnabled ? <NetworkScanSection onConnected={onConnected} /> : null}
     </View>
   );
 }

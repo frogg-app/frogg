@@ -1,0 +1,2 @@
+# Every /open/<path> deep link is served by the /open page, which forwards to frogg://<path>.
+/open/* /open/ 200

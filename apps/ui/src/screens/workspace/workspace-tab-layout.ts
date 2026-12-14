@@ -1,3 +1,8 @@
+// Tab strip geometry shared by the row's styles and the reveal offset: the strip's content padding,
+// and the space between chips (each chip's slot carries half of it on either side).
+export const WORKSPACE_TAB_ROW_PADDING_HORIZONTAL = 4;
+export const WORKSPACE_TAB_CHIP_GAP = 4;
+
 export type WorkspaceTabCloseButtonPolicy = "all";
 
 export interface WorkspaceTabLayoutMetrics {
@@ -105,4 +110,83 @@ export function computeWorkspaceTabLayout(
     closeButtonPolicy: "all",
     requiresHorizontalScrollFallback,
   };
+}
+
+export interface WorkspaceTabRevealInput {
+  itemWidths: number[];
+  index: number;
+  // Room to keep between the chip and the viewport edge, so it does not sit under the edge fade.
+  edgeMargin: number;
+  scrollOffset: number;
+  viewportWidth: number;
+}
+
+// The scroll offset that brings tab `index` fully into view, clear of the edge fades, with the least
+// movement; clamped to the scrollable range so the first and last tabs scroll to the very ends. Null
+// when the tab is already in view.
+export function computeWorkspaceTabRevealOffset(input: WorkspaceTabRevealInput): number | null {
+  if (input.index < 0 || input.index >= input.itemWidths.length || input.viewportWidth <= 0) {
+    return null;
+  }
+  let slotStart = WORKSPACE_TAB_ROW_PADDING_HORIZONTAL;
+  for (let i = 0; i < input.index; i += 1) {
+    slotStart += input.itemWidths[i] + WORKSPACE_TAB_CHIP_GAP;
+  }
+  const chipStart = slotStart + WORKSPACE_TAB_CHIP_GAP / 2;
+  const chipEnd = chipStart + input.itemWidths[input.index];
+  const contentWidth =
+    WORKSPACE_TAB_ROW_PADDING_HORIZONTAL * 2 +
+    input.itemWidths.reduce((total, width) => total + width + WORKSPACE_TAB_CHIP_GAP, 0);
+  const maxOffset = Math.max(0, contentWidth - input.viewportWidth);
+
+  let target: number;
+  if (chipStart - input.edgeMargin < input.scrollOffset) {
+    target = chipStart - input.edgeMargin;
+  } else if (chipEnd + input.edgeMargin > input.scrollOffset + input.viewportWidth) {
+    target = chipEnd + input.edgeMargin - input.viewportWidth;
+  } else {
+    return null;
+  }
+  target = clamp(target, 0, maxOffset);
+  return Math.abs(target - input.scrollOffset) < 1 ? null : target;
+}
+
+export interface WorkspaceTabRevealState {
+  activeTabKey: string | null;
+  overflowing: boolean;
+  tabCount: number;
+  viewportWidth: number;
+}
+
+export interface WorkspaceTabRevealDecision {
+  reveal: boolean;
+  animated: boolean;
+}
+
+// Whether a change to the strip should bring the active tab into view. Selecting or opening a tab,
+// or the strip starting to overflow, reveals it, animated once a reveal has already happened (the
+// first one, on mount or a workspace switch, jumps). The strip getting narrower (the new-tab button
+// leaving it, a narrower window or pane) corrects without animation; getting wider, or a label
+// changing, leaves a strip the user scrolled alone.
+export function decideWorkspaceTabReveal(
+  previous: WorkspaceTabRevealState | null,
+  next: WorkspaceTabRevealState,
+  hasRevealed: boolean,
+): WorkspaceTabRevealDecision {
+  if (!next.overflowing || next.activeTabKey === null || next.viewportWidth <= 0) {
+    return { reveal: false, animated: false };
+  }
+  if (
+    previous === null ||
+    !previous.overflowing ||
+    previous.activeTabKey !== next.activeTabKey ||
+    previous.tabCount !== next.tabCount ||
+    previous.viewportWidth <= 0
+  ) {
+    return { reveal: true, animated: hasRevealed };
+  }
+  if (next.viewportWidth < previous.viewportWidth) {
+    return { reveal: true, animated: false };
+  }
+  return { reveal: false, animated: false };
 }

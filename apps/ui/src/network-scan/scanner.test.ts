@@ -12,6 +12,7 @@ function server(overrides: Partial<DiscoveredServer> & { ip: string }): Discover
     serverId: null,
     source: "health",
     pairingRequired: null,
+    originAllowed: null,
     ...overrides,
   };
 }
@@ -39,8 +40,16 @@ describe("mergeScanResults", () => {
   });
 
   it("fills a hostname learned later (reverse DNS) without dropping other fields", () => {
-    const identity = server({ ip: "10.0.0.2", source: "identity", version: "1.0.0" });
-    const named = server({ ip: "10.0.0.2", source: "identity", hostname: "frogbox.lan" });
+    const identity = server({
+      ip: "10.0.0.2",
+      source: "identity",
+      version: "1.0.0",
+    });
+    const named = server({
+      ip: "10.0.0.2",
+      source: "identity",
+      hostname: "frogbox.lan",
+    });
     expect(mergeScanResults([identity], [named])[0]).toMatchObject({
       hostname: "frogbox.lan",
       version: "1.0.0",
@@ -79,7 +88,10 @@ describe("scanNetwork", () => {
     const controller = new AbortController();
     let probes = 0;
     const found = await scanNetwork({
-      targets: Array.from({ length: 50 }, (_, i) => ({ ip: `10.0.0.${i + 1}`, port: 9999 })),
+      targets: Array.from({ length: 50 }, (_, i) => ({
+        ip: `10.0.0.${i + 1}`,
+        port: 9999,
+      })),
       concurrency: 2,
       signal: controller.signal,
       probe: async () => {
@@ -121,6 +133,7 @@ describe("probeDaemon", () => {
       serverId: "srv_1",
       source: "identity",
       pairingRequired: null,
+      originAllowed: null,
     });
   });
 
@@ -138,7 +151,10 @@ describe("probeDaemon", () => {
           }),
       },
     );
-    expect(found).toMatchObject({ serverId: "srv_unclaimed", pairingRequired: true });
+    expect(found).toMatchObject({
+      serverId: "srv_unclaimed",
+      pairingRequired: true,
+    });
   });
 
   it("falls back to /api/health on older daemons", async () => {
@@ -151,7 +167,11 @@ describe("probeDaemon", () => {
             : jsonResponse(200, { status: "ok", timestamp: "now" }),
       },
     );
-    expect(found).toMatchObject({ endpoint: "10.0.0.3:9999", hostname: null, source: "health" });
+    expect(found).toMatchObject({
+      endpoint: "10.0.0.3:9999",
+      hostname: null,
+      source: "health",
+    });
   });
 
   it("prefers the desktop shell's probe over fetch and reports its errors", async () => {
@@ -168,14 +188,22 @@ describe("probeDaemon", () => {
           shellCalls.push(url);
           return {
             status: 200,
-            body: { product: "frogg", serverId: "srv_9", hostname: "frogg-dev" },
+            body: {
+              product: "frogg",
+              serverId: "srv_9",
+              hostname: "frogg-dev",
+            },
           };
         },
       },
     );
     expect(shellCalls).toEqual(["http://192.168.1.17:9999/api/identity"]);
     expect(fetchCalls).toBe(0);
-    expect(found).toMatchObject({ serverId: "srv_9", hostname: "frogg-dev", source: "identity" });
+    expect(found).toMatchObject({
+      serverId: "srv_9",
+      hostname: "frogg-dev",
+      source: "identity",
+    });
 
     const errors: string[] = [];
     expect(
@@ -247,9 +275,14 @@ describe("probeDaemon", () => {
       version: "1.2.3",
       product: null,
       pairingRequired: null,
+      originAllowed: null,
     });
     expect(
-      parseDaemonIdentity({ serverId: "srv", product: "frogg", pairingRequired: true }),
+      parseDaemonIdentity({
+        serverId: "srv",
+        product: "frogg",
+        pairingRequired: true,
+      }),
     ).toMatchObject({ serverId: "srv", pairingRequired: true });
     expect(parseDaemonIdentity({})).toBeNull();
     expect(parseDaemonIdentity("nope")).toBeNull();

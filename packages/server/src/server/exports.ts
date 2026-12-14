@@ -123,6 +123,25 @@ export {
   packPlugin,
   readPluginManifest,
   serializePluginIndex,
+  writePluginIndexFiles,
   signPluginIndexFile,
   verifyPluginIndexFile,
 } from "./plugins/tooling.js";
+export {
+  ChannelMigrationError,
+  claimHomes,
+  executeMigration,
+  MIGRATION_PLAN_FORMAT,
+  prepareMigration,
+  readHomeSnapshot,
+  recoverMigration,
+  resolveMigrationHomes,
+  type MigrationPlan,
+  type MigrationProgress,
+  type MigrationResult,
+  type MigrationSelection,
+  type PlanUnit,
+  type PreparedMigration,
+} from "./channel-migration/index.js";
+export { resolveDaemonVersion } from "./daemon-version.js";
+export { isLockOwnerAlive, type LockOwner } from "./process-identity.js";

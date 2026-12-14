@@ -35,22 +35,36 @@ other session.
 
 ## Add a project
 
-- App: **Add project** in the sidebar, then choose a folder on the daemon host.
-  **Choose project folder** and **New directory** open the same folder browser:
-  - The path bar shows clickable breadcrumbs. Click the pencil, the empty part of the bar, or
-    press Ctrl/Cmd+L to type or paste a path, then press Enter.
-  - Folders are listed before files; files are shown dimmed for context and can't be chosen.
-  - With a mouse, click selects a folder and double-click opens it. On touch, tap opens it.
-  - Keyboard: type to filter the current folder, arrow keys to move, Enter to open,
-    Backspace (with an empty filter) or Alt+Up to go up, Esc to clear the filter or go back.
-    Typing a path such as `~/src` into the filter offers **Go to** that path.
-  - **Select this folder** (Ctrl/Cmd+Enter) adds the folder you are in. For **New directory**,
-    enter a name and choose **Create here**.
-  Folders whose names start with `.` are hidden by default, following **Settings > General > Show hidden folders**. The eye button (or Ctrl/Cmd+Shift+.) toggles them for the current browser, and you can always type a path such as `~/.config` to open one directly.
+- App: **Add project** in the sidebar, then choose a host and how to add the project:
+  - **Local directory** opens a directory browser on the daemon host, laid out like a desktop
+    file manager. The toolbar has an Up button, clickable breadcrumbs for every folder in the
+    path (the pencil, or Ctrl+L, switches to typing or pasting a path), a search field that
+    filters the folders shown, and **New folder**. The sidebar lists **Places** (Home, the
+    brand's projects folder, and the filesystem root) and **Project locations**, the folders
+    that hold your existing projects. Click a folder to select it and double-click to open it.
+    Right-click a folder for **Open**, **Use this directory** and **New folder**, or empty space
+    for **New folder** and **Use this directory**. **New folder** creates a folder in the
+    current directory and steps into it. **Use this directory** adds the selected folder, or
+    the folder being shown when none is selected, as a project.
+  - **Clone repository** searches your GitHub repositories, or takes a URL or `owner/repo`, then
+    opens the same browser to choose where to clone; **Clone here** clones into the selected
+    folder, or the one being shown. The next clone starts where the last one went.
+  - **Import project and conversations**; see below.
+  - On the desktop app's own host, **System folder picker** uses the operating system's dialog.
+
+  In the browser, the arrow keys move the selection and Enter opens the selected folder, or uses
+  the shown directory when nothing is selected; Ctrl+Enter (Cmd+Enter on macOS) always uses it,
+  and Backspace in an empty filter goes up a level. Folders whose names start with `.` are
+  hidden from the list. Turn on **Settings → General → Show hidden folders** to list them, or
+  type a path such as `~/.config` to open one directly.
+
 - CLI: `frogg project create /path/to/repo`.
 
 Starting an agent, session, terminal or script in a directory does not register it as a
 project. Add the directory first, then choose its project or session.
+
+Adding a project does not open a new session: the project appears in the sidebar under its own
+header with **No sessions yet**, and you start its first session when you are ready.
 
 Import existing Claude Code or Codex sessions with **Import conversation** on the home screen.
 To bring in a whole project with its conversations, from the daemon host or from your
@@ -184,6 +198,21 @@ The display menu at the top of the sidebar controls how sessions are arranged.
 Grouping and sort are saved on the device. The sidebar starts on **Recent activity**, including
 after updating from a version without sorting; your saved drag order is kept for **Manual**.
 
+### Rail
+
+On desktop and web a narrow rail runs down the left edge. Hover it, or tab into it, to see its
+labels; the pin at the bottom keeps it open. It holds **Projects**, **Sessions**, **Search**,
+the open session's **Files**, **Source control**, **PRs & CI** and **Tasks**, then **Hosts**,
+**Usage**, **Storage**, **Plugins**, **Companion** (when turned on) and **Settings**. Phones have
+no rail.
+
+### Project headers
+
+Each project has a header with a letter avatar in the project's own colour, its session count, and a **+** menu with **New session**,
+**Scripts and settings** and, where the host supports them, **To-dos**. A project with no
+sessions stays listed with **No sessions yet**; click it to start one. A collapsed project shows
+a dot when one of its sessions needs a look.
+
 ## Hide projects and sessions
 
 Several people can share one daemon, so each device can hide the projects and sessions it is
@@ -209,6 +238,30 @@ else.
   scoped to that one project on its own host: the header names the project, the host
   filter is not shown because the view is already tied to one host, and search still
   works within the scope.
+- Archiving a workspace's last open session archives the workspace too, so it does not stay
+  behind empty. The workspace is kept when removing its folder would lose work. Turn this off
+  in **Settings › General › Archive the workspace with its last session**.
+- **Archived chats** in the History header opens **Archive › Chats**: browse and full-text
+  search archived chats without unarchiving them. Opening one shows its prompts and replies
+  read-only. The host keeps this transcript when a session is archived, so chats archived
+  before the host was updated do not appear. Needs a daemon with `archivedChats`.
+
+## Delete sessions and projects
+
+**Delete** in a session's menu permanently deletes its conversations, including each
+provider's copy, and attached files nothing else uses. The dialog lists worktrees to remove
+or keep and, optionally, branches to delete with how many commits only they hold. If a
+provider cannot delete conversations, archive the session instead.
+
+**Delete project** removes every session in it, imported conversations and the project
+record. Worktrees with work that exists nowhere else are flagged; branches are kept. The CLI
+equivalents are `frogg project delete` and `frogg agent delete --cwd`.
+
+## Read and unread
+
+Sessions waiting for review are marked read once they stay in view for the read delay, 5 seconds by default
+(Settings, **Mark sessions as read** and **Read delay**). Choose **Manually** to mark them
+yourself with **Mark as read** and **Mark as unread** in the session menu.
 
 ## Session IDs and quick actions
 
@@ -216,6 +269,7 @@ else.
   itself, so every surface shows the same value. Session IDs are case-insensitive and avoid
   look-alike letters. Use **Copy session ID** in a session's menu, or copy it from the hover
   card. Subagents have their own session IDs, which you can copy from their rows.
+- **Copy workspace ID** copies the `w_…` id the `frogg workspace` commands accept.
 - **Copy branch name** appears only for sessions that are on a git branch.
 - Hold <kbd>Ctrl</kbd> to turn the menu button on the selected and hovered
   sessions into icon buttons: rename, pin to top, labels, copy session ID, hide and archive. They

@@ -1717,3 +1717,25 @@ describe("ProviderSnapshotManager cwd routing", () => {
     }
   });
 });
+
+describe("isProviderHidden", () => {
+  const make = (providerOverrides: Record<string, { hidden?: boolean; enabled?: boolean }>) =>
+    new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides,
+    } as ConstructorParameters<typeof ProviderSnapshotManager>[0]);
+
+  test("hides only when hidden and not explicitly enabled", () => {
+    const manager = make({
+      codex: { hidden: true, enabled: false },
+      copilot: { hidden: true },
+      pi: { hidden: true, enabled: true },
+      omp: { enabled: false },
+    });
+    expect(manager.isProviderHidden("codex")).toBe(true);
+    expect(manager.isProviderHidden("copilot")).toBe(true);
+    expect(manager.isProviderHidden("pi")).toBe(false);
+    expect(manager.isProviderHidden("omp")).toBe(false);
+    expect(manager.isProviderHidden("claude")).toBe(false);
+  });
+});

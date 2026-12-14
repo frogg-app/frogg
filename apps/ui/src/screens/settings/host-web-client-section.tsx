@@ -21,7 +21,11 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
-import { openExternalUrl } from "@/utils/open-external-url";
+import {
+  openPairedWebUrl,
+  type WebUiPairingTarget,
+} from "@/screens/settings/developer/open-web-ui-button";
+import { hostDirectTcpPort } from "@/screens/settings/developer/paired-web-url";
 
 function interfaceDescription(name: string, t: (key: string) => string): string {
   if (name === "loopback") return t("settings.host.webClient.loopback");
@@ -165,7 +169,15 @@ function WebClientCard({ serverId }: { serverId: string }) {
     () => (selected ? { label: selected.label, description: selected.description } : null),
     [selected],
   );
-  const handleOpen = useCallback(() => void openExternalUrl(url), [url]);
+  // The web client is this daemon's own, so the app's session here can pair the browser with it.
+  const pairing = useMemo<WebUiPairingTarget | null>(() => {
+    const host = hosts.find((candidate) => candidate.serverId === serverId);
+    const daemonPort = host ? hostDirectTcpPort(host) : null;
+    return host && daemonPort ? { host, daemonPort, anchorIsTarget: true } : null;
+  }, [hosts, serverId]);
+  const handleOpen = useCallback(() => {
+    if (url) void openPairedWebUrl(url, pairing);
+  }, [pairing, url]);
 
   if (loadError) {
     return (

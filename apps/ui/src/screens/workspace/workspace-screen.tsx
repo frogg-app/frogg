@@ -1,4 +1,8 @@
 import { i18n } from "@/localisation/i18next";
+import {
+  deleteWorkspaceWithConfirmation,
+  useWorkspaceDeleteSupported,
+} from "@/workspace/use-workspace-delete";
 import { describeHostConnectionError } from "@/runtime/host-connection-error";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { JsonValue } from "@frogg/protocol/agent-types";
@@ -3589,8 +3593,6 @@ function WorkspaceScreenContent({
           const tabId = openPreferredWorkspacePreview({
             isCompact: isMobile,
             workspaceKey: persistenceKey,
-            serverId: normalizedServerId,
-            workspaceId: normalizedWorkspaceId,
             explorerSidebarPaneId,
             lastMainPaneId,
             target,
@@ -3793,6 +3795,21 @@ function WorkspaceScreenContent({
 
   const containerStyle = [styles.container, styles.containerWorkspaceBackground];
 
+  // COMPAT(workspaceDelete): an archived workspace can be deleted from its screen.
+  const canDeleteWorkspaces = useWorkspaceDeleteSupported(normalizedServerId);
+  const handleDeleteArchivedWorkspace = useCallback(
+    (workspaceName: string) => {
+      void deleteWorkspaceWithConfirmation({
+        serverId: normalizedServerId,
+        workspaceId: normalizedWorkspaceId,
+        isActive: true,
+        toast,
+        archivedName: workspaceName,
+      });
+    },
+    [normalizedServerId, normalizedWorkspaceId, toast],
+  );
+
   const workspaceScreenGate = renderWorkspaceRouteGate({
     state: workspaceRouteState,
     actions: {
@@ -3801,6 +3818,7 @@ function WorkspaceScreenContent({
       onDismissMissingWorkspace: handleDismissMissingWorkspace,
       onRecoverWorkspace: workspaceRecovery.restore,
       onRetryRecoveryInspection: workspaceRecovery.retryInspection,
+      ...(canDeleteWorkspaces ? { onDeleteArchivedWorkspace: handleDeleteArchivedWorkspace } : {}),
     },
   });
   const gatedWorkspaceScreen = renderWorkspaceScreenGateShell({

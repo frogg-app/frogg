@@ -5,11 +5,12 @@ import { brand } from "@frogg/branding";
  *
  * Checks are cheap (one registry request plus one `--version` per provider) and
  * cached, so the settings screen, the CLI and the background poller all share
- * one result. Installing is serialised per provider: two concurrent `npm i -g`
- * runs for the same package corrupt the global prefix.
+ * one result. Installs go into the daemon-owned prefix (managed-providers.ts)
+ * and are serialised per provider: two concurrent npm runs for the same
+ * package corrupt the prefix.
  */
 
-import { realpath } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import type { Logger } from "pino";
@@ -21,6 +22,11 @@ import {
   type ProviderUpdateDescriptor,
 } from "@frogg/protocol/provider-updates";
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
+import {
+  resolveBundledNpmCli,
+  resolveManagedProviderPrefix,
+  managedProviderPathOverlay,
+} from "../../executable-resolution/managed-providers.js";
 import { createProviderEnvSpec } from "../../server/agent/provider-launch-config.js";
 import { execCommand } from "../../utils/spawn.js";
 import { fetchLatestNpmVersion, type RegistryFetch } from "./registry.js";
@@ -66,7 +72,7 @@ export interface ProviderUpdateServiceOptions {
   descriptors?: ProviderUpdateDescriptor[];
   cacheTtlMs?: number;
   now?: () => number;
-  /** Overridable for tests; defaults to a real `npm install -g` run. */
+  /** Overridable for tests; defaults to an npm install into the managed prefix. */
   installer?: ProviderInstaller;
   /** Overridable for tests; defaults to running the CLI's own update subcommand. */
   selfUpdater?: ProviderSelfUpdater;
@@ -91,26 +97,74 @@ export interface ProviderSelfUpdater {
 const DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000;
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 
-async function npmGlobalInstall(
+export interface ManagedNpmInstallCommand {
+  command: string;
+  args: string[];
+  prefix: string;
+}
+
+/**
+ * The npm invocation that installs a provider into the daemon-owned prefix.
+ * The daemon's bundled npm runs on the daemon's own Node, so a host with no
+ * system Node still installs; a system `npm` is the fallback for runtimes that
+ * ship without one (development checkouts).
+ */
+export function buildManagedNpmInstallCommand(
+  packageName: string,
+  options: { npmCli?: string | null; execPath?: string; prefix?: string } = {},
+): ManagedNpmInstallCommand {
+  const prefix = options.prefix ?? resolveManagedProviderPrefix();
+  const npmCli = options.npmCli === undefined ? resolveBundledNpmCli() : options.npmCli;
+  const npmArgs = ["install", "--global", "--prefix", prefix, `${packageName}@latest`];
+  return npmCli
+    ? { command: options.execPath ?? process.execPath, args: [npmCli, ...npmArgs], prefix }
+    : { command: "npm", args: npmArgs, prefix };
+}
+
+/** A short, user-facing reason an install failed: npm's own explanation, not the whole log. */
+export function describeInstallError(error: unknown, command: string): string {
+  const err = error as (NodeJS.ErrnoException & { stderr?: unknown }) | null;
+  if (err?.code === "ENOENT" && command === "npm") {
+    return `npm was not found: this ${brand.name} daemon has no bundled npm and none is on its PATH.`;
+  }
+  const stderr = typeof err?.stderr === "string" ? err.stderr.trim() : "";
+  const message = error instanceof Error ? error.message : String(error);
+  const detail = stderr.length > 0 ? stderr : message;
+  const lines = detail.split("\n").filter((line) => line.trim().length > 0);
+  return lines.slice(-12).join("\n") || message;
+}
+
+async function managedNpmInstall(
   packageName: string,
   signal?: AbortSignal,
 ): Promise<{ output: string }> {
-  const { stdout, stderr } = await execCommand(
-    "npm",
-    ["install", "--global", `${packageName}@latest`],
-    {
-      ...createProviderEnvSpec(),
+  const install = buildManagedNpmInstallCommand(packageName);
+  await mkdir(install.prefix, { recursive: true });
+  const spec = createProviderEnvSpec();
+  try {
+    const { stdout, stderr } = await execCommand(install.command, install.args, {
+      ...spec,
+      envOverlay: {
+        ...spec.envOverlay,
+        ...managedProviderPathOverlay(process.env),
+        // A user npmrc may pin another global prefix; ours must win.
+        npm_config_prefix: install.prefix,
+        npm_config_update_notifier: "false",
+        npm_config_fund: "false",
+      },
       timeout: INSTALL_TIMEOUT_MS,
       maxBuffer: 8 * 1024 * 1024,
       signal,
-    },
-  );
-  return {
-    output: [stdout, stderr]
-      .filter((part) => part.trim().length > 0)
-      .join("\n")
-      .trim(),
-  };
+    });
+    return {
+      output: [stdout, stderr]
+        .filter((part) => part.trim().length > 0)
+        .join("\n")
+        .trim(),
+    };
+  } catch (error) {
+    throw new Error(describeInstallError(error, install.command), { cause: error });
+  }
 }
 
 async function runSelfUpdate(
@@ -171,7 +225,7 @@ export class ProviderUpdateService {
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.now = options.now ?? Date.now;
     this.fetch = options.fetch;
-    this.installer = options.installer ?? npmGlobalInstall;
+    this.installer = options.installer ?? managedNpmInstall;
     this.selfUpdater = options.selfUpdater ?? runSelfUpdate;
     this.isNpmManagedBinary = options.isNpmManagedBinary ?? isNpmManagedBinary;
   }

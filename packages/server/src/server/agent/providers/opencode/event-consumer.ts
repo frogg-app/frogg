@@ -28,9 +28,11 @@ export interface OpenCodeEventConsumerTiming {
 
 export interface OpenCodeEventConsumerOptions {
   serverUrl: string;
+  /** Secret `Authorization` header value for the server; see server-manager.ts. */
+  authorization: string;
   processExit: Promise<Error>;
   logger: Pick<Logger, "debug" | "warn">;
-  createClient?: (baseUrl: string) => OpencodeClient;
+  createClient?: (input: { baseUrl: string; authorization: string }) => OpencodeClient;
   timing?: OpenCodeEventConsumerTiming;
 }
 
@@ -89,8 +91,14 @@ export class OpenCodeEventConsumer implements OpenCodeEventSource {
 
   constructor(options: OpenCodeEventConsumerOptions) {
     this.client =
-      options.createClient?.(options.serverUrl) ??
-      createOpencodeClient({ baseUrl: options.serverUrl });
+      options.createClient?.({
+        baseUrl: options.serverUrl,
+        authorization: options.authorization,
+      }) ??
+      createOpencodeClient({
+        baseUrl: options.serverUrl,
+        headers: { Authorization: options.authorization },
+      });
     this.logger = options.logger;
     this.timing = options.timing ?? systemTiming;
     this.readyPromise = new Promise<void>((resolve, reject) => {
@@ -285,5 +293,8 @@ function containsPluginError(error: unknown): boolean {
 }
 
 export type OpenCodeEventConsumerFactory = (
-  options: Pick<OpenCodeEventConsumerOptions, "serverUrl" | "processExit" | "logger">,
+  options: Pick<
+    OpenCodeEventConsumerOptions,
+    "serverUrl" | "authorization" | "processExit" | "logger"
+  >,
 ) => OpenCodeEventConsumer;

@@ -22,11 +22,28 @@ function resolvePlatformVersions(version, platformVersions) {
   return { windowsVersion, linuxVersion, macVersion };
 }
 
+const PLATFORM_KEYS = { win: "", linux: "-linux", mac: "-mac" };
+
+/** `win,linux` -> the manifest groups to build. Every platform unless a build ships fewer. */
+function selectedPlatforms(platforms) {
+  const names = platforms
+    ? String(platforms)
+        .split(",")
+        .map((name) => name.trim())
+    : [];
+  const selected = names.length ? names : Object.keys(PLATFORM_KEYS);
+  for (const name of selected) {
+    if (!(name in PLATFORM_KEYS)) throw new Error(`Unknown desktop platform: ${name}`);
+  }
+  return new Set(selected.map((name) => PLATFORM_KEYS[name]));
+}
+
 export async function buildElectronReleaseManifests({
   version,
   assets,
   out,
   platformVersions = {},
+  platforms: platformList,
 }) {
   if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) throw new Error("Invalid release version");
   const { windowsVersion, linuxVersion, macVersion } = resolvePlatformVersions(
@@ -34,13 +51,17 @@ export async function buildElectronReleaseManifests({
     platformVersions,
   );
   const names = (await readdir(assets)).sort();
-  const groups = {
+  const wanted = selectedPlatforms(platformList);
+  const allGroups = {
     "": names.filter((name) => name.endsWith(`-${windowsVersion}-win-x64.exe`)),
     "-linux": names.filter((name) => name.endsWith(`-${linuxVersion}-linux-x86_64.AppImage`)),
     "-mac": names.filter((name) =>
       new RegExp(`-${macVersion.replaceAll(".", "\\.")}-mac-(x64|arm64)\\.zip$`).test(name),
     ),
   };
+  const groups = Object.fromEntries(
+    Object.entries(allGroups).filter(([platform]) => wanted.has(platform)),
+  );
   for (const [platform, files] of Object.entries(groups)) {
     const expected = platform === "-mac" ? 2 : 1;
     if (files.length !== expected)
@@ -49,8 +70,9 @@ export async function buildElectronReleaseManifests({
       );
   }
   if (
-    !groups["-mac"].some((name) => name.endsWith("-mac-x64.zip")) ||
-    !groups["-mac"].some((name) => name.endsWith("-mac-arm64.zip"))
+    groups["-mac"] &&
+    (!groups["-mac"].some((name) => name.endsWith("-mac-x64.zip")) ||
+      !groups["-mac"].some((name) => name.endsWith("-mac-arm64.zip")))
   ) {
     throw new Error("Electron Mac updates require one x64 and one arm64 payload");
   }
@@ -109,7 +131,12 @@ export async function buildElectronReleaseManifests({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({
-    options: { version: { type: "string" }, assets: { type: "string" }, out: { type: "string" } },
+    options: {
+      version: { type: "string" },
+      assets: { type: "string" },
+      out: { type: "string" },
+      platforms: { type: "string" },
+    },
   });
   if (!values.version || !values.assets || !values.out)
     throw new Error("Required: --version --assets --out");

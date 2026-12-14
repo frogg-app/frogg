@@ -16,6 +16,19 @@ vi.mock("@/utils/open-external-url", () => ({
   openExternalUrl: vi.fn(async () => {}),
 }));
 
+const desktopMocks = vi.hoisted(() => ({
+  platform: null as string | null,
+  openDesktopTarget: vi.fn(async (_input: unknown) => {}),
+}));
+
+vi.mock("@/desktop/host", () => ({
+  getDesktopHost: () => (desktopMocks.platform ? { platform: desktopMocks.platform } : null),
+}));
+
+vi.mock("@/workspace/desktop-open-targets", () => ({
+  openDesktopTarget: desktopMocks.openDesktopTarget,
+}));
+
 const SOURCE = {
   href: "http://dumm.md",
   text: "dumm.md",
@@ -326,3 +339,45 @@ describe("useFileLink", () => {
 });
 
 const WorkspaceSwitchContext = React.createContext<(workspaceRoot: string) => void>(() => {});
+
+describe("useFileLink Windows paths", () => {
+  function pressWindowsLink(text: string, platform: string | null) {
+    desktopMocks.platform = platform;
+    desktopMocks.openDesktopTarget.mockClear();
+    const openedFiles: OpenedFile[] = [];
+    const getDirectorySuggestions = vi.fn(async () => resolvedSuggestions([]));
+    const { result } = renderHook(
+      () => useFileLink({ href: text, text, markup: "`", sourceType: "inline-code" }),
+      { wrapper: createWrapper({ client: { getDirectorySuggestions }, openedFiles }) },
+    );
+    act(() => {
+      result.current.onPress();
+    });
+    return openedFiles;
+  }
+
+  it("opens a Windows folder in Explorer on the Windows app", () => {
+    const openedFiles = pressWindowsLink("S:\\Projects\\builds\\", "win32");
+    expect(desktopMocks.openDesktopTarget).toHaveBeenCalledWith({
+      editorId: "explorer",
+      workspacePath: "S:\\Projects\\builds\\",
+      filePath: undefined,
+    });
+    expect(openedFiles).toHaveLength(0);
+  });
+
+  it("reveals a Windows file in Explorer, dropping its line suffix", () => {
+    pressWindowsLink("C:/repo/src/main.ts#L12", "win32");
+    expect(desktopMocks.openDesktopTarget).toHaveBeenCalledWith({
+      editorId: "explorer",
+      workspacePath: "C:\\repo\\src\\main.ts",
+      filePath: "C:\\repo\\src\\main.ts",
+    });
+  });
+
+  it("leaves Windows paths alone outside the Windows app", () => {
+    pressWindowsLink("S:\\Projects\\builds\\", "linux");
+    pressWindowsLink("S:\\Projects\\builds\\", null);
+    expect(desktopMocks.openDesktopTarget).not.toHaveBeenCalled();
+  });
+});

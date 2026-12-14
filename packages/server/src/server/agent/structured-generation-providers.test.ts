@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 
 import { resolveStructuredGenerationProviders } from "./structured-generation-providers.js";
 import type { ProviderSnapshotEntry } from "./agent-sdk-types.js";
@@ -232,5 +232,29 @@ describe("resolveStructuredGenerationProviders", () => {
       { provider: "current-provider", model: "selected-model", thinkingOptionId: "medium" },
     ]);
     expect(snapshots.calls).toEqual([{ cwd: "/tmp/repo", wait: true }]);
+  });
+});
+
+describe("withSelectionAccount", () => {
+  it("pins candidates on the selected agent's provider to its account", async () => {
+    const { withSelectionAccount } = await import("./structured-generation-providers.js");
+    expect(
+      withSelectionAccount(
+        [
+          { provider: "claude", model: "haiku" },
+          { provider: "codex", model: "mini" },
+        ],
+        { provider: "claude", providerAccountId: null },
+      ),
+    ).toEqual([
+      { provider: "claude", model: "haiku", providerAccountId: null },
+      { provider: "codex", model: "mini" },
+    ]);
+  });
+
+  it("leaves candidates alone when the selection names no account", async () => {
+    const { withSelectionAccount } = await import("./structured-generation-providers.js");
+    const providers = [{ provider: "claude", model: "haiku" }];
+    expect(withSelectionAccount(providers, { provider: "claude" })).toBe(providers);
   });
 });

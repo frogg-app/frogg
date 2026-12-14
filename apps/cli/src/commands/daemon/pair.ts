@@ -1,3 +1,4 @@
+import { brandEnv } from "@frogg/branding/identity";
 import { brand } from "@frogg/branding";
 import { confirm, isCancel, log } from "@clack/prompts";
 import { Command } from "commander";
@@ -88,9 +89,9 @@ function createProcessOutput(): PairCommandOutput {
   };
 }
 
-/** `FROGG_PAIRING_QR=0` suppresses the terminal QR (CI, logs, narrow terminals). */
+/** `<PREFIX>_PAIRING_QR=0` suppresses the terminal QR (CI, logs, narrow terminals). */
 export function pairingQrEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.FROGG_PAIRING_QR?.trim().toLowerCase();
+  const raw = brandEnv(brand, env, "PAIRING_QR")?.toLowerCase();
   if (raw === undefined || raw === "") return true;
   return !["0", "false", "no", "off"].includes(raw);
 }

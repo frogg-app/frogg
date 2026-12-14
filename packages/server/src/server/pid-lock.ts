@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { hostname } from "node:os";
 import { z } from "zod";
+import { isLockOwnerAlive, lockOwnerFacts } from "./process-identity.js";
 
 export const pidLockInfoSchema = z.object({
   brand: z.object({ id: z.string(), applicationId: z.string() }).optional(),
@@ -16,6 +17,9 @@ export const pidLockInfoSchema = z.object({
   listen: z.string().nullable(),
   desktopManaged: z.boolean().optional(),
   heartbeat: z.literal(true).optional(),
+  /** Owner identity beyond the PID (`process-identity.ts`): tells a reused PID from the owner. */
+  bootId: z.string().optional(),
+  processStart: z.string().optional(),
 });
 
 export interface PidLockInfo extends z.infer<typeof pidLockInfoSchema> {}
@@ -44,15 +48,6 @@ const PID_LOCK_STALE_MS = 5 * 60_000;
 const PID_LOCK_HEARTBEAT_INTERVAL_MS = 30_000;
 const PID_LOCK_READ_RETRY_ATTEMPTS = 10;
 const PID_LOCK_READ_RETRY_DELAY_MS = 50;
-
-function isPidRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function getPidFilePath(froggHome: string): string {
   return join(froggHome, "frogg.pid");
@@ -121,7 +116,12 @@ async function clearExistingPidLock(
 ): Promise<"already_owned" | "cleared"> {
   if (!matchesBrand(brand, existingLock.brand))
     throw new PidLockError("This state directory belongs to another product", existingLock);
-  const lockOwnerRunning = isPidRunning(existingLock.pid);
+  // The PID lock never compared hosts, so a renamed host does not wedge startup.
+  const lockOwnerRunning = isLockOwnerAlive({
+    pid: existingLock.pid,
+    bootId: existingLock.bootId,
+    processStart: existingLock.processStart,
+  });
   if (existingLock.pid === lockOwnerPid && lockOwnerRunning) {
     await touchPidLockFile(pidPath);
     return "already_owned";
@@ -219,6 +219,7 @@ export async function acquirePidLock(
     uid: process.getuid?.() ?? 0,
     listen,
     heartbeat: true,
+    ...lockOwnerFacts(lockOwnerPid),
     ...(process.env.FROGG_DESKTOP_MANAGED === "1" ? { desktopManaged: true } : {}),
   };
 
@@ -378,7 +379,7 @@ export async function isLocked(
   if (!info) {
     return { locked: false };
   }
-  if (!isPidRunning(info.pid)) {
+  if (!isLockOwnerAlive({ pid: info.pid, bootId: info.bootId, processStart: info.processStart })) {
     return { locked: false, info };
   }
   return { locked: true, info };

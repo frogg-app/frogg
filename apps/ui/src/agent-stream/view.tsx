@@ -40,8 +40,15 @@ import {
   MessageOuterSpacingProvider,
   type InlinePathTarget,
 } from "@/components/message";
+import { FailedTurnMessage } from "@/components/failed-turn-message";
+import { computeFailedUserTurns } from "@/agent-stream/failed-turns";
 import { PlanCard } from "@/components/plan-card";
 import type { StreamItem } from "@/types/stream";
+import {
+  parseAgentMessageEnvelope,
+  shortAgentId,
+  type ParsedAgentMessage,
+} from "@frogg/protocol/agent-message-envelope";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import type { PendingPermission } from "@/types/shared";
@@ -72,6 +79,11 @@ import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
+import { TranscriptFindSurface } from "@/agent-stream/transcript-find/surface";
+import { useTranscriptFind } from "@/agent-stream/transcript-find/use-transcript-find";
+import { useTimelineJump } from "@/agent-stream/use-timeline-jump";
+import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
+import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
@@ -91,6 +103,7 @@ import {
 } from "./bottom-anchor-controller";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
+import { useStartSideChat } from "@/hooks/use-start-side-chat";
 import {
   AssistantFileLinkResolverProvider,
   normalizeInlinePathTarget,
@@ -290,6 +303,8 @@ export interface AgentStreamViewProps {
   toast?: ToastApi | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
   readOnly?: boolean;
+  /** Cmd/Ctrl+F opens transcript find only in the focused pane. */
+  isPaneFocused?: boolean;
   historyPagination?: {
     hasOlder: boolean;
     isLoadingOlder: boolean;
@@ -344,6 +359,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       toast,
       onOpenWorkspaceFile,
       readOnly = false,
+      isPaneFocused = false,
       historyPagination,
     },
     ref,
@@ -382,7 +398,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       state.sessions[resolvedServerId]?.agentStreamHead?.get(agentId),
     );
     const streamHead = providedStreamHead ?? sessionStreamHead;
-    const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
+    const forkAgent = useForkAgent({
+      serverId: resolvedServerId,
+      toast,
+      readOnly,
+    });
     const cleanCutTarget = useMemo(
       () => (readOnly ? null : { serverId: resolvedServerId, agentId }),
       [agentId, readOnly, resolvedServerId],
@@ -394,6 +414,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const supportsChatOutline = useSessionStore(
       (state) =>
         state.sessions[resolvedServerId]?.serverInfo?.features?.agentTimelinePromptIndex === true,
+    );
+    const supportsTranscriptFind = useSessionStore(
+      (state) =>
+        state.sessions[resolvedServerId]?.serverInfo?.features?.agentTimelineSearch === true,
     );
     const timelineEpoch = useSessionStore(
       (state) => state.sessions[resolvedServerId]?.agentTimelineCursor.get(agentId)?.epoch ?? null,
@@ -634,6 +658,51 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       revealLoadedItem: revealLoadedHistory,
     });
 
+    const loadedTimelineItems = useMemo(
+      () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
+      [effectiveStreamHead, effectiveStreamItems],
+    );
+    const handleFindTargetMissing = useCallback(() => {
+      toast?.error(t("agentStream.find.jumpFailed"));
+    }, [t, toast]);
+    const jumpToFindMatch = useTimelineJump({
+      agentId,
+      serverId: resolvedServerId,
+      timelineEpoch,
+      loadedItems: loadedTimelineItems,
+      viewportRef,
+      onJumpError: handleTimelineHistoryLoadError,
+      onTargetMissing: handleFindTargetMissing,
+      visibleItemIds: visibleHistoryItemIds,
+      revealLoadedItem: revealLoadedHistory,
+    });
+    const transcriptFind = useTranscriptFind({
+      agentId,
+      serverId: resolvedServerId,
+      enabled: isWeb && supportsTranscriptFind,
+      loadedItems: loadedTimelineItems,
+      jumpTo: jumpToFindMatch,
+    });
+    const findKeyboardHandlerIdRef = useRef(
+      `transcript-find:${resolvedServerId}:${agentId}:${Math.random().toString(36).slice(2)}`,
+    );
+    const openTranscriptFind = transcriptFind.open;
+    const handleFindKeyboardAction = useCallback(
+      (action: KeyboardActionDefinition): boolean => {
+        if (action.id !== "agent.find") return false;
+        openTranscriptFind();
+        return true;
+      },
+      [openTranscriptFind],
+    );
+    useKeyboardActionHandler({
+      handlerId: findKeyboardHandlerIdRef.current,
+      actions: ["agent.find"],
+      enabled: transcriptFind.enabled && isPaneFocused,
+      priority: 100,
+      handle: handleFindKeyboardAction,
+    });
+
     useImperativeHandle(
       ref,
       () => ({
@@ -692,8 +761,24 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       });
     }, []);
 
+    // Prompts whose turn failed without any reply get retry/remove instead of rewind.
+    const failedUserTurns = useMemo(
+      () => computeFailedUserTurns(loadedTimelineItems),
+      [loadedTimelineItems],
+    );
+
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
+        const agentMessage = parseAgentMessageEnvelope(item.text);
+        if (agentMessage) {
+          return (
+            <AgentMessageSlot
+              itemId={item.id}
+              onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
+              message={agentMessage}
+            />
+          );
+        }
         return (
           <UserMessage
             serverId={resolvedServerId}
@@ -701,6 +786,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             messageId={item.messageId}
             message={item.text}
             images={item.images}
+            storedImages={item.storedImages}
             attachments={item.attachments}
             timestamp={item.timestamp.getTime()}
             capabilities={context.capabilities}
@@ -711,14 +797,28 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               item.clientMessageId !== undefined &&
               pendingClientMessageIds.has(item.clientMessageId)
             }
+            failedTurn={failedUserTurns.get(item.id)}
+            turnActive={turnPresentation.isActive}
           />
         );
       },
-      [context.capabilities, agentId, client, pendingClientMessageIds, resolvedServerId],
+      [
+        context.capabilities,
+        agentId,
+        client,
+        failedUserTurns,
+        pendingClientMessageIds,
+        resolvedServerId,
+        setInlineDetailsExpanded,
+        turnPresentation.isActive,
+      ],
     );
 
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
+        if (item.failure) {
+          return <FailedTurnMessage text={item.text} failure={item.failure} />;
+        }
         return (
           <AssistantFileLinkResolverProvider
             client={client}
@@ -728,7 +828,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             toast={toast}
           >
             <AssistantMessage
-              occurrenceKey={createAssistantImageOccurrenceKey({ agentId, itemId: item.id })}
+              occurrenceKey={createAssistantImageOccurrenceKey({
+                agentId,
+                itemId: item.id,
+              })}
               message={item.text}
               timestamp={item.timestamp.getTime()}
               workspaceRoot={workspaceRoot}
@@ -979,7 +1082,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const scrollToBottomContainerStyle = useMemo(
       () => [
         stylesheet.scrollToBottomContainer,
-        { bottom: resolveBottomOverlayControlOffset(bottomOverlayControlClearance) },
+        {
+          bottom: resolveBottomOverlayControlOffset(bottomOverlayControlClearance),
+        },
       ],
       [bottomOverlayControlClearance],
     );
@@ -1081,34 +1186,58 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [expandedToolCallGroupIds, isMobile, projectedToolCalls.historyGroupUpdatesByHostId],
     );
 
+    const startSideChat = useStartSideChat({ serverId: resolvedServerId, toast });
+    const sideChatWorkspaceId = context.workspaceId;
+    const handleStartSideChat = useStableEvent((markdown: string) => {
+      if (!sideChatWorkspaceId) return;
+      startSideChat({
+        agent: context,
+        workspaceId: sideChatWorkspaceId,
+        markdown,
+      });
+    });
+    const quoteTarget = useMemo(
+      () =>
+        !readOnly && resolvedServerId
+          ? {
+              serverId: resolvedServerId,
+              agentId,
+              onStartSideChat: sideChatWorkspaceId ? handleStartSideChat : undefined,
+            }
+          : null,
+      [agentId, handleStartSideChat, readOnly, resolvedServerId, sideChatWorkspaceId],
+    );
+
     return (
       <StreamCleanCutContext.Provider value={cleanCutTarget}>
         <ToolCallSheetProvider>
-          <AssistantSelectionCopySurface style={stylesheet.container}>
-            <MessageOuterSpacingProvider disableOuterSpacing>
-              {streamRenderStrategy.render({
-                agentId,
-                segments: renderModel.segments,
-                historyRowRevision,
-                liveHeadRowRevision: expandedToolCallGroupIds,
-                boundary,
-                renderers,
-                listEmptyComponent,
-                viewportRef,
-                routeBottomAnchorRequest,
-                isAuthoritativeHistoryReady,
-                onNearBottomChange: setIsNearBottom,
-                onReadingPositionChange: chatOutline.reportReadingPosition,
-                onNearHistoryStart: loadOlder,
-                isLoadingOlderHistory: isLoadingOlder,
-                hasOlderHistory: hasOlder,
-                olderHistoryProgressKey: progressKey,
-                scrollEnabled: streamScrollEnabled,
-                listStyle: stylesheet.list,
-                baseListContentContainerStyle: stylesheet.listContentContainer,
-                forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-              })}
-            </MessageOuterSpacingProvider>
+          <AssistantSelectionCopySurface style={stylesheet.container} quoteTarget={quoteTarget}>
+            <TranscriptFindSurface find={transcriptFind}>
+              <MessageOuterSpacingProvider disableOuterSpacing>
+                {streamRenderStrategy.render({
+                  agentId,
+                  segments: renderModel.segments,
+                  historyRowRevision,
+                  liveHeadRowRevision: expandedToolCallGroupIds,
+                  boundary,
+                  renderers,
+                  listEmptyComponent,
+                  viewportRef,
+                  routeBottomAnchorRequest,
+                  isAuthoritativeHistoryReady,
+                  onNearBottomChange: setIsNearBottom,
+                  onReadingPositionChange: chatOutline.reportReadingPosition,
+                  onNearHistoryStart: loadOlder,
+                  isLoadingOlderHistory: isLoadingOlder,
+                  hasOlderHistory: hasOlder,
+                  olderHistoryProgressKey: progressKey,
+                  scrollEnabled: streamScrollEnabled,
+                  listStyle: stylesheet.list,
+                  baseListContentContainerStyle: stylesheet.listContentContainer,
+                  forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+                })}
+              </MessageOuterSpacingProvider>
+            </TranscriptFindSurface>
             <ChatOutlineRail
               prompts={chatOutline.prompts}
               activePrompt={chatOutline.activePrompt}
@@ -1249,6 +1378,7 @@ function agentStreamViewPropsEqual(
   if (left.toast !== right.toast) reasons.push("toast");
   if (left.onOpenWorkspaceFile !== right.onOpenWorkspaceFile) reasons.push("onOpenWorkspaceFile");
   if (left.readOnly !== right.readOnly) reasons.push("readOnly");
+  if (left.isPaneFocused !== right.isPaneFocused) reasons.push("isPaneFocused");
   if (!historyPaginationPropsEqual(left.historyPagination, right.historyPagination)) {
     reasons.push("historyPagination");
   }
@@ -1296,6 +1426,52 @@ function ThoughtSlot({
       isLastInSequence={isLastInSequence}
       defaultExpanded={defaultExpanded}
       forceInline={defaultExpanded}
+    />
+  );
+}
+
+/**
+ * A prompt another agent sent (see agent-message-envelope.ts). It is shown like a message from
+ * another Claude session, never as the user's own message.
+ */
+function AgentMessageSlot({
+  itemId,
+  onInlineDetailsExpandedChangeByItemId,
+  message,
+}: {
+  itemId: string;
+  onInlineDetailsExpandedChangeByItemId: (itemId: string, expanded: boolean) => void;
+  message: ParsedAgentMessage;
+}) {
+  const { t } = useTranslation();
+  const { detail, metadata } = useMemo(() => {
+    const id = shortAgentId(message.sender.agentId);
+    const title = message.sender.title;
+    return {
+      detail: {
+        type: "plain_text" as const,
+        label: title
+          ? t("agentStream.agentMessage.from", { title, id })
+          : t("agentStream.agentMessage.fromUnnamed", { id }),
+        icon: "bot" as const,
+        text: message.body,
+      },
+      metadata: {
+        fromAgentId: message.sender.agentId,
+        ...(title ? { fromTitle: title } : {}),
+      },
+    };
+  }, [message, t]);
+  return (
+    <ToolCallSlot
+      itemId={itemId}
+      onInlineDetailsExpandedChangeByItemId={onInlineDetailsExpandedChangeByItemId}
+      toolName="peer_message"
+      status="completed"
+      error={null}
+      detail={detail}
+      metadata={metadata}
+      isLastInSequence
     />
   );
 }
