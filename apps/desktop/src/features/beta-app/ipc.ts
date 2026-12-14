@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import os from "node:os";
 import { app, BrowserWindow } from "electron";
 import { brand } from "@frogg/branding";
+import { releasesToken } from "@frogg/branding/identity";
 import { handleDesktopIpc } from "../../ipc-security.js";
 import { BetaAppService, type BetaAppInstallProgress } from "./service.js";
 
@@ -34,6 +35,9 @@ export function registerBetaAppHandlers(): void {
     identity: {
       channel: brand.channel,
       releasesApi: brand.distribution.releasesApi,
+      provider: brand.distribution.provider,
+      gitlabHost: brand.distribution.gitlab?.host ?? null,
+      releasesToken: releasesToken(brand, process.env) ?? null,
       beta: brand.channels.beta,
       stable: brand.channels.stable,
     },

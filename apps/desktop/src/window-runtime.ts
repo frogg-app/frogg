@@ -10,6 +10,7 @@ import {
   unregisterFroggBrowserHost,
 } from "./features/browser-webviews/index.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
+import { backgroundPairing } from "./background-pairing.js";
 import { registerTrustedRenderer } from "./ipc-security.js";
 import { hostAddInbox } from "./host-add-inbox.js";
 import { pairingInbox } from "./pairing-inbox.js";
@@ -176,6 +177,7 @@ export function createWindowRuntime({
           agentNavigationInbox.windowLoading(webContentsId);
           pairingInbox.remove(webContentsId);
           hostAddInbox.remove(webContentsId);
+          backgroundPairing.remove(webContentsId);
         }
       },
     );
@@ -191,6 +193,8 @@ export function createWindowRuntime({
     options: {
       initialRoute?: string | null;
       restoreWindowState?: boolean;
+      /** Never shown: a cold `--redeem` loads the app only to pair. */
+      hidden?: boolean;
       onCreated?: (webContentsId: number) => void;
       onClosed?: (webContentsId: number) => void;
     } = {},
@@ -294,9 +298,11 @@ export function createWindowRuntime({
       registerBrowserWebviewNavigationGuards(contents);
     });
 
-    mainWindow.once("ready-to-show", () => {
-      mainWindow.show();
-    });
+    if (!options.hidden) {
+      mainWindow.once("ready-to-show", () => {
+        mainWindow.show();
+      });
+    }
 
     if (!app.isPackaged && !process.env.FROGG_ELECTRON_UI_DIR) {
       const { loadReactDevTools } = await import("./features/react-devtools.js");

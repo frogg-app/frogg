@@ -39,6 +39,8 @@ test("production packages use branded identity and register branded deep links",
   assert.deepEqual(Array.from(config.extraResources, (item) => item.to).sort(), [
     "app-dist",
     "brand.json",
+    // No icon.ico: a window icon built from it renders as the generic app
+    // icon on Windows. See the comment in electron-builder.cjs.
     "icon.png",
   ]);
   assert.ok(config.win.target.includes("nsis"));
@@ -52,6 +54,40 @@ test("production packages use branded identity and register branded deep links",
   assert.equal(config.nsis.shortcutName, "Sample");
   assert.ok(config.mac.target.includes("dmg"));
   assert.ok(config.linux.target.includes("AppImage"));
+});
+test("package metadata and the deb maintainer come from the brand", () => {
+  const base = {
+    name: "Sample",
+    id: "sample",
+    artifactPrefix: "Sample",
+    applicationId: "app.sample",
+    publisher: "Sample Co",
+    description: "Sample: run agents.",
+    scheme: "sample",
+  };
+  const full = configFor({
+    ...base,
+    publisherEmail: "dev@sample.example",
+    links: { website: "https://sample.example" },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(full.extraMetadata)), {
+    description: "Sample: run agents.",
+    author: { name: "Sample Co", email: "dev@sample.example" },
+    homepage: "https://sample.example",
+  });
+  assert.equal(full.linux.maintainer, "Sample Co <dev@sample.example>");
+  assert.match(full.copyright, /^Copyright © \d{4} Sample Co$/);
+
+  const bare = configFor({ ...base, links: { website: null } });
+  assert.deepEqual(JSON.parse(JSON.stringify(bare.extraMetadata)), {
+    description: "Sample: run agents.",
+    author: { name: "Sample Co" },
+  });
+  assert.equal(bare.linux.maintainer, "Sample Co");
+
+  const pkg = JSON.parse(readFileSync(path.join(desktop, "package.json"), "utf8"));
+  assert.equal(pkg.homepage, undefined);
+  assert.equal(pkg.author, undefined);
 });
 test("root desktop aliases target the Electron workspace", () => {
   const { scripts } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));

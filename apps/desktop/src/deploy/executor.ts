@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type {
   ExecuteScript,
@@ -36,7 +37,7 @@ export function createScriptExecutor(options: ExecutorOptions): ExecuteScript {
   const launch =
     options.spawn ??
     ((program, args, env) => spawn(program, args, { env, windowsHide: true, stdio: "pipe" }));
-  return async (input) => {
+  const executeScript: ExecuteScript = async (input) => {
     input.signal.throwIfAborted();
     const credentials = await options.passwordEnvironment(input.target.sshPassword);
     try {
@@ -61,6 +62,8 @@ export function createScriptExecutor(options: ExecutorOptions): ExecuteScript {
       credentials.cleanup();
     }
   };
+  executeScript.supportsBody = true;
+  return executeScript;
 }
 
 function execute(
@@ -123,6 +126,10 @@ function execute(
     child.once("close", (code) => finish(abortError ?? undefined, code));
     // Early remote exit produces EPIPE: the SSH exit status supplies the useful error.
     child.stdin.on("error", () => undefined);
-    child.stdin.end(input.script);
+    if (input.body) {
+      const body = Readable.from(input.body);
+      body.once("error", (error) => stop(error));
+      body.pipe(child.stdin);
+    } else child.stdin.end(input.script);
   });
 }

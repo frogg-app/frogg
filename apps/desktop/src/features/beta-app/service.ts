@@ -10,13 +10,20 @@ import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  fetchWithScopedToken,
+  gitLabRequestHeaders,
+  isGitLabHostUrl,
+} from "@frogg/protocol/release-listing";
+import {
   DESKTOP_CHECKSUM_ASSET,
+  RELEASE_CHECKSUM_ASSET,
   RELEASE_DESCRIPTOR_ASSET,
   assertBetaArtifact,
   parseSha256Sums,
   parseWindowsUninstallEntries,
   selectBetaInstallerAsset,
   selectLatestBetaRelease,
+  selectLatestGitLabBetaRelease,
   sha256FromReleaseDescriptor,
   type BetaInstallerAsset,
   type BetaInstallerKind,
@@ -77,6 +84,12 @@ export interface BetaAppInstallResult {
 export interface BetaAppIdentity {
   channel: "stable" | "beta";
   releasesApi: string | null;
+  /** Where releasesApi lives. Default "github". */
+  provider?: "github" | "gitlab" | null;
+  /** GitLab origin; the read token is only sent there. */
+  gitlabHost?: string | null;
+  /** Optional GitLab read token (`<PREFIX>_RELEASES_TOKEN`), sent as PRIVATE-TOKEN. */
+  releasesToken?: string | null;
   beta: {
     id: string;
     name: string;
@@ -106,11 +119,26 @@ export interface BetaAppDeps {
 const REQUEST_TIMEOUT_MS = 15_000;
 const PROGRESS_INTERVAL_MS = 150;
 
+/** Request headers for `url`: GitLab's read token goes to the GitLab host only. */
+function requestHeaders(deps: BetaAppDeps, url: string): Record<string, string> {
+  const { identity } = deps;
+  if (identity.provider === "gitlab") {
+    const trusted = identity.gitlabHost ? isGitLabHostUrl(url, identity.gitlabHost) : false;
+    return gitLabRequestHeaders(trusted ? identity.releasesToken : null);
+  }
+  return { Accept: "application/vnd.github+json" };
+}
+
+/** GET `url` with the provider's headers; a GitLab token never follows a redirect off-host. */
+function get(deps: BetaAppDeps, url: string, signal: AbortSignal): Promise<Response> {
+  const init = { headers: requestHeaders(deps, url), signal };
+  return deps.identity.provider === "gitlab"
+    ? fetchWithScopedToken(deps.fetch, url, init)
+    : deps.fetch(url, init);
+}
+
 async function fetchJson(deps: BetaAppDeps, url: string, signal?: AbortSignal): Promise<unknown> {
-  const response = await deps.fetch(url, {
-    headers: { Accept: "application/vnd.github+json" },
-    signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const response = await get(deps, url, signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS));
   if (!response.ok) throw new Error(`Release discovery failed (${response.status}).`);
   return response.json();
 }
@@ -244,7 +272,10 @@ export class BetaAppService {
       `${this.deps.identity.releasesApi}?per_page=100`,
       signal,
     );
-    const release = selectLatestBetaRelease(raw);
+    const release =
+      this.deps.identity.provider === "gitlab"
+        ? selectLatestGitLabBetaRelease(raw)
+        : selectLatestBetaRelease(raw);
     if (!release) throw new Error("No published beta release is available.");
     const asset = selectBetaInstallerAsset({
       release,
@@ -349,11 +380,11 @@ export class BetaAppService {
     assetName: string,
     signal: AbortSignal,
   ): Promise<string> {
-    const sums = release.assets.find((asset) => asset.name === DESKTOP_CHECKSUM_ASSET);
-    if (sums) {
-      const response = await this.deps.fetch(sums.url, { signal });
-      if (!response.ok)
-        throw new Error(`Could not fetch ${DESKTOP_CHECKSUM_ASSET} (${response.status}).`);
+    for (const name of [DESKTOP_CHECKSUM_ASSET, RELEASE_CHECKSUM_ASSET]) {
+      const sums = release.assets.find((asset) => asset.name === name);
+      if (!sums) continue;
+      const response = await get(this.deps, sums.url, signal);
+      if (!response.ok) throw new Error(`Could not fetch ${name} (${response.status}).`);
       const hash = parseSha256Sums(await response.text()).get(assetName);
       if (hash) return hash;
     }
@@ -376,7 +407,7 @@ export class BetaAppService {
     signal: AbortSignal,
     onProgress: (received: number, total: number | null) => void,
   ): Promise<string> {
-    const response = await this.deps.fetch(asset.url, { signal });
+    const response = await get(this.deps, asset.url, signal);
     if (!response.ok || !response.body) {
       throw new Error(`Download of ${asset.name} failed (${response.status}).`);
     }

@@ -402,8 +402,8 @@ export function buildStandardContextMenuItems(
     items.push({ type: "separator" });
     items.push({ role: "selectAll" });
   } else {
+    // Read-only content has nothing to paste into.
     items.push({ role: "copy", enabled: params.selectionText.length > 0 });
-    items.push({ role: "paste" });
     items.push({ type: "separator" });
     items.push({ role: "selectAll" });
   }

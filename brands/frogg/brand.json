@@ -4,6 +4,7 @@
   "name": "frogg",
   "fullName": "frogg",
   "publisher": "Frogg App",
+  "publisherEmail": "hello@frogg.app",
   "description": "frogg: desktop client for local and remote AI coding agents.",
   "applicationId": "app.frogg.frogg",
   "daemonPort": 9999,

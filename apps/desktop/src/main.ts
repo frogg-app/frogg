@@ -3,6 +3,14 @@ import log from "electron-log/main";
 import { handleDesktopIpc } from "./ipc-security.js";
 import { withAppCsp } from "./app-csp.js";
 import { registerNetworkHandlers } from "./network.js";
+import {
+  backgroundPairing,
+  backgroundWindowIds,
+  formatRedeemOutput,
+  parseRedeemArgv,
+  redeemExitCode,
+  type BackgroundRedeemResult,
+} from "./background-pairing.js";
 import { hostAddInbox } from "./host-add-inbox.js";
 import { pairingInbox } from "./pairing-inbox.js";
 import { brand } from "@frogg/branding";
@@ -20,6 +28,7 @@ import {
   autoUpdater as electronAutoUpdater,
   net,
   protocol,
+  session,
   shell,
 } from "electron";
 import path from "node:path";
@@ -51,6 +60,14 @@ import {
 import { registerWindowManager } from "./window/window-manager.js";
 
 import { createWindowRuntime } from "./window-runtime.js";
+import { isReplyPipePath, listenForReply, sendReply } from "./redeem-reply.js";
+import {
+  clientStateExitCode,
+  formatClientStateResult,
+  parseClientStateArgv,
+  type ClientStateResult,
+} from "./client-state/argv.js";
+import { clientStateExtraScheme, runClientStateOperation } from "./client-state/run.js";
 
 const DEV_SERVER_URL =
   process.env.FROGG_DESKTOP_DEV_URL ?? process.env.EXPO_DEV_URL ?? "http://localhost:8081";
@@ -66,6 +83,10 @@ const DESKTOP_WINDOW_CHROME_MODE = resolveDesktopWindowChromeMode({
   isPackaged: app.isPackaged,
 });
 const UPDATE_QUIT_DEADLINE_MS = 5_000;
+// Longer than the broker's own timeout, so a running instance's answer wins.
+const REDEEM_REPLY_TIMEOUT_MS = 75_000;
+// A normal launch made during a cold `--redeem` or a client state run, started again once it exits.
+let relaunchAfterRedeem: string[] | null = null;
 const agentNavigationInbox = new AgentNavigationInbox();
 
 // A second-instance launch can arrive before the packaged protocol handler,
@@ -78,7 +99,11 @@ const bootstrapComplete = new Promise<void>((resolve) => {
 let bootstrapIsComplete = false;
 
 const devWorktreeName = configureDesktopProcess(APP_NAME, PROFILE_NAME);
-log.transports.console.level = "info";
+// `--redeem` owns stdout and stderr: its result is the only thing printed.
+const redeemArgv = parseRedeemArgv(process.argv);
+// `--export-client-state` / `--import-client-state` own stdout the same way.
+const clientStateArgv = parseClientStateArgv(process.argv);
+log.transports.console.level = redeemArgv || clientStateArgv ? false : "info";
 log.initialize({ spyRendererConsole: true });
 
 let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
@@ -86,8 +111,11 @@ let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   isDefaultApp: process.defaultApp,
 });
 let pendingAgentNavigation = parseAgentDeepLinkFromArgv(process.argv);
-for (const arg of process.argv) {
-  if (!pairingInbox.receive(arg)) hostAddInbox.receive(arg);
+// A `--redeem` link is paired in the background, never shown on screen.
+if (!redeemArgv && !clientStateArgv) {
+  for (const arg of process.argv) {
+    if (!pairingInbox.receive(arg)) hostAddInbox.receive(arg);
+  }
 }
 
 // Each window pulls its own pending open-project path on mount, keyed by
@@ -126,12 +154,13 @@ if (process.defaultApp && process.argv[1]) {
   app.setAsDefaultProtocolClient(APP_SCHEME);
 }
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: APP_SCHEME,
+const clientStateScheme = clientStateExtraScheme(clientStateArgv);
+protocol.registerSchemesAsPrivileged(
+  [APP_SCHEME, ...(clientStateScheme ? [clientStateScheme] : [])].map((scheme) => ({
+    scheme,
     privileges: { standard: true, secure: true, supportFetchAPI: true },
-  },
-]);
+  })),
+);
 
 // ---------------------------------------------------------------------------
 // Window creation
@@ -169,7 +198,10 @@ desktopWindowOwner = createDesktopWindowOwner<AgentDeepLinkTarget>({
     });
     return ownedDesktopWindow(win);
   },
-  windows: () => BrowserWindow.getAllWindows().map(ownedDesktopWindow),
+  windows: () =>
+    BrowserWindow.getAllWindows()
+      .filter((win) => !backgroundWindowIds.has(win.webContents.id))
+      .map(ownedDesktopWindow),
   focusedWindow: () => {
     const win = BrowserWindow.getFocusedWindow();
     if (!win) return null;
@@ -216,19 +248,129 @@ app.on("open-url", (event, url) => {
   receiveAgentDeepLink(url);
 });
 
-function setupSingleInstanceLock(): boolean {
+function writeOutput(stream: NodeJS.WriteStream, text: string): Promise<void> {
+  if (!text) return Promise.resolve();
+  return new Promise((resolve) => {
+    // A GUI process may have no usable stdio; never let that block the exit.
+    setTimeout(resolve, 1_000).unref();
+    try {
+      stream.write(text, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function finishClientState(result: ClientStateResult): Promise<void> {
+  await writeOutput(process.stdout, formatClientStateResult(result));
+  if (relaunchAfterRedeem) app.relaunch({ args: relaunchAfterRedeem });
+  app.exit(clientStateExitCode(result));
+}
+
+async function finishRedeem(result: BackgroundRedeemResult): Promise<void> {
+  const output = formatRedeemOutput(result);
+  await writeOutput(process.stdout, output.stdout);
+  await writeOutput(process.stderr, output.stderr);
+  app.exit(redeemExitCode(result));
+}
+
+async function answerRedeemWhileBusy(additionalData: unknown): Promise<void> {
+  const replyPath =
+    additionalData && typeof additionalData === "object"
+      ? (additionalData as { redeemReply?: unknown }).redeemReply
+      : undefined;
+  if (!isReplyPipePath(replyPath)) return;
+  await sendReply(replyPath, {
+    ok: false,
+    code: "busy",
+    message: `${brand.name} is moving client state between channels; try again when it is done`,
+  }).catch((error) => log.error("[redeem] could not answer while busy", error));
+}
+
+/** A `--redeem` forwarded by a second instance: paired here, nothing shown or focused. */
+function redeemForwardedLink(link: string, additionalData: unknown): void {
+  const replyPath =
+    additionalData && typeof additionalData === "object"
+      ? (additionalData as { redeemReply?: unknown }).redeemReply
+      : undefined;
+  void bootstrapComplete
+    .then(async () => {
+      const pending = backgroundPairing.redeem(link);
+      // macOS keeps running with every window closed: pair in one never shown.
+      const helper =
+        BrowserWindow.getAllWindows().length === 0
+          ? await createWindow({
+              hidden: true,
+              onCreated: (webContentsId) => backgroundWindowIds.add(webContentsId),
+            })
+          : null;
+      const result = await pending;
+      helper?.destroy();
+      return result;
+    })
+    .then(async (result) => {
+      log.info("[redeem] forwarded link", result.ok ? "paired" : `failed: ${result.code}`);
+      if (isReplyPipePath(replyPath)) await sendReply(replyPath, result);
+      return undefined;
+    })
+    .catch((error) => log.error("[redeem] forwarded link failed", error));
+}
+
+async function setupSingleInstanceLock(): Promise<boolean> {
   if (DISABLE_SINGLE_INSTANCE_LOCK) {
     log.info("[single-instance] disabled by FROGG_DISABLE_SINGLE_INSTANCE_LOCK");
     return true;
   }
 
-  const gotLock = app.requestSingleInstanceLock();
+  // A second `--redeem` instance waits for the running one's answer on a pipe
+  // it names in the lock's additionalData, and exits with that result.
+  const reply = redeemArgv?.kind === "redeem" ? await listenForReply().catch(() => null) : null;
+  const gotLock = app.requestSingleInstanceLock(reply ? { redeemReply: reply.path } : undefined);
   if (!gotLock) {
-    app.quit();
+    if (clientStateArgv && clientStateArgv.kind !== "invalid") {
+      await finishClientState({
+        ok: false,
+        operation: clientStateArgv.kind,
+        code: "app_running",
+        message: `${brand.name} is running; close it and try again`,
+      });
+      return false;
+    }
+    if (!redeemArgv) {
+      app.quit();
+      return false;
+    }
+    const result = (await reply?.wait(REDEEM_REPLY_TIMEOUT_MS)) ?? {
+      ok: false as const,
+      code: "timeout",
+      message: `The running ${brand.name} did not report a pairing result`,
+    };
+    reply?.close();
+    await finishRedeem(result);
     return false;
   }
+  reply?.close();
 
-  app.on("second-instance", (_event, commandLine) => {
+  app.on("second-instance", (_event, commandLine, _workingDirectory, additionalData) => {
+    const forwardedRedeem = parseRedeemArgv(commandLine);
+    if (forwardedRedeem?.kind === "redeem" && clientStateArgv) {
+      // This process never loads the app, so it cannot pair: answer at once instead of letting
+      // the other instance wait out its timeout.
+      void answerRedeemWhileBusy(additionalData);
+      return;
+    }
+    if (forwardedRedeem?.kind === "redeem") {
+      redeemForwardedLink(forwardedRedeem.link, additionalData);
+      return;
+    }
+    if (forwardedRedeem) return;
+    // A client state run never acts on a running app; it reports `app_running` itself.
+    if (parseClientStateArgv(commandLine)) return;
+    // This process is a cold `--redeem` or a client state run, and exits once done.
+    if (redeemArgv || clientStateArgv) {
+      relaunchAfterRedeem = commandLine.slice(1);
+      return;
+    }
     const pairingLink = commandLine.find((arg) => pairingInbox.receive(arg));
     if (pairingLink) {
       void bootstrapComplete.then(() => desktopWindowOwner.restoreWhenActivated());
@@ -271,11 +413,26 @@ function setupSingleInstanceLock(): boolean {
 }
 
 async function bootstrap(): Promise<void> {
-  if (!setupSingleInstanceLock()) {
+  if (redeemArgv?.kind === "invalid") {
+    await finishRedeem({ ok: false, code: "usage", message: redeemArgv.message });
+    return;
+  }
+  if (clientStateArgv?.kind === "invalid") {
+    await finishClientState(await runClientStateOperation(clientStateArgv));
+    return;
+  }
+  if (!(await setupSingleInstanceLock())) {
     return;
   }
 
   await app.whenReady();
+
+  if (clientStateArgv) {
+    // Nothing of the app loads: the operation reads or writes storage from a blank page.
+    if (process.platform === "darwin") app.dock?.hide();
+    await finishClientState(await runClientStateOperation(clientStateArgv));
+    return;
+  }
 
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, (request) => {
@@ -338,6 +495,11 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  if (redeemArgv?.kind === "redeem") {
+    await redeemWithoutWindow(redeemArgv.link);
+    return;
+  }
+
   // The first window of the session restores and persists saved geometry.
   const initialAgentNavigation = pendingAgentNavigation;
   pendingAgentNavigation = null;
@@ -363,6 +525,38 @@ async function bootstrap(): Promise<void> {
       console.error("Failed to restore a desktop window after activation", error);
     });
   });
+}
+
+/**
+ * Cold `--redeem`: the app loads in a window that is never shown, its
+ * renderer pairs, and the process exits with the result. A normal launch that
+ * arrives meanwhile is relaunched once the redeem has exited.
+ */
+async function redeemWithoutWindow(link: string): Promise<void> {
+  if (process.platform === "darwin") app.dock?.hide();
+  bootstrapIsComplete = true;
+  resolveBootstrapComplete();
+  const pending = backgroundPairing.redeem(link);
+  let result: BackgroundRedeemResult;
+  try {
+    await createWindow({
+      hidden: true,
+      onCreated: (webContentsId) => backgroundWindowIds.add(webContentsId),
+    });
+    result = await pending;
+    // Forwarded links that arrived meanwhile are answered before exiting.
+    await backgroundPairing.whenIdle();
+    await session.defaultSession.flushStorageData();
+  } catch (error) {
+    result = {
+      ok: false,
+      code: "pair_failed",
+      message: `Could not load ${brand.name}: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  closeAllTransportSessions();
+  if (relaunchAfterRedeem) app.relaunch({ args: relaunchAfterRedeem });
+  await finishRedeem(result);
 }
 
 void runDesktopStartup({
@@ -397,6 +591,8 @@ app.on("before-quit", quitLifecycle.handleBeforeQuit);
 registerExternalQuitSignals({ signals: process, quit: () => app.quit() });
 
 app.on("window-all-closed", () => {
+  // A client state run closes its storage page and exits with its own result.
+  if (clientStateArgv) return;
   if (process.platform !== "darwin") {
     app.quit();
   }

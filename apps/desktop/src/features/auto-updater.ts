@@ -1,5 +1,8 @@
 import { brand } from "@frogg/branding";
+import { releasesToken } from "@frogg/branding/identity";
 import {
+  electronUpdaterChannel,
+  type GitLabUpdateFeed,
   isUpdateRateLimitError,
   resolveElectronUpdateFeed,
   UPDATE_RATE_LIMITED_MESSAGE,
@@ -125,8 +128,14 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
     // Electron's built-in handler would install an older download without checking
     // whether a newer release has superseded it.
     autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.allowPrerelease = input.releaseChannel === "beta";
-    autoUpdater.channel = input.releaseChannel === "beta" ? "electron-beta" : "electron-latest";
+    const channel = electronUpdaterChannel({
+      releaseChannel: input.releaseChannel,
+      gitlab: gitLabFeed(),
+    });
+    autoUpdater.allowPrerelease = channel === "electron-beta";
+    autoUpdater.channel = channel;
+    const headers = gitLabRequestHeaders();
+    if (headers) autoUpdater.requestHeaders = headers;
     autoUpdater.allowDowngrade = false;
     autoUpdater.isUserWithinRollout = async (info) => {
       try {
@@ -180,6 +189,7 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
         override: process.env.FROGG_ELECTRON_UPDATE_URL,
         releaseBase: brand.distribution.releaseBase,
         releaseChannel: this.releaseChannel,
+        gitlab: gitLabFeed(),
         currentVersion: app.getVersion(),
       });
       if (feed) {
@@ -339,14 +349,31 @@ export async function installAppUpdateOnQuit({
   });
 }
 
+/** GitLab brands read the generic-package feed of the running build's own channel. */
+function gitLabFeed(): GitLabUpdateFeed | null {
+  const base = brand.distribution.updateFeedBase;
+  return base ? { updateFeedBase: base, buildChannel: brand.channel } : null;
+}
+
 function resolveUpdateUrl(): string | null {
   return resolveElectronUpdateUrl(
     process.env.FROGG_ELECTRON_UPDATE_URL,
     brand.distribution.releaseBase,
+    gitLabFeed(),
   );
 }
 
+/** Optional GitLab read token for a private project's update feed. */
+function gitLabRequestHeaders(): Record<string, string> | null {
+  if (!brand.distribution.updateFeedBase || process.env.FROGG_ELECTRON_UPDATE_URL?.trim()) {
+    return null;
+  }
+  const token = releasesToken(brand, process.env);
+  return token ? { "PRIVATE-TOKEN": token } : null;
+}
+
 export function getAppUpdateStrategy(): "disabled" | "github-release" {
+  if (brand.distribution.updateMode === "disabled") return "disabled";
   return app.isPackaged &&
     (resolveUpdateUrl() || existsSync(path.join(process.resourcesPath, "app-update.yml")))
     ? "github-release"

@@ -217,3 +217,79 @@ describe("BetaAppService", () => {
     expect(spawned).toEqual([["open", "-n", target]]);
   });
 });
+
+describe("BetaAppService GitLab distribution", () => {
+  const HOST = "https://git.example.test";
+  const GL_API = `${HOST}/api/v4/projects/group%2Fsub%2Fapp/releases`;
+  const PKG = `${HOST}/api/v4/projects/group%2Fsub%2Fapp/packages/generic/frogg-beta/1.6.5-beta.1`;
+  const sha = createHash("sha256").update(PAYLOAD).digest("hex");
+
+  function gitlabRoutes(seen: { url: string; token: string | null }[]) {
+    const routes: Record<string, () => Response> = {
+      [`${GL_API}?per_page=100`]: () =>
+        Response.json([
+          { tag_name: "v1.5.45-acme.5", assets: { links: [] } },
+          { tag_name: "v1.7.0-beta.1", upcoming_release: true, assets: { links: [] } },
+          {
+            tag_name: "v1.6.5-beta.1",
+            assets: {
+              links: [
+                { name: ASSET, url: `${PKG}/${ASSET}` },
+                // SHA256SUMS-desktop absent: fall back to the full SHA256SUMS.
+                {
+                  name: "SHA256SUMS",
+                  url: `${PKG}/SHA256SUMS`,
+                  direct_asset_url: `${PKG}/SHA256SUMS`,
+                },
+              ],
+            },
+          },
+        ]),
+      [`${PKG}/SHA256SUMS`]: () => new Response(`${sha}  ./${ASSET}\n`),
+      // Package files redirect to object storage; the token must not follow.
+      [`${PKG}/${ASSET}`]: () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://objects.example.test/blob" },
+        }),
+      "https://objects.example.test/blob": () => new Response(PAYLOAD),
+    };
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seen.push({ url: String(input), token: headers["PRIVATE-TOKEN"] ?? null });
+      const route = routes[String(input)];
+      return route ? route() : new Response("missing", { status: 404 });
+    }) as typeof fetch;
+    return fetchImpl;
+  }
+
+  it("installs the newest beta from GitLab asset links, verified against SHA256SUMS", async () => {
+    const seen: { url: string; token: string | null }[] = [];
+    const { service } = makeService({
+      fetch: gitlabRoutes(seen),
+      identity: {
+        channel: "stable",
+        releasesApi: GL_API,
+        provider: "gitlab",
+        gitlabHost: HOST,
+        releasesToken: "glpat-read",
+        beta: {
+          id: "frogg-beta",
+          name: "frogg beta",
+          applicationId: "sh.frogg.app.beta",
+          artifactPrefix: "frogg-beta",
+        },
+        stable: { name: "frogg", applicationId: "sh.frogg.app", artifactPrefix: "frogg" },
+      },
+    });
+    expect(await service.resolveLatest()).toMatchObject({
+      version: "1.6.5-beta.1",
+      assetName: ASSET,
+    });
+    const result = await service.install();
+    expect(result).toMatchObject({ version: "1.6.5-beta.1", sha256: sha });
+    expect(seen.find((entry) => entry.url === `${GL_API}?per_page=100`)?.token).toBe("glpat-read");
+    expect(seen.find((entry) => entry.url === `${PKG}/${ASSET}`)?.token).toBe("glpat-read");
+    expect(seen.find((entry) => entry.url.startsWith("https://objects."))?.token).toBeNull();
+  });
+});
