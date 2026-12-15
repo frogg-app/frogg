@@ -20,7 +20,8 @@ use crate::components::{Brackets, Button, ButtonKind, Ico, Icon, SkeletonRows, S
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, age_group, ago, parse_ms, ListPrefs, SessionExt};
 use crate::state::{bucket_of, Bucket, Conn, Session};
-use menus::{At, DisplayMenu, ScopeMenu, SessionMenu};
+use crate::views::chat::subwork::model::{Item as SubItem, Status as SubStatus};
+use menus::{At, DisplayMenu, ScopeMenu, SessionMenu, SubagentMenu};
 
 /// One row: a session and, when it lives on a host other than the active one, that host's id.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,11 +30,17 @@ pub struct Item {
     pub s: Session,
     /// Listed indented under its parent.
     pub nested: bool,
+    /// A provider subagent of `s`, listed under it instead of `s` itself.
+    pub sub: Option<SubItem>,
 }
 
 impl Item {
     fn key(&self) -> String {
-        format!("{}:{}", self.host.as_deref().unwrap_or(""), self.s.agent.id)
+        let base = format!("{}:{}", self.host.as_deref().unwrap_or(""), self.s.agent.id);
+        match &self.sub {
+            Some(x) => format!("{base}/{}", x.id),
+            None => base,
+        }
     }
 }
 
@@ -136,6 +143,7 @@ fn model(needle: &str) -> Model {
             host: None,
             s,
             nested: false,
+            sub: None,
         })
         .collect();
     let mut others = 0;
@@ -151,6 +159,7 @@ fn model(needle: &str) -> Model {
                     host: Some(h.clone()),
                     s,
                     nested: false,
+                    sub: None,
                 });
             }
         }
@@ -229,10 +238,13 @@ fn model(needle: &str) -> Model {
             shown.insert(r);
         }
     }
+    let mode = prefs.subagents.as_str();
     let mut kids: HashMap<usize, Vec<Item>> = HashMap::new();
     for i in 0..pool.len() {
         let r = roots[i];
-        if r != i && shown.contains(&r) {
+        let live = matches!(bucket_of(&pool[i].s.agent), Bucket::Working | Bucket::Needs);
+        let keep = mode == "all" || (mode == "active" && live);
+        if r != i && shown.contains(&r) && keep {
             let mut x = pool[i].clone();
             x.nested = true;
             kids.entry(r).or_default().push(x);
@@ -312,9 +324,30 @@ fn model(needle: &str) -> Model {
         let list = std::mem::take(&mut g.list);
         for x in list {
             let r = by_key.get(&x.key()).copied();
+            let subs = |x: &Item| -> Vec<Item> {
+                if mode == "none" || x.host.is_some() || chats {
+                    return Vec::new();
+                }
+                list::subwork::subagents_of(&x.s.agent.id)
+                    .into_iter()
+                    .filter(|it| mode == "all" || it.status == SubStatus::Running)
+                    .map(|it| Item {
+                        host: None,
+                        s: x.s.clone(),
+                        nested: true,
+                        sub: Some(it),
+                    })
+                    .collect()
+            };
+            let own = subs(&x);
             g.list.push(x);
+            g.list.extend(own);
             if let Some(k) = r.and_then(|r| kids.get(&r)) {
-                g.list.extend(k.iter().cloned());
+                for c in k {
+                    let own = subs(c);
+                    g.list.push(c.clone());
+                    g.list.extend(own);
+                }
             }
         }
     }
@@ -337,6 +370,7 @@ pub fn SessionList() -> impl IntoView {
     let m = Memo::new(move |_| model(&needle.get()));
     let scope_at = RwSignal::new(None::<At>);
     let display_at = RwSignal::new(None::<At>);
+    let sub_at = RwSignal::new(None::<At>);
     let menu_at = RwSignal::new(None::<At>);
     let menu_agent = RwSignal::new(None::<String>);
     let filter = NodeRef::<html::Input>::new();
@@ -393,6 +427,15 @@ pub fn SessionList() -> impl IntoView {
                     <Icon ico=Ico::ChevronDown size=14.0 class="faint" />
                 </button>
                 <span class="spacer"></span>
+                <button
+                    class="icon-btn"
+                    class:on=move || l.prefs.with(|p| p.subagents != "none")
+                    aria-label="Subagents"
+                    title="Subagents"
+                    on:click=move |ev| sub_at.set(Some(menus::below(&ev, true, 200.0)))
+                >
+                    <Icon ico=Ico::Bot size=15.0 />
+                </button>
                 <button
                     class="icon-btn"
                     aria-label="Display options"
@@ -480,7 +523,12 @@ pub fn SessionList() -> impl IntoView {
                                                 });
                                                 let host = x.host.clone().filter(|_| true);
                                                 let mixed = Signal::derive(move || m.with(|m| m.mixed));
-                                                view! { <Row item=item fallback=x chat=chats() mixed=mixed host=host on_menu=on_menu /> }
+                                                if let Some(sub) = x.sub.clone() {
+                                                    let parent = x.s.agent.id.clone();
+                                                    let live = Signal::derive(move || item.get().and_then(|x| x.sub).unwrap_or_else(|| sub.clone()));
+                                                    return view! { <SubRow parent=parent sub=live /> }.into_any();
+                                                }
+                                                view! { <Row item=item fallback=x chat=chats() mixed=mixed host=host on_menu=on_menu /> }.into_any()
                                             }
                                         />
                                     </div>
@@ -499,6 +547,7 @@ pub fn SessionList() -> impl IntoView {
             }}
             <ScopeMenu at=scope_at />
             <DisplayMenu at=display_at />
+            <SubagentMenu at=sub_at />
             <SessionMenu at=menu_at agent=menu_agent />
             <sheets::SessionSheets />
         </div>
@@ -757,6 +806,52 @@ fn Row(
                     </div>
                 })
             }}
+        </div>
+    }
+}
+
+/// A provider subagent under its session: opens its live timeline in the parent's chat pane.
+#[component]
+fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
+    let app = crate::state::get();
+    let parent = StoredValue::new(parent);
+    // Highlighted while its detail is open in the parent's chat pane.
+    let selected = Signal::derive(move || {
+        app.ui.selected.get().as_deref() == Some(parent.get_value().as_str())
+            && crate::views::chat::subwork::open_detail().get().as_deref()
+                == Some(sub.with(|s| s.id.clone()).as_str())
+    });
+    let open = move || {
+        let p = parent.get_value();
+        let id = sub.with_untracked(|s| s.id.clone());
+        app.ui.set_tool(crate::state::Tool::Sessions);
+        app.ui.select(Some(p.clone()));
+        app.ui.open_sub.set(Some((p, id)));
+    };
+    view! {
+        <div
+            class="srow2 nested srow2-sub"
+            role="button"
+            tabindex="0"
+            on:click=move |_| open()
+            on:keydown=move |ev| if ev.key() == "Enter" { open() }
+        >
+            <Brackets on=selected />
+            <div class="srow2-top">
+                <span class="srow2-glyph">
+                    {move || view! { <StatusGlyph bucket=sub.with(|s| s.status.bucket()) /> }}
+                </span>
+                <span class="srow2-title">{move || sub.with(|s| s.label.clone())}</span>
+                <span class="t-mono srow2-time">
+                    {move || sub.with(|s| crate::views::chat::subwork::model::time_text(s, js_sys::Date::now()))}
+                </span>
+            </div>
+            <div class="srow2-meta">
+                <span class="t-mono srow2-branch">"subagent"</span>
+                {move || sub.with(|s| s.activity.clone().or_else(|| s.detail.clone())).map(|a| view! {
+                    <span class="srow2-proj srow2-sub-act">{a}</span>
+                })}
+            </div>
         </div>
     }
 }

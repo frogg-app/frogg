@@ -1022,6 +1022,22 @@ impl SubWork {
     }
 }
 
+thread_local! {
+    static OPEN_DETAIL: std::cell::Cell<Option<RwSignal<Option<String>>>> = const { std::cell::Cell::new(None) };
+}
+
+/// The sub-work item whose details the open chat pane shows (mirrored for the session list).
+pub fn open_detail() -> RwSignal<Option<String>> {
+    if let Some(s) = OPEN_DETAIL.with(std::cell::Cell::get) {
+        return s;
+    }
+    let owner = Owner::new_root(None);
+    let s = owner.with(|| RwSignal::new(None));
+    std::mem::forget(owner);
+    OPEN_DETAIL.with(|c| c.set(Some(s)));
+    s
+}
+
 /// A loaded to-do this item's agent has claimed: (project id, to-do).
 pub fn linked_todo(item: &Item) -> Option<(String, crate::state::tasks::Todo)> {
     let ids: Vec<&str> = [item.subagent_id(), item.open_id.as_deref()]

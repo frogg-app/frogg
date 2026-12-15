@@ -94,6 +94,8 @@ pub struct Ui {
     pub pair_link: RwSignal<Option<String>>,
     /// CI run open in the PRs tool (owned by the panels stream; here so the shell can route it).
     pub open_run: RwSignal<Option<String>>,
+    /// A subagent to open in its parent's chat pane: (parent agent id, sub-work item id).
+    pub open_sub: RwSignal<Option<(String, String)>>,
 }
 
 impl Ui {
@@ -114,6 +116,7 @@ impl Ui {
             host_sheet_open: RwSignal::new(false),
             pair_link: RwSignal::new(None),
             open_run: RwSignal::new(None),
+            open_sub: RwSignal::new(None),
         }
     }
 

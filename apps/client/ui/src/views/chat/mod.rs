@@ -150,6 +150,18 @@ pub fn Chat(
             .unwrap_or_default()
     });
     let work = subwork::SubWork::new();
+    // A subagent row in the session list opens its details here.
+    Effect::new(move |_| {
+        let Some((parent, sub)) = app.ui.open_sub.get() else {
+            return;
+        };
+        if parent == id.get_value() {
+            work.detail.set(Some(sub));
+            app.ui.open_sub.set(None);
+        }
+    });
+    Effect::new(move |_| subwork::open_detail().set(work.detail.get()));
+    on_cleanup(|| subwork::open_detail().set(None));
 
     // Subscribe and fetch the tail whenever the host is (back) online; drop the listeners on
     // close or before the next connection's.

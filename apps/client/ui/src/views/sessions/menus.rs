@@ -478,6 +478,14 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.title = v))
                 />
             </div>
+            <div class="pop-line">
+                <span>"Subagents"</span>
+                <Seg
+                    options=opts(&[("none", "None"), ("active", "Active"), ("all", "All")])
+                    value=Signal::derive(move || l.prefs.with(|p| p.subagents.clone()))
+                    on_change=Callback::new(move |v| l.prefs.update(|p| p.subagents = v))
+                />
+            </div>
             <span class="t-label pop-head">"Show"</span>
             <div class="show-chips">
                 {shows
@@ -522,6 +530,45 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.show_hidden = v))
                 />
             </div>
+        </Pop>
+    }
+}
+
+/// Which subagents nest under their sessions (the list header's bot button).
+#[component]
+pub fn SubagentMenu(at: RwSignal<Option<At>>) -> impl IntoView {
+    let l = list::get();
+    let opts: [(&'static str, &'static str, Ico); 3] = [
+        ("none", "None", Ico::EyeOff),
+        ("active", "Active", Ico::Activity),
+        ("all", "All", Ico::Layers),
+    ];
+    view! {
+        <Pop at=at width=200.0 class="menu">
+            <div class="t-label pop-head">"Subagents"</div>
+            {opts
+                .into_iter()
+                .map(|(k, label, ico)| {
+                    let on = move || l.prefs.with(|p| p.subagents == k);
+                    view! {
+                        <button
+                            class="menu-item pop-item"
+                            class:on=on
+                            aria-pressed=move || on().to_string()
+                            on:click=move |_| {
+                                l.prefs.update(|p| p.subagents = k.into());
+                                at.set(None);
+                            }
+                        >
+                            <span class="pop-ico"><Icon ico=ico size=14.0 /></span>
+                            <span class="pop-body"><span class="menu-label">{label}</span></span>
+                            <Show when=on>
+                                <Icon ico=Ico::Check size=13.0 class="opt-check" />
+                            </Show>
+                        </button>
+                    }
+                })
+                .collect_view()}
         </Pop>
     }
 }

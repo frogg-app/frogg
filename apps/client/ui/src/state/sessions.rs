@@ -49,6 +49,8 @@ pub struct ListPrefs {
     pub label: Option<String>,
     #[serde(rename = "showHidden")]
     pub show_hidden: bool,
+    /// Subagents nested under their session: "none" | "active" | "all".
+    pub subagents: String,
 }
 
 impl Default for ListPrefs {
@@ -60,6 +62,7 @@ impl Default for ListPrefs {
             show: Show::default(),
             label: None,
             show_hidden: false,
+            subagents: "active".into(),
         }
     }
 }
@@ -433,8 +436,8 @@ pub mod subwork {
 
     use frogg_client_core::{DaemonClient, Event};
 
-    /// Session id -> (subagent id -> status).
-    type Map = HashMap<String, HashMap<String, String>>;
+    /// Session id -> (subagent id -> descriptor).
+    type Map = HashMap<String, HashMap<String, Value>>;
 
     thread_local! {
         static STORE: Cell<Option<RwSignal<Map>>> = const { Cell::new(None) };
@@ -505,9 +508,8 @@ pub mod subwork {
                 let (Some(parent), Some(id)) = (s(sub, "parentAgentId"), s(sub, "id")) else {
                     return;
                 };
-                let status = s(sub, "status").unwrap_or_else(|| "running".into());
                 store().update(|m| {
-                    m.entry(parent).or_default().insert(id, status);
+                    m.entry(parent).or_default().insert(id, sub.clone());
                 });
             }
             Some("remove") => {
@@ -615,8 +617,10 @@ pub mod subwork {
             if !c.has_feature("providerSubagents") {
                 return;
             }
+            // "All" lists every session's subagents (once each), not just running ones.
+            let all = super::get().prefs.with(|p| p.subagents == "all");
             for s in app.sessions() {
-                if s.agent.status != "running" {
+                if s.agent.status != "running" && !all {
                     continue;
                 }
                 let id = s.agent.id.clone();
@@ -632,19 +636,11 @@ pub mod subwork {
                     let Ok(v) = serde_json::to_value(&r.subagents) else {
                         return;
                     };
-                    let subs: HashMap<String, String> = v
+                    let subs: HashMap<String, Value> = v
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(|x| {
-                            Some((
-                                x.get("id")?.as_str()?.to_owned(),
-                                x.get("status")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("running")
-                                    .to_owned(),
-                            ))
-                        })
+                        .filter_map(|x| Some((x.get("id")?.as_str()?.to_owned(), x.clone())))
                         .collect();
                     store().update(|m| {
                         m.insert(id, subs);
@@ -654,10 +650,32 @@ pub mod subwork {
         });
     }
 
+    fn is_running(v: &Value) -> bool {
+        v.get("status").and_then(Value::as_str).unwrap_or("running") == "running"
+    }
+
+    /// One session's provider subagents as sub-work items, oldest first (reactive).
+    pub fn subagents_of(session: &str) -> Vec<model::Item> {
+        let mut out: Vec<model::Item> = store().with(|m| {
+            m.get(session)
+                .into_iter()
+                .flat_map(|x| x.values())
+                .filter_map(|v| serde_json::from_value::<model::SubagentSrc>(v.clone()).ok())
+                .map(|a| model::from_subagent(session, &a))
+                .collect()
+        });
+        out.sort_by(|a, b| {
+            a.started_at
+                .unwrap_or(0.0)
+                .total_cmp(&b.started_at.unwrap_or(0.0))
+        });
+        out
+    }
+
     fn running_subagents(session: &str) -> usize {
         store().with(|m| {
             m.get(session)
-                .map(|x| x.values().filter(|s| *s == "running").count())
+                .map(|x| x.values().filter(|s| is_running(s)).count())
                 .unwrap_or(0)
         })
     }
