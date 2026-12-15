@@ -34,6 +34,7 @@ import { isWeb } from "@/constants/platform";
 import { useAppSettings, useSettings } from "@/hooks/use-settings";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import type { WorkspacePanelTarget } from "@/keyboard/keyboard-action-dispatcher";
+import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { usePluginsEntryVisible } from "@/plugins/sidebar-entry";
 import { brand } from "@frogg/branding";
 import { BrandLogo } from "@/components/icons/brand-logo";
@@ -356,7 +357,9 @@ export const AppRail = memo(function AppRail() {
           });
         if (onWorkspaceScreen && open()) return;
         // Off the workspace (or its screen not ready): go back to it, then open the panel.
-        router.navigate(buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId) as Href);
+        navigateToHostWorkspaceRoute(
+          buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId),
+        );
         setTimeout(open, 400);
         return;
       }
@@ -369,11 +372,14 @@ export const AppRail = memo(function AppRail() {
           return;
         case "sessions":
           // Back to the last active session; history only when there is none yet.
-          router.push(
-            (workspace
-              ? buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId)
-              : buildSessionsRoute()) as Href,
-          );
+          // Pop to the mounted workspace screen: pushing would stack a hidden copy on every visit.
+          if (workspace) {
+            navigateToHostWorkspaceRoute(
+              buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId),
+            );
+          } else {
+            router.push(buildSessionsRoute() as Href);
+          }
           return;
         case "search":
           router.push("/search" as Href);
