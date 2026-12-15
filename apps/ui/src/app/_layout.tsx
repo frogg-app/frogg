@@ -851,11 +851,24 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
       pathname === "/new" ||
       pathname === "/new-chat" ||
       pathname === "/sessions" ||
-      pathname === "/archive" ||
+      RAIL_PAGE_PATHS.has(pathname) ||
       routeHasKnownHost);
 
   return <AppContainer chromeEnabled={shouldShowAppChrome}>{children}</AppContainer>;
 }
+
+/** Full-page rail destinations; they keep the rail and sidebar on screen. */
+const RAIL_PAGE_PATHS = new Set([
+  "/archive",
+  "/projects",
+  "/search",
+  "/files",
+  "/scm",
+  "/prs",
+  "/hosts",
+  "/storage",
+  "/plugins",
+]);
 
 function FaviconStatusSync() {
   useFaviconStatus();
@@ -881,6 +894,8 @@ function RootStack() {
         <Stack.Screen name="open-project" />
         <Stack.Screen name="sessions" />
         <Stack.Screen name="archive" />
+        <Stack.Screen name="hosts" />
+        <Stack.Screen name="search" />
         <Stack.Screen name="pair-scan" />
         <Stack.Screen name="pair-offer" />
         <Stack.Screen name="host-add" />
