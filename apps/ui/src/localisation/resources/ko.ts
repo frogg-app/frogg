@@ -4891,6 +4891,12 @@ export const ko: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "파일",
+    noWorkspace: "파일을 볼 워크스페이스를 선택하세요",
+    noFile: "트리에서 파일을 여세요",
+    closeTab: "탭 닫기",
+  },
   rail: {
     label: "탐색",
     keepOpen: "레일 계속 열어 두기",

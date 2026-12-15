@@ -4905,6 +4905,12 @@ export const en = {
       },
     },
   },
+  filesPage: {
+    title: "Files",
+    noWorkspace: "Select a workspace to browse its files",
+    noFile: "Open a file from the tree",
+    closeTab: "Close tab",
+  },
   rail: {
     label: "Navigation",
     keepOpen: "Keep rail open",

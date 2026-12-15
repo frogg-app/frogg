@@ -4939,6 +4939,12 @@ export const ja: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "ファイル",
+    noWorkspace: "ファイルを表示するワークスペースを選択してください",
+    noFile: "ツリーからファイルを開いてください",
+    closeTab: "タブを閉じる",
+  },
   rail: {
     label: "ナビゲーション",
     keepOpen: "レールを開いたままにする",

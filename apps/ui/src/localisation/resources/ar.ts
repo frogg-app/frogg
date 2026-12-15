@@ -4852,6 +4852,12 @@ export const ar: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "الملفات",
+    noWorkspace: "اختر مساحة عمل لتصفح ملفاتها",
+    noFile: "افتح ملفًا من الشجرة",
+    closeTab: "إغلاق علامة التبويب",
+  },
   rail: {
     label: "التنقل",
     keepOpen: "إبقاء الشريط مفتوحًا",

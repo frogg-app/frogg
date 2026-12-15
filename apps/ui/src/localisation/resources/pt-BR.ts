@@ -4945,6 +4945,12 @@ export const ptBR: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "Arquivos",
+    noWorkspace: "Selecione um workspace para navegar pelos arquivos",
+    noFile: "Abra um arquivo pela árvore",
+    closeTab: "Fechar aba",
+  },
   rail: {
     label: "Navegação",
     keepOpen: "Manter o trilho aberto",

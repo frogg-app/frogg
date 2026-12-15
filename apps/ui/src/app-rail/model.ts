@@ -75,6 +75,7 @@ export function resolveActiveRailTool(input: {
   const { pathname } = input;
   if (pathname === "/open-project") return "projects";
   if (pathname === "/archive") return "archive";
+  if (pathname === "/files") return "files";
   if (pathname === "/plugins") return "plugins";
   if (pathname === "/sessions" || /^\/h\/[^/]+\/sessions$/u.test(pathname)) return "sessions";
   if (/^\/h\/[^/]+\/projects\/[^/]+\/todos$/u.test(pathname)) return "tasks";

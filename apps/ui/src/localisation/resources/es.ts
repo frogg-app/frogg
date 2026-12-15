@@ -4978,6 +4978,12 @@ export const es: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "Archivos",
+    noWorkspace: "Selecciona un espacio de trabajo para ver sus archivos",
+    noFile: "Abre un archivo desde el árbol",
+    closeTab: "Cerrar pestaña",
+  },
   rail: {
     label: "Navegación",
     keepOpen: "Mantener el riel abierto",

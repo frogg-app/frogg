@@ -4772,6 +4772,12 @@ export const zhCN: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "文件",
+    noWorkspace: "选择一个工作区以浏览其文件",
+    noFile: "从文件树中打开文件",
+    closeTab: "关闭标签页",
+  },
   rail: {
     label: "导航",
     keepOpen: "保持侧栏展开",

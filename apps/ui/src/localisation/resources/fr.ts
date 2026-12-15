@@ -4989,6 +4989,12 @@ export const fr: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "Fichiers",
+    noWorkspace: "Sélectionnez un espace de travail pour parcourir ses fichiers",
+    noFile: "Ouvrez un fichier depuis l'arborescence",
+    closeTab: "Fermer l'onglet",
+  },
   rail: {
     label: "Navigation",
     keepOpen: "Garder le rail ouvert",

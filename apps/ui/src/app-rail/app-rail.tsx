@@ -303,6 +303,10 @@ export const AppRail = memo(function AppRail() {
 
   const navigate = useCallback(
     (id: RailToolId) => {
+      if (id === "files") {
+        router.push("/files" as Href);
+        return;
+      }
       if (isRailPanelTool(id)) {
         if (!workspace) return;
         setLastPanelTool(id);

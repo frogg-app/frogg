@@ -4952,6 +4952,12 @@ export const ru: TranslationResources = {
       },
     },
   },
+  filesPage: {
+    title: "Файлы",
+    noWorkspace: "Выберите рабочее пространство, чтобы просмотреть файлы",
+    noFile: "Откройте файл из дерева",
+    closeTab: "Закрыть вкладку",
+  },
   rail: {
     label: "Навигация",
     keepOpen: "Не сворачивать панель",
