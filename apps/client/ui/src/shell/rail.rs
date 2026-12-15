@@ -49,9 +49,14 @@ impl RailCtl {
         }
     }
 
+    /// Tolerates a disposed rail: removing it (the window shrinking to the phone layout) blurs
+    /// its focused item, and that handler runs after disposal.
     fn bump(v: StoredValue<u64>) -> u64 {
-        v.update_value(|g| *g += 1);
-        v.get_value()
+        v.try_update_value(|g| {
+            *g += 1;
+            *g
+        })
+        .unwrap_or_default()
     }
 
     fn wait(&self, min: u64) -> u64 {
@@ -63,7 +68,7 @@ impl RailCtl {
         self.inside.set_value(true);
         let g = Self::bump(self.open_gen);
         after(self.wait(OPEN_DELAY), move || {
-            if self.open_gen.get_value() == g {
+            if self.open_gen.try_get_value() == Some(g) {
                 self.hover.set(true);
             }
         });
@@ -86,17 +91,23 @@ impl RailCtl {
         }
         // Sweeping across items on the way out is not intent; resting on one is.
         after(self.wait(REOPEN_DWELL), move || {
-            if self.dwell_gen.get_value() == g {
+            if self.dwell_gen.try_get_value() == Some(g) {
                 self.picked.set_value(None);
                 self.suppressed.set(false);
             }
         });
     }
 
-    fn item_focus(self) {
+    fn item_focus(self, ev: web_sys::FocusEvent) {
         Self::bump(self.blur_gen);
-        // Mouse clicks focus too; only keyboard focus (pointer elsewhere) opens the rail.
-        if self.inside.get_value() {
+        // Mouse clicks focus too, and the window restores focus to the last clicked item when it
+        // becomes active again; only keyboard focus (pointer elsewhere, :focus-visible) opens the rail.
+        use wasm_bindgen::JsCast;
+        let visible = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|e| e.matches(":focus-visible").unwrap_or(false));
+        if self.inside.get_value() || !visible {
             return;
         }
         self.suppressed.set(false);
@@ -106,7 +117,7 @@ impl RailCtl {
     fn item_blur(self) {
         let g = Self::bump(self.blur_gen);
         after(60, move || {
-            if self.blur_gen.get_value() == g {
+            if self.blur_gen.try_get_value() == Some(g) {
                 self.focus.set(false);
             }
         });
@@ -181,13 +192,13 @@ pub fn Rail() -> impl IntoView {
                     aria-selected=move || on.get().to_string()
                     on:click=move |_| pick(id)
                     on:pointerenter=move |_| ctl.item_hover(id)
-                    on:focus=move |_| ctl.item_focus()
+                    on:focus=move |ev| ctl.item_focus(ev)
                     on:blur=move |_| ctl.item_blur()
                 >
                     <div
                         class="ri cut"
                         class:on=move || on.get()
-                        class:kbd=move || ctl.focus.get()
+                        class:ri-kbd=move || ctl.focus.get()
                         style=move || if on.get() { "--c:12px" } else { "--c:8px" }
                     >
                         <span class="ri-icon">

@@ -412,6 +412,25 @@ fn PriorityGlyph(priority: String) -> impl IntoView {
     .into_any()
 }
 
+/// The agent to open for a to-do: its most recent live (non-stale) claim whose session this
+/// client knows, by last heartbeat.
+fn live_agent(todo: &Todo) -> Option<String> {
+    let app = state::get();
+    let host = app.active_host()?;
+    todo.claims
+        .iter()
+        .filter(|c| !c.stale && app.agents.get_untracked(&host, &c.agent_id).is_some())
+        .max_by(|a, b| a.last_heartbeat.cmp(&b.last_heartbeat))
+        .map(|c| c.agent_id.clone())
+}
+
+fn open_session(agent: String) {
+    let app = state::get();
+    store().open.set(None);
+    app.ui.set_tool(state::Tool::Sessions);
+    app.ui.select(Some(agent));
+}
+
 /// Who holds a to-do: an initial avatar with a live status dot, from the host's agent list.
 fn claim_view(todo: &Todo) -> Option<(String, String, &'static str)> {
     let app = state::get();
@@ -853,13 +872,29 @@ fn TodoCard(
             </div>
             <div class="tb-card-foot">
                 {match claim {
-                    Some((initial, name, state)) => view! {
-                        <span class=format!("tb-avatar tb-{state}") title=format!("{name} · {state}")>
-                            {initial}
-                            <span class="tb-dot"></span>
-                        </span>
-                        <span class="tb-agent">{name}</span>
-                    }.into_any(),
+                    Some((initial, name, state)) => match live_agent(&todo).filter(|_| !ghost) {
+                        Some(agent) => { let tip = format!("Open {name}'s session"); view! {
+                            <button
+                                class="tb-agent-link"
+                                title=tip
+                                on:pointerdown=|e| e.stop_propagation()
+                                on:click=move |e| { e.stop_propagation(); open_session(agent.clone()) }
+                            >
+                                <span class=format!("tb-avatar tb-{state}")>
+                                    {initial}
+                                    <span class="tb-dot"></span>
+                                </span>
+                                <span class="tb-agent">{name}</span>
+                            </button>
+                        }.into_any() },
+                        None => view! {
+                            <span class=format!("tb-avatar tb-{state}") title=format!("{name} · {state}")>
+                                {initial}
+                                <span class="tb-dot"></span>
+                            </span>
+                            <span class="tb-agent">{name}</span>
+                        }.into_any(),
+                    },
                     None => view! { <span class="tb-agent tb-agent-none">"Unassigned"</span> }.into_any(),
                 }}
                 <span class="spacer"></span>
@@ -1213,6 +1248,7 @@ fn TodoDrawer() -> impl IntoView {
                     todo.title, todo.id, todo.description
                 );
                 let live = todo.claims.iter().any(|c| !c.stale);
+                let running = live_agent(&todo);
                 view! {
                     <div class="tb-drawer-head">
                         <span class="t-label">{format!("{} · {}", t.project_name(&pid).unwrap_or_default(), todo.id)}</span>
@@ -1266,12 +1302,31 @@ fn TodoDrawer() -> impl IntoView {
                             <span class="tb-prop-v t-mono">{todo.updated_at.as_deref().map(super::util::ago).map(|a| format!("{a} ago")).unwrap_or_default()}</span>
                         </div>
                         <div class="tb-actions">
-                            <Button
-                                kind=ButtonKind::Primary
-                                label="Start session"
-                                icon=Ico::Play
-                                on_press=Callback::new(move |_| app.ui.set_new_session(true, Some(prompt.clone())))
-                            />
+                            {match running.clone() {
+                                // A live agent works it: open that session; starting another is secondary.
+                                Some(agent) => view! {
+                                    <Button
+                                        kind=ButtonKind::Primary
+                                        label="Open session"
+                                        icon=Ico::ArrowUpRight
+                                        on_press=Callback::new(move |_| open_session(agent.clone()))
+                                    />
+                                    <Button
+                                        kind=ButtonKind::Ghost
+                                        label="Start another"
+                                        icon=Ico::Play
+                                        on_press=Callback::new(move |_| app.ui.set_new_session(true, Some(prompt.clone())))
+                                    />
+                                }.into_any(),
+                                None => view! {
+                                    <Button
+                                        kind=ButtonKind::Primary
+                                        label="Start session"
+                                        icon=Ico::Play
+                                        on_press=Callback::new(move |_| app.ui.set_new_session(true, Some(prompt.clone())))
+                                    />
+                                }.into_any(),
+                            }}
                             {live.then(|| view! { <span class="tb-live"><span class="tb-dot"></span>"An agent is on it"</span> })}
                         </div>
                         <div class="tb-sec">

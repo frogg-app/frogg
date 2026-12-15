@@ -160,6 +160,7 @@ pub fn Select(
                     if mono { " t-mono" } else { "" },
                 )
                 aria-haspopup="listbox"
+                title=move || chip.then(current).flatten()
                 on:click=move |_| open.update(|o| *o = !*o)
             >
                 <span class="select-text" class:placeholder=move || current().is_none()>

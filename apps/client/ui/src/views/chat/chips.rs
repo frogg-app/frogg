@@ -207,7 +207,7 @@ pub fn ProviderChip(
         {move || if active() {
             view! {
                 <div class="chip-anchor">
-                    <button class="chip t-mono chip-btn" aria-label="Provider" on:click=move |_| open.update(|o| *o = !*o)>
+                    <button class="chip t-mono chip-btn" aria-label="Provider" title=move || current.get() on:click=move |_| open.update(|o| *o = !*o)>
                         <span class="chip-dot"></span>
                         <span class="chip-t">{move || current.get()}</span>
                         <Icon ico=Ico::ChevronDown size=11.0 />
@@ -220,7 +220,7 @@ pub fn ProviderChip(
             ().into_any()
         } else {
             view! {
-                <span class="chip t-mono"><span class="chip-dot"></span><span class="chip-t">{move || current.get()}</span></span>
+                <span class="chip t-mono" title=move || current.get()><span class="chip-dot"></span><span class="chip-t">{move || current.get()}</span></span>
             }
             .into_any()
         }}
@@ -485,8 +485,8 @@ pub fn AccountChip(session: Memo<Option<Session>>) -> impl IntoView {
     move || {
         current.get().map(|c| view! {
             <div class="chip-anchor">
-                <button class="chip t-mono chip-btn" aria-label="Account" on:click=move |_| open.update(|o| *o = !*o)>
-                    <span class="chip-t">{c.name}</span>
+                <button class="chip t-mono chip-btn" aria-label="Account" title=c.name.clone() on:click=move |_| open.update(|o| *o = !*o)>
+                    <span class="chip-t">{c.name.clone()}</span>
                     <Icon ico=Ico::ChevronDown size=11.0 />
                 </button>
                 {chip_menu(open, rows, 300)}

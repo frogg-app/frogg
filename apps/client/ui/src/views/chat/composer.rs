@@ -498,6 +498,8 @@ pub fn Composer(
     // gives the text's own height), glides between sizes, tracks a grip drag 1:1 and is
     // remembered per session.
     let min_h = if compact { 40.0 } else { 48.0 };
+    let bar_ref = NodeRef::<leptos::html::Div>::new();
+    super::composer_fit::use_composer_fit(bar_ref);
     let size = RwSignal::new(composer_size::load(&agent_id));
     let content = RwSignal::new(min_h);
     let win_h = RwSignal::new(window_height());
@@ -1000,7 +1002,7 @@ pub fn Composer(
                     on:paste=on_paste
                 ></textarea>
                 </div>
-                <div class="composer-bar">
+                <div class="composer-bar" node_ref=bar_ref>
                     {if agentless {
                         chips
                             .into_iter()
@@ -1018,9 +1020,9 @@ pub fn Composer(
                             >
                                 <Icon ico=Ico::Plus size=16.0 />
                             </button>
-                            <ProviderChip session=session rows=rows compact=compact />
+                            <span class="cc-k" data-k="provider"><ProviderChip session=session rows=rows compact=compact /></span>
                             <AgentControls session=session />
-                            <AccountChip session=session />
+                            <span class="cc-k" data-k="account"><AccountChip session=session /></span>
                             <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
                         }
                         .into_any()
@@ -1356,9 +1358,9 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
     };
     view! {
         <span class="composer-ctl">
-            {model_chip}
-            {thinking_chip}
-            {mode_chip}
+            <span class="cc-k" data-k="model">{model_chip}</span>
+            <span class="cc-k" data-k="thinking">{thinking_chip}</span>
+            <span class="cc-k" data-k="mode">{mode_chip}</span>
         </span>
     }
 }
