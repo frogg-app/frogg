@@ -158,6 +158,7 @@ import {
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
 import { setupAutoArchiveOnMerge } from "./auto-archive-on-merge/index.js";
+import { startAutoArchiveIdleSweep } from "./auto-archive-idle/index.js";
 import { setupUsageLimitAutoResume } from "./agent/usage-limit-auto-resume.js";
 import { createUsageStatsReporter } from "./usage-stats/reporter.js";
 import { createTailscaleMonitor } from "./tailscale/node-status.js";
@@ -518,6 +519,8 @@ export interface FroggDaemonConfig {
     maxProcessConcurrency: number;
   };
   autoArchiveAfterMerge?: boolean;
+  /** Days after which not-running idle agents are archived; 0 is off. */
+  autoArchiveIdleAgentsAfterDays?: number;
   /** Days an idle, clean, unreferenced worktree is kept; 0 disables the sweep. Default 7. */
   worktreeRetentionDays?: number;
   autoResumeOnUsageLimit?: boolean;
@@ -826,6 +829,7 @@ function createInitialMutableDaemonConfig(config: FroggDaemonConfig): MutableDae
       providers: config.metadataGeneration?.providers ?? [],
     },
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
+    autoArchiveIdleAgentsAfterDays: config.autoArchiveIdleAgentsAfterDays ?? 0,
     autoResumeOnUsageLimit: config.autoResumeOnUsageLimit ?? true,
     archiveCleanup: config.archiveCleanup ?? true,
     usageStats: config.usageStats ?? false,
@@ -1832,6 +1836,23 @@ export async function createFroggDaemon(
     markWorkspaceArchiving: markWorkspaceArchivingExternal,
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
+  });
+
+  const stopAutoArchiveIdleSweep = startAutoArchiveIdleSweep({
+    getDays: () => daemonConfigStore.get().autoArchiveIdleAgentsAfterDays,
+    listRecords: () => agentStorage.list(),
+    isBusy: (agentId) => {
+      const agent = agentManager.getAgent(agentId);
+      if (!agent) return false;
+      return (
+        agent.lifecycle === "running" ||
+        agent.lifecycle === "initializing" ||
+        agent.pendingPermissions.size > 0 ||
+        agentManager.hasInFlightRun(agentId)
+      );
+    },
+    archive: (agentId) => archiveAgentCommand({ agentManager, agentStorage, logger }, agentId),
+    logger,
   });
 
   const createFroggWorktreeForTools = async (
@@ -2856,6 +2877,7 @@ export async function createFroggDaemon(
     autoUpdater?.stop();
     await pluginService.stop().catch(() => undefined);
     stopWorktreeSweep?.();
+    stopAutoArchiveIdleSweep();
     storageAlertMonitor?.stop();
     await hubRelationships.stop();
     workspaceReconciliation.dispose();

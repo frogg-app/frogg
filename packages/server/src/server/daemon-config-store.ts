@@ -28,6 +28,7 @@ interface SupportedMutableConfigPatch {
   removeProviders?: string[];
   metadataGeneration?: MutableDaemonConfig["metadataGeneration"];
   autoArchiveAfterMerge?: boolean;
+  autoArchiveIdleAgentsAfterDays?: number;
   autoResumeOnUsageLimit?: boolean;
   archiveCleanup?: boolean;
   usageStats?: boolean;
@@ -197,6 +198,7 @@ const RELOADABLE_PATHS = [
   "daemon.git.maxProcessesPerSecond",
   "daemon.git.maxProcessConcurrency",
   "daemon.autoArchiveAfterMerge",
+  "daemon.autoArchiveIdleAgentsAfterDays",
   "daemon.autoResumeOnUsageLimit",
   "daemon.archiveCleanup",
   "daemon.usageStats",
@@ -231,6 +233,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.git.maxProcessesPerSecond", "git.maxProcessesPerSecond"],
   ["daemon.git.maxProcessConcurrency", "git.maxProcessConcurrency"],
   ["daemon.autoArchiveAfterMerge", "autoArchiveAfterMerge"],
+  ["daemon.autoArchiveIdleAgentsAfterDays", "autoArchiveIdleAgentsAfterDays"],
   ["daemon.autoResumeOnUsageLimit", "autoResumeOnUsageLimit"],
   ["daemon.archiveCleanup", "archiveCleanup"],
   ["daemon.usageStats", "usageStats"],
@@ -317,6 +320,9 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.storage?.alerts !== undefined ? { storage: { alerts: patch.storage.alerts } } : {}),
     ...(patch.autoArchiveAfterMerge !== undefined
       ? { autoArchiveAfterMerge: patch.autoArchiveAfterMerge }
+      : {}),
+    ...(patch.autoArchiveIdleAgentsAfterDays !== undefined
+      ? { autoArchiveIdleAgentsAfterDays: patch.autoArchiveIdleAgentsAfterDays }
       : {}),
     ...(patch.autoResumeOnUsageLimit !== undefined
       ? { autoResumeOnUsageLimit: patch.autoResumeOnUsageLimit }
@@ -802,6 +808,24 @@ function mergeMutableRelayPatch(
   return Object.keys(updates).length > 0 ? { ...persistedRelay, ...updates } : persistedRelay;
 }
 
+const SCALAR_DAEMON_KEYS = [
+  "autoArchiveAfterMerge",
+  "autoArchiveIdleAgentsAfterDays",
+  "autoResumeOnUsageLimit",
+  "archiveCleanup",
+  "usageStats",
+] as const;
+
+function pickDefinedScalars(
+  patch: Pick<SupportedMutableConfigPatch, (typeof SCALAR_DAEMON_KEYS)[number]>,
+): Partial<NonNullable<PersistedConfig["daemon"]>> {
+  const out: Record<string, unknown> = {};
+  for (const key of SCALAR_DAEMON_KEYS) {
+    if (patch[key] !== undefined) out[key] = patch[key];
+  }
+  return out;
+}
+
 function mergeMutableDaemonPatch(
   persistedDaemon: PersistedConfig["daemon"],
   patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
@@ -826,20 +850,11 @@ function mergeMutableDaemonPatch(
     next.hostSettings = { hiddenSections: patch.hostSettings.hiddenSections };
   }
   if (patch.storage?.alerts !== undefined) {
-    next.storage = { alerts: { ...next.storage?.alerts, ...patch.storage.alerts } };
+    next.storage = {
+      alerts: { ...next.storage?.alerts, ...patch.storage.alerts },
+    };
   }
-  if (patch.autoArchiveAfterMerge !== undefined) {
-    next.autoArchiveAfterMerge = patch.autoArchiveAfterMerge;
-  }
-  if (patch.autoResumeOnUsageLimit !== undefined) {
-    next.autoResumeOnUsageLimit = patch.autoResumeOnUsageLimit;
-  }
-  if (patch.archiveCleanup !== undefined) {
-    next.archiveCleanup = patch.archiveCleanup;
-  }
-  if (patch.usageStats !== undefined) {
-    next.usageStats = patch.usageStats;
-  }
+  Object.assign(next, pickDefinedScalars(patch));
   if (patch.cleanCut !== undefined) {
     next.cleanCut = mergeCleanCutPatch(next.cleanCut, patch.cleanCut);
     // COMPAT(cleanCutSettings): the explicit triggers replace the v1.6.2 switch.

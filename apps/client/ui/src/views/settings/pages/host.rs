@@ -712,6 +712,8 @@ pub fn Automation() -> impl IntoView {
             return view! { <span class="t-label">"loading…"</span> }.into_any();
         }
         let resume = cfg.flag("/autoResumeOnUsageLimit");
+        // Older daemons don't report the field; hide the option rather than offer a no-op.
+        let idle_days = cfg.at("/autoArchiveIdleAgentsAfterDays").is_some();
         view! {
             <Section title="Sessions">
                 <Row label="Offer to remove merged workspaces" hint="When a workspace's PR merges and everything is pushed, a toast offers Remove or Keep. Set on this device.">
@@ -732,6 +734,15 @@ pub fn Automation() -> impl IntoView {
                         on_change=Callback::new(move |v: bool| cfg.patch(json!({ "autoArchiveAfterMerge": v })))
                     />
                 </Row>
+                {idle_days.then(|| view! {
+                    <Row label="Archive idle sessions" hint="Archives sessions that aren't running and have had no activity for this long. Checked hourly.">
+                        <Select
+                            options=idle_archive_options()
+                            value=Signal::derive(move || idle_archive_value(cfg.at("/autoArchiveIdleAgentsAfterDays").as_ref()))
+                            on_change=Callback::new(move |v: String| cfg.patch(idle_archive_patch(&v)))
+                        />
+                    </Row>
+                })}
                 <Row label="Resume after a usage limit resets" hint="Sends the interrupted turn again once the provider allows it.">
                     <Toggle
                         value=Signal::derive(move || cfg.flag("/autoResumeOnUsageLimit").unwrap_or(false))
@@ -747,6 +758,60 @@ pub fn Automation() -> impl IntoView {
             </Section>
         }
         .into_any()
+    }
+}
+
+/// Choices for `autoArchiveIdleAgentsAfterDays`; "0" is off.
+pub const IDLE_ARCHIVE_DAYS: [u32; 5] = [1, 3, 7, 14, 30];
+
+pub fn idle_archive_options() -> Vec<SelectOption> {
+    let mut out = vec![SelectOption::new("0", "Off")];
+    out.extend(IDLE_ARCHIVE_DAYS.iter().map(|d| {
+        SelectOption::new(
+            d.to_string(),
+            if *d == 1 {
+                "After 1 day".to_string()
+            } else {
+                format!("After {d} days")
+            },
+        )
+    }));
+    out
+}
+
+/// Current option value; a custom count set in config.json shows as its own value.
+pub fn idle_archive_value(days: Option<&Value>) -> String {
+    days.and_then(Value::as_u64).unwrap_or(0).to_string()
+}
+
+pub fn idle_archive_patch(value: &str) -> Value {
+    json!({ "autoArchiveIdleAgentsAfterDays": value.parse::<u32>().unwrap_or(0) })
+}
+
+#[cfg(test)]
+mod idle_archive_tests {
+    use super::*;
+
+    #[test]
+    fn options_start_with_off() {
+        let o = idle_archive_options();
+        let values: Vec<_> = o.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, ["0", "1", "3", "7", "14", "30"]);
+        assert_eq!(o[0].label, "Off");
+    }
+
+    #[test]
+    fn value_and_patch_round_trip() {
+        assert_eq!(idle_archive_value(None), "0");
+        assert_eq!(idle_archive_value(Some(&json!(7))), "7");
+        assert_eq!(
+            idle_archive_patch("14"),
+            json!({ "autoArchiveIdleAgentsAfterDays": 14 })
+        );
+        assert_eq!(
+            idle_archive_patch("0"),
+            json!({ "autoArchiveIdleAgentsAfterDays": 0 })
+        );
     }
 }
 

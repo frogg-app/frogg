@@ -8720,6 +8720,11 @@ pub struct GetDaemonConfigResponsePayloadConfig {
     #[serde(rename = "autoArchiveAfterMerge")]
     pub auto_archive_after_merge: bool,
     #[serde(
+        rename = "autoArchiveIdleAgentsAfterDays",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_archive_idle_agents_after_days: Option<i64>,
+    #[serde(
         rename = "autoResumeOnUsageLimit",
         skip_serializing_if = "Option::is_none"
     )]
@@ -8955,6 +8960,11 @@ pub struct SetDaemonConfigResponsePayloadConfig {
     pub metadata_generation: SetDaemonConfigResponsePayloadConfigMetadataGeneration,
     #[serde(rename = "autoArchiveAfterMerge")]
     pub auto_archive_after_merge: bool,
+    #[serde(
+        rename = "autoArchiveIdleAgentsAfterDays",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_archive_idle_agents_after_days: Option<i64>,
     #[serde(
         rename = "autoResumeOnUsageLimit",
         skip_serializing_if = "Option::is_none"

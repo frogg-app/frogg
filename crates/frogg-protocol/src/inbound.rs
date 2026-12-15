@@ -2284,6 +2284,11 @@ pub struct SetDaemonConfigRequestConfig {
     )]
     pub auto_archive_after_merge: Option<bool>,
     #[serde(
+        rename = "autoArchiveIdleAgentsAfterDays",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_archive_idle_agents_after_days: Option<i64>,
+    #[serde(
         rename = "autoResumeOnUsageLimit",
         skip_serializing_if = "Option::is_none"
     )]
