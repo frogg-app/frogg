@@ -12,13 +12,18 @@ const LOGO_SIZE = 40;
 
 interface SidebarBrandHeaderProps {
   onBeforeNavigate?: () => void;
+  /** The app rail shows the mark at the window's top-left instead. */
+  hideLogo?: boolean;
 }
 
 /**
  * Top sidebar row: the brand mark (a link home, like the Home nav item), then
  * the user's nav items as icon-only buttons.
  */
-export function SidebarBrandHeader({ onBeforeNavigate }: SidebarBrandHeaderProps) {
+export function SidebarBrandHeader({
+  onBeforeNavigate,
+  hideLogo,
+}: SidebarBrandHeaderProps) {
   const { items } = useSidebarNavItems();
   const hasNav = useMemo(() => items.some((item) => item.visible), [items]);
   const handleLogoPress = useCallback(() => {
@@ -30,19 +35,25 @@ export function SidebarBrandHeader({ onBeforeNavigate }: SidebarBrandHeaderProps
     <View style={styles.root}>
       {/* The raster mark carries transparent margins; pull them in so the ink
           sits on the sidebar rail rather than inset from it. */}
-      <Pressable
-        onPress={handleLogoPress}
-        accessibilityRole="link"
-        accessibilityLabel={brand.name}
-        testID="sidebar-brand-logo"
-        style={styles.logo}
-      >
-        <BrandLogo size={LOGO_SIZE} />
-      </Pressable>
+      {hideLogo ? null : (
+        <Pressable
+          onPress={handleLogoPress}
+          accessibilityRole="link"
+          accessibilityLabel={brand.name}
+          testID="sidebar-brand-logo"
+          style={styles.logo}
+        >
+          <BrandLogo size={LOGO_SIZE} />
+        </Pressable>
+      )}
       {hasNav ? (
         <>
-          <View style={styles.divider} />
-          <SidebarNavRows style={styles.nav} onBeforeNavigate={onBeforeNavigate} iconOnly />
+          {hideLogo ? null : <View style={styles.divider} />}
+          <SidebarNavRows
+            style={styles.nav}
+            onBeforeNavigate={onBeforeNavigate}
+            iconOnly
+          />
         </>
       ) : null}
     </View>

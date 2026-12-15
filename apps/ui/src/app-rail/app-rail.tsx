@@ -35,6 +35,8 @@ import { useAppSettings, useSettings } from "@/hooks/use-settings";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import type { WorkspacePanelTarget } from "@/keyboard/keyboard-action-dispatcher";
 import { usePluginsEntryVisible } from "@/plugins/sidebar-entry";
+import { brand } from "@frogg/branding";
+import { BrandLogo } from "@/components/icons/brand-logo";
 import { HostsDialog } from "@/components/hosts/hosts-dialog";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useHosts } from "@/runtime/host-runtime";
@@ -119,7 +121,8 @@ function web(style: Record<string, string | number>): {} {
 
 /** `color` at opacity `a`. On web theme colours can be CSS variables, so mix in CSS. */
 function alpha(color: string, a: number): string {
-  if (isWeb) return `color-mix(in srgb, ${color} ${Math.round(a * 100)}%, transparent)`;
+  if (isWeb)
+    return `color-mix(in srgb, ${color} ${Math.round(a * 100)}%, transparent)`;
   const hex = /^#([0-9a-f]{6})$/iu.exec(color)?.[1];
   if (!hex) return color;
   const n = Number.parseInt(hex, 16);
@@ -127,7 +130,9 @@ function alpha(color: string, a: number): string {
 }
 
 function ink(theme: Theme, a: number): string {
-  return theme.colorScheme === "dark" ? `rgba(255, 255, 255, ${a})` : `rgba(11, 18, 32, ${a})`;
+  return theme.colorScheme === "dark"
+    ? `rgba(255, 255, 255, ${a})`
+    : `rgba(11, 18, 32, ${a})`;
 }
 
 const labelBase = (theme: Theme) => ({
@@ -213,6 +218,18 @@ const s = StyleSheet.create((theme) => ({
     ...web({ transition: "opacity 200ms ease-out 60ms" }),
   },
   pin: { marginTop: 4 },
+  brand: {
+    height: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 4,
+  },
+  brandT: {
+    ...labelBase(theme),
+    color: theme.colors.foreground,
+    fontSize: 15,
+    fontWeight: "600",
+  },
   pinIn: { height: 28, flexDirection: "row", alignItems: "center" },
   pinT: { ...labelBase(theme), flex: 0, fontSize: 11.5 },
 }));
@@ -250,7 +267,7 @@ function useShownRailGroups(): RailToolMeta[][] {
         if (id === "plugins") return pluginsVisible;
         return true;
       }),
-    [companionEnabled, pluginsVisible],
+    [companionEnabled, pluginsVisible]
   );
 }
 
@@ -277,17 +294,20 @@ export const AppRail = memo(function AppRail() {
   const projectId = useWorkspaceFields(
     workspace?.serverId ?? null,
     workspace?.workspaceId ?? null,
-    (w) => w.projectId,
+    (w) => w.projectId
   );
   const todosSupported = useSessionStore(
     (state) =>
       workspace !== null &&
-      state.sessions[workspace.serverId]?.serverInfo?.features?.projectTodos === true,
+      state.sessions[workspace.serverId]?.serverInfo?.features?.projectTodos ===
+        true
   );
   const hosts = useHosts();
   const hostId = selection?.serverId ?? hosts[0]?.serverId ?? null;
   const explorerOpen = useWorkspaceLayoutStore(selectIsExplorerSidebarVisible);
-  const [lastPanelTool, setLastPanelTool] = useState<RailPanelToolId | null>(null);
+  const [lastPanelTool, setLastPanelTool] = useState<RailPanelToolId | null>(
+    null
+  );
   const [hostsOpen, setHostsOpen] = useState(false);
   const closeHosts = useCallback(() => setHostsOpen(false), []);
   const active = resolveActiveRailTool({
@@ -302,10 +322,11 @@ export const AppRail = memo(function AppRail() {
 
   const isEnabled = useCallback(
     (id: RailToolId) => {
-      if (id === "tasks") return Boolean(workspace && projectId && todosSupported);
+      if (id === "tasks")
+        return Boolean(workspace && projectId && todosSupported);
       return true;
     },
-    [projectId, todosSupported, workspace],
+    [projectId, todosSupported, workspace]
   );
 
   const navigate = useCallback(
@@ -313,9 +334,9 @@ export const AppRail = memo(function AppRail() {
       if (id === "scm") {
         if (workspace) {
           router.push(
-            `/scm?server=${encodeURIComponent(workspace.serverId)}&workspace=${encodeURIComponent(
-              workspace.workspaceId,
-            )}` as Href,
+            `/scm?server=${encodeURIComponent(
+              workspace.serverId
+            )}&workspace=${encodeURIComponent(workspace.workspaceId)}` as Href
           );
         } else {
           router.push("/scm" as Href);
@@ -342,7 +363,12 @@ export const AppRail = memo(function AppRail() {
           });
         if (onWorkspaceScreen && open()) return;
         // Off the workspace (or its screen not ready): go back to it, then open the panel.
-        router.navigate(buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId) as Href);
+        router.navigate(
+          buildHostWorkspaceRoute(
+            workspace.serverId,
+            workspace.workspaceId
+          ) as Href
+        );
         setTimeout(open, 400);
         return;
       }
@@ -357,8 +383,11 @@ export const AppRail = memo(function AppRail() {
           // Back to the last active session; history only when there is none yet.
           router.push(
             (workspace
-              ? buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId)
-              : buildSessionsRoute()) as Href,
+              ? buildHostWorkspaceRoute(
+                  workspace.serverId,
+                  workspace.workspaceId
+                )
+              : buildSessionsRoute()) as Href
           );
           return;
         case "search":
@@ -366,12 +395,16 @@ export const AppRail = memo(function AppRail() {
           return;
         case "tasks":
           if (workspace && projectId) {
-            router.push(buildProjectTodosRoute(workspace.serverId, projectId) as Href);
+            router.push(
+              buildProjectTodosRoute(workspace.serverId, projectId) as Href
+            );
           }
           return;
         case "hosts":
           router.push(
-            (hostId ? `/hosts?serverId=${encodeURIComponent(hostId)}` : "/hosts") as Href,
+            (hostId
+              ? `/hosts?serverId=${encodeURIComponent(hostId)}`
+              : "/hosts") as Href
           );
           return;
         case "archive":
@@ -379,7 +412,9 @@ export const AppRail = memo(function AppRail() {
           return;
         case "storage":
           router.push(
-            (hostId ? `/storage?serverId=${encodeURIComponent(hostId)}` : "/storage") as Href,
+            (hostId
+              ? `/storage?serverId=${encodeURIComponent(hostId)}`
+              : "/storage") as Href
           );
           return;
         case "plugins":
@@ -393,7 +428,15 @@ export const AppRail = memo(function AppRail() {
           return;
       }
     },
-    [dispatcher, hostId, onWorkspaceScreen, openAddProject, openCompanion, projectId, workspace],
+    [
+      dispatcher,
+      hostId,
+      onWorkspaceScreen,
+      openAddProject,
+      openCompanion,
+      projectId,
+      workspace,
+    ]
   );
 
   // Hover intent, fold-after-pick and keyboard focus, as Next's rail.
@@ -415,7 +458,7 @@ export const AppRail = memo(function AppRail() {
       if (blurTimer.current) clearTimeout(blurTimer.current);
       if (dwellTimer.current) clearTimeout(dwellTimer.current);
     },
-    [],
+    []
   );
   const open = pinned || ((hover || focus) && !suppressed);
 
@@ -430,7 +473,7 @@ export const AppRail = memo(function AppRail() {
     if (openTimer.current) clearTimeout(openTimer.current);
     openTimer.current = setTimeout(
       () => setHover(true),
-      Math.max(OPEN_DELAY, closingUntil.current - Date.now()),
+      Math.max(OPEN_DELAY, closingUntil.current - Date.now())
     );
   }, []);
   const onLeave = useCallback(() => {
@@ -492,7 +535,7 @@ export const AppRail = memo(function AppRail() {
       navigate(id);
       setFocus(false);
     },
-    [navigate],
+    [navigate]
   );
   const togglePin = useCallback(() => {
     const next = !pinned;
@@ -520,6 +563,7 @@ export const AppRail = memo(function AppRail() {
       />
     ));
 
+  const goHome = useCallback(() => router.push("/projects" as Href), []);
   const pinLabel = t(pinned ? "rail.collapse" : "rail.keepOpen");
   const PinIcon = pinned ? PanelLeftClose : PanelLeftOpen;
   return (
@@ -535,6 +579,20 @@ export const AppRail = memo(function AppRail() {
           open && !pinned && s.railFloat,
         ]}
       >
+        <Pressable
+          onPress={goHome}
+          accessibilityRole="link"
+          accessibilityLabel={brand.name}
+          testID="sidebar-brand-logo"
+          style={[s.press, s.brand]}
+        >
+          <View style={s.icon}>
+            <BrandLogo size={32} />
+          </View>
+          <Text style={[s.brandT, open && s.labelOn]} numberOfLines={1}>
+            {brand.name}
+          </Text>
+        </Pressable>
         {items(0)}
         <View style={s.sep} />
         {items(1)}
@@ -550,7 +608,11 @@ export const AppRail = memo(function AppRail() {
           {({ hovered }) => (
             <View style={s.pinIn}>
               <View style={s.icon}>
-                <ThemedIcon Icon={PinIcon} size={15} uniProps={hovered ? hoverTint : restTint} />
+                <ThemedIcon
+                  Icon={PinIcon}
+                  size={15}
+                  uniProps={hovered ? hoverTint : restTint}
+                />
               </View>
               <Text style={[s.pinT, open && s.labelOn]} numberOfLines={1}>
                 {pinLabel}
@@ -559,7 +621,11 @@ export const AppRail = memo(function AppRail() {
           )}
         </Pressable>
       </View>
-      <HostsDialog visible={hostsOpen} onClose={closeHosts} activeServerId={hostId} />
+      <HostsDialog
+        visible={hostsOpen}
+        onClose={closeHosts}
+        activeServerId={hostId}
+      />
     </View>
   );
 });
@@ -606,9 +672,16 @@ const RailItem = memo(function RailItem({
     return (
       <View style={itemStyle}>
         <View style={s.icon}>
-          <ThemedIcon Icon={Icon} size={18} uniProps={tintFor(on, Boolean(hovered) && !disabled)} />
+          <ThemedIcon
+            Icon={Icon}
+            size={18}
+            uniProps={tintFor(on, Boolean(hovered) && !disabled)}
+          />
         </View>
-        <Text style={[s.label, on && s.labelActive, open && s.labelOn]} numberOfLines={1}>
+        <Text
+          style={[s.label, on && s.labelActive, open && s.labelOn]}
+          numberOfLines={1}
+        >
           {label}
         </Text>
       </View>
