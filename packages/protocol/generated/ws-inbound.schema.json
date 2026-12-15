@@ -10396,6 +10396,12 @@
                 },
                 "allowParallel": {
                   "type": "boolean"
+                },
+                "order": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
                 }
               },
               "required": [

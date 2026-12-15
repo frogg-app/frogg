@@ -71,6 +71,9 @@ pub struct Todo {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub plan_updated_at: Option<String>,
+    /// Board position within the column (fractional; lower first). `None` until ordered.
+    #[serde(default)]
+    pub order: Option<f64>,
 }
 
 /// The detail projection (`project.todo.get`): the full progress log and the markdown plan.
@@ -404,6 +407,36 @@ impl Tasks {
                 Err(e)
             }
         }
+    }
+
+    /// Whether the host stores a board order (`project.todo.update` with `order`).
+    pub fn can_order() -> bool {
+        get()
+            .conn
+            .client()
+            .is_some_and(|c| c.has_feature("projectTodoOrder"))
+    }
+
+    /// Optimistic: the card takes its new place at once; restored if the daemon refuses.
+    pub async fn reorder(self, project: String, id: String, order: f64) -> Result<(), String> {
+        let before = self.find(&project, &id);
+        if let Some(b) = &before {
+            let mut moved = b.clone();
+            moved.order = Some(order);
+            self.upsert(&project, moved);
+        }
+        if !Self::can_order() {
+            return Ok(());
+        }
+        let res = self
+            .update(project.clone(), id, json!({ "order": order }))
+            .await;
+        if res.is_err() {
+            if let Some(b) = before {
+                self.upsert(&project, b);
+            }
+        }
+        res
     }
 
     pub async fn delete(self, project: String, id: String) -> Result<(), String> {

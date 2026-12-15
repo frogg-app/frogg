@@ -58,6 +58,7 @@ export interface UpdateTodoInput {
   category?: string | null;
   priority?: ProjectTodoPriority;
   allowParallel?: boolean;
+  order?: number | null;
 }
 
 /** Statuses that only make sense while someone holds a claim. */
@@ -180,7 +181,10 @@ export function updateItem(item: ProjectTodoItem, input: UpdateTodoInput, now: s
   if (input.category !== undefined) item.category = normalizeCategory(input.category);
   if (input.priority !== undefined) item.priority = input.priority;
   if (input.allowParallel !== undefined) item.allowParallel = input.allowParallel;
-  item.updatedAt = now;
+  if (input.order !== undefined) item.order = input.order;
+  // Reordering on the board is not an edit: an order-only update keeps updatedAt.
+  const onlyOrder = Object.entries(input).every(([k, v]) => k === "order" || v === undefined);
+  if (!onlyOrder) item.updatedAt = now;
 }
 
 /**

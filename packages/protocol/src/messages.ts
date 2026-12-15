@@ -4747,6 +4747,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(projectTodos): added in v1.6.5, remove after 2027-09-27.
         // project.todo.* RPCs and the project.todo.changed push event.
         projectTodos: z.boolean().optional(),
+        // COMPAT(projectTodoOrder): added in v1.6.14, remove after 2027-12-15.
+        projectTodoOrder: z.boolean().optional(),
         // COMPAT(workspaceCreatedAt): added in v1.1.0, remove after 2027-03-14.
         // Workspace and project descriptors carry createdAt / projectCreatedAt.
         workspaceCreatedAt: z.boolean().optional(),

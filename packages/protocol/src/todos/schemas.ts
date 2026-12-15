@@ -63,6 +63,12 @@ export const ProjectTodoItemSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   planUpdatedAt: z.string().nullable(),
+  /**
+   * Board position within its status column: lower sorts first. Fractional, so a move
+   * writes only the moved item (the midpoint of its new neighbours). Absent on items
+   * nobody has ordered yet; readers fall back to list order.
+   */
+  order: z.number().nullable().optional(),
 });
 export type ProjectTodoItem = z.infer<typeof ProjectTodoItemSchema>;
 
@@ -87,6 +93,7 @@ export const ProjectTodoSummarySchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   planUpdatedAt: z.string().nullable(),
+  order: z.number().nullable().optional(),
 });
 export type ProjectTodoSummary = z.infer<typeof ProjectTodoSummarySchema>;
 

@@ -5,6 +5,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
+use wasm_bindgen::JsCast;
 
 use super::util::Sheet;
 use super::util::{Ask, Confirm};
@@ -448,11 +449,327 @@ fn claim_view(todo: &Todo) -> Option<(String, String, &'static str)> {
     Some((initial, name, state))
 }
 
-/// What is being dragged: (project, to-do id, title, status).
+/// Pointer drag, after frogg.feedback-loop's board: a mouse drag starts after 6px, a touch
+/// drag after a 280ms hold; a ghost follows the pointer, the source card dims, and an
+/// insertion line shows the slot. Anywhere over a column's X range drops into it.
+#[derive(Clone)]
+struct Pending {
+    project: String,
+    todo: Todo,
+    el: web_sys::Element,
+    x: f64,
+    y: f64,
+    pointer: i32,
+    touch: bool,
+    on: bool,
+    dx: f64,
+    dy: f64,
+}
+
+#[derive(Clone, PartialEq)]
+struct Ghost {
+    todo: Todo,
+    project: String,
+    w: f64,
+    x: f64,
+    y: f64,
+}
+
 #[derive(Clone, Copy)]
 struct Drag {
-    item: RwSignal<Option<(String, String, String, String)>>,
-    over: RwSignal<Option<&'static str>>,
+    pending: StoredValue<Option<Pending>>,
+    /// The card being dragged: (project, to-do id).
+    item: RwSignal<Option<(String, String)>>,
+    ghost: RwSignal<Option<Ghost>>,
+    /// Target column and insertion slot (index among the column's other cards).
+    over: RwSignal<Option<(&'static str, usize)>>,
+    /// Clicks right after a drop are the drop's own pointerup, not an open.
+    no_click_until: StoredValue<f64>,
+}
+
+const DRAG_MOUSE_PX: f64 = 6.0;
+const DRAG_TOUCH_HOLD_MS: u64 = 280;
+
+/// A column's cards in board order: stored order first, else urgency position.
+fn column_items(key: &str) -> Vec<(String, Todo)> {
+    let items: Vec<_> = by_urgency(store().filtered())
+        .into_iter()
+        .filter(|(_, x)| column_of(&x.status) == key)
+        .collect();
+    let mut keyed: Vec<_> = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| (effective_order(&x.1, i), x))
+        .collect();
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keyed.into_iter().map(|(_, x)| x).collect()
+}
+
+/// feedback-loop's `eo`: the stored order, else (position + 1) × 1000.
+fn effective_order(t: &Todo, i: usize) -> f64 {
+    t.order.unwrap_or((i as f64 + 1.0) * 1000.0)
+}
+
+/// The order for a card dropped between `before` and `after`: their midpoint, or 1000 past
+/// the end it lands on. Only the moved card is written.
+fn order_between(before: Option<f64>, after: Option<f64>) -> f64 {
+    match (before, after) {
+        (Some(b), Some(a)) => (b + a) / 2.0,
+        (Some(b), None) => b + 1000.0,
+        (None, Some(a)) => a - 1000.0,
+        (None, None) => 1000.0,
+    }
+}
+
+fn board_el() -> Option<web_sys::Element> {
+    document().query_selector(".tb-board").ok().flatten()
+}
+
+/// Hit-test by column X range only: the header, gaps and space below all count.
+fn col_at(x: f64) -> Option<(&'static str, web_sys::Element)> {
+    let board = board_el()?;
+    let br = board.get_bounding_client_rect();
+    if x < br.left() || x > br.right() {
+        return None;
+    }
+    let cols = board.query_selector_all(".tb-col").ok()?;
+    let mut best: Option<(f64, web_sys::Element)> = None;
+    for i in 0..cols.length() {
+        let Some(c) = cols
+            .item(i)
+            .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+        else {
+            continue;
+        };
+        let r = c.get_bounding_client_rect();
+        let d = if x < r.left() {
+            r.left() - x
+        } else if x > r.right() {
+            x - r.right()
+        } else {
+            0.0
+        };
+        if best.as_ref().is_none_or(|b| d < b.0) {
+            best = Some((d, c));
+        }
+    }
+    let (_, el) = best?;
+    let key = el.get_attribute("data-col")?;
+    COLUMNS.iter().find(|c| c.0 == key).map(|c| (c.0, el))
+}
+
+/// The insertion slot: before the first other card whose middle is below the pointer.
+fn slot_in(col: &web_sys::Element, y: f64) -> usize {
+    let Ok(cards) = col.query_selector_all(".tb-card:not(.dragging)") else {
+        return 0;
+    };
+    for i in 0..cards.length() {
+        if let Some(c) = cards
+            .item(i)
+            .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+        {
+            let r = c.get_bounding_client_rect();
+            if y < r.top() + r.height() / 2.0 {
+                return i as usize;
+            }
+        }
+    }
+    cards.length() as usize
+}
+
+impl Drag {
+    fn new() -> Self {
+        let d = Drag {
+            pending: StoredValue::new(None),
+            item: RwSignal::new(None),
+            ghost: RwSignal::new(None),
+            over: RwSignal::new(None),
+            no_click_until: StoredValue::new(0.0),
+        };
+        let h1 = window_event_listener(leptos::ev::pointermove, move |e| d.on_move(&e));
+        let h2 =
+            window_event_listener(leptos::ev::pointerup, move |e| d.end(e.pointer_id(), false));
+        let h3 = window_event_listener(leptos::ev::pointercancel, move |e| {
+            d.end(e.pointer_id(), true)
+        });
+        let h4 = window_event_listener(leptos::ev::keydown, move |e| {
+            if e.key() == "Escape" && d.item.get_untracked().is_some() {
+                e.stop_propagation();
+                d.end(-1, true);
+            }
+        });
+        on_cleanup(move || {
+            h1.remove();
+            h2.remove();
+            h3.remove();
+            h4.remove();
+        });
+        d
+    }
+
+    fn press(self, e: &web_sys::PointerEvent, project: String, todo: Todo) {
+        if e.button() > 0 {
+            return;
+        }
+        let Some(el) = e
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        let touch = e.pointer_type() == "touch";
+        self.pending.set_value(Some(Pending {
+            project,
+            todo,
+            el,
+            x: e.client_x() as f64,
+            y: e.client_y() as f64,
+            pointer: e.pointer_id(),
+            touch,
+            on: false,
+            dx: 0.0,
+            dy: 0.0,
+        }));
+        if touch {
+            let pointer = e.pointer_id();
+            set_timeout(
+                move || {
+                    let ready = self
+                        .pending
+                        .with_value(|p| p.as_ref().is_some_and(|p| p.pointer == pointer && !p.on));
+                    if ready {
+                        let (x, y) = self
+                            .pending
+                            .with_value(|p| p.as_ref().map(|p| (p.x, p.y)).unwrap_or_default());
+                        self.start(x, y);
+                    }
+                },
+                std::time::Duration::from_millis(DRAG_TOUCH_HOLD_MS),
+            );
+        }
+    }
+
+    fn start(self, x: f64, y: f64) {
+        let Some(mut p) = self.pending.get_value() else {
+            return;
+        };
+        let r = p.el.get_bounding_client_rect();
+        p.on = true;
+        p.dx = x - r.left();
+        p.dy = y - r.top();
+        let _ = p.el.set_pointer_capture(p.pointer);
+        self.item.set(Some((p.project.clone(), p.todo.id.clone())));
+        self.ghost.set(Some(Ghost {
+            todo: p.todo.clone(),
+            project: p.project.clone(),
+            w: r.width(),
+            x: x - p.dx,
+            y: y - p.dy,
+        }));
+        if let Some(b) = document().body() {
+            let _ = b.class_list().add_1("dragging-tk");
+        }
+        self.pending.set_value(Some(p));
+        self.track(x, y);
+    }
+
+    fn on_move(self, e: &web_sys::PointerEvent) {
+        let Some(p) = self.pending.get_value() else {
+            return;
+        };
+        if e.pointer_id() != p.pointer {
+            return;
+        }
+        let (x, y) = (e.client_x() as f64, e.client_y() as f64);
+        if !p.on {
+            let d = (x - p.x).hypot(y - p.y);
+            if p.touch {
+                // Moving before the hold completes is a scroll, not a drag.
+                if d > 8.0 {
+                    self.pending.set_value(None);
+                }
+                return;
+            }
+            if d < DRAG_MOUSE_PX {
+                return;
+            }
+            self.start(x, y);
+            return;
+        }
+        e.prevent_default();
+        self.ghost.update(|g| {
+            if let Some(g) = g {
+                g.x = x - p.dx;
+                g.y = y - p.dy;
+            }
+        });
+        self.track(x, y);
+    }
+
+    /// Target column + slot, and edge auto-scroll of the board.
+    fn track(self, x: f64, y: f64) {
+        let over = col_at(x).map(|(k, el)| (k, slot_in(&el, y)));
+        if self.over.get_untracked() != over {
+            self.over.set(over);
+        }
+        if let Some(b) = board_el() {
+            let r = b.get_bounding_client_rect();
+            if x > r.right() - 40.0 {
+                b.set_scroll_left(b.scroll_left() + 14);
+            } else if x < r.left() + 40.0 {
+                b.set_scroll_left(b.scroll_left() - 14);
+            }
+        }
+    }
+
+    fn end(self, pointer: i32, cancel: bool) {
+        let Some(p) = self.pending.get_value() else {
+            return;
+        };
+        if pointer >= 0 && pointer != p.pointer {
+            return;
+        }
+        self.pending.set_value(None);
+        if !p.on {
+            return;
+        }
+        self.no_click_until.set_value(js_sys::Date::now() + 300.0);
+        let over = self.over.get_untracked();
+        self.item.set(None);
+        self.ghost.set(None);
+        self.over.set(None);
+        if let Some(b) = document().body() {
+            let _ = b.class_list().remove_1("dragging-tk");
+        }
+        let Some((to, slot)) = over.filter(|_| !cancel) else {
+            return;
+        };
+        let list: Vec<_> = column_items(to)
+            .into_iter()
+            .filter(|(_, x)| x.id != p.todo.id)
+            .collect();
+        let eo = |i: usize| list.get(i).map(|(_, t)| effective_order(t, i));
+        let before = slot.checked_sub(1).and_then(eo);
+        let order = order_between(before, eo(slot));
+        let from = p.todo.status.clone();
+        let same = column_of(&from) == to;
+        let (project, id, title) = (p.project, p.todo.id.clone(), p.todo.title.clone());
+        // Unchanged slot in the same column: nothing to write.
+        if same {
+            let before_ids: Vec<_> = column_items(to).into_iter().map(|(_, t)| t.id).collect();
+            if before_ids.iter().position(|x| *x == id) == Some(slot) {
+                return;
+            }
+        }
+        spawn_local(async move {
+            if !same {
+                move_todo(project.clone(), id.clone(), title.clone(), from, to.into()).await;
+            }
+            if let Err(e) = store().reorder(project, id, order).await {
+                toast_err(format!("Couldn't reorder “{title}”"), e);
+            }
+        });
+    }
 }
 
 #[component]
@@ -461,13 +778,15 @@ fn TodoCard(
     todo: Todo,
     project_name: Option<String>,
     #[prop(optional)] moves: bool,
+    #[prop(optional)] ghost: bool,
 ) -> impl IntoView {
     let t = store();
-    let drag = use_context::<Drag>();
+    let drag = use_context::<Drag>().filter(|_| moves);
     let (pid, id) = (project.clone(), todo.id.clone());
-    let on = Signal::derive(move || t.open.get().is_some_and(|(p, x)| p == pid && x == id));
+    let on =
+        Signal::derive(move || !ghost && t.open.get().is_some_and(|(p, x)| p == pid && x == id));
     let (pid, id) = (project.clone(), todo.id.clone());
-    let lifted = Signal::derive(move || {
+    let dragging = Signal::derive(move || {
         drag.is_some_and(|d| {
             d.item
                 .with(|x| x.as_ref().is_some_and(|x| x.0 == pid && x.1 == id))
@@ -483,39 +802,33 @@ fn TodoCard(
         .unwrap_or_default();
     let progress = todo.progress_count.unwrap_or(0.0) as u32;
     let has_plan = todo.plan_updated_at.is_some();
-    let payload = (
-        project.clone(),
-        todo.id.clone(),
-        todo.title.clone(),
-        todo.status.clone(),
-    );
+    let (pp, pt) = (project.clone(), todo.clone());
     let (pid, id) = (project.clone(), todo.id.clone());
     view! {
         <div
             class="tb-card"
             class:on=move || on.get()
-            class:lifted=move || lifted.get()
+            class:dragging=move || dragging.get()
+            class:tb-ghost=ghost
             class:tb-card-blocked=blocked
             role="button"
-            tabindex="0"
-            draggable=if moves { "true" } else { "false" }
+            tabindex=if ghost { "-1" } else { "0" }
+            aria-hidden=if ghost { "true" } else { "false" }
             aria-label=todo.title.clone()
-            on:click=move |_| t.open.set(Some((pid.clone(), id.clone())))
-            on:dragstart=move |e| {
-                if let Some(dt) = e.data_transfer() {
-                    let _ = dt.set_data("text/plain", &payload.1);
-                    dt.set_effect_allowed("move");
+            on:click=move |_| {
+                if drag.is_some_and(|d| js_sys::Date::now() < d.no_click_until.get_value()) {
+                    return;
                 }
-                if let Some(d) = drag {
-                    d.item.set(Some(payload.clone()));
+                if !ghost {
+                    t.open.set(Some((pid.clone(), id.clone())))
                 }
             }
-            on:dragend=move |_| {
+            on:pointerdown=move |e| {
                 if let Some(d) = drag {
-                    d.item.set(None);
-                    d.over.set(None);
+                    d.press(&e, pp.clone(), pt.clone());
                 }
             }
+            on:dragstart=|e| e.prevent_default()
         >
             <Brackets on=on />
             <div class="tb-card-title">{todo.title.clone()}</div>
@@ -578,9 +891,25 @@ fn QuickAdd(status: &'static str, open: RwSignal<bool>) -> impl IntoView {
         }
         busy.set(true);
         spawn_local(async move {
+            // A new to-do can't start claim-bound: create it Ready, then move it.
+            let first = if status == "in_progress" {
+                "ready"
+            } else {
+                status
+            };
             let r = store()
-                .create_with(pid, json!({ "title": ti, "description": "", "priority": "medium", "status": status }))
+                .create_with(pid.clone(), json!({ "title": ti, "description": "", "priority": "medium", "status": first }))
                 .await;
+            if r.is_ok() && first != status {
+                let id = store()
+                    .filtered()
+                    .into_iter()
+                    .find(|(p, x)| *p == pid && x.title == ti)
+                    .map(|(_, x)| x.id);
+                if let Some(id) = id {
+                    let _ = store().set_status(pid, id, status.into()).await;
+                }
+            }
             busy.set(false);
             match r {
                 Ok(()) => {
@@ -613,6 +942,13 @@ fn QuickAdd(status: &'static str, open: RwSignal<bool>) -> impl IntoView {
     }
 }
 
+/// A board row: a card, or the insertion line where a dragged card would land.
+#[derive(Clone, PartialEq)]
+enum Slot {
+    Card(String, Todo),
+    Line,
+}
+
 #[component]
 fn Column(
     key: &'static str,
@@ -622,18 +958,12 @@ fn Column(
     let t = store();
     let drag = expect_context::<Drag>();
     let adding = RwSignal::new(false);
-    let items = Memo::new(move |_| {
-        by_urgency(t.filtered())
-            .into_iter()
-            .filter(|(_, x)| column_of(&x.status) == key)
-            .collect::<Vec<_>>()
-    });
+    let items = Memo::new(move |_| column_items(key));
     let n = move || items.with(|i| i.len());
     let blocked = move || items.with(|i| i.iter().filter(|(_, x)| x.status == "blocked").count());
+    let over = move || drag.over.with(|o| o.is_some_and(|o| o.0 == key));
     // Done and empty columns fold to a strip until opened (or a card is dragged over them).
-    let folded = move || {
-        collapsed.with(|c| folded_now(c, key, n())) && !adding.get() && drag.over.get() != Some(key)
-    };
+    let folded = move || collapsed.with(|c| folded_now(c, key, n())) && !adding.get() && !over();
     let toggle = move || {
         collapsed.update(|c| {
             let open_key: &'static str = open_marker(key);
@@ -646,30 +976,30 @@ fn Column(
             }
         })
     };
-    let over = move || drag.over.get() == Some(key);
+    // Cards with the insertion line spliced in at the drag slot (the dragged card stays in
+    // place, dimmed, as feedback-loop does).
+    let rows = Memo::new(move |_| {
+        let dragged = drag.item.get();
+        let mut out: Vec<Slot> = Vec::new();
+        let slot = drag.over.get().filter(|o| o.0 == key).map(|o| o.1);
+        let mut others = 0usize;
+        for (p, x) in items.get() {
+            let is_dragged = dragged.as_ref().is_some_and(|d| d.0 == p && d.1 == x.id);
+            if !is_dragged {
+                if slot == Some(others) {
+                    out.push(Slot::Line);
+                }
+                others += 1;
+            }
+            out.push(Slot::Card(p, x));
+        }
+        if slot.is_some_and(|s| s >= others) {
+            out.push(Slot::Line);
+        }
+        out
+    });
     view! {
-        <div
-            class="tb-col"
-            class:folded=folded
-            class:over=over
-            on:dragover=move |e| {
-                e.prevent_default();
-                if drag.over.get_untracked() != Some(key) {
-                    drag.over.set(Some(key));
-                }
-            }
-            on:dragleave=move |_| {}
-            on:drop=move |e| {
-                e.prevent_default();
-                drag.over.set(None);
-                if let Some((p, id, title, from)) = drag.item.get_untracked() {
-                    drag.item.set(None);
-                    if column_of(&from) != key {
-                        spawn_local(move_todo(p, id, title, from, key.into()));
-                    }
-                }
-            }
-        >
+        <div class="tb-col" data-col=key class:folded=folded class:drop=over>
             <div class="tb-col-head" on:click=move |_| if folded() { toggle() }>
                 <span class="tb-col-dot" style=format!("background:{}", status_tint(key))></span>
                 <span class="tb-col-label">{label}</span>
@@ -692,17 +1022,23 @@ fn Column(
                     <QuickAdd status=key open=adding />
                 </Show>
                 <For
-                    each=move || items.get()
-                    key=|(p, x)| (p.clone(), x.id.clone(), x.status.clone(), x.title.clone(), x.priority.clone(), x.category.clone(), x.claims.len(), x.updated_at.clone())
-                    children=move |(pid, todo)| {
-                        // The project chip only helps when several projects share the board.
-                        let many = t.projects.with_untracked(|p| p.as_ref().is_some_and(|p| p.len() > 1));
-                        let name = (many && t.scope.get_untracked().is_none()).then(|| t.project_name(&pid)).flatten();
-                        view! { <TodoCard project=pid todo=todo project_name=name moves=true /> }
+                    each=move || rows.get()
+                    key=|r| match r {
+                        Slot::Line => ("line".to_owned(), String::new(), String::new(), String::new(), String::new(), None, 0, None, None),
+                        Slot::Card(p, x) => (p.clone(), x.id.clone(), x.status.clone(), x.title.clone(), x.priority.clone(), x.category.clone(), x.claims.len(), x.updated_at.clone(), x.order.map(|o| o.to_bits())),
+                    }
+                    children=move |r| match r {
+                        Slot::Line => view! { <div class="tb-dropline"></div> }.into_any(),
+                        Slot::Card(pid, todo) => {
+                            // The project chip only helps when several projects share the board.
+                            let many = t.projects.with_untracked(|p| p.as_ref().is_some_and(|p| p.len() > 1));
+                            let name = (many && t.scope.get_untracked().is_none()).then(|| t.project_name(&pid)).flatten();
+                            view! { <TodoCard project=pid todo=todo project_name=name moves=true /> }.into_any()
+                        }
                     }
                 />
-                {move || (n() == 0 && !adding.get()).then(|| view! {
-                    <div class="tb-col-empty">{if over() { "Drop to move here" } else { "Nothing here" }}</div>
+                {move || (n() == 0 && !adding.get() && !over()).then(|| view! {
+                    <div class="tb-col-empty">"Nothing here"</div>
                 })}
             </div>
         </div>
@@ -727,17 +1063,20 @@ fn folded_now(c: &[&'static str], key: &'static str, n: usize) -> bool {
 #[component]
 fn Board() -> impl IntoView {
     let collapsed = RwSignal::new(Vec::<&'static str>::new());
-    provide_context(Drag {
-        item: RwSignal::new(None),
-        over: RwSignal::new(None),
-    });
+    let drag = Drag::new();
+    provide_context(drag);
     view! {
-        <div class="tb-board">
+        <div class="tb-board" on:touchmove=move |e| if drag.item.get_untracked().is_some() { e.prevent_default() }>
             {COLUMNS
                 .iter()
                 .map(|(k, label)| view! { <Column key=*k label=*label collapsed=collapsed /> })
                 .collect_view()}
         </div>
+        {move || drag.ghost.get().map(|g| view! {
+            <div class="tb-ghost-wrap" style=format!("left:{}px;top:{}px;width:{}px", g.x, g.y, g.w)>
+                <TodoCard project=g.project todo=g.todo project_name=None ghost=true />
+            </div>
+        })}
     }
 }
 

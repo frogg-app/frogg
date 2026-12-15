@@ -72,6 +72,7 @@ export class ProjectTodosSession {
             category: msg.category,
             priority: msg.priority,
             allowParallel: msg.allowParallel,
+            order: msg.order,
           }),
         );
       case "project.todo.update_plan.request":

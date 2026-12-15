@@ -13911,6 +13911,8 @@ pub struct ProjectTodoListResponsePayloadItemsItem {
     pub updated_at: String,
     #[serde(rename = "planUpdatedAt", skip_serializing_if = "Option::is_none")]
     pub plan_updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

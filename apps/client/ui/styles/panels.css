@@ -1704,7 +1704,7 @@
     background var(--glide-ms) var(--ease),
     box-shadow var(--glide-ms) var(--ease);
 }
-.tb-col.over {
+.tb-col.drop {
   background: var(--cyan-wash);
   box-shadow: inset 0 0 0 var(--bw) color-mix(in srgb, var(--cyan2) 40%, transparent);
 }
@@ -1814,10 +1814,38 @@
 .tb-card.on {
   background: var(--cyan-wash);
 }
-.tb-card.lifted {
-  opacity: 0.45;
-  transform: rotate(-1.2deg) scale(1.02);
-  box-shadow: var(--elev-3);
+.tb-card.dragging {
+  opacity: 0.35;
+}
+.tb-ghost-wrap {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  transform: rotate(1.5deg);
+}
+.tb-ghost-wrap .tb-card {
+  opacity: 0.96;
+  box-shadow:
+    inset 0 0 0 var(--bw) color-mix(in srgb, var(--cyan2) 60%, transparent),
+    0 18px 40px rgba(0, 0, 0, 0.55);
+}
+.tb-dropline {
+  flex: none;
+  height: 3px;
+  margin: -3px 2px;
+  border-radius: 3px;
+  background: var(--cyan2);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--cyan2) 60%, transparent);
+}
+body.dragging-tk,
+body.dragging-tk * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.tb-card {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .tb-card:focus-visible {
   outline: none;

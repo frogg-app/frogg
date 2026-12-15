@@ -50,6 +50,8 @@ export const ProjectTodoUpdateRequestSchema = z.object({
   category: z.string().nullable().optional(),
   priority: ProjectTodoPrioritySchema.optional(),
   allowParallel: z.boolean().optional(),
+  /** Board position within the column (see `ProjectTodoItem.order`); `null` clears it. */
+  order: z.number().finite().nullable().optional(),
 });
 
 export const ProjectTodoUpdatePlanRequestSchema = z.object({

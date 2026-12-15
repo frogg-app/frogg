@@ -59330,6 +59330,12 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "order": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -59592,6 +59598,12 @@
                             "planUpdatedAt": {
                               "type": [
                                 "string",
+                                "null"
+                              ]
+                            },
+                            "order": {
+                              "type": [
+                                "number",
                                 "null"
                               ]
                             },
@@ -59886,6 +59898,12 @@
                                 "null"
                               ]
                             },
+                            "order": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
                             "progress": {
                               "type": "array",
                               "items": {
@@ -60174,6 +60192,12 @@
                             "planUpdatedAt": {
                               "type": [
                                 "string",
+                                "null"
+                              ]
+                            },
+                            "order": {
+                              "type": [
+                                "number",
                                 "null"
                               ]
                             },
@@ -60468,6 +60492,12 @@
                                 "null"
                               ]
                             },
+                            "order": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
                             "progress": {
                               "type": "array",
                               "items": {
@@ -60759,6 +60789,12 @@
                                 "null"
                               ]
                             },
+                            "order": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
                             "progress": {
                               "type": "array",
                               "items": {
@@ -61047,6 +61083,12 @@
                             "planUpdatedAt": {
                               "type": [
                                 "string",
+                                "null"
+                              ]
+                            },
+                            "order": {
+                              "type": [
+                                "number",
                                 "null"
                               ]
                             },
@@ -61551,6 +61593,12 @@
                             "planUpdatedAt": {
                               "type": [
                                 "string",
+                                "null"
+                              ]
+                            },
+                            "order": {
+                              "type": [
+                                "number",
                                 "null"
                               ]
                             }

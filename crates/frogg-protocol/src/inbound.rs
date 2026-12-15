@@ -4712,6 +4712,8 @@ pub struct ProjectTodoUpdateRequest {
     pub priority: Option<ProjectTodoUpdateRequestPriority>,
     #[serde(rename = "allowParallel", skip_serializing_if = "Option::is_none")]
     pub allow_parallel: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

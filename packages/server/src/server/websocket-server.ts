@@ -2257,6 +2257,8 @@ export class VoiceAssistantWebSocketServer {
         projectTodos: this.projectTodoService !== null,
         // COMPAT(ciRunWatch): added in v1.6.14, remove after 2027-11-25.
         ciRunWatch: true,
+        // COMPAT(projectTodoOrder): added in v1.6.14, remove after 2027-12-15.
+        projectTodoOrder: this.projectTodoService !== null,
         // COMPAT(workspaceCreatedAt): added in v1.1.0, remove after 2027-03-14.
         workspaceCreatedAt: true,
         // COMPAT(spokenNotifications): added in v0.1.14, remove gate after 2027-09-03.
