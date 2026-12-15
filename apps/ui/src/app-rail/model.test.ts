@@ -6,13 +6,22 @@ const base = { hasWorkspace: false, explorerOpen: false, lastPanelTool: null };
 describe("resolveActiveRailTool", () => {
   it.each([
     ["/open-project", "projects"],
+    ["/projects", "projects"],
     ["/sessions", "sessions"],
     ["/h/srv/sessions", "sessions"],
     ["/h/srv/projects/p1/todos", "tasks"],
+    ["/scm", "scm"],
     ["/settings/hosts/srv", "hosts"],
     ["/settings/hosts/srv/updates", "hosts"],
-    ["/settings/hosts/srv/providers", "usage"],
+    ["/settings/hosts/srv/providers", "hosts"],
+    ["/files", "files"],
+    ["/archive", "archive"],
+    ["/prs", "prs"],
+    ["/hosts", "hosts"],
+    ["/search", "search"],
+    ["/plugins", "plugins"],
     ["/settings/hosts/srv/resources", "storage"],
+    ["/storage", "storage"],
     ["/settings", "settings"],
     ["/settings/appearance", "settings"],
     ["/h/srv/workspace/w1", null],
@@ -27,7 +36,7 @@ describe("resolveActiveRailTool", () => {
       lastPanelTool: "scm" as const,
     };
     expect(resolveActiveRailTool({ ...input, explorerOpen: true })).toBe("scm");
-    expect(resolveActiveRailTool({ ...input, explorerOpen: false })).toBeNull();
+    expect(resolveActiveRailTool({ ...input, explorerOpen: false })).toBe("sessions");
   });
 });
 
@@ -36,10 +45,10 @@ describe("railGroups", () => {
     const ids = (group: { id: string }[]) => group.map((tool) => tool.id);
     const groups = railGroups((id) => id !== "companion");
     expect(groups.map(ids)).toEqual([
-      ["projects", "addProject", "sessions", "search", "files", "scm", "prs", "tasks"],
-      ["hosts", "usage", "storage", "plugins"],
+      ["projects", "sessions", "search", "files", "scm", "prs", "tasks"],
+      ["archive", "hosts", "storage", "plugins"],
       ["settings"],
     ]);
-    expect(RAIL_TOOLS).toHaveLength(14);
+    expect(RAIL_TOOLS).toHaveLength(13);
   });
 });

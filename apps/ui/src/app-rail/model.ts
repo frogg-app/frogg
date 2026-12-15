@@ -1,6 +1,6 @@
 /**
  * The left rail's destinations, ported from Frogg Next's rail (`Rail.tsx` TOOLS). Each one maps
- * to a classic screen or panel; Next tools with no classic equivalent (Terminals, Archive, Inbox)
+ * to a classic screen or panel; Next tools with no classic equivalent (Terminals, Usage, Inbox)
  * are left out.
  */
 export type RailToolId =
@@ -13,7 +13,7 @@ export type RailToolId =
   | "prs"
   | "tasks"
   | "hosts"
-  | "usage"
+  | "archive"
   | "storage"
   | "plugins"
   | "companion"
@@ -32,15 +32,14 @@ export interface RailToolMeta {
 
 export const RAIL_TOOLS: readonly RailToolMeta[] = [
   { id: "projects", group: 0, labelKey: "rail.tools.projects" },
-  { id: "addProject", group: 0, labelKey: "sidebar.actions.addProject" },
   { id: "sessions", group: 0, labelKey: "rail.tools.sessions" },
   { id: "search", group: 0, labelKey: "rail.tools.search" },
   { id: "files", group: 0, labelKey: "rail.tools.files", needsWorkspace: true },
   { id: "scm", group: 0, labelKey: "rail.tools.scm", needsWorkspace: true },
   { id: "prs", group: 0, labelKey: "rail.tools.prs", needsWorkspace: true },
   { id: "tasks", group: 0, labelKey: "rail.tools.tasks", needsWorkspace: true },
+  { id: "archive", group: 1, labelKey: "archive.title" },
   { id: "hosts", group: 1, labelKey: "rail.tools.hosts" },
-  { id: "usage", group: 1, labelKey: "rail.tools.usage" },
   { id: "storage", group: 1, labelKey: "rail.tools.storage" },
   { id: "plugins", group: 1, labelKey: "rail.tools.plugins" },
   { id: "companion", group: 2, labelKey: "companion.title" },
@@ -73,12 +72,19 @@ export function resolveActiveRailTool(input: {
   lastPanelTool: RailPanelToolId | null;
 }): RailToolId | null {
   const { pathname } = input;
-  if (pathname === "/open-project") return "projects";
+  if (pathname === "/projects" || pathname === "/open-project") return "projects";
+  if (pathname === "/archive") return "archive";
+  if (pathname === "/prs") return "prs";
+  if (pathname === "/hosts") return "hosts";
+  if (pathname === "/search") return "search";
+  if (pathname === "/files") return "files";
+  if (pathname === "/plugins") return "plugins";
   if (pathname === "/sessions" || /^\/h\/[^/]+\/sessions$/u.test(pathname)) return "sessions";
+  if (pathname === "/scm") return "scm";
   if (/^\/h\/[^/]+\/projects\/[^/]+\/todos$/u.test(pathname)) return "tasks";
+  if (pathname === "/storage") return "storage";
   const host = /^\/settings\/hosts\/[^/]+(?:\/([^/]+))?/u.exec(pathname);
   if (host) {
-    if (host[1] === "providers") return "usage";
     if (host[1] === "resources") return "storage";
     return "hosts";
   }
@@ -86,5 +92,6 @@ export function resolveActiveRailTool(input: {
   if (input.hasWorkspace && input.explorerOpen && input.lastPanelTool) {
     return input.lastPanelTool;
   }
+  if (input.hasWorkspace) return "sessions";
   return null;
 }

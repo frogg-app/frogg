@@ -43,21 +43,13 @@ function useResolvedTarget(): PluginsTarget {
   return firstHost ? { kind: "host", serverId: firstHost } : { kind: "client" };
 }
 
-function PluginsModal(): ReactElement {
+/** Header title/back for the current view, shared by the modal and the full page. */
+export function usePluginsHeader(): SheetHeader {
   const { t } = useTranslation();
-  const close = usePluginsModalStore((state) => state.close);
   const view = usePluginsModalStore((state) => state.view);
   const setView = usePluginsModalStore((state) => state.setView);
-  const tab = usePluginsModalStore((state) => state.tab);
-  const setTab = usePluginsModalStore((state) => state.setTab);
-  const target = useResolvedTarget();
-  const serverId = target.kind === "host" ? target.serverId : null;
-  const list = usePluginsList(serverId);
-  const allowUserRepos = list.data?.policy.allowUserRepos === true;
-  const effectiveTab: PluginsTab = tab === "repositories" && !allowUserRepos ? "installed" : tab;
-
   const backToTabs = useCallback(() => setView({ kind: "tabs" }), [setView]);
-  const header = useMemo<SheetHeader>(() => {
+  return useMemo<SheetHeader>(() => {
     switch (view.kind) {
       case "settings":
         return {
@@ -78,6 +70,36 @@ function PluginsModal(): ReactElement {
         return { title: t("plugins.title") };
     }
   }, [backToTabs, t, view]);
+}
+
+function PluginsModal(): ReactElement {
+  const close = usePluginsModalStore((state) => state.close);
+  const header = usePluginsHeader();
+  return (
+    <AdaptiveModalSheet
+      visible
+      onClose={close}
+      header={header}
+      desktopMaxWidth={640}
+      sizeContentToCurrentSnapPoint
+      testID="plugins-modal"
+    >
+      <PluginsManagerBody />
+    </AdaptiveModalSheet>
+  );
+}
+
+/** Target picker, tabs and second-level views; rendered in the modal and the Plugins page. */
+export function PluginsManagerBody(): ReactElement {
+  const { t } = useTranslation();
+  const view = usePluginsModalStore((state) => state.view);
+  const tab = usePluginsModalStore((state) => state.tab);
+  const setTab = usePluginsModalStore((state) => state.setTab);
+  const target = useResolvedTarget();
+  const serverId = target.kind === "host" ? target.serverId : null;
+  const list = usePluginsList(serverId);
+  const allowUserRepos = list.data?.policy.allowUserRepos === true;
+  const effectiveTab: PluginsTab = tab === "repositories" && !allowUserRepos ? "installed" : tab;
 
   const tabOptions = useMemo<SegmentedControlOption<PluginsTab>[]>(() => {
     const options: SegmentedControlOption<PluginsTab>[] = [
@@ -95,14 +117,7 @@ function PluginsModal(): ReactElement {
   }, [allowUserRepos, t]);
 
   return (
-    <AdaptiveModalSheet
-      visible
-      onClose={close}
-      header={header}
-      desktopMaxWidth={640}
-      sizeContentToCurrentSnapPoint
-      testID="plugins-modal"
-    >
+    <>
       {view.kind === "tabs" ? (
         <View style={styles.body}>
           <TargetSelect target={target} />
@@ -127,7 +142,7 @@ function PluginsModal(): ReactElement {
       ) : null}
       {view.kind === "developer" && serverId ? <DeveloperView serverId={serverId} /> : null}
       {view.kind === "consent" && serverId ? <ConsentView serverId={serverId} view={view} /> : null}
-    </AdaptiveModalSheet>
+    </>
   );
 }
 

@@ -137,6 +137,26 @@ export const fr: TranslationResources = {
       },
     },
   },
+  prsPage: {
+    title: "PR et CI",
+    tabs: {
+      pullRequest: "Pull request",
+      ciRuns: "Exécutions CI",
+      streams: "Flux",
+    },
+    allBranches: "Toutes les branches",
+    passed: "{{n}} réussie(s)",
+    failed: "{{n}} en échec",
+    live: "{{n}} en cours",
+    jobs_one: "{{count}} job",
+    jobs_other: "{{count}} jobs",
+    jobFailed: "{{name}} a échoué",
+    pick: "Choisissez un élément dans la liste.",
+    noWorkspace: "Ouvrez un espace de travail pour voir sa pull request et ses exécutions CI.",
+    streamsHint: "Flux de publication de ce projet",
+    refresh: "Actualiser",
+    loading: "Chargement…",
+  },
   ciMonitor: {
     label: "CI",
     subtitle: "Exécutions GitHub Actions et Jenkins pour ce projet",
@@ -642,6 +662,40 @@ export const fr: TranslationResources = {
       unarchive: "Désarchiver",
     },
   },
+  projectsPage: {
+    title: "Projets",
+    filterPlaceholder: "Filtrer les projets",
+    clearFilter: "Effacer le filtre",
+    allHosts: "Tous les hôtes",
+    addProject: "Ajouter un projet",
+    newSession: "Nouvelle session",
+    empty: "Aucun projet pour l’instant",
+    noMatches: "Aucun projet ne correspond",
+    sessions_one: "{{count}} session",
+    sessions_other: "{{count}} sessions",
+    active_one: "{{count}} active",
+    active_other: "{{count}} actives",
+  },
+  storage: {
+    title: "Stockage · {{host}}",
+    rescan: "Réanalyser",
+    rescanning: "Analyse…",
+    host: "Hôte",
+    byCategory: "Par catégorie",
+    diskFree: "{{free}} libres sur {{total}}",
+    loading: "Mesure…",
+    tiles: {
+      managed: "Géré par {{brandName}}",
+      reclaimable: "Récupérable maintenant",
+      free: "Disque libre",
+    },
+  },
+  hostsPage: {
+    eyebrow: "Hôte",
+    empty: "Aucun hôte pour l'instant. Ajoutez-en un pour commencer.",
+    sessionCount_one: "{{count}} session",
+    sessionCount_other: "{{count}} sessions",
+  },
   archive: {
     title: "Archives",
     chats: {
@@ -658,6 +712,68 @@ export const fr: TranslationResources = {
       you: "Vous",
       assistant: "Assistant",
       open: "Discussions archivées",
+    },
+  },
+  archivePage: {
+    tabs: {
+      workspaces: "Espaces",
+      chats: "Discussions",
+    },
+    workspaces: {
+      summary: "{{hosts}} hôtes · {{workspaces}} espaces · {{sessions}} sessions",
+      filter: {
+        all: "Tous",
+        worktree: "Worktrees",
+        checkout: "Checkouts",
+      },
+      searchPlaceholder: "Rechercher nom, projet, branche",
+      restore: "Restaurer",
+      delete: "Supprimer",
+      deleteTitle: "Supprimer {{name}} ?",
+      deleteMessage:
+        "Supprime définitivement l'espace et ses {{count}} sessions. La branche est conservée.",
+      noBranch: "sans branche",
+      sessions: "{{count}} sessions",
+      archivedAgo: "archivé {{time}}",
+      empty: "Aucun espace archivé",
+      noMatches: "Aucun espace archivé ne correspond",
+      loadFailed: "Impossible de charger les espaces archivés : {{error}}",
+      actionFailed: "Échec : {{error}}",
+      noHosts: "Aucun hôte connecté",
+    },
+  },
+  searchPage: {
+    title: "Rechercher",
+    placeholder: "Sessions par titre, branche ou projet",
+    scopeHint: "Toutes les sessions de vos hôtes, archivées comprises",
+    clear: "Effacer la recherche",
+    noMatches: "Aucune session ne correspond",
+    empty: "Aucune session pour l'instant",
+    loadFailed: "Impossible de charger les sessions",
+    retry: "Réessayer",
+    start: {
+      title: "Commencer quelque chose",
+      addProject: {
+        title: "Ajouter un projet",
+        description: "Parcourir cet hôte ou ouvrir un chemin",
+      },
+      import: {
+        title: "Importer des conversations",
+        description: "Fichiers Claude Code, Codex ou JSONL",
+      },
+      providers: {
+        title: "Configurer les fournisseurs",
+        description: "Connectez-vous une fois, utilisez partout",
+      },
+      pair: {
+        title: "Associer un appareil",
+        description: "Téléphone, navigateur ou autre ordinateur",
+      },
+    },
+    ask: {
+      eyebrow: "ou posez simplement une question · sans projet",
+      title: "Que voulez-vous savoir ?",
+      placeholder: "Demandez n'importe quoi…",
     },
   },
   sessions: {
@@ -3947,6 +4063,10 @@ export const fr: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "Vue classique (sans rail latéral)",
+        description: "Masque le rail latéral et garde la barre latérale classique",
+      },
       theme: {
         title: "Thème",
         accessibilityLabel: "Thème:{{value}}",
@@ -4988,6 +5108,18 @@ export const fr: TranslationResources = {
         cancel: "Annuler",
       },
     },
+  },
+  filesPage: {
+    pickProject: "Choisir un projet",
+    title: "Fichiers",
+    noWorkspace: "Sélectionnez un espace de travail pour parcourir ses fichiers",
+    noFile: "Ouvrez un fichier depuis l'arborescence",
+    closeTab: "Fermer l'onglet",
+  },
+  scmPage: {
+    title: "Contrôle de source",
+    noWorkspace: "Ouvrez un espace de travail pour voir ses modifications.",
+    aheadBehind: "{{ahead}} en avance, {{behind}} en retard sur origin",
   },
   rail: {
     label: "Navigation",

@@ -21,17 +21,9 @@ test.describe("Sidebar items in Appearance settings", () => {
       await expectSidebarOrder(page, ["home", "search", "history", "companion"]);
       await expect(page.getByTestId("sidebar-global-new-workspace")).toHaveCount(0);
       await expect(page.getByTestId("sidebar-hosts-trigger")).toHaveCount(0);
-      const addProject = page.getByTestId("sidebar-add-project");
-      const settings = page.getByTestId("sidebar-settings");
-      await expect(addProject).toContainText("Add project");
-      await expect(settings).toContainText("Settings");
-      const addProjectBox = await addProject.boundingBox();
-      const settingsBox = await settings.boundingBox();
-      expect(addProjectBox).not.toBeNull();
-      expect(settingsBox).not.toBeNull();
-      expect(settingsBox!.y).toBeGreaterThanOrEqual(addProjectBox!.y + addProjectBox!.height);
-      expect(settingsBox!.x).toBe(addProjectBox!.x);
-      expect(settingsBox!.width).toBe(addProjectBox!.width);
+      // Add project lives on the rail's Projects page; Settings is the rail's last item.
+      await expect(page.getByTestId("app-rail-projects")).toBeVisible();
+      await expect(page.getByTestId("sidebar-settings")).toBeVisible();
       await page.getByTestId("sidebar-home").click();
       await expect(page).toHaveURL(/\/open-project$/);
     });

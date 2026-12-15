@@ -1,14 +1,18 @@
 import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import { ArchivedChatsScreen } from "@/archive/archived-chats-screen";
+import { ArchiveScreen } from "@/archive/archive-screen";
 
-/** `/archive`: Archive › Chats, optionally pinned to one host with `serverId`. */
+/** `/archive`: archived workspaces and chats, optionally pinned to one host with `serverId`. */
 export default function ArchiveRoute() {
-  const params = useLocalSearchParams<{ serverId?: string }>();
+  const params = useLocalSearchParams<{ serverId?: string; tab?: string }>();
   const raw = Array.isArray(params.serverId) ? params.serverId[0] : params.serverId;
+  const tab = Array.isArray(params.tab) ? params.tab[0] : params.tab;
   return (
     <HostRouteBootstrapBoundary>
-      <ArchivedChatsScreen serverId={raw?.trim() || null} />
+      <ArchiveScreen
+        serverId={raw?.trim() || null}
+        initialTab={tab === "chats" || (!tab && raw) ? "chats" : "workspaces"}
+      />
     </HostRouteBootstrapBoundary>
   );
 }

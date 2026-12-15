@@ -1,7 +1,7 @@
 import { router, usePathname, type Href } from "expo-router";
 import {
   Bot,
-  CircleGauge,
+  Archive,
   Files,
   FolderGit2,
   FolderOpen,
@@ -35,16 +35,15 @@ import { useAppSettings, useSettings } from "@/hooks/use-settings";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import type { WorkspacePanelTarget } from "@/keyboard/keyboard-action-dispatcher";
 import { usePluginsEntryVisible } from "@/plugins/sidebar-entry";
+import { brand } from "@frogg/branding";
+import { BrandLogo } from "@/components/icons/brand-logo";
 import { HostsDialog } from "@/components/hosts/hosts-dialog";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
-import { openPluginsModal } from "@/plugins/modal-store";
 import { useHosts } from "@/runtime/host-runtime";
 import {
   useActiveWorkspaceSelection,
   useLastWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
@@ -55,10 +54,8 @@ import type { Theme } from "@/styles/theme";
 import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
 import {
   buildHostWorkspaceRoute,
-  buildOpenProjectRoute,
   buildProjectTodosRoute,
   buildSessionsRoute,
-  buildSettingsHostSectionRoute,
   buildSettingsRoute,
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
@@ -81,7 +78,7 @@ const ICONS: Record<RailToolId, LucideIcon> = {
   prs: GitPullRequest,
   tasks: ListChecks,
   hosts: Server,
-  usage: CircleGauge,
+  archive: Archive,
   storage: HardDrive,
   plugins: Puzzle,
   companion: Bot,
@@ -176,7 +173,9 @@ const s = StyleSheet.create((theme) => ({
     shadowOffset: { width: 8, height: 0 },
     elevation: 16,
     ...web({
-      boxShadow: `10px 0 28px rgba(0, 0, 0, ${theme.colorScheme === "dark" ? 0.55 : 0.16}), 1px 0 0 ${alpha(theme.colors.accentBright, 0.08)}`,
+      boxShadow: `10px 0 28px rgba(0, 0, 0, ${
+        theme.colorScheme === "dark" ? 0.55 : 0.16
+      }), 1px 0 0 ${alpha(theme.colors.accentBright, 0.08)}`,
     }),
   },
   spacer: { flex: 1 },
@@ -197,14 +196,37 @@ const s = StyleSheet.create((theme) => ({
     ...web({ transition: "background-color 120ms ease-out" }),
   },
   riHover: { backgroundColor: theme.colors.surfaceSidebarHover },
-  riFocus: { borderWidth: 1, borderColor: alpha(theme.colors.accentBright, 0.45) },
+  riFocus: {
+    borderWidth: 1,
+    borderColor: alpha(theme.colors.accentBright, 0.45),
+  },
   riOn: { backgroundColor: theme.colors.surfaceSidebarSelected },
   riDisabled: { opacity: 0.4 },
-  icon: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  icon: {
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   label: labelBase(theme),
   labelActive: { color: theme.colors.foreground },
-  labelOn: { opacity: 1, ...web({ transition: "opacity 200ms ease-out 60ms" }) },
+  labelOn: {
+    opacity: 1,
+    ...web({ transition: "opacity 200ms ease-out 60ms" }),
+  },
   pin: { marginTop: 4 },
+  brand: {
+    height: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 4,
+  },
+  brandT: {
+    ...labelBase(theme),
+    color: theme.colors.foreground,
+    fontSize: 15,
+    fontWeight: "600",
+  },
   pinIn: { height: 28, flexDirection: "row", alignItems: "center" },
   pinT: { ...labelBase(theme), flex: 0, fontSize: 11.5 },
 }));
@@ -289,14 +311,12 @@ export const AppRail = memo(function AppRail() {
     lastPanelTool,
   });
   const dispatcher = useKeyboardActionDispatcher();
-  const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const openCompanion = useCompanionStore((state) => state.open);
   const openAddProject = useOpenAddProject();
 
   const isEnabled = useCallback(
     (id: RailToolId) => {
       if (id === "tasks") return Boolean(workspace && projectId && todosSupported);
-      if (id === "files" || id === "scm" || id === "prs") return workspace !== null;
       return true;
     },
     [projectId, todosSupported, workspace],
@@ -304,6 +324,26 @@ export const AppRail = memo(function AppRail() {
 
   const navigate = useCallback(
     (id: RailToolId) => {
+      if (id === "scm") {
+        if (workspace) {
+          router.push(
+            `/scm?server=${encodeURIComponent(
+              workspace.serverId,
+            )}&workspace=${encodeURIComponent(workspace.workspaceId)}` as Href,
+          );
+        } else {
+          router.push("/scm" as Href);
+        }
+        return;
+      }
+      if (id === "prs") {
+        router.push("/prs" as Href);
+        return;
+      }
+      if (id === "files") {
+        router.push("/files" as Href);
+        return;
+      }
       if (isRailPanelTool(id)) {
         if (!workspace) return;
         setLastPanelTool(id);
@@ -322,17 +362,21 @@ export const AppRail = memo(function AppRail() {
       }
       switch (id) {
         case "projects":
-          usePanelStore.getState().openDesktopAgentList();
-          router.push(buildOpenProjectRoute());
+          router.push("/projects" as Href);
           return;
         case "addProject":
           openAddProject();
           return;
         case "sessions":
-          router.push(buildSessionsRoute());
+          // Back to the last active session; history only when there is none yet.
+          router.push(
+            (workspace
+              ? buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId)
+              : buildSessionsRoute()) as Href,
+          );
           return;
         case "search":
-          setCommandCenterOpen(true);
+          router.push("/search" as Href);
           return;
         case "tasks":
           if (workspace && projectId) {
@@ -340,18 +384,20 @@ export const AppRail = memo(function AppRail() {
           }
           return;
         case "hosts":
-          setHostsOpen(true);
+          router.push(
+            (hostId ? `/hosts?serverId=${encodeURIComponent(hostId)}` : "/hosts") as Href,
+          );
           return;
-        case "usage":
+        case "archive":
+          router.push("/archive" as Href);
+          return;
         case "storage":
           router.push(
-            (hostId
-              ? buildSettingsHostSectionRoute(hostId, id === "usage" ? "providers" : "resources")
-              : buildSettingsRoute()) as Href,
+            (hostId ? `/storage?serverId=${encodeURIComponent(hostId)}` : "/storage") as Href,
           );
           return;
         case "plugins":
-          openPluginsModal();
+          router.push("/plugins" as Href);
           return;
         case "companion":
           openCompanion();
@@ -361,16 +407,7 @@ export const AppRail = memo(function AppRail() {
           return;
       }
     },
-    [
-      dispatcher,
-      hostId,
-      onWorkspaceScreen,
-      openAddProject,
-      openCompanion,
-      projectId,
-      setCommandCenterOpen,
-      workspace,
-    ],
+    [dispatcher, hostId, onWorkspaceScreen, openAddProject, openCompanion, projectId, workspace],
   );
 
   // Hover intent, fold-after-pick and keyboard focus, as Next's rail.
@@ -465,13 +502,11 @@ export const AppRail = memo(function AppRail() {
   }, []);
   const onPick = useCallback(
     (id: RailToolId) => {
+      // Stays open while the pointer is on it; it folds only when the pointer leaves.
       navigate(id);
-      picked.current = id;
-      if (!pinned) closingUntil.current = Date.now() + CLOSE_MS;
-      setSuppressed(true);
       setFocus(false);
     },
-    [navigate, pinned],
+    [navigate],
   );
   const togglePin = useCallback(() => {
     const next = !pinned;
@@ -499,6 +534,7 @@ export const AppRail = memo(function AppRail() {
       />
     ));
 
+  const goHome = useCallback(() => router.push("/projects" as Href), []);
   const pinLabel = t(pinned ? "rail.collapse" : "rail.keepOpen");
   const PinIcon = pinned ? PanelLeftClose : PanelLeftOpen;
   return (
@@ -514,6 +550,20 @@ export const AppRail = memo(function AppRail() {
           open && !pinned && s.railFloat,
         ]}
       >
+        <Pressable
+          onPress={goHome}
+          accessibilityRole="link"
+          accessibilityLabel={brand.name}
+          testID="sidebar-brand-logo"
+          style={[s.press, s.brand]}
+        >
+          <View style={s.icon}>
+            <BrandLogo size={32} />
+          </View>
+          <Text style={[s.brandT, open && s.labelOn]} numberOfLines={1}>
+            {brand.name}
+          </Text>
+        </Pressable>
         {items(0)}
         <View style={s.sep} />
         {items(1)}

@@ -57,6 +57,11 @@ interface HostsDialogProps {
   activeServerId: string | null;
 }
 
+interface RemovingHost {
+  serverId: string;
+  label: string;
+}
+
 interface AddOption {
   step: AddHostStep;
   icon: LucideIcon;
@@ -70,14 +75,81 @@ interface AddOption {
  */
 export function HostsDialog({ visible, onClose, activeServerId }: HostsDialogProps): ReactElement {
   const { t } = useTranslation();
+  const header = useMemo<SheetHeader>(() => ({ title: t("sidebar.hostsMenu.trigger") }), [t]);
+  const localServerId = useLocalDaemonServerId();
+  const [removing, setRemoving] = useState<RemovingHost | null>(null);
+  const handleCloseRemove = useCallback(() => setRemoving(null), []);
+  const handleOpenHost = useCallback(
+    (serverId: string) => {
+      onClose();
+      openHostSettings(serverId);
+    },
+    [onClose],
+  );
+  const handleAdd = useCallback(
+    (step: AddHostStep) => {
+      onClose();
+      openAddHostFlow(step);
+    },
+    [onClose],
+  );
+  return (
+    <>
+      <AdaptiveModalSheet
+        header={header}
+        visible={visible && removing === null}
+        onClose={onClose}
+        desktopMaxWidth={520}
+        testID="hosts-dialog"
+        closeButtonTestID="hosts-dialog-close"
+      >
+        <HostsPanel
+          activeServerId={activeServerId}
+          onOpenHost={handleOpenHost}
+          onAdd={handleAdd}
+          onRemove={setRemoving}
+        />
+      </AdaptiveModalSheet>
+      {visible && removing ? (
+        <RemoveHostConfirmSheet
+          host={removing}
+          isLocalDaemon={removing.serverId === localServerId}
+          onClose={handleCloseRemove}
+        />
+      ) : null}
+    </>
+  );
+}
+
+interface HostsPanelProps {
+  activeServerId: string | null;
+  /** The host shown beside the list (Hosts page); highlighted. */
+  selectedServerId?: string | null;
+  onOpenHost: (serverId: string) => void;
+  onAdd: (step: AddHostStep) => void;
+  /** Handle removal outside the panel; otherwise the panel shows its own confirm sheet. */
+  onRemove?: (host: RemovingHost) => void;
+  /** Rendered between the host list and the add options (e.g. a network scan). */
+  middle?: ReactElement | null;
+}
+
+/** The hosts list plus the ways to add one; shared by the dialog and the Hosts page. */
+export function HostsPanel({
+  activeServerId,
+  selectedServerId = null,
+  onOpenHost,
+  onAdd,
+  onRemove,
+  middle = null,
+}: HostsPanelProps): ReactElement {
+  const { t } = useTranslation();
   const hosts = useHosts();
   const localServerId = useLocalDaemonServerId();
   const orderedHosts = useMemo(
     () => orderHostsLocalFirst(hosts, localServerId),
     [hosts, localServerId],
   );
-  const [removing, setRemoving] = useState<{ serverId: string; label: string } | null>(null);
-  const header = useMemo<SheetHeader>(() => ({ title: t("sidebar.hostsMenu.trigger") }), [t]);
+  const [removing, setRemoving] = useState<RemovingHost | null>(null);
 
   const options = useMemo<AddOption[]>(() => {
     const list: AddOption[] = [
@@ -95,58 +167,37 @@ export function HostsDialog({ visible, onClose, activeServerId }: HostsDialogPro
     return list;
   }, [t]);
 
-  const handleOpenHost = useCallback(
-    (serverId: string) => {
-      onClose();
-      openHostSettings(serverId);
-    },
-    [onClose],
-  );
-  const handleAdd = useCallback(
-    (step: AddHostStep) => {
-      onClose();
-      openAddHostFlow(step);
-    },
-    [onClose],
-  );
   const handleCloseRemove = useCallback(() => setRemoving(null), []);
 
   return (
     <>
-      <AdaptiveModalSheet
-        header={header}
-        visible={visible && removing === null}
-        onClose={onClose}
-        desktopMaxWidth={520}
-        testID="hosts-dialog"
-        closeButtonTestID="hosts-dialog-close"
-      >
-        <View style={styles.list} role="list">
-          {orderedHosts.length === 0 ? (
-            <Text style={styles.empty}>{t("sidebar.hostsMenu.noHosts")}</Text>
-          ) : null}
-          {orderedHosts.map((host) => (
-            <HostCard
-              key={host.serverId}
-              serverId={host.serverId}
-              label={host.label?.trim() || host.serverId}
-              active={host.serverId === activeServerId}
-              onOpen={handleOpenHost}
-              onRemove={setRemoving}
-            />
-          ))}
-        </View>
-        <View style={styles.divider} />
-        <Text style={styles.heading} role="heading">
-          {t("sidebar.hostsMenu.addHost")}
-        </Text>
-        <View style={styles.list}>
-          {options.map((option) => (
-            <AddOptionCard key={option.key} option={option} onAdd={handleAdd} />
-          ))}
-        </View>
-      </AdaptiveModalSheet>
-      {visible && removing ? (
+      <View style={styles.list} role="list">
+        {orderedHosts.length === 0 ? (
+          <Text style={styles.empty}>{t("sidebar.hostsMenu.noHosts")}</Text>
+        ) : null}
+        {orderedHosts.map((host) => (
+          <HostCard
+            key={host.serverId}
+            serverId={host.serverId}
+            label={host.label?.trim() || host.serverId}
+            active={host.serverId === activeServerId}
+            selected={host.serverId === selectedServerId}
+            onOpen={onOpenHost}
+            onRemove={onRemove ?? setRemoving}
+          />
+        ))}
+      </View>
+      {middle}
+      <View style={styles.divider} />
+      <Text style={styles.heading} role="heading">
+        {t("sidebar.hostsMenu.addHost")}
+      </Text>
+      <View style={styles.list}>
+        {options.map((option) => (
+          <AddOptionCard key={option.key} option={option} onAdd={onAdd} />
+        ))}
+      </View>
+      {!onRemove && removing ? (
         <RemoveHostConfirmSheet
           host={removing}
           isLocalDaemon={removing.serverId === localServerId}
@@ -161,19 +212,26 @@ function HostCard({
   serverId,
   label,
   active,
+  selected = false,
   onOpen,
   onRemove,
 }: {
   serverId: string;
   label: string;
   active: boolean;
+  selected?: boolean;
   onOpen: (serverId: string) => void;
   onRemove: (host: { serverId: string; label: string }) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const activeConnection = useHostRuntimeSnapshot(serverId)?.activeConnection ?? null;
   const version = useSessionStore((state) => state.sessions[serverId]?.serverInfo?.version ?? null);
-  const meta = [activeConnection ? formatActiveConnectionLabel(activeConnection) : null, version]
+  const sessionCount = useSessionStore((state) => state.sessions[serverId]?.agents?.size ?? 0);
+  const meta = [
+    activeConnection ? formatActiveConnectionLabel(activeConnection) : null,
+    version,
+    sessionCount > 0 ? t("hostsPage.sessionCount", { count: sessionCount }) : null,
+  ]
     .filter(Boolean)
     .join(" · ");
   const handleOpen = useCallback(() => onOpen(serverId), [onOpen, serverId]);
@@ -182,12 +240,15 @@ function HostCard({
     [label, onRemove, serverId],
   );
   return (
-    <View style={[styles.card, active && styles.cardActive]} role="listitem">
+    <View
+      style={[styles.card, active && styles.cardActive, selected && styles.cardSelected]}
+      role="listitem"
+    >
       <Pressable
         onPress={handleOpen}
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityState={active ? SELECTED : UNSELECTED}
+        accessibilityState={active || selected ? SELECTED : UNSELECTED}
         testID={`hosts-dialog-host-${serverId}`}
         style={styles.cardMain}
       >
@@ -298,6 +359,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   cardActive: { borderColor: theme.colors.borderAccent },
+  cardSelected: { backgroundColor: theme.colors.surface2 },
   cardMain: { flex: 1 },
   cardRow: {
     flex: 1,

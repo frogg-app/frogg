@@ -1,3 +1,4 @@
+import { brand } from "@frogg/branding";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 
 /**
@@ -6,10 +7,10 @@ import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
  * For regular repos/directories, returns the cwd.
  */
 export function deriveProjectKey(cwd: string): string {
-  const worktreeMarker = ".frogg/worktrees/";
+  const worktreeMarker = `${brand.homeDir}/worktrees/`;
   const idx = cwd.indexOf(worktreeMarker);
   if (idx !== -1) {
-    // Return parent repo path (before .frogg/worktrees/)
+    // Return parent repo path (before <brand home>/worktrees/)
     return cwd.slice(0, idx).replace(/\/$/, "");
   }
   return cwd;

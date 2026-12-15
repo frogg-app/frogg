@@ -281,9 +281,36 @@ function EmptyState({ title, description }: { title: string; description: string
   );
 }
 
-function RunBlock({ run, now }: { run: CiRun; now: number }) {
+/** One run with its jobs, expanded, for a detail view outside the pane (the PRs & CI page). */
+export function CiRunDetail({
+  serverId,
+  workspaceId,
+  cwd,
+  run,
+  now,
+}: {
+  serverId: string;
+  workspaceId?: string | null;
+  cwd: string;
+  run: CiRun;
+  now: number;
+}) {
+  const jobLogToChat = useCiJobLogToChat({ serverId, workspaceId, cwd });
+  const localLog = useCiLocalLog({ serverId, cwd });
+  return (
+    <CiJobLogContext.Provider value={jobLogToChat}>
+      <CiLocalLogContext.Provider value={localLog}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+          <RunBlock key={run.id} run={run} now={now} defaultOpen />
+        </ScrollView>
+      </CiLocalLogContext.Provider>
+    </CiJobLogContext.Provider>
+  );
+}
+
+function RunBlock({ run, now, defaultOpen }: { run: CiRun; now: number; defaultOpen?: boolean }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(run.status !== "success");
+  const [open, setOpen] = useState(defaultOpen ?? run.status !== "success");
   const toggle = useCallback(() => setOpen((value) => !value), []);
   const openUrl = useCallback(() => void openExternalUrl(run.url), [run.url]);
   const providerLabel = t(`ciMonitor.provider.${run.provider}`);

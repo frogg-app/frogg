@@ -221,6 +221,26 @@ function ChatOutlineRow({ value, onChange }: ChatOutlineRowProps) {
   );
 }
 
+function LegacyViewRow({ value, onChange }: ChatOutlineRowProps) {
+  const { t } = useTranslation();
+  return (
+    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>{t("settings.appearance.legacyView.title")}</Text>
+        <Text style={settingsStyles.rowHint}>
+          {t("settings.appearance.legacyView.description")}
+        </Text>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onChange}
+        accessibilityLabel={t("settings.appearance.legacyView.title")}
+        testID="settings-legacy-view"
+      />
+    </View>
+  );
+}
+
 function ReduceMotionRow({ value, onChange }: ChatOutlineRowProps) {
   const { t } = useTranslation();
   return (
@@ -513,6 +533,10 @@ export function AppearanceSection() {
     setCodeSizeDraft(String(settings.codeFontSize));
   }, [settings.codeFontSize]);
 
+  const handleLegacyViewChange = useCallback(
+    (legacyView: boolean) => void updateSettings({ legacyView }),
+    [updateSettings],
+  );
   const handleThemeChange = useCallback(
     (theme: BuiltInThemePreference) => {
       void updateSettings({ theme });
@@ -650,6 +674,9 @@ export function AppearanceSection() {
       <SettingsSection title={t("settings.appearance.theme.title")}>
         <View style={settingsStyles.card}>
           <ThemeRow value={settings.theme} onChange={handleThemeChange} />
+          {isNative ? null : (
+            <LegacyViewRow value={settings.legacyView} onChange={handleLegacyViewChange} />
+          )}
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.detailLevel.title")}>

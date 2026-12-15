@@ -1,4 +1,4 @@
-import React, { Component, Fragment, type ErrorInfo, type ReactNode } from "react";
+import React, { Component, Fragment, useCallback, type ErrorInfo, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { formatCaughtValue } from "./root-error-details";
 
 interface RootErrorBoundaryProps {
@@ -65,6 +66,8 @@ export function RootErrorFallback({ error, onRetry }: RootErrorFallbackProps) {
   const insets = useSafeAreaInsets();
   const isCompact = useIsCompactFormFactor();
 
+  const copy = useCallback(() => void copyToClipboard(error), [error]);
+
   const retry = (
     <Button variant="default" onPress={onRetry} testID="root-error-boundary-retry">
       {t("common.actions.retry")}
@@ -90,7 +93,12 @@ export function RootErrorFallback({ error, onRetry }: RootErrorFallbackProps) {
           <Text style={styles.body}>{t("rootError.body")}</Text>
         </View>
         <View style={styles.details}>
-          <Text style={styles.detailsLabel}>{t("rootError.details")}</Text>
+          <View style={styles.detailsHeader}>
+            <Text style={styles.detailsLabel}>{t("rootError.details")}</Text>
+            <Button variant="ghost" size="sm" onPress={copy} testID="root-error-boundary-copy">
+              {t("common.actions.copy")}
+            </Button>
+          </View>
           <ScrollableCodeSurface
             maxHeight={isCompact ? undefined : DETAILS_MAX_HEIGHT}
             style={styles.detailsSurface}
@@ -141,6 +149,11 @@ const styles = StyleSheet.create((theme) => ({
   details: {
     flexShrink: 1,
     gap: theme.spacing[2],
+  },
+  detailsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
   detailsLabel: {
     color: theme.colors.foregroundMuted,

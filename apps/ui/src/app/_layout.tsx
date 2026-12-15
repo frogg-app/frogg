@@ -466,6 +466,8 @@ interface AppContainerProps {
 
 const WINDOW_SIDEBAR_TOGGLE_HORIZONTAL_PADDING = 12;
 
+const SESSIONS_PATHS = new Set(["/", "/new", "/new-chat", "/sessions"]);
+
 function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppContainerProps) {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const daemons = useHosts();
@@ -532,8 +534,12 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     isSettingsRoute: pathname.includes("/settings"),
   });
   const desktopSidebarMounted = hasMountedDesktopSidebar && !isWorkspaceFocusModeEnabled;
+  // With the rail on, the sessions sidebar belongs to the Sessions view only: a session (or the
+  // workspace restored at "/"), a new session, or session history. Rail pages take the full width.
+  const isSessionsSurface = isWorkspaceRoute || SESSIONS_PATHS.has(pathname);
+  const sidebarHiddenByRail = !isCompactLayout && !settings.legacyView && !isSessionsSurface;
   const desktopSidebarVisible = resolveDesktopSidebarVisibility({
-    chromeEnabled,
+    chromeEnabled: chromeEnabled && !sidebarHiddenByRail,
     isCompactLayout,
     isMounted: desktopSidebarMounted,
     isOpen: isDesktopAgentListOpen,
@@ -629,7 +635,8 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   );
 
   // Frogg Next's left rail sits outside the window chrome, at the far left; phones have none.
-  const showRail = !isCompactLayout && chromeEnabled && !isWorkspaceFocusModeEnabled;
+  const showRail =
+    !isCompactLayout && chromeEnabled && !isWorkspaceFocusModeEnabled && !settings.legacyView;
   let content: ReactNode = surface;
   if (isCompactLayout) {
     content = <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>;
@@ -851,11 +858,24 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
       pathname === "/new" ||
       pathname === "/new-chat" ||
       pathname === "/sessions" ||
-      pathname === "/archive" ||
+      RAIL_PAGE_PATHS.has(pathname) ||
       routeHasKnownHost);
 
   return <AppContainer chromeEnabled={shouldShowAppChrome}>{children}</AppContainer>;
 }
+
+/** Full-page rail destinations; they keep the rail and sidebar on screen. */
+const RAIL_PAGE_PATHS = new Set([
+  "/archive",
+  "/projects",
+  "/search",
+  "/files",
+  "/scm",
+  "/prs",
+  "/hosts",
+  "/storage",
+  "/plugins",
+]);
 
 function FaviconStatusSync() {
   useFaviconStatus();
@@ -881,6 +901,8 @@ function RootStack() {
         <Stack.Screen name="open-project" />
         <Stack.Screen name="sessions" />
         <Stack.Screen name="archive" />
+        <Stack.Screen name="hosts" />
+        <Stack.Screen name="search" />
         <Stack.Screen name="pair-scan" />
         <Stack.Screen name="pair-offer" />
         <Stack.Screen name="host-add" />

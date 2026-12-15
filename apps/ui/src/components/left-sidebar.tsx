@@ -29,6 +29,7 @@ import {
   SidebarSubagentsMenu,
 } from "@/components/sidebar/display-preferences/menu";
 import { SidebarWorkspaceDrafts } from "@/components/sidebar/sidebar-workspace-drafts";
+import { useAppSettings } from "@/hooks/use-settings";
 import { SidebarBrandHeader } from "@/components/sidebar/sidebar-brand-header";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -435,10 +436,14 @@ function DesktopSidebar({
   toggleProjectCollapsed,
   handleRefresh,
   handleOpenProject,
+  handleBeforeHostsAction,
+  handleSettings,
+  labels,
   insetsTop,
   active,
 }: DesktopSidebarProps) {
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const legacyView = useAppSettings().settings.legacyView;
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const section = useEffectiveSidebarSection();
   const showListSkeleton = isInitialLoad && !hasActiveHostFilter;
@@ -530,7 +535,8 @@ function DesktopSidebar({
             style={[styles.desktopChromeRow, ownsTopLeft && styles.desktopChromeRowBelowLights]}
           >
             <TitlebarDragRegion />
-            <SidebarBrandHeader />
+            {/* With the app rail on, the mark lives at its top-left. */}
+            <SidebarBrandHeader hideLogo={!legacyView} />
             {DEV_BUILD_LABEL ? (
               <View
                 pointerEvents="none"
@@ -576,7 +582,15 @@ function DesktopSidebar({
         </SidebarSectionTransition>
 
         <SidebarCalloutSlot />
-        {/* Add project, Plugins, Hosts and Settings live in the app rail on wide layouts. */}
+        {/* Add project, Plugins, Hosts and Settings live in the app rail unless legacy view is on. */}
+        {legacyView ? (
+          <SidebarFooter
+            handleOpenProject={handleOpenProject}
+            handleBeforeHostsAction={handleBeforeHostsAction}
+            handleSettings={handleSettings}
+            labels={labels}
+          />
+        ) : null}
 
         <SidebarResizeHandle
           edge="right"
