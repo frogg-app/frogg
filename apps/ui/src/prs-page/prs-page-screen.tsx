@@ -361,10 +361,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   summary: {
     paddingHorizontal: theme.spacing[3],
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
   },
   passed: { color: theme.colors.palette.green[400] },
-  failed: { color: theme.colors.palette.red[400] },
+  failed: { color: theme.colors.palette.red[500] },
   live: { color: theme.colors.palette.blue[400] },
   scroll: {
     flex: 1,
@@ -399,11 +399,11 @@ const styles = StyleSheet.create((theme) => ({
   rowMeta: {
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.xs,
+    fontSize: theme.fontSize.sm,
   },
   failLine: {
-    color: theme.colors.palette.red[400],
-    fontSize: theme.fontSize.xs,
+    color: theme.colors.palette.red[500],
+    fontSize: theme.fontSize.sm,
   },
   hint: {
     color: theme.colors.foregroundMuted,
