@@ -71,6 +71,7 @@ import {
   AgentStreamCoalescer,
 } from "./agent-stream-coalescer.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
+import { toReplyPreview } from "./reply-preview.js";
 import {
   AgentRunState,
   type ForegroundTurnWaiter,
@@ -488,6 +489,8 @@ interface ManagedAgentBase {
   /** COMPAT(agentSessionUsage): running totals across this session's turns. */
   sessionUsage?: SessionUsageState;
   lastError?: string;
+  /** A short plain-text preview of the last assistant reply, set when a turn ends. */
+  lastReplyPreview?: string;
   attention: AttentionState;
   /** A resume prompt queued for after the provider's usage limit resets; see usage-limit-auto-resume. */
   autoResume?: AgentAutoResumeState | null;
@@ -854,7 +857,10 @@ export class AgentManager {
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.resolveProviderAccountSystemPrompt = options.resolveProviderAccountSystemPrompt;
     this.resolveProviderAccountConfigDir = options.resolveProviderAccountConfigDir;
-    this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
+    this.logger = options.logger.child({
+      module: "agent",
+      component: "agent-manager",
+    });
     this.rescueTimeouts = {
       reloadSessionCloseMs:
         options.rescueTimeouts?.reloadSessionCloseMs ?? RELOAD_SESSION_CLOSE_TIMEOUT_MS,
@@ -1158,7 +1164,9 @@ export class AgentManager {
   }
 
   async listDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
-    const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
+    const normalizedConfig = await this.normalizeConfig(config, {
+      resolveDefaultModel: false,
+    });
     const client = this.requireClient(normalizedConfig.provider);
     if (!normalizedConfig.model) {
       return [];
@@ -1195,7 +1203,9 @@ export class AgentManager {
   }
 
   async listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
-    const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
+    const normalizedConfig = await this.normalizeConfig(config, {
+      resolveDefaultModel: false,
+    });
     const client = this.requireClient(normalizedConfig.provider);
     if (!normalizedConfig.model && !client.listFeatures) {
       return [];
@@ -1440,7 +1450,9 @@ export class AgentManager {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     this.requireEnabledProvider(input.provider);
 
-    const client = await this.requireAvailableClient({ provider: input.provider });
+    const client = await this.requireAvailableClient({
+      provider: input.provider,
+    });
     if (!client.importSession) {
       throw new Error(`Provider '${input.provider}' does not support importing sessions`);
     }
@@ -1544,7 +1556,12 @@ export class AgentManager {
     }
 
     if (fromConfigDir !== toConfigDir) {
-      await client.relocateNativeSession({ handle, cwd, fromConfigDir, toConfigDir });
+      await client.relocateNativeSession({
+        handle,
+        cwd,
+        fromConfigDir,
+        toConfigDir,
+      });
     }
 
     this.logger.info(
@@ -1971,7 +1988,10 @@ export class AgentManager {
   private async markRecordArchived(record: StoredAgentRecord): Promise<ArchivedStoredAgentRecord> {
     const registry = this.requireRegistry();
     const archivedAt = new Date().toISOString();
-    const archivedRecord = buildArchivedAgentRecord(record, { archivedAt, updatedAt: archivedAt });
+    const archivedRecord = buildArchivedAgentRecord(record, {
+      archivedAt,
+      updatedAt: archivedAt,
+    });
 
     await registry.upsert(archivedRecord);
 
@@ -2118,7 +2138,10 @@ export class AgentManager {
 
     await agent.session.setFeature(featureId, value);
     await this.drainSessionEvents(agentId);
-    agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
+    agent.config.featureValues = {
+      ...agent.config.featureValues,
+      [featureId]: value,
+    };
     this.touchUpdatedAt(agent);
     this.emitState(agent);
   }
@@ -2159,7 +2182,9 @@ export class AgentManager {
       return { record, live: true };
     }
 
-    const nextRecord = await this.writeStoredMetadata(agentId, { labels: patch });
+    const nextRecord = await this.writeStoredMetadata(agentId, {
+      labels: patch,
+    });
     return { record: nextRecord, live: false };
   }
 
@@ -2460,7 +2485,9 @@ export class AgentManager {
         });
         return;
       }
-      this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() });
+      this.dispatchStream(agent.id, event, {
+        timestamp: new Date().toISOString(),
+      });
     };
     void (async () => {
       try {
@@ -2481,7 +2508,9 @@ export class AgentManager {
   private shellEscapeHandler(
     agent: ActiveManagedAgent,
     command: string,
-  ): { run: (ctx: { emit: (event: AgentStreamEvent) => void }) => Promise<void> } {
+  ): {
+    run: (ctx: { emit: (event: AgentStreamEvent) => void }) => Promise<void>;
+  } {
     return {
       run: async ({ emit }) => {
         const context = await shellEscape({
@@ -2737,7 +2766,10 @@ export class AgentManager {
     const persistenceHandle =
       mutableAgent.session.describePersistence() ??
       (mutableAgent.runtimeInfo?.sessionId
-        ? { provider: mutableAgent.provider, sessionId: mutableAgent.runtimeInfo.sessionId }
+        ? {
+            provider: mutableAgent.provider,
+            sessionId: mutableAgent.runtimeInfo.sessionId,
+          }
         : null);
     if (persistenceHandle) {
       mutableAgent.persistence = attachPersistenceCwd(persistenceHandle, mutableAgent.cwd);
@@ -3148,7 +3180,9 @@ export class AgentManager {
       const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
       if (bufferedResolution) {
         agent.bufferedPermissionResolutions.delete(requestId);
-        this.dispatchStream(agent.id, bufferedResolution, { timestamp: new Date().toISOString() });
+        this.dispatchStream(agent.id, bufferedResolution, {
+          timestamp: new Date().toISOString(),
+        });
       }
 
       return result;
@@ -3310,7 +3344,10 @@ export class AgentManager {
         { agentId, provider: agent.provider, messageId, mode },
         "agent.rewind.start",
       );
-      await invokeRewindCapability(agent.session, { messageId: providerMessageId, mode });
+      await invokeRewindCapability(agent.session, {
+        messageId: providerMessageId,
+        mode,
+      });
       if (mode !== "files") {
         await this.hydrateTimelineFromProvider(agentId, {
           force: true,
@@ -4130,7 +4167,9 @@ export class AgentManager {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     await this.deleteCommittedTimeline(agent.id);
     this.timelineStore.delete(agent.id);
-    this.timelineStore.initialize(agent.id, { timestamp: new Date().toISOString() });
+    this.timelineStore.initialize(agent.id, {
+      timestamp: new Date().toISOString(),
+    });
     agent.historyPrimed = true;
 
     for (const event of this.providerSubagents.deleteParent(agent.id)) {
@@ -4178,7 +4217,10 @@ export class AgentManager {
         const event = limitAgentStreamEventContent(rawEvent);
         if (event.type === "provider_subagent") {
           const update = this.providerSubagents.apply(agent.id, event.provider, event.event);
-          const managerEvent: AgentManagerEvent = { type: "provider_subagent", event: update };
+          const managerEvent: AgentManagerEvent = {
+            type: "provider_subagent",
+            event: update,
+          };
           if (deferredBroadcast) {
             providerSubagentEvents.push(managerEvent);
           } else if (broadcast) {
@@ -4290,7 +4332,10 @@ export class AgentManager {
       );
     }
 
-    const flags: StreamEventFlags = { shouldDispatchEvent: true, shouldNotifyWaiters: true };
+    const flags: StreamEventFlags = {
+      shouldDispatchEvent: true,
+      shouldNotifyWaiters: true,
+    };
 
     const dispatchPromise = this.dispatchStreamEventByType({
       agent,
@@ -4315,7 +4360,9 @@ export class AgentManager {
       }
 
       if (flags.shouldDispatchEvent) {
-        this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() });
+        this.dispatchStream(agent.id, event, {
+          timestamp: new Date().toISOString(),
+        });
       }
     }
 
@@ -4406,7 +4453,10 @@ export class AgentManager {
         agent.currentModeId = event.currentModeId;
         agent.availableModes = event.availableModes;
         if (agent.runtimeInfo) {
-          agent.runtimeInfo = { ...agent.runtimeInfo, modeId: event.currentModeId };
+          agent.runtimeInfo = {
+            ...agent.runtimeInfo,
+            modeId: event.currentModeId,
+          };
         }
         flags.shouldDispatchEvent = false;
         this.emitState(agent);
@@ -4415,7 +4465,10 @@ export class AgentManager {
         agent.runtimeInfo = event.runtimeInfo;
         if (!agent.persistence && event.runtimeInfo.sessionId) {
           agent.persistence = attachPersistenceCwd(
-            { provider: agent.provider, sessionId: event.runtimeInfo.sessionId },
+            {
+              provider: agent.provider,
+              sessionId: event.runtimeInfo.sessionId,
+            },
             agent.cwd,
           );
         }
@@ -4465,7 +4518,12 @@ export class AgentManager {
         });
         return undefined;
       case "turn_started":
-        this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
+        this.onStreamTurnStarted({
+          agent,
+          eventTurnId,
+          isForegroundEvent,
+          flags,
+        });
         return undefined;
       case "permission_requested":
         this.onStreamPermissionRequested(agent, event);
@@ -4969,6 +5027,15 @@ export class AgentManager {
     // Track the new status
     this.previousStatuses.set(agent.id, currentStatus);
 
+    // A turn just ended: remember a preview of the reply for notifications.
+    if (previousStatus === "running" && currentStatus !== "running") {
+      const reply = this.getLastAssistantMessageFromTimeline(this.timelineStore.getItems(agent.id));
+      const preview = reply ? toReplyPreview(reply) : undefined;
+      if (preview) {
+        agent.lastReplyPreview = preview;
+      }
+    }
+
     // Skip attention tracking for internal agents
     if (agent.internal) {
       return;
@@ -5424,7 +5491,9 @@ export class AgentManager {
       client.capabilities.supportsNativeFroggTools &&
       this.froggToolCatalogFactory
     ) {
-      context.froggTools = await this.froggToolCatalogFactory({ callerAgentId: agentId });
+      context.froggTools = await this.froggToolCatalogFactory({
+        callerAgentId: agentId,
+      });
     }
     return context;
   }
@@ -5484,7 +5553,11 @@ export class AgentManager {
       );
       if (resolved.unknownAccountId) {
         this.logger.warn(
-          { agentId, provider: config.provider, accountId: resolved.unknownAccountId },
+          {
+            agentId,
+            provider: config.provider,
+            accountId: resolved.unknownAccountId,
+          },
           "Provider account for agent no longer exists; falling back to the provider default account",
         );
       }
@@ -5510,9 +5583,9 @@ export class AgentManager {
     if (!client) {
       const configuredProviders = this.getConfiguredProviderIds();
       throw new Error(
-        `Unknown provider '${options.provider}'. Configured providers: ${formatProviderList(
-          configuredProviders,
-        )}.`,
+        `Unknown provider '${
+          options.provider
+        }'. Configured providers: ${formatProviderList(configuredProviders)}.`,
       );
     }
 

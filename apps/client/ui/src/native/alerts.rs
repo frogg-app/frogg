@@ -135,6 +135,8 @@ pub struct Snap {
     /// event seen again after a reconnect is recognised.
     pub stamp: String,
     pub title: String,
+    /// What the notification body previews (see [`preview_of`]); may be empty.
+    pub preview: String,
 }
 
 /// An alert that came due.
@@ -144,6 +146,7 @@ pub struct Event {
     pub agent: String,
     pub kind: &'static str,
     pub title: String,
+    pub preview: String,
 }
 
 const FIRED_CAP: usize = 512;
@@ -194,6 +197,7 @@ impl Tracker {
                     agent: s.agent,
                     kind,
                     title: s.title,
+                    preview: s.preview,
                 });
             }
         }
@@ -220,13 +224,49 @@ fn stamp_of(a: &crate::state::agents::Agent, bucket: Bucket) -> String {
         .to_owned()
 }
 
-fn copy(kind: &str, title: &str, host: &str) -> (String, String) {
+/// The text a notification body previews for a session in `bucket`: the pending question or
+/// permission when it needs you, the error when it failed, else the daemon's
+/// `lastReplyPreview` of the agent's last reply. Empty when there is nothing to show.
+fn preview_of(a: &crate::state::agents::Agent, bucket: Bucket) -> String {
+    let s = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let text = match bucket {
+        Bucket::Needs => a.pending_permissions.first().and_then(|p| {
+            p.get("input")
+                .and_then(|i| i.get("questions"))
+                .and_then(|q| q.get(0))
+                .and_then(|q| s(q, "question"))
+                .or_else(|| s(p, "title"))
+                .or_else(|| s(p, "description"))
+                .or_else(|| s(p, "name").map(|n| format!("Wants to use {n}")))
+        }),
+        Bucket::Failed => s(&a.raw, "lastError"),
+        _ => None,
+    };
+    text.or_else(|| s(&a.raw, "lastReplyPreview"))
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+/// A notification's title, body and sub-text. With a preview the body is the preview and the
+/// host moves to the sub-text; without one the body is the host name.
+fn copy(kind: &str, title: &str, host: &str, preview: &str) -> (String, String, String) {
     let head = match kind {
         "needsYou" => "Needs you",
         "failed" => "Failed",
         _ => "Finished",
     };
-    (format!("{head}: {title}"), host.to_owned())
+    let t = format!("{head}: {title}");
+    if preview.is_empty() {
+        (t, host.to_owned(), String::new())
+    } else {
+        (t, preview.to_owned(), host.to_owned())
+    }
 }
 
 fn app_visible() -> bool {
@@ -254,6 +294,7 @@ pub fn install() {
                             bucket,
                             stamp: stamp_of(&s.agent, bucket),
                             title: s.agent.title_or_untitled(),
+                            preview: preview_of(&s.agent, bucket),
                         }
                     })
                     .collect();
@@ -287,13 +328,14 @@ pub fn install() {
             let host = app.hosts.find_untracked(&ev.host);
             let host_name = host.as_ref().map(|h| h.name.clone()).unwrap_or_default();
             let server_id = host.and_then(|h| h.server_id);
-            let (t, body) = copy(ev.kind, &ev.title, &host_name);
+            let (t, body, sub) = copy(ev.kind, &ev.title, &host_name, &ev.preview);
             crate::native::notify_agent(
                 &t,
                 Some(body.as_str()).filter(|b| !b.is_empty()),
                 sound,
                 &ev.agent,
                 server_id.as_deref(),
+                Some(sub.as_str()).filter(|s| !s.is_empty()),
             );
         }
     });
@@ -438,7 +480,54 @@ mod tests {
             bucket,
             stamp: stamp.into(),
             title: agent.into(),
+            preview: String::new(),
         }
+    }
+
+    fn agent(v: Value) -> crate::state::agents::Agent {
+        crate::state::agents::Agent::from_value(&v).expect("agent")
+    }
+
+    #[test]
+    fn copy_previews_reply_and_moves_host_to_subtext() {
+        assert_eq!(
+            copy("finished", "Fix bug", "box", "All tests pass."),
+            (
+                "Finished: Fix bug".into(),
+                "All tests pass.".into(),
+                "box".into()
+            )
+        );
+        assert_eq!(
+            copy("finished", "Fix bug", "box", ""),
+            ("Finished: Fix bug".into(), "box".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn preview_picks_reply_question_or_error() {
+        let base = json!({
+            "id": "a", "provider": "claude", "cwd": "/", "status": "idle",
+            "createdAt": "t", "updatedAt": "t", "pendingPermissions": [],
+            "lastReplyPreview": "Done.  Shipped   it."
+        });
+        assert_eq!(
+            preview_of(&agent(base.clone()), Bucket::Review),
+            "Done. Shipped it."
+        );
+        let mut q = base.clone();
+        q["pendingPermissions"] = json!([{ "id": "p", "kind": "question", "name": "AskUserQuestion",
+            "input": { "questions": [{ "question": "Which db?" }] } }]);
+        assert_eq!(preview_of(&agent(q), Bucket::Needs), "Which db?");
+        let mut perm = base.clone();
+        perm["pendingPermissions"] = json!([{ "id": "p", "kind": "tool", "name": "Bash" }]);
+        assert_eq!(preview_of(&agent(perm), Bucket::Needs), "Wants to use Bash");
+        let mut err = base.clone();
+        err["lastError"] = json!("boom");
+        assert_eq!(preview_of(&agent(err), Bucket::Failed), "boom");
+        let mut none = base;
+        none.as_object_mut().unwrap().remove("lastReplyPreview");
+        assert_eq!(preview_of(&agent(none), Bucket::Review), "");
     }
 
     fn kinds(evs: Vec<Event>) -> Vec<(String, &'static str)> {

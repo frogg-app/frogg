@@ -188,6 +188,7 @@ fn notify<R: Runtime>(
     sound: Option<bool>,
     agent_id: Option<String>,
     server_id: Option<String>,
+    summary: Option<String>,
 ) -> Result<(), String> {
     if !notify_permission(app.clone()) {
         return Err("notifications not permitted".into());
@@ -209,8 +210,19 @@ fn notify<R: Runtime>(
         }
     }
     if let Some(body) = body {
+        // Android: big-text style, so a long reply preview expands; `summary` (the host) is
+        // the sub-text line.
+        #[cfg(target_os = "android")]
+        {
+            b = b.large_body(body.clone());
+            if let Some(summary) = summary.filter(|s| !s.is_empty()) {
+                b = b.summary(summary);
+            }
+        }
         b = b.body(body);
     }
+    #[cfg(not(target_os = "android"))]
+    let _ = summary;
     if sound == Some(true) {
         b = b.sound(DEFAULT_SOUND);
     }
