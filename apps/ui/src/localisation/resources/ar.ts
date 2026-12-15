@@ -677,7 +677,7 @@ export const ar: TranslationResources = {
     diskFree: "{{free}} متاحة من {{total}}",
     loading: "جارٍ القياس…",
     tiles: {
-      managed: "تديره Frogg",
+      managed: "تديره {{brandName}}",
       reclaimable: "قابل للاسترداد الآن",
       free: "المساحة الحرة",
     },
@@ -745,7 +745,10 @@ export const ar: TranslationResources = {
       title: "ابدأ شيئًا",
       addProject: { title: "إضافة مشروع", description: "تصفح هذا المضيف أو افتح مسارًا" },
       import: { title: "استيراد المحادثات", description: "ملفات Claude Code أو Codex أو JSONL" },
-      providers: { title: "إعداد المزوّدين", description: "سجّل الدخول مرة واحدة واستخدمه في كل مكان" },
+      providers: {
+        title: "إعداد المزوّدين",
+        description: "سجّل الدخول مرة واحدة واستخدمه في كل مكان",
+      },
       pair: { title: "إقران جهاز", description: "هاتف أو متصفح أو حاسوب آخر" },
     },
     ask: {
@@ -3935,6 +3938,10 @@ export const ar: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "العرض القديم (بدون الشريط الجانبي)",
+        description: "إخفاء الشريط الجانبي والإبقاء على التخطيط الكلاسيكي",
+      },
       theme: {
         title: "سمة",
         accessibilityLabel: "الموضوع:{{value}}",

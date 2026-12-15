@@ -685,7 +685,7 @@ export const fr: TranslationResources = {
     diskFree: "{{free}} libres sur {{total}}",
     loading: "Mesure…",
     tiles: {
-      managed: "Géré par Frogg",
+      managed: "Géré par {{brandName}}",
       reclaimable: "Récupérable maintenant",
       free: "Disque libre",
     },
@@ -730,7 +730,8 @@ export const fr: TranslationResources = {
       restore: "Restaurer",
       delete: "Supprimer",
       deleteTitle: "Supprimer {{name}} ?",
-      deleteMessage: "Supprime définitivement l'espace et ses {{count}} sessions. La branche est conservée.",
+      deleteMessage:
+        "Supprime définitivement l'espace et ses {{count}} sessions. La branche est conservée.",
       noBranch: "sans branche",
       sessions: "{{count}} sessions",
       archivedAgo: "archivé {{time}}",
@@ -752,10 +753,22 @@ export const fr: TranslationResources = {
     retry: "Réessayer",
     start: {
       title: "Commencer quelque chose",
-      addProject: { title: "Ajouter un projet", description: "Parcourir cet hôte ou ouvrir un chemin" },
-      import: { title: "Importer des conversations", description: "Fichiers Claude Code, Codex ou JSONL" },
-      providers: { title: "Configurer les fournisseurs", description: "Connectez-vous une fois, utilisez partout" },
-      pair: { title: "Associer un appareil", description: "Téléphone, navigateur ou autre ordinateur" },
+      addProject: {
+        title: "Ajouter un projet",
+        description: "Parcourir cet hôte ou ouvrir un chemin",
+      },
+      import: {
+        title: "Importer des conversations",
+        description: "Fichiers Claude Code, Codex ou JSONL",
+      },
+      providers: {
+        title: "Configurer les fournisseurs",
+        description: "Connectez-vous une fois, utilisez partout",
+      },
+      pair: {
+        title: "Associer un appareil",
+        description: "Téléphone, navigateur ou autre ordinateur",
+      },
     },
     ask: {
       eyebrow: "ou posez simplement une question · sans projet",
@@ -4050,6 +4063,10 @@ export const fr: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "Vue classique (sans rail latéral)",
+        description: "Masque le rail latéral et garde la barre latérale classique",
+      },
       theme: {
         title: "Thème",
         accessibilityLabel: "Thème:{{value}}",

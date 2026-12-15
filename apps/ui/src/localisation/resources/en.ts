@@ -679,7 +679,7 @@ export const en = {
     diskFree: "{{free}} free of {{total}}",
     loading: "Measuring…",
     tiles: {
-      managed: "Frogg-managed",
+      managed: "{{brandName}}-managed",
       reclaimable: "Reclaimable now",
       free: "Disk free",
     },
@@ -723,7 +723,8 @@ export const en = {
       restore: "Restore",
       delete: "Delete",
       deleteTitle: "Delete {{name}}?",
-      deleteMessage: "This permanently deletes the workspace and its {{count}} sessions. The branch is kept.",
+      deleteMessage:
+        "This permanently deletes the workspace and its {{count}} sessions. The branch is kept.",
       noBranch: "no branch",
       sessions: "{{count}} sessions",
       archivedAgo: "archived {{time}}",
@@ -3976,6 +3977,10 @@ export const en = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "Legacy view (no side rail)",
+        description: "Hide the side rail and keep the classic sidebar layout",
+      },
       theme: {
         title: "Theme",
         accessibilityLabel: "Theme: {{value}}",

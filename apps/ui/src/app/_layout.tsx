@@ -629,7 +629,8 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   );
 
   // Frogg Next's left rail sits outside the window chrome, at the far left; phones have none.
-  const showRail = !isCompactLayout && chromeEnabled && !isWorkspaceFocusModeEnabled;
+  const showRail =
+    !isCompactLayout && chromeEnabled && !isWorkspaceFocusModeEnabled && !settings.legacyView;
   let content: ReactNode = surface;
   if (isCompactLayout) {
     content = <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>;

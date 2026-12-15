@@ -10,11 +10,7 @@ import {
   View,
 } from "react-native";
 import { Gesture } from "react-native-gesture-handler";
-import Animated, {
-  runOnJS,
-  useAnimatedStyle,
-  useSharedValue,
-} from "react-native-reanimated";
+import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -33,14 +29,11 @@ import {
   SidebarSubagentsMenu,
 } from "@/components/sidebar/display-preferences/menu";
 import { SidebarWorkspaceDrafts } from "@/components/sidebar/sidebar-workspace-drafts";
+import { useAppSettings } from "@/hooks/use-settings";
 import { SidebarBrandHeader } from "@/components/sidebar/sidebar-brand-header";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { Shortcut } from "@/components/ui/shortcut";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DESKTOP_TRAFFIC_LIGHT_WIDTH,
   HEADER_INNER_HEIGHT,
@@ -58,16 +51,10 @@ import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
-import {
-  type SidebarGroupMode,
-  useSidebarViewStore,
-} from "@/stores/sidebar-view-store";
+import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useCloseMobileSidebarForNavigation } from "@/navigation/use-mobile-back";
-import {
-  useOwnsWindowChromeCorner,
-  WindowChromeSafeArea,
-} from "@/utils/desktop-window";
+import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { buildSettingsRoute } from "@/utils/host-routes";
@@ -86,8 +73,7 @@ import {
 
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
 
-const DEV_BUILD_LABEL =
-  process.env.EXPO_PUBLIC_FROGG_DEV_BUILD_LABEL?.trim() || null;
+const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_FROGG_DEV_BUILD_LABEL?.trim() || null;
 
 interface SidebarSharedProps {
   theme: SidebarTheme;
@@ -131,11 +117,7 @@ interface DesktopSidebarProps extends SidebarSharedProps {
   active: boolean;
 }
 
-export const LeftSidebar = memo(function LeftSidebar({
-  active,
-}: {
-  active: boolean;
-}) {
+export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boolean }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -163,9 +145,7 @@ export const LeftSidebar = memo(function LeftSidebar({
   const { shortcutIndexByWorkspaceKey } = shortcutModel;
   const agentServerIds = useMemo(() => {
     const placements = projects.flatMap((project) => project.workspaces);
-    return Array.from(
-      new Set(placements.map((workspace) => workspace.serverId))
-    );
+    return Array.from(new Set(placements.map((workspace) => workspace.serverId)));
   }, [projects]);
 
   const [isManualRefresh, setIsManualRefresh] = useState(false);
@@ -207,7 +187,7 @@ export const LeftSidebar = memo(function LeftSidebar({
       settings: t("sidebar.actions.settings"),
       closeSidebar: t("sidebar.actions.closeSidebar"),
     }),
-    [t]
+    [t],
   );
 
   const sharedProps = {
@@ -343,14 +323,11 @@ function MobileSidebar({
   insetsBottom,
   closeSidebar,
 }: MobileSidebarProps) {
-  const hasActiveHostFilter = useSidebarViewStore(
-    (state) => state.hostFilters.length > 0
-  );
+  const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const section = useEffectiveSidebarSection();
   const showListSkeleton = isInitialLoad && !hasActiveHostFilter;
   const chatsSupported = useAnyHostSupportsChats();
-  const { gesture: closeGesture, gestureRef: closeGestureRef } =
-    useCloseAgentListGesture();
+  const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture();
 
   const handleWorkspacePress = useCallback(() => {
     closeSidebar();
@@ -362,7 +339,7 @@ function MobileSidebar({
       paddingBottom: insetsBottom,
       backgroundColor: theme.colors.surfaceSidebar,
     }),
-    [insetsTop, insetsBottom, theme.colors.surfaceSidebar]
+    [insetsTop, insetsBottom, theme.colors.surfaceSidebar],
   );
 
   return (
@@ -376,10 +353,7 @@ function MobileSidebar({
         <View style={styles.mobileBrandRow}>
           <SidebarBrandHeader onBeforeNavigate={closeSidebar} />
         </View>
-        <WindowChromeSafeArea
-          placement="inline"
-          style={styles.mobileCloseButtonRow}
-        >
+        <WindowChromeSafeArea placement="inline" style={styles.mobileCloseButtonRow}>
           <Pressable
             style={styles.mobileCloseButton}
             onPress={closeSidebar}
@@ -393,11 +367,7 @@ function MobileSidebar({
             {({ hovered, pressed }) => (
               <X
                 size={theme.iconSize.md}
-                color={
-                  hovered || pressed
-                    ? theme.colors.foreground
-                    : theme.colors.foregroundMuted
-                }
+                color={hovered || pressed ? theme.colors.foreground : theme.colors.foregroundMuted}
               />
             )}
           </Pressable>
@@ -405,18 +375,14 @@ function MobileSidebar({
 
         {chatsSupported ? <SidebarSectionBar /> : null}
         <SidebarSectionTransition section={section}>
-          {section === "chats" ? (
-            <SidebarChatList onBeforeNavigate={closeSidebar} />
-          ) : null}
+          {section === "chats" ? <SidebarChatList onBeforeNavigate={closeSidebar} /> : null}
           {section === "projects" ? (
             <SidebarWorkspaceDrafts
               onBeforeNavigate={closeSidebar}
               projects={groupMode === "project" ? projects : undefined}
             />
           ) : null}
-          {section === "projects" && showListSkeleton ? (
-            <SidebarAgentListSkeleton />
-          ) : null}
+          {section === "projects" && showListSkeleton ? <SidebarAgentListSkeleton /> : null}
           {section === "projects" && !showListSkeleton ? (
             <SidebarWorkspaceList
               collapsedProjectKeys={collapsedProjectKeys}
@@ -470,13 +436,15 @@ function DesktopSidebar({
   toggleProjectCollapsed,
   handleRefresh,
   handleOpenProject,
+  handleBeforeHostsAction,
+  handleSettings,
+  labels,
   insetsTop,
   active,
 }: DesktopSidebarProps) {
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
-  const hasActiveHostFilter = useSidebarViewStore(
-    (state) => state.hostFilters.length > 0
-  );
+  const legacyView = useAppSettings().settings.legacyView;
+  const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const section = useEffectiveSidebarSection();
   const showListSkeleton = isInitialLoad && !hasActiveHostFilter;
   const chatsSupported = useAnyHostSupportsChats();
@@ -508,10 +476,7 @@ function DesktopSidebar({
         // Horizontal intent only, so a finger dragging down the touch grip scrolls
         // the workspace list instead of resizing. Anchoring the start width to the
         // activation translation keeps the extra threshold from jumping the edge.
-        .activeOffsetX([
-          -SIDEBAR_RESIZE_ACTIVATION_OFFSET,
-          SIDEBAR_RESIZE_ACTIVATION_OFFSET,
-        ])
+        .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
         .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
         .onStart((event) => {
           startWidthRef.current = visibleSidebarWidth - event.translationX;
@@ -538,7 +503,7 @@ function DesktopSidebar({
       showResizeGrip,
       viewportWidth,
       visibleSidebarWidth,
-    ]
+    ],
   );
 
   const resizeAnimatedStyle = useAnimatedStyle(() => ({
@@ -551,11 +516,11 @@ function DesktopSidebar({
       !active && staticStyles.desktopSidebarHidden,
       resizeAnimatedStyle,
     ],
-    [active, resizeAnimatedStyle]
+    [active, resizeAnimatedStyle],
   );
   const desktopSidebarBorderStyle = useMemo(
     () => [styles.desktopSidebarBorder, { flex: 1, paddingTop: insetsTop }],
-    [insetsTop]
+    [insetsTop],
   );
   return (
     <Animated.View
@@ -565,19 +530,13 @@ function DesktopSidebar({
       style={desktopSidebarStyle}
     >
       <View style={desktopSidebarBorderStyle}>
-        <View
-          style={styles.sidebarDragArea}
-          dataSet={TITLEBAR_DRAG_SURFACE_DATASET}
-        >
+        <View style={styles.sidebarDragArea} dataSet={TITLEBAR_DRAG_SURFACE_DATASET}>
           <View
-            style={[
-              styles.desktopChromeRow,
-              ownsTopLeft && styles.desktopChromeRowBelowLights,
-            ]}
+            style={[styles.desktopChromeRow, ownsTopLeft && styles.desktopChromeRowBelowLights]}
           >
             <TitlebarDragRegion />
-            {/* Desktop always shows the app rail beside this sidebar; the mark lives there. */}
-            <SidebarBrandHeader hideLogo />
+            {/* With the app rail on, the mark lives at its top-left. */}
+            <SidebarBrandHeader hideLogo={!legacyView} />
             {DEV_BUILD_LABEL ? (
               <View
                 pointerEvents="none"
@@ -586,11 +545,7 @@ function DesktopSidebar({
                 accessibilityLabel={`Development build: ${DEV_BUILD_LABEL}`}
               >
                 <GitBranch size={12} color={theme.colors.accentForeground} />
-                <Text
-                  numberOfLines={1}
-                  ellipsizeMode="tail"
-                  style={styles.devBuildBadgeText}
-                >
+                <Text numberOfLines={1} ellipsizeMode="tail" style={styles.devBuildBadgeText}>
                   {DEV_BUILD_LABEL}
                 </Text>
               </View>
@@ -602,13 +557,9 @@ function DesktopSidebar({
         <SidebarSectionTransition section={section}>
           {section === "chats" ? <SidebarChatList /> : null}
           {section === "projects" ? (
-            <SidebarWorkspaceDrafts
-              projects={groupMode === "project" ? projects : undefined}
-            />
+            <SidebarWorkspaceDrafts projects={groupMode === "project" ? projects : undefined} />
           ) : null}
-          {section === "projects" && showListSkeleton ? (
-            <SidebarAgentListSkeleton />
-          ) : null}
+          {section === "projects" && showListSkeleton ? <SidebarAgentListSkeleton /> : null}
           {section === "projects" && !showListSkeleton ? (
             <SidebarWorkspaceList
               collapsedProjectKeys={collapsedProjectKeys}
@@ -631,7 +582,15 @@ function DesktopSidebar({
         </SidebarSectionTransition>
 
         <SidebarCalloutSlot />
-        {/* Add project, Plugins, Hosts and Settings live in the app rail on wide layouts. */}
+        {/* Add project, Plugins, Hosts and Settings live in the app rail unless legacy view is on. */}
+        {legacyView ? (
+          <SidebarFooter
+            handleOpenProject={handleOpenProject}
+            handleBeforeHostsAction={handleBeforeHostsAction}
+            handleSettings={handleSettings}
+            labels={labels}
+          />
+        ) : null}
 
         <SidebarResizeHandle
           edge="right"
@@ -650,9 +609,7 @@ function WorkspacesSectionHeader() {
   if (useAnyHostSupportsChats()) return null;
   return (
     <View style={styles.workspacesSectionHeader}>
-      <Text style={styles.workspacesSectionTitle}>
-        {t("sidebar.sections.projects")}
-      </Text>
+      <Text style={styles.workspacesSectionTitle}>{t("sidebar.sections.projects")}</Text>
       <View style={styles.workspacesSectionActions}>
         <Tooltip delayDuration={300}>
           <TooltipTrigger asChild>

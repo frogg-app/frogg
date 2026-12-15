@@ -678,7 +678,7 @@ export const ko: TranslationResources = {
     diskFree: "{{total}} 중 {{free}} 사용 가능",
     loading: "측정 중…",
     tiles: {
-      managed: "Frogg 관리",
+      managed: "{{brandName}} 관리",
       reclaimable: "지금 회수 가능",
       free: "디스크 여유",
     },
@@ -3970,6 +3970,10 @@ export const ko: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "기존 보기 (사이드 레일 없음)",
+        description: "사이드 레일을 숨기고 기존 사이드바 레이아웃을 사용합니다",
+      },
       theme: {
         title: "테마",
         accessibilityLabel: "테마: {{value}}",

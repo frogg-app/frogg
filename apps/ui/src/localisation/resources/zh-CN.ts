@@ -672,7 +672,7 @@ export const zhCN: TranslationResources = {
     diskFree: "{{total}} 中可用 {{free}}",
     loading: "正在测量…",
     tiles: {
-      managed: "Frogg 管理",
+      managed: "{{brandName}} 管理",
       reclaimable: "可立即回收",
       free: "磁盘可用",
     },
@@ -3868,6 +3868,10 @@ export const zhCN: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "旧版视图（无侧边栏导航）",
+        description: "隐藏侧边导航栏，保留经典侧边栏布局",
+      },
       theme: {
         title: "主题",
         accessibilityLabel: "主题：{{value}}",

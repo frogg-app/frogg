@@ -684,7 +684,7 @@ export const es: TranslationResources = {
     diskFree: "{{free}} libres de {{total}}",
     loading: "Midiendo…",
     tiles: {
-      managed: "Gestionado por Frogg",
+      managed: "Gestionado por {{brandName}}",
       reclaimable: "Recuperable ahora",
       free: "Disco libre",
     },
@@ -729,7 +729,8 @@ export const es: TranslationResources = {
       restore: "Restaurar",
       delete: "Eliminar",
       deleteTitle: "¿Eliminar {{name}}?",
-      deleteMessage: "Elimina para siempre el espacio y sus {{count}} sesiones. La rama se conserva.",
+      deleteMessage:
+        "Elimina para siempre el espacio y sus {{count}} sesiones. La rama se conserva.",
       noBranch: "sin rama",
       sessions: "{{count}} sesiones",
       archivedAgo: "archivado {{time}}",
@@ -752,9 +753,18 @@ export const es: TranslationResources = {
     start: {
       title: "Empieza algo",
       addProject: { title: "Añadir un proyecto", description: "Explora este host o abre una ruta" },
-      import: { title: "Importar conversaciones", description: "Archivos de Claude Code, Codex o JSONL" },
-      providers: { title: "Configurar proveedores", description: "Inicia sesión una vez, úsalo en todas partes" },
-      pair: { title: "Vincular un dispositivo", description: "Teléfono, navegador u otro ordenador" },
+      import: {
+        title: "Importar conversaciones",
+        description: "Archivos de Claude Code, Codex o JSONL",
+      },
+      providers: {
+        title: "Configurar proveedores",
+        description: "Inicia sesión una vez, úsalo en todas partes",
+      },
+      pair: {
+        title: "Vincular un dispositivo",
+        description: "Teléfono, navegador u otro ordenador",
+      },
     },
     ask: {
       eyebrow: "o simplemente pregunta · sin proyecto",
@@ -4039,6 +4049,10 @@ export const es: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "Vista clásica (sin barra lateral)",
+        description: "Oculta la barra lateral y mantiene el diseño clásico",
+      },
       theme: {
         title: "Tema",
         accessibilityLabel: "Tema:{{value}}",

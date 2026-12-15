@@ -137,6 +137,8 @@ export interface AppSettings {
   sessionReadDelaySeconds: number;
   /** Whether the left rail stays expanded in flow instead of opening on hover. */
   railPinned: boolean;
+  /** Legacy view: no app rail; the sidebar keeps its logo and footer actions. */
+  legacyView: boolean;
 }
 
 export type AppSettingsUpdate =
@@ -212,6 +214,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   sessionReadMode: "automatic",
   sessionReadDelaySeconds: DEFAULT_SESSION_READ_DELAY_SECONDS,
   railPinned: false,
+  legacyView: false,
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -386,6 +389,7 @@ const StoredAppSettingsSchema = z
       .max(MAX_SESSION_READ_DELAY_SECONDS)
       .catch(DEFAULT_SESSION_READ_DELAY_SECONDS),
     railPinned: z.boolean().catch(false),
+    legacyView: z.boolean().catch(false),
     // COMPAT(explorerSidebarRouting): replaced by source-specific side-pane preferences in v0.6.
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.

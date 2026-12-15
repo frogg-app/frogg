@@ -682,7 +682,7 @@ export const ru: TranslationResources = {
     diskFree: "Свободно {{free}} из {{total}}",
     loading: "Измерение…",
     tiles: {
-      managed: "Под управлением Frogg",
+      managed: "Под управлением {{brandName}}",
       reclaimable: "Можно освободить",
       free: "Свободно на диске",
     },
@@ -751,8 +751,14 @@ export const ru: TranslationResources = {
       title: "Начать что-нибудь",
       addProject: { title: "Добавить проект", description: "Обзор этого хоста или открыть путь" },
       import: { title: "Импорт разговоров", description: "Файлы Claude Code, Codex или JSONL" },
-      providers: { title: "Настроить провайдеров", description: "Войдите один раз — пользуйтесь везде" },
-      pair: { title: "Подключить устройство", description: "Телефон, браузер или другой компьютер" },
+      providers: {
+        title: "Настроить провайдеров",
+        description: "Войдите один раз — пользуйтесь везде",
+      },
+      pair: {
+        title: "Подключить устройство",
+        description: "Телефон, браузер или другой компьютер",
+      },
     },
     ask: {
       eyebrow: "или просто спросите · без проекта",
@@ -4011,6 +4017,10 @@ export const ru: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "Классический вид (без боковой панели)",
+        description: "Скрыть боковую панель и оставить классический вид",
+      },
       theme: {
         title: "Тема",
         accessibilityLabel: "Тема: {{value}}",

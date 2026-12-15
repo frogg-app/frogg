@@ -682,7 +682,7 @@ export const ptBR: TranslationResources = {
     diskFree: "{{free}} livres de {{total}}",
     loading: "Medindo…",
     tiles: {
-      managed: "Gerenciado pelo Frogg",
+      managed: "Gerenciado pelo {{brandName}}",
       reclaimable: "Recuperável agora",
       free: "Disco livre",
     },
@@ -727,7 +727,8 @@ export const ptBR: TranslationResources = {
       restore: "Restaurar",
       delete: "Excluir",
       deleteTitle: "Excluir {{name}}?",
-      deleteMessage: "Exclui permanentemente o espaço e suas {{count}} sessões. O branch é mantido.",
+      deleteMessage:
+        "Exclui permanentemente o espaço e suas {{count}} sessões. O branch é mantido.",
       noBranch: "sem branch",
       sessions: "{{count}} sessões",
       archivedAgo: "arquivado {{time}}",
@@ -749,10 +750,22 @@ export const ptBR: TranslationResources = {
     retry: "Tentar novamente",
     start: {
       title: "Comece algo",
-      addProject: { title: "Adicionar um projeto", description: "Navegue neste host ou abra um caminho" },
-      import: { title: "Importar conversas", description: "Arquivos do Claude Code, Codex ou JSONL" },
-      providers: { title: "Configurar provedores", description: "Entre uma vez, use em todo lugar" },
-      pair: { title: "Parear um dispositivo", description: "Celular, navegador ou outro computador" },
+      addProject: {
+        title: "Adicionar um projeto",
+        description: "Navegue neste host ou abra um caminho",
+      },
+      import: {
+        title: "Importar conversas",
+        description: "Arquivos do Claude Code, Codex ou JSONL",
+      },
+      providers: {
+        title: "Configurar provedores",
+        description: "Entre uma vez, use em todo lugar",
+      },
+      pair: {
+        title: "Parear um dispositivo",
+        description: "Celular, navegador ou outro computador",
+      },
     },
     ask: {
       eyebrow: "ou apenas pergunte · sem projeto",
@@ -4011,6 +4024,10 @@ export const ptBR: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "Visualização clássica (sem trilho lateral)",
+        description: "Oculta o trilho lateral e mantém a barra lateral clássica",
+      },
       theme: {
         title: "Tema",
         accessibilityLabel: "Tema: {{value}}",

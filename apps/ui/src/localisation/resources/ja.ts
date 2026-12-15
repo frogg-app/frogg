@@ -683,7 +683,7 @@ export const ja: TranslationResources = {
     diskFree: "{{total}} 中 {{free}} 空き",
     loading: "計測中…",
     tiles: {
-      managed: "Frogg 管理",
+      managed: "{{brandName}} 管理",
       reclaimable: "今すぐ解放可能",
       free: "ディスク空き",
     },
@@ -728,7 +728,8 @@ export const ja: TranslationResources = {
       restore: "復元",
       delete: "削除",
       deleteTitle: "{{name}} を削除しますか？",
-      deleteMessage: "ワークスペースと {{count}} 件のセッションを完全に削除します。ブランチは残ります。",
+      deleteMessage:
+        "ワークスペースと {{count}} 件のセッションを完全に削除します。ブランチは残ります。",
       noBranch: "ブランチなし",
       sessions: "{{count}} セッション",
       archivedAgo: "{{time}}にアーカイブ",
@@ -752,8 +753,14 @@ export const ja: TranslationResources = {
       title: "何かを始める",
       addProject: { title: "プロジェクトを追加", description: "このホストを参照するかパスを開く" },
       import: { title: "会話をインポート", description: "Claude Code、Codex、JSONL ファイル" },
-      providers: { title: "プロバイダーを設定", description: "一度サインインすればどこでも使えます" },
-      pair: { title: "デバイスをペアリング", description: "スマートフォン、ブラウザ、別のコンピューター" },
+      providers: {
+        title: "プロバイダーを設定",
+        description: "一度サインインすればどこでも使えます",
+      },
+      pair: {
+        title: "デバイスをペアリング",
+        description: "スマートフォン、ブラウザ、別のコンピューター",
+      },
     },
     ask: {
       eyebrow: "または質問するだけ · プロジェクトなし",
@@ -4002,6 +4009,10 @@ export const ja: TranslationResources = {
       },
     },
     appearance: {
+      legacyView: {
+        title: "従来の表示（サイドレールなし）",
+        description: "サイドレールを隠し、従来のサイドバー配置を使います",
+      },
       theme: {
         title: "テーマ",
         accessibilityLabel: "テーマ: {{value}}",
