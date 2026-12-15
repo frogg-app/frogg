@@ -1094,6 +1094,12 @@ impl DaemonClient {
     ) -> Result<outbound::ProjectTodoListResponsePayload> {
         self.todo("list", req).await
     }
+    pub async fn get_project_todo(
+        &self,
+        req: &inbound::ProjectTodoGetRequest,
+    ) -> Result<outbound::ProjectTodoGetResponsePayload> {
+        self.todo("get", req).await
+    }
     pub async fn create_project_todo(
         &self,
         req: &inbound::ProjectTodoCreateRequest,

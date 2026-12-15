@@ -67,6 +67,43 @@ pub struct Todo {
     pub last_progress: Option<Value>,
     #[serde(default)]
     pub progress_count: Option<f64>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub plan_updated_at: Option<String>,
+}
+
+/// The detail projection (`project.todo.get`): the full progress log and the markdown plan.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoDetail {
+    #[serde(default)]
+    pub progress: Vec<Value>,
+    #[serde(default)]
+    pub plan: Option<String>,
+}
+
+/// Whether a to-do belongs in a built-in view.
+pub fn in_preset(preset: &str, t: &Todo) -> bool {
+    match preset {
+        "review" => t.status == "review",
+        "active" => t.claims.iter().any(|c| !c.stale),
+        "blocked" => t.status == "blocked",
+        _ => true,
+    }
+}
+
+/// Progress notes the daemon writes itself (claim bookkeeping), not an agent's report. Until
+/// the protocol tags entries with a kind, they are recognised by prefix.
+pub fn is_system_note(note: &str) -> bool {
+    const PREFIXES: [&str; 5] = [
+        "Claim released",
+        "Claimed by",
+        "Claim taken over",
+        "Claim expired",
+        "Status changed",
+    ];
+    PREFIXES.iter().any(|p| note.starts_with(p))
 }
 
 fn medium() -> String {
@@ -93,6 +130,8 @@ pub struct Tasks {
     pub open: RwSignal<Option<(String, String)>>,
     pub scope: RwSignal<Option<String>>,
     pub query: RwSignal<String>,
+    /// The built-in view picked in the panel: `all`, `review`, `active` or `blocked`.
+    pub preset: RwSignal<String>,
 }
 
 thread_local! {
@@ -127,6 +166,7 @@ pub fn store() -> Tasks {
             open: RwSignal::new(None),
             scope: RwSignal::new(None),
             query: RwSignal::new(String::new()),
+            preset: RwSignal::new("all".to_owned()),
         },
         reset,
     );
@@ -374,6 +414,13 @@ impl Tasks {
         Ok(())
     }
 
+    pub async fn detail(self, project: String, id: String) -> Result<TodoDetail, String> {
+        let c = get().conn.client().ok_or("not connected")?;
+        let r = req(json!({ "projectId": project, "todoId": id }))?;
+        let v = val(c.get_project_todo(&r).await)?;
+        serde_json::from_value(v["item"].clone()).map_err(|e| e.to_string())
+    }
+
     pub fn find(self, project: &str, id: &str) -> Option<Todo> {
         self.items.with(|m| {
             m.get(project)
@@ -386,6 +433,7 @@ impl Tasks {
     pub fn filtered(self) -> Vec<(String, Todo)> {
         let q = self.query.get().trim().to_lowercase();
         let scope = self.scope.get();
+        let preset = self.preset.get();
         self.items.with(|m| {
             let mut out = Vec::new();
             for (pid, list) in m {
@@ -400,6 +448,9 @@ impl Tasks {
                         t.category.clone().unwrap_or_default()
                     )
                     .to_lowercase();
+                    if !in_preset(&preset, t) {
+                        continue;
+                    }
                     if q.is_empty() || hay.contains(&q) || t.id.to_lowercase() == q {
                         out.push((pid.clone(), t.clone()));
                     }
