@@ -173,11 +173,11 @@
   --cut-bg: var(--accent-soft);
   color: var(--cyan2);
 }
-.ri.kbd:focus-within,
-.ri-press:focus-visible .ri.kbd {
+.ri.ri-kbd:focus-within,
+.ri-press:focus-visible .ri.ri-kbd {
   --cut-line: color-mix(in srgb, var(--cyan2) 45%, transparent);
 }
-.ri-press:focus-visible .ri.kbd::after {
+.ri-press:focus-visible .ri.ri-kbd::after {
   content: "";
   position: absolute;
   inset: 0;
