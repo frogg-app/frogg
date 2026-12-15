@@ -321,6 +321,10 @@ export const AppRail = memo(function AppRail() {
         }
         return;
       }
+      if (id === "prs") {
+        router.push("/prs" as Href);
+        return;
+      }
       if (id === "files") {
         router.push("/files" as Href);
         return;
