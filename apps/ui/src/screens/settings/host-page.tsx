@@ -369,6 +369,26 @@ function HostProviderUsage({ serverId }: { serverId: string }) {
   );
 }
 
+/** The Hosts page's summary of one host. Its settings are one button away, not repeated here. */
+export function HostOverviewPage({ serverId }: { serverId: string }) {
+  const host = useHostProfile(serverId);
+  if (!host) {
+    return <HostNotFound />;
+  }
+  return (
+    <View>
+      <View style={styles.daemonHeader}>
+        <Text style={styles.daemonHeaderLabel} numberOfLines={1}>
+          {host.label}
+        </Text>
+      </View>
+      <HostStatusBadges host={host} />
+      <HostConnectionError serverId={serverId} host={host} />
+      <DaemonConflictWarning serverId={serverId} />
+    </View>
+  );
+}
+
 export function HostSettingsPage({
   serverId,
   onHostRemoved,

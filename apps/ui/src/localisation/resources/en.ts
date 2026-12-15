@@ -686,6 +686,7 @@ export const en = {
   },
   hostsPage: {
     eyebrow: "Host",
+    settings: "Host settings",
     empty: "No hosts yet. Add one to get started.",
     sessionCount_one: "{{count}} session",
     sessionCount_other: "{{count}} sessions",

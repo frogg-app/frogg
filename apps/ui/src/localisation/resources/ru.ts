@@ -689,6 +689,7 @@ export const ru: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "Хост",
+    settings: "Настройки хоста",
     empty: "Хостов пока нет. Добавьте хост, чтобы начать.",
     sessionCount_one: "{{count}} сеанс",
     sessionCount_other: "{{count}} сеансов",

@@ -692,6 +692,7 @@ export const fr: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "Hôte",
+    settings: "Paramètres de l'hôte",
     empty: "Aucun hôte pour l'instant. Ajoutez-en un pour commencer.",
     sessionCount_one: "{{count}} session",
     sessionCount_other: "{{count}} sessions",
