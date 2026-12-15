@@ -5884,6 +5884,9 @@
                             "lastError": {
                               "type": "string"
                             },
+                            "lastReplyPreview": {
+                              "type": "string"
+                            },
                             "title": {
                               "type": [
                                 "string",
@@ -7237,6 +7240,9 @@
                           ]
                         },
                         "lastError": {
+                          "type": "string"
+                        },
+                        "lastReplyPreview": {
                           "type": "string"
                         },
                         "title": {
@@ -13580,6 +13586,9 @@
                             "lastError": {
                               "type": "string"
                             },
+                            "lastReplyPreview": {
+                              "type": "string"
+                            },
                             "title": {
                               "type": [
                                 "string",
@@ -19273,6 +19282,9 @@
                         "lastError": {
                           "type": "string"
                         },
+                        "lastReplyPreview": {
+                          "type": "string"
+                        },
                         "title": {
                           "type": [
                             "string",
@@ -20411,6 +20423,9 @@
                                 ]
                               },
                               "lastError": {
+                                "type": "string"
+                              },
+                              "lastReplyPreview": {
                                 "type": "string"
                               },
                               "title": {
@@ -21719,6 +21734,9 @@
                                 ]
                               },
                               "lastError": {
+                                "type": "string"
+                              },
+                              "lastReplyPreview": {
                                 "type": "string"
                               },
                               "title": {
@@ -24893,6 +24911,9 @@
                             "lastError": {
                               "type": "string"
                             },
+                            "lastReplyPreview": {
+                              "type": "string"
+                            },
                             "title": {
                               "type": [
                                 "string",
@@ -26073,6 +26094,9 @@
                               ]
                             },
                             "lastError": {
+                              "type": "string"
+                            },
+                            "lastReplyPreview": {
                               "type": "string"
                             },
                             "title": {
@@ -35176,6 +35200,9 @@
                             "lastError": {
                               "type": "string"
                             },
+                            "lastReplyPreview": {
+                              "type": "string"
+                            },
                             "title": {
                               "type": [
                                 "string",
@@ -36329,6 +36356,9 @@
                             ]
                           },
                           "lastError": {
+                            "type": "string"
+                          },
+                          "lastReplyPreview": {
                             "type": "string"
                           },
                           "title": {
@@ -44198,6 +44228,9 @@
                               ]
                             },
                             "lastError": {
+                              "type": "string"
+                            },
+                            "lastReplyPreview": {
                               "type": "string"
                             },
                             "title": {

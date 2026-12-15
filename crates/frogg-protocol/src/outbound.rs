@@ -2156,6 +2156,8 @@ pub struct HubExecutionAgentUpdatePayloadAgent {
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(rename = "lastReplyPreview", skip_serializing_if = "Option::is_none")]
+    pub last_reply_preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub labels: serde_json::Value,
@@ -4645,6 +4647,8 @@ pub struct AgentStatusPayloadInfo {
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(rename = "lastReplyPreview", skip_serializing_if = "Option::is_none")]
+    pub last_reply_preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub labels: serde_json::Value,
@@ -5211,6 +5215,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgent {
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(rename = "lastReplyPreview", skip_serializing_if = "Option::is_none")]
+    pub last_reply_preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub labels: serde_json::Value,
@@ -5862,6 +5868,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgent {
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(rename = "lastReplyPreview", skip_serializing_if = "Option::is_none")]
+    pub last_reply_preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub labels: serde_json::Value,
@@ -7327,6 +7335,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItem {
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(rename = "lastReplyPreview", skip_serializing_if = "Option::is_none")]
+    pub last_reply_preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub labels: serde_json::Value,

@@ -55,7 +55,7 @@
     "test": "npm run test --workspaces --if-present",
     "test:scripts": "node --test scripts/ci/*.test.mjs scripts/dev/*.test.mjs scripts/release/*.test.mjs",
     "format": "node scripts/ci/run-tool.mjs oxfmt . && node scripts/ci/rust-fmt.mjs",
-    "format:files": "node scripts/ci/run-tool.mjs oxfmt",
+    "format:files": "node scripts/ci/run-tool.mjs oxfmt --no-error-on-unmatched-pattern",
     "format:check": "node scripts/ci/run-tool.mjs oxfmt --check . && node scripts/ci/rust-fmt.mjs --check",
     "format:check:files": "node scripts/ci/run-tool.mjs oxfmt --check",
     "lint": "node scripts/ci/run-tool.mjs oxlint",
