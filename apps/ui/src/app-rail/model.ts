@@ -92,5 +92,6 @@ export function resolveActiveRailTool(input: {
   if (input.hasWorkspace && input.explorerOpen && input.lastPanelTool) {
     return input.lastPanelTool;
   }
+  if (input.hasWorkspace) return "sessions";
   return null;
 }

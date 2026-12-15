@@ -353,7 +353,12 @@ export const AppRail = memo(function AppRail() {
           openAddProject();
           return;
         case "sessions":
-          router.push(buildSessionsRoute());
+          // Back to the last active session; history only when there is none yet.
+          router.push(
+            (workspace
+              ? buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId)
+              : buildSessionsRoute()) as Href,
+          );
           return;
         case "search":
           router.push("/search" as Href);

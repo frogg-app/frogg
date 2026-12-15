@@ -36,7 +36,7 @@ describe("resolveActiveRailTool", () => {
       lastPanelTool: "scm" as const,
     };
     expect(resolveActiveRailTool({ ...input, explorerOpen: true })).toBe("scm");
-    expect(resolveActiveRailTool({ ...input, explorerOpen: false })).toBeNull();
+    expect(resolveActiveRailTool({ ...input, explorerOpen: false })).toBe("sessions");
   });
 });
 
