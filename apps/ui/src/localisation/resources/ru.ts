@@ -5066,6 +5066,7 @@ export const ru: TranslationResources = {
     },
   },
   filesPage: {
+    pickProject: "Выбрать проект",
     title: "Файлы",
     noWorkspace: "Выберите рабочее пространство, чтобы просмотреть файлы",
     noFile: "Откройте файл из дерева",

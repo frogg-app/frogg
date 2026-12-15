@@ -5066,6 +5066,7 @@ export const ptBR: TranslationResources = {
     },
   },
   filesPage: {
+    pickProject: "Escolher projeto",
     title: "Arquivos",
     noWorkspace: "Selecione um workspace para navegar pelos arquivos",
     noFile: "Abra um arquivo pela árvore",

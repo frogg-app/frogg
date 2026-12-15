@@ -5054,6 +5054,7 @@ export const ja: TranslationResources = {
     },
   },
   filesPage: {
+    pickProject: "プロジェクトを選択",
     title: "ファイル",
     noWorkspace: "ファイルを表示するワークスペースを選択してください",
     noFile: "ツリーからファイルを開いてください",

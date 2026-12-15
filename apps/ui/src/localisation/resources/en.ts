@@ -5014,6 +5014,7 @@ export const en = {
     },
   },
   filesPage: {
+    pickProject: "Choose project",
     title: "Files",
     noWorkspace: "Select a workspace to browse its files",
     noFile: "Open a file from the tree",

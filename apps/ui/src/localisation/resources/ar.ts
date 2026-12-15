@@ -4963,6 +4963,7 @@ export const ar: TranslationResources = {
     },
   },
   filesPage: {
+    pickProject: "اختر مشروعًا",
     title: "الملفات",
     noWorkspace: "اختر مساحة عمل لتصفح ملفاتها",
     noFile: "افتح ملفًا من الشجرة",

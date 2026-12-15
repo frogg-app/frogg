@@ -6,8 +6,17 @@ import {
 } from "@/panels/pane-context";
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
-import { X } from "lucide-react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { router } from "expo-router";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { useProjects } from "@/hooks/use-projects";
+import { ChevronDown, X } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { FileExplorerPane } from "@/components/file-explorer-pane";
@@ -18,17 +27,97 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useWorkspace, useWorkspaceDirectory } from "@/stores/session-store-hooks";
 
+/** Switches the page to another project's checkout (its first workspace on that host). */
+function ProjectPicker({
+  serverId,
+  workspaceId,
+  label,
+}: {
+  serverId: string | null;
+  workspaceId: string | null;
+  label: string;
+}) {
+  const { t } = useTranslation();
+  const { projects } = useProjects();
+  const entries = useMemo(
+    () =>
+      projects.flatMap((project) =>
+        project.hosts
+          .filter((host) => host.workspaces.length > 0)
+          .map((host) => ({
+            key: `${host.serverId}:${host.projectId}`,
+            name: host.projectCustomName || host.projectName,
+            hostName: project.hostCount > 1 ? host.serverName : null,
+            serverId: host.serverId,
+            workspaceId: host.workspaces[0]!.id,
+            selected:
+              host.serverId === serverId && host.workspaces.some((w) => w.id === workspaceId),
+          })),
+      ),
+    [projects, serverId, workspaceId],
+  );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        style={styles.pickerTrigger}
+        accessibilityLabel={t("filesPage.pickProject")}
+        testID="files-page-project-picker"
+      >
+        <Text style={styles.project} numberOfLines={1}>
+          {label}
+        </Text>
+        <ThemedChevronDown size={14} uniProps={mutedIconColorMapping} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="bottom" align="start" width={280}>
+        {entries.map((entry) => (
+          <ProjectPickerItem key={entry.key} entry={entry} />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ProjectPickerItem({
+  entry,
+}: {
+  entry: {
+    name: string;
+    hostName: string | null;
+    serverId: string;
+    workspaceId: string;
+    selected: boolean;
+  };
+}) {
+  const { serverId, workspaceId } = entry;
+  const onSelect = useCallback(
+    () => router.setParams({ server: serverId, workspace: workspaceId }),
+    [serverId, workspaceId],
+  );
+  return (
+    <DropdownMenuItem selected={entry.selected} onSelect={onSelect}>
+      {entry.hostName ? `${entry.name} · ${entry.hostName}` : entry.name}
+    </DropdownMenuItem>
+  );
+}
+
+const ThemedChevronDown = withUnistyles(ChevronDown);
+
 function basename(path: string): string {
   const parts = path.split(/[\\/]/u);
   return parts[parts.length - 1] || path;
 }
 
 /** `/files`: full-page file browser for the selected workspace (tree left, open files right). */
-export function FilesPageScreen() {
+export function FilesPageScreen({
+  pick,
+}: {
+  /** A project chosen on this page, overriding the open workspace. */
+  pick?: { serverId: string; workspaceId: string } | null;
+}) {
   const { t } = useTranslation();
   const active = useActiveWorkspaceSelection();
   const last = useLastWorkspaceSelection();
-  const selection = active ?? last;
+  const selection = pick ?? active ?? last;
   const serverId = selection?.serverId ?? null;
   const workspaceId = selection?.workspaceId ?? null;
   const workspace = useWorkspace(serverId, workspaceId);
@@ -61,6 +150,13 @@ export function FilesPageScreen() {
     return (
       <View style={styles.root}>
         <MenuHeader title={t("filesPage.title")} />
+        <View style={styles.treeHeader}>
+          <ProjectPicker
+            serverId={serverId}
+            workspaceId={workspaceId}
+            label={t("filesPage.pickProject")}
+          />
+        </View>
         <View style={styles.center}>
           <Text style={styles.muted}>{t("filesPage.noWorkspace")}</Text>
         </View>
@@ -74,9 +170,11 @@ export function FilesPageScreen() {
       <View style={styles.body}>
         <View style={styles.treeColumn}>
           <View style={styles.treeHeader}>
-            <Text style={styles.project} numberOfLines={1}>
-              {workspace?.projectCustomName || workspace?.projectDisplayName}
-            </Text>
+            <ProjectPicker
+              serverId={serverId}
+              workspaceId={workspaceId}
+              label={workspace?.projectCustomName || workspace?.projectDisplayName || ""}
+            />
             {workspace?.name ? (
               <Text style={styles.muted} numberOfLines={1}>
                 {workspace.name}
@@ -213,6 +311,7 @@ function noop(): void {}
 const PAGE_FOCUS = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
 
 const styles = StyleSheet.create((theme) => ({
+  pickerTrigger: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start" },
   root: { flex: 1, backgroundColor: theme.colors.surface0 },
   body: { flex: 1, flexDirection: "row", minHeight: 0 },
   treeColumn: {

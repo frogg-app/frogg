@@ -4880,6 +4880,7 @@ export const zhCN: TranslationResources = {
     },
   },
   filesPage: {
+    pickProject: "选择项目",
     title: "文件",
     noWorkspace: "选择一个工作区以浏览其文件",
     noFile: "从文件树中打开文件",

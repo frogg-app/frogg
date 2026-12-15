@@ -5110,6 +5110,7 @@ export const fr: TranslationResources = {
     },
   },
   filesPage: {
+    pickProject: "Choisir un projet",
     title: "Fichiers",
     noWorkspace: "Sélectionnez un espace de travail pour parcourir ses fichiers",
     noFile: "Ouvrez un fichier depuis l'arborescence",

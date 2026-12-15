@@ -5096,6 +5096,7 @@ export const es: TranslationResources = {
     },
   },
   filesPage: {
+    pickProject: "Elegir proyecto",
     title: "Archivos",
     noWorkspace: "Selecciona un espacio de trabajo para ver sus archivos",
     noFile: "Abre un archivo desde el árbol",
