@@ -7,7 +7,9 @@ use leptos::task::spawn_local;
 use serde_json::Value;
 
 use super::queued::QueuedRows;
-use super::relay::{parse_relay, resolve_sender, split_images, Piece, Relay};
+use super::relay::{
+    parse_peer_message, parse_relay, resolve_sender, split_images, PeerMessage, Piece, Relay,
+};
 use super::reveal::RevealReply;
 use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
 use super::tool::ToolCall;
@@ -428,8 +430,12 @@ fn UserMessage(
     queued: Signal<bool>,
 ) -> impl IntoView {
     let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
+    let peer = Memo::new(move |_| text.with(|t| parse_peer_message(t)));
     let message_id = StoredValue::new(message_id);
     move || {
+        if let Some(m) = peer.get() {
+            return view! { <PeerDivider msg=m /> }.into_any();
+        }
         match relay.get() {
         Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
         None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued /> }
@@ -534,6 +540,58 @@ fn UserBubble(
 }
 
 /// Another agent talking to this one: sender chip (opens that session when it is known).
+/// A message from another agent as an inline divider: a centred "↳ message from {name}" row
+/// between thin rules (opens the sender's session), then the dimmed body clamped to two lines.
+#[component]
+fn PeerDivider(msg: PeerMessage) -> impl IntoView {
+    let app = crate::state::get();
+    let want = msg.agent_id.clone();
+    let sender = Memo::new(move |_| {
+        let want = want.clone()?;
+        let ids: Vec<String> = app.sessions().into_iter().map(|s| s.agent.id).collect();
+        ids.iter()
+            .find(|i| **i == want)
+            .cloned()
+            .or_else(|| resolve_sender(&want, ids.iter().map(String::as_str)))
+    });
+    let open = move |_| {
+        if let Some(id) = sender.get_untracked() {
+            app.ui.open_chat(id);
+        }
+    };
+    let name = msg
+        .name
+        .clone()
+        .or_else(|| msg.session.clone())
+        .or_else(|| msg.agent_id.clone())
+        .unwrap_or_else(|| "another agent".to_owned());
+    let expanded = RwSignal::new(false);
+    let long = msg.body.lines().count() > 2 || msg.body.chars().count() > 160;
+    view! {
+        <div class="tl-peer m-enter">
+            <div class="tl-peer-rule">
+                <span class="tl-peer-line"></span>
+                <button
+                    class="tl-peer-from"
+                    class:link=move || sender.with(Option::is_some)
+                    disabled=move || sender.with(Option::is_none)
+                    title=move || sender.with(Option::is_some).then_some("Open its session")
+                    on:click=open
+                >
+                    "↳ message from "<b>{name}</b>
+                </button>
+                <span class="tl-peer-line"></span>
+            </div>
+            <div class="tl-peer-body" class:open=move || expanded.get()>{msg.body.clone()}</div>
+            {long.then(|| view! {
+                <button class="tl-peer-more" on:click=move |_| expanded.update(|e| *e = !*e)>
+                    {move || if expanded.get() { "less" } else { "more" }}
+                </button>
+            })}
+        </div>
+    }
+}
+
 #[component]
 fn RelayMessage(relay: Relay) -> impl IntoView {
     let app = crate::state::get();
