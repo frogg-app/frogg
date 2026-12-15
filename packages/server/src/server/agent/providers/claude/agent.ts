@@ -1,5 +1,10 @@
 import { daemonHostname } from "../../../daemon-hostname.js";
-import { advancesConversation, TranscriptFollower, TurnLease } from "./linked-transcript.js";
+import {
+  advancesConversation,
+  includesMessage,
+  TranscriptFollower,
+  TurnLease,
+} from "./linked-transcript.js";
 import type { ChildProcess } from "node:child_process";
 import type { SkillLaunchPolicy } from "../../../skills/catalog.js";
 import { randomUUID } from "node:crypto";
@@ -2232,6 +2237,10 @@ class ClaudeAgentSession implements AgentSession {
   private queryRestartNeeded = false;
   private pendingInterruptAbort = false;
   private foregroundHasVisibleActivity = false;
+  /** The running foreground turn's prompt, until Claude reports it has started on it. */
+  private unreadForegroundPromptUuid: string | null = null;
+  /** This Claude reports when it starts each prompt (`msg_lifecycle_v1`). */
+  private reportsPromptLifecycle = false;
   private activeTurnHasAssistantText = false;
   /** Set by a rejected `rate_limit_event`; carried onto the turn's terminal event. */
   private pendingUsageLimit: UsageLimitSignal | null = null;
@@ -2384,6 +2393,7 @@ class ClaudeAgentSession implements AgentSession {
     this.rememberRewindUserAnchor(sdkUserMessageId);
     const turnId = this.createTurnId("foreground");
     this.activeForegroundTurnId = turnId;
+    this.unreadForegroundPromptUuid = sdkUserMessageId;
     this.foregroundHasVisibleActivity = false;
     this.activeTurnHasAssistantText = false;
     this.contextUsage.beginTurn();
@@ -3687,6 +3697,8 @@ class ClaudeAgentSession implements AgentSession {
 
   /** Turns another process ran in this conversation: show them, and resume after them. */
   private ingestForeignTranscriptLines(lines: string[]): void {
+    // A prompt this session sent means its own live process wrote these, however idle it looked.
+    if (includesMessage(lines, this.emittedUserMessageIds)) return;
     const timeline: PersistedTimelineEntry[] = [];
     for (const line of lines) {
       this.ingestPersistedHistoryLine(line, timeline, new Set());
@@ -4108,6 +4120,22 @@ class ClaudeAgentSession implements AgentSession {
     return false;
   }
 
+  /**
+   * Resuming a conversation whose background work died makes Claude run a turn of its own for the
+   * notice before it reads our prompt. That turn's result must not end ours: the session would
+   * look idle while Claude answers, and the transcript follower would take our own prompt for
+   * another process's.
+   */
+  private isResultBeforeForegroundPrompt(message: SDKMessage): boolean {
+    return (
+      message.type === "result" &&
+      message.origin?.kind === "task-notification" &&
+      this.activeForegroundTurnId !== null &&
+      this.reportsPromptLifecycle &&
+      this.unreadForegroundPromptUuid !== null
+    );
+  }
+
   private isAssistantishMessage(message: SDKMessage): boolean {
     return (
       message.type === "assistant" ||
@@ -4132,6 +4160,12 @@ class ClaudeAgentSession implements AgentSession {
 
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {
     if (this.shouldSuppressStaleResult(message)) {
+      return;
+    }
+
+    if (this.isResultBeforeForegroundPrompt(message)) {
+      this.activeTurnHasAssistantText = false;
+      this.logger.debug("Ignoring the result of a notification turn that ran before the prompt");
       return;
     }
 
@@ -4418,6 +4452,9 @@ class ClaudeAgentSession implements AgentSession {
     if (!lifecycle || lifecycle.state === "queued") return;
     this.queuedSteerUuids.delete(lifecycle.commandUuid);
     this.permissionClearingSteerUuids.delete(lifecycle.commandUuid);
+    if (lifecycle.commandUuid === this.unreadForegroundPromptUuid) {
+      this.unreadForegroundPromptUuid = null;
+    }
   }
 
   private appendTaskStateEvent(message: SDKMessage, events: AgentStreamEvent[]): void {
@@ -4821,6 +4858,8 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     const msgRecord = toObjectRecord(message) ?? {};
+    this.reportsPromptLifecycle =
+      Array.isArray(msgRecord.capabilities) && msgRecord.capabilities.includes("msg_lifecycle_v1");
     const newSessionId = extractSessionIdRaw({
       session_id: msgRecord.session_id,
       sessionId: msgRecord.sessionId,

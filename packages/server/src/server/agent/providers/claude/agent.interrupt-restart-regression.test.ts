@@ -1078,3 +1078,56 @@ test("a turn canceled while its query is starting never sends its prompt to the 
 
   await session.close();
 });
+
+test.each([
+  { name: "before the prompt starts, does not end its turn", started: false },
+  { name: "that also consumed the prompt, ends its turn", started: true },
+])("a notification turn's result $name", async ({ started }) => {
+  const sessionId = "resume-notification-session";
+  queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) =>
+    createScriptedQuery({
+      prompt,
+      sessionId,
+      handlePrompt({ promptRecord, query }) {
+        const lifecycle = (state: string) =>
+          query.emit({
+            type: "command_lifecycle",
+            command_uuid: promptRecord.uuid,
+            state,
+            session_id: sessionId,
+          });
+        lifecycle("queued");
+        query.emit({
+          type: "system",
+          subtype: "init",
+          session_id: sessionId,
+          permissionMode: "default",
+          model: "opus",
+          capabilities: ["msg_lifecycle_v1"],
+        });
+        if (started) lifecycle("started");
+        query.emit({ ...buildSuccessResult(sessionId), origin: { kind: "task-notification" } });
+        if (started) return;
+        lifecycle("started");
+        query.emit({
+          type: "assistant",
+          message: { content: "REAL_REPLY" },
+          session_id: sessionId,
+        });
+        query.emit(buildSuccessResult(sessionId));
+      },
+    }),
+  );
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    queryFactory,
+    resolveBinary: async () => "/test/claude/bin",
+  });
+  const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+
+  const events = await collectUntilTerminal(streamSession(session, "carry on"));
+
+  expect(events.at(-1)?.type).toBe("turn_completed");
+  expect(collectAssistantText(events)).toBe(started ? "" : "REAL_REPLY");
+  await session.close();
+});

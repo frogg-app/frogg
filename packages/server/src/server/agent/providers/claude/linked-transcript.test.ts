@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
-import { advancesConversation, TranscriptFollower, TurnLease } from "./linked-transcript.js";
+import {
+  advancesConversation,
+  includesMessage,
+  TranscriptFollower,
+  TurnLease,
+} from "./linked-transcript.js";
 
 let dir: string;
 let transcript: string;
@@ -144,4 +149,10 @@ describe("advancesConversation", () => {
     expect(advancesConversation(['{"type":"assistant","isSidechain":true}'])).toBe(false);
     expect(advancesConversation(["not json", '{"type":"file-history-snapshot"}'])).toBe(false);
   });
+});
+
+test("includesMessage finds a session's own prompt among appended lines", () => {
+  const own = new Set(["mine"]);
+  expect(includesMessage(["not json", '{"type":"user","uuid":"mine"}'], own)).toBe(true);
+  expect(includesMessage(['{"type":"user","uuid":"theirs"}'], own)).toBe(false);
 });

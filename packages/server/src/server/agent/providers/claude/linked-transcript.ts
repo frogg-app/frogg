@@ -119,6 +119,18 @@ export function advancesConversation(lines: string[]): boolean {
   });
 }
 
+/** Whether any of the lines is a message with one of these uuids. */
+export function includesMessage(lines: string[], uuids: ReadonlySet<string>): boolean {
+  return lines.some((line) => {
+    try {
+      const record = JSON.parse(line) as { uuid?: unknown } | null;
+      return typeof record?.uuid === "string" && uuids.has(record.uuid);
+    } catch {
+      return false;
+    }
+  });
+}
+
 function sizeOf(path: string): number {
   try {
     return fs.statSync(path).size;
