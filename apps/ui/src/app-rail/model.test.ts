@@ -45,10 +45,10 @@ describe("railGroups", () => {
     const ids = (group: { id: string }[]) => group.map((tool) => tool.id);
     const groups = railGroups((id) => id !== "companion");
     expect(groups.map(ids)).toEqual([
-      ["projects", "addProject", "sessions", "search", "files", "scm", "prs", "tasks"],
+      ["projects", "sessions", "search", "files", "scm", "prs", "tasks"],
       ["archive", "hosts", "storage", "plugins"],
       ["settings"],
     ]);
-    expect(RAIL_TOOLS).toHaveLength(14);
+    expect(RAIL_TOOLS).toHaveLength(13);
   });
 });
