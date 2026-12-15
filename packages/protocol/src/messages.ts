@@ -452,6 +452,9 @@ export const MutableDaemonConfigSchema = z
       providers: [],
     }),
     autoArchiveAfterMerge: z.boolean().default(false),
+    // COMPAT(autoArchiveIdleAgents): added in v1.7.3-next; absent means an older daemon without the sweep.
+    // 0 is off; otherwise not-running agents idle longer than this many days are archived.
+    autoArchiveIdleAgentsAfterDays: z.number().int().min(0).max(3650).optional(),
     // COMPAT(autoResumeOnUsageLimit): added in v1.5.38; absent means an older daemon without the feature.
     autoResumeOnUsageLimit: z.boolean().optional(),
     // COMPAT(archiveCleanup): added in v1.6.14-next; absent means an older daemon that keeps checkouts.
@@ -488,6 +491,7 @@ export const MutableDaemonConfigPatchSchema = z
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigSchema.partial().optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
+    autoArchiveIdleAgentsAfterDays: z.number().int().min(0).max(3650).optional(),
     autoResumeOnUsageLimit: z.boolean().optional(),
     archiveCleanup: z.boolean().optional(),
     usageStats: z.boolean().optional(),

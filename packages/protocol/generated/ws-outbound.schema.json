@@ -39955,6 +39955,11 @@
                           "default": false,
                           "type": "boolean"
                         },
+                        "autoArchiveIdleAgentsAfterDays": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 3650
+                        },
                         "autoResumeOnUsageLimit": {
                           "type": "boolean"
                         },
@@ -40485,6 +40490,11 @@
                         "autoArchiveAfterMerge": {
                           "default": false,
                           "type": "boolean"
+                        },
+                        "autoArchiveIdleAgentsAfterDays": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 3650
                         },
                         "autoResumeOnUsageLimit": {
                           "type": "boolean"

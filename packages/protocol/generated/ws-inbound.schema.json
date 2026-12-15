@@ -4723,6 +4723,11 @@
                     "autoArchiveAfterMerge": {
                       "type": "boolean"
                     },
+                    "autoArchiveIdleAgentsAfterDays": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 3650
+                    },
                     "autoResumeOnUsageLimit": {
                       "type": "boolean"
                     },

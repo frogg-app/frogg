@@ -348,6 +348,8 @@ export const PersistedConfigSchema = z
           .strict()
           .optional(),
         autoArchiveAfterMerge: z.boolean().optional(),
+        /** Archive not-running agents idle longer than this many days. 0 or unset is off. */
+        autoArchiveIdleAgentsAfterDays: z.number().int().min(0).max(3650).optional(),
         worktreeRetentionDays: z.number().int().min(0).max(3650).optional(),
         autoResumeOnUsageLimit: z.boolean().optional(),
         /** Archive writes the chat out, bundles the session and removes a safe checkout. On unless false. */
