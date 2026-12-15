@@ -858,6 +858,16 @@ export interface AgentSession {
   /** Release live runtime resources without archiving or deleting the durable native session. */
   close(): Promise<void>;
   /**
+   * When this session's provider process was last used (epoch ms), or null when it has none running
+   * or stopping it now would lose work. Sessions that cannot restart on demand omit both methods.
+   */
+  getIdleRuntimeSince?(): number | null;
+  /**
+   * Stop the provider process but keep the session open; its next use starts a new process and
+   * resumes the conversation. Resolves false, doing nothing, when `getIdleRuntimeSince` is null.
+   */
+  releaseIdleRuntime?(): Promise<boolean>;
+  /**
    * Where the provider keeps this conversation's full transcript on the daemon
    * host, or null when it keeps none there. A clean cut hands it to the next
    * conversation so the agent can look things up in what came before.

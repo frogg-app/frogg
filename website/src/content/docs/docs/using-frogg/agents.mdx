@@ -24,6 +24,17 @@ sees the same agent and it keeps running when clients disconnect.
 | `error`        | The provider failed; the timeline shows why |
 | `closed`       | The runtime stopped. The agent can be resumed from its history |
 
+### Idle Claude Code agents
+
+To save memory, the daemon stops the Claude Code process of an agent that has been idle for 30
+minutes. When more than five idle processes are running, it stops the longest idle ones after 5
+minutes. The agent stays open and `idle`. Your next message starts a new process and resumes the
+conversation, so that reply takes a little longer to begin. Permissions you allowed only for the
+session are asked for again.
+
+An agent keeps its process while it has a background shell, monitor, subagent or workflow running, a
+scheduled wakeup, or a permission request waiting for you.
+
 ## Start an agent
 
 In a session, type in the composer and pick:

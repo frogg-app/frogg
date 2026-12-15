@@ -112,6 +112,7 @@ import {
   type ProviderImageOutput,
 } from "../provider-image-output.js";
 import { persistPromptImages } from "../../prompt-image-store.js";
+import { ClaudeLiveWorkTracker } from "./live-work-tracker.js";
 import { BackgroundShellTracker } from "./background-shell-tracker.js";
 
 import {
@@ -2477,6 +2478,11 @@ class ClaudeAgentSession implements AgentSession {
   private compacting = false;
   private queryPumpPromise: Promise<void> | null = null;
   private queryRestartNeeded = false;
+  /** The start in progress; concurrent callers share it so only one process is spawned. */
+  private queryStart: Promise<Query> | null = null;
+  private queryRetirement: Promise<void> | null = null;
+  private runtimeLastUsedAt = Date.now();
+  private readonly liveWork = new ClaudeLiveWorkTracker();
   private pendingInterruptAbort = false;
   private foregroundHasVisibleActivity = false;
   private activeTurnHasAssistantText = false;
@@ -3123,6 +3129,7 @@ class ClaudeAgentSession implements AgentSession {
     this.query?.close?.();
     await this.awaitWithTimeout(this.query?.interrupt?.(), "close query interrupt");
     await this.awaitWithTimeout(this.query?.return?.(), "close query return");
+    await this.queryRetirement;
     this.query = null;
     this.input = null;
     // Terminate the entire process tree (claude + MCP children) to prevent
@@ -3582,44 +3589,99 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async ensureQuery(): Promise<Query> {
+    this.runtimeLastUsedAt = Date.now();
     if (this.query && !this.queryRestartNeeded) {
       return this.query;
     }
 
+    this.queryStart ??= this.startQuery().finally(() => {
+      this.queryStart = null;
+    });
+    return this.queryStart;
+  }
+
+  getIdleRuntimeSince(): number | null {
+    const busy =
+      this.closed ||
+      !this.query ||
+      this.queryStart !== null ||
+      // Nothing to resume from once an unpersisted session's process is gone.
+      this.persistSession === false ||
+      this.turnState !== "idle" ||
+      this.activeForegroundTurnId !== null ||
+      this.autonomousTurn !== null ||
+      this.compacting ||
+      this.pendingPermissions.size > 0 ||
+      this.workflowChildrenWatcher.isWatching ||
+      this.taskProtocolSource.hasRunningBackgroundedTasks() ||
+      this.liveWork.hasLiveWork;
+    return busy ? null : this.runtimeLastUsedAt;
+  }
+
+  async releaseIdleRuntime(): Promise<boolean> {
+    if (this.getIdleRuntimeSince() === null) {
+      return false;
+    }
+    await this.retireQuery();
+    return true;
+  }
+
+  /**
+   * Stops the current process on purpose. Everything up to the first await is synchronous, so a
+   * turn that starts meanwhile sees no query and waits in `startQuery` for the old process to go:
+   * two processes must never write to one transcript.
+   */
+  private retireQuery(): Promise<void> {
+    const retirement = this.stopCurrentProcess().finally(() => {
+      if (this.queryRetirement === retirement) this.queryRetirement = null;
+    });
+    this.queryRetirement = retirement;
+    return retirement;
+  }
+
+  private async stopCurrentProcess(): Promise<void> {
+    const oldQuery = this.query;
+    const oldInput = this.input;
+    // Null out query/input BEFORE awaiting the old iterator's return so the
+    // old pump sees this.query !== activeQuery and skips failActiveTurns.
+    this.query = null;
+    this.input = null;
+    this.queryPumpPromise = null;
+    this.queryRestartNeeded = false;
+    // Ending the input retires the process on purpose. Detach first so its
+    // exit is not reported as a crash.
+    const retiredChild = this.childProcess;
+    this.childProcess = null;
+    if (retiredChild) this.failRunningRuntimeTasks();
+    oldInput?.end();
+    oldQuery?.close?.();
+    try {
+      await oldQuery?.return?.();
+    } catch {
+      /* ignore */
+    }
+    // Tree-kill the old process tree now that the SDK has cleaned up.
+    // If we skip this, MCP children of the previous claude process can
+    // survive as orphans when the session spawns a replacement query.
+    if (retiredChild) {
+      await terminateWithTreeKill(retiredChild, {
+        gracefulTimeoutMs: 2_000,
+        forceTimeoutMs: 2_000,
+      }).catch(() => {
+        /* process may already be dead */
+      });
+    }
+  }
+
+  private async startQuery(): Promise<Query> {
+    if (this.queryRetirement) {
+      await this.queryRetirement;
+    }
     if (this.queryRestartNeeded && this.query) {
-      const oldQuery = this.query;
-      const oldInput = this.input;
-      // Null out query/input BEFORE awaiting the old iterator's return so the
-      // old pump sees this.query !== activeQuery and skips failActiveTurns.
-      this.query = null;
-      this.input = null;
-      this.queryPumpPromise = null;
-      this.queryRestartNeeded = false;
-      // Ending the input retires the process on purpose. Detach first so its
-      // exit is not reported as a crash.
-      const retiredChild = this.childProcess;
-      this.childProcess = null;
-      if (retiredChild) this.failRunningRuntimeTasks();
-      oldInput?.end();
-      oldQuery.close?.();
-      try {
-        await oldQuery.return?.();
-      } catch {
-        /* ignore */
-      }
-      // Tree-kill the old process tree now that the SDK has cleaned up.
-      // If we skip this, MCP children of the previous claude process can
-      // survive as orphans when the session spawns a replacement query.
-      if (retiredChild) {
-        await terminateWithTreeKill(retiredChild, {
-          gracefulTimeoutMs: 2_000,
-          forceTimeoutMs: 2_000,
-        }).catch(() => {
-          /* process may already be dead */
-        });
-      }
+      await this.retireQuery();
     }
 
+    this.liveWork.reset();
     // Preserve claudeSessionId across query recreation so buildOptions() passes
     // resume: sessionId and the new query continues the existing conversation.
     this.persistence = null;
@@ -3810,7 +3872,7 @@ class ClaudeAgentSession implements AgentSession {
       ...settingsOptions,
       // Provider subagent panes render the child's nested transcript.
       forwardSubagentText: true,
-      hooks: this.buildSubagentEffortHooks(),
+      hooks: this.buildObservationHooks(),
       ...(this.persistSession === undefined ? {} : { persistSession: this.persistSession }),
       env: sdkEnv,
     };
@@ -4423,6 +4485,8 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {
+    this.runtimeLastUsedAt = Date.now();
+    this.liveWork.observeMessage(message);
     if (this.shouldSuppressStaleResult(message)) {
       return;
     }
@@ -5517,7 +5581,7 @@ class ClaudeAgentSession implements AgentSession {
    * These are observation-only: they record what they see and always return an empty result, so
    * they can never alter tool execution or turn control.
    */
-  private buildSubagentEffortHooks(): NonNullable<ClaudeOptions["hooks"]> {
+  private buildObservationHooks(): NonNullable<ClaudeOptions["hooks"]> {
     const observe = async (input: unknown): Promise<Record<string, never>> => {
       try {
         for (const event of foldSubagentObservations(
@@ -5535,12 +5599,18 @@ class ClaudeAgentSession implements AgentSession {
       return {};
     };
 
+    const observeStop = async (input: unknown): Promise<Record<string, never>> => {
+      this.liveWork.observeStopHook(input);
+      return {};
+    };
+
     // SubagentStart carries no effort (documented as absent for lifecycle hooks), so the value
     // lands on the child's first tool use. SubagentStop covers a child that used no tools.
     return {
       PreToolUse: [{ hooks: [observe] }],
       PostToolUse: [{ hooks: [observe] }],
       SubagentStop: [{ hooks: [observe] }],
+      Stop: [{ hooks: [observeStop] }],
     };
   }
 

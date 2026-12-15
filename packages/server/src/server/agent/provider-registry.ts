@@ -497,6 +497,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     revertFiles: inner.revertFiles?.bind(inner),
     revertBoth: inner.revertBoth?.bind(inner),
     forkConversation: inner.forkConversation?.bind(inner),
+    getIdleRuntimeSince: inner.getIdleRuntimeSince?.bind(inner),
+    releaseIdleRuntime: inner.releaseIdleRuntime?.bind(inner),
     tryHandleOutOfBand: inner.tryHandleOutOfBand?.bind(inner),
   };
 }
