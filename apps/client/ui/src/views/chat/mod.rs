@@ -6,6 +6,7 @@ mod attention;
 mod chips;
 mod ci_cards;
 pub mod composer;
+mod composer_fit;
 mod composer_size;
 mod devserver;
 mod dictation;

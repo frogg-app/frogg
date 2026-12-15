@@ -273,39 +273,112 @@
   color: var(--text);
 }
 
-/* Short of room, the meters give way first (as on the classic app): each gauge folds to its ring
-   with the window's initial inside, before the model and mode chips start to truncate. */
+/* The composer bar never truncates a label. Short of room (views::chat::composer_fit measures it
+   and sets data-fold), the meters give way first: each gauge folds to its ring with the window's
+   initial inside. Then the chips fold to an icon each, their value kept for the tooltip and
+   screen readers. Tighter still, the chips lose their chevrons; at the very end
+   the expand button goes and the bar may wrap. */
 .um-glyph {
   display: none;
 }
-.composer-bar {
-  container: composer-bar / inline-size;
+.cc-k {
+  display: contents;
 }
-@container composer-bar (max-width: 720px) {
-  .um-composer .um-gauge {
-    position: relative;
-  }
-  .um-composer .um-ring {
-    width: 18px;
-    height: 18px;
-  }
-  .um-composer .um-glyph {
-    display: block;
-    position: absolute;
-    left: 0;
-    width: 18px;
-    text-align: center;
-    font-size: calc(8.5px * var(--text-scale));
-    color: var(--muted);
-  }
-  :root[data-meter="bars"] .um-composer .um-ring {
-    display: block;
-  }
-  .um-composer :is(.um-label, .um-pct, .um-cost, .um-bar) {
-    display: none !important;
-  }
-  .composer-bar .um-composer .um-btn {
-    gap: 4px;
-    padding: 0 4px;
-  }
+.composer-bar > .composer-ctl,
+.composer-ctl .select-wrap,
+.cc-k > * {
+  flex-shrink: 0;
+}
+.cc-k :is(.select.chip, .chip-btn) {
+  max-width: none;
+}
+.composer .composer-bar[data-fold]:not([data-fold="0"]) .um-gauge {
+  position: relative;
+}
+.composer .composer-bar[data-fold]:not([data-fold="0"]) .um-composer .um-ring {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.composer .composer-bar[data-fold]:not([data-fold="0"]) .um-glyph {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 0;
+  letter-spacing: 0;
+  line-height: 1;
+  font-size: 8.5px;
+  color: var(--muted);
+}
+.composer
+  .composer-bar[data-fold]:not([data-fold="0"])
+  .um-composer
+  :is(.um-label, .um-pct, .um-cost, .um-bar) {
+  display: none;
+}
+.composer .composer-bar[data-fold]:not([data-fold="0"]) .um-composer .um-btn {
+  gap: 4px;
+  padding: 0 4px;
+}
+.composer-bar:is([data-fold="2"], [data-fold="3"], [data-fold="4"])
+  .cc-k
+  :is(.select.chip, .chip-btn, .chip) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.composer-bar:is([data-fold="2"], [data-fold="3"], [data-fold="4"])
+  .cc-k
+  :is(.select-text, .chip-t) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.composer-bar:is([data-fold="2"], [data-fold="3"], [data-fold="4"]) .cc-k .chip-dot {
+  display: none;
+}
+.composer-bar:is([data-fold="2"], [data-fold="3"], [data-fold="4"])
+  .cc-k
+  :is(.select.chip, .chip-btn, .chip)::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  background: currentColor;
+  mask: var(--cc-ico) center / contain no-repeat;
+}
+.cc-k[data-k="provider"] {
+  --cc-ico: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%208V4H8%22/%3E%3Crect%20width%3D%2216%22%20height%3D%2212%22%20x%3D%224%22%20y%3D%228%22%20rx%3D%222%22/%3E%3Cpath%20d%3D%22M2%2014h2%22/%3E%3Cpath%20d%3D%22M20%2014h2%22/%3E%3Cpath%20d%3D%22M15%2013v2%22/%3E%3Cpath%20d%3D%22M9%2013v2%22/%3E%3C/svg%3E");
+}
+.cc-k[data-k="model"] {
+  --cc-ico: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%2020v2%22/%3E%3Cpath%20d%3D%22M12%202v2%22/%3E%3Cpath%20d%3D%22M17%2020v2%22/%3E%3Cpath%20d%3D%22M17%202v2%22/%3E%3Cpath%20d%3D%22M2%2012h2%22/%3E%3Cpath%20d%3D%22M2%2017h2%22/%3E%3Cpath%20d%3D%22M2%207h2%22/%3E%3Cpath%20d%3D%22M20%2012h2%22/%3E%3Cpath%20d%3D%22M20%2017h2%22/%3E%3Cpath%20d%3D%22M20%207h2%22/%3E%3Cpath%20d%3D%22M7%2020v2%22/%3E%3Cpath%20d%3D%22M7%202v2%22/%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%222%22/%3E%3Crect%20x%3D%228%22%20y%3D%228%22%20width%3D%228%22%20height%3D%228%22%20rx%3D%221%22/%3E%3C/svg%3E");
+}
+.cc-k[data-k="thinking"] {
+  --cc-ico: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M15%2014c.2-1%20.7-1.7%201.5-2.5%201-.9%201.5-2.2%201.5-3.5A6%206%200%200%200%206%208c0%201%20.2%202.2%201.5%203.5.7.7%201.3%201.5%201.5%202.5%22/%3E%3Cpath%20d%3D%22M9%2018h6%22/%3E%3Cpath%20d%3D%22M10%2022h4%22/%3E%3C/svg%3E");
+}
+.cc-k[data-k="mode"] {
+  --cc-ico: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M20%2013c0%205-3.5%207.5-7.66%208.95a1%201%200%200%201-.67-.01C7.5%2020.5%204%2018%204%2013V6a1%201%200%200%201%201-1c2%200%204.5-1.2%206.24-2.72a1.17%201.17%200%200%201%201.52%200C14.51%203.81%2017%205%2019%205a1%201%200%200%201%201%201z%22/%3E%3C/svg%3E");
+}
+.cc-k[data-k="account"] {
+  --cc-ico: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M19%2021v-2a4%204%200%200%200-4-4H9a4%204%200%200%200-4%204v2%22/%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%227%22%20r%3D%224%22/%3E%3C/svg%3E");
+}
+.composer-bar:is([data-fold="3"], [data-fold="4"]),
+.composer-bar:is([data-fold="3"], [data-fold="4"]) > .composer-ctl {
+  gap: 4px;
+}
+.composer-bar:is([data-fold="3"], [data-fold="4"]) .cc-k :is(.select.chip, .chip-btn, .chip) {
+  padding-inline: 6px;
+}
+.composer-bar:is([data-fold="3"], [data-fold="4"]) .cc-k :is(.select.chip, .chip-btn) > svg {
+  display: none;
+}
+.composer-bar[data-fold="4"] {
+  flex-wrap: wrap;
+}
+/* The drag handle above the input still resizes it. */
+.composer-bar[data-fold="4"] > .composer-expand {
+  display: none;
 }
