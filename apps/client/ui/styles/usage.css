@@ -6,8 +6,9 @@
 
 :root {
   --um-ok: var(--cyan);
-  --um-warn: var(--amber);
-  --um-crit: var(--coral);
+  /* Eased toward the text colour: a standing notice, not an error. */
+  --um-warn: color-mix(in srgb, var(--amber) 80%, var(--text));
+  --um-crit: color-mix(in srgb, var(--coral) 75%, var(--text));
   --um-none: var(--faint);
   --um-track: var(--line2);
 }
@@ -60,13 +61,21 @@
   outline: 2px solid var(--cyan);
   outline-offset: 1px;
 }
-/* Something is at its warning or critical level: the whole meter says so. */
-.um-btn[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--um-warn) 45%, transparent);
+/* Something is at its warning or critical level: the whole meter says so, with a quiet tint and
+   rounded corners even where the theme's chips are square. */
+.um-btn:is([data-tone="warn"], [data-tone="crit"]) {
+  border-color: color-mix(in srgb, var(--um-c) 40%, transparent);
+  border-radius: max(var(--r-chip), 6px);
+}
+:root[data-shape="round"] .um-btn[data-tone] {
+  border-radius: 8px;
+}
+:root[data-shape="pill"] .um-btn[data-tone] {
+  border-radius: 999px;
 }
 .um-btn[data-tone="crit"] {
-  border-color: color-mix(in srgb, var(--um-crit) 60%, transparent);
-  background: color-mix(in srgb, var(--um-crit) 10%, transparent);
+  border-color: color-mix(in srgb, var(--um-c) 50%, transparent);
+  background: color-mix(in srgb, var(--um-c) 8%, transparent);
 }
 
 .um-gauge {
@@ -317,8 +326,8 @@
   display: none;
 }
 .composer .composer-bar[data-fold]:not([data-fold="0"]) .um-composer .um-btn {
-  gap: 4px;
-  padding: 0 4px;
+  gap: 5px;
+  padding: 0 6px;
 }
 .composer-bar:is([data-fold="2"], [data-fold="3"], [data-fold="4"])
   .cc-k
