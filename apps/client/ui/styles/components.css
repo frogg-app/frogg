@@ -317,10 +317,18 @@
   font-size: calc(12.5px * var(--text-scale));
   font-weight: 600;
 }
-.btn-k {
-  font-size: calc(9.5px * var(--text-scale));
-  padding: 0 4px;
-  border: var(--bw) solid var(--line2);
+/* The shortcut hint: drawn from the button's own text colour so it reads on every kind
+   (a fixed line colour vanished on Primary's bright fill). */
+.btn .btn-k {
+  font-size: calc(10px * var(--text-scale));
+  line-height: 1.5;
+  padding: 0 5px;
+  margin-left: 2px;
+  border-radius: 4px;
+  color: inherit;
+  opacity: 0.8;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border: var(--bw) solid color-mix(in srgb, currentColor 28%, transparent);
 }
 .btn-stripe {
   display: none;
