@@ -137,6 +137,9 @@ A fresh worktree has no `node_modules`, `.env` or build output. Describe setup i
 
 The app nudges you with **Set up worktree scripts** until a project has setup commands.
 
+Agents start while setup is still running. They can read and edit code straight away, and
+Frogg tells them to wait for setup before installing dependencies, building or testing.
+
 ## Scripts and services
 
 `frogg.json` scripts run in a session. A **service** gets its own port, env vars and a

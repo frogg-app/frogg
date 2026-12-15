@@ -419,6 +419,8 @@ export interface AgentManagerOptions {
   appendSystemPrompt?: string;
   /** Built-in context added to every non-chat agent ahead of `appendSystemPrompt`. */
   builtInSystemPrompt?: string;
+  /** Extra context for a non-chat agent launching in `cwd`, read at every launch. */
+  resolveWorkspaceSystemPrompt?: (cwd: string) => string | null;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
   beforeSteerUnavailableFallback?: (input: {
@@ -932,6 +934,7 @@ export class AgentManager {
   private froggToolCatalogFactory: FroggToolCatalogFactory | null = null;
   private appendSystemPrompt: string;
   private readonly builtInSystemPrompt: string;
+  private readonly resolveWorkspaceSystemPrompt: AgentManagerOptions["resolveWorkspaceSystemPrompt"];
   private readonly resolveProviderAccountSystemPrompt?: (
     provider: string,
     accountId: string | null | undefined,
@@ -964,6 +967,7 @@ export class AgentManager {
     this.configureFroggTools(options);
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.builtInSystemPrompt = options.builtInSystemPrompt ?? "";
+    this.resolveWorkspaceSystemPrompt = options.resolveWorkspaceSystemPrompt;
     this.resolveProviderAccountSystemPrompt = options.resolveProviderAccountSystemPrompt;
     this.resolveProviderAccountConfigDir = options.resolveProviderAccountConfigDir;
     this.listProviderAccountConfigDirs = options.listProviderAccountConfigDirs;
@@ -5979,7 +5983,9 @@ export class AgentManager {
         mcpBaseUrl: this.mcpBaseUrl,
         mcpAuthToken: this.mcpAuthToken,
       }),
-      this.builtInSystemPrompt,
+      [this.builtInSystemPrompt, this.resolveWorkspaceSystemPrompt?.(config.cwd) ?? ""]
+        .filter((part) => part.length > 0)
+        .join("\n\n"),
     );
     return { storedConfig, launchConfig };
   }

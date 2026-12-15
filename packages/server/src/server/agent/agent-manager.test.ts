@@ -2219,6 +2219,33 @@ test("createAgent injects daemon append system prompt at runtime only", async ()
   expect(record?.config).not.toHaveProperty("daemonAppendSystemPrompt");
 });
 
+test("workspace context is read for each launch and never stored", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new TestAgentClient();
+  let workspacePrompt: string | null = "Setup is running.";
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    builtInSystemPrompt: "Built in.",
+    resolveWorkspaceSystemPrompt: (cwd) => (cwd === workdir ? workspacePrompt : null),
+  });
+  const create = () =>
+    manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+
+  await create();
+  workspacePrompt = null;
+  await create();
+
+  expect(client.createdConfigs.map((config) => config.daemonAppendSystemPrompt)).toEqual([
+    "Built in.\n\nSetup is running.",
+    "Built in.",
+  ]);
+});
+
 test("daemon append system prompt is injected into Pi configs", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");

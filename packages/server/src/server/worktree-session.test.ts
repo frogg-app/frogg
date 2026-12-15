@@ -29,6 +29,8 @@ import {
   type CreateWorktreeOptions,
   type WorktreeConfig,
 } from "../utils/worktree.js";
+import { getFroggWorktreeMetadataPath } from "../utils/worktree-metadata.js";
+import { WorktreeSetupStatusTracker } from "./worktree-setup-status.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
@@ -451,6 +453,53 @@ describe("resolveGitCreateBaseBranch", () => {
 });
 
 describe("create-agent worktree setup boundary", () => {
+  test("agents launching during setup are told to wait, until setup ends", async () => {
+    const { tempDir, repoDir } = createGitRepo({
+      froggConfig: { worktree: { setup: ["node -e 0", "node -e 'process.exit(3)'"] } },
+    });
+    const froggHome = path.join(tempDir, ".frogg");
+    const status = new WorktreeSetupStatusTracker();
+    try {
+      const result = await createFroggWorktreeWorkflow(
+        {
+          froggHome,
+          createFroggWorktree: createFroggWorktreeForTest({ froggHome }),
+          warmWorkspaceGitData: async () => {},
+          autoNameWorkspaceBranchForFirstAgent: () => {},
+          emitWorkspaceUpdateForWorkspaceId: async () => {},
+          cacheWorkspaceSetupSnapshot: () => {},
+          emit: () => {},
+          sessionLogger: createLogger(),
+          terminalManager: null,
+          archiveWorkspaceRecord: async () => {},
+          serviceProxy: null,
+          scriptRuntimeStore: null,
+          getDaemonTcpPort: null,
+          getWorkspaceServiceBindHost: null,
+          onScriptsChanged: null,
+          worktreeSetupStatus: status,
+        },
+        { cwd: repoDir, worktreeSlug: "setup-status", runSetup: false, froggHome },
+      );
+      const cwd = result.worktree.worktreePath;
+      const statusPath = path.join(
+        path.dirname(getFroggWorktreeMetadataPath(cwd)),
+        "setup-status.json",
+      );
+
+      const prompt = status.promptFor(path.join(cwd, "packages"));
+      expect(prompt).toContain("`node -e 0`");
+      expect(prompt).toContain(statusPath);
+      expect(status.promptFor(repoDir)).toBeNull();
+      expect(JSON.parse(readFileSync(statusPath, "utf8"))).toEqual({ status: "running" });
+
+      await vi.waitFor(() => expect(status.promptFor(cwd)).toBeNull(), { timeout: 10_000 });
+      expect(JSON.parse(readFileSync(statusPath, "utf8"))).toEqual({ status: "failed" });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   test("agent setup continuation starts setup for the created agent timeline", async () => {
     const { tempDir, repoDir } = createGitRepo();
     const froggHome = path.join(tempDir, ".frogg");

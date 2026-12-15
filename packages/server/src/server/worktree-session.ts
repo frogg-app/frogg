@@ -48,6 +48,7 @@ import {
   listFroggWorktreesCommand,
 } from "./worktree/commands.js";
 import type { WorkspaceSetupOperation } from "./workspace-setup-runtime.js";
+import type { WorktreeSetupRun, WorktreeSetupStatusTracker } from "./worktree-setup-status.js";
 
 const SAFE_GIT_REF_PATTERN = /^[A-Za-z0-9._/-]+$/;
 
@@ -125,6 +126,7 @@ interface CreateFroggWorktreeWorkflowDependencies extends CreateFroggWorktreeInB
     firstAgentContext: FirstAgentContext;
   }) => void;
   startWorkspaceSetup?: (workspaceId: string, operation: WorkspaceSetupOperation) => void;
+  worktreeSetupStatus?: WorktreeSetupStatusTracker;
 }
 
 interface AgentWorktreeSetupContinuationInput {
@@ -585,6 +587,25 @@ export async function handleCreateFroggWorktreeRequest(
   }
 }
 
+function beginWorktreeSetupStatus(
+  dependencies: CreateFroggWorktreeWorkflowDependencies,
+  created: CreateFroggWorktreeResult,
+): WorktreeSetupRun | null {
+  if (!created.created || !dependencies.worktreeSetupStatus) return null;
+  try {
+    return dependencies.worktreeSetupStatus.begin({
+      worktreePath: created.worktree.worktreePath,
+      workspaceCwd: created.workspace.cwd,
+    });
+  } catch (error) {
+    dependencies.sessionLogger.warn(
+      { err: error, worktreePath: created.worktree.worktreePath },
+      "Failed to record worktree setup status",
+    );
+    return null;
+  }
+}
+
 export async function createFroggWorktreeWorkflow(
   dependencies: CreateFroggWorktreeWorkflowDependencies,
   input: CreateFroggWorktreeInput,
@@ -607,6 +628,8 @@ export async function createFroggWorktreeWorkflow(
   const slug = basename(createdWorktree.worktree.worktreePath);
   const workspace = createdWorktree.workspace;
   const setupContinuation = options?.setupContinuation ?? { kind: "workspace" };
+  // Recorded before returning, so every agent created in this worktree launches knowing about it.
+  const setupRun = beginWorktreeSetupStatus(dependencies, createdWorktree);
 
   setTimeout(() => {
     if (input.firstAgentContext) {
@@ -634,6 +657,7 @@ export async function createFroggWorktreeWorkflow(
             slug,
             worktreePath: createdWorktree.worktree.worktreePath,
             workspaceCwd: workspace.cwd,
+            setupRun,
           },
           signal,
         );
@@ -662,6 +686,7 @@ export async function createFroggWorktreeWorkflow(
             emitLiveTimelineItem: (item) =>
               setupContinuation.emitLiveTimelineItem({ agentId, item }),
             logger: setupContinuation.logger,
+            setupRun,
           });
         },
       },
@@ -699,6 +724,7 @@ export async function runWorktreeSetupInBackground(
     slug: string;
     worktreePath: string;
     workspaceCwd?: string;
+    setupRun?: WorktreeSetupRun | null;
   },
   signal?: AbortSignal,
 ): Promise<void> {
@@ -709,6 +735,7 @@ export async function runWorktreeSetupInBackground(
   const workspaceId = options.workspaceId;
 
   const emitSetupProgress = (status: "running" | "completed" | "failed", error: string | null) => {
+    if (status !== "running") options.setupRun?.finish(status);
     const snapshot: WorkspaceSetupSnapshot = {
       status,
       detail: buildWorktreeSetupDetail({
