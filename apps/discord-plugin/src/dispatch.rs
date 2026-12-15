@@ -375,7 +375,7 @@ impl Ctx {
                     let id = id_of(m);
                     if queued_before.iter().any(|q| q == id) && !heads.iter().any(|(_, h)| h == id)
                     {
-                        if let Err(e) = self.set_react(&channel_id, id, "eyes").await {
+                        if let Err(e) = self.set_react(channel_id, id, "eyes").await {
                             eprintln!("{key}: unqueue react: {e}");
                         }
                     }

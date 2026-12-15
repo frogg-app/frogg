@@ -149,6 +149,8 @@ fn lift_image_paths(body: &str, images: &mut Vec<String>) -> String {
 mod lift_tests {
     use super::lift_image_paths;
 
+    // Lifting matches absolute Unix paths only; the plugin runs on Linux.
+    #[cfg(unix)]
     #[test]
     fn lifts_existing_image_paths_only() {
         let dir = std::env::temp_dir().join(format!("lift-{}", std::process::id()));
