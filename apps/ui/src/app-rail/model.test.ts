@@ -13,6 +13,7 @@ describe("resolveActiveRailTool", () => {
     ["/settings/hosts/srv/updates", "hosts"],
     ["/settings/hosts/srv/providers", "hosts"],
     ["/archive", "archive"],
+    ["/plugins", "plugins"],
     ["/settings/hosts/srv/resources", "storage"],
     ["/settings", "settings"],
     ["/settings/appearance", "settings"],

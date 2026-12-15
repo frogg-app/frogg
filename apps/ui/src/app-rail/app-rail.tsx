@@ -37,7 +37,6 @@ import type { WorkspacePanelTarget } from "@/keyboard/keyboard-action-dispatcher
 import { usePluginsEntryVisible } from "@/plugins/sidebar-entry";
 import { HostsDialog } from "@/components/hosts/hosts-dialog";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
-import { openPluginsModal } from "@/plugins/modal-store";
 import { useHosts } from "@/runtime/host-runtime";
 import {
   useActiveWorkspaceSelection,
@@ -353,7 +352,7 @@ export const AppRail = memo(function AppRail() {
           );
           return;
         case "plugins":
-          openPluginsModal();
+          router.push("/plugins" as Href);
           return;
         case "companion":
           openCompanion();
