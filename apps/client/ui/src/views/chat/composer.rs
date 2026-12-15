@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::JsCast;
 
 use super::chips::{AccountChip, ProviderChip};
-use super::{client_or_toast, composer_size, session_menu, session_state, toast_err};
+use super::{client_or_toast, composer_size, mentions, session_menu, session_state, toast_err};
 use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption, ThinkingSwitch};
 use crate::native::PickedFile;
 use crate::shell::toast::ToastKind;
@@ -452,6 +452,11 @@ pub fn Composer(
     let command_error = RwSignal::new(false);
     let hi = RwSignal::new(0usize);
     let slash_closed = RwSignal::new(false);
+    // `@agent` mentions: the caret (byte offset) and whether Escape closed the list.
+    let caret = RwSignal::new(0usize);
+    let mention_closed = RwSignal::new(false);
+    let mention_hi = RwSignal::new(0usize);
+    let hl = NodeRef::<leptos::html::Div>::new();
     let input = NodeRef::<leptos::html::Textarea>::new();
     let id = StoredValue::new(agent_id.clone());
 
@@ -631,6 +636,56 @@ pub fn Composer(
         }
     };
 
+    // Sessions an `@` can name: the host's others, newest first.
+    let known = Memo::new(move |_| {
+        if agentless {
+            return Vec::new();
+        }
+        let me = id.get_value();
+        mentions::known_sessions()
+            .into_iter()
+            .filter(|k| k.id != me)
+            .collect::<Vec<_>>()
+    });
+    let mention = Memo::new(move |_| {
+        if agentless || mention_closed.get() || slash_query.get().is_some() {
+            return None;
+        }
+        text.with(|t| mentions::active_mention(t, caret.get()))
+    });
+    let mention_matches = Memo::new(move |_| {
+        let Some((_, q)) = mention.get() else {
+            return Vec::new();
+        };
+        known.with(|k| mentions::match_agents(k, &q, 8))
+    });
+    let sync_caret = move || {
+        if let Some(el) = input.get_untracked() {
+            let v = el.value();
+            let u = el.selection_start().ok().flatten().unwrap_or(0) as usize;
+            caret.set(mentions::byte_of_utf16(&v, u));
+        }
+    };
+    let pick_mention = move |k: mentions::Known| {
+        let Some((at, _)) = mention.get_untracked() else {
+            return;
+        };
+        let token = known.with_untracked(|all| mentions::mention_token(&k, all));
+        let (next, pos) =
+            text.with_untracked(|t| mentions::apply_mention(t, at, caret.get_untracked(), &token));
+        let u = mentions::utf16_of_byte(&next, pos) as u32;
+        text.set(next);
+        caret.set(pos);
+        mention_hi.set(0);
+        if let Some(el) = input.get_untracked() {
+            let _ = el.focus();
+            // After the value lands from `prop:value`.
+            request_animation_frame(move || {
+                let _ = el.set_selection_range(u, u);
+            });
+        }
+    };
+
     // A stashed draft comes back once the message it made way for has gone.
     let restore = move || {
         collapse();
@@ -757,6 +812,33 @@ pub fn Composer(
             crate::state::modes::cycle_agent(&id.get_value());
             return;
         }
+        let mm = mention_matches.get_untracked();
+        if mention.get_untracked().is_some() {
+            match k.as_str() {
+                "ArrowDown" | "ArrowUp" if !mm.is_empty() => {
+                    ev.prevent_default();
+                    let n = mm.len();
+                    mention_hi.update(|h| {
+                        *h = if k == "ArrowDown" {
+                            (*h + 1) % n
+                        } else {
+                            (*h + n - 1) % n
+                        }
+                    });
+                    return;
+                }
+                "Tab" | "Enter" if !ev.shift_key() && !mm.is_empty() => {
+                    ev.prevent_default();
+                    pick_mention(mm[mention_hi.get_untracked().min(mm.len() - 1)].clone());
+                    return;
+                }
+                "Escape" => {
+                    mention_closed.set(true);
+                    return;
+                }
+                _ => {}
+            }
+        }
         let m = matches.get_untracked();
         if slash_query.get_untracked().is_some() && !m.is_empty() {
             match k.as_str() {
@@ -817,6 +899,40 @@ pub fn Composer(
     };
     view! {
         <div class="composer" class:compact=compact>
+            <Show when=move || mention.get().is_some()>
+                <div class="slash mention-list floating up m-pop-up" role="menu" aria-label="Mention an agent">
+                    {move || {
+                        let m = mention_matches.get();
+                        if m.is_empty() {
+                            return view! { <div class="slash-empty t-label">"No matching agents"</div> }.into_any();
+                        }
+                        let h = mention_hi.get().min(m.len() - 1);
+                        let mut out = vec![view! { <div class="slash-head t-label">"Agents"</div> }.into_any()];
+                        for (i, k) in m.into_iter().enumerate() {
+                            let kk = k.clone();
+                            let sid = mentions::session_id(&k.id);
+                            out.push(view! {
+                                <button
+                                    class="opt slash-opt mention-opt"
+                                    class:on=i == h
+                                    role="menuitem"
+                                    on:mousedown=move |ev| {
+                                        ev.prevent_default();
+                                        pick_mention(kk.clone());
+                                    }
+                                >
+                                    <span class="mention-row">
+                                        <Icon ico=Ico::Bot size=12.0 class="agent-chip-ico" />
+                                        <span class="mention-title">{k.title.clone()}</span>
+                                    </span>
+                                    <span class="slash-desc t-mono">{format!("{sid} · {}", k.id.chars().take(8).collect::<String>())}</span>
+                                </button>
+                            }.into_any());
+                        }
+                        out.into_any()
+                    }}
+                </div>
+            </Show>
             <Show when=move || slash_query.get().is_some()>
                 <div class="slash floating up m-pop-up">
                     {move || {
@@ -987,6 +1103,9 @@ pub fn Composer(
                 <div class="composer-mirror" node_ref=mirror aria-hidden="true">
                     {move || text.with(|t| if t.is_empty() || t.ends_with('\n') { format!("{t} ") } else { t.clone() })}
                 </div>
+                <div class="composer-input composer-hl" node_ref=hl aria-hidden="true">
+                    {move || text.with(|t| known.with(|k| mentions::highlight_view(t, k)))}
+                </div>
                 <textarea
                     class="composer-input"
                     node_ref=input
@@ -998,6 +1117,16 @@ pub fn Composer(
                         text.set(event_target_value(&ev));
                         hi.set(0);
                         slash_closed.set(false);
+                        mention_closed.set(false);
+                        mention_hi.set(0);
+                        sync_caret();
+                    }
+                    on:keyup=move |_| sync_caret()
+                    on:click=move |_| sync_caret()
+                    on:scroll=move |_| {
+                        if let (Some(t), Some(h)) = (input.get_untracked(), hl.get_untracked()) {
+                            h.set_scroll_top(t.scroll_top());
+                        }
                     }
                     on:keydown=on_key
                     on:paste=on_paste
