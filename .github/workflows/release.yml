@@ -594,6 +594,22 @@ jobs:
           large-packages: true
           docker-images: true
           swap-storage: false
+      # Metro, then Hermes compiling the bundle, then Gradle's dex and native steps outgrow the
+      # hosted runner's 16 GB. Without room to spill, the kernel starves the runner agent and the
+      # job dies with "The runner has received a shutdown signal" about 20 minutes in, with no
+      # Gradle error (runs 49558649545 attempts 2 and 3). The free-disk step above leaves the
+      # swap file in place and the disk has room for a bigger one.
+      - name: Add swap
+        if: vars.FROGG_ANDROID_RUNNER != 'self-hosted'
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h /mnt
       - name: Trim the Android SDK to what the build needs
         if: vars.FROGG_ANDROID_RUNNER != 'self-hosted'
         run: |
