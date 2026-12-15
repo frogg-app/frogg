@@ -77,7 +77,8 @@ jobs:
   meta:
     name: resolve version, create release
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Waits for CI on the released code, which takes 15-30 min on frogg-next.
+    timeout-minutes: 60
     outputs:
       tag: ${{ env.RELEASE_TAG }}
       version: ${{ steps.version.outputs.version }}
