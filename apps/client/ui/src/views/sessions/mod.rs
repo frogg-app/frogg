@@ -357,7 +357,8 @@ thread_local! {
 /// resuming an expired session touches `updated_at`. Ordering on those live values made rows jump
 /// on click. A row's anchor only moves when it leaves idle (a turn starts, it needs you, it fails,
 /// it finishes with something to review); settling back to idle keeps its place, and a reviewed
-/// row stays under Ready to review until its next turn. Counts and row display stay live.
+/// row stays under Ready to review until its next turn. A working row keeps the place it started
+/// at until it settles. Counts and row display stay live.
 fn order_key(key: &str, a: &crate::state::Agent) -> OrderKey {
     let live = (row_bucket(a), a.updated_at.clone());
     ORDER_ANCHORS.with(|m| {
@@ -370,6 +371,11 @@ fn order_key(key: &str, a: &crate::state::Agent) -> OrderKey {
                     Bucket::Idle
                 };
                 (b, at.clone())
+            }
+            // Working rows hold the place they took when the turn started: each tool call
+            // touches `updated_at`, and ordering on it swapped busy rows back and forth.
+            Some((Bucket::Working, at)) if live.0 == Bucket::Working => {
+                (Bucket::Working, at.clone())
             }
             _ => {
                 m.insert(key.to_owned(), live.clone());
@@ -937,7 +943,7 @@ pub fn SessionList() -> impl IntoView {
                 // rows read their live state from `m` themselves. Read `shape` with `with`, not
                 // `track`: tracking an unread memo never subscribes, so the sections froze at their
                 // first layout and an archived row stayed in the list (#219).
-                let shape = Memo::new(move |_| m.with(|m| m.sections.as_ref().map(|secs| secs.iter().map(section_key).collect::<Vec<_>>())));
+                let sectioned = Memo::new(move |_| m.with(|m| m.sections.is_some()));
                 view! {
                     <Show when=move || !chats()>
                         <summary::StatusSummary counts=Signal::derive(move || m.with(|m| m.counts.clone())) />
@@ -975,26 +981,28 @@ pub fn SessionList() -> impl IntoView {
                         {move || crate::state::keymap::hint(crate::state::keymap::Action::FilterSessions).map(|k| view! { <span class="t-mono kbd">{k}</span> })}
                     </div>
                     <div class="panel-scroll" node_ref=scroll>
-                        {move || match { shape.with(|_| ()); m.with_untracked(|m| m.sections.clone()) } {
-                            Some(secs) => { let n = secs.len(); view! {
+                        {move || if sectioned.get() {
+                            view! {
                                 <AttentionView m=m on_menu=on_menu />
                                 // `data-n`: the Tech look hides the header of a lone host section.
-                                <div class="host-secs" data-n=n>
-                                    {secs
-                                        .into_iter()
-                                        .map(|sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> })
-                                        .collect_view()}
+                                <div class="host-secs" data-n=move || m.with(|m| m.sections.as_ref().map_or(0, Vec::len))>
+                                    <For
+                                        each=move || m.with(|m| m.sections.clone().unwrap_or_default())
+                                        key=section_key
+                                        children=move |sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> }
+                                    />
                                 </div>
                             }
-                            .into_any() }
-                            None => view! {
+                            .into_any()
+                        } else {
+                            view! {
                                 <For
                                     each=move || m.get().groups
                                     key=group_key
-                                    children=move |g| view! { <GroupView g=g m=m chat=chats() on_menu=on_menu /> }
+                                    children=move |g| view! { <GroupView g=g sec=None m=m chat=chats() on_menu=on_menu /> }
                                 />
                             }
-                            .into_any(),
+                            .into_any()
                         }}
                         <Show when=move || m.with(|m| m.groups.is_empty())>
                             <span class="slist-none">"Nothing matches."</span>
@@ -1028,6 +1036,7 @@ fn flip_rows(scroll: NodeRef<html::Div>, tops: StoredValue<HashMap<String, f64>>
     };
     let old = tops.get_value();
     let mut now = HashMap::new();
+    let mut fresh = 0;
     for i in 0..rows.length() {
         let Some(row) = rows
             .item(i)
@@ -1039,6 +1048,29 @@ fn flip_rows(scroll: NodeRef<html::Div>, tops: StoredValue<HashMap<String, f64>>
             continue;
         };
         let top = row.get_bounding_client_rect().top() - base;
+        // New since the last measure (and not the first paint): ease in where it lands while
+        // its neighbours glide aside.
+        if animate && !old.is_empty() && !old.contains_key(&k) {
+            // A short drop (it settles under its parent, never above it), staggered when several
+            // arrive in one pass.
+            let frames = js_sys::Array::of2(
+                &js_sys::JSON::parse(r#"{"opacity":0,"transform":"translateY(-2px)"}"#)
+                    .unwrap_or(JsValue::NULL),
+                &js_sys::JSON::parse(r#"{"opacity":1,"transform":"none"}"#)
+                    .unwrap_or(JsValue::NULL),
+            );
+            let delay = 80 + 55 * fresh.min(8);
+            fresh += 1;
+            let opts = js_sys::JSON::parse(&format!(
+                r#"{{"duration":360,"delay":{delay},"fill":"backwards","easing":"cubic-bezier(.2,.7,.2,1)"}}"#
+            ))
+            .unwrap_or(JsValue::NULL);
+            if let Ok(f) = js_sys::Reflect::get(&row, &"animate".into()) {
+                if let Some(f) = f.dyn_ref::<js_sys::Function>() {
+                    let _ = f.call2(&row, &frames, &opts);
+                }
+            }
+        }
         if let (true, Some(was)) = (animate, old.get(&k)) {
             let d = was - top;
             if d.abs() > 1.0 && d.abs() < 1200.0 {
@@ -1083,32 +1115,46 @@ fn body_kind(scope: &str, loading: bool, empty: bool) -> Body {
     }
 }
 
-fn section_key(s: &Section) -> (String, String, usize, Vec<(String, String)>) {
-    (
-        s.key.clone(),
-        s.name.clone(),
-        s.count,
-        s.groups.iter().map(group_key).collect(),
-    )
+/// A section's identity: its host. Rows, counts and groups update inside it in place, so a
+/// session added, removed or ticking never rebuilds (and re-animates) the list around it.
+fn section_key(s: &Section) -> String {
+    s.key.clone()
 }
 
-fn group_key(g: &Group) -> (String, String) {
-    (
-        g.key.clone(),
-        g.list.iter().map(|x| x.key()).collect::<Vec<_>>().join(","),
-    )
+/// A group's identity: its key. Its rows are a keyed list read live from the model.
+fn group_key(g: &Group) -> String {
+    g.key.clone()
+}
+
+/// The current version of a group: in a host section when `sec` is set, else top level.
+fn live_group(m: &Model, sec: Option<&str>, key: &str) -> Option<Group> {
+    let groups = match sec {
+        Some(k) => &m.sections.as_ref()?.iter().find(|s| s.key == k)?.groups,
+        None => &m.groups,
+    };
+    groups.iter().find(|g| g.key == key).cloned()
 }
 
 #[component]
 fn GroupView(
     g: Group,
+    sec: Option<String>,
     m: Memo<Model>,
     chat: bool,
     on_menu: Callback<(String, At)>,
 ) -> impl IntoView {
-    let n = g.list.len();
     let l = list::get();
     let gkey = StoredValue::new(g.key.clone());
+    let sec = StoredValue::new(sec);
+    // Rows come and go inside the group; the group itself stays mounted.
+    let rows = Memo::new(move |_| {
+        m.with(|m| {
+            sec.with_value(|s| live_group(m, s.as_deref(), &gkey.get_value()))
+                .map(|g| g.list)
+                .unwrap_or_default()
+        })
+    });
+    let n = Signal::derive(move || rows.with(Vec::len));
     let open = Signal::derive(move || {
         l.prefs
             .with(|p| !p.collapsed_projects.contains(&gkey.get_value()))
@@ -1137,8 +1183,10 @@ fn GroupView(
         .into_any(),
     };
     let in_project = g.project.is_some();
-    let empty = (n == 0).then(|| {
-        let pid = g.project_id.clone();
+    let pid = g.project_id.clone();
+    let empty = move || {
+        (n.get() == 0).then(|| {
+        let pid = pid.clone();
         view! {
             // Stays in Sessions: starts a session on the project rather than leaving for its home.
             <button class="srow-empty" on:click=move |_| if let Some(id) = pid.clone() {
@@ -1148,14 +1196,15 @@ fn GroupView(
                 <span class="srow-empty-h">{move || crate::i18n::t("proj.no_sessions_hint")}</span>
             </button>
         }
-    });
+    })
+    };
     view! {
         <div class="sgroup">
             {head}
             <div style:display=move || (!open.get()).then_some("none")>
             {empty}
             <For
-                each=move || g.list.clone()
+                each=move || rows.get()
                 key=|x| x.key()
                 children=move |x| {
                     let key = x.key();
@@ -1212,7 +1261,7 @@ fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
 fn ProjectHead(
     name: String,
     host: Option<String>,
-    count: usize,
+    #[prop(into)] count: Signal<usize>,
     project_id: Option<String>,
     open: Signal<bool>,
     toggle: Callback<()>,
@@ -1329,7 +1378,17 @@ fn HostSectionView(
             }
         })
     };
-    let groups = StoredValue::new(sec.groups);
+    let live = Memo::new(move |_| {
+        m.with(|m| {
+            m.sections
+                .as_ref()
+                .and_then(|s| s.iter().find(|s| s.key == key.get_value()))
+                .map(|s| (s.count, s.groups.clone()))
+                .unwrap_or_default()
+        })
+    });
+    let count = move || live.with(|l| l.0);
+    let name = sec.name.clone();
     let plain = host_look(&sec.key).badge == HostBadge::Hidden;
     let hc = (!plain).then(|| format!("--hc:{}", host_color(&sec.key)));
     view! {
@@ -1338,21 +1397,21 @@ fn HostSectionView(
                 class="host-head"
                 style=hc
                 aria-expanded=move || open().to_string()
-                aria-label=format!("{}, {} sessions", sec.name, sec.count)
+                aria-label=move || format!("{name}, {} sessions", live.with(|l| l.0))
                 on:click=toggle
             >
                 <span class="host-chev" class:open=open><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
                 {(!plain).then(|| view! { <span class="host-ico"><Icon ico=Ico::Server size=12.0 /></span> })}
                 <span class="host-name">{sec.name.clone()}</span>
-                <span class="t-mono group-count">{sec.count}</span>
+                <span class="t-mono group-count">{count}</span>
             </button>
             <Show when=open>
                 <div class="host-body m-enter">
-                    {groups
-                        .get_value()
-                        .into_iter()
-                        .map(|g| view! { <GroupView g=g m=m chat=chat on_menu=on_menu /> })
-                        .collect_view()}
+                    <For
+                        each=move || live.with(|l| l.1.clone())
+                        key=group_key
+                        children=move |g| view! { <GroupView g=g sec=Some(key.get_value()) m=m chat=chat on_menu=on_menu /> }
+                    />
                 </div>
             </Show>
         </div>
@@ -1737,6 +1796,7 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
     view! {
         <div
             class="srow2 nested srow2-sub"
+            data-k=format!("{}/{}", parent.get_value(), sub.with_untracked(|s| s.id.clone()))
             role="button"
             tabindex="0"
             on:click=move |_| open()
@@ -1828,9 +1888,26 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_changes_the_section_layout_key() {
-        // The separate-by-host list rebuilds only when `section_key` changes. A session created
-        // into an existing project must change it, or the new row never shows up.
+    fn a_working_row_keeps_its_place_until_it_settles() {
+        let agent = |status: &str, at: &str, attention: bool| {
+            let a = serde_json::json!({"id": "w1", "provider": "claude", "cwd": "/x",
+                "status": status, "updatedAt": at, "requiresAttention": attention,
+                "attentionReason": if attention { "finished" } else { "" }});
+            Session::from_entry(&a, None).unwrap().agent
+        };
+        let started = order_key("k:w1", &agent("running", "2026-12-15T08:00:00Z", false));
+        // Tool calls bump updated_at; the row's anchor stays where the turn started.
+        let ticked = order_key("k:w1", &agent("running", "2026-12-15T08:05:00Z", false));
+        assert_eq!(started, ticked);
+        // Finishing with something to review moves it up to its finish time.
+        let done = order_key("k:w1", &agent("idle", "2026-12-15T08:06:00Z", true));
+        assert_eq!(done.1, "2026-12-15T08:06:00Z");
+    }
+
+    #[test]
+    fn rows_update_in_place_without_rebuilding_the_sections() {
+        // Sections and groups are keyed by identity only, so adding, removing or ticking a row
+        // never rebuilds (and re-animates) the list; the group's rows are read live instead.
         let mut grp = g("h:frogg", "frogg");
         grp.list = vec![item("a1")];
         let sec = |groups: Vec<Group>| Section {
@@ -1839,23 +1916,19 @@ mod tests {
             count: groups.iter().map(|g| g.list.len()).sum(),
             groups,
         };
-        let before = section_key(&sec(vec![grp.clone()]));
         let mut added = grp.clone();
         added.list.insert(0, item("a2"));
-        let after = section_key(&sec(vec![added]));
-        assert_ne!(before, after, "a new row must rebuild the sections");
-        assert_ne!(
-            group_key(&grp),
-            group_key(&{
-                let mut x = grp.clone();
-                x.list.push(item("a2"));
-                x
-            })
+        assert_eq!(
+            section_key(&sec(vec![grp.clone()])),
+            section_key(&sec(vec![added.clone()]))
         );
-        // An agent tick (same rows) must not rebuild them.
-        let mut ticked = grp.clone();
-        ticked.list[0].s.agent.status = "idle".into();
-        assert_eq!(before, section_key(&sec(vec![ticked])));
+        assert_eq!(group_key(&grp), group_key(&added));
+        let m = Model {
+            sections: Some(vec![sec(vec![added])]),
+            ..Default::default()
+        };
+        let live = live_group(&m, Some("h"), "h:frogg").expect("group");
+        assert_eq!(live.list.len(), 2, "a new session shows up in its group");
     }
 
     #[test]
