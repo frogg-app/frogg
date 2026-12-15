@@ -246,10 +246,18 @@ async function syncSharedFiles({ repo, tag, version, work }) {
     const out = mkdtempSync(path.join(os.tmpdir(), "next-shared-"));
     writeFileSync(path.join(out, sumsName), sums);
     const api = sharedAssetApi(repo, tag, work);
-    replaceSharedAsset(api, path.join(out, sumsName));
-    if (feed) {
-      writeFileSync(path.join(out, RUST_CLIENT_FEED), `${JSON.stringify(feed, null, 2)}\n`);
-      replaceSharedAsset(api, path.join(out, RUST_CLIENT_FEED));
+    try {
+      replaceSharedAsset(api, path.join(out, sumsName));
+      if (feed) {
+        writeFileSync(path.join(out, RUST_CLIENT_FEED), `${JSON.stringify(feed, null, 2)}\n`);
+        replaceSharedAsset(api, path.join(out, RUST_CLIENT_FEED));
+      }
+    } catch (error) {
+      // Another attach job is replacing the same files. The next pass re-reads the release and
+      // only gives up if the files still don't match after every attempt.
+      process.stdout.write(
+        `Shared file replace lost a race (attempt ${attempt}): ${error.message}\n`,
+      );
     }
     await sleep(2_000 + Math.floor(Math.random() * 3_000));
   }
