@@ -178,6 +178,9 @@ export function toAgentPayload(
   if (agent.lastError !== undefined) {
     payload.lastError = agent.lastError;
   }
+  if (agent.lastReplyPreview) {
+    payload.lastReplyPreview = agent.lastReplyPreview;
+  }
 
   // Handle attention state
   payload.requiresAttention = agent.attention.requiresAttention;

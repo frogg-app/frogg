@@ -411,7 +411,8 @@ pub async fn notify_permission() -> bool {
     Notification::permission() == NotificationPermission::Granted
 }
 
-/// An agent notification: as [`notify_with`], and tapping it (Android) opens the agent's
+/// An agent notification: as [`notify_with`], with an optional
+/// `summary` sub-text line (Android big-text style), and tapping it (Android) opens the agent's
 /// session through `frogg-next://notification?agentId=…&serverId=…` (MainActivity.kt).
 pub fn notify_agent(
     title: &str,
@@ -419,13 +420,14 @@ pub fn notify_agent(
     sound: bool,
     agent_id: &str,
     server_id: Option<&str>,
+    summary: Option<&str>,
 ) {
     if is_tauri() {
         fire(
             "notify",
             serde_json::json!({
                 "title": title, "body": body, "sound": sound,
-                "agentId": agent_id, "serverId": server_id,
+                "agentId": agent_id, "serverId": server_id, "summary": summary,
             }),
         );
         return;

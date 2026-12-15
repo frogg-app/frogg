@@ -1201,6 +1201,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   // so clients can tell whether the prompt cache has lapsed.
   lastUsageAt: z.string().nullable().optional(),
   lastError: z.string().optional(),
+  // A short plain-text preview of the last assistant reply (notifications). Optional.
+  lastReplyPreview: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()).default({}),
   requiresAttention: z.boolean().optional(),
