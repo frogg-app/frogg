@@ -371,4 +371,81 @@ describe("Claude runtime exit", () => {
       await session.close();
     }
   });
+
+  async function createIdleSession(turnEvents: unknown[], persistSession?: boolean) {
+    const children: ReturnType<typeof createChildProcessStub>[] = [];
+    const launches: Options[] = [];
+    vi.spyOn(spawnUtils, "spawnProcess").mockImplementation(() => {
+      const child = createChildProcessStub();
+      children.push(child);
+      return child;
+    });
+    const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
+      launches.push(options);
+      options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
+      // Stays open between turns, as a real process does.
+      return createQueryMock(turnEvents, { tail: new Promise(() => {}) });
+    });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession(
+      { provider: "claude", cwd: process.cwd() },
+      undefined,
+      { persistSession },
+    );
+    await session.run("hello");
+    return { session, children, launches };
+  }
+
+  test("releases an idle process quietly and resumes the conversation on the next turn", async () => {
+    const { session, children, launches } = await createIdleSession(COMPLETED_TURN_EVENTS);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      expect(session.getIdleRuntimeSince?.()).toBeTypeOf("number");
+      expect(await session.releaseIdleRuntime?.()).toBe(true);
+      expect(children[0].killSignals.length).toBeGreaterThan(0);
+      expect(events).toEqual([]);
+      expect(session.getIdleRuntimeSince?.()).toBeNull();
+      expect(await session.releaseIdleRuntime?.()).toBe(false);
+
+      await session.run("still there?");
+      expect(launches).toHaveLength(2);
+      expect(launches[1].resume).toBe("claude-runtime-exit-session");
+      expect(events.some((event) => event.type === "turn_failed")).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("starts one process when a command list and a turn both need one after a release", async () => {
+    const { session, launches } = await createIdleSession(COMPLETED_TURN_EVENTS);
+    try {
+      const released = session.releaseIdleRuntime?.();
+      await Promise.all([session.listCommands?.(), session.run("hello again"), released]);
+      expect(launches).toHaveLength(2);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("keeps an idle process that still has background work or cannot be resumed", async () => {
+    const shell = { type: "system", subtype: "background_tasks_changed" };
+    const withShell = await createIdleSession([
+      COMPLETED_TURN_EVENTS[0],
+      { ...shell, tasks: [{ task_id: "sh-1", task_type: "local_bash", description: "dev" }] },
+      ...COMPLETED_TURN_EVENTS.slice(1),
+    ]);
+    const ephemeral = await createIdleSession(COMPLETED_TURN_EVENTS, false);
+    try {
+      expect(await withShell.session.releaseIdleRuntime?.()).toBe(false);
+      expect(await ephemeral.session.releaseIdleRuntime?.()).toBe(false);
+    } finally {
+      await withShell.session.close();
+      await ephemeral.session.close();
+    }
+  });
 });

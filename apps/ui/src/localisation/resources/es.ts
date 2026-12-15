@@ -691,6 +691,7 @@ export const es: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "Host",
+    settings: "Ajustes del host",
     empty: "Aún no hay hosts. Añade uno para empezar.",
     sessionCount_one: "{{count}} sesión",
     sessionCount_other: "{{count}} sesiones",

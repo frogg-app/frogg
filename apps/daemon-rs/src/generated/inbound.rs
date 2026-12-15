@@ -227,6 +227,10 @@ pub enum SessionMessage {
     ProjectIconSetRequest(ProjectIconSetRequest),
     #[serde(rename = "project.remove.request")]
     ProjectRemoveRequest(ProjectRemoveRequest),
+    #[serde(rename = "project.delete.inspect.request")]
+    ProjectDeleteInspectRequest(ProjectDeleteInspectRequest),
+    #[serde(rename = "project.delete.request")]
+    ProjectDeleteRequest(ProjectDeleteRequest),
     #[serde(rename = "workspace.title.set.request")]
     WorkspaceTitleSetRequest(WorkspaceTitleSetRequest),
     #[serde(rename = "workspace.pin.set.request")]
@@ -299,6 +303,8 @@ pub enum SessionMessage {
     DaemonDevDaemonStopRequest(DaemonDevDaemonStopRequest),
     #[serde(rename = "daemon.dev_daemon.rebuild.request")]
     DaemonDevDaemonRebuildRequest(DaemonDevDaemonRebuildRequest),
+    #[serde(rename = "daemon.dev_daemon.create_pairing_code.request")]
+    DaemonDevDaemonCreatePairingCodeRequest(DaemonDevDaemonCreatePairingCodeRequest),
     #[serde(rename = "daemon.web_ui.get_status.request")]
     DaemonWebUiGetStatusRequest(DaemonWebUiGetStatusRequest),
     #[serde(rename = "daemon.web_ui.update.request")]
@@ -379,12 +385,20 @@ pub enum SessionMessage {
     ProviderAccountSetAllowedModelsRequest(ProviderAccountSetAllowedModelsRequest),
     #[serde(rename = "provider.account.set_preferences.request")]
     ProviderAccountSetPreferencesRequest(ProviderAccountSetPreferencesRequest),
+    #[serde(rename = "provider.account.login.start.request")]
+    ProviderAccountLoginStartRequest(ProviderAccountLoginStartRequest),
+    #[serde(rename = "provider.account.login.submit.request")]
+    ProviderAccountLoginSubmitRequest(ProviderAccountLoginSubmitRequest),
+    #[serde(rename = "provider.account.login.cancel.request")]
+    ProviderAccountLoginCancelRequest(ProviderAccountLoginCancelRequest),
     #[serde(rename = "resume_agent_request")]
     ResumeAgentRequest(ResumeAgentRequest),
     #[serde(rename = "import_agent_request")]
     ImportAgentRequest(ImportAgentRequest),
     #[serde(rename = "refresh_agent_request")]
     RefreshAgentRequest(RefreshAgentRequest),
+    #[serde(rename = "agent.reload_when_idle.request")]
+    AgentReloadWhenIdleRequest(AgentReloadWhenIdleRequest),
     #[serde(rename = "cancel_agent_request")]
     CancelAgentRequest(CancelAgentRequest),
     #[serde(rename = "shutdown_server_request")]
@@ -397,6 +411,8 @@ pub enum SessionMessage {
     FetchAgentTimelineRequest(FetchAgentTimelineRequest),
     #[serde(rename = "agent.timeline.list_prompts.request")]
     AgentTimelineListPromptsRequest(AgentTimelineListPromptsRequest),
+    #[serde(rename = "agent.timeline.search.request")]
+    AgentTimelineSearchRequest(AgentTimelineSearchRequest),
     #[serde(rename = "agent.provider_subagents.list.request")]
     AgentProviderSubagentsListRequest(AgentProviderSubagentsListRequest),
     #[serde(rename = "agent.provider_subagents.timeline.get.request")]
@@ -421,10 +437,26 @@ pub enum SessionMessage {
     AgentCleanCutRequest(AgentCleanCutRequest),
     #[serde(rename = "agent.detach.request")]
     AgentDetachRequest(AgentDetachRequest),
+    #[serde(rename = "agent.mark_unread.request")]
+    AgentMarkUnreadRequest(AgentMarkUnreadRequest),
     #[serde(rename = "agent.cancel_auto_resume.request")]
     AgentCancelAutoResumeRequest(AgentCancelAutoResumeRequest),
     #[serde(rename = "agent.rewind.request")]
     AgentRewindRequest(AgentRewindRequest),
+    #[serde(rename = "agent.dismiss_failed_prompt.request")]
+    AgentDismissFailedPromptRequest(AgentDismissFailedPromptRequest),
+    #[serde(rename = "agent.branch.request")]
+    AgentBranchRequest(AgentBranchRequest),
+    #[serde(rename = "agent.delete.request")]
+    AgentDeleteRequest(AgentDeleteRequest),
+    #[serde(rename = "agent.delete.inspect.request")]
+    AgentDeleteInspectRequest(AgentDeleteInspectRequest),
+    #[serde(rename = "agent.data.list.request")]
+    AgentDataListRequest(AgentDataListRequest),
+    #[serde(rename = "agent.worktree.register.request")]
+    AgentWorktreeRegisterRequest(AgentWorktreeRegisterRequest),
+    #[serde(rename = "agent.worktree.unregister.request")]
+    AgentWorktreeUnregisterRequest(AgentWorktreeUnregisterRequest),
     #[serde(rename = "agent_permission_response")]
     AgentPermissionResponse(AgentPermissionResponse),
     #[serde(rename = "checkout_status_request")]
@@ -459,6 +491,12 @@ pub enum SessionMessage {
     CheckoutStreamsGetGraphRequest(CheckoutStreamsGetGraphRequest),
     #[serde(rename = "checkout.ci.download_job_log.request")]
     CheckoutCiDownloadJobLogRequest(CheckoutCiDownloadJobLogRequest),
+    #[serde(rename = "checkout.ci.start_local_run.request")]
+    CheckoutCiStartLocalRunRequest(CheckoutCiStartLocalRunRequest),
+    #[serde(rename = "checkout.ci.update_local_run.request")]
+    CheckoutCiUpdateLocalRunRequest(CheckoutCiUpdateLocalRunRequest),
+    #[serde(rename = "checkout.ci.get_local_run_log.request")]
+    CheckoutCiGetLocalRunLogRequest(CheckoutCiGetLocalRunLogRequest),
     #[serde(rename = "checkout.github.set_auto_merge.request")]
     CheckoutGithubSetAutoMergeRequest(CheckoutGithubSetAutoMergeRequest),
     #[serde(rename = "checkout.commits.list.request")]
@@ -517,6 +555,26 @@ pub enum SessionMessage {
     ProjectGithubCloneRequest(ProjectGithubCloneRequest),
     #[serde(rename = "archive_workspace_request")]
     ArchiveWorkspaceRequest(ArchiveWorkspaceRequest),
+    #[serde(rename = "workspace.archive.inspect.request")]
+    WorkspaceArchiveInspectRequest(WorkspaceArchiveInspectRequest),
+    #[serde(rename = "archive.chats.search.request")]
+    ArchiveChatsSearchRequest(ArchiveChatsSearchRequest),
+    #[serde(rename = "archive.chats.get_transcript.request")]
+    ArchiveChatsGetTranscriptRequest(ArchiveChatsGetTranscriptRequest),
+    #[serde(rename = "workspace.delete.inspect.request")]
+    WorkspaceDeleteInspectRequest(WorkspaceDeleteInspectRequest),
+    #[serde(rename = "workspace.delete.request")]
+    WorkspaceDeleteRequest(WorkspaceDeleteRequest),
+    #[serde(rename = "uploads.drafts.sync.request")]
+    UploadsDraftsSyncRequest(UploadsDraftsSyncRequest),
+    #[serde(rename = "uploads.drafts.release.request")]
+    UploadsDraftsReleaseRequest(UploadsDraftsReleaseRequest),
+    #[serde(rename = "uploads.audit.request")]
+    UploadsAuditRequest(UploadsAuditRequest),
+    #[serde(rename = "uploads.release_device.request")]
+    UploadsReleaseDeviceRequest(UploadsReleaseDeviceRequest),
+    #[serde(rename = "uploads.rebuild.request")]
+    UploadsRebuildRequest(UploadsRebuildRequest),
     #[serde(rename = "workspace.create.request")]
     WorkspaceCreateRequest(WorkspaceCreateRequest),
     #[serde(rename = "workspace.clear_attention.request")]
@@ -631,6 +689,8 @@ pub enum SessionMessage {
     LoopLogs(LoopLogs),
     #[serde(rename = "loop/stop")]
     LoopStop(LoopStop),
+    #[serde(rename = "session.reference.resolve.request")]
+    SessionReferenceResolveRequest(SessionReferenceResolveRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1554,6 +1614,24 @@ pub struct ProjectRemoveRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteInspectRequest {
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteRequest {
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    #[serde(rename = "forceWorktrees", skip_serializing_if = "Option::is_none")]
+    pub force_worktrees: Option<bool>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceTitleSetRequest {
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
@@ -1723,6 +1801,10 @@ pub struct SendAgentMessageRequest {
     pub images: Option<Vec<SendAgentMessageRequestImagesItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<serde_json::Value>,
+    #[serde(rename = "senderAgentId", skip_serializing_if = "Option::is_none")]
+    pub sender_agent_id: Option<String>,
+    #[serde(rename = "whenSteerRefused", skip_serializing_if = "Option::is_none")]
+    pub when_steer_refused: Option<SendAgentMessageRequestWhenSteerRefused>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1738,6 +1820,14 @@ pub struct SendAgentMessageRequestImagesItem {
     pub data: String,
     #[serde(rename = "mimeType")]
     pub mime_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SendAgentMessageRequestWhenSteerRefused {
+    #[serde(rename = "wait")]
+    Wait,
+    #[serde(rename = "reject")]
+    Reject,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1957,6 +2047,14 @@ pub enum DaemonDevDaemonRebuildRequestTarget {
     Daemon,
     #[serde(rename = "web")]
     Web,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonDevDaemonCreatePairingCodeRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2397,6 +2495,8 @@ pub struct WriteProjectConfigRequestConfigCi {
     #[serde(rename = "githubActions", skip_serializing_if = "Option::is_none")]
     pub github_actions: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub jenkins: Option<WriteProjectConfigRequestConfigCiJenkins>,
 }
 
@@ -2481,6 +2581,10 @@ pub struct CreateAgentRequest {
     pub workspace_id: Option<String>,
     #[serde(rename = "callerAgentId", skip_serializing_if = "Option::is_none")]
     pub caller_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detached: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(rename = "worktreeName", skip_serializing_if = "Option::is_none")]
     pub worktree_name: Option<String>,
     #[serde(rename = "initialPrompt", skip_serializing_if = "Option::is_none")]
@@ -2501,6 +2605,8 @@ pub struct CreateAgentRequest {
     pub auto_archive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_json::Value>,
+    #[serde(rename = "forkSource", skip_serializing_if = "Option::is_none")]
+    pub fork_source: Option<CreateAgentRequestForkSource>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -2588,6 +2694,16 @@ pub struct CreateAgentRequestGitCheckoutSource {
     pub number: i64,
     #[serde(rename = "projectPath", skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateAgentRequestForkSource {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "boundaryMessageId", skip_serializing_if = "Option::is_none")]
+    pub boundary_message_id: Option<String>,
+    #[serde(rename = "boundaryCursor", skip_serializing_if = "Option::is_none")]
+    pub boundary_cursor: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2862,6 +2978,31 @@ pub struct ProviderAccountSetPreferencesRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginStartRequest {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginSubmitRequest {
+    #[serde(rename = "loginId")]
+    pub login_id: String,
+    pub code: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginCancelRequest {
+    #[serde(rename = "loginId")]
+    pub login_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResumeAgentRequest {
     pub handle: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2934,6 +3075,18 @@ pub struct ImportAgentRequest {
 pub struct RefreshAgentRequest {
     #[serde(rename = "agentId")]
     pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentReloadWhenIdleRequest {
+    #[serde(rename = "agentIds", skip_serializing_if = "Option::is_none")]
+    pub agent_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<bool>,
+    #[serde(rename = "timeoutMs", skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -3014,6 +3167,15 @@ pub struct AgentTimelineListPromptsRequest {
     pub agent_id: String,
     #[serde(rename = "requestId")]
     pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentTimelineSearchRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub query: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3168,12 +3330,33 @@ pub struct AgentCleanCutRequest {
     pub thinking_option_id: Option<String>,
     #[serde(rename = "includeSubagents", skip_serializing_if = "Option::is_none")]
     pub include_subagents: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summariser: Option<AgentCleanCutRequestSummariser>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentCleanCutRequestSummariser {
+    pub provider: String,
+    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
+    pub provider_account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentDetachRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentMarkUnreadRequest {
     #[serde(rename = "agentId")]
     pub agent_id: String,
     #[serde(rename = "requestId")]
@@ -3207,6 +3390,96 @@ pub enum AgentRewindRequestMode {
     Files,
     #[serde(rename = "both")]
     Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDismissFailedPromptRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "messageId")]
+    pub message_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentBranchRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "boundaryCursor", skip_serializing_if = "Option::is_none")]
+    pub boundary_cursor: Option<AgentBranchRequestBoundaryCursor>,
+    #[serde(rename = "boundaryMessageId", skip_serializing_if = "Option::is_none")]
+    pub boundary_message_id: Option<String>,
+    #[serde(rename = "workspaceId", skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(rename = "modeId", skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<serde_json::Value>,
+    #[serde(rename = "requireIdle", skip_serializing_if = "Option::is_none")]
+    pub require_idle: Option<bool>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentBranchRequestBoundaryCursor {
+    pub epoch: String,
+    pub seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "forceWorktrees", skip_serializing_if = "Option::is_none")]
+    pub force_worktrees: Option<bool>,
+    #[serde(rename = "deleteBranches", skip_serializing_if = "Option::is_none")]
+    pub delete_branches: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteInspectRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDataListRequest {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentWorktreeRegisterRequest {
+    #[serde(rename = "agentId", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(rename = "providerSessionId", skip_serializing_if = "Option::is_none")]
+    pub provider_session_id: Option<String>,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentWorktreeUnregisterRequest {
+    #[serde(rename = "agentId", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(rename = "providerSessionId", skip_serializing_if = "Option::is_none")]
+    pub provider_session_id: Option<String>,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3405,6 +3678,56 @@ pub struct CheckoutCiDownloadJobLogRequest {
     pub job_id: String,
     #[serde(rename = "jobName", skip_serializing_if = "Option::is_none")]
     pub job_name: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiStartLocalRunRequest {
+    pub cwd: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiUpdateLocalRunRequest {
+    pub cwd: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<CheckoutCiUpdateLocalRunRequestStatus>,
+    #[serde(rename = "exitCode", skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<serde_json::Value>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CheckoutCiUpdateLocalRunRequestStatus {
+    #[serde(rename = "success")]
+    Success,
+    #[serde(rename = "failure")]
+    Failure,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiGetLocalRunLogRequest {
+    pub cwd: String,
+    #[serde(rename = "jobId")]
+    pub job_id: String,
+    #[serde(rename = "maxBytes", skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<i64>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -3794,6 +4117,8 @@ pub struct ProjectCreateDirectoryRequest {
     #[serde(rename = "parentPath")]
     pub parent_path: String,
     pub name: String,
+    #[serde(rename = "registerProject", skip_serializing_if = "Option::is_none")]
+    pub register_project: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -3830,6 +4155,98 @@ pub enum ProjectGithubCloneRequestCloneProtocol {
 pub struct ArchiveWorkspaceRequest {
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveInspectRequest {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptRequest {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectRequest {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteRequest {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "deleteBranch", skip_serializing_if = "Option::is_none")]
+    pub delete_branch: Option<bool>,
+    #[serde(rename = "forceWorktrees", skip_serializing_if = "Option::is_none")]
+    pub force_worktrees: Option<bool>,
+    #[serde(
+        rename = "deleteAgentBranches",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delete_agent_branches: Option<bool>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsDraftsSyncRequest {
+    #[serde(rename = "uploadIds")]
+    pub upload_ids: Vec<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsDraftsReleaseRequest {
+    #[serde(rename = "uploadIds")]
+    pub upload_ids: Vec<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsAuditRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsReleaseDeviceRequest {
+    #[serde(rename = "deviceKey")]
+    pub device_key: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsRebuildRequest {
+    pub apply: bool,
+    #[serde(rename = "acceptUnaudited", skip_serializing_if = "Option::is_none")]
+    pub accept_unaudited: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -4632,4 +5049,11 @@ pub struct LoopStop {
     #[serde(rename = "requestId")]
     pub request_id: String,
     pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionReferenceResolveRequest {
+    pub reference: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
 }

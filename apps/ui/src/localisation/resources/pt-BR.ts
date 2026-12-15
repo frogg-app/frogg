@@ -689,6 +689,7 @@ export const ptBR: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "Host",
+    settings: "Configurações do host",
     empty: "Nenhum host ainda. Adicione um para começar.",
     sessionCount_one: "{{count}} sessão",
     sessionCount_other: "{{count}} sessões",

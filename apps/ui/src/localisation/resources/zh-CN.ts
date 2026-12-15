@@ -679,6 +679,7 @@ export const zhCN: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "主机",
+    settings: "主机设置",
     empty: "还没有主机。添加一个即可开始。",
     sessionCount_one: "{{count}} 个会话",
     sessionCount_other: "{{count}} 个会话",

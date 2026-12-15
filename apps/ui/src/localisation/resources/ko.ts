@@ -685,6 +685,7 @@ export const ko: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "호스트",
+    settings: "호스트 설정",
     empty: "아직 호스트가 없습니다. 하나를 추가해 시작하세요.",
     sessionCount_one: "세션 {{count}}개",
     sessionCount_other: "세션 {{count}}개",

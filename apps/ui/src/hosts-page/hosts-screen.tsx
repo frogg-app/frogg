@@ -8,13 +8,14 @@ import { HostsPanel } from "@/components/hosts/hosts-dialog";
 import { NetworkServersList } from "@/components/network-servers-list";
 import { PairDeviceModal } from "@/desktop/components/pair-device-modal";
 import { openAddHostFlow } from "@/hosts/add-host-flow";
+import { openHostSettings } from "@/navigation/settings-navigation";
 import { useHosts } from "@/runtime/host-runtime";
-import { HostDevicesPage, HostSettingsPage, HostUpdatesPage } from "@/screens/settings/host-page";
+import { HostOverviewPage } from "@/screens/settings/host-page";
 import { HostResourcesPage } from "@/screens/settings/host-resources-section";
 
 /**
  * `/hosts`: the rail's Hosts page. Hosts and ways to add one on the left; the selected host's
- * settings sections (overview, load, devices, daemon) on the right.
+ * overview (status and load) on the right, with a button to the host's settings.
  */
 export function HostsScreen({ activeServerId }: { activeServerId: string | null }): ReactElement {
   const { t } = useTranslation();
@@ -28,6 +29,9 @@ export function HostsScreen({ activeServerId }: { activeServerId: string | null 
   const selectedHost = hosts.find((h) => h.serverId === selected) ?? null;
   const [pairOpen, setPairOpen] = useState(false);
   const openPair = useCallback(() => setPairOpen(true), []);
+  const openSettings = useCallback(() => {
+    if (selected) openHostSettings(selected);
+  }, [selected]);
   const closePair = useCallback(() => setPairOpen(false), []);
   const handleConnected = useCallback((result: { serverId: string }) => {
     setPicked(result.serverId);
@@ -56,15 +60,16 @@ export function HostsScreen({ activeServerId }: { activeServerId: string | null 
               <View style={styles.detailHeader}>
                 <Text style={styles.eyebrow}>{t("hostsPage.eyebrow")}</Text>
                 <View style={styles.actions}>
+                  <Button size="sm" onPress={openSettings} testID="hosts-page-settings">
+                    {t("hostsPage.settings")}
+                  </Button>
                   <Button size="sm" onPress={openPair} testID="hosts-page-pair">
                     {t("settings.host.pairDevices.rowTitle")}
                   </Button>
                 </View>
               </View>
-              <HostSettingsPage serverId={selectedHost.serverId} />
+              <HostOverviewPage serverId={selectedHost.serverId} />
               <HostResourcesPage serverId={selectedHost.serverId} />
-              <HostDevicesPage serverId={selectedHost.serverId} />
-              <HostUpdatesPage serverId={selectedHost.serverId} />
               <PairDeviceModal
                 serverId={selectedHost.serverId}
                 visible={pairOpen}

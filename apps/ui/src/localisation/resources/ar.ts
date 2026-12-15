@@ -684,6 +684,7 @@ export const ar: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "المضيف",
+    settings: "إعدادات المضيف",
     empty: "لا توجد مضيفات بعد. أضف واحدًا للبدء.",
     sessionCount_one: "{{count}} جلسة",
     sessionCount_other: "{{count}} جلسات",

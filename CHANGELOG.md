@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Idle agents no longer hold a Claude process.** The daemon stops the Claude Code process of an
+  agent that has been idle for 30 minutes, or 5 minutes when more than five idle ones are running.
+  The agent stays open, and its next message resumes the conversation in a new process. Agents with
+  background shells, monitors, subagents, scheduled wakeups or a waiting permission keep theirs.
+
 - **Agents no longer race worktree setup.** An agent that starts while a new worktree's setup
   commands are running is told so, and waits for them before installing, building or testing.
   Before, its own `npm install` could break the one setup was running. A failed setup command

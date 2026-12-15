@@ -690,6 +690,7 @@ export const ja: TranslationResources = {
   },
   hostsPage: {
     eyebrow: "ホスト",
+    settings: "ホストの設定",
     empty: "ホストはまだありません。追加して始めましょう。",
     sessionCount_one: "{{count}} セッション",
     sessionCount_other: "{{count}} セッション",

@@ -314,6 +314,7 @@ import { DaemonUpdateService } from "./session/daemon/daemon-update-service.js";
 import { createHostResources } from "./host/host-resources.js";
 import { sweepFroggDebris } from "./host/debris-sweep.js";
 import { startStaleWorktreeSweep } from "./host/worktree-inventory.js";
+import { IdleRuntimeReaper } from "./agent/idle-runtime-reaper.js";
 import { StorageAlertMonitor } from "./host/storage-alerts.js";
 import { ProviderAccountStore } from "./provider-accounts/provider-account-store.js";
 import { resolveFroggWorktreesBaseRoot } from "../utils/worktree.js";
@@ -1585,6 +1586,12 @@ export async function createFroggDaemon(
     logger,
   });
 
+  const idleRuntimeReaper = new IdleRuntimeReaper({
+    listAgents: () => agentManager.listAgents(),
+    hasInFlightRun: (agentId) => agentManager.hasInFlightRun(agentId),
+    logger: logger.child({ module: "idle-runtime-reaper" }),
+  });
+
   const detachAgentStoragePersistence = attachAgentStoragePersistence(
     logger,
     agentManager,
@@ -2684,6 +2691,7 @@ export async function createFroggDaemon(
               });
               hostResources.storageAlerts = storageAlertMonitor;
               storageAlertMonitor.start();
+              idleRuntimeReaper.start();
             }
             autoUpdater.start();
             // Fire-and-forget: continue agents a previous daemon stop cut off mid-turn.
@@ -2769,6 +2777,7 @@ export async function createFroggDaemon(
     await pluginService.stop().catch(() => undefined);
     stopWorktreeSweep?.();
     storageAlertMonitor?.stop();
+    idleRuntimeReaper.stop();
     await hubRelationships.stop();
     workspaceReconciliation.dispose();
     scriptHealthMonitor.stop();
