@@ -1,4 +1,10 @@
-import { useCallback, useState } from "react";
+import {
+  createPaneFocusContextValue,
+  PaneFocusProvider,
+  PaneProvider,
+  type PaneContextValue,
+} from "@/panels/pane-context";
+import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { X } from "lucide-react-native";
@@ -88,36 +94,25 @@ export function FilesPageScreen() {
           {tabs.length > 0 ? (
             <ScrollView horizontal style={styles.tabBar} contentContainerStyle={styles.tabRow}>
               {tabs.map((path) => (
-                <Pressable
+                <FileTab
                   key={path}
-                  accessibilityRole="tab"
-                  onPress={() => setCurrent(path)}
-                  style={[styles.tab, path === current && styles.tabActive]}
-                >
-                  <Text
-                    style={path === current ? styles.tabTextActive : styles.tabText}
-                    numberOfLines={1}
-                  >
-                    {basename(path)}
-                  </Text>
-                  <Pressable
-                    accessibilityLabel={t("filesPage.closeTab")}
-                    onPress={() => closeTab(path)}
-                    hitSlop={6}
-                  >
-                    <X size={12} color={styles.muted.color as string} />
-                  </Pressable>
-                </Pressable>
+                  path={path}
+                  active={path === current}
+                  onSelect={setCurrent}
+                  onClose={closeTab}
+                />
               ))}
             </ScrollView>
           ) : null}
           {current ? (
-            <FilePane
+            <CurrentFilePane
               key={current}
               serverId={serverId}
+              workspaceId={workspaceId}
               workspaceRoot={workspaceRoot}
-              location={{ path: current }}
-              navigationRevision={revision}
+              path={current}
+              revision={revision}
+              onOpenFile={openFile}
             />
           ) : (
             <View style={styles.center}>
@@ -129,6 +124,93 @@ export function FilesPageScreen() {
     </View>
   );
 }
+
+function FileTab({
+  path,
+  active,
+  onSelect,
+  onClose,
+}: {
+  path: string;
+  active: boolean;
+  onSelect: (path: string) => void;
+  onClose: (path: string) => void;
+}) {
+  const { t } = useTranslation();
+  const handleSelect = useCallback(() => onSelect(path), [onSelect, path]);
+  const handleClose = useCallback(() => onClose(path), [onClose, path]);
+  return (
+    <Pressable
+      accessibilityRole="tab"
+      onPress={handleSelect}
+      style={[styles.tab, active && styles.tabActive]}
+    >
+      <Text style={active ? styles.tabTextActive : styles.tabText} numberOfLines={1}>
+        {basename(path)}
+      </Text>
+      <Pressable accessibilityLabel={t("filesPage.closeTab")} onPress={handleClose} hitSlop={6}>
+        <X size={12} color={styles.muted.color as string} />
+      </Pressable>
+    </Pressable>
+  );
+}
+
+function CurrentFilePane({
+  serverId,
+  workspaceId,
+  workspaceRoot,
+  path,
+  revision,
+  onOpenFile,
+}: {
+  serverId: string;
+  workspaceId: string;
+  workspaceRoot: string;
+  path: string;
+  revision: number;
+  onOpenFile: (path: string) => void;
+}) {
+  const location = useMemo(() => ({ path }), [path]);
+  // The file pane expects to sit in a workspace tab; this page is its own tab strip.
+  const pane = useMemo<PaneContextValue>(
+    () => ({
+      serverId,
+      workspaceId,
+      host: "main",
+      tabId: `files-page:${path}`,
+      target: { kind: "file", path },
+      openTab: (target) => {
+        if (target.kind === "file") onOpenFile(target.path);
+      },
+      openPreferredTarget: (target) => {
+        if (target.kind === "file") onOpenFile(target.path);
+      },
+      closeCurrentTab: noop,
+      retargetCurrentTab: noop,
+      setCurrentTabState: noop,
+      openFileInWorkspace: (request) => onOpenFile(request.location.path),
+      openImportSheet: noop,
+    }),
+    [onOpenFile, path, serverId, workspaceId],
+  );
+  return (
+    <PaneProvider value={pane}>
+      <PaneFocusProvider value={PAGE_FOCUS}>
+        <FilePane
+          serverId={serverId}
+          workspaceRoot={workspaceRoot}
+          location={location}
+          navigationRevision={revision}
+        />
+      </PaneFocusProvider>
+    </PaneProvider>
+  );
+}
+
+function noop(): void {}
+
+// The page has a single pane, always focused.
+const PAGE_FOCUS = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
 
 const styles = StyleSheet.create((theme) => ({
   root: { flex: 1, backgroundColor: theme.colors.surface0 },
