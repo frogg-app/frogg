@@ -2148,6 +2148,14 @@ export class HostRuntimeStore {
     await this.updateHost(serverId, (host) => ({ ...host, label }));
   }
 
+  /** Names a host after its machine while it still carries its server id as a placeholder. */
+  async adoptReportedHostname(serverId: string, hostname: string): Promise<void> {
+    const label = hostname.trim();
+    const host = this.hosts.find((entry) => entry.serverId === serverId);
+    if (!label || !host || host.label !== serverId) return;
+    await this.renameHost(serverId, label);
+  }
+
   /** The daemon key fingerprint pinned to this server id, if it has one. */
   pinnedDaemonKeyFingerprint(serverId: string): string | null {
     return (

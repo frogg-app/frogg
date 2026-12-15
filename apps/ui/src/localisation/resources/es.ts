@@ -2842,6 +2842,7 @@ export const es: TranslationResources = {
     networkScan: {
       searching: "Buscando…",
       empty: "No se encontraron servidores.",
+      allAdded: "Todos los servidores encontrados ya están añadidos.",
       cancelled: "Búsqueda cancelada.",
       failed: "No se pudo buscar. Inténtalo de nuevo.",
 

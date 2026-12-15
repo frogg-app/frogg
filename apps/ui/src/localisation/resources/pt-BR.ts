@@ -2823,6 +2823,7 @@ export const ptBR: TranslationResources = {
     networkScan: {
       searching: "Buscando…",
       empty: "Nenhum servidor encontrado.",
+      allAdded: "Todos os servidores encontrados já foram adicionados.",
       cancelled: "Busca cancelada.",
       failed: "Não foi possível buscar. Tente novamente.",
 

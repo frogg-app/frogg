@@ -1,18 +1,27 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { RefreshCw } from "lucide-react-native";
 import type { HostProfile } from "@/types/host-connection";
-import { useHostMutations, useHosts } from "@/runtime/host-runtime";
+import {
+  useHostMutations,
+  useHostRuntimeConnectionStatuses,
+  useHosts,
+} from "@/runtime/host-runtime";
 import { useNetworkScan } from "@/network-scan/use-network-scan";
 import { useLocalDaemon } from "@/network-scan/use-local-daemon";
 import { isNetworkScanEnabled } from "@/network-scan/discovery";
 import type { DiscoveredServer } from "@/network-scan/types";
+import { openAddHostFlow } from "@/hosts/add-host-flow";
+import { isSavedServer } from "@/network-scan/saved-servers";
 import { resolveDiscoveredConnectionAction } from "@/network-scan/connection-action";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { formatConnectionFailureMessage } from "./add-host-connection-errors";
+import {
+  formatConnectionFailureMessage,
+  isCredentialRequiredError,
+} from "./add-host-connection-errors";
 import { useDirectConnectionErrorLabels } from "./use-direct-connection-error-labels";
 import type { Theme } from "@/styles/theme";
 
@@ -125,6 +134,10 @@ const BADGE_KEY = {
   pair: "pairing.networkScan.needsPairing",
 } as const;
 
+function openPairLink() {
+  openAddHostFlow("pair-link");
+}
+
 function describeServer(server: DiscoveredServer): {
   title: string;
   subtext: string;
@@ -150,6 +163,7 @@ function NetworkServerRow({
   const labels = useDirectConnectionErrorLabels();
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsPairing, setNeedsPairing] = useState(false);
   const { title, subtext } = describeServer(server);
 
   const handleConnect = useCallback(async () => {
@@ -164,6 +178,10 @@ function NetworkServerRow({
       const isNewHost = !hosts.some((host) => host.serverId === result.serverId);
       onConnected({ ...result, isNewHost });
     } catch (connectError) {
+      if (isCredentialRequiredError(connectError)) {
+        setNeedsPairing(true);
+        return;
+      }
       setError(
         formatConnectionFailureMessage({
           endpoint: server.endpoint,
@@ -215,6 +233,35 @@ function NetworkServerRow({
     );
   }
 
+  if (needsPairing) {
+    return (
+      <View style={styles.row} testID={`network-server-${server.endpoint}`}>
+        <View style={styles.rowBody}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {title}
+          </Text>
+          <Text style={styles.rowSubtext} numberOfLines={1}>
+            {`${subtext} · ${t("pairing.networkScan.needsPairing")}`}
+          </Text>
+          <Text
+            style={styles.rowHint}
+            testID={`network-server-${server.endpoint}-${HINT_TEST_ID.pair}-hint`}
+          >
+            {t("pairing.networkScan.pairingHint")}
+          </Text>
+        </View>
+        <Button
+          variant="secondary"
+          size="sm"
+          onPress={openPairLink}
+          testID={`network-server-${server.endpoint}-pair-link`}
+        >
+          {t("sidebar.hostsMenu.options.pairLink.title")}
+        </Button>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.row} testID={`network-server-${server.endpoint}`}>
       <View style={styles.rowBody}>
@@ -231,6 +278,14 @@ function NetworkServerRow({
       </Button>
     </View>
   );
+}
+
+/** Tells whether a found daemon is already one of the saved hosts. */
+function useIsSavedServer(): (server: DiscoveredServer) => boolean {
+  const hosts = useHosts();
+  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const statuses = useHostRuntimeConnectionStatuses(serverIds);
+  return useCallback((server) => isSavedServer(server, hosts, statuses), [hosts, statuses]);
 }
 
 /** A daemon running on this machine, found without touching the network. */
@@ -260,6 +315,8 @@ function NetworkScanSection({
 }) {
   const { t } = useTranslation();
   const scan = useNetworkScan();
+  const isSaved = useIsSavedServer();
+  const servers = scan.servers.filter((server) => !isSaved(server));
 
   return (
     <View style={styles.section} testID="network-scan">
@@ -284,7 +341,10 @@ function NetworkScanSection({
       {scan.status === "done" && scan.servers.length === 0 ? (
         <Text style={styles.statusText}>{t("pairing.networkScan.empty")}</Text>
       ) : null}
-      {scan.servers.map((server) => (
+      {scan.status === "done" && scan.servers.length > 0 && servers.length === 0 ? (
+        <Text style={styles.statusText}>{t("pairing.networkScan.allAdded")}</Text>
+      ) : null}
+      {servers.map((server) => (
         <NetworkServerRow key={server.endpoint} server={server} onConnected={onConnected} />
       ))}
       {scan.status === "cancelled" ? (
@@ -308,7 +368,9 @@ export function NetworkServersList({ onConnected, testID }: NetworkServersListPr
   // Nothing is said while the local check runs, and nothing is said when there
   // is no local daemon: an absent daemon is the ordinary case, not a failure.
   const local = useLocalDaemon();
-  const localServer = local.status === "found" ? local.server : null;
+  const isSaved = useIsSavedServer();
+  const localServer =
+    local.status === "found" && local.server && !isSaved(local.server) ? local.server : null;
   if (!localServer && !isNetworkScanEnabled) return null;
 
   return (

@@ -53,6 +53,21 @@ function formatTechnicalTransportDetails(
   return unique.join(" — ");
 }
 
+/**
+ * The daemon refused a connection that carried no credential. It words this "Password required",
+ * but a device normally gets its credential by pairing.
+ */
+export function isCredentialRequiredError(error: unknown): boolean {
+  const messages =
+    error instanceof DaemonConnectionTestError
+      ? [error.reason, error.lastError, error.message]
+      : [error instanceof Error ? error.message : null];
+  return messages.some((message) => {
+    const text = message?.trim();
+    return text === "Password required" || text === "Pairing required";
+  });
+}
+
 /** Title + human detail + raw transport text for a failed direct connection attempt. */
 export function buildConnectionFailureCopy(input: {
   endpoint: string;

@@ -2782,6 +2782,7 @@ export const en = {
     networkScan: {
       searching: "Scanning…",
       empty: "No servers found.",
+      allAdded: "Every server found is already added.",
       cancelled: "Scan cancelled.",
       failed: "Unable to scan. Try again.",
 

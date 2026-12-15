@@ -18,9 +18,12 @@ vi.mock("@/network-scan/use-local-daemon", () => ({
 }));
 vi.mock("./add-host-connection-errors", () => ({
   formatConnectionFailureMessage: vi.fn(),
+  isCredentialRequiredError: () => false,
 }));
+vi.mock("@/hosts/add-host-flow", () => ({ openAddHostFlow: vi.fn() }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [],
+  useHostRuntimeConnectionStatuses: () => new Map(),
   useHostMutations: () => ({ probeAndUpsertDirectConnection: vi.fn() }),
 }));
 vi.mock("react-native-unistyles", () => ({

@@ -3650,6 +3650,33 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
   });
 
+  it("names a host after its machine only while it has no name of its own", async () => {
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_test_runtime",
+      },
+      storage: createMemoryHostRuntimeStorage(),
+    });
+    const label = () => store.getHosts().find((h) => h.serverId === "srv_paired")?.label;
+
+    try {
+      await store.upsertDirectConnection({ serverId: "srv_paired", endpoint: "lan:9999" });
+      expect(label()).toBe("srv_paired");
+      await store.adoptReportedHostname("srv_paired", "frogg-dev");
+      expect(label()).toBe("frogg-dev");
+      await store.adoptReportedHostname("srv_paired", "other-name");
+      expect(label()).toBe("frogg-dev");
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
   it("preserves a manual host rename when desktop status re-advertises the daemon hostname", async () => {
     const advertisedHostname = "macbook-pro.local";
     const store = new HostRuntimeStore({

@@ -369,6 +369,17 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     [onSpokenAlertArrival, serverId],
   );
 
+  // Pairing by link can save a host before anything has said what the machine is called.
+  const reportedHostname = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.hostname ?? null,
+  );
+  useEffect(() => {
+    if (!reportedHostname) return;
+    void getHostRuntimeStore()
+      .adoptReportedHostname(serverId, reportedHostname)
+      .catch((error) => console.error("[Session] Failed to save the host name", error));
+  }, [reportedHostname, serverId]);
+
   useEffect(() => {
     const serverInfo = client.getLastServerInfoMessage();
     if (!serverInfo) {
