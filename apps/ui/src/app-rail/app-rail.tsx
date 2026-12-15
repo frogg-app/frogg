@@ -1,7 +1,7 @@
 import { router, usePathname, type Href } from "expo-router";
 import {
   Bot,
-  CircleGauge,
+  Archive,
   Files,
   FolderGit2,
   FolderOpen,
@@ -81,7 +81,7 @@ const ICONS: Record<RailToolId, LucideIcon> = {
   prs: GitPullRequest,
   tasks: ListChecks,
   hosts: Server,
-  usage: CircleGauge,
+  archive: Archive,
   storage: HardDrive,
   plugins: Puzzle,
   companion: Bot,
@@ -342,11 +342,13 @@ export const AppRail = memo(function AppRail() {
         case "hosts":
           setHostsOpen(true);
           return;
-        case "usage":
+        case "archive":
+          router.push("/archive" as Href);
+          return;
         case "storage":
           router.push(
             (hostId
-              ? buildSettingsHostSectionRoute(hostId, id === "usage" ? "providers" : "resources")
+              ? buildSettingsHostSectionRoute(hostId, "resources")
               : buildSettingsRoute()) as Href,
           );
           return;

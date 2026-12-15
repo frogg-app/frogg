@@ -11,7 +11,8 @@ describe("resolveActiveRailTool", () => {
     ["/h/srv/projects/p1/todos", "tasks"],
     ["/settings/hosts/srv", "hosts"],
     ["/settings/hosts/srv/updates", "hosts"],
-    ["/settings/hosts/srv/providers", "usage"],
+    ["/settings/hosts/srv/providers", "hosts"],
+    ["/archive", "archive"],
     ["/settings/hosts/srv/resources", "storage"],
     ["/settings", "settings"],
     ["/settings/appearance", "settings"],
@@ -37,7 +38,7 @@ describe("railGroups", () => {
     const groups = railGroups((id) => id !== "companion");
     expect(groups.map(ids)).toEqual([
       ["projects", "addProject", "sessions", "search", "files", "scm", "prs", "tasks"],
-      ["hosts", "usage", "storage", "plugins"],
+      ["archive", "hosts", "storage", "plugins"],
       ["settings"],
     ]);
     expect(RAIL_TOOLS).toHaveLength(14);

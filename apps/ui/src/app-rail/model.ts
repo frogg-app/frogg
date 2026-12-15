@@ -1,6 +1,6 @@
 /**
  * The left rail's destinations, ported from Frogg Next's rail (`Rail.tsx` TOOLS). Each one maps
- * to a classic screen or panel; Next tools with no classic equivalent (Terminals, Archive, Inbox)
+ * to a classic screen or panel; Next tools with no classic equivalent (Terminals, Usage, Inbox)
  * are left out.
  */
 export type RailToolId =
@@ -13,7 +13,7 @@ export type RailToolId =
   | "prs"
   | "tasks"
   | "hosts"
-  | "usage"
+  | "archive"
   | "storage"
   | "plugins"
   | "companion"
@@ -39,8 +39,8 @@ export const RAIL_TOOLS: readonly RailToolMeta[] = [
   { id: "scm", group: 0, labelKey: "rail.tools.scm", needsWorkspace: true },
   { id: "prs", group: 0, labelKey: "rail.tools.prs", needsWorkspace: true },
   { id: "tasks", group: 0, labelKey: "rail.tools.tasks", needsWorkspace: true },
+  { id: "archive", group: 1, labelKey: "archive.title" },
   { id: "hosts", group: 1, labelKey: "rail.tools.hosts" },
-  { id: "usage", group: 1, labelKey: "rail.tools.usage" },
   { id: "storage", group: 1, labelKey: "rail.tools.storage" },
   { id: "plugins", group: 1, labelKey: "rail.tools.plugins" },
   { id: "companion", group: 2, labelKey: "companion.title" },
@@ -74,11 +74,11 @@ export function resolveActiveRailTool(input: {
 }): RailToolId | null {
   const { pathname } = input;
   if (pathname === "/open-project") return "projects";
+  if (pathname === "/archive") return "archive";
   if (pathname === "/sessions" || /^\/h\/[^/]+\/sessions$/u.test(pathname)) return "sessions";
   if (/^\/h\/[^/]+\/projects\/[^/]+\/todos$/u.test(pathname)) return "tasks";
   const host = /^\/settings\/hosts\/[^/]+(?:\/([^/]+))?/u.exec(pathname);
   if (host) {
-    if (host[1] === "providers") return "usage";
     if (host[1] === "resources") return "storage";
     return "hosts";
   }
