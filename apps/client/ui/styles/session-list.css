@@ -443,3 +443,48 @@
   bottom: auto;
   top: calc(100% + 12px);
 }
+
+/* Subagent ring: replaces the status icon while a session's subagents run. One arc each. */
+.sl-ring {
+  width: var(--sl-icon);
+  height: var(--sl-icon);
+  flex: 0 0 var(--sl-icon);
+  display: block;
+  transform: rotate(-90deg);
+}
+.sl-ring circle {
+  fill: none;
+  stroke-width: 2.5;
+  stroke: var(--status-idle);
+  transition:
+    stroke calc(350ms * var(--motion)) ease,
+    opacity calc(350ms * var(--motion)) ease;
+}
+.sl-ring circle[data-sub="running"] {
+  stroke: var(--status-working);
+  animation: sl-ring-pulse calc(1.4s * var(--motion)) ease-in-out infinite;
+}
+.sl-ring circle[data-sub="done"] {
+  stroke: var(--status-unread);
+  opacity: 0.55;
+}
+.sl-ring circle[data-sub="failed"] {
+  stroke: var(--status-failed);
+}
+@keyframes sl-ring-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sl-ring circle[data-sub="running"] {
+    animation: none;
+  }
+}
+.sl-agents {
+  color: var(--status-working);
+}
+.sl-sub > * + .sl-agents::before {
+  content: "· ";
+  color: var(--faint);
+}
