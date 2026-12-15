@@ -37,7 +37,7 @@ Work lands on `main` and ships as betas. Stable users get a beta line only when 
 **promoted**. Stable gets fixes in between by **backporting** them from `main`. Nothing
 merges from `stable` back into `main`, so version files never conflict.
 
-Frogg Next (`apps/ui-next`) work lands on `frogg-next` instead. Shared work (daemon, protocol,
+Frogg Next (the Rust client, `apps/client`) work lands on `frogg-next` instead. Shared work (daemon, protocol,
 client, CLI, branding, release tooling) still lands on `main` and reaches `frogg-next` with
 `npm run release:sync-main`, which merges `main` and keeps `frogg-next`'s own version. A green
 push to `frogg-next` cuts the next `X.Y.Z-next.N` on `main`'s version line (`npm run
@@ -56,7 +56,7 @@ Every release carries the brand's one daemon (`frogg-daemon` on port 9999, state
 | --------------- | ----------------------------------------------------------------------- | --------------------------------- |
 | Stable `vX.Y.Z` | the classic app (`apps/desktop` + `apps/ui`), desktop and APK           | `frogg-daemon-*` bundles, scripts |
 | `-beta.N`       | the classic app as **frogg beta**, desktop and APK, `electron-beta` feeds | the same bundles and scripts      |
-| `-next.N`       | **Frogg Next** (`apps/ui-next`), desktop and APK, `frogg-next-latest` feeds | the same bundles and scripts      |
+| `-next.N`       | **Frogg Next** (`apps/client`, Rust), desktop and APK, `frogg-next-latest` feeds | the same bundles and scripts      |
 
 <Screenshot
   src={contentsDark}

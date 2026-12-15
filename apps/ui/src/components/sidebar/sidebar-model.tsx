@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
+import { applySidebarOrderAnchors, type SidebarOrderAnchors } from "./sidebar-order-anchors";
 import {
   useSidebarWorkspacesList,
   type SidebarProjectEntry,
@@ -147,7 +155,10 @@ export function SidebarModelProvider({
       workspaces: unhidden,
       projectFilters: resolvedProjectFilters,
     });
-    const filtered = filterWorkspacesByLabels({ workspaces: byProject, ...labelFilter });
+    const filtered = filterWorkspacesByLabels({
+      workspaces: byProject,
+      ...labelFilter,
+    });
     return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));
   }, [hiddenState, labelFilter, resolvedProjectFilters, workspaceEntriesByKey]);
   const visibleWorkspaceKeys = useMemo(
@@ -181,12 +192,19 @@ export function SidebarModelProvider({
     visibleWorkspaceKeys,
   ]);
   const pinnedKeys = usePinnedSidebarKeys(filteredProjects);
+  // Rows hold their place between turns: opening one must not reorder the list.
+  const orderAnchorsRef = useRef<SidebarOrderAnchors>(new Map());
+  const orderEntriesByKey = useMemo(
+    () => applySidebarOrderAnchors(orderAnchorsRef.current, workspaceEntriesByKey),
+    [workspaceEntriesByKey],
+  );
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,
       pinnedKeys,
       pinnedWorkspaceOrder,
       workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
+      orderEntriesByKey,
       projectNamesByViewKey: list.projectNamesByViewKey,
       groupMode,
       sort,
@@ -205,6 +223,7 @@ export function SidebarModelProvider({
       pinnedKeys,
       pinnedWorkspaceOrder,
       filteredWorkspaceEntriesByKey,
+      orderEntriesByKey,
     ],
   );
   const projection = useMemo(() => buildSidebarProjection(projectionInput), [projectionInput]);

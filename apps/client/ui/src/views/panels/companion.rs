@@ -124,7 +124,7 @@ pub fn CompanionPanel() -> impl IntoView {
                 }).collect_view()}
                 {move || (!lines.with(|l| l.is_empty())).then(|| view! { <GroupHead label="Conversation" /> })}
                 <For each=move || lines.get() key=|l| l.id let:l>
-                    <div class=if l.you { "pn-bubble you cut flip" } else { "pn-bubble cut" } style="--c:8px">
+                    <div class=if l.you { "pn-bubble you cut flip" } else { "pn-bubble cut" }>
                         <div class="pn-who">
                             {(!l.you).then(|| view! { <Icon ico=Ico::Bot size=12.0 class="cyan2" /> })}
                             <span class="t-label">{if l.you { "you" } else { "companion" }}</span>

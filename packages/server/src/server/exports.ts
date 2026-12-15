@@ -1,6 +1,10 @@
 // CLI exports for @frogg/server
 export { createFroggDaemon, type FroggDaemon, type FroggDaemonConfig } from "./bootstrap.js";
 export { loadConfig, type CliConfigOverrides } from "./config.js";
+export {
+  SERVICE_UNIT_VERSION,
+  SERVICE_UNIT_VERSION_KEY,
+} from "./session/daemon/daemon-service-installer.js";
 export { prepareFroggHome, resolveConfiguredHome, resolveFroggHome } from "./frogg-home.js";
 export { getOrCreateServerId } from "./server-id.js";
 export { createRootLogger, type LogLevel, type LogFormat } from "./logger.js";

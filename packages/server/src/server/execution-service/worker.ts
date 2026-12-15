@@ -17,8 +17,10 @@ import {
   publishExecutionDescriptor,
   removeExecutionDescriptor,
 } from "./state.js";
+import { installChildOomScore } from "../child-oom-score.js";
 
 process.title = `${brand.name} Execution Service`;
+installChildOomScore();
 
 async function main(): Promise<void> {
   const home = resolveFroggHome();

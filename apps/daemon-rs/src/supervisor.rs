@@ -11,9 +11,8 @@
 //! - A stop asks for a graceful shutdown and kills the worker after 10 s.
 //! - Worker stdout/stderr go to ours and to the daemon log file (`daemon.log`, size-rotated).
 //!
-//! Unix only: Node's IPC channel on Windows is a named pipe, which this does not open yet.
+//! On Windows the channel is a named pipe the worker connects to (see `channel`).
 
-use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -329,8 +328,8 @@ impl Supervisor {
                 self.say(&format!("Worker exited ({exit}). Restarting worker..."));
                 continue;
             }
-            let crashed = matches!(code, Some(c) if c != 0)
-                || matches!(signal, Some(s) if s != libc::SIGTERM);
+            let crashed =
+                matches!(code, Some(c) if c != 0) || matches!(signal, Some(s) if s != SIGTERM);
             if !crashed {
                 self.say(&format!("Worker exited ({exit}). Supervisor exiting."));
                 return Exit::WorkerExited(code.unwrap_or(1));
@@ -361,17 +360,13 @@ impl Supervisor {
     fn spawn(&self) -> std::io::Result<Running> {
         let port = free_loopback_port()?;
         let listen = format!("127.0.0.1:{port}");
-        let (parent_end, child_end) = std::os::unix::net::UnixStream::pair()?;
-        let child_fd: OwnedFd = child_end.into();
-        let raw_child_fd = child_fd.as_raw_fd();
+        let channel = channel::Pending::new()?;
 
         let mut command = Command::new(&self.spec.node);
         command
             .args(&self.spec.node_args)
             .arg(&self.spec.entry)
             .args(&self.spec.args)
-            .env("NODE_CHANNEL_FD", "3")
-            .env("NODE_CHANNEL_SERIALIZATION_MODE", "json")
             // The worker binds loopback only; the front is the public listener. Brand-prefixed,
             // because the worker drops unprefixed keys for a branded build.
             .env(crate::branding::env_key("LISTEN"), &listen)
@@ -388,26 +383,20 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // SAFETY: only async-signal-safe calls (dup2/fcntl) between fork and exec.
-        unsafe {
-            command.pre_exec(move || {
-                if raw_child_fd == 3 {
-                    let flags = libc::fcntl(3, libc::F_GETFD);
-                    if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                } else if libc::dup2(raw_child_fd, 3) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        #[cfg(windows)]
+        // CREATE_NO_WINDOW: a background daemon must not open a console for its worker.
+        command.creation_flags(0x0800_0000);
+        channel.configure(&mut command)?;
         self.log.lifecycle(
             "Spawning worker",
-            json!({ "workerEntry": self.spec.entry.display().to_string(), "listen": listen }),
+            json!({
+                "workerEntry": self.spec.entry.display().to_string(),
+                "listen": listen,
+                "channel": channel.kind(),
+            }),
         );
         let mut child = command.spawn()?;
-        drop(child_fd);
+        let channel = channel.spawned();
 
         if let Some(stdout) = child.stdout.take() {
             tokio::spawn(pump_output(stdout, self.log.clone(), false));
@@ -416,13 +405,38 @@ impl Supervisor {
             tokio::spawn(pump_output(stderr, self.log.clone(), true));
         }
 
-        parent_end.set_nonblocking(true)?;
-        let channel = tokio::net::UnixStream::from_std(parent_end)?;
-        let (read, mut write) = channel.into_split();
         let (event_tx, events) = mpsc::channel(16);
         let (to_worker, mut outbound) = mpsc::channel::<Value>(16);
+        let log = self.log.clone();
 
         tokio::spawn(async move {
+            let (read, mut write) = match channel.connect().await {
+                Ok(halves) => halves,
+                Err(err) => {
+                    // The worker exits without its supervisor; the exit is handled as a crash.
+                    log.lifecycle(
+                        "Worker never connected to the supervisor channel",
+                        json!({ "error": err.to_string() }),
+                    );
+                    return;
+                }
+            };
+            let writer = tokio::spawn(async move {
+                let mut heartbeat = tokio::time::interval(HEARTBEAT);
+                loop {
+                    let message = tokio::select! {
+                        _ = heartbeat.tick() => json!({ "type": "frogg:supervisor-heartbeat" }),
+                        message = outbound.recv() => match message {
+                            Some(message) => message,
+                            None => break,
+                        },
+                    };
+                    let line = format!("{message}\n");
+                    if write.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
             let mut lines = BufReader::new(read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(event) = parse_lifecycle(&line) {
@@ -431,22 +445,8 @@ impl Supervisor {
                     }
                 }
             }
-        });
-        tokio::spawn(async move {
-            let mut heartbeat = tokio::time::interval(HEARTBEAT);
-            loop {
-                let message = tokio::select! {
-                    _ = heartbeat.tick() => json!({ "type": "frogg:supervisor-heartbeat" }),
-                    message = outbound.recv() => match message {
-                        Some(message) => message,
-                        None => break,
-                    },
-                };
-                let line = format!("{message}\n");
-                if write.write_all(line.as_bytes()).await.is_err() {
-                    break;
-                }
-            }
+            // Reader done (worker gone): let the writer end with its channel.
+            let _ = writer.await;
         });
 
         Ok(Running {
@@ -477,10 +477,220 @@ fn ws_url(listen: &str) -> String {
 }
 
 fn describe(status: &std::io::Result<std::process::ExitStatus>) -> (Option<i32>, Option<i32>) {
-    use std::os::unix::process::ExitStatusExt;
     match status {
-        Ok(status) => (status.code(), status.signal()),
+        #[cfg(unix)]
+        Ok(status) => {
+            use std::os::unix::process::ExitStatusExt;
+            (status.code(), status.signal())
+        }
+        #[cfg(not(unix))]
+        Ok(status) => (status.code(), None),
         Err(_) => (None, None),
+    }
+}
+
+#[cfg(unix)]
+const SIGTERM: i32 = libc::SIGTERM;
+#[cfg(not(unix))]
+const SIGTERM: i32 = 15;
+
+/// The supervisor channel. Both kinds carry newline-delimited JSON:
+///
+/// - `Ipc` (Unix default): a socketpair end at fd 3 with `NODE_CHANNEL_FD`, which the worker
+///   sees as Node IPC (`process.send`).
+/// - `Socket`: a listener the worker connects to, named by `<PREFIX>_SUPERVISOR_CHANNEL` (see
+///   `packages/server/src/server/supervisor-channel.ts`). A named pipe on Windows, where Node's
+///   own IPC pipe cannot be handed over by a non-Node parent; a Unix socket elsewhere, which
+///   `FROGG_RS_SUPERVISOR_CHANNEL=socket` selects so the Windows path is testable on Unix.
+mod channel {
+    use std::pin::Pin;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncRead, AsyncWrite};
+    use tokio::process::Command;
+
+    pub type Reader = Pin<Box<dyn AsyncRead + Send>>;
+    pub type Writer = Pin<Box<dyn AsyncWrite + Send>>;
+
+    /// How long a spawned worker has to connect before the channel is given up on. Its
+    /// liveness guard then exits it, which the supervisor handles as a crash.
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+    pub enum Pending {
+        #[cfg(unix)]
+        Ipc {
+            parent: std::os::unix::net::UnixStream,
+            child: std::os::fd::OwnedFd,
+        },
+        #[cfg(unix)]
+        Socket {
+            path: std::path::PathBuf,
+            listener: tokio::net::UnixListener,
+        },
+        #[cfg(windows)]
+        Pipe {
+            name: String,
+            server: tokio::net::windows::named_pipe::NamedPipeServer,
+        },
+    }
+
+    pub enum Spawned {
+        #[cfg(unix)]
+        Ipc(std::os::unix::net::UnixStream),
+        #[cfg(unix)]
+        Socket {
+            path: std::path::PathBuf,
+            listener: tokio::net::UnixListener,
+        },
+        #[cfg(windows)]
+        Pipe(tokio::net::windows::named_pipe::NamedPipeServer),
+    }
+
+    fn unique_name() -> String {
+        format!(
+            "{}-supervisor-{}-{}",
+            crate::branding::ID,
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        )
+    }
+
+    impl Pending {
+        pub fn new() -> std::io::Result<Self> {
+            #[cfg(unix)]
+            {
+                if std::env::var("FROGG_RS_SUPERVISOR_CHANNEL").is_ok_and(|v| v == "socket") {
+                    // Short path: sun_path is ~104 bytes on macOS.
+                    let path = std::env::temp_dir().join(format!("{}.sock", unique_name()));
+                    let _ = std::fs::remove_file(&path);
+                    let listener = tokio::net::UnixListener::bind(&path)?;
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                    return Ok(Self::Socket { path, listener });
+                }
+                let (parent, child) = std::os::unix::net::UnixStream::pair()?;
+                Ok(Self::Ipc {
+                    parent,
+                    child: child.into(),
+                })
+            }
+            #[cfg(windows)]
+            {
+                use tokio::net::windows::named_pipe::ServerOptions;
+                let name = format!(r"\\.\pipe\{}", unique_name());
+                // The default pipe DACL gives write access to the creator, SYSTEM and admins
+                // only; one instance, local clients only.
+                let server = ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .max_instances(1)
+                    .create(&name)?;
+                Ok(Self::Pipe { name, server })
+            }
+        }
+
+        pub fn kind(&self) -> &'static str {
+            match self {
+                #[cfg(unix)]
+                Self::Ipc { .. } => "ipc",
+                #[cfg(unix)]
+                Self::Socket { .. } => "socket",
+                #[cfg(windows)]
+                Self::Pipe { .. } => "pipe",
+            }
+        }
+
+        pub fn configure(&self, command: &mut Command) -> std::io::Result<()> {
+            let key = crate::branding::env_key("SUPERVISOR_CHANNEL");
+            match self {
+                #[cfg(unix)]
+                Self::Ipc { child, .. } => {
+                    use std::os::fd::AsRawFd;
+                    let raw_child_fd = child.as_raw_fd();
+                    command
+                        .env("NODE_CHANNEL_FD", "3")
+                        .env("NODE_CHANNEL_SERIALIZATION_MODE", "json")
+                        .env_remove(&key);
+                    // SAFETY: only async-signal-safe calls (dup2/fcntl) between fork and exec.
+                    unsafe {
+                        command.pre_exec(move || {
+                            if raw_child_fd == 3 {
+                                let flags = libc::fcntl(3, libc::F_GETFD);
+                                if flags < 0
+                                    || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0
+                                {
+                                    return Err(std::io::Error::last_os_error());
+                                }
+                            } else if libc::dup2(raw_child_fd, 3) < 0 {
+                                return Err(std::io::Error::last_os_error());
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+                #[cfg(unix)]
+                Self::Socket { path, .. } => {
+                    command.env(&key, path).env_remove("NODE_CHANNEL_FD");
+                }
+                #[cfg(windows)]
+                Self::Pipe { name, .. } => {
+                    command.env(&key, name).env_remove("NODE_CHANNEL_FD");
+                }
+            }
+            Ok(())
+        }
+
+        /// Called once the child is spawned: drops the child's end of a socketpair.
+        pub fn spawned(self) -> Spawned {
+            match self {
+                #[cfg(unix)]
+                Self::Ipc { parent, child } => {
+                    drop(child);
+                    Spawned::Ipc(parent)
+                }
+                #[cfg(unix)]
+                Self::Socket { path, listener } => Spawned::Socket { path, listener },
+                #[cfg(windows)]
+                Self::Pipe { server, .. } => Spawned::Pipe(server),
+            }
+        }
+    }
+
+    impl Spawned {
+        pub async fn connect(self) -> std::io::Result<(Reader, Writer)> {
+            match self {
+                #[cfg(unix)]
+                Self::Ipc(parent) => {
+                    parent.set_nonblocking(true)?;
+                    let stream = tokio::net::UnixStream::from_std(parent)?;
+                    let (read, write) = stream.into_split();
+                    Ok((Box::pin(read), Box::pin(write)))
+                }
+                #[cfg(unix)]
+                Self::Socket { path, listener } => {
+                    let accepted = tokio::time::timeout(CONNECT_TIMEOUT, listener.accept()).await;
+                    let _ = std::fs::remove_file(&path);
+                    let (stream, _) = accepted.map_err(|_| {
+                        std::io::Error::new(std::io::ErrorKind::TimedOut, "worker did not connect")
+                    })??;
+                    let (read, write) = stream.into_split();
+                    Ok((Box::pin(read), Box::pin(write)))
+                }
+                #[cfg(windows)]
+                Self::Pipe(server) => {
+                    tokio::time::timeout(CONNECT_TIMEOUT, server.connect())
+                        .await
+                        .map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "worker did not connect",
+                            )
+                        })??;
+                    let (read, write) = tokio::io::split(server);
+                    Ok((Box::pin(read), Box::pin(write)))
+                }
+            }
+        }
     }
 }
 

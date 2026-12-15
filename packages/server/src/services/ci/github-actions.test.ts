@@ -4,6 +4,7 @@ import {
   listGitHubActionsRuns,
   mapGitHubStatus,
 } from "./github-actions.js";
+import { applyNeeds, buildWorkflowGraph, tailLines } from "./github-actions.js";
 import { listCiRuns, resetCiServiceState } from "./ci-service.js";
 
 beforeEach(() => {
@@ -216,5 +217,54 @@ describe("GitHub Actions request volume", () => {
     const cooled = await list();
     expect(calls).toBe(before);
     expect(cooled.runs).toHaveLength(1);
+  });
+});
+
+describe("workflow dependencies", () => {
+  const job = (id: string, name: string) =>
+    ({
+      id,
+      name,
+      status: "success",
+      progress: 1,
+      startedAt: null,
+      completedAt: null,
+      url: null,
+      runner: null,
+      steps: [],
+    }) as const;
+
+  it("maps needs onto jobs, through reusable workflows and matrices", () => {
+    const graph = buildWorkflowGraph(
+      {
+        plan: {},
+        ci: { uses: "./.github/workflows/ci.yml", needs: "plan" },
+        bundle: { name: "daemon bundle ${{ matrix.os }}", needs: ["plan"] },
+        cut: { name: "cut beta", needs: ["ci", "bundle"] },
+      },
+      new Map([
+        ["./.github/workflows/ci.yml", { setup: { name: "plan" }, tests: { needs: "setup" } }],
+      ]),
+    );
+    const jobs = applyNeeds(
+      [
+        job("1", "plan"),
+        job("2", "ci / plan"),
+        job("3", "ci / tests (shard 1)"),
+        job("4", "daemon bundle linux"),
+        job("5", "cut beta"),
+      ],
+      graph,
+    );
+    const needs = Object.fromEntries(jobs.map((j) => [j.id, j.needs]));
+    expect(needs["1"]).toEqual([]);
+    expect(needs["2"]).toEqual(["1"]);
+    expect(needs["3"]).toEqual(["2"]);
+    expect(needs["4"]).toEqual(["1"]);
+    expect(new Set(needs["5"])).toEqual(new Set(["2", "3", "4"]));
+  });
+
+  it("tails a log without trailing blank lines", () => {
+    expect(tailLines("a\nb\nc\n\n", 2)).toEqual(["b", "c"]);
   });
 });

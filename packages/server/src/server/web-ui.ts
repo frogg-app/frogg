@@ -33,6 +33,8 @@ const CONTENT_TYPES: Record<string, string> = {
   ".otf": "font/otf",
   ".eot": "application/vnd.ms-fontobject",
   ".map": "application/json",
+  // The Rust client (apps/client/ui); streaming compilation needs the exact type.
+  ".wasm": "application/wasm",
 };
 
 function getContentType(filePath: string): string {

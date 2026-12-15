@@ -11,6 +11,39 @@ use crate::components::{Button, ButtonKind};
 use crate::state::config::{self, need, ns, s, Action};
 use crate::views::settings::kit::*;
 
+/// Frogg's agent tool toggles, shared with the walkthrough's "Settings for you" step.
+#[component]
+pub fn AgentTools() -> impl IntoView {
+    let cfg = config::get();
+    let flag = move |p: &'static str| Signal::derive(move || cfg.flag(p).unwrap_or(false));
+    let saving = Signal::derive(move || cfg.saving.get());
+    view! {
+        <Section title="Frogg tools for agents">
+            <Row label="Enable Frogg tools" hint="Lets agents create worktrees, start agents and schedule work (MCP)">
+                <Toggle
+                    value=flag("/mcp/injectIntoAgents")
+                    disabled=saving
+                    on_change=Callback::new(move |v: bool| cfg.patch(json!({ "mcp": { "injectIntoAgents": v } })))
+                />
+            </Row>
+            <Row label="Browser tools" hint="Agents can drive browser tabs. Exposes page content to the model">
+                <Toggle
+                    value=flag("/browserTools/enabled")
+                    disabled=saving
+                    on_change=Callback::new(move |v: bool| cfg.patch(json!({ "browserTools": { "enabled": v } })))
+                />
+            </Row>
+            <Row label="Terminal agent hooks" hint="Installs hooks so terminal agents report status">
+                <Toggle
+                    value=flag("/enableTerminalAgentHooks")
+                    disabled=saving
+                    on_change=Callback::new(move |v: bool| cfg.patch(json!({ "enableTerminalAgentHooks": v })))
+                />
+            </Row>
+        </Section>
+    }
+}
+
 #[component]
 pub fn ToolsPrompts() -> impl IntoView {
     let cfg = config::get();
@@ -22,7 +55,6 @@ pub fn ToolsPrompts() -> impl IntoView {
                 .unwrap_or_default()
         })
     };
-    let flag = move |p: &'static str| Signal::derive(move || cfg.flag(p).unwrap_or(false));
     let saving = Signal::derive(move || cfg.saving.get());
     let save = move |_| {
         if let Some(p) = prompt.get_untracked() {
@@ -37,29 +69,7 @@ pub fn ToolsPrompts() -> impl IntoView {
                 .into_any();
         }
         view! {
-            <Section title="Frogg tools for agents">
-                <Row label="Enable Frogg tools" hint="Lets agents create worktrees, start agents and schedule work (MCP)">
-                    <Toggle
-                        value=flag("/mcp/injectIntoAgents")
-                        disabled=saving
-                        on_change=Callback::new(move |v: bool| cfg.patch(json!({ "mcp": { "injectIntoAgents": v } })))
-                    />
-                </Row>
-                <Row label="Browser tools" hint="Agents can drive browser tabs. Exposes page content to the model">
-                    <Toggle
-                        value=flag("/browserTools/enabled")
-                        disabled=saving
-                        on_change=Callback::new(move |v: bool| cfg.patch(json!({ "browserTools": { "enabled": v } })))
-                    />
-                </Row>
-                <Row label="Terminal agent hooks" hint="Installs hooks so terminal agents report status">
-                    <Toggle
-                        value=flag("/enableTerminalAgentHooks")
-                        disabled=saving
-                        on_change=Callback::new(move |v: bool| cfg.patch(json!({ "enableTerminalAgentHooks": v })))
-                    />
-                </Row>
-            </Section>
+            <AgentTools />
             <Section title="System prompt for every agent">
                 <Block>
                     <textarea

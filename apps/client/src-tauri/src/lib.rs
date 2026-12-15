@@ -13,11 +13,17 @@
 //! - `notify { title, body?, sound? }`, `notify_permission` → bool (asks when undecided)
 //! - `pick_files { multiple }` → `[{ name, mime, size, base64 }]`
 //! - `save_text { name, text }` → false when the save dialog was cancelled
+//! - `save_image { name, mime?, data?, url? }` → gallery URI (Android only; see android_media.rs)
 //! - `clipboard_write { text }`, `clipboard_read` → string
-//! - `take_pending_link` → the `frogg-next-rs://` link that launched or reached the app, if any;
+//! - `take_pending_link` → the `frogg-next://` link that launched or reached the app, if any;
 //!   later links arrive as the `frogg://open-url` event (payload: the url string)
 //! - `update_check` → `UpdateState`, `update_state` → the last one, `update_download`,
 //!   `update_install` (desktop only); changes arrive as the `frogg://update-state` event
+//! - `lan_scan { args?: { port?, hints? } }` → servers on the LAN, `lan_scan_cancel`; see lan_scan.rs
+//! - `ssh_probe`, `ssh_tunnel_open`, `ssh_tunnel_close` (desktop only): SSH hosts, see ssh.rs
+//! - `ssh_config_hosts`, `ssh_keys`, `ssh_reach`, `ssh_pick_key`, `ssh_deploy_*` (desktop only):
+//!   Deploy to host, see ssh.rs and ssh_deploy.rs
+//! - `desktop_*`: desktop settings and diagnostics, see desktop.rs
 
 use base64::Engine as _;
 use serde::Serialize;
@@ -30,10 +36,22 @@ use tauri_plugin_notification::{NotificationExt, PermissionState};
 use tauri_plugin_opener::OpenerExt;
 
 #[cfg(target_os = "android")]
+mod android_media;
+#[cfg(target_os = "android")]
 mod android_updates;
 // Pure APK-update logic: built on Android and for host tests.
 #[cfg(any(target_os = "android", test))]
 mod apk;
+#[cfg(desktop)]
+mod desktop;
+mod keepalive;
+mod lan_scan;
+#[cfg(desktop)]
+mod ssh;
+#[cfg(desktop)]
+mod ssh_deploy;
+#[cfg(target_os = "macos")]
+mod traffic_lights;
 #[cfg(desktop)]
 mod updates;
 mod windows;
@@ -41,7 +59,13 @@ mod windows;
 use windows::Shell;
 
 /// The pairing-link scheme this app registers (beside Frogg Next's `frogg-next`).
-pub const SCHEME: &str = "frogg-next-rs";
+pub const SCHEME: &str = "frogg-next";
+/// Every scheme the app opens: its own and the shared `frogg://` links (the site emits these).
+pub const SCHEMES: [&str; 2] = [SCHEME, "frogg"];
+
+fn is_app_link(url: &str) -> bool {
+    SCHEMES.iter().any(|s| url.starts_with(&format!("{s}:")))
+}
 /// Event carrying a deep link to the UI.
 pub const OPEN_URL_EVENT: &str = "frogg://open-url";
 /// Largest attachment `pick_files` reads into memory.
@@ -57,7 +81,7 @@ pub(crate) fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str) {
 
 /// Hands a pairing link to the main window (focusing it), or keeps it until the UI asks.
 fn deliver_link<R: Runtime>(app: &AppHandle<R>, url: String) {
-    if !url.starts_with(&format!("{SCHEME}:")) {
+    if !is_app_link(&url) {
         return;
     }
     *app.state::<Shell>().pending_link.lock().unwrap() = Some(url.clone());
@@ -162,11 +186,28 @@ fn notify<R: Runtime>(
     title: String,
     body: Option<String>,
     sound: Option<bool>,
+    agent_id: Option<String>,
+    server_id: Option<String>,
 ) -> Result<(), String> {
     if !notify_permission(app.clone()) {
         return Err("notifications not permitted".into());
     }
     let mut b = app.notification().builder().title(title);
+    // Status-bar icon set per notification: the plugin's Rust side takes no config, so a
+    // `plugins.notification` block in tauri.conf.json fails to deserialize and crashes launch.
+    #[cfg(target_os = "android")]
+    {
+        b = b.icon("ic_stat_frogg");
+    }
+    // An agent notification carries its session, which a tap opens (Android: MainActivity.kt
+    // reads it back from the plugin's launch intent). One id per session, so a newer alert
+    // replaces the older one.
+    if let Some(agent) = agent_id {
+        b = b.id(notification_id(&agent)).extra("agentId", &agent);
+        if let Some(server) = server_id {
+            b = b.extra("serverId", server);
+        }
+    }
     if let Some(body) = body {
         b = b.body(body);
     }
@@ -174,6 +215,14 @@ fn notify<R: Runtime>(
         b = b.sound(DEFAULT_SOUND);
     }
     b.show().map_err(|e| e.to_string())
+}
+
+/// A stable, positive notification id for an agent (FNV-1a).
+fn notification_id(agent_id: &str) -> i32 {
+    let h = agent_id.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    (h & 0x3fff_ffff) as i32 + 1
 }
 
 /// The platform's default notification sound, by the name the notification plugin expects.
@@ -238,6 +287,41 @@ async fn save_text<R: Runtime>(
     let mut file = app.fs().open(path, opts).map_err(|e| e.to_string())?;
     file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// Saves an image to the gallery (Pictures/Frogg). `data` is the image base64-encoded, read by
+/// the WebView; without it, the http(s) `url` is downloaded here. Desktop and the web use
+/// `<a download>` instead.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn save_image<R: Runtime>(
+    app: AppHandle<R>,
+    name: String,
+    mime: Option<String>,
+    data: Option<String>,
+    url: Option<String>,
+) -> Result<String, String> {
+    let (bytes, fetched_mime) = match (data, url) {
+        (Some(data), _) => (
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|e| e.to_string())?,
+            None,
+        ),
+        (None, Some(url)) => android_media::download(&url).await?,
+        (None, None) => return Err("no image to save".into()),
+    };
+    let mime = mime
+        .filter(|m| m.starts_with("image/"))
+        .or(fetched_mime.filter(|m| m.starts_with("image/")))
+        .unwrap_or_else(|| "image/png".into());
+    android_media::save(&app, &name, &mime, &bytes)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn save_image() -> Result<String, String> {
+    Err("saving to the gallery is Android-only".into())
 }
 
 #[tauri::command]
@@ -372,6 +456,15 @@ fn update_install() -> Result<(), String> {
     Err("updates come from the store on this platform".into())
 }
 
+/// ssh runs this binary as `SSH_ASKPASS` for a deploy's password login: answer and exit.
+#[cfg(desktop)]
+pub fn askpass() {
+    if let Some(pw) = std::env::var_os(ssh::ASKPASS_ENV) {
+        println!("{}", pw.to_string_lossy());
+        std::process::exit(0);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -382,22 +475,49 @@ pub fn run() {
     {
         builder = builder
             .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-                if let Some(link) = argv.iter().find(|a| a.starts_with(&format!("{SCHEME}:"))) {
+                if let Some(link) = argv.iter().find(|a| is_app_link(a)) {
                     deliver_link(app, link.clone());
-                } else if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
+                } else {
+                    desktop::show_main(app);
                 }
             }))
             .plugin(tauri_plugin_window_state::Builder::default().build())
             .plugin(tauri_plugin_updater::Builder::new().build())
             .plugin(tauri_plugin_process::init())
-            .manage(updates::Updates::default());
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                Some(vec![desktop::AUTOSTART_ARG]),
+            ))
+            .plugin(
+                tauri_plugin_log::Builder::new()
+                    .clear_targets()
+                    .target(tauri_plugin_log::Target::new(
+                        tauri_plugin_log::TargetKind::LogDir { file_name: None },
+                    ))
+                    .target(tauri_plugin_log::Target::new(
+                        tauri_plugin_log::TargetKind::Stdout,
+                    ))
+                    .level(log::LevelFilter::Info)
+                    .max_file_size(2_000_000)
+                    .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+                    .build(),
+            )
+            .manage(updates::Updates::default())
+            .manage(desktop::Desktop::default());
     }
 
     #[cfg(target_os = "android")]
     {
-        builder = builder.plugin(android_updates::plugin());
+        builder = builder
+            .plugin(android_updates::plugin())
+            .plugin(keepalive::plugin())
+            .plugin(android_media::plugin());
+    }
+
+    // Scan to pair (#125): the UI calls `plugin:barcode-scanner|scan` (capabilities/mobile.json).
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     }
 
     builder
@@ -424,6 +544,7 @@ pub fn run() {
             notify_permission,
             pick_files,
             save_text,
+            save_image,
             clipboard_write,
             clipboard_read,
             take_pending_link,
@@ -431,12 +552,59 @@ pub fn run() {
             update_install,
             update_state,
             update_download,
+            keepalive::background_keepalive,
+            lan_scan::lan_scan,
+            lan_scan::lan_scan_cancel,
+            #[cfg(desktop)]
+            ssh::ssh_probe,
+            #[cfg(desktop)]
+            ssh::ssh_tunnel_open,
+            #[cfg(desktop)]
+            ssh::ssh_tunnel_close,
+            #[cfg(desktop)]
+            ssh::ssh_config_hosts,
+            #[cfg(desktop)]
+            ssh::ssh_keys,
+            #[cfg(desktop)]
+            ssh::ssh_reach,
+            #[cfg(desktop)]
+            ssh::ssh_pick_key,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_probe,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_releases,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_run,
+            #[cfg(desktop)]
+            ssh_deploy::ssh_deploy_cancel,
+            #[cfg(desktop)]
+            desktop::desktop_settings,
+            #[cfg(desktop)]
+            desktop::desktop_set,
+            #[cfg(desktop)]
+            desktop::desktop_info,
+            #[cfg(desktop)]
+            desktop::desktop_open_folder,
+            #[cfg(desktop)]
+            desktop::desktop_reset_window,
+            #[cfg(desktop)]
+            desktop::desktop_clear_webview_data,
         ])
+        // macOS puts the traffic lights back on these; centre them on the title strip again.
+        // macOS puts the traffic lights back on some events; centre them on the strip again.
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            traffic_lights::on_event(window, event);
+            #[cfg(desktop)]
+            desktop::on_window_event(window, event);
+            #[cfg(mobile)]
+            let _ = (window, event);
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             // The link that launched the app (argv on Windows/Linux, the intent on Android).
             if let Ok(Some(urls)) = app.deep_link().get_current() {
-                if let Some(url) = urls.into_iter().find(|u| u.scheme() == SCHEME) {
+                if let Some(url) = urls.into_iter().find(|u| SCHEMES.contains(&u.scheme())) {
                     *handle.state::<Shell>().pending_link.lock().unwrap() = Some(url.to_string());
                 }
             }
@@ -451,7 +619,11 @@ pub fn run() {
             });
             // The main window shows at once; index.html paints the splash before the wasm loads.
             // A launch link goes into its `?pair=` query (and is consumed there).
+            #[cfg(desktop)]
+            desktop::init(&handle);
             windows::create_main_window(&handle)?;
+            #[cfg(desktop)]
+            desktop::after_main_window(&handle);
             #[cfg(desktop)]
             updates::start(&handle);
             #[cfg(target_os = "android")]
@@ -459,5 +631,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Frogg Next RS");
+        .expect("error while running Frogg Next");
 }

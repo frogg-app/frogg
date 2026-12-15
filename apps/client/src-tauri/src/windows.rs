@@ -93,7 +93,7 @@ impl WindowTheme {
 #[derive(Default)]
 pub struct Shell {
     pub theme: Mutex<Option<WindowTheme>>,
-    /// A `frogg-next-rs://` link that arrived before the UI asked for it.
+    /// A `frogg-next://` link that arrived before the UI asked for it.
     pub pending_link: Mutex<Option<String>>,
 }
 
@@ -181,8 +181,11 @@ pub fn create_window<R: Runtime>(
     query.extend_from_slice(route);
     let url = WebviewUrl::App(format!("index.html?{}", encode_query(&query)).into());
     let builder = WebviewWindowBuilder::new(app, label, url)
-        .title("Frogg Next RS")
-        .background_color(window_theme(app).bg_color());
+        .title("Frogg Next")
+        .background_color(window_theme(app).bg_color())
+        // Tauri's native file-drop handler swallows HTML5 drag events, so the composer and
+        // terminal drop zones never saw a drop. Let the webview handle them.
+        .disable_drag_drop_handler();
     let handle = app.clone();
     let builder = builder.on_navigation(move |url| {
         // The app's own origin stays in the window; anything else opens in the browser.
@@ -214,16 +217,20 @@ pub fn create_window<R: Runtime>(
         #[cfg(target_os = "macos")]
         let builder = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            // Centred on the 32px strip, as Electron's trafficLightPosition {x: 12, y: 10}.
-            .traffic_light_position(tauri::LogicalPosition::new(12.0, 10.0));
+            // Lights are laid out by traffic_lights.rs (centred on the strip, whatever the SDK).
+            .hidden_title(true);
         #[cfg(not(target_os = "macos"))]
         let builder = builder.decorations(false);
         builder
     };
     #[cfg(mobile)]
     let _ = popout;
-    builder.build()
+    let window = builder.build()?;
+    #[cfg(desktop)]
+    crate::desktop::on_window_created(&window);
+    #[cfg(target_os = "macos")]
+    crate::traffic_lights::register(&window);
+    Ok(window)
 }
 
 pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
@@ -283,8 +290,8 @@ mod tests {
     #[test]
     fn query_is_encoded() {
         assert_eq!(
-            encode_query(&[("pair", "frogg-next-rs://pair?x=1")]),
-            "pair=frogg-next-rs%3A%2F%2Fpair%3Fx%3D1"
+            encode_query(&[("pair", "frogg-next://pair?x=1")]),
+            "pair=frogg-next%3A%2F%2Fpair%3Fx%3D1"
         );
     }
 }

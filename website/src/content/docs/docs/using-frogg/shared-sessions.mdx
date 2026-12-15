@@ -1,6 +1,6 @@
 ---
 title: Shared sessions
-description: See who else is connected to a host and on an agent chat or terminal, give them nicknames, and choose the name others see for you.
+description: See who else is connected to a host and on an agent chat or terminal, who sent each message, give them nicknames, and choose the name others see for you.
 sidebar:
   order: 7
 ---
@@ -8,6 +8,8 @@ sidebar:
 import { Screenshot } from "@/components/docs";
 import appSessionPresenceImg from "@/assets/docs/app/session-presence.png";
 import appConnectedClientsImg from "@/assets/docs/app/connected-clients.png";
+import appMessageSenderOthersImg from "@/assets/docs/app/message-sender-others.png";
+import appMessageSenderOtherDeviceImg from "@/assets/docs/app/message-sender-other-device.png";
 
 Several devices can be on the same agent or terminal at once — your laptop and your phone,
 or two people paired to the same daemon. Frogg shows who they are rather than locking
@@ -44,6 +46,31 @@ While someone else is writing to the same agent, the composer also takes a quiet
 edge. It is a cue, not a block: the composer stays fully usable and both messages reach the
 agent.
 
+## Who sent each message
+
+In an agent chat, every message a person sends shows who sent it and from which device:
+
+- **Your messages** sit on the right. Under each one, a chip names the device it came from:
+  **This device** for the one you are holding, or the device's name in amber when you sent
+  it from another of your devices, such as your phone.
+- **Other people's messages** sit on the left, with their avatar and name above the bubble
+  and their device under it.
+- Several messages in a row from the same person on the same device share one name and
+  one device chip.
+- At phone width the chip shrinks to an icon. Long-press a message to see who sent it,
+  the device, and the exact time.
+
+<Screenshot src={appMessageSenderOthersImg} alt="Priya's message on the left with her avatar and name, and Chrome on Windows under it" />
+
+<Screenshot src={appMessageSenderOtherDeviceImg} alt="Your message on the right with an amber Pixel 8 chip: you sent it from your phone" />
+
+The daemon records the sender from the connection the message arrived on, so a client
+cannot claim to be someone else. Every owner-role device counts as you. A device paired
+with another role is a different person, named by the label it was paired under.
+
+Messages sent before the daemon recorded senders, and messages a provider reports from its
+own history, keep the plain bubble.
+
 ## Everyone connected to a host
 
 **Host settings → Devices → Connected now** lists every client connected to that host right
@@ -74,7 +101,9 @@ keyed by a one-way hash of the other app's install id.
 
 ## Requirements
 
-Presence needs a daemon that advertises the `sessionPresence` feature; **Connected now**,
+Message senders need a daemon that advertises the `messageSender` feature; against an
+older daemon every message keeps the plain bubble. Presence needs a daemon that advertises
+the `sessionPresence` feature; **Connected now**,
 live renaming and nicknames need `connectedClients`. Against an older daemon those parts
 simply do not appear. Nothing about presence
 changes what a device may do: that is its

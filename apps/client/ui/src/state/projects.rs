@@ -63,6 +63,17 @@ pub struct Workspace {
     pub pinned_at: Option<String>,
     #[serde(default)]
     pub chat: Option<bool>,
+    #[serde(rename = "diffStat", default)]
+    pub diff_stat: Option<DiffStat>,
+}
+
+/// A workspace checkout's uncommitted change size.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct DiffStat {
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,7 +123,7 @@ pub fn get() -> Directory {
     if let Some(d) = DIR.with(Cell::get) {
         return d;
     }
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let d = owner.with(Directory::build);
     std::mem::forget(owner);
     DIR.with(|c| c.set(Some(d)));
@@ -339,10 +350,41 @@ pub async fn rename_session(agent_id: &str, name: &str) -> Result<(), String> {
         .map_err(err)
 }
 
+/// The agent's workspace id when no other live session on `host` shares it.
+fn last_live_workspace(host: &str, agent_id: &str) -> Option<String> {
+    use super::sessions::SessionExt;
+    super::get().agents.by_host.with_untracked(|m| {
+        let sessions = m.get(host)?;
+        let ws = sessions.get(agent_id)?.workspace_id()?;
+        let others_live = sessions.values().any(|s| {
+            s.agent.id != agent_id
+                && s.agent.archived_at.is_none()
+                && s.workspace_id().as_deref() == Some(ws.as_str())
+        });
+        (!others_live).then_some(ws)
+    })
+}
+
+/// Archives `workspace` after its last agent was archived; a failure only costs disk.
+async fn archive_workspace_quietly(client: &DaemonClient, workspace: Option<String>) {
+    if let Some(ws) = workspace {
+        if let Err(e) = client.archive_workspace(&ws).await {
+            leptos::logging::warn!("archive workspace {ws}: {e}");
+        }
+    }
+}
+
+/// Archives a session. When it was the workspace's last live agent, the workspace is archived
+/// too (D1), so the daemon releases the checkout's build output instead of leaving a "ghost"
+/// workspace holding disk.
 pub async fn archive_session(agent_id: &str) -> Result<(), String> {
-    need()?.archive_agent(agent_id).await.map_err(err)?;
+    let client = need()?;
     let app = super::get();
-    if let Some(host) = app.hosts.active_id.get_untracked() {
+    let host = app.hosts.active_id.get_untracked();
+    let workspace = host.as_ref().and_then(|h| last_live_workspace(h, agent_id));
+    client.archive_agent(agent_id).await.map_err(err)?;
+    archive_workspace_quietly(&client, workspace).await;
+    if let Some(host) = host {
         app.agents.by_host.update(|m| {
             if let Some(s) = m.get_mut(&host) {
                 s.remove(agent_id);
@@ -352,16 +394,85 @@ pub async fn archive_session(agent_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Approves (or denies) a pending permission in place.
-pub fn answer_permission(agent_id: &str, request_id: &str, allow: bool) -> Result<(), String> {
-    let response = if allow {
-        json!({ "behavior": "allow" })
-    } else {
-        json!({ "behavior": "deny", "message": "Denied from Frogg" })
+/// Archives optimistically: the session leaves the lists (and the view, if open) at once and
+/// the daemon call finishes in the background. On failure the session comes back and an error
+/// toast says why.
+pub fn archive_session_optimistic(agent_id: &str) {
+    let app = super::get();
+    let client = match need() {
+        Ok(c) => c,
+        Err(e) => {
+            push_archive_error(e);
+            return;
+        }
     };
+    let Some(host) = app.hosts.active_id.get_untracked() else {
+        return;
+    };
+    let id = agent_id.to_owned();
+    if app.ui.selected.get_untracked().as_deref() == Some(id.as_str()) {
+        app.ui.select(None);
+    }
+    // Read before begin_archive drops the session from the list. When this was the
+    // workspace's last live agent the workspace is archived too, so it doesn't linger as a
+    // "ghost" holding its worktree (#147).
+    let workspace = last_live_workspace(&host, &id);
+    let removed = app.agents.begin_archive(&host, &id);
+    spawn_local(async move {
+        match client.archive_agent(&id).await {
+            Ok(_) => {
+                app.agents.end_archive(&host, &id, None);
+                archive_workspace_quietly(&client, workspace).await;
+            }
+            // The daemon no longer knows this agent: archiving is moot, so drop the stale
+            // row instead of restoring it with an error the user can't act on.
+            Err(e) if err(&e).contains("Agent not found") => {
+                app.agents.end_archive(&host, &id, None);
+                archive_workspace_quietly(&client, workspace).await;
+            }
+            Err(e) => {
+                app.agents.end_archive(&host, &id, removed);
+                push_archive_error(err(e));
+            }
+        }
+    });
+}
+
+fn push_archive_error(e: String) {
+    use crate::shell::toast::{Toast, ToastKind};
+    super::get()
+        .toasts
+        .push(Toast::new(ToastKind::Error, "Archive failed").detail(e));
+}
+
+/// Approves (or denies) a pending permission in place.
+/// The `response` body of an `agent_permission_response`. Optional fields are omitted, never
+/// sent as `null`: the daemon validates `selectedActionId` / `message` as `undefined | string`
+/// and silently drops the whole message when either is `null`.
+pub fn permission_response(allow: bool, action: Option<&str>, message: Option<&str>) -> Value {
+    let mut r = serde_json::Map::new();
+    r.insert(
+        "behavior".into(),
+        json!(if allow { "allow" } else { "deny" }),
+    );
+    if let Some(a) = action {
+        r.insert("selectedActionId".into(), json!(a));
+    }
+    if let Some(m) = message.or((!allow).then_some("Denied from Frogg")) {
+        r.insert("message".into(), json!(m));
+    }
+    Value::Object(r)
+}
+
+/// Answers a pending permission. Shared by the session row's inline approve and the chat card.
+pub fn respond_permission(agent_id: &str, request_id: &str, response: Value) -> Result<(), String> {
     need()?
         .respond_to_permission(agent_id, request_id, response)
         .map_err(err)
+}
+
+pub fn answer_permission(agent_id: &str, request_id: &str, allow: bool) -> Result<(), String> {
+    respond_permission(agent_id, request_id, permission_response(allow, None, None))
 }
 
 pub async fn clear_attention(ids: Vec<String>) -> Result<(), String> {
@@ -372,14 +483,149 @@ pub async fn clear_attention(ids: Vec<String>) -> Result<(), String> {
 }
 
 /// Adds a folder as a project on `c`'s host, then reloads the directory if that is the active one.
-pub async fn add_project(c: &DaemonClient, cwd: &str) -> Result<(), String> {
+/// Returns the new project's id when the daemon names it.
+pub async fn add_project(c: &DaemonClient, cwd: &str) -> Result<Option<String>, String> {
     let r = c.add_project(cwd).await.map_err(err)?;
-    let v: Value = conv(&r)?;
-    if let Some(e) = v.get("error").and_then(Value::as_str) {
-        return Err(e.to_owned());
+    let id = project_id_of_response(&conv(&r)?)?;
+    get().reload();
+    Ok(id)
+}
+
+/// Gives a project its own display name (empty clears it), then reloads the directory.
+pub async fn rename_project(c: &DaemonClient, project_id: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    let r = c
+        .rename_project(project_id, Some(name).filter(|n| !n.is_empty()))
+        .await
+        .map_err(err)?;
+    if let Some(e) = r.error {
+        return Err(e);
     }
     get().reload();
     Ok(())
+}
+
+/// The new project's id out of an add / create / clone response, or its error.
+fn project_id_of_response(v: &Value) -> Result<Option<String>, String> {
+    if let Some(e) = v.get("error").and_then(Value::as_str) {
+        return Err(e.to_owned());
+    }
+    Ok(v["project"]["projectId"].as_str().map(str::to_owned))
+}
+
+/// Creates `name` inside `parent` on `c`'s host and registers it as a project.
+pub async fn create_project(
+    c: &DaemonClient,
+    parent: &str,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let r = c
+        .create_project_directory(parent, name.trim())
+        .await
+        .map_err(err)?;
+    let id = project_id_of_response(&conv(&r)?)?;
+    get().reload();
+    Ok(id)
+}
+
+/// Clones `repo` into a new folder under `parent` on `c`'s host and registers it as a project.
+pub async fn clone_project(
+    c: &DaemonClient,
+    repo: &str,
+    parent: &str,
+) -> Result<Option<String>, String> {
+    let repo = repo.trim();
+    let r = c
+        .clone_project(repo, clone_protocol(repo), parent)
+        .await
+        .map_err(err)?;
+    let id = project_id_of_response(&conv(&r)?)?;
+    get().reload();
+    Ok(id)
+}
+
+/// Removes a project from the host (its sessions are archived; files stay), then reloads.
+pub async fn remove_project(c: &DaemonClient, project_id: &str) -> Result<(), String> {
+    let r = c.remove_project(project_id).await.map_err(err)?;
+    if let Some(e) = r.error {
+        return Err(e);
+    }
+    if !r.accepted {
+        return Err("The host declined to remove the project".into());
+    }
+    get().reload();
+    Ok(())
+}
+
+/// The daemon needs a protocol for `owner/repo` shorthand; full remotes carry their own.
+pub fn clone_protocol(repo: &str) -> Option<&'static str> {
+    let r = repo.trim();
+    let remote = r.contains("://") || r.starts_with("git@") || r.contains(':');
+    (!remote).then_some("https")
+}
+
+/// The folder a clone of `repo` lands in (its last path segment, `.git` dropped); None when
+/// `repo` is not a usable remote or `owner/repo`.
+pub fn clone_folder_name(repo: &str) -> Option<String> {
+    let r = repo.trim().trim_end_matches('/');
+    if r.is_empty() || r.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let remote = r.contains("://") || r.contains(':');
+    if !remote && r.split('/').count() != 2 {
+        return None;
+    }
+    let last = r.rsplit(['/', ':']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    let ok = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    ok.then(|| name.to_owned())
+}
+
+/// Why a new folder name is unusable, as an i18n key; None when it is fine.
+pub fn folder_name_problem(name: &str) -> Option<&'static str> {
+    let n = name.trim();
+    if n.is_empty() {
+        Some("proj.add.err_name_empty")
+    } else if n == "." || n == ".." || n.contains(['/', '\\']) {
+        Some("proj.add.err_name_bad")
+    } else {
+        None
+    }
+}
+
+/// Projects that list with no sessions of their own: in `scope` ("all" or one project id),
+/// in the given order, skipping any `has_sessions` claims.
+pub fn sessionless<'a>(
+    projects: &'a [Project],
+    scope: &str,
+    has_sessions: impl Fn(&str) -> bool,
+) -> Vec<&'a Project> {
+    projects
+        .iter()
+        .filter(|p| scope == "all" || scope == p.project_id)
+        .filter(|p| !has_sessions(&p.project_id))
+        .collect()
+}
+
+/// The active host's project with this id (reactive).
+pub fn project(id: &str) -> Option<Project> {
+    get()
+        .projects
+        .with(|ps| ps.iter().find(|p| p.project_id == id).cloned())
+}
+
+/// The project the session list is scoped to, when it is one (not all, chats or history).
+pub fn focused() -> Option<Project> {
+    let scope = super::sessions::get().scope.get();
+    if matches!(scope.as_str(), "all" | "chats" | "archived") {
+        return None;
+    }
+    project(&scope)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -417,6 +663,82 @@ pub async fn list_dir(c: &DaemonClient, dir: &str) -> Result<(String, Vec<DirEnt
         .unwrap_or_default();
     out.sort_by_key(|a| a.name.to_lowercase());
     Ok((path, out))
+}
+
+/// One row of the folder browser: a subfolder (with the daemon's optional probes) or a file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    pub dir: bool,
+    pub size: u64,
+    /// Entries inside a subfolder; None when the daemon did not probe it.
+    pub child_count: Option<u64>,
+    /// Set when the subfolder is a git repo.
+    pub git: Option<GitProbe>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GitProbe {
+    pub branch: Option<String>,
+    pub changed: Option<u64>,
+}
+
+impl FolderEntry {
+    /// Dot-folders, and Windows system folders, which the hidden toggle reveals.
+    pub fn hidden(&self, windows: bool) -> bool {
+        self.name.starts_with('.')
+            || (windows && super::sessions::paths::is_system_folder(&self.name))
+    }
+}
+
+/// Parses a probed `file_explorer` listing: folders first, then files, each by name.
+pub fn parse_folder(v: &Value, dir: &str) -> (String, Vec<FolderEntry>) {
+    let path = v
+        .get("absolutePath")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(dir)
+        .to_owned();
+    let mut out: Vec<FolderEntry> = v
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let name = e.get("name").and_then(Value::as_str)?.to_owned();
+                    let dir = e.get("kind").and_then(Value::as_str) == Some("directory");
+                    let git = e.get("git").filter(|g| g.is_object()).map(|g| GitProbe {
+                        branch: g.get("branch").and_then(Value::as_str).map(str::to_owned),
+                        changed: g.get("changed").and_then(Value::as_u64),
+                    });
+                    Some(FolderEntry {
+                        path: super::sessions::paths::join(&path, &name),
+                        name,
+                        dir,
+                        size: e.get("size").and_then(Value::as_u64).unwrap_or(0),
+                        child_count: e.get("childCount").and_then(Value::as_u64),
+                        git,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    (path, out)
+}
+
+/// A host folder's folders and files with git/child-count probes, plus its absolute path.
+pub async fn list_folder(
+    c: &DaemonClient,
+    dir: &str,
+) -> Result<(String, Vec<FolderEntry>), String> {
+    let v = c.list_directory_probed(dir, ".").await.map_err(err)?;
+    Ok(parse_folder(&v, dir))
 }
 
 /// The drive roots a Windows host can list.
@@ -615,7 +937,7 @@ pub mod local {
         if let Some(s) = STORE.with(Cell::get) {
             return s;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         let s = owner.with(|| {
             let saved: Saved = storage::get_json(KEY).unwrap_or_default();
             let s = RwSignal::new(saved.by_host);
@@ -787,5 +1109,106 @@ pub mod local {
             assert!(m[3].local && m[3].project.project_id == "local:/x");
             assert_eq!(base_name("/home/u/repo/"), "repo");
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_probes_and_orders_folders_first() {
+        let v = json!({ "absolutePath": "/p", "entries": [
+            { "name": "b.txt", "kind": "file", "size": 12 },
+            { "name": "repo", "kind": "directory", "size": 0, "childCount": 4, "git": { "branch": "main", "changed": 3 } },
+            { "name": ".hid", "kind": "directory", "size": 0 },
+        ]});
+        let (p, e) = parse_folder(&v, "x");
+        assert_eq!(p, "/p");
+        assert_eq!(
+            e.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            [".hid", "repo", "b.txt"]
+        );
+        assert!(e[0].hidden(false));
+        assert_eq!(e[1].child_count, Some(4));
+        assert_eq!(e[1].git.as_ref().unwrap().changed, Some(3));
+        assert_eq!(e[1].path, "/p/repo");
+        assert!(!e[2].dir);
+        assert_eq!(e[2].size, 12);
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    fn p(id: &str) -> Project {
+        Project {
+            project_id: id.into(),
+            project_key: None,
+            project_display_name: id.into(),
+            project_custom_name: None,
+            project_root_path: format!("/{id}"),
+            project_kind: None,
+            chats: None,
+        }
+    }
+
+    #[test]
+    fn clone_folder_from_remotes_and_shorthand() {
+        assert_eq!(
+            clone_folder_name("https://github.com/a/b.git").as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            clone_folder_name("git@github.com:a/repo-x.git").as_deref(),
+            Some("repo-x")
+        );
+        assert_eq!(
+            clone_folder_name("ssh://git@host:22/x/y/").as_deref(),
+            Some("y")
+        );
+        assert_eq!(clone_folder_name(" owner/name ").as_deref(), Some("name"));
+        assert_eq!(clone_folder_name("justname"), None);
+        assert_eq!(clone_folder_name("a/b/c"), None);
+        assert_eq!(clone_folder_name("a b/c"), None);
+        assert_eq!(clone_folder_name(""), None);
+    }
+
+    #[test]
+    fn clone_protocol_only_for_shorthand() {
+        assert_eq!(clone_protocol("owner/name"), Some("https"));
+        assert_eq!(clone_protocol("https://github.com/a/b"), None);
+        assert_eq!(clone_protocol("git@github.com:a/b.git"), None);
+    }
+
+    #[test]
+    fn folder_name_rules() {
+        assert_eq!(folder_name_problem("  "), Some("proj.add.err_name_empty"));
+        assert_eq!(folder_name_problem("a/b"), Some("proj.add.err_name_bad"));
+        assert_eq!(folder_name_problem(".."), Some("proj.add.err_name_bad"));
+        assert_eq!(folder_name_problem("my-app"), None);
+    }
+
+    #[test]
+    fn sessionless_respects_scope_and_sessions() {
+        let all = [p("a"), p("b"), p("c")];
+        let has = |id: &str| id == "b";
+        let ids = |v: Vec<&Project>| v.iter().map(|p| p.project_id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(sessionless(&all, "all", has)), ["a", "c"]);
+        assert_eq!(ids(sessionless(&all, "c", has)), ["c"]);
+        assert!(sessionless(&all, "b", has).is_empty());
+    }
+
+    #[test]
+    fn response_ids_and_errors() {
+        let ok = json!({ "project": { "projectId": "p1" }, "error": null });
+        assert_eq!(project_id_of_response(&ok), Ok(Some("p1".into())));
+        let bad = json!({ "project": null, "error": "Directory not found" });
+        assert_eq!(
+            project_id_of_response(&bad),
+            Err("Directory not found".into())
+        );
     }
 }

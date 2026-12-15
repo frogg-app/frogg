@@ -426,7 +426,6 @@ fn TodoCard(
         <div
             class="pn-card cut"
             class:on=move || on.get()
-            style="--c:8px"
             role="button"
             aria-label=todo.title.clone()
             on:click=move |_| t.open.set(Some((pid.clone(), id.clone())))

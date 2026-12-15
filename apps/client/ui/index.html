@@ -17,14 +17,19 @@
     <link data-trunk rel="css" href="styles/settings-pages.css" />
     <link data-trunk rel="css" href="styles/panels.css" />
     <link data-trunk rel="css" href="styles/hosts.css" />
+    <link data-trunk rel="css" href="styles/deploy.css" />
     <link data-trunk rel="css" href="styles/shell-extra.css" />
     <link data-trunk rel="css" href="styles/panels-more.css" />
-    <link
-      data-trunk
-      rel="copy-dir"
-      href="../../ui-next/assets/fonts"
-      data-target-path="assets/fonts"
-    />
+    <link data-trunk rel="css" href="styles/folder-browser.css" />
+    <link data-trunk rel="css" href="styles/storage.css" />
+    <link data-trunk rel="css" href="styles/archive.css" />
+    <link data-trunk rel="css" href="styles/providers.css" />
+    <link data-trunk rel="css" href="styles/usage.css" />
+    <link data-trunk rel="css" href="styles/look.css" />
+    <link data-trunk rel="css" href="styles/variants.css" />
+    <link data-trunk rel="css" href="styles/polish.css" />
+    <link data-trunk rel="css" href="styles/session-list.css" />
+    <link data-trunk rel="copy-dir" href="assets/fonts" data-target-path="assets/fonts" />
     <link data-trunk rel="rust" data-wasm-opt="z" data-bin="frogg-ui" />
     <!-- Splash (native stream): painted before the wasm loads, hidden by CSS alone once the app
          mounts its first element into <body>. The shell paints the window in the saved theme. -->
@@ -108,8 +113,8 @@
     </style>
   </head>
   <body>
-    <div class="frogg-splash" role="status" aria-label="Starting Frogg Next RS">
-      <span>Frogg Next RS</span><i></i>
+    <div class="frogg-splash" role="status" aria-label="Starting Frogg Next">
+      <span>Frogg Next</span><i></i>
     </div>
   </body>
 </html>

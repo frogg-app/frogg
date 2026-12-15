@@ -54,9 +54,28 @@ fn pid_running(pid: i64) -> bool {
     if pid <= 0 || pid > i32::MAX as i64 {
         return false;
     }
-    // Signal 0 probes existence; EPERM still means the process exists.
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    #[cfg(unix)]
+    {
+        // Signal 0 probes existence; EPERM still means the process exists.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        crate::winproc::pid_running(pid as u32)
+    }
+}
+
+/// `process.getuid?.() ?? 0`, as the Node lock writes it.
+fn current_uid() -> u32 {
+    #[cfg(unix)]
+    {
+        unsafe { libc::getuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
 }
 
 fn read_lock(path: &Path) -> Option<Value> {
@@ -123,7 +142,7 @@ impl PidLock {
             "pid": pid,
             "startedAt": now_iso8601(),
             "hostname": crate::hostname(),
-            "uid": unsafe { libc::getuid() },
+            "uid": current_uid(),
             "listen": listen,
             "heartbeat": true,
         });

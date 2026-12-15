@@ -18,6 +18,11 @@ use crate::state::timeline::{self, Timeline};
 
 pub use model::{Item, Kind, Status};
 
+/// Whether the agent owning the timeline being rendered is still working (`None` = unknown).
+/// Tool rows read it to settle calls the timeline left `running` once the turn is over.
+#[derive(Clone, Copy)]
+pub struct TurnLive(pub Signal<Option<bool>>);
+
 const PARENT_LABEL: &str = crate::state::sessions::PARENT_AGENT_ID_LABEL;
 /// The strip stays this long after the last item settles, so the result is readable.
 const LINGER_MS: u64 = 2600;
@@ -218,6 +223,13 @@ pub mod model {
         pub health: Value,
         pub exit_code: Option<f64>,
         pub terminal_id: Option<String>,
+        /// `script` / `service`.
+        #[serde(rename = "type")]
+        pub kind: String,
+        pub hostname: String,
+        pub proxy_url: Option<String>,
+        pub local_proxy_url: Option<String>,
+        pub public_proxy_url: Option<String>,
     }
 
     #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -430,31 +442,40 @@ pub mod model {
     /// A background command with no settling notification after this long is treated as gone.
     pub const BG_STALE_MS: f64 = 6.0 * 60.0 * 60.0 * 1000.0;
 
-    /// The task id in a "running in the background with ID: abc123" result (`\bID[:\s]+(\w{4,})`).
-    fn bg_id(out: &str) -> Option<&str> {
-        let b = out.as_bytes();
-        let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-        let mut i = 0;
-        while i + 2 <= b.len() {
-            if b[i].eq_ignore_ascii_case(&b'i')
-                && b[i + 1].eq_ignore_ascii_case(&b'd')
-                && (i == 0 || !word(b[i - 1]))
-            {
-                let mut j = i + 2;
-                while j < b.len() && (b[j] == b':' || b[j].is_ascii_whitespace()) {
-                    j += 1;
-                }
-                let start = j;
-                while j < b.len() && (word(b[j]) || b[j] == b'-') {
-                    j += 1;
-                }
-                if start > i + 2 && j - start >= 4 {
-                    return Some(&out[start..j]);
-                }
-            }
-            i += 1;
+    /// The longest shell result read as a "went to the background" acknowledgement. The real one
+    /// is a short paragraph; anything longer is ordinary output (a diff, a log) that merely
+    /// quotes the phrase.
+    const BG_ACK_MAX: usize = 1500;
+
+    /// The task id in a background acknowledgement ("Command running in background with ID:
+    /// abc123. Output is being written to: …"), else `None`.
+    ///
+    /// Only the acknowledgement's own phrase counts. Plain output that merely contained
+    /// "background" and an "id" (`git show` of a commit, a grep hit) used to be read as a
+    /// background task with no settling notification, so it showed as running for hours.
+    pub fn bg_id(out: &str) -> Option<&str> {
+        if out.len() > BG_ACK_MAX {
+            return None;
         }
-        None
+        let lower = out.to_ascii_lowercase();
+        let at = [
+            "in background with id",
+            "in the background with id",
+            // A command that outran its timeout: "…moved to the background (ID: abc123)."
+            "to the background (id",
+        ]
+        .iter()
+        .find_map(|m| lower.find(m).map(|i| i + m.len()))?;
+        let b = out.as_bytes();
+        let mut j = at;
+        while j < b.len() && (b[j] == b':' || b[j].is_ascii_whitespace()) {
+            j += 1;
+        }
+        let start = j;
+        while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'-') {
+            j += 1;
+        }
+        (j - start >= 4).then(|| &out[start..j])
     }
 
     fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -487,12 +508,12 @@ pub mod model {
             let Some(output) = s(d, "output") else {
                 continue;
             };
-            if !output.to_ascii_lowercase().contains("background") {
+            let Some(bg) = bg_id(output) else {
                 continue;
-            }
+            };
             // Claude's notifications carry the task id in `metadata.taskId` (the call id is a
             // fresh uuid); older shapes put it in the call id.
-            let note = bg_id(output).and_then(|id| {
+            let note = Some(bg).and_then(|id| {
                 notes
                     .iter()
                     .find(|(n, c)| {
@@ -538,6 +559,32 @@ pub mod model {
             out.push(it);
         }
         out
+    }
+
+    /// The status a tool call row shows. `raw` is the timeline's, `sub` the live subagent it
+    /// spawned (if any), `turn_live` whether the agent that owns the timeline is still working
+    /// (`None` when unknown).
+    ///
+    /// A call can be left `running` in the timeline for good: Claude never sends a settle for a
+    /// Task call once its subagent finishes, and an interrupted or crashed turn strands whatever
+    /// was in flight. The subagent track settles the first; once the owning agent stops working,
+    /// any call still `running` is over (shown `canceled`), unless the subagent it spawned is
+    /// itself still running (a background subagent outlives the turn).
+    pub fn tool_status(raw: &str, sub: Option<Status>, turn_live: Option<bool>) -> &str {
+        if raw != "running" {
+            return raw;
+        }
+        match sub {
+            Some(Status::Done) => return "completed",
+            Some(Status::Failed) => return "failed",
+            Some(Status::Running | Status::Attention) => return raw,
+            _ => {}
+        }
+        if turn_live == Some(false) {
+            "canceled"
+        } else {
+            raw
+        }
     }
 
     // ---- merge and roll-up --------------------------------------------------------------------
@@ -800,6 +847,15 @@ impl SubWork {
             now,
             epoch: RwSignal::new(0),
         };
+        let reopened = app.ui.reopened;
+        let detail = this.detail;
+        Effect::new(move |prev: Option<u64>| {
+            let n = reopened.get();
+            if prev.is_some_and(|p| p != n) {
+                detail.set(None);
+            }
+            n
+        });
         // One clock for every ticking label; it only moves while something runs.
         if let Ok(h) = set_interval_with_handle(
             move || {
@@ -1475,7 +1531,7 @@ pub fn SubWorkDetail(
 }
 
 /// A subagent's own timeline, loaded on open (and again after a reconnect), kept live by the
-/// subagent update stream, and pinned to the bottom while it grows unless scrolled up.
+/// subagent update stream, and following the end while it grows; scrolled up, the view holds still (`scroll_lock`).
 #[component]
 fn Activity(
     host: String,
@@ -1485,10 +1541,10 @@ fn Activity(
     running: Signal<bool>,
     work: SubWork,
 ) -> impl IntoView {
-    use wasm_bindgen::closure::Closure;
-    use wasm_bindgen::JsCast;
     let app = crate::state::get();
     let tl = sub_timeline(&host, &parent, &sub);
+    // This log's calls belong to the subagent, not the parent: settle them on its status.
+    provide_context(TurnLive(Signal::derive(move || Some(running.get()))));
     {
         let tl = tl.clone();
         Effect::new(move |_| {
@@ -1536,37 +1592,18 @@ fn Activity(
             });
         });
     }
-    // Bottom anchor: follow new rows while within reach of the end.
-    let scroller = NodeRef::<leptos::html::Div>::new();
-    let pinned = StoredValue::new(true);
-    let observer = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
-    Effect::new(move |_| {
-        let Some(el) = scroller.get() else { return };
-        let Some(body) = el.first_element_child() else {
-            return;
-        };
-        let el2 = el.clone();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if pinned.try_get_value().unwrap_or(false) {
-                el2.set_scroll_top(el2.scroll_height());
-            }
+    // The main thread's follow/lock: pinned near the end, held in place when scrolled up.
+    let lock = super::scroll_lock::ScrollLock::new();
+    let scroller = lock.scroller;
+    let on_scroll = move |_| lock.on_scroll();
+    {
+        let tick = tl.tick.clone();
+        Effect::new(move |_| {
+            tick.track();
+            running.track();
+            lock.settle();
         });
-        if let Ok(ro) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-            ro.observe(&body);
-            observer.set_value(Some((ro, cb)));
-        }
-    });
-    on_cleanup(move || {
-        if let Some((ro, _)) = observer.try_update_value(Option::take).flatten() {
-            ro.disconnect();
-        }
-    });
-    let on_scroll = move |_| {
-        if let Some(el) = scroller.get_untracked() {
-            let gap = el.scroll_height() - el.scroll_top() - el.client_height();
-            pinned.set_value(gap <= 48);
-        }
-    };
+    }
     let rows = tl.rows.clone();
     let rows2 = tl.rows.clone();
     let loaded = tl.loaded.clone();
@@ -1750,6 +1787,68 @@ mod tests {
         let settled = from_timeline("p", &rows(true), t0);
         assert_eq!(settled[0].status, Status::Failed);
         assert_eq!(time_text(&settled[0], 0.0), "10s");
+    }
+
+    #[test]
+    fn ordinary_output_mentioning_background_is_not_a_background_task() {
+        assert_eq!(
+            bg_id("Command running in background with ID: b8ptp1nge. Output is being written to: /tmp/x"),
+            Some("b8ptp1nge")
+        );
+        assert_eq!(
+            bg_id("Running in the background with id abcd-12"),
+            Some("abcd-12")
+        );
+        // The reported case: a finished `git show --stat` whose output mentions both words.
+        assert_eq!(
+            bg_id("commit 1a2b3c\n    fix(bg): background shells keep their id\n id: 4f9e2c1d\n"),
+            None
+        );
+        assert_eq!(
+            bg_id("Command did not complete within its 120s timeout and was moved to the background (ID: bfu7ge3m8). Output is being written to: /tmp/x"),
+            Some("bfu7ge3m8")
+        );
+        assert_eq!(bg_id("ID: abcdef runs in background"), None);
+        let long = format!(
+            "{}Command running in background with ID: b8ptp1nge",
+            "x".repeat(1600)
+        );
+        assert_eq!(bg_id(&long), None);
+        let git = json!({ "type": "tool_call", "callId": "c9", "status": "completed",
+            "detail": { "type": "shell", "command": "git show --stat HEAD",
+                "output": "commit 1a2b3c\n    Background tasks: settle by task id: 9f8e7d6c\n" } });
+        let rows = [TimelineSrc {
+            timestamp: Some("2026-01-01T00:00:00Z"),
+            item: &git,
+        }];
+        assert!(from_timeline("p", &rows, iso_ms("2026-01-01T00:00:01Z").unwrap()).is_empty());
+    }
+
+    #[test]
+    fn tool_status_settles_when_the_turn_ends() {
+        // Settled calls keep their status.
+        assert_eq!(tool_status("completed", None, Some(true)), "completed");
+        assert_eq!(tool_status("failed", None, Some(false)), "failed");
+        // Running while the agent works, or when nobody knows.
+        assert_eq!(tool_status("running", None, Some(true)), "running");
+        assert_eq!(tool_status("running", None, None), "running");
+        // Stranded once the agent is idle.
+        assert_eq!(tool_status("running", None, Some(false)), "canceled");
+        // The subagent track wins either way.
+        assert_eq!(
+            tool_status("running", Some(Status::Done), Some(true)),
+            "completed"
+        );
+        assert_eq!(tool_status("running", Some(Status::Failed), None), "failed");
+        // A background subagent still running outlives the turn.
+        assert_eq!(
+            tool_status("running", Some(Status::Running), Some(false)),
+            "running"
+        );
+        assert_eq!(
+            tool_status("running", Some(Status::Idle), Some(false)),
+            "canceled"
+        );
     }
 
     #[test]

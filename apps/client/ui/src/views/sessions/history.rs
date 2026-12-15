@@ -76,7 +76,7 @@ pub fn HistoryList() -> impl IntoView {
     };
     view! {
         <div class="history">
-            <div class="slist-filter cut" style="--c:5px">
+            <div class="slist-filter cut">
                 <input
                     class="slist-filter-in"
                     placeholder="Search history"

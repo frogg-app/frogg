@@ -1,9 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Background grace (KeepAliveService.kt): host connections outlive a quick app switch. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Agent notifications: with them on, the same service keeps hosts connected for as long as
+         they are (type remoteMessaging on Android 14+, which has no daily budget). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Composer dictation: getUserMedia; wry's RustWebChromeClient asks at runtime. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- APK self-updater (UpdaterPlugin.kt): hand the verified update to the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Scan to pair (#125, barcode-scanner plugin): asked for at scan time. A camera is optional so
+         devices without one (TVs, some Chromebooks) can still install and pair by link or picture. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" tools:replace="android:required" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -39,7 +55,8 @@
                 <action android:name="org.chromium.arc.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="frogg-next-rs" />
+                <data android:scheme="frogg" />
+                <data android:scheme="frogg-next" />
                 
                 
                 
@@ -48,6 +65,12 @@
             </intent-filter>
             <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
+
+        <service
+          android:name=".KeepAliveService"
+          android:exported="false"
+          android:foregroundServiceType="dataSync|remoteMessaging"
+          android:stopWithTask="true" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

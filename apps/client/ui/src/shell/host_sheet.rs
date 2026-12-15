@@ -1,11 +1,14 @@
 //! Add / switch host (ui-next `hosts/AddHost.tsx` and the host switcher): the saved hosts with
-//! their link state, and a form to add one by direct address and password, or by pairing code /
-//! link (ui-next `PairSheet`): parse, verify the daemon's key, redeem, save, connect.
+//! their link state, and the add-host chooser (views/panels/hosts/deploy.rs):
+//! - Address: connect only, no authorization. A daemon that wants a registered device then asks
+//!   for a pairing code on the host's page ("Authorize with pairing code").
+//! - Pairing link (ui-next `PairSheet`): parse, verify the daemon's key, redeem, save, connect.
+//! - Deploy to host (desktop): the wizard in views/panels/hosts/deploy.rs.
 
 use leptos::prelude::*;
 
 use super::toast::{Toast, ToastKind};
-use crate::components::{Button, ButtonKind, Field, Ico, Icon, Seg, Sheet, TextInput};
+use crate::components::{Button, ButtonKind, Field, Ico, Icon, Sheet, TextInput};
 use crate::state::hosts::{parse_host_address, Host};
 use crate::state::pairing::{self, Verify};
 use crate::state::Conn;
@@ -18,7 +21,7 @@ pub fn HostSheet() -> impl IntoView {
     let close = Callback::new(move |_| open.set(false));
     view! {
         <Sheet open=open on_close=close title="Hosts".to_string() width=520.0>
-            <HostList />
+            {move || (!crate::state::fleet::on()).then(|| view! { <HostList /> })}
             <AddHost />
         </Sheet>
     }
@@ -40,7 +43,7 @@ fn HostList() -> impl IntoView {
                     let link = Memo::new(move |_| app.conn.link(&id));
                     let active = Memo::new(move |_| app.hosts.active_id.get().as_deref() == Some(id_on.as_str()));
                     view! {
-                        <div class="host-row cut" class:on=move || active.get() style="--c:8px">
+                        <div class="host-row cut" class:on=move || active.get()>
                             <button
                                 class="host-main"
                                 on:click=move |_| {
@@ -88,14 +91,19 @@ fn HostList() -> impl IntoView {
 #[component]
 fn AddHost() -> impl IntoView {
     let app = crate::state::get();
-    let method = RwSignal::new("direct".to_owned());
+    // "" is the chooser; "direct" and "pair" are its forms.
+    let method = RwSignal::new(String::new());
     let address = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     // A pairing link arriving (deep link, launch) opens the pairing form.
     Effect::new(move |_| {
         if app.ui.pair_link.get().is_some() {
             method.set("pair".into());
+        }
+    });
+    Effect::new(move |_| {
+        if !app.ui.host_sheet_open.get() && app.ui.pair_link.get_untracked().is_none() {
+            method.set(String::new());
         }
     });
     let submit = Callback::new(move |_| {
@@ -104,54 +112,45 @@ fn AddHost() -> impl IntoView {
             return;
         };
         error.set(None);
-        let mut host = Host::new(name, endpoint);
-        let pw = password.get_untracked();
-        if !pw.is_empty() {
-            host.password = Some(pw);
-        }
-        let host = app.hosts.upsert(host);
+        let host = app.hosts.upsert(Host::new(name, endpoint));
         app.conn.activate(&host.id);
         address.set(String::new());
-        password.set(String::new());
         app.ui.host_sheet_open.set(false);
         app.toasts.push(
             Toast::new(ToastKind::Info, format!("Connecting to {}", host.name))
                 .detail(host.endpoint),
         );
     });
+    let back = Callback::new(move |_| {
+        app.ui.pair_link.set(None);
+        method.set(String::new());
+    });
     view! {
         <div class="add-host">
             <span class="t-label">"Add a host"</span>
-            <Seg
-                options=vec![("direct".into(), "Address".into()), ("pair".into(), "Pair with code".into())]
-                value=method
-                on_change=Callback::new(move |v| method.set(v))
-            />
-            <Show
-                when=move || method.get() == "direct"
-                fallback=|| view! { <PairForm /> }
-            >
-                <div class="add-form">
-                    <Field label="Address" error=Signal::derive(move || error.get())>
-                        <TextInput value=address placeholder="192.168.1.20:6767" mono=true autofocus=true on_enter=submit />
-                    </Field>
-                    <Field label="Password" hint=Signal::derive(|| Some("Only if the daemon asks for one".to_string()))>
-                        <TextInput value=password placeholder="optional" password=true mono=true on_enter=submit />
-                    </Field>
-                    <div class="add-actions">
-                        <Button label="Connect" kind=ButtonKind::Primary icon=Ico::Plus on_press=submit />
+            {move || match method.get().as_str() {
+                "direct" => view! {
+                    <div class="add-form">
+                        <Field label="Address" error=Signal::derive(move || error.get()) hint=Signal::derive(|| Some("Connects only. If the daemon wants this app authorized, its page asks for a pairing code.".to_string()))>
+                            <TextInput value=address placeholder="192.168.1.20:6767" mono=true autofocus=true on_enter=submit />
+                        </Field>
+                        <div class="add-actions">
+                            <Button label="Back" icon=Ico::ArrowLeft on_press=back />
+                            <Button label="Connect" kind=ButtonKind::Primary icon=Ico::Plus on_press=submit />
+                        </div>
                     </div>
-                </div>
-            </Show>
+                }.into_any(),
+                "pair" => view! { <PairForm back=back /> }.into_any(),
+                _ => view! { <crate::views::panels::hosts::deploy::Chooser method=method /> }.into_any(),
+            }}
         </div>
     }
 }
 
 #[component]
-fn PairForm() -> impl IntoView {
+fn PairForm(back: Callback<()>) -> impl IntoView {
     let app = crate::state::get();
     let input = RwSignal::new(app.ui.pair_link.get_untracked().unwrap_or_default());
-    let address = RwSignal::new(crate::state::connection::known_endpoint().unwrap_or_default());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let verify = RwSignal::new(None::<Verify>);
@@ -160,9 +159,18 @@ fn PairForm() -> impl IntoView {
             input.set(link);
         }
     });
+    // Links only: a bare pairing code authorizes a host that is already added (its page asks).
+    let parsed = Memo::new(move |_| pairing::parse(&input.get(), None, false));
+    let is_code = move || {
+        matches!(
+            parsed.get(),
+            Some(frogg_client_core::pairing::PairTarget::Code { .. })
+        )
+    };
     let target = Memo::new(move |_| {
-        let addr = address.get();
-        pairing::parse(&input.get(), Some(addr.as_str()), false)
+        parsed
+            .get()
+            .filter(|t| !matches!(t, frogg_client_core::pairing::PairTarget::Code { .. }))
     });
     // Check the daemon's key whenever the target changes; a stale answer is dropped.
     Effect::new(move |_| {
@@ -180,9 +188,11 @@ fn PairForm() -> impl IntoView {
     });
     let run = move |as_owner: bool| {
         let Some(t) = target.get_untracked() else {
-            error.set(Some(
-                "Paste a pairing link or enter the 8-character code".into(),
-            ));
+            error.set(Some(if is_code() {
+                "That's a pairing code. Add the host by address first; its page then asks for the code.".into()
+            } else {
+                "Paste a pairing link".into()
+            }));
             return;
         };
         let verified = match verify.get_untracked() {
@@ -230,22 +240,20 @@ fn PairForm() -> impl IntoView {
             .and_then(|iso| countdown(&iso, now.get()))
             .is_some_and(|e| e == "expired")
     };
-    let needs_address = move || {
-        matches!(
-            target.get(),
-            Some(frogg_client_core::pairing::PairTarget::Code { .. })
-        ) || target.get().is_none()
-    };
     view! {
         <div class="add-form">
-            <Field label="Code or link" error=Signal::derive(move || error.get())>
-                <TextInput value=input placeholder="ABCD-1234 or frogg://pair…" mono=true autofocus=true on_enter=Callback::new(move |_| run(false)) />
+            <Field
+                label="Pairing link"
+                error=Signal::derive(move || error.get())
+                hint=Signal::derive(move || Some(if is_code() {
+                    "That's a pairing code: add the host by address, then authorize it with the code".to_string()
+                } else {
+                    "Adds the host and authorizes this app in one step".to_string()
+                }))
+            >
+                <TextInput value=input placeholder="frogg-next://pair…" mono=true autofocus=true on_enter=Callback::new(move |_| run(false)) />
             </Field>
-            <Show when=needs_address>
-                <Field label="Address" hint=Signal::derive(|| Some("Where the daemon listens; codes need it".to_string()))>
-                    <TextInput value=address placeholder="192.168.1.20:6767" mono=true on_enter=Callback::new(move |_| run(false)) />
-                </Field>
-            </Show>
+            <ScanRow input=input error=error />
             // ui-next `PairConfirm`: the confirm step every pairing route ends in.
             {move || {
                 let raw = input.get();
@@ -326,17 +334,107 @@ fn PairForm() -> impl IntoView {
                 }
             })}
             <div class="add-actions">
+                <Button label="Back" icon=Ico::ArrowLeft on_press=back />
                 <Show when=move || details().is_some_and(|d| d.can_claim)>
                     <Button label="Claim as owner" disabled=Signal::derive(move || busy.get() || matches!(verify.get(), Some(Verify::Refused(_)))) on_press=Callback::new(move |_| run(true)) />
                 </Show>
                 <Button
-                    label=Signal::derive(move || if busy.get() { "Pairing…".to_string() } else { "Pair".to_string() })
+                    label=Signal::derive(move || if busy.get() { "Adding…".to_string() } else { "Add and authorize".to_string() })
                     kind=ButtonKind::Primary
                     icon=Ico::Link2
                     disabled=Signal::derive(move || busy.get() || expired() || matches!(verify.get(), Some(Verify::Refused(_))))
                     on_press=Callback::new(move |_| run(false))
                 />
             </div>
+        </div>
+    }
+}
+
+/// Scan to pair (#125): the camera on Android, a picture of the QR code or the clipboard
+/// elsewhere. A scanned link is validated, then fills "Code or link" and runs the usual confirm.
+#[component]
+fn ScanRow(input: RwSignal<String>, error: RwSignal<Option<String>>) -> impl IntoView {
+    use crate::native::scan;
+    let busy = RwSignal::new(false);
+    let denied = RwSignal::new(false);
+    let take = move |content: String| match scan::pairing_from_scan(&content) {
+        Ok(link) => {
+            error.set(None);
+            input.set(link);
+        }
+        Err(m) => error.set(Some(m.into())),
+    };
+    let camera = Callback::new(move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        denied.set(false);
+        spawn_local(async move {
+            let r = scan::scan_camera().await;
+            busy.set(false);
+            match r {
+                Ok(c) => take(c),
+                Err(scan::ScanError::Cancelled) => {}
+                Err(e) => {
+                    denied.set(e == scan::ScanError::Denied);
+                    error.set(Some(e.text()));
+                }
+            }
+        });
+    });
+    let picture = Callback::new(move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let picked = crate::native::pick_files(false).await;
+            let file = match picked {
+                Ok(mut f) if !f.is_empty() => f.remove(0),
+                Ok(_) => {
+                    busy.set(false);
+                    return;
+                }
+                Err(e) => {
+                    busy.set(false);
+                    error.set(Some(format!("Couldn't open the picture: {e}")));
+                    return;
+                }
+            };
+            let r = scan::decode_image(&file.bytes, &file.mime).await;
+            busy.set(false);
+            match r {
+                Ok(Some(c)) => take(c),
+                Ok(None) => error.set(Some("No QR code found in that picture.".into())),
+                Err(e) => error.set(Some(format!("Couldn't read the picture: {e}"))),
+            }
+        });
+    });
+    let paste = Callback::new(move |_| {
+        spawn_local(async move {
+            match crate::native::clipboard_read().await {
+                Ok(t) if !t.trim().is_empty() => {
+                    error.set(None);
+                    input.set(t.trim().to_owned());
+                }
+                Ok(_) => error.set(Some("The clipboard is empty.".into())),
+                Err(_) => error.set(Some(
+                    "Couldn't read the clipboard; paste into the field instead.".into(),
+                )),
+            }
+        });
+    });
+    view! {
+        <div class="add-actions pair-scan">
+            {scan::camera_available().then(|| view! {
+                <Button label="Scan QR" kind=ButtonKind::Primary icon=Ico::QrCode disabled=Signal::derive(move || busy.get()) on_press=camera />
+            })}
+            <Button label="QR from picture" icon=Ico::Image disabled=Signal::derive(move || busy.get()) on_press=picture />
+            <Button label="Paste" on_press=paste />
+            <Show when=move || denied.get()>
+                <Button label="Open settings" on_press=Callback::new(move |_| spawn_local(scan::open_app_settings())) />
+            </Show>
         </div>
     }
 }

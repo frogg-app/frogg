@@ -492,7 +492,18 @@ export interface PluginSpeechAvailability {
   tts: boolean;
 }
 
-export interface PluginTranscribeInput {
+export type PluginTranscribeInput = PluginTranscribePcmInput | PluginTranscribeEncodedInput;
+
+export interface PluginTranscribeEncodedInput {
+  /** Encoded audio file, base64. The host decodes it (e.g. a Discord OGG/Opus voice note). */
+  audio: string;
+  /** `audio/ogg` / `audio/opus` (Ogg-contained Opus) or `audio/wav` (PCM16). */
+  mimeType: string;
+  /** BCP 47 hint; defaults to the host's configured language. */
+  language?: string;
+}
+
+export interface PluginTranscribePcmInput {
   /** Mono PCM16 little-endian samples, base64. */
   pcm16: string;
   /** Sample rate of `pcm16`; the host resamples to whatever its backend needs. */

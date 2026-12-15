@@ -35,7 +35,7 @@ pub fn parse(input: &str, endpoint: Option<&str>, tls: bool) -> Option<PairTarge
 }
 
 fn device_label() -> String {
-    format!("Frogg Next RS on {:?}", crate::native::platform())
+    format!("Frogg Next on {:?}", crate::native::platform())
 }
 
 // ---- fetch ------------------------------------------------------------------------------------

@@ -177,7 +177,7 @@ pub fn Rail() -> impl IntoView {
             <div class="ri-wrap" data-tool=id.id()>
                 <button
                     class="ri-press"
-                    aria-label=t.label
+                    aria-label=move || super::tools::name(id)
                     aria-selected=move || on.get().to_string()
                     on:click=move |_| pick(id)
                     on:pointerenter=move |_| ctl.item_hover(id)
@@ -193,8 +193,12 @@ pub fn Rail() -> impl IntoView {
                         <span class="ri-icon">
                             <Icon ico=t.icon size=18.0 />
                             {move || badge(&app, id).map(|n| view! { <span class="badge">{n}</span> })}
+                            {move || archive_tick(&app, id).then(|| view! { <span class="ri-tick"></span> })}
                         </span>
-                        <span class="ri-label" class:shown=move || open.get()>{t.label}</span>
+                        <span class="ri-label" class:shown=move || open.get()>
+                            {move || super::tools::name(id)}
+                            {move || archive_fig(&app, id).map(|f| view! { <span class="t-mono ri-fig">{f}</span> })}
+                        </span>
                     </div>
                 </button>
             </div>
@@ -239,7 +243,7 @@ pub fn Rail() -> impl IntoView {
                 {group(2)}
                 <button
                     class="ri-press rail-pin"
-                    aria-label=move || if pinned.get() { "Collapse rail" } else { "Keep rail open" }
+                    aria-label=move || crate::i18n::t(if pinned.get() { "rail.collapse" } else { "rail.keep_open" })
                     on:click=toggle_pin
                 >
                     <span class="ri-icon">
@@ -249,10 +253,33 @@ pub fn Rail() -> impl IntoView {
                         />
                     </span>
                     <span class="rail-pin-t" class:shown=move || open.get()>
-                        {move || if pinned.get() { "Collapse rail" } else { "Keep rail open" }}
+                        {move || crate::i18n::t(if pinned.get() { "rail.collapse" } else { "rail.keep_open" })}
                     </span>
                 </button>
             </div>
         </div>
     }
+}
+
+/// D10: the Archive item's quiet corner tick when sessions are eligible for deletion or more
+/// than 10 GB is reclaimable. Off when `railBadge = none`.
+fn archive_tick(app: &crate::state::AppState, id: crate::state::Tool) -> bool {
+    if id != crate::state::Tool::Archive || app.prefs.text("railBadge") == "none" {
+        return false;
+    }
+    let a = crate::state::archive::store();
+    a.any_eligible() || a.reclaimable() > crate::state::archive::TICK_BYTES
+}
+
+/// The open rail's reclaimable figure beside "Archive".
+fn archive_fig(app: &crate::state::AppState, id: crate::state::Tool) -> Option<String> {
+    if id != crate::state::Tool::Archive || app.prefs.text("railBadge") == "none" {
+        return None;
+    }
+    let n = crate::state::archive::store().reclaimable();
+    (n > 0.0).then(|| {
+        crate::state::config::fmt_bytes(n)
+            .replace("GiB", "GB")
+            .replace("MiB", "MB")
+    })
 }

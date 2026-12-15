@@ -14,6 +14,7 @@ wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = [
   "Storage",
   "Window",
+  "Selection",
   "Location",
   "Navigator",
   "MediaQueryList",
@@ -36,6 +37,10 @@ futures.workspace = true
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
 serde_json.workspace = true
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+flate2 = "1"
+sha2 = "0.10"
+base64 = "0.22"
 
 # native/ (the Tauri bridge and its web fallbacks). A separate table so other streams' feature
 # edits to the main web-sys line never conflict; features unify.
@@ -103,7 +108,46 @@ web-sys = { version = "0.3", features = ["ResizeObserver"] }
 # views/panels/hosts (pairing QR). Own table so dependency edits never conflict.
 [target.'cfg(not(target_os = "solaris"))'.dependencies]
 qrcodegen = "1.8"
+# Scan-to-pair (native/scan.rs): QR decoding of an uploaded picture, decoded via a canvas.
+rqrr = "0.10"
+web-sys = { version = "0.3", features = [
+  "Blob",
+  "BlobPropertyBag",
+  "ImageBitmap",
+  "HtmlCanvasElement",
+  "CanvasRenderingContext2d",
+  "ImageData",
+] }
 
 # views/chat reveal (streamed text spans). Own table so feature edits never conflict; features unify.
 [target.'cfg(not(target_os = "redox"))'.dependencies]
 web-sys = { version = "0.3", features = ["Node", "Text", "CharacterData", "Performance"] }
+
+# native/mic (composer dictation). Own table so feature edits never conflict; features unify.
+[target.'cfg(not(target_os = "fuchsia"))'.dependencies]
+web-sys = { version = "0.3", features = [
+  "MediaDevices",
+  "MediaStream",
+  "MediaStreamConstraints",
+  "MediaStreamTrack",
+  "AudioContext",
+  "BaseAudioContext",
+  "AudioNode",
+  "AudioBuffer",
+  "AudioDestinationNode",
+  "AudioProcessingEvent",
+  "MediaStreamAudioSourceNode",
+  "ScriptProcessorNode",
+] }
+
+# plugins/ (client plugin runtime, #184): sandbox iframes, their ports, audio playback.
+# Own table so feature edits never conflict; features unify.
+[target.'cfg(not(target_os = "vxworks"))'.dependencies]
+web-sys = { version = "0.3", features = [
+  "HtmlIFrameElement",
+  "MessageChannel",
+  "MessagePort",
+  "HtmlAudioElement",
+  "HtmlMediaElement",
+  "console",
+] }

@@ -1,18 +1,35 @@
 //! Reactive stores the whole app reads. `init()` builds them once in the root component; after
 //! that `state::get()` (or `use_context::<AppState>()`) hands out the same `Copy` handle.
 
+pub mod accounts;
 pub mod agents;
+pub mod archive;
+pub mod background;
 pub mod checkout;
 pub mod ci;
+pub mod ci_float;
 pub mod config;
 pub mod connection;
+pub mod devserver;
+pub mod dictation;
+pub mod disk;
+pub mod disk_clean;
+pub mod disk_job;
+pub mod disk_mock;
 pub mod files;
+pub mod fleet;
 pub mod hosts;
 pub mod hostview;
 pub mod kbd;
+pub mod keymap;
 pub mod look;
+pub mod merge_offer;
+pub mod modes;
+pub mod nav_history;
+pub mod notify;
 pub mod onboarding;
 pub mod pairing;
+pub mod plugin_contrib;
 pub mod prefs;
 pub mod projects;
 pub mod scm;
@@ -24,6 +41,7 @@ pub mod terminals;
 pub mod timeline;
 pub mod ui;
 pub mod usage;
+pub mod usage_meter;
 
 use std::cell::Cell;
 
@@ -98,10 +116,27 @@ pub fn init() -> AppState {
     signin::init();
     look::init();
     crate::views::panels::plugins::init_plugin_themes();
+    // Client plugins installed on this device (#184) start with the app.
+    crate::plugins::runtime::load();
     app
 }
 
 /// The app's stores. Panics before `init()`.
 pub fn get() -> AppState {
     APP.with(|a| a.get()).expect("state::init() runs first")
+}
+
+/// A root owner for state that lives as long as the app (callers `forget` it). Unlike
+/// `Owner::new_root`, it leaves the current owner as it was: `new_root` makes itself current, so a
+/// store first read mid-render would otherwise move the rest of that component (its contexts and
+/// children) onto the detached root, and `use_context` below it finds nothing.
+pub fn app_root() -> leptos::prelude::Owner {
+    use leptos::prelude::Owner;
+    let prev = Owner::current();
+    let root = Owner::new_root(None);
+    // With no owner before (startup), leaving the root current is harmless.
+    if let Some(p) = prev {
+        p.set();
+    }
+    root
 }

@@ -12,6 +12,8 @@
   "bracketSameLine": false,
   "bracketSpacing": true,
   "ignorePatterns": [
+    ".claude/skills/feedback-loop/scripts/**",
+    ".claude/skills/feedback-loop/page/**",
     "*.lock",
     "website/**",
     "**/*.gen.ts",

@@ -1,10 +1,13 @@
 //! Command line. Without arguments the binary is the standalone front (env-configured, see
 //! `config`). `--supervise` makes it the daemon: it supervises the Node worker in place of
-//! `packages/server/scripts/supervisor-entrypoint.ts`, which is how the CLI starts it when
-//! `FROGG_RS_FRONT=1`:
+//! `packages/server/scripts/supervisor-entrypoint.ts`. It is the default daemon on the Frogg
+//! Next line (`<PREFIX>_RS_FRONT=0` opts out):
 //!
 //!   frogg-daemond --supervise --node <node> [--node-arg <arg>]... --worker <daemon-worker.js>
 //!                 [-- <worker args>...]
+//!
+//! Inside a daemon bundle `--node` and `--worker` default to the bundled runtime and worker,
+//! so a service unit can run `<bundle>/bin/frogg-daemond --supervise` with no Node CLI around it.
 
 use std::path::PathBuf;
 
@@ -54,20 +57,77 @@ impl Cli {
             }
             return Ok(Self { supervise: None });
         }
+        // A bare `--supervise` (how a service unit starts a daemon bundle) takes the bundled
+        // Node runtime and worker next to this binary.
+        let bundle = if node.is_none() || worker.is_none() {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| bundle_layout(&exe, cfg!(windows)))
+        } else {
+            None
+        };
+        if node.is_none() && node_args.is_empty() && bundle.is_some() {
+            // The bundle launcher passes the same flag.
+            node_args.push("--disable-warning=DEP0040".into());
+        }
+        let (bundle_node, bundle_worker) = bundle.unzip();
         Ok(Self {
             supervise: Some(SuperviseArgs {
-                node: node.ok_or_else(|| anyhow::anyhow!("--supervise needs --node"))?,
+                node: node.or(bundle_node).ok_or_else(|| {
+                    anyhow::anyhow!("--supervise needs --node outside a daemon bundle")
+                })?,
                 node_args,
-                worker: worker.ok_or_else(|| anyhow::anyhow!("--supervise needs --worker"))?,
+                worker: worker.or(bundle_worker).ok_or_else(|| {
+                    anyhow::anyhow!("--supervise needs --worker outside a daemon bundle")
+                })?,
                 worker_args,
             }),
         })
     }
 }
 
+/// The daemon bundle around `<root>/bin/frogg-daemond` (see `scripts/release/build-daemon-bundle.mjs`):
+/// `<root>/node/bin/node` (`<root>/node/node.exe` on Windows) and the built worker under
+/// `<root>/daemon/packages/server`. `None` unless both exist.
+pub fn bundle_layout(exe: &std::path::Path, windows: bool) -> Option<(PathBuf, PathBuf)> {
+    let root = exe.parent()?.parent()?;
+    let node = if windows {
+        root.join("node").join("node.exe")
+    } else {
+        root.join("node").join("bin").join("node")
+    };
+    let worker = root
+        .join("daemon/packages/server/dist/server/server")
+        .join("daemon-worker.js");
+    (node.is_file() && worker.is_file()).then_some((node, worker))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_bundled_runtime_and_worker() {
+        let root = std::env::temp_dir().join(format!("frogg-bundle-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = root.join("bin/frogg-daemond");
+        assert!(bundle_layout(&exe, false).is_none());
+        let worker = root.join("daemon/packages/server/dist/server/server/daemon-worker.js");
+        std::fs::create_dir_all(worker.parent().unwrap()).unwrap();
+        std::fs::write(&worker, "").unwrap();
+        std::fs::create_dir_all(root.join("node/bin")).unwrap();
+        std::fs::write(root.join("node/bin/node"), "").unwrap();
+        std::fs::write(root.join("node/node.exe"), "").unwrap();
+        assert_eq!(
+            bundle_layout(&exe, false),
+            Some((root.join("node/bin/node"), worker.clone()))
+        );
+        assert_eq!(
+            bundle_layout(&exe, true),
+            Some((root.join("node").join("node.exe"), worker))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn parse(args: &[&str]) -> anyhow::Result<Cli> {
         Cli::parse(args.iter().map(|a| a.to_string()))

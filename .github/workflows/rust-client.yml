@@ -1,50 +1,67 @@
 name: Rust client
 
-# apps/client, the Rust Frogg Next client "Frogg Next RS" (docs/plans/rust-client.md).
+# apps/client, Frogg Next: the Rust client (docs/plans/rust-client.md,
+# docs/plans/rust-switch-ci-contract.md).
+#
+# frogg-next.yml calls this on every frogg-next push and pull request (it is the one entry
+# workflow for that branch), with `version` on pushes so the bundles carry the version the cut
+# will give them and the Release workflow can attach them as they are.
 #
 # - check: the UI compiles for wasm32 and the core, render and UI tests pass.
-# - smoke: the built UI, driven in headless Chromium against a mock-provider dev daemon
-#   (apps/client/e2e/smoke.mts). Bundles wait on it, so a UI that panics never ships.
+# - ui: the release WASM bundle (`trunk build --release`), built once. It is the same for every
+#   platform, so the bundle jobs skip Tauri's beforeBuildCommand and package this one.
+# - smoke: that bundle, driven in headless Chromium against a mock-provider dev daemon
+#   (apps/client/e2e/smoke.mts). Bundles build alongside it; the release waits on it, so a UI
+#   that panics never ships.
 # - desktop: Tauri bundles for linux-x64 (deb, AppImage), windows-x64 (nsis) and macos-arm64
-#   (dmg, ad-hoc signed). With FROGG_NEXT_RS_UPDATER_KEY set, the updater artifacts (signed
+#   (dmg, ad-hoc signed). With TAURI_SIGNING_PRIVATE_KEY set, the updater artifacts (signed
 #   AppImage, nsis exe and .app.tar.gz, each with a .sig) are produced too.
 # - android: a universal-ABI release APK, signed with Frogg Next's keystore (or the classic app's)
 #   when the secrets are present, else with the debug key.
 # Every bundle is uploaded as a workflow artifact named frogg-next-rs-<platform>.
 # - release: only when the Release workflow calls this with `release-tag` (every `-next.N` tag).
-#   Attaches Frogg-Next-RS-<version>-<platform>-<arch>.<ext>, their .sig files, one
-#   Frogg-Next-RS-<version>-SHA256SUMS and, when signed, frogg-next-rs-latest.json (Tauri's static
-#   updater feed, scripts/release/rust-client-assets.mjs) to that tag's GitHub release. Without
-#   FROGG_NEXT_RS_UPDATER_KEY everything but the feed and signatures still ships.
+#   Attaches Frogg-Next-<version>-<platform>-<arch>.<ext>, their .sig files, one
+#   Frogg-Next-<version>-SHA256SUMS, the electron-updater feeds frogg-next-latest{,-linux,-mac}.yml
+#   (they move Electron Frogg Next installs onto this build) and, when signed, frogg-next-latest.json
+#   (Tauri's static updater feed), all from scripts/release/rust-client-assets.mjs, to that tag's
+#   GitHub release. Without TAURI_SIGNING_PRIVATE_KEY everything but the Tauri feed and
+#   signatures still ships. With `ci-run`
+#   (a frogg-next.yml run the Release workflow vetted with scripts/ci/resolve-ci-artifacts.mjs)
+#   nothing is built here: that run's bundles are attached.
 
 on:
-  push:
-    branches: [frogg-next]
-    paths:
-      - apps/client/**
-      - crates/**
-      - .github/workflows/rust-client.yml
   workflow_dispatch:
   workflow_call:
     inputs:
+      version:
+        description: "Version to stamp before building (stamp-version.mjs); empty keeps the tree's"
+        required: false
+        default: ""
+        type: string
       release-tag:
-        description: "Release tag to build and attach the assets to"
-        required: true
+        description: "Release tag to attach the assets to"
+        required: false
+        default: ""
         type: string
       clobber:
         description: "'true' when the calling run created the release and may overwrite its assets"
         required: false
         default: "false"
         type: string
+      ci-run:
+        description: "With release-tag: attach this frogg-next.yml run's bundles instead of building"
+        required: false
+        default: ""
+        type: string
     outputs:
       signed:
-        description: "'true' when frogg-next-rs-latest.json (and the .sig files) were uploaded"
+        description: "'true' when frogg-next-latest.json (and the .sig files) were uploaded"
         value: ${{ jobs.release.outputs.signed }}
     # All optional: without them the bundles ship unsigned for the updater and the APK debug-signed.
     secrets:
-      FROGG_NEXT_RS_UPDATER_KEY:
+      TAURI_SIGNING_PRIVATE_KEY:
         required: false
-      FROGG_NEXT_RS_UPDATER_KEY_PASSWORD:
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
         required: false
       FROGG_NEXT_ANDROID_KEYSTORE_BASE64:
         required: false
@@ -63,32 +80,48 @@ on:
       FROGG_ANDROID_KEY_PASSWORD:
         required: false
 
-# A release call runs inside the Release workflow's run and must never cancel or be cancelled by
-# a branch push build, so it gets its own group.
-concurrency:
-  group: rust-client-${{ inputs.release-tag || github.ref }}
-  cancel-in-progress: ${{ !inputs.release-tag }}
+# No concurrency group: the callers own it. A group here would be evaluated in the caller's
+# context and could cancel the Release workflow's call from a branch build, or the reverse.
 
+# Builds read only. The release job asks for contents: write and actions: read, so every caller
+# must grant those (a called workflow may not ask for more than its caller grants, even for a job
+# that will be skipped).
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Caches are written only by frogg-next pushes; pull requests and release runs read them. An
+  # entry a pull request writes is visible to that pull request alone, and the repository's cache
+  # budget (shared with main) is already full, so it would only evict entries that pay off.
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/frogg-next' && github.event_name == 'push' }}
+  # The checkout every job builds: the tag on a release call, else the caller's commit.
+  SOURCE: ${{ inputs.release-tag || github.sha }}
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    if: inputs.ci-run == ''
+    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '"xolotl"' || '"ubuntu-latest"') }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.release-tag || github.ref }}
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - id: target
+        uses: ./.github/actions/rust-target-dir
+        with:
+          workspace: apps/client
+          key: check
       - uses: Swatinem/rust-cache@v2
+        if: steps.target.outputs.persistent != 'true'
         with:
           workspaces: apps/client
           key: check
+          save-if: ${{ env.SAVE_CACHE }}
       - name: UI compiles for wasm32
         working-directory: apps/client
         run: cargo check -p frogg-ui --target wasm32-unknown-unknown
@@ -96,12 +129,59 @@ jobs:
         working-directory: apps/client
         run: cargo test -p frogg-client-core -p frogg-render -p frogg-ui
 
-  # Opens the real UI: builds the WASM bundle, starts a dev daemon (mock provider, scratch home)
-  # and walks pairing, a new session's streamed reply, reopening it, every settings page and
+  ui:
+    name: WASM bundle
+    if: inputs.ci-run == ''
+    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '"xolotl"' || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        if: inputs.version != ''
+        with:
+          node-version: "22"
+      - name: Stamp the release version
+        if: inputs.version != ''
+        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - id: target
+        uses: ./.github/actions/rust-target-dir
+        with:
+          workspace: apps/client
+          key: ui
+      - uses: Swatinem/rust-cache@v2
+        if: steps.target.outputs.persistent != 'true'
+        with:
+          workspaces: apps/client
+          key: ui
+          save-if: ${{ env.SAVE_CACHE }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      # Exactly what Tauri's beforeBuildCommand runs (src-tauri/tauri.conf.json).
+      - name: Build the UI
+        working-directory: apps/client/ui
+        run: trunk build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client-ui-dist
+          path: apps/client/ui/dist
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  # Opens the real UI: serves the release WASM bundle, starts a dev daemon (mock provider, scratch
+  # home) and walks pairing, a new session's streamed reply, reopening it, every settings page and
   # panel, then the phone layout. Any console error or WASM panic fails it (apps/client/e2e).
   smoke:
     name: Browser smoke
-    runs-on: ubuntu-latest
+    needs: ui
+    runs-on: ${{ fromJSON(vars.FROGG_LINUX_RUNNER == 'self-hosted' && github.event_name != 'pull_request' && '"xolotl"' || '"ubuntu-latest"') }}
     timeout-minutes: 30
     env:
       ONNXRUNTIME_NODE_INSTALL: skip
@@ -109,26 +189,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.release-tag || github.ref }}
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
         with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/client
-          key: smoke
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: trunk
+          name: client-ui-dist
+          path: apps/client/ui/dist
       - name: Install Playwright Chromium
         timeout-minutes: 10
         run: npx playwright install --with-deps chromium
       - name: Build the daemon's library dependencies
         run: npm run build:server-deps
-      - name: Build the UI
-        working-directory: apps/client/ui
-        run: trunk build
       - name: Smoke
         timeout-minutes: 5
         env:
@@ -142,7 +214,9 @@ jobs:
           if-no-files-found: ignore
 
   desktop:
-    needs: [check, smoke]
+    # frogg-next.yml's cut waits on "desktop linux-x64" by this name.
+    name: desktop ${{ matrix.platform }}
+    needs: [check, ui]
     strategy:
       fail-fast: false
       matrix:
@@ -151,16 +225,22 @@ jobs:
             os: ubuntu-22.04
             bundles: deb,appimage
           - platform: windows-x64
-            os: windows-latest
+            os: ${{ vars.FROGG_NEXT_WINDOWS_RUNNER == 'self-hosted' && 'paz-desktop' || 'windows-latest' }}
             bundles: nsis
           - platform: macos-arm64
             os: macos-latest
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.release-tag || github.ref }}
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Stamp the release version
+        if: inputs.version != ''
+        shell: bash
+        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -168,51 +248,72 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev patchelf xdg-utils
       - uses: dtolnay/rust-toolchain@stable
+      # A self-hosted runner (paz-desktop for windows-x64) keeps target/ on its own disk.
+      - id: target
+        uses: ./.github/actions/rust-target-dir
         with:
-          targets: wasm32-unknown-unknown
+          workspace: apps/client
+          key: desktop-${{ matrix.platform }}
       - uses: Swatinem/rust-cache@v2
+        if: steps.target.outputs.persistent != 'true'
         with:
           workspaces: apps/client
           key: ${{ matrix.platform }}
+          save-if: ${{ env.SAVE_CACHE }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: trunk,tauri-cli
+          # Pinned: windows/installer.nsi is the NSIS template of the tauri-bundler this CLI ships
+          # (2.11.0); re-sync it when bumping.
+          tool: tauri-cli@2.13.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: client-ui-dist
+          path: apps/client/ui/dist
       - name: Build bundles
         working-directory: apps/client/src-tauri
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.FROGG_NEXT_RS_UPDATER_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.FROGG_NEXT_RS_UPDATER_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # beforeBuildCommand is dropped: the ui job built ui/dist (JSON merge patch, null removes).
         run: |
-          args=(--bundles "${{ matrix.bundles }}" --ci)
+          # A persistent target dir still holds the previous run's bundles (other versions).
+          if [ -n "${CARGO_TARGET_DIR:-}" ]; then rm -rf "$CARGO_TARGET_DIR/release/bundle"; fi
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "Updater key present: building updater artifacts."
-            args+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+            config='{"build":{"beforeBuildCommand":null},"bundle":{"createUpdaterArtifacts":true}}'
           else
-            echo "No FROGG_NEXT_RS_UPDATER_KEY: bundles only, no updater signatures."
+            echo "No TAURI_SIGNING_PRIVATE_KEY: bundles only, no updater signatures."
+            config='{"build":{"beforeBuildCommand":null}}'
           fi
-          cargo tauri build "${args[@]}"
+          cargo tauri build --bundles "${{ matrix.bundles }}" --ci --config "$config"
       - uses: actions/upload-artifact@v7
         with:
           name: frogg-next-rs-${{ matrix.platform }}
           if-no-files-found: error
+          retention-days: 14
           path: |
-            apps/client/target/release/bundle/deb/*.deb
-            apps/client/target/release/bundle/appimage/*.AppImage
-            apps/client/target/release/bundle/appimage/*.AppImage.sig
-            apps/client/target/release/bundle/nsis/*.exe
-            apps/client/target/release/bundle/nsis/*.exe.sig
-            apps/client/target/release/bundle/dmg/*.dmg
-            apps/client/target/release/bundle/macos/*.app.tar.gz
-            apps/client/target/release/bundle/macos/*.app.tar.gz.sig
+            ${{ steps.target.outputs.dir }}/release/bundle/deb/*.deb
+            ${{ steps.target.outputs.dir }}/release/bundle/appimage/*.AppImage
+            ${{ steps.target.outputs.dir }}/release/bundle/appimage/*.AppImage.sig
+            ${{ steps.target.outputs.dir }}/release/bundle/nsis/*.exe
+            ${{ steps.target.outputs.dir }}/release/bundle/nsis/*.exe.sig
+            ${{ steps.target.outputs.dir }}/release/bundle/dmg/*.dmg
+            ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz
+            ${{ steps.target.outputs.dir }}/release/bundle/macos/*.app.tar.gz.sig
 
   android:
-    needs: [check, smoke]
+    needs: [check, ui]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.release-tag || github.ref }}
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Stamp the release version
+        if: inputs.version != ''
+        run: node scripts/ci/stamp-version.mjs "${{ inputs.version }}"
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -221,17 +322,30 @@ jobs:
         with:
           packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.2.12479018
           log-accepted-android-sdk-licenses: false
+      # setup-gradle only writes its cache on the default branch (main) unless told otherwise, so
+      # every frogg-next build started from an empty Gradle home and fetched the Kotlin and Android
+      # plugins from Maven Central, whose 429s failed the APK build on b623de07. frogg-next pushes
+      # now write it; everything else reads it.
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ env.SAVE_CACHE != 'true' }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown,aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/client
           key: android
+          save-if: ${{ env.SAVE_CACHE }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: trunk,tauri-cli
+          # Pinned: windows/installer.nsi is the NSIS template of the tauri-bundler this CLI ships
+          # (2.11.0); re-sync it when bumping.
+          tool: tauri-cli@2.13.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: client-ui-dist
+          path: apps/client/ui/dist
       # Frogg Next's keystore wins when it and its password are set, else the classic app's,
       # else the APK is signed with the debug key (build.gradle.kts reads keystore.properties).
       - name: Signing
@@ -267,26 +381,62 @@ jobs:
             echo "keyAlias=$alias"
             echo "keyPassword=$key_pw"
           } > "$props"
+      # Without these Gradle falls back to versionName 1.0 / versionCode 1, so no build ever
+      # installs over another. The code must rise per release, pre-release counter included:
+      # maj*10^7 + min*10^5 + patch*10^3 + N (a plain release takes N=999, above its betas).
+      - name: Stamp Android version
+        working-directory: apps/client/src-tauri
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
+          if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[a-z]+\.([0-9]+))?$ ]]; then
+            echo "::error::Unexpected client version '$version'"; exit 1
+          fi
+          n=${BASH_REMATCH[5]:-999}
+          code=$(( BASH_REMATCH[1]*10000000 + BASH_REMATCH[2]*100000 + BASH_REMATCH[3]*1000 + n ))
+          echo "Android versionName $version, versionCode $code"
+          jq --arg v "$version" --argjson c "$code" \
+            '.version = $v | .bundle.android = ((.bundle.android // {}) + {versionCode: $c})' \
+            tauri.conf.json > tauri.conf.json.tmp && mv tauri.conf.json.tmp tauri.conf.json
       - name: Build APK
         working-directory: apps/client/src-tauri
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          cargo tauri android build --apk --ci
+          cargo tauri android build --apk --ci --config '{"build":{"beforeBuildCommand":null}}'
+      # Android only updates an install signed by the same certificate. Without signing secrets
+      # the APK must carry the committed public debug key, never a per-runner one.
+      - name: Check APK signing certificate
+        run: |
+          props=apps/client/src-tauri/gen/android/keystore.properties
+          while IFS= read -r -d '' apk; do
+            cert=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            echo "$apk: $cert"
+            if [ ! -f "$props" ] && [ "$cert" != "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c" ]; then
+              echo "::error::$apk is not signed with the committed public debug key; installs could not update to it."
+              exit 1
+            fi
+          done < <(find apps/client/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print0)
       - uses: actions/upload-artifact@v7
         with:
           name: frogg-next-rs-android
           if-no-files-found: error
+          retention-days: 14
           path: apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
 
   # The only job with write access, and only on a release call: the builds above stay read-only.
+  # It attaches either this run's bundles (all of check, smoke, desktop and android passed) or,
+  # with `ci-run`, the bundles that frogg-next.yml run built and vetted the same way.
   release:
     name: Attach to GitHub release
-    needs: [desktop, android]
-    if: inputs.release-tag != ''
+    needs: [check, smoke, desktop, android]
+    if: >-
+      !cancelled() && inputs.release-tag != '' &&
+      (inputs.ci-run != '' || (needs.check.result == 'success' && needs.smoke.result == 'success' &&
+      needs.desktop.result == 'success' && needs.android.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     outputs:
       signed: ${{ steps.collect.outputs.signed }}
     steps:
@@ -298,9 +448,17 @@ jobs:
             scripts/release
             scripts/ci
       - uses: actions/download-artifact@v8
+        if: inputs.ci-run == ''
         with:
           pattern: frogg-next-rs-*
           path: bundles
+      - uses: actions/download-artifact@v8
+        if: inputs.ci-run != ''
+        with:
+          pattern: frogg-next-rs-*
+          path: bundles
+          run-id: ${{ inputs.ci-run }}
+          github-token: ${{ github.token }}
       - name: Name assets and build the updater feed
         id: collect
         env:
@@ -308,7 +466,7 @@ jobs:
         run: |
           node scripts/release/rust-client-assets.mjs --in bundles --out frogg-next-rs \
             --version "${RELEASE_TAG#v}" --tag "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
-          if [ -f frogg-next-rs/frogg-next-rs-latest.json ]; then
+          if [ -f frogg-next-rs/frogg-next-latest.json ]; then
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
@@ -324,8 +482,9 @@ jobs:
           cd frogg-next-rs
           shopt -s nullglob
           existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
-          # Installers and signatures before the feed: an updater that sees the feed must find them.
-          for f in "Frogg-Next-RS-$version"-* frogg-next-rs-latest.json; do
+          # Installers and signatures before the feeds: an updater that sees a feed must find them.
+          for f in "Frogg-Next-$version"-* frogg-next-latest.yml frogg-next-latest-linux.yml \
+            frogg-next-latest-mac.yml frogg-next-latest.json; do
             [ -f "$f" ] || continue
             if [ "$CLOBBER" != "true" ] && grep -qx -- "$f" <<<"$existing"; then
               echo "::warning::$f already on $RELEASE_TAG; skipping"

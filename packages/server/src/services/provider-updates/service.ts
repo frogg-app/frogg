@@ -9,7 +9,9 @@ import { brand } from "@frogg/branding";
  * runs for the same package corrupt the global prefix.
  */
 
+import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import type { Logger } from "pino";
@@ -70,6 +72,10 @@ export interface ProviderUpdateServiceOptions {
   installer?: ProviderInstaller;
   /** Overridable for tests; defaults to running the CLI's own update subcommand. */
   selfUpdater?: ProviderSelfUpdater;
+  /** Overridable for tests; defaults to running the vendor's native installer. */
+  nativeInstaller?: ProviderNativeInstaller;
+  /** Overridable for tests; defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
   /** Overridable for tests; decides whether a binary came from an npm global install. */
   isNpmManagedBinary?: (binaryPath: string) => Promise<boolean>;
 }
@@ -86,6 +92,63 @@ export interface ProviderSelfUpdater {
   ): Promise<{
     output: string;
   }>;
+}
+
+export interface ProviderNativeInstaller {
+  (script: string, platform: NodeJS.Platform, signal?: AbortSignal): Promise<{ output: string }>;
+}
+
+/** Picks the vendor installer for this host OS, or null when it has none. */
+export function nativeInstallScript(
+  descriptor: ProviderUpdateDescriptor,
+  platform: NodeJS.Platform,
+): string | null {
+  const scripts = descriptor.nativeInstall;
+  if (!scripts) return null;
+  return (platform === "win32" ? scripts.windows : scripts.unix) ?? null;
+}
+
+/**
+ * Native installers drop the binary in a user directory (`~/.local/bin`) that a
+ * service-managed daemon's PATH often lacks. Put any that exist on PATH so the
+ * provider resolves for checks and agent launches alike.
+ */
+export function addNativeBinDirsToPath(
+  descriptors: readonly ProviderUpdateDescriptor[],
+  env: NodeJS.ProcessEnv = process.env,
+  home = os.homedir(),
+): void {
+  const parts = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  for (const descriptor of descriptors) {
+    for (const rel of descriptor.nativeBinDirs ?? []) {
+      const dir = path.join(home, rel);
+      if (!parts.includes(dir) && existsSync(dir)) parts.push(dir);
+    }
+  }
+  env.PATH = parts.join(path.delimiter);
+}
+
+async function runNativeInstall(
+  script: string,
+  platform: NodeJS.Platform,
+  signal?: AbortSignal,
+): Promise<{ output: string }> {
+  const [command, args] =
+    platform === "win32"
+      ? ["powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]]
+      : ["/bin/sh", ["-c", script]];
+  const { stdout, stderr } = await execCommand(command, args, {
+    ...createProviderEnvSpec(),
+    timeout: INSTALL_TIMEOUT_MS,
+    maxBuffer: 8 * 1024 * 1024,
+    signal,
+  });
+  return {
+    output: [stdout, stderr]
+      .filter((part) => part.trim().length > 0)
+      .join("\n")
+      .trim(),
+  };
 }
 
 const DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -158,6 +221,8 @@ export class ProviderUpdateService {
   private readonly installer: ProviderInstaller;
   private readonly selfUpdater: ProviderSelfUpdater;
   private readonly isNpmManagedBinary: (binaryPath: string) => Promise<boolean>;
+  private readonly nativeInstaller: ProviderNativeInstaller;
+  private readonly platform: NodeJS.Platform;
   private cached: {
     checkedAtMs: number;
     snapshot: ProviderUpdateSnapshot;
@@ -174,6 +239,9 @@ export class ProviderUpdateService {
     this.installer = options.installer ?? npmGlobalInstall;
     this.selfUpdater = options.selfUpdater ?? runSelfUpdate;
     this.isNpmManagedBinary = options.isNpmManagedBinary ?? isNpmManagedBinary;
+    this.nativeInstaller = options.nativeInstaller ?? runNativeInstall;
+    this.platform = options.platform ?? process.platform;
+    addNativeBinDirsToPath(this.descriptors);
   }
 
   /**
@@ -334,6 +402,18 @@ export class ProviderUpdateService {
     const canSelfUpdate = Boolean(binaryPath && descriptor.selfUpdateArgs?.length);
     const selfUpdate = () =>
       this.selfUpdater(binaryPath as string, descriptor.selfUpdateArgs as string[], signal);
+    // No binary yet (first install): the vendor's own installer is the fallback
+    // when npm is missing (a fresh host without Node) or cannot install.
+    const nativeScript = binaryPath ? null : nativeInstallScript(descriptor, this.platform);
+    let fallback: { label: string; run: () => Promise<{ output: string }> } | null = null;
+    if (canSelfUpdate) {
+      fallback = { label: "the CLI's own updater", run: selfUpdate };
+    } else if (nativeScript) {
+      fallback = {
+        label: "the native installer",
+        run: () => this.nativeInstaller(nativeScript, this.platform, signal),
+      };
+    }
 
     let output = "";
     try {
@@ -346,13 +426,13 @@ export class ProviderUpdateService {
       // A global npm prefix the daemon cannot write to (a root-owned
       // /usr/lib/node_modules is the common one) fails every time, while the
       // CLI's own updater installs into the user's home and succeeds.
-      if (canSelfUpdate) {
+      if (fallback) {
         this.logger.warn(
           { provider, err: message },
-          "npm install failed; falling back to the CLI's own updater",
+          `npm install failed; falling back to ${fallback.label}`,
         );
         try {
-          output = (await selfUpdate()).output;
+          output = (await fallback.run()).output;
         } catch (fallbackError) {
           const fallbackMessage =
             fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
@@ -381,6 +461,7 @@ export class ProviderUpdateService {
 
     // The freshly installed binary may sit at a new path (first install), so
     // resolve again rather than reusing the pre-update one.
+    addNativeBinDirsToPath(this.descriptors);
     const updatedPath = await this.resolveBinary(descriptor);
     const installedVersion = updatedPath
       ? (await probeInstalledVersion(updatedPath, descriptor.versionArgs, signal)).version

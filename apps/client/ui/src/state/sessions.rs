@@ -13,6 +13,8 @@ use super::{storage, Session};
 const KEY: &str = "frogg-next:session-list";
 /// The label a child session carries naming the agent that started it.
 pub const PARENT_AGENT_ID_LABEL: &str = "frogg.parent-agent-id";
+/// Stamped by the daemon on agents a plugin created: `plugin:<plugin id>` (#189).
+pub const CREATED_BY_LABEL: &str = "frogg.createdBy";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,7 +31,7 @@ impl Default for Show {
         Self {
             project: true,
             branch: true,
-            host: false,
+            host: true,
             labels: true,
             provider: false,
         }
@@ -41,7 +43,8 @@ impl Default for Show {
 pub struct ListPrefs {
     /// "attention" | "project" | "labels"
     pub group: String,
-    /// "recent" | "created" | "title" | "state"
+    /// "smart" (unread first, then needs you, failed, working, idle; recent first within each,
+    /// #217) | "recent" | "created" | "title" | "state"
     pub sort: String,
     /// "title" | "branch"
     pub title: String,
@@ -51,18 +54,33 @@ pub struct ListPrefs {
     pub show_hidden: bool,
     /// Subagents nested under their session: "none" | "active" | "all".
     pub subagents: String,
+    /// One collapsible section per host, outermost, with `group` nested inside.
+    #[serde(rename = "byHost")]
+    pub by_host: bool,
+    /// Host ids whose section is collapsed.
+    #[serde(rename = "collapsedHosts")]
+    pub collapsed_hosts: Vec<String>,
+    /// Project group keys whose sessions are collapsed.
+    #[serde(rename = "collapsedProjects", default)]
+    pub collapsed_projects: Vec<String>,
+    /// Plugin-created sessions: "group" (own section, the default) | "hide" | "inline".
+    pub plugins: String,
 }
 
 impl Default for ListPrefs {
     fn default() -> Self {
         Self {
-            group: "attention".into(),
-            sort: "recent".into(),
+            group: "project".into(),
+            sort: "smart".into(),
             title: "title".into(),
             show: Show::default(),
             label: None,
             show_hidden: false,
             subagents: "active".into(),
+            by_host: true,
+            collapsed_hosts: Vec::new(),
+            collapsed_projects: Vec::new(),
+            plugins: "group".into(),
         }
     }
 }
@@ -74,6 +92,8 @@ pub enum Sheet {
     Archive(String),
     Import,
     AddProject,
+    RenameProject(super::projects::Project),
+    RemoveProject(super::projects::Project),
     /// This device's project list (pin, hide, list local folders).
     Projects,
 }
@@ -107,7 +127,7 @@ pub fn get() -> SessionList {
     if let Some(l) = LIST.with(Cell::get) {
         return l;
     }
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let l = owner.with(SessionList::build);
     std::mem::forget(owner);
     LIST.with(|c| c.set(Some(l)));
@@ -174,6 +194,8 @@ pub trait SessionExt {
     fn branch(&self) -> Option<String>;
     fn project_name(&self) -> String;
     fn parent_id(&self) -> Option<String>;
+    /// The plugin id that created this session, from the daemon-set `frogg.createdBy` label.
+    fn plugin_owner(&self) -> Option<String>;
     fn first_permission(&self) -> Option<Value>;
 }
 
@@ -228,6 +250,17 @@ impl SessionExt for Session {
             .get(PARENT_AGENT_ID_LABEL)?
             .as_str()
             .filter(|id| *id != self.agent.id)
+            .map(str::to_owned)
+    }
+
+    fn plugin_owner(&self) -> Option<String> {
+        self.agent
+            .raw
+            .get("labels")?
+            .get(CREATED_BY_LABEL)?
+            .as_str()?
+            .strip_prefix("plugin:")
+            .filter(|id| !id.is_empty())
             .map(str::to_owned)
     }
 
@@ -428,7 +461,7 @@ pub mod paths {
 /// `agent.provider_subagents.update` pushes. Workspace scripts aren't counted here yet.
 pub mod subwork {
     use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
     use leptos::prelude::*;
     use leptos::task::spawn_local;
@@ -436,8 +469,8 @@ pub mod subwork {
 
     use frogg_client_core::{DaemonClient, Event};
 
-    /// Session id -> (subagent id -> descriptor).
-    type Map = HashMap<String, HashMap<String, Value>>;
+    /// Session id -> (subagent id -> descriptor), ordered by id so a ring's segments hold still.
+    type Map = HashMap<String, BTreeMap<String, Value>>;
 
     thread_local! {
         static STORE: Cell<Option<RwSignal<Map>>> = const { Cell::new(None) };
@@ -460,7 +493,7 @@ pub mod subwork {
         if let Some(s) = SCRIPTS.with(Cell::get) {
             return s;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         let s = owner.with(|| RwSignal::new(Scripts::default()));
         std::mem::forget(owner);
         SCRIPTS.with(|c| c.set(Some(s)));
@@ -493,7 +526,7 @@ pub mod subwork {
         if let Some(s) = STORE.with(Cell::get) {
             return s;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         let s = owner.with(|| RwSignal::new(Map::new()));
         std::mem::forget(owner);
         STORE.with(|c| c.set(Some(s)));
@@ -532,7 +565,7 @@ pub mod subwork {
         if STARTED.with(|s| s.replace(true)) {
             return;
         }
-        let owner = Owner::new_root(None);
+        let owner = crate::state::app_root();
         owner.with(start);
         std::mem::forget(owner);
     }
@@ -636,7 +669,7 @@ pub mod subwork {
                     let Ok(v) = serde_json::to_value(&r.subagents) else {
                         return;
                     };
-                    let subs: HashMap<String, Value> = v
+                    let subs: BTreeMap<String, Value> = v
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -672,7 +705,26 @@ pub mod subwork {
         out
     }
 
-    fn running_subagents(session: &str) -> usize {
+    /// Each of a session's subagents' own status (`running`, `completed`, `failed`, ...), in a
+    /// stable order (reactive). Empty when the session has none on the active host.
+    pub fn subagent_states(session: &str) -> Vec<String> {
+        store().with(|m| {
+            m.get(session)
+                .map(|x| {
+                    x.values()
+                        .map(|v| {
+                            v.get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("running")
+                                .to_owned()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    pub fn running_subagents(session: &str) -> usize {
         store().with(|m| {
             m.get(session)
                 .map(|x| x.values().filter(|s| is_running(s)).count())
@@ -689,6 +741,28 @@ pub mod subwork {
                 .map_or(0, |l| running_scripts(l))
         });
         running_subagents(session) + sc
+    }
+
+    /// A session's workspace id and its workspace's scripts as the daemon last reported them
+    /// (reactive). Starts the watcher if nothing has yet.
+    pub fn workspace_scripts(session: &str) -> Option<(String, Vec<ScriptSrc>)> {
+        watch();
+        scripts().with(|s| {
+            let ws = s.ws_of.get(session)?;
+            Some((ws.clone(), s.by_ws.get(ws).cloned().unwrap_or_default()))
+        })
+    }
+
+    /// One workspace's scripts, without tracking.
+    pub fn workspace_scripts_untracked(workspace: &str) -> Vec<ScriptSrc> {
+        scripts().with_untracked(|s| s.by_ws.get(workspace).cloned().unwrap_or_default())
+    }
+
+    /// Applies a script list from a start/stop response straight away.
+    pub fn set_workspace_scripts(workspace: &str, list: Vec<ScriptSrc>) {
+        scripts().update(|s| {
+            s.by_ws.insert(workspace.to_owned(), list);
+        });
     }
 
     /// Running sub-work across these sessions (reactive); a workspace's scripts count once.

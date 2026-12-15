@@ -291,6 +291,48 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                 .hint("Pop this session out"),
             );
         }
+        let ci = crate::state::ci_float::store();
+        if ci.hidden_active(&a.cwd) {
+            let cwd = a.cwd.clone();
+            list.push(
+                MenuItem::new("Show floating CI jobs", move || ci.show(&cwd))
+                    .icon(Ico::Activity)
+                    .hint("Bring back the cards you closed"),
+            );
+        }
+        // Plugin session actions (`contributes.sessionActions`, #187): `{ agentId, cwd }`.
+        for c in crate::state::plugin_contrib::store().get().session_actions {
+            let p = crate::state::plugin_contrib::params(Some(&id), Some(&a.cwd));
+            let hint = c.plugin_id.clone();
+            list.push(
+                MenuItem::new(c.title.clone(), move || {
+                    crate::state::plugin_contrib::invoke(&c, p.clone())
+                })
+                .icon(Ico::Puzzle)
+                .hint(hint),
+            );
+        }
+        {
+            let muted = crate::state::notify::is_muted(&app.prefs, &id);
+            let mid = id.clone();
+            let prefs = app.prefs;
+            list.push(
+                MenuItem::new(
+                    if muted {
+                        "Unmute notifications"
+                    } else {
+                        "Mute notifications"
+                    },
+                    move || crate::state::notify::set_muted(&prefs, &mid, !muted),
+                )
+                .icon(Ico::Bell)
+                .hint(if muted {
+                    "Notify about this session again"
+                } else {
+                    "No notifications from this session"
+                }),
+            );
+        }
         let cid = id.clone();
         list.push(
             MenuItem::new("Copy session ID", move || {
@@ -321,8 +363,9 @@ pub fn SessionMenu(session: Memo<Option<Session>>, rows: Signal<Vec<Entry>>) -> 
                 <Icon ico=Ico::MoreHorizontal size=18.0 />
             </button>
             {move || {
-                // Rebuilt when the session, its operation or the rewind target changes.
-                items().map(|items| view! {
+                // Built each time the menu opens. Rebuilding it while open (a stream ending, a
+                // clean cut landing) left the old popover in the portal beside the new one.
+                menu.get().then(|| untrack(items)).flatten().map(|items| view! {
                     <Menu open=menu on_close=Callback::new(move |_| menu.set(false)) items=items align_right=true />
                 })
             }}
@@ -461,23 +504,8 @@ fn ArchiveDialog(
             return;
         };
         busy.set(true);
-        let id = s.agent.id.clone();
-        let title = s.agent.title.clone();
-        spawn_local(async move {
-            match crate::state::projects::archive_session(&id).await {
-                Ok(()) => {
-                    ok_toast("Archived", title);
-                    on_close.run(());
-                    if app.ui.selected.get_untracked().as_deref() == Some(id.as_str()) {
-                        app.ui.select(None);
-                    }
-                }
-                Err(e) => {
-                    busy.set(false);
-                    toast_err("Archive failed", e);
-                }
-            }
-        });
+        on_close.run(());
+        crate::state::projects::archive_session_optimistic(&s.agent.id);
     };
     let title = move || {
         session
@@ -489,7 +517,7 @@ fn ArchiveDialog(
         <Dialog open=open on_close=on_close title="Archive session".to_string()>
             <span class="t-display sheet-sub">{title}</span>
             <span class="sheet-muted">
-                "The agent stops and the session leaves your lists. Files on disk stay as they are; you can restore from History."
+                "The agent stops and the session moves to Archive. Build files are cleared to free space; your code and uncommitted changes are kept. Restore any time from Archive."
             </span>
             {move || match risk.get() {
                 None => view! { <span class="t-label">"checking for unsaved work…"</span> }.into_any(),

@@ -187,6 +187,11 @@ export const PluginThemeContributionSchema = z.object({
   syntax: z.record(ThemeKeySchema, ThemeValueSchema).optional(),
   terminal: z.record(ThemeKeySchema, ThemeValueSchema).optional(),
   css: z.string().max(65536).optional(),
+  /** Contract v2: component variants by attribute; the client validates names and values. */
+  components: z.record(ThemeKeySchema, z.string().max(32)).optional(),
+  /** Registered layout ids the theme offers, default first (client-side registry). */
+  layouts: z.array(z.string().max(32)).max(8).optional(),
+  density: z.enum(["compact", "comfortable", "airy"]).optional(),
 });
 export type PluginThemeContribution = z.infer<typeof PluginThemeContributionSchema>;
 

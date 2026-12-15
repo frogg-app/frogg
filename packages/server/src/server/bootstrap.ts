@@ -1,8 +1,10 @@
+import { createWorkspaceArchiveViewService } from "./session/workspace-archive/workspace-archive-view-service.js";
 import { brand } from "@frogg/branding";
+import { pairingScheme } from "@frogg/branding/identity";
 import { DaemonHomeGuard } from "./file-explorer/daemon-home-guard.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
-import { constants, existsSync, unlinkSync } from "fs";
+import { constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "fs";
 import { open, rm } from "fs/promises";
 import { randomUUID } from "node:crypto";
 import { daemonHostname as getHostname } from "./daemon-hostname.js";
@@ -172,7 +174,9 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
-import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
+import { buildRelayConnectorUrl, createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
+import { ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
+import { createConnectorMcpServer } from "./connector/connector-mcp-server.js";
 import type { PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
@@ -276,9 +280,11 @@ import { describeDaemonInstall } from "./session/daemon/daemon-update-install.js
 import { DevDaemonService } from "./session/daemon/dev-daemon-service.js";
 import { WEB_UI_DEFAULT_HOST, WebUiServer } from "./web-ui-server.js";
 import { DaemonUpdateService } from "./session/daemon/daemon-update-service.js";
+import { DaemonServiceInstaller } from "./session/daemon/daemon-service-installer.js";
+import { StorageScanner } from "./host/storage-scan.js";
 import { createHostResources } from "./host/host-resources.js";
 import { sweepFroggDebris } from "./host/debris-sweep.js";
-import { startStaleWorktreeSweep } from "./host/worktree-inventory.js";
+import { referencedWorktreePaths, startStaleWorktreeSweep } from "./host/worktree-inventory.js";
 import { StorageAlertMonitor } from "./host/storage-alerts.js";
 import { ProviderAccountStore } from "./provider-accounts/provider-account-store.js";
 import { resolveFroggWorktreesBaseRoot } from "../utils/worktree.js";
@@ -515,6 +521,7 @@ export interface FroggDaemonConfig {
   /** Days an idle, clean, unreferenced worktree is kept; 0 disables the sweep. Default 7. */
   worktreeRetentionDays?: number;
   autoResumeOnUsageLimit?: boolean;
+  archiveCleanup?: boolean;
   /** Opt-in usage statistics (config.json `daemon.usageStats`). */
   usageStats?: boolean;
   /** Clean cut settings: automatic triggers, idle thresholds and summariser models. */
@@ -820,6 +827,7 @@ function createInitialMutableDaemonConfig(config: FroggDaemonConfig): MutableDae
     },
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     autoResumeOnUsageLimit: config.autoResumeOnUsageLimit ?? true,
+    archiveCleanup: config.archiveCleanup ?? true,
     usageStats: config.usageStats ?? false,
     cleanCut: resolveInitialCleanCut(config),
     companionModel: config.companionModel ?? null,
@@ -846,7 +854,12 @@ function resolveStorageAlerts(config: MutableDaemonConfig): MutableStorageAlerts
 
 /** Both automatic triggers on and no overrides when the launcher resolved none. */
 function resolveInitialCleanCut(config: FroggDaemonConfig): MutableCleanCutConfig {
-  return config.cleanCut ?? { auto: { usageLimit: true, daemonRestart: true }, providers: {} };
+  return (
+    config.cleanCut ?? {
+      auto: { usageLimit: true, daemonRestart: true },
+      providers: {},
+    }
+  );
 }
 
 export async function createFroggDaemon(
@@ -928,6 +941,7 @@ export async function createFroggDaemon(
     logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
   });
   let relayRuntime: RelayRuntime | null = null;
+  let connectorService: ConnectorService | null = null;
 
   const staticDir = config.staticDir;
   const downloadTokenTtlMs = config.downloadTokenTtlMs ?? 60000;
@@ -1123,6 +1137,50 @@ export async function createFroggDaemon(
     next();
   });
 
+  // Remote MCP connector (OAuth 2.1). Does its own OAuth bearer auth, so it is mounted
+  // before the daemon bearer middleware. Disabled (404) until switched on in settings. The relay
+  // tunnels the same handler at https://<relay>/d/<serverId>; this local route serves tunnels and
+  // reverse proxies pointed straight at the daemon.
+  const serveLocalConnector: express.RequestHandler = (req, res) => {
+    void (async () => {
+      const service = connectorService;
+      if (!service) {
+        res.status(503).json({ error: "Connector is starting" });
+        return;
+      }
+      const origin = `${req.protocol}://${req.get("host") ?? "localhost"}`;
+      const baseUrl = `${origin}${LOCAL_CONNECTOR_PREFIX}`;
+      const wellKnown = /^\/\.well-known\/([a-z-]+)\/connector(\/.*)?$/.exec(req.path);
+      const connectorPath = wellKnown
+        ? `/.well-known/${wellKnown[1]}${wellKnown[2] ?? ""}`
+        : req.path.slice(LOCAL_CONNECTOR_PREFIX.length) || "/";
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(key, value);
+      }
+      const body =
+        Buffer.isBuffer(req.body) && req.body.length > 0 ? new Uint8Array(req.body) : undefined;
+      const response = await service.handle(
+        new Request(`${origin}${req.originalUrl}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+        }),
+        baseUrl,
+        connectorPath,
+      );
+      res.status(response.status);
+      response.headers.forEach((value, key) => res.setHeader(key, value));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    })().catch((err: unknown) => {
+      logger.error({ err }, "Connector request failed");
+      if (!res.headersSent) res.status(500).json({ error: "server_error" });
+    });
+  };
+  const connectorRaw = express.raw({ type: () => true, limit: "1mb" });
+  app.all(`${LOCAL_CONNECTOR_PREFIX}/*`, connectorRaw, serveLocalConnector);
+  app.get(/^\/\.well-known\/oauth-[a-z-]+\/connector(\/.*)?$/, serveLocalConnector);
+
   // Local, harmless, and token-gated; deliberately skips daemon auth.
   app.post(
     "/api/terminal-activity",
@@ -1223,7 +1281,10 @@ export async function createFroggDaemon(
     endpoints: () => {
       const target = publicListenTarget();
       if (target.type !== "tcp") return [];
-      return buildOfferEndpoints({ listenHost: target.host, port: target.port }).map((endpoint) => {
+      return buildOfferEndpoints({
+        listenHost: target.host,
+        port: target.port,
+      }).map((endpoint) => {
         const separator = endpoint.lastIndexOf(":");
         return {
           host: endpoint.slice(0, separator),
@@ -1231,7 +1292,7 @@ export async function createFroggDaemon(
         };
       });
     },
-    deepLinkScheme: brand.scheme,
+    deepLinkScheme: pairingScheme(brand),
     settings: {
       read: () => ({
         claimMode: readMutableClaimMode(daemonConfigStore.get()),
@@ -1503,6 +1564,7 @@ export async function createFroggDaemon(
     },
     mcpAuthToken: agentMcpAuthToken,
     chatsRoot: resolveChatsRoot(config.froggHome),
+    promptImagesRoot: path.join(config.froggHome, "prompt-images"),
     logger,
   });
 
@@ -1659,7 +1721,9 @@ export async function createFroggDaemon(
     workspaceRegistry,
     workspaceGitService,
     providerSnapshotManager,
-    readDaemonConfig: () => ({ metadataGeneration: daemonConfigStore.get().metadataGeneration }),
+    readDaemonConfig: () => ({
+      metadataGeneration: daemonConfigStore.get().metadataGeneration,
+    }),
     gitMutation: createGitMutationService({
       workspaceGitService,
       logger,
@@ -1930,7 +1994,9 @@ export async function createFroggDaemon(
   const persistedRecords = await agentStorage.list();
   logger.info(
     { elapsed: elapsed() },
-    `Agent registry loaded (${persistedRecords.length} record${persistedRecords.length === 1 ? "" : "s"}); agents will initialize on demand`,
+    `Agent registry loaded (${persistedRecords.length} record${
+      persistedRecords.length === 1 ? "" : "s"
+    }); agents will initialize on demand`,
   );
   logger.info(
     "Voice mode configured for agent-scoped resume flow (no dedicated voice assistant provider)",
@@ -2010,6 +2076,39 @@ export async function createFroggDaemon(
   agentManager.setFroggToolsEnabled(config.mcpInjectIntoAgents !== false);
   setAgentProviderToolsEnabled(config.mcpEnabled !== false && config.mcpInjectIntoAgents !== false);
 
+  connectorService = new ConnectorService({
+    froggHome: config.froggHome,
+    getPublicUrl: () =>
+      relayRuntime?.getConnectorUrl() ??
+      buildRelayConnectorUrl(
+        {
+          enabled: daemonConfigStore.get().relay?.enabled ?? false,
+          publicEndpoint: config.relayPublicEndpoint ?? "",
+          publicUseTls: config.relayPublicUseTls ?? true,
+        },
+        serverId,
+      ),
+    // A connector client is not an agent: no caller id, so no cwd/mode inheritance, and the
+    // connector toolset never includes browser or terminal tools.
+    createMcpServer: async (grant) =>
+      createConnectorMcpServer({
+        catalog: await createFroggToolCatalog(createAgentToolHostDependencies({})),
+        scopes: grant.scopes,
+        version: daemonVersion,
+        todoHost: {
+          todos: projectTodoService,
+          listProjects: async () =>
+            (await projectRegistry.list())
+              .filter((project) => !project.archivedAt)
+              .map((project) => ({
+                projectId: project.projectId,
+                displayName: project.displayName,
+              })),
+        },
+      }),
+    onError: (err) => logger.error({ err }, "Connector request failed"),
+  });
+
   let mcpEnabled = config.mcpEnabled ?? true;
   let agentMcpBaseUrl: string | null = null;
   {
@@ -2060,9 +2159,9 @@ export async function createFroggDaemon(
         authorizationHeader: req.header("authorization"),
       });
       if (!mcpAuth.ok) {
-        res
-          .status(mcpAuth.status)
-          .json({ error: mcpAuth.status === 429 ? "Too many failed attempts" : "Unauthorized" });
+        res.status(mcpAuth.status).json({
+          error: mcpAuth.status === 429 ? "Too many failed attempts" : "Unauthorized",
+        });
         return;
       }
       if (config.mcpDebug) {
@@ -2176,7 +2275,9 @@ export async function createFroggDaemon(
     nativeVoicePreview: isCompanionNativeVoiceAvailable(companionModelInputs),
     capability: gatedCompanionCapability(),
     modelConfig: resolveCompanionModelConfig(companionModelInputs),
-    notebook: new CompanionNotebookStore({ filePath: companionNotebookPath(config.froggHome) }),
+    notebook: new CompanionNotebookStore({
+      filePath: companionNotebookPath(config.froggHome),
+    }),
     fillers: companionFillers,
     createBackend: createCompanionBackendFactory(config.froggHome),
     createTools: ({ deferredJobs, logger: sessionLogger, endConversation, conversationId }) =>
@@ -2213,7 +2314,10 @@ export async function createFroggDaemon(
           if (!result.ok) throw result.cause;
           const workspace = result.createdWorktree.workspace;
           await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
-          return { workspaceId: workspace.workspaceId, title: workspace.title ?? null };
+          return {
+            workspaceId: workspace.workspaceId,
+            title: workspace.title ?? null,
+          };
         },
       }),
     runDeferredJob: createCompanionSubagentRunner({
@@ -2224,7 +2328,9 @@ export async function createFroggDaemon(
       },
       agentManager,
       providerSnapshotManager,
-      daemonConfig: { metadataGeneration: daemonConfigStore.get().metadataGeneration },
+      daemonConfig: () => ({
+        metadataGeneration: daemonConfigStore.get().metadataGeneration,
+      }),
       cwd: config.froggHome,
       logger,
     }),
@@ -2385,7 +2491,9 @@ export async function createFroggDaemon(
             // Self-update lives next to the listener: the CLI verifies the restarted
             // daemon on this exact address (self-hosting/updates.mdx).
             const updateService = new DaemonUpdateService({
-              install: describeDaemonInstall({ desktopManaged: config.desktopManaged === true }),
+              install: describeDaemonInstall({
+                desktopManaged: config.desktopManaged === true,
+              }),
               daemonVersion,
               froggHome: config.froggHome,
               listen: formatListenTarget(publicListenTarget()),
@@ -2417,20 +2525,112 @@ export async function createFroggDaemon(
                   (await projectRegistry.list()).map((project) => project.rootPath),
                 listAccountDirs: () => providerAccountDirs(config.froggHome),
                 // A project may itself be registered at a linked worktree.
-                listReferencedPaths: async () => [
-                  ...(await projectRegistry.list()).map((project) => project.rootPath),
-                  ...(await workspaceRegistry!.list())
-                    .filter((workspace) => !workspace.archivedAt)
-                    .map((workspace) => workspace.cwd),
-                  ...agentManager.listAgents().map((agent) => agent.cwd),
-                ],
+                listReferencedPaths: async () =>
+                  referencedWorktreePaths({
+                    projectRoots: (await projectRegistry.list()).map((p) => p.rootPath),
+                    agentCwds: agentManager.listAgents().map((agent) => agent.cwd),
+                  }),
               },
               logger,
+            });
+            hostResources.scanner = new StorageScanner({
+              froggHome: config.froggHome,
+              worktreesBaseRoot: resolveFroggWorktreesBaseRoot({
+                froggHome: config.froggHome,
+                worktreesRoot: config.worktreesRoot,
+              }),
+              inventory: hostResources.worktrees,
+              listProjects: async () =>
+                (await projectRegistry.list()).map((project) => ({
+                  projectId: project.projectId,
+                  rootPath: project.rootPath,
+                  displayName: project.displayName,
+                  archivedAt: project.archivedAt ?? null,
+                })),
+              listWorkspaces: async () =>
+                (await workspaceRegistry!.list()).map((workspace) => ({
+                  workspaceId: workspace.workspaceId,
+                  cwd: workspace.cwd,
+                  worktreeRoot: workspace.worktreeRoot ?? null,
+                  title: workspace.title ?? null,
+                  displayName: workspace.displayName,
+                  baseBranch: workspace.baseBranch ?? null,
+                  mainRepoRoot: workspace.mainRepoRoot ?? null,
+                  archivedAt: workspace.archivedAt ?? null,
+                })),
+              listAgents: async () =>
+                (await agentStorage.list()).map((record) => ({
+                  id: record.id,
+                  provider: record.provider,
+                  cwd: record.cwd,
+                  title: record.title ?? null,
+                  archived: Boolean(record.archivedAt),
+                  lastActivityAt: record.lastActivityAt
+                    ? Date.parse(record.lastActivityAt) || null
+                    : null,
+                  recordPath: agentStorage.recordPath(record.id),
+                })),
+              listLiveAgentIds: () => agentManager.listAgents().map((agent) => agent.id),
+              listReferencedPaths: async () => [
+                ...(await projectRegistry.list()).map((project) => project.rootPath),
+                ...agentManager.listAgents().map((agent) => agent.cwd),
+              ],
+              logger: logger.child({ module: "storage-scan" }),
             });
             stopWorktreeSweep = startStaleWorktreeSweep(hostResources.worktrees, {
               enabled: config.worktreeRetentionDays !== 0,
               logger,
             });
+            // Archive policy (D2): archive prunes build output straight away;
+            // a checkout idle in the archive past 7 days is shelved (snapshot
+            // ref, then removed). Runs alongside the stale sweep's cadence.
+            {
+              const archiveView = createWorkspaceArchiveViewService({
+                froggHome: config.froggHome,
+                worktreesRoot: config.worktreesRoot,
+                listWorkspaces: () => workspaceRegistry!.list(),
+                removeWorkspaceRecord: (workspaceId) => workspaceRegistry!.remove(workspaceId),
+                archiveWorkspaceRecord: (workspaceId, archivedAt) =>
+                  workspaceRegistry!.archive(workspaceId, archivedAt),
+                listAgentRecords: () => agentStorage.list(),
+              });
+              // One-time: archive "ghost" workspaces (every agent archived, workspace
+              // still active) left by older Rust clients. A marker keeps it to one run.
+              const ghostMarker = path.join(config.froggHome, "migrations", "archive-ghosts-v1");
+              void (async () => {
+                if (existsSync(ghostMarker)) return;
+                const migrated = await archiveView.migrateGhosts();
+                mkdirSync(path.dirname(ghostMarker), { recursive: true });
+                writeFileSync(
+                  ghostMarker,
+                  JSON.stringify({ at: new Date().toISOString(), migrated }),
+                );
+                if (migrated.length > 0) {
+                  logger.info({ migrated }, "Archived ghost workspaces left by agent-only archive");
+                }
+              })().catch((err: unknown) =>
+                logger.warn({ err }, "Ghost workspace migration failed"),
+              );
+              const runAutoShelve = () =>
+                void archiveView
+                  .autoShelve()
+                  .then((shelved) => {
+                    if (shelved.length > 0)
+                      logger.info({ shelved }, "Auto-shelved archived worktrees");
+                    return shelved;
+                  })
+                  .catch((err: unknown) => logger.warn({ err }, "Archive auto-shelve failed"));
+              const first = setTimeout(runAutoShelve, 10 * 60 * 1000);
+              const every = setInterval(runAutoShelve, 6 * 60 * 60 * 1000);
+              first.unref?.();
+              every.unref?.();
+              const stopSweep = stopWorktreeSweep;
+              stopWorktreeSweep = () => {
+                stopSweep?.();
+                clearTimeout(first);
+                clearInterval(every);
+              };
+            }
             // Non-blocking: a slow or failing sweep never delays or breaks startup.
             void (async () =>
               sweepFroggDebris({
@@ -2510,12 +2710,19 @@ export async function createFroggDaemon(
                 },
                 desktopManaged: config.desktopManaged === true,
                 update: updateService,
+                service: new DaemonServiceInstaller({
+                  froggHome: config.froggHome,
+                  cliLauncher: updateService.installInfo.cliLauncher,
+                  desktopManaged: config.desktopManaged === true,
+                  logger,
+                }),
                 devDaemon: devDaemonService,
                 webUi: webUiServer,
                 hostResources,
                 skills: skillCatalog,
                 getStorageAlerts: () => resolveStorageAlerts(daemonConfigStore.get()),
                 getSecurityPosture,
+                connector: connectorService ?? undefined,
                 getTailscaleStatus: () => tailscaleMonitor.get(),
                 setSecurityFindingAcknowledged,
                 getRelayConfig: () =>
@@ -2594,6 +2801,10 @@ export async function createFroggDaemon(
               },
               serverId,
               daemonKeyPair: daemonKeyPair.keyPair,
+              handleHttpRequest: (frame) => {
+                if (!connectorService) throw new Error("Connector is not ready");
+                return connectorService.handleRelayFrame(frame);
+              },
             });
             daemonConfigStore.onFieldChange("relay.enabled", (value) => {
               relayRuntime?.setEnabled(value === true);

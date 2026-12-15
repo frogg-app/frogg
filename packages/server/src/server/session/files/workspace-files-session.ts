@@ -334,6 +334,7 @@ export class WorkspaceFilesSession {
         const directory = await listDirectoryEntries({
           root: cwd,
           relativePath: requestedPath,
+          probe: request.probe === true,
         });
 
         this.host.emit(

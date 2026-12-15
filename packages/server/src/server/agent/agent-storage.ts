@@ -92,6 +92,17 @@ const STORED_AGENT_SCHEMA = z.object({
   lastUsage: STORED_AGENT_USAGE_SCHEMA,
   /** COMPAT(lastUsageAt): added in v1.5.44. When `lastUsage` was reported. */
   lastUsageAt: z.string().nullable().optional(),
+  /** COMPAT(agentSessionUsage): running totals across the session's turns. */
+  sessionUsage: z
+    .object({
+      inputTokens: z.number(),
+      cachedInputTokens: z.number(),
+      outputTokens: z.number(),
+      totalCostUsd: z.number().optional(),
+      turns: z.number(),
+      lastReportedCostUsd: z.number().optional(),
+    })
+    .optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
@@ -154,6 +165,11 @@ export class AgentStorage {
   async get(agentId: string): Promise<StoredAgentRecord | null> {
     await this.load();
     return this.cache.get(agentId) ?? null;
+  }
+
+  /** The record's file on disk, once loaded; null when unknown. */
+  recordPath(agentId: string): string | null {
+    return this.pathById.get(agentId) ?? null;
   }
 
   async listByProviderSession(

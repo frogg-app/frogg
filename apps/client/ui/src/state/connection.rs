@@ -83,6 +83,20 @@ struct Pooled {
 
 thread_local! {
     static POOL: RefCell<HashMap<String, Pooled>> = RefCell::new(HashMap::new());
+    /// SSH host id -> the local tunnel endpoint the shell opened for it this run.
+    static SSH_TUNNELS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// Host id -> the latest session-list load; an older load's retries stop when it changes.
+    static LOADS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
+}
+
+/// Tries of the first session-list fetch on a connection before waiting for the next reconnect.
+const LOAD_TRIES: u32 = 6;
+
+/// Wait before retry `attempt` (1-based) of a failed session-list fetch: 1 s, doubling, 15 s cap.
+fn load_retry_ms(attempt: u32) -> u32 {
+    1_000u32
+        .saturating_mul(1 << attempt.saturating_sub(1).min(4))
+        .min(15_000)
 }
 
 #[derive(Clone, Copy)]
@@ -93,9 +107,6 @@ pub struct Connections {
     agents: Agents,
     ui: Ui,
 }
-
-/// The local Frogg Next daemon, dialled when nothing else names a host.
-pub const LOCAL_DAEMON: &str = "127.0.0.1:9969";
 
 /// A saved host that won't answer is retried more gently than core's default (1.5 s to 30 s),
 /// so a gone host doesn't fill the console with failed handshakes.
@@ -112,6 +123,25 @@ pub const GIVE_UP_AFTER: u32 = 5;
 /// Where the page itself was served from, when that may be a daemon (http(s), not the Trunk dev
 /// server or the Tauri webview).
 fn same_origin_candidate() -> Option<String> {
+    served_hint().or_else(page_origin)
+}
+
+/// The daemon's web UI server (packages/server web-ui.ts) runs on its own port and injects
+/// `window.__FROGG_INITIAL_DAEMON_CONNECTION__ = { listen: "host:daemonPort", … }` into the page.
+fn served_hint() -> Option<String> {
+    let window = web_sys::window()?;
+    let hint = js_sys::Reflect::get(&window, &"__FROGG_INITIAL_DAEMON_CONNECTION__".into()).ok()?;
+    if !hint.is_object() {
+        return None;
+    }
+    let listen = js_sys::Reflect::get(&hint, &"listen".into())
+        .ok()?
+        .as_string()?;
+    let listen = listen.trim();
+    (!listen.is_empty()).then(|| listen.to_owned())
+}
+
+fn page_origin() -> Option<String> {
     let location = web_sys::window()?.location();
     let protocol = location.protocol().ok()?;
     if protocol != "http:" && protocol != "https:" {
@@ -184,13 +214,29 @@ async fn origin_is_daemon() -> bool {
     false
 }
 
-/// `?daemon=host:port` names where to look (desktop shell, dev); a page served by a daemon
-/// dials its own origin; otherwise the local Frogg Next daemon. A synchronous best guess: the
-/// startup path (`Connections::start`) probes the origin before saving it as a host.
-pub fn default_endpoint() -> String {
-    query_endpoint()
-        .or_else(same_origin_candidate)
-        .unwrap_or_else(|| LOCAL_DAEMON.to_owned())
+/// What `Connections::start` dials at startup.
+#[derive(Debug, PartialEq, Eq)]
+enum StartPlan {
+    /// Nothing known: dial nothing.
+    Idle,
+    /// The saved active host (or first saved host).
+    Saved,
+    /// An explicitly named endpoint (`?daemon=`, set by the desktop shell or a dev URL).
+    Dial(String),
+    /// The page's origin, dialled only if `/api/health` shows a daemon served the page.
+    ProbeOrigin(String),
+}
+
+fn start_plan(saved: bool, named: Option<String>, origin: Option<String>) -> StartPlan {
+    if saved {
+        StartPlan::Saved
+    } else if let Some(n) = named {
+        StartPlan::Dial(n)
+    } else if let Some(o) = origin {
+        StartPlan::ProbeOrigin(o)
+    } else {
+        StartPlan::Idle
+    }
 }
 
 pub fn client_id() -> String {
@@ -218,12 +264,18 @@ fn new_client() -> DaemonClient {
     )
 }
 
+/// Picking a host redials it only when it is offline; a connecting or online host is left be.
+pub fn retry_on_pick(link: &Link) -> bool {
+    link.conn == Conn::Offline
+}
+
 fn client_config() -> ClientConfig {
     ClientConfig {
         client_id: client_id(),
         client_type: inbound::HelloClientType::Browser,
         app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        device_name: None,
+        device_name: Some(crate::native::device_label()),
+        platform: Some(crate::native::platform().wire().to_owned()),
     }
 }
 
@@ -283,27 +335,33 @@ impl Connections {
         this
     }
 
-    /// Connects the saved active host (or the default endpoint) once hosts are loaded.
+    /// Connects the saved active host, the explicitly named `?daemon=` host, or the page's origin
+    /// when a daemon served it. Nothing else is dialled: a plain web page on 127.0.0.1 must not
+    /// probe this machine's daemon (#149); the user pairs or adds a host instead.
     pub fn start(&self) {
         let saved = self.hosts.hosts.with_untracked(|h| !h.is_empty());
-        let named = query_endpoint();
-        let origin = same_origin_candidate();
-        if saved || named.is_some() || origin.is_none() {
-            let endpoint = named.unwrap_or_else(|| LOCAL_DAEMON.to_owned());
-            let host = self.hosts.active_or_default(&endpoint);
-            self.activate(&host.id);
-            return;
+        match start_plan(saved, query_endpoint(), same_origin_candidate()) {
+            StartPlan::Idle => {}
+            StartPlan::Saved => {
+                if let Some(host) = self.hosts.active_or_first() {
+                    self.activate(&host.id);
+                }
+            }
+            StartPlan::Dial(endpoint) => {
+                let host = self.hosts.active_or_default(&endpoint);
+                self.activate(&host.id);
+            }
+            StartPlan::ProbeOrigin(origin) => {
+                // Only save the page's origin as a host when a daemon actually served the bundle.
+                let this = *self;
+                spawn_local(async move {
+                    if origin_is_daemon().await {
+                        let host = this.hosts.active_or_default(&origin);
+                        this.activate(&host.id);
+                    }
+                });
+            }
         }
-        // Only save the page's origin as a host when a daemon actually served the bundle.
-        let this = *self;
-        spawn_local(async move {
-            let endpoint = match origin {
-                Some(o) if origin_is_daemon().await => o,
-                _ => LOCAL_DAEMON.to_owned(),
-            };
-            let host = this.hosts.active_or_default(&endpoint);
-            this.activate(&host.id);
-        });
     }
 
     /// The active host's client, when it has one.
@@ -380,7 +438,33 @@ impl Connections {
         }
     }
 
-    fn link_untracked(&self, host_id: &str) -> Link {
+    /// Opens a connection to a saved host without making it active (a deep link checking it
+    /// first); a host already pooled keeps its connection.
+    pub fn ensure_dialed(&self, host_id: &str) {
+        if self.client_of(host_id).is_some() {
+            return;
+        }
+        if let Some(host) = self.hosts.find_untracked(host_id) {
+            self.open(&host);
+        }
+    }
+
+    /// One immediate dial of an offline host, for a user picking it (New Agent's host select)
+    /// rather than opening Hosts. Adds no loop: a host that stopped retrying stays stopped when
+    /// this dial fails too, and one still backing off keeps the core's schedule. Returns whether
+    /// a dial went out.
+    pub fn retry_once(&self, host_id: &str) -> bool {
+        if !retry_on_pick(&self.link_untracked(host_id)) {
+            return false;
+        }
+        let Some(client) = self.client_of(host_id) else {
+            return false;
+        };
+        client.connect();
+        true
+    }
+
+    pub fn link_untracked(&self, host_id: &str) -> Link {
         self.links
             .with_untracked(|l| l.get(host_id).cloned())
             .unwrap_or_default()
@@ -395,7 +479,12 @@ impl Connections {
         let open: Vec<String> = POOL.with(|p| p.borrow().keys().cloned().collect());
         for id in open {
             match hosts.iter().find(|h| h.id == id) {
-                None => self.close(&id),
+                None => {
+                    self.close(&id);
+                    if SSH_TUNNELS.with(|t| t.borrow_mut().remove(&id)).is_some() {
+                        spawn_local(async move { crate::native::ssh::tunnel_close(&id).await });
+                    }
+                }
                 Some(h) => {
                     let stale = POOL.with(|p| {
                         p.borrow()
@@ -477,12 +566,109 @@ impl Connections {
         let Some(client) = self.client_of(host_id) else {
             return;
         };
+        if host.ssh.is_some() && !self.ssh_ready(&host) {
+            return;
+        }
         if let Err(e) = dial(&client, &host) {
             self.set_link(host_id, |l| {
                 l.conn = Conn::Offline;
                 l.error = Some(e);
             });
         }
+    }
+
+    /// SSH hosts (#126) dial the local tunnel the shell opens for them. True when this run's
+    /// tunnel is the saved endpoint; otherwise opens it, saves its endpoint (the route change
+    /// reconnects) and returns false.
+    fn ssh_ready(&self, host: &Host) -> bool {
+        let Some(target) = host.ssh.clone() else {
+            return true;
+        };
+        let id = host.id.clone();
+        if SSH_TUNNELS.with(|t| t.borrow().get(&id) == Some(&host.endpoint)) {
+            return true;
+        }
+        self.set_link(&id, |l| {
+            l.conn = Conn::Connecting;
+            l.error = None;
+        });
+        let this = *self;
+        spawn_local(async move {
+            match crate::native::ssh::tunnel_open(&id, &target).await {
+                Ok(endpoint) => {
+                    SSH_TUNNELS.with(|t| t.borrow_mut().insert(id.clone(), endpoint.clone()));
+                    let saved = this.hosts.find_untracked(&id).map(|h| h.endpoint);
+                    if saved.as_deref() == Some(endpoint.as_str()) {
+                        this.redial(&id);
+                    } else {
+                        this.hosts.update(&id, |h| h.endpoint = endpoint);
+                    }
+                }
+                Err(e) => this.set_link(&id, |l| {
+                    l.conn = Conn::Offline;
+                    l.error = Some(format!("SSH tunnel: {e}"));
+                }),
+            }
+        });
+        false
+    }
+
+    fn pooled(&self) -> Vec<(String, DaemonClient)> {
+        POOL.with(|p| {
+            p.borrow()
+                .iter()
+                .map(|(id, x)| (id.clone(), x.client.clone()))
+                .collect()
+        })
+    }
+
+    /// Background grace ran out (`state::background`): closes every host's socket. Not a failure:
+    /// the links read as plainly offline, and [`Self::resume_all`] dials them again.
+    pub fn suspend_all(&self) {
+        for (id, client) in self.pooled() {
+            client.disconnect();
+            self.set_link(&id, |l| {
+                l.conn = Conn::Offline;
+                l.attempt = 0;
+                l.quick = 0;
+                l.paused = false;
+                l.error = None;
+            });
+        }
+    }
+
+    /// Back in the foreground: dials every host that isn't online now, skipping any backoff or
+    /// give-up. With `probe`, also pings the online ones and redials those that don't answer
+    /// (a socket the OS froze can still read as connected).
+    pub fn resume_all(&self, probe: bool) {
+        for (id, client) in self.pooled() {
+            if client.state() != ConnectionState::Connected {
+                self.redial_now(&id, &client);
+            } else if probe {
+                let this = *self;
+                spawn_local(async move {
+                    let probe_ms = Some(super::background::PROBE_TIMEOUT_MS);
+                    if client.measure_latency(probe_ms).await.is_err()
+                        && this.client_of(&id).is_some_and(|c| c.same_as(&client))
+                    {
+                        this.redial_now(&id, &client);
+                    }
+                });
+            }
+        }
+    }
+
+    fn redial_now(&self, host_id: &str, client: &DaemonClient) {
+        client.disconnect();
+        // Reset after the disconnect's own state event, so the dial isn't counted as a retry.
+        self.set_link(host_id, |l| {
+            l.conn = Conn::Connecting;
+            l.attempt = 0;
+            l.quick = 0;
+            l.paused = false;
+            l.error = None;
+        });
+        self.redial(host_id);
     }
 
     fn on_event(&self, host_id: &str, event: &Event) {
@@ -595,10 +781,19 @@ impl Connections {
         }
     }
 
+    /// Loads the host's session list after a (re)connect. A failed fetch is retried while the
+    /// same connection stays up: after a reload the first fetch can fail or time out behind a
+    /// resumed session's backlog, and giving up left the list empty until the next reconnect.
     fn load_sessions(&self, host_id: &str) {
         let Some(client) = self.client_of(host_id) else {
             return;
         };
+        let generation = LOADS.with(|l| {
+            let mut l = l.borrow_mut();
+            let g = l.entry(host_id.to_owned()).or_insert(0);
+            *g += 1;
+            *g
+        });
         let this = *self;
         let host_id = host_id.to_owned();
         spawn_local(async move {
@@ -616,14 +811,37 @@ impl Connections {
                 }),
                 sync: None,
             };
-            let Ok(page) = client.fetch_agents_with(&request).await else {
-                return;
+            // Still this load's connection: not replaced, not reloaded since, and up.
+            let current = || {
+                LOADS.with(|l| l.borrow().get(&host_id).copied()) == Some(generation)
+                    && this.client_of(&host_id).is_some_and(|c| {
+                        c.same_as(&client) && c.state() == ConnectionState::Connected
+                    })
+            };
+            let mut attempt = 0;
+            let page = loop {
+                attempt += 1;
+                match client.fetch_agents_with(&request).await {
+                    Ok(page) => break page,
+                    Err(e) => {
+                        leptos::logging::warn!(
+                            "sessions on {host_id}: fetch {attempt}/{LOAD_TRIES} failed: {e}"
+                        );
+                        if attempt >= LOAD_TRIES || !current() {
+                            return;
+                        }
+                        crate::plugins::sandbox::sleep(load_retry_ms(attempt) as i32).await;
+                        if !current() {
+                            return;
+                        }
+                    }
+                }
             };
             let Ok(payload) = serde_json::to_value(&page) else {
                 return;
             };
-            // Ignore an answer from a connection that was replaced meanwhile.
-            if this.client_of(&host_id).map(|c| c.state()) != Some(ConnectionState::Connected) {
+            // Ignore an answer from a connection that was replaced (or reloaded) meanwhile.
+            if !current() {
                 return;
             }
             let mut sessions = HashMap::new();
@@ -645,5 +863,76 @@ impl Connections {
             }
             this.agents.replace_host(&host_id, sessions);
         });
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::{start_plan, StartPlan};
+
+    #[test]
+    fn nothing_known_dials_nothing() {
+        // A page served on 127.0.0.1 by a plain file server must not probe 127.0.0.1:9969 (#149).
+        assert_eq!(start_plan(false, None, None), StartPlan::Idle);
+    }
+
+    #[test]
+    fn saved_hosts_win() {
+        assert_eq!(
+            start_plan(true, Some("a:1".into()), Some("b:2".into())),
+            StartPlan::Saved
+        );
+    }
+
+    #[test]
+    fn named_host_is_dialled() {
+        assert_eq!(
+            start_plan(
+                false,
+                Some("127.0.0.1:6791".into()),
+                Some("127.0.0.1:8080".into())
+            ),
+            StartPlan::Dial("127.0.0.1:6791".into())
+        );
+    }
+
+    #[test]
+    fn origin_is_only_probed() {
+        assert_eq!(
+            start_plan(false, None, Some("127.0.0.1:8080".into())),
+            StartPlan::ProbeOrigin("127.0.0.1:8080".into())
+        );
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn session_load_retries_back_off_to_a_cap() {
+        let waits: Vec<u32> = (1..=LOAD_TRIES).map(load_retry_ms).collect();
+        assert_eq!(waits, [1_000, 2_000, 4_000, 8_000, 15_000, 15_000]);
+        assert_eq!(load_retry_ms(40), 15_000, "no overflow on a long run");
+        // Every try fits well inside one reconnect grace (90 s on the daemon).
+        assert!(waits[..LOAD_TRIES as usize - 1].iter().sum::<u32>() < 90_000);
+    }
+
+    #[test]
+    fn picking_redials_only_an_offline_host() {
+        let offline = Link {
+            conn: Conn::Offline,
+            ..Link::default()
+        };
+        assert!(retry_on_pick(&offline));
+        assert!(retry_on_pick(&Link {
+            paused: true,
+            ..offline.clone()
+        }));
+        assert!(!retry_on_pick(&Link::default()), "already connecting");
+        assert!(!retry_on_pick(&Link {
+            conn: Conn::Online,
+            ..Link::default()
+        }));
     }
 }

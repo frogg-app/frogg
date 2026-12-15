@@ -55,6 +55,8 @@ interface ProviderAccountsConfigEntry {
   enabled?: boolean;
   activeAccountId?: string | null;
   accounts?: ProviderAccount[];
+  /** Set when the user removed the implicit default account; it is no longer listed. */
+  defaultRemoved?: boolean;
 }
 
 type ProviderAccountsConfig = Record<string, ProviderAccountsConfigEntry>;
@@ -126,6 +128,7 @@ export class ProviderAccountStore {
       for (const capability of capabilities) {
         if (!capability.enabled) continue;
         if (provider !== undefined && capability.provider !== provider) continue;
+        if (configured[capability.provider]?.defaultRemoved) continue;
         const defaultId = providerAccountDefaultId(capability.provider);
         // A materialised default already came out of the loop above.
         if (states.some((state) => state.id === defaultId)) continue;
@@ -258,14 +261,27 @@ export class ProviderAccountStore {
    * sign-in that a plain "remove from the list" action should not touch.
    */
   delete(accountId: string): ProviderAccountMutationResult {
-    // The default account is the provider's own primary config directory, not a
-    // directory Frogg created. Taking it off the list would drop only the label
-    // and overrides stored against it while the account itself stayed, so the
-    // action is refused rather than quietly doing something else.
-    if (parseProviderAccountDefaultId(accountId)) {
-      throw new ProviderAccountError(
-        `The default account cannot be removed: it is the provider's primary config directory.`,
-      );
+    // The default account is the provider's primary config directory. Removing it
+    // drops any stored record and hides it from the list; the directory stays.
+    const defaultProvider = parseProviderAccountDefaultId(accountId);
+    if (defaultProvider) {
+      this.requireEnabledCapability(defaultProvider);
+      const config = this.readConfig();
+      const entry = config[defaultProvider] ?? {};
+      const accounts = (entry.accounts ?? []).filter((account) => account.id !== accountId);
+      this.writeConfig({
+        ...config,
+        [defaultProvider]: {
+          ...entry,
+          accounts,
+          defaultRemoved: true,
+          activeAccountId:
+            entry.activeAccountId === accountId ? (accounts[0]?.id ?? null) : entry.activeAccountId,
+        },
+      });
+      return this.buildResult([
+        `Account removed. Its config directory was left on disk and can be deleted manually.`,
+      ]);
     }
     const config = this.readConfig();
     const providerId = Object.keys(config).find((key) =>
@@ -291,6 +307,20 @@ export class ProviderAccountStore {
     return this.buildResult([
       `Account removed. Its config directory was left on disk and can be deleted manually.`,
     ]);
+  }
+
+  /**
+   * Switches a provider's extra-account support on or off. Written to
+   * `providerAccounts.<provider>.enabled`, the same key a hand edit would set;
+   * existing accounts and their directories are untouched either way.
+   */
+  setEnabled(provider: string, enabled: boolean): ProviderAccountMutationResult {
+    if (!this.getCapability(provider)) {
+      throw new ProviderAccountError(`Provider "${provider}" does not support accounts.`);
+    }
+    const config = this.readConfig();
+    this.writeConfig({ ...config, [provider]: { ...config[provider], enabled } });
+    return this.buildResult([]);
   }
 
   setActive(provider: string, accountId: string | null): ProviderAccountMutationResult {
@@ -726,7 +756,7 @@ export class ProviderAccountStore {
     }
     if (!capability.enabled) {
       throw new ProviderAccountError(
-        `Provider accounts are disabled for "${provider}". Enable them with providerAccounts.${provider}.enabled in config.json.` +
+        `Provider accounts are disabled for "${provider}". Turn on accounts for this provider in its provider settings.` +
           (isProviderAccountCapabilityUnverified(capability)
             ? ` Note that this provider's account manifest is unverified: ${
                 capability.verificationNote ??

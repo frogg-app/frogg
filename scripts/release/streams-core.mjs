@@ -224,3 +224,24 @@ export function nextFroggNextVersion({ nextVersion, developmentVersion }) {
     );
   return `${development.baseVersion}-next.1`;
 }
+
+/**
+ * What a green Frogg Next run does with the commit it tested (`streams.mjs cut-next`). It cuts
+ * that commit even when the branch has moved past it, so a busy branch still ships: on the tip
+ * the cut fast-forwards, behind it the cut is tagged on its own and merged into the tip. It skips
+ * a commit the branch no longer contains, a commit that is itself a release cut, and a commit a
+ * newer cut already ships (a release tag contains it).
+ * @param {{ tested: string, tip: string, testedOnBranch: boolean, testedIsReleaseCut: boolean,
+ *   coveringTags: string[] }} state
+ * @returns {{ action: "skip", reason: string } | { action: "fast-forward" | "merge" }}
+ */
+export function planNextCut({ tested, tip, testedOnBranch, testedIsReleaseCut, coveringTags }) {
+  const short = tested.slice(0, 8);
+  if (!testedOnBranch)
+    return { action: "skip", reason: `${short} is no longer on the branch; nothing to cut.` };
+  if (testedIsReleaseCut)
+    return { action: "skip", reason: `${short} is a release cut; nothing new to ship.` };
+  if (coveringTags.length)
+    return { action: "skip", reason: `${short} already ships in ${coveringTags.join(", ")}.` };
+  return { action: tested === tip ? "fast-forward" : "merge" };
+}

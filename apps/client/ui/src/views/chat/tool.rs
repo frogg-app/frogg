@@ -8,7 +8,8 @@ use leptos::prelude::*;
 use serde_json::Value;
 
 use super::item::on_link;
-use super::subwork::{SpawnedElapsed, SpawnedLink, Status as SubStatus, SubWork};
+use super::subwork::model::tool_status;
+use super::subwork::{SpawnedElapsed, SpawnedLink, SubWork, TurnLive};
 use crate::components::{Ico, Icon, StatusGlyph};
 use crate::state::timeline::Entry;
 use crate::state::Bucket;
@@ -314,6 +315,9 @@ enum Settle {
 #[component]
 pub fn ToolCall(entry: ArcRwSignal<Entry>) -> impl IntoView {
     let open = RwSignal::new(false);
+    // Settings → Chat: "Summary" keeps each call to its one-line row (no meta, no detail).
+    let prefs = crate::state::get().prefs;
+    let summary_only = move || prefs.text("toolCalls") == "summary";
     // A subagent call links to its live sub-work row (ticking run time, "Open subagent").
     let e = entry.clone();
     let sub_call = Memo::new(move |_| {
@@ -327,22 +331,21 @@ pub fn ToolCall(entry: ArcRwSignal<Entry>) -> impl IntoView {
     });
     // Claude leaves a Task call "running" in the timeline after its subagent settles; the
     // subagent track knows better.
+    // Once the owning agent stops working, anything still "running" is over.
     let work = use_context::<SubWork>();
+    let turn = use_context::<TurnLive>();
     let e = entry.clone();
     let status = Memo::new(move |_| {
         let raw = e.with(|e| e.str("status").unwrap_or("running").to_owned());
         if raw != "running" {
             return raw;
         }
-        let settled = sub_call
+        let sub = sub_call
             .get()
             .and_then(|c| work.and_then(|w| w.spawned(&c)))
             .map(|sub| sub.status);
-        match settled {
-            Some(SubStatus::Done) => "completed".to_owned(),
-            Some(SubStatus::Failed) => "failed".to_owned(),
-            _ => raw,
-        }
+        let live = turn.and_then(|t| t.0.get());
+        tool_status(&raw, sub, live).to_owned()
     });
     let e = entry.clone();
     let head = Memo::new(move |_| {
@@ -427,13 +430,14 @@ pub fn ToolCall(entry: ArcRwSignal<Entry>) -> impl IntoView {
             <span class="tool-sweep"></span>
             <button
                 class="tool-row"
-                aria-expanded=move || open.get().to_string()
-                on:click=move |_| open.update(|o| *o = !*o)
+                class:summary=summary_only
+                aria-expanded=move || (open.get() && !summary_only()).to_string()
+                on:click=move |_| if !summary_only() { open.update(|o| *o = !*o) }
             >
                 <Icon ico=Signal::derive(move || head.get().0) size=14.0 class="tool-ico" />
                 <span class="tool-verb">{move || head.get().1}</span>
                 <span class="tool-arg">{move || head.get().2}</span>
-                {move || head.get().3.map(|m| view! { <span class="tool-meta t-mono">{m}</span> })}
+                {move || head.get().3.filter(|_| !summary_only()).map(|m| view! { <span class="tool-meta t-mono">{m}</span> })}
                 {move || sub_call.get().map(|c| view! { <SpawnedElapsed call_id=c /> })}
                 {move || {
                     if running() {
@@ -452,9 +456,11 @@ pub fn ToolCall(entry: ArcRwSignal<Entry>) -> impl IntoView {
                         .into_any()
                     }
                 }}
-                <Icon ico=Ico::ChevronRight size=13.0 class="tool-chev" />
+                <Show when=move || !summary_only()>
+                    <Icon ico=Ico::ChevronRight size=13.0 class="tool-chev" />
+                </Show>
             </button>
-            <Show when=move || open.get()>
+            <Show when=move || open.get() && !summary_only()>
                 <div class="tool-body">
                     {pane}
                     {move || sub_call.get().map(|c| view! { <SpawnedLink call_id=c /> })}

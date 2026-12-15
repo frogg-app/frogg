@@ -105,12 +105,57 @@ fn items(q: &str) -> Vec<Item> {
         let id = t.id;
         list.push(Item {
             id: format!("go-{}", id.id()),
-            group: "Go to",
-            label: t.label.into(),
+            group: crate::i18n::t("palette.go_to"),
+            label: super::tools::name(id).into(),
             hint: None,
             kbd: None,
             glyph: None,
             run: Callback::new(move |_| ui.set_tool(id)),
+        });
+    }
+    // Plugin commands (`contributes.commands`, #187): each calls its plugin RPC with `{}`.
+    for c in crate::state::plugin_contrib::store()
+        .get_untracked()
+        .commands
+    {
+        list.push(Item {
+            id: format!("plugin-{}-{}", c.plugin_id, c.id),
+            group: "Plugins",
+            label: c.title.clone(),
+            hint: Some(c.description.clone().unwrap_or_else(|| c.plugin_id.clone())),
+            kbd: None,
+            glyph: None,
+            run: Callback::new(move |_| {
+                crate::state::plugin_contrib::invoke(&c, serde_json::json!({}))
+            }),
+        });
+    }
+    // Settings pages and common boolean prefs (#138); see `views::settings::index`.
+    use crate::views::settings::index;
+    for p in index::visible_pages() {
+        let id = p.id;
+        list.push(Item {
+            id: format!("settings-{id}"),
+            group: "Settings",
+            label: format!("Settings: {}", p.label),
+            hint: Some(p.scope.label().to_lowercase()),
+            kbd: None,
+            glyph: None,
+            run: Callback::new(move |_| index::jump(id, None)),
+        });
+    }
+    let prefs = app.prefs;
+    for en in index::visible_entries() {
+        let Some(key) = en.pref else { continue };
+        let on = prefs.flag(key);
+        list.push(Item {
+            id: format!("toggle-{key}"),
+            group: "Settings",
+            label: format!("Toggle {}", en.label.to_lowercase()),
+            hint: Some(if on { "on" } else { "off" }.to_owned()),
+            kbd: None,
+            glyph: None,
+            run: Callback::new(move |_| prefs.set(key, !prefs.flag(key))),
         });
     }
     let commands_only = q.starts_with('>');
@@ -190,7 +235,7 @@ pub fn Palette() -> impl IntoView {
                     on:click=move |_| close()
                 ></div>
                 <div class=move || format!("palette-place {}", if p.closing.get() { "m-pop-out" } else { "m-rise" })>
-                    <div class="palette cut flip cut-stroke" style="--c:14px">
+                    <div class="palette cut flip cut-stroke">
                         <input
                             class="palette-input"
                             node_ref=input

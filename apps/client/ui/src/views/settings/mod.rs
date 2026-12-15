@@ -1,6 +1,7 @@
-//! Settings (ui-next `components/settings/Settings.tsx`): the page list grouped by scope with a
-//! search box, and the page frame (scope eyebrow, title, host badge, config error, body).
+//! Settings, Chrome-style: a flat section nav, a wide search bar on top, and each section's
+//! pages stacked on one scrolling page. Old page ids still resolve to a section plus anchor.
 
+pub mod index;
 pub mod kit;
 pub mod pages;
 
@@ -35,14 +36,6 @@ impl Scope {
         matches!(self, Scope::Host | Scope::Agents)
     }
 }
-
-const SCOPES: [Scope; 5] = [
-    Scope::You,
-    Scope::Agents,
-    Scope::Host,
-    Scope::Project,
-    Scope::App,
-];
 
 pub struct Page {
     pub id: &'static str,
@@ -140,6 +133,13 @@ pub const PAGES: &[Page] = &[
     ),
     page("security", "Security", Ico::Lock, Scope::Host, true),
     page(
+        "connector",
+        "Claude connector",
+        Ico::Link2,
+        Scope::Host,
+        true,
+    ),
+    page(
         "automation",
         "Automation",
         Ico::RefreshCw,
@@ -212,6 +212,7 @@ pub const PAGES: &[Page] = &[
         Scope::App,
         true,
     ),
+    page("desktop", "Desktop app", Ico::Activity, Scope::App, true),
     page(
         "developer",
         "Developer",
@@ -223,11 +224,103 @@ pub const PAGES: &[Page] = &[
     page("updates", "App updates", Ico::RefreshCw, Scope::App, true),
 ];
 
-pub fn find(id: &str) -> &'static Page {
-    PAGES
+/// Pages that exist only in the desktop shell (hidden on the web and Android).
+pub const DESKTOP_ONLY: &[&str] = &["desktop"];
+
+/// Whether a page is listed here: built, and on a target it applies to.
+pub fn visible(p: &Page) -> bool {
+    visible_on(p, crate::native::desktop::is_desktop())
+}
+
+pub fn visible_on(p: &Page, desktop: bool) -> bool {
+    p.built && (desktop || !DESKTOP_ONLY.contains(&p.id))
+}
+
+/// Whether a page shows on this device: visible on this target, and the shortcuts page only with a keyboard.
+pub fn available(p: &Page) -> bool {
+    visible(p) && !(p.id == "keys" && crate::state::keymap::touch_only())
+}
+
+/// A left-nav section: several old pages stacked on one scrolling page (Chrome-style).
+pub struct Section {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub pages: &'static [&'static str],
+}
+
+const fn sec(id: &'static str, label: &'static str, pages: &'static [&'static str]) -> Section {
+    Section { id, label, pages }
+}
+
+pub const SECTIONS: &[Section] = &[
+    sec(
+        "general",
+        "General",
+        &["appearance", "chat", "files", "keys", "notify", "voice"],
+    ),
+    sec(
+        "models",
+        "Models & accounts",
+        &["providers", "accounts", "usage"],
+    ),
+    sec("rules", "Agent rules", &["modes", "context", "tools"]),
+    sec(
+        "host",
+        "Host & security",
+        &["overview", "devices", "security", "connector"],
+    ),
+    sec(
+        "automation",
+        "Automation",
+        &["automation", "labels", "terminals"],
+    ),
+    sec(
+        "project",
+        "Project",
+        &["worktrees", "scripts", "ci", "metadata"],
+    ),
+    sec("plugins", "Plugins", &["plugins"]),
+    sec(
+        "system",
+        "System",
+        &[
+            "resources",
+            "daemon",
+            "updates",
+            "desktop",
+            "privacy",
+            "developer",
+            "design",
+        ],
+    ),
+];
+
+/// Below the divider. Getting started stays stacked here so its prefs remain searchable.
+pub const ABOUT: Section = sec("about-frogg", "About Frogg", &["about", "onboarding"]);
+
+fn all_sections() -> impl Iterator<Item = &'static Section> {
+    SECTIONS.iter().chain(std::iter::once(&ABOUT))
+}
+
+/// Resolve a section id or an old page id to its section and, for a page, the anchor to scroll to.
+pub fn resolve(id: &str) -> (&'static Section, Option<&'static str>) {
+    if let Some(s) = all_sections().find(|s| s.id == id) {
+        return (s, None);
+    }
+    for s in all_sections() {
+        if let Some(p) = s.pages.iter().find(|p| **p == id) {
+            return (s, Some(*p));
+        }
+    }
+    (&SECTIONS[0], None)
+}
+
+/// The section's pages that show on this device.
+pub fn section_pages(s: &Section) -> Vec<&'static Page> {
+    s.pages
         .iter()
-        .find(|p| p.id == id && p.built)
-        .unwrap_or(&PAGES[0])
+        .filter_map(|id| PAGES.iter().find(|p| p.id == *id && available(p)))
+        .collect()
 }
 
 /// The host label: the name the host is saved under, else the daemon's own.
@@ -239,24 +332,90 @@ fn host_label() -> Option<String> {
         .or_else(|| app.conn.active_link().server_name)
 }
 
+/// The wide search bar: every row and page title, with a results dropdown that jumps and scrolls.
+#[component]
+pub fn SettingsSearch() -> impl IntoView {
+    let q = RwSignal::new(String::new());
+    let hits = Memo::new(move |_| index::search(&q.get()));
+    let open = move || !q.with(|q| q.trim().is_empty());
+    view! {
+        <div class="set-searchbar">
+            <div class="set-search-box">
+                <Icon ico=Ico::Search size=14.0 class="faint" />
+                <input
+                    class="set-search"
+                    placeholder="Search settings"
+                    aria-label="Search settings"
+                    spellcheck="false"
+                    prop:value=move || q.get()
+                    on:input=move |ev| q.set(event_target_value(&ev))
+                    on:keydown=move |ev| {
+                        if ev.key() == "Escape" {
+                            q.set(String::new());
+                        } else if ev.key() == "Enter" {
+                            if let Some(h) = hits.with(|h| h.first().cloned()) {
+                                index::jump(h.page, h.row);
+                                q.set(String::new());
+                            }
+                        }
+                    }
+                />
+            </div>
+            {move || open().then(|| view! {
+                <div class="set-search-pop" role="listbox">
+                    {move || {
+                        let list: Vec<index::Hit> = hits.get().into_iter().take(14).collect();
+                        if list.is_empty() {
+                            return view! { <span class="t-label set-nav-empty">"no matches"</span> }.into_any();
+                        }
+                        list.into_iter().map(|h| {
+                            let (page, row) = (h.page, h.row);
+                            view! {
+                                <button
+                                    class="set-nav-item set-jump"
+                                    title=h.hint
+                                    on:click=move |_| { index::jump(page, row); q.set(String::new()); }
+                                >
+                                    <Icon ico=PAGES.iter().find(|p| p.id == page).map_or(Ico::Settings, |p| p.icon) size=14.0 />
+                                    <span class="set-jump-t">
+                                        <span class="set-nav-t">{row.unwrap_or(h.page_label)}</span>
+                                        <span class="t-mono set-jump-page">
+                                            {format!("{} · {}", resolve(page).0.label, h.page_label)}
+                                        </span>
+                                    </span>
+                                </button>
+                            }
+                        }).collect_view().into_any()
+                    }}
+                </div>
+            })}
+        </div>
+    }
+}
+
 #[component]
 pub fn SettingsNav() -> impl IntoView {
     let app = crate::state::get();
-    let q = RwSignal::new(String::new());
-    let groups = move || {
-        let needle = q.get().to_lowercase();
-        SCOPES
-            .iter()
-            .filter_map(|scope| {
-                let pages: Vec<&'static Page> = PAGES
-                    .iter()
-                    .filter(|p| {
-                        p.built && p.scope == *scope && p.label.to_lowercase().contains(&needle)
-                    })
-                    .collect();
-                (!pages.is_empty()).then_some((*scope, pages))
-            })
-            .collect::<Vec<_>>()
+    let current = move || {
+        app.ui
+            .settings_page
+            .get()
+            .map(|id| resolve(&id).0.id)
+            .or((!app.viewport.phone()).then_some(SECTIONS[0].id))
+    };
+    let item = move |s: &'static Section, extra: &'static str| {
+        let id = s.id;
+        let on = Signal::derive(move || current() == Some(id));
+        view! {
+            <button
+                class=format!("set-nav-item {extra}")
+                class:on=move || on.get()
+                on:click=move |_| app.ui.open_settings(Some(id.to_owned()))
+            >
+                <Brackets on=on />
+                <span class="set-nav-t">{s.label}</span>
+            </button>
+        }
     };
     view! {
         <div class="panel set-nav">
@@ -264,51 +423,15 @@ pub fn SettingsNav() -> impl IntoView {
                 <Icon ico=Ico::Settings size=15.0 class="cyan2" />
                 <span class="t-display set-nav-title">"Settings"</span>
             </div>
-            <input
-                class="set-search"
-                placeholder="Search settings"
-                spellcheck="false"
-                prop:value=move || q.get()
-                on:input=move |ev| q.set(event_target_value(&ev))
-            />
-            <div class="panel-scroll">
-                {move || {
-                    groups()
-                        .into_iter()
-                        .map(|(scope, pages)| {
-                            view! {
-                                <div class="set-scope">
-                                    <span class="t-label">{scope.label()}</span>
-                                    {scope.is_host().then(|| view! {
-                                        <span class="t-mono set-scope-host">{move || host_label().unwrap_or_default()}</span>
-                                    })}
-                                </div>
-                                {pages
-                                    .into_iter()
-                                    .map(|p| {
-                                        let id = p.id;
-                                        let on = Signal::derive(move || {
-                                            app.ui.settings_page.get().as_deref().unwrap_or(
-                                                if app.viewport.phone() { "" } else { "appearance" },
-                                            ) == id
-                                        });
-                                        view! {
-                                            <button
-                                                class="set-nav-item"
-                                                class:on=move || on.get()
-                                                on:click=move |_| app.ui.open_settings(Some(id.to_owned()))
-                                            >
-                                                <Brackets on=on />
-                                                <Icon ico=p.icon size=14.0 />
-                                                <span class="set-nav-t">{p.label}</span>
-                                            </button>
-                                        }
-                                    })
-                                    .collect_view()}
-                            }
-                        })
-                        .collect_view()
-                }}
+            {move || app.viewport.phone().then(|| view! { <SettingsSearch /> })}
+            <div class="panel-scroll set-nav-list">
+                {SECTIONS
+                    .iter()
+                    .filter(|s| !section_pages(s).is_empty())
+                    .map(|s| item(s, ""))
+                    .collect_view()}
+                <div class="set-nav-div" role="separator"></div>
+                {item(&ABOUT, "set-nav-about")}
             </div>
         </div>
     }
@@ -320,7 +443,8 @@ pub fn SettingsPage(
     #[prop(optional_no_strip)] on_back: Option<Callback<()>>,
 ) -> impl IntoView {
     let app = crate::state::get();
-    let page = find(&id);
+    let (section, anchor) = resolve(&id);
+    let pages = section_pages(section);
     let cfg = config::get();
     // Every host stays connected, so a switch keeps "online": reload on the host too.
     let online = Memo::new(move |_| app.conn.active_link().conn == Conn::Online);
@@ -332,28 +456,36 @@ pub fn SettingsPage(
         }
     });
     let offline = move || !online.get();
-    let eyebrow = if page.scope == Scope::You {
-        "you · this device".to_owned()
-    } else {
-        page.scope.label().to_owned()
-    };
+    // An old page id lands on its heading inside the section, unless a row jump is pending.
+    if let Some(a) = anchor.filter(|a| pages.first().map(|p| p.id) != Some(*a)) {
+        let f = index::focus();
+        if f.get_untracked().is_none() {
+            f.set(Some(index::page_target(a)));
+        }
+    }
+    // A search or palette jump: scroll to and flash the target once the body renders.
+    Effect::new(move |_| {
+        if index::focus().get().is_some() {
+            index::reveal_focus();
+        }
+    });
+    let any_host = pages.iter().any(|p| p.scope.is_host());
     let phone = on_back.is_some();
     view! {
         <div class="detail set-page">
             <div class="set-head">
-                <div class="set-head-main">
-                    <span class="t-label">{eyebrow}</span>
-                    <div class="set-title-row">
-                        {on_back.map(|b| view! {
-                            <button class="icon-btn" aria-label="Back" on:click=move |_| b.run(())>
-                                <Icon ico=Ico::ArrowLeft size=18.0 />
-                            </button>
-                        })}
-                        <span class="t-display set-title">{page.label}</span>
-                    </div>
-                </div>
+                {on_back.map(|b| view! {
+                    <button class="icon-btn" aria-label="Back" on:click=move |_| b.run(())>
+                        <Icon ico=Ico::ArrowLeft size=18.0 />
+                    </button>
+                })}
+                {if phone {
+                    view! { <span class="t-display set-title grow">{section.label}</span> }.into_any()
+                } else {
+                    view! { <SettingsSearch /> }.into_any()
+                }}
                 {move || cfg.saving.get().then(|| view! { <span class="t-mono set-saving">"saving…"</span> })}
-                {(page.scope.is_host() && !phone).then(|| view! {
+                {(any_host && !phone).then(|| view! {
                     <span class="set-badge t-mono">
                         {move || host_label().map(|h| format!("{h} · config.json")).unwrap_or_else(|| "no host connected".to_owned())}
                     </span>
@@ -373,9 +505,52 @@ pub fn SettingsPage(
                             {(!offline()).then(|| view! { <Button label="Retry" on_press=Callback::new(move |_| cfg.load()) /> })}
                         </div>
                     })}
-                    {pages::body(page)}
+                    {pages.into_iter().map(|p| view! {
+                        <div class="set-pg" data-set-page=p.id>
+                            <h2 class="set-pg-t">{p.label}</h2>
+                            {pages::body(p)}
+                        </div>
+                    }).collect_view()}
                 </div>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+
+    #[test]
+    fn every_built_page_has_one_section() {
+        for p in PAGES.iter().filter(|p| p.built) {
+            let n = all_sections().filter(|s| s.pages.contains(&p.id)).count();
+            assert_eq!(n, 1, "{} is in {n} sections", p.id);
+        }
+    }
+
+    #[test]
+    fn old_ids_resolve_to_section_and_anchor() {
+        assert_eq!(resolve("files").0.id, "general");
+        assert_eq!(resolve("files").1, Some("files"));
+        assert_eq!(resolve("security").0.id, "host");
+        assert_eq!(resolve("about").0.id, "about-frogg");
+        assert_eq!(resolve("models").0.id, "models");
+        assert_eq!(resolve("models").1, None);
+        assert_eq!(resolve("nope").0.id, "general");
+    }
+}
+
+#[cfg(test)]
+mod desktop_page_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_page_only_on_desktop() {
+        let p = PAGES.iter().find(|p| p.id == "desktop").unwrap();
+        assert!(visible_on(p, true));
+        assert!(!visible_on(p, false));
+        let about = PAGES.iter().find(|p| p.id == "about").unwrap();
+        assert!(visible_on(about, false));
     }
 }

@@ -34,6 +34,14 @@
   --cyan-wash3: rgba(148, 180, 232, 0.28);
   --cyan-dim: #7b95c0;
   --mint-dim: #74ab86;
+  /* Host accents (sessions sidebar): built from the cool accents so every theme gets a set that
+     stays clear of the amber/coral attention colours. Indexed by `host_color`. */
+  --host-1: var(--cyan);
+  --host-2: var(--violet);
+  --host-3: var(--mint);
+  --host-4: color-mix(in oklch, var(--cyan) 50%, var(--mint));
+  --host-5: color-mix(in oklch, var(--cyan) 50%, var(--violet));
+  --host-6: color-mix(in oklch, var(--violet) 55%, var(--text));
 
   /* ---- Shape, type, depth and motion tokens (THEMING.md). The defaults are the Bracket look
      (cut corners, glow); a theme overrides any of them through `ThemeDef::tokens`. ---- */
@@ -87,6 +95,37 @@
   --ease-out: cubic-bezier(0.4, 0, 1, 1);
   --glide-ms: calc(var(--dur-glide, 200ms) * var(--motion));
   color-scheme: dark;
+}
+
+/* ---- Spacing scale (contract v2): the base rhythm, set by `data-density` (the theme's default
+   density unless the user picked one). Components read these instead of fixed paddings. ---- */
+:root {
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 8px;
+  --sp-4: 12px;
+  --sp-5: 16px;
+  --sp-6: 24px;
+  --row-h: 32px;
+  /* Layout widths; `theme::apply_layout` writes the active layout's values. */
+  --rail-w: 58px;
+  --side-w: 340px;
+  --tl-w: 860px;
+  --tl-gutter: 24px;
+}
+:root[data-density="compact"] {
+  --sp-3: 6px;
+  --sp-4: 10px;
+  --sp-5: 12px;
+  --sp-6: 18px;
+  --row-h: 28px;
+}
+:root[data-density="airy"] {
+  --sp-3: 10px;
+  --sp-4: 14px;
+  --sp-5: 20px;
+  --sp-6: 30px;
+  --row-h: 36px;
 }
 
 /* ---- Rounded corners: a theme with `corners: round` turns every cut shape into a rounded one.

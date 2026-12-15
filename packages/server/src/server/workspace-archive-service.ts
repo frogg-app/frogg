@@ -1,3 +1,5 @@
+import { rm } from "node:fs/promises";
+import { pruneBuildOutput, snapshotWorktree } from "../utils/worktree-archive-disk.js";
 import { resolve } from "node:path";
 
 import type { Logger } from "pino";
@@ -20,6 +22,15 @@ import type {
 } from "./workspace-registry.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
+import type { AgentTimelineRow } from "./agent/agent-timeline-store-types.js";
+import {
+  checkCheckoutSafeToRemove,
+  ownedUploadDirs,
+  readArchiveBundle,
+  writeArchiveBundle,
+  type ArchiveAttachment,
+  type ArchiveBundleAgent,
+} from "./workspace-archive-bundle.js";
 
 export type ActiveWorkspaceRef = Pick<
   PersistedWorkspaceRecord,
@@ -50,6 +61,20 @@ export interface ArchiveDependencies {
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
   stopWorkspaceSetup?: (workspaceId: string) => Promise<void>;
+  /**
+   * Archive cleanup (daemon setting `archiveCleanup`, on by default). When set, archive writes
+   * the chat out as text plus a compressed session bundle under `<froggHome>/archives/<id>`,
+   * and removes the checkout of a Frogg-owned worktree when nothing would be lost (clean tree,
+   * every commit on a remote). Unsafe checkouts are kept.
+   */
+  archiveCleanup?: {
+    readTimeline: (agentId: string) => Promise<AgentTimelineRow[]>;
+    /**
+     * Deletes a session's records once its archive is written and read back. The session
+     * lives on in the archive zip; restore puts it back.
+     */
+    purgeSession?: (agentId: string) => Promise<void>;
+  };
   sessionLogger?: Logger;
 }
 
@@ -66,12 +91,25 @@ export type ArchiveScope =
 export interface ArchiveResult {
   archivedAgentIds: string[];
   archivedWorkspaceIds: string[];
+  /** True when archive ran its disk step (snapshot + build-output prune, or checkout removal). */
   removedDirectory: boolean;
+  /** Set when archive cleanup wanted to remove the checkout but kept it to protect work. */
+  checkoutKeptReason?: "uncommitted" | "unpushed" | "unknown";
+  /** Where archive cleanup wrote the chat transcript and session bundle (first workspace). */
+  archiveDir?: string;
+  /** True when the checkout was removed from disk (not just pruned). */
+  checkoutRemoved?: boolean;
 }
 
 export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
   requestId: string;
+  /**
+   * Remove the checkout instead of keeping it with build output pruned. Only for throwaway
+   * worktrees the daemon created itself (auto-archive after the first turn). Uncommitted state
+   * is still snapshotted to refs/frogg/archive/<id> first.
+   */
+  removeCheckout?: boolean;
 }
 
 export async function requireActiveWorkspaceForArchive(
@@ -145,11 +183,20 @@ async function archiveByScopeWithPriority(
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
     }
 
+    let archiveDir: string | undefined;
+    let written: WrittenArchive[] = [];
+    if (dependencies.archiveCleanup && dependencies.froggHome) {
+      written = await writeArchiveBundles(dependencies, targetWorkspaceIds, request.requestId);
+      archiveDir = written[0]?.dir;
+    }
+
     const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
       dependencies,
       targetWorkspaceIds,
       request.requestId,
     );
+
+    await purgeArchivedSessions(dependencies, written, archivedWorkspaceIds, request.requestId);
 
     if (target.backing?.mainRepoRoot) {
       try {
@@ -165,10 +212,29 @@ async function archiveByScopeWithPriority(
       }
     }
 
+    let checkoutKeptReason: ArchiveResult["checkoutKeptReason"];
+    let effectiveRequest = request;
+    if (
+      !request.removeCheckout &&
+      dependencies.archiveCleanup &&
+      target.backing?.isFroggOwnedWorktree
+    ) {
+      const safety = await checkCheckoutSafeToRemove(target.backing.path);
+      if (safety.safe) {
+        effectiveRequest = { ...request, removeCheckout: true };
+      } else {
+        checkoutKeptReason = safety.reason;
+        dependencies.sessionLogger?.warn(
+          { targetPath: target.backing.path, reason: safety.reason, requestId: request.requestId },
+          "Archive cleanup kept the checkout: it holds work that isn't on a remote",
+        );
+      }
+    }
+
     if (target.backing !== null) {
       removedDirectory = await maybeRemoveDirectory(
         dependencies,
-        request,
+        effectiveRequest,
         target,
         archivedWorkspaceIds,
       );
@@ -178,11 +244,108 @@ async function archiveByScopeWithPriority(
       archivedAgentIds: Array.from(archivedAgents),
       archivedWorkspaceIds,
       removedDirectory,
+      ...(checkoutKeptReason ? { checkoutKeptReason } : {}),
+      ...(archiveDir ? { archiveDir } : {}),
+      checkoutRemoved: removedDirectory && effectiveRequest.removeCheckout === true,
     };
   } finally {
     if (targetWorkspaceIds.length > 0) {
       dependencies.clearWorkspaceArchiving(targetWorkspaceIds);
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
+    }
+  }
+}
+
+interface WrittenArchive {
+  workspaceId: string;
+  dir: string;
+  agentIds: string[];
+  attachments: ArchiveAttachment[];
+}
+
+async function writeArchiveBundles(
+  dependencies: ArchiveDependencies,
+  workspaceIds: string[],
+  requestId: string,
+): Promise<WrittenArchive[]> {
+  const cleanup = dependencies.archiveCleanup;
+  const froggHome = dependencies.froggHome;
+  if (!cleanup || !froggHome) return [];
+  const written: WrittenArchive[] = [];
+  for (const workspaceId of workspaceIds) {
+    try {
+      const records = await dependencies.agentStorage.listByWorkspace(workspaceId);
+      if (records.length === 0) continue;
+      // A re-archive (archived, restored, archived again) must not lose a chat whose history
+      // didn't load this time: an empty timeline falls back to the one already archived.
+      const previous = await readArchiveBundle(froggHome, workspaceId);
+      const agents: ArchiveBundleAgent[] = [];
+      for (const record of records) {
+        let timeline = await cleanup.readTimeline(record.id).catch(() => []);
+        if (timeline.length === 0) {
+          timeline = previous?.agents.find((a) => a.record.id === record.id)?.timeline ?? [];
+        }
+        agents.push({ record, timeline });
+      }
+      const workspace = (await dependencies.getWorkspace?.(workspaceId)) ?? null;
+      const result = await writeArchiveBundle({
+        froggHome,
+        bundle: {
+          version: 1,
+          workspaceId,
+          archivedAt: new Date().toISOString(),
+          workspace: workspace
+            ? {
+                cwd: workspace.cwd,
+                branch: workspace.branch ?? null,
+                title: workspace.displayName ?? null,
+              }
+            : null,
+          agents,
+        },
+      });
+      written.push({
+        workspaceId,
+        dir: result.dir,
+        agentIds: records.map((r) => r.id),
+        attachments: result.attachments,
+      });
+    } catch (error) {
+      dependencies.sessionLogger?.warn(
+        { err: error, workspaceId, requestId },
+        "Failed to write archive bundle; continuing archive",
+      );
+    }
+  }
+  return written;
+}
+
+/**
+ * Deletes the session records and Frogg-owned upload folders that a verified archive zip now
+ * holds. Only for workspaces whose archive actually completed.
+ */
+async function purgeArchivedSessions(
+  dependencies: ArchiveDependencies,
+  written: WrittenArchive[],
+  archivedWorkspaceIds: string[],
+  requestId: string,
+): Promise<void> {
+  const purge = dependencies.archiveCleanup?.purgeSession;
+  const froggHome = dependencies.froggHome;
+  if (!purge || !froggHome) return;
+  const archived = new Set(archivedWorkspaceIds);
+  for (const archive of written) {
+    if (!archived.has(archive.workspaceId)) continue;
+    for (const agentId of archive.agentIds) {
+      await purge(agentId).catch((error: unknown) => {
+        dependencies.sessionLogger?.warn(
+          { err: error, agentId, requestId },
+          "Failed to delete an archived session's records",
+        );
+      });
+    }
+    for (const dir of ownedUploadDirs(froggHome, archive.attachments)) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 }
@@ -347,7 +510,7 @@ async function archiveTargetRecords(
 
 async function maybeRemoveDirectory(
   dependencies: ArchiveDependencies,
-  request: Pick<ArchiveByScopeRequest, "requestId">,
+  request: Pick<ArchiveByScopeRequest, "requestId" | "removeCheckout">,
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
 ): Promise<boolean> {
@@ -398,21 +561,38 @@ async function maybeRemoveDirectory(
     return false;
   }
 
+  // Archive keeps the checkout so uncommitted work survives. Snapshot any
+  // dirty state to refs/frogg/archive/<id> as a backstop, then drop only the
+  // regenerable build output. Shelving (removing the checkout) is a separate,
+  // explicit step: workspace.archive.shelve or the idle policy.
   try {
-    await deleteFroggWorktree({
-      cwd: backing.mainRepoRoot,
-      worktreePath: backing.path,
-      teardownCwds: [],
-      worktreesRoot: backing.froggWorktreesRoot ?? undefined,
-      froggHome: dependencies.froggHome,
-      worktreesBaseRoot: dependencies.froggWorktreesBaseRoot,
-    });
+    const snapshotId = archivedWorkspaceIds[0];
+    if (snapshotId) {
+      await snapshotWorktree(backing.path, snapshotId).catch((error: unknown) => {
+        dependencies.sessionLogger?.warn(
+          { err: error, targetPath: backing.path, requestId: request.requestId },
+          "Archive snapshot failed; keeping checkout untouched",
+        );
+      });
+    }
+    if (request.removeCheckout) {
+      await deleteFroggWorktree({
+        cwd: backing.mainRepoRoot,
+        worktreePath: backing.path,
+        teardownCwds: [],
+        worktreesRoot: backing.froggWorktreesRoot ?? undefined,
+        froggHome: dependencies.froggHome,
+        worktreesBaseRoot: dependencies.froggWorktreesBaseRoot,
+      });
+    } else {
+      await pruneBuildOutput(backing.path);
+    }
     dependencies.github.invalidate({ cwd: backing.path });
     return true;
   } catch (error) {
     dependencies.sessionLogger?.warn(
       { err: error, targetPath: backing.path, requestId: request.requestId },
-      "Worktree disk removal failed during archive; workspace already archived",
+      "Build output prune failed during archive; workspace already archived",
     );
     return false;
   }

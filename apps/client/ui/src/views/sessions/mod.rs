@@ -8,15 +8,21 @@ pub mod history;
 pub mod inbox;
 pub mod menus;
 pub mod merged;
+pub mod project_home;
+pub mod project_sheets;
+pub mod projects_view;
 pub mod sheets;
 pub mod summary;
 
+use crate::state::hosts::{HostAppearance, HostBadge};
 use std::collections::{HashMap, HashSet};
 
 use leptos::html;
 use leptos::prelude::*;
 
-use crate::components::{Brackets, Button, ButtonKind, Ico, Icon, SkeletonRows, StatusGlyph};
+use crate::components::{
+    Brackets, Button, ButtonKind, Ico, Icon, ProviderMark, SkeletonRows, StatusGlyph, StatusIcon,
+};
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, age_group, ago, parse_ms, ListPrefs, SessionExt};
 use crate::state::{bucket_of, Bucket, Conn, Session};
@@ -32,11 +38,14 @@ pub struct Item {
     pub nested: bool,
     /// A provider subagent of `s`, listed under it instead of `s` itself.
     pub sub: Option<SubItem>,
+    /// The host the session lives on, resolved (the active host's id when `host` is `None`).
+    /// Keys use it so a row keeps its key, its DOM and its place when its host becomes active.
+    pub hid: String,
 }
 
 impl Item {
     fn key(&self) -> String {
-        let base = format!("{}:{}", self.host.as_deref().unwrap_or(""), self.s.agent.id);
+        let base = format!("{}:{}", self.hid, self.s.agent.id);
         match &self.sub {
             Some(x) => format!("{base}/{}", x.id),
             None => base,
@@ -50,6 +59,180 @@ struct Group {
     label: String,
     hint: Option<&'static str>,
     list: Vec<Item>,
+    /// Grouped by project: the project's name, drawn as an avatar and a readable header.
+    project: Option<String>,
+    /// The project's host, named once in its header when the list spans several hosts.
+    host: Option<String>,
+    /// The active host's project id, for the header's own actions (+ menu, open its home).
+    project_id: Option<String>,
+}
+
+/// "Separate by host": one collapsible section per host around the chosen grouping.
+#[derive(Debug, Clone, PartialEq)]
+struct Section {
+    /// Host id (the active host's sessions are keyed by its id too).
+    key: String,
+    name: String,
+    count: usize,
+    groups: Vec<Group>,
+}
+
+/// Branch names that say nothing beyond "the default checkout".
+const PLAIN_BRANCHES: [&str; 4] = ["main", "master", "trunk", "develop"];
+
+/// The branch, only when it tells the reader something the title does not.
+pub fn telling(branch: Option<&str>, title: &str) -> Option<String> {
+    let b = branch?;
+    if b.is_empty() || PLAIN_BRANCHES.contains(&b) || title.to_lowercase() == b.to_lowercase() {
+        return None;
+    }
+    Some(b.to_owned())
+}
+
+/// HSL (h in degrees, s and l in 0..1) to `#rrggbb`, rounded as ui-next does.
+fn hsl(h: f64, s: f64, l: f64) -> String {
+    let a = s * l.min(1.0 - l);
+    let f = |n: f64| {
+        let k = (n + h / 30.0) % 12.0;
+        let c = l - a * (k - 3.0).min(9.0 - k).min(1.0).max(-1.0);
+        // JS Math.round: halves round up.
+        (c * 255.0 + 0.5).floor() as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", f(0.0), f(8.0), f(4.0))
+}
+
+/// A stable accent per project name (ui-next `hueOf`), hashed onto 24 hues so neighbours rarely
+/// match. Hashes UTF-16 code units with JS int32 wrap-around so colours match ui-next exactly.
+pub fn hue_of(name: &str, light: bool) -> String {
+    let mut h: i32 = 0;
+    for u in name.encode_utf16() {
+        h = h.wrapping_mul(31).wrapping_add(u as i32);
+    }
+    let idx = (h as i64).abs() % 24;
+    hsl(
+        (idx * 15) as f64,
+        if light { 0.55 } else { 0.6 },
+        if light { 0.4 } else { 0.68 },
+    )
+}
+
+/// Host accents defined in theme.css (`--host-1` ..).
+const HOST_COLORS: u32 = 6;
+
+/// A host's stable accent, as a CSS colour: its id hashed (FNV-1a) onto the theme's host palette.
+/// The single source for host colour; a per-host override setting would be consulted here first.
+pub fn host_color(id: &str) -> String {
+    host_look(id)
+        .css_color()
+        .unwrap_or_else(|| hashed_host_color(id))
+}
+
+/// A saved host's sidebar look (defaults for unknown ids).
+pub fn host_look(id: &str) -> HostAppearance {
+    crate::state::get()
+        .hosts
+        .find_untracked(id)
+        .map(|h| h.look())
+        .unwrap_or_default()
+}
+
+/// The automatic host accent: the id hashed (FNV-1a) onto the theme's host palette.
+pub fn hashed_host_color(id: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in id.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("var(--host-{})", h % HOST_COLORS + 1)
+}
+
+fn hue(name: &str) -> String {
+    hue_of(name, crate::state::get().theme.scheme() == "light")
+}
+
+/// A workspace's diff is its own, not each session's: the keys of its first row per group.
+fn first_of_workspace(groups: &[Group]) -> HashSet<String> {
+    let mut rows = HashSet::new();
+    for g in groups {
+        let mut seen = HashSet::new();
+        for x in &g.list {
+            if let Some(ws) = x.s.workspace_id() {
+                if !seen.insert(ws) {
+                    continue;
+                }
+            }
+            rows.insert(x.key());
+        }
+    }
+    rows
+}
+
+/// Labels A-Z, then No label last; it says how to label when nothing is labelled yet.
+fn order_label_groups(groups: &mut [Group]) {
+    groups.sort_by(|a, b| {
+        (a.key == "~none")
+            .cmp(&(b.key == "~none"))
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
+    let only = groups.len() == 1;
+    if let Some(g) = groups.iter_mut().find(|g| g.key == "~none") {
+        g.hint = Some(if only {
+            "Nothing is labelled yet. Add labels from a session's menu"
+        } else {
+            "Sessions without a label"
+        });
+    }
+}
+
+/// Splits groups into one section per host, the active host first, then the rest by name.
+/// `active_first`: the active host's section leads. All hosts mode passes false so opening a
+/// session on another host (which makes it active) doesn't reorder the sections under the pointer.
+fn split_by_host(
+    groups: &[Group],
+    active: &str,
+    name_of: &dyn Fn(&str) -> String,
+    active_first: bool,
+) -> Vec<Section> {
+    let mut out: Vec<Section> = Vec::new();
+    for g in groups {
+        let mut parts: Vec<(String, Vec<Item>)> = Vec::new();
+        if g.list.is_empty() {
+            parts.push((active.to_owned(), Vec::new()));
+        }
+        for x in &g.list {
+            let id = x.host.clone().unwrap_or_else(|| active.to_owned());
+            match parts.iter_mut().find(|(k, _)| *k == id) {
+                Some((_, l)) => l.push(x.clone()),
+                None => parts.push((id, vec![x.clone()])),
+            }
+        }
+        for (id, list) in parts {
+            let i = match out.iter().position(|s| s.key == id) {
+                Some(i) => i,
+                None => {
+                    out.push(Section {
+                        key: id.clone(),
+                        name: name_of(&id),
+                        count: 0,
+                        groups: Vec::new(),
+                    });
+                    out.len() - 1
+                }
+            };
+            out[i].count += list.len();
+            out[i].groups.push(Group {
+                key: format!("{id}|{}", g.key),
+                list,
+                ..g.clone()
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        (active_first && b.key == active)
+            .cmp(&(active_first && a.key == active))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
 }
 
 const ORDER: [(Bucket, &str, &str); 5] = [
@@ -73,8 +256,17 @@ struct Model {
     groups: Vec<Group>,
     counts: HashMap<Bucket, usize>,
     total: usize,
-    /// Rows name their host: sessions from more than one host share the list.
-    mixed: bool,
+    /// Projects listed with no sessions.
+    projects: usize,
+    /// Separate by host, when the list spans more than one host.
+    sections: Option<Vec<Section>>,
+    /// Rows carry a host line (Show > Host, several hosts, not already named by a header).
+    row_host: bool,
+    /// Separate by host with Group = Attention: rows needing you, listed above the host sections
+    /// (which then leave them out).
+    attention: Vec<Item>,
+    /// Keys of the rows that draw their workspace's diff stat.
+    diff_rows: HashSet<String>,
 }
 
 fn scope_name(scope: &str, d: &Directory) -> String {
@@ -91,7 +283,121 @@ fn scope_name(scope: &str, d: &Directory) -> String {
     }
 }
 
-fn sort_items(list: &mut [Item], prefs: &ListPrefs, pinned: &dyn Fn(&Session) -> bool) {
+/// A row's bucket: an idle session whose background subagents are still running reads as
+/// Working, for its icon, grouping and sort, so ongoing work never looks idle.
+fn row_bucket(a: &crate::state::Agent) -> Bucket {
+    let b = bucket_of(a);
+    if b == Bucket::Idle && list::subwork::running_subagents(&a.id) > 0 {
+        Bucket::Working
+    } else {
+        b
+    }
+}
+
+/// "N of M agents running" while any of a session's subagents still run.
+fn agents_running(session: &str) -> Option<String> {
+    ring_caption(&list::subwork::subagent_states(session))
+}
+
+fn ring_caption(states: &[String]) -> Option<String> {
+    let n = states.iter().filter(|s| *s == "running").count();
+    (n > 0).then(|| format!("{n} of {} agents running", states.len()))
+}
+
+/// The ring's segments: (start offset, length) along a circumference `c`, one per subagent,
+/// with a small gap between segments when there are several.
+fn ring_segments(count: usize, c: f64) -> Vec<(f64, f64)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let step = c / count as f64;
+    let gap = if count > 1 {
+        (c * 0.06).min(step * 0.4)
+    } else {
+        0.0
+    };
+    (0..count).map(|i| (i as f64 * step, step - gap)).collect()
+}
+
+/// A segmented progress ring in place of the status icon: one arc per subagent, each in its own
+/// state (running pulses in the working colour, completed fills dim, failed in the error colour).
+#[component]
+fn SubagentRing(states: Vec<String>) -> impl IntoView {
+    const R: f64 = 6.0;
+    let c = std::f64::consts::TAU * R;
+    let title = ring_caption(&states).unwrap_or_default();
+    let segs = ring_segments(states.len(), c);
+    view! {
+        <svg class="sl-ring" viewBox="0 0 16 16" aria-label=title.clone() role="img">
+            <title>{title.clone()}</title>
+            {states.into_iter().zip(segs).map(|(st, (off, len))| {
+                let k = match st.as_str() {
+                    "running" => "running",
+                    "failed" => "failed",
+                    _ => "done",
+                };
+                view! {
+                    <circle cx="8" cy="8" r=R.to_string() data-sub=k
+                        stroke-dasharray=format!("{len:.2} {:.2}", c - len)
+                        stroke-dashoffset=format!("{:.2}", -off) />
+                }
+            }).collect_view()}
+        </svg>
+    }
+}
+
+/// The state and time a row is ordered and grouped by: (bucket, updated_at).
+type OrderKey = (Bucket, String);
+
+thread_local! {
+    static ORDER_ANCHORS: std::cell::RefCell<HashMap<String, OrderKey>> = Default::default();
+}
+
+/// Opening a session has side effects the daemon reports back: it clears "ready to review" and
+/// resuming an expired session touches `updated_at`. Ordering on those live values made rows jump
+/// on click. A row's anchor only moves when it leaves idle (a turn starts, it needs you, it fails,
+/// it finishes with something to review); settling back to idle keeps its place, and a reviewed
+/// row stays under Ready to review until its next turn. Counts and row display stay live.
+fn order_key(key: &str, a: &crate::state::Agent) -> OrderKey {
+    let live = (row_bucket(a), a.updated_at.clone());
+    ORDER_ANCHORS.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.get(key) {
+            Some((b, at)) if live.0 == Bucket::Idle => {
+                let b = if *b == Bucket::Review {
+                    Bucket::Review
+                } else {
+                    Bucket::Idle
+                };
+                (b, at.clone())
+            }
+            _ => {
+                m.insert(key.to_owned(), live.clone());
+                live
+            }
+        }
+    })
+}
+
+/// The default sort's rank (#217): unread (ready to review) first, then needs you, failed,
+/// working, idle.
+fn smart_rank(b: Bucket) -> u8 {
+    match b {
+        Bucket::Review => 0,
+        Bucket::Needs => 1,
+        Bucket::Failed => 2,
+        Bucket::Working => 3,
+        Bucket::Idle => 4,
+    }
+}
+
+fn sort_items(
+    list: &mut [Item],
+    prefs: &ListPrefs,
+    pinned: &dyn Fn(&Session) -> bool,
+    order: &HashMap<String, OrderKey>,
+) {
+    let of = |x: &Item| order.get(&x.key()).cloned();
     list.sort_by(|a, b| {
         let p = pinned(&b.s).cmp(&pinned(&a.s));
         if p != std::cmp::Ordering::Equal {
@@ -107,23 +413,47 @@ fn sort_items(list: &mut [Item], prefs: &ListPrefs, pinned: &dyn Fn(&Session) ->
                     .cmp(&b.s.agent.title.clone().unwrap_or_default().to_lowercase())
             }
             sort => {
+                let (oa, ob) = (of(a), of(b));
+                let bucket = |o: &Option<OrderKey>, x: &Item| {
+                    o.as_ref().map_or_else(|| row_bucket(&x.s.agent), |o| o.0)
+                };
+                let at = |o: &Option<OrderKey>, x: &Item| {
+                    o.as_ref()
+                        .map_or_else(|| x.s.agent.updated_at.clone(), |o| o.1.clone())
+                };
+                if sort == "smart" {
+                    let r = smart_rank(bucket(&oa, a)).cmp(&smart_rank(bucket(&ob, b)));
+                    if r != std::cmp::Ordering::Equal {
+                        return r;
+                    }
+                }
                 if sort == "state" {
-                    let r = bucket_of(&a.s.agent)
-                        .rank()
-                        .cmp(&bucket_of(&b.s.agent).rank());
+                    let r = bucket(&oa, a).rank().cmp(&bucket(&ob, b).rank());
                     if r != std::cmp::Ordering::Equal {
                         return r;
                     }
                 }
                 let (x, y) = if sort == "created" {
-                    (&a.s.agent.created_at, &b.s.agent.created_at)
+                    (a.s.agent.created_at.clone(), b.s.agent.created_at.clone())
                 } else {
-                    (&a.s.agent.updated_at, &b.s.agent.updated_at)
+                    (at(&oa, a), at(&ob, b))
                 };
-                parse_ms(y).total_cmp(&parse_ms(x))
+                parse_ms(&y).total_cmp(&parse_ms(&x))
             }
         }
     });
+}
+
+/// Section header for a plugin's sessions: `frogg.discord` reads "Plugin · discord".
+type Rows = Vec<(usize, Item)>;
+
+fn plugin_label(id: &str) -> String {
+    let short = id
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    format!("Plugin · {short}")
 }
 
 fn model(needle: &str) -> Model {
@@ -132,6 +462,9 @@ fn model(needle: &str) -> Model {
     let l = list::get();
     let scope = l.scope.get();
     let prefs = l.prefs.get();
+    // All hosts lists every host's sessions; "Separate by host" still decides whether they split
+    // into host sections or merge under the chosen grouping and sort.
+    let all_hosts = crate::state::fleet::on();
     let hidden = l.hidden.get();
     let active = app.active_host();
     let chats = scope == "chats";
@@ -144,9 +477,9 @@ fn model(needle: &str) -> Model {
             s,
             nested: false,
             sub: None,
+            hid: active.clone().unwrap_or_default(),
         })
         .collect();
-    let mut others = 0;
     if scope == "all" {
         let ids: Vec<String> = app.agents.by_host.with(|m| m.keys().cloned().collect());
         for h in ids {
@@ -154,12 +487,12 @@ fn model(needle: &str) -> Model {
                 continue;
             }
             for s in app.agents.list(Some(&h)) {
-                others += 1;
                 pool.push(Item {
                     host: Some(h.clone()),
                     s,
                     nested: false,
                     sub: None,
+                    hid: h.clone(),
                 });
             }
         }
@@ -182,7 +515,7 @@ fn model(needle: &str) -> Model {
         for _ in 0..8 {
             let x = &pool[cur];
             let Some(pid) = x.s.parent_id() else { break };
-            let key = format!("{}:{pid}", x.host.as_deref().unwrap_or(""));
+            let key = format!("{}:{pid}", x.hid);
             match index.get(&key) {
                 // A parent cycle leads back to the start: treat the row as its own root.
                 Some(&p) if p == i => return i,
@@ -193,6 +526,10 @@ fn model(needle: &str) -> Model {
         cur
     };
     let roots: Vec<usize> = (0..pool.len()).map(root_of).collect();
+    let order: HashMap<String, OrderKey> = pool
+        .iter()
+        .map(|x| (x.key(), order_key(&x.key(), &x.s.agent)))
+        .collect();
     let in_scope_root = |r: usize| {
         let s = &pool[r].s;
         if pool[r].host.is_some() {
@@ -203,7 +540,8 @@ fn model(needle: &str) -> Model {
     };
     let passes = |r: usize| {
         let s = &pool[r].s;
-        (prefs.show_hidden || !hidden.contains(&s.agent.id))
+        (prefs.plugins != "hide" || s.plugin_owner().is_none())
+            && (prefs.show_hidden || !hidden.contains(&s.agent.id))
             && prefs
                 .label
                 .as_ref()
@@ -230,10 +568,10 @@ fn model(needle: &str) -> Model {
             continue;
         }
         total += 1;
-        let b = bucket_of(&pool[i].s.agent);
+        let b = row_bucket(&pool[i].s.agent);
         *counts.entry(b).or_insert(0) += 1;
         let w = worst.entry(r).or_insert(4);
-        *w = (*w).min(b.rank());
+        *w = (*w).min(order[&pool[i].key()].0.rank());
         if passes(r) && matches(&pool[i].s) {
             shown.insert(r);
         }
@@ -253,7 +591,7 @@ fn model(needle: &str) -> Model {
     let mut visible: Vec<(usize, Item)> = shown.iter().map(|&r| (r, pool[r].clone())).collect();
     {
         let mut items: Vec<Item> = visible.iter().map(|(_, x)| x.clone()).collect();
-        sort_items(&mut items, &prefs, &pinned);
+        sort_items(&mut items, &prefs, &pinned, &order);
         visible = items.into_iter().map(|x| (index[&x.key()], x)).collect();
     }
     let host_name = |id: &str| {
@@ -262,39 +600,75 @@ fn model(needle: &str) -> Model {
             .map(|h| h.name)
             .unwrap_or_else(|| "host".into())
     };
+    // Plugin-owned sessions (daemon-set `frogg.createdBy`) leave the main grouping for a
+    // section per plugin at the end, unless the list shows them inline (#189).
+    let group_plugins = !chats && prefs.plugins == "group";
+    let (visible, owned): (Rows, Rows) = visible.into_iter().partition(|(r, x)| {
+        // Grouped by attention, a plugin session that needs you stays in "Needs you".
+        let urgent = prefs.group == "attention"
+            && worst.get(r).copied().unwrap_or(4)
+                <= Bucket::Failed.rank().max(Bucket::Needs.rank());
+        !group_plugins || urgent || x.s.plugin_owner().is_none()
+    });
     let mut groups: Vec<Group> = Vec::new();
-    let mut push = |key: String, label: String, hint: Option<&'static str>, x: Item| {
+    let multi_host = visible.iter().any(|(_, x)| x.host.is_some());
+    let active_name = app.hosts.active().map(|h| h.name);
+    let mut push = |key: String,
+                    label: String,
+                    hint: Option<&'static str>,
+                    x: Item,
+                    extra: Option<(String, Option<String>)>| {
         if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
             g.list.push(x);
         } else {
+            let (project, host) = extra.map(|(p, h)| (Some(p), h)).unwrap_or((None, None));
+            let project_id = (project.is_some() && x.host.is_none())
+                .then(|| menus::project_id_of(&x.s, &d))
+                .flatten();
             groups.push(Group {
                 key,
                 label,
                 hint,
                 list: vec![x],
+                project,
+                host,
+                project_id,
             });
         }
     };
     if chats {
         for (_, x) in &visible {
             let g = age_group(&x.s.agent.updated_at);
-            push(g.into(), g.into(), None, x.clone());
+            push(g.into(), g.into(), None, x.clone(), None);
         }
     } else if prefs.group == "project" {
+        // With more than one host in the list, every project header names its host, the active
+        // one's included. Host sections already name the host, so the header drops it there.
         for (_, x) in &visible {
             let name = x.s.project_name();
+            let header_host = if prefs.by_host {
+                None
+            } else {
+                match &x.host {
+                    Some(h) => Some(host_name(h)),
+                    None if multi_host => active_name.clone(),
+                    None => None,
+                }
+            };
+            let extra = Some((name.clone(), header_host));
             match &x.host {
-                Some(h) => push(
-                    format!("{h}:{name}"),
-                    format!("{name} · {}", host_name(h)),
-                    None,
-                    x.clone(),
-                ),
+                Some(_) => push(format!("{}:{name}", x.hid), name, None, x.clone(), extra),
+                // Several hosts: key by host and name like other hosts' groups, so making a host
+                // active (clicking one of its rows) keeps every group's key and DOM.
+                None if multi_host || all_hosts => {
+                    push(format!("{}:{name}", x.hid), name, None, x.clone(), extra)
+                }
                 None => push(
                     menus::project_id_of(&x.s, &d).unwrap_or_else(|| name.clone()),
                     name,
                     None,
                     x.clone(),
+                    extra,
                 ),
             }
         }
@@ -303,23 +677,77 @@ fn model(needle: &str) -> Model {
         for (_, x) in &visible {
             let ls = labels_of(&x.s);
             if ls.is_empty() {
-                push("~none".into(), "No label".into(), None, x.clone());
+                push("~none".into(), "No label".into(), None, x.clone(), None);
             }
             for l in ls {
-                push(format!("l:{l}"), l.clone(), None, x.clone());
+                push(format!("l:{l}"), l.clone(), None, x.clone(), None);
             }
         }
-        groups.sort_by_key(|a| a.label.to_lowercase());
+        order_label_groups(&mut groups);
     } else {
         for (b, label, hint) in ORDER {
             for (r, x) in &visible {
                 if worst.get(r).copied().unwrap_or(4) == b.rank() {
-                    push(b.id().into(), label.into(), Some(hint), x.clone());
+                    push(b.id().into(), label.into(), Some(hint), x.clone(), None);
                 }
             }
         }
     }
-    let by_key: HashMap<String, usize> = visible.iter().map(|(r, x)| (x.key(), *r)).collect();
+    let mut plugin_groups: Vec<Group> = Vec::new();
+    for (_, x) in &owned {
+        let id = x.s.plugin_owner().unwrap_or_default();
+        let key = format!("~plugin:{id}");
+        match plugin_groups.iter_mut().find(|g| g.key == key) {
+            Some(g) => g.list.push(x.clone()),
+            None => plugin_groups.push(Group {
+                key,
+                label: plugin_label(&id),
+                hint: Some("Created by a plugin"),
+                list: vec![x.clone()],
+                project: None,
+                host: None,
+                project_id: None,
+            }),
+        }
+    }
+    plugin_groups.sort_by_key(|g| g.label.to_lowercase());
+    // Projects are first-class: one with no sessions (yet) still lists, under its own header,
+    // when the list spans all projects or is scoped to it. A filter hides them.
+    let mut empty_projects = Vec::new();
+    if !chats && needle.is_empty() {
+        let daemon = d.projects.get();
+        let listed = projects::local::visible(active.as_deref(), &daemon);
+        let has = |id: &str| {
+            groups.iter().any(|g| g.project_id.as_deref() == Some(id))
+                || pool.iter().any(|x| {
+                    x.host.is_none() && menus::project_id_of(&x.s, &d).as_deref() == Some(id)
+                })
+        };
+        for p in projects::sessionless(&listed, &scope, has) {
+            empty_projects.push(Group {
+                key: format!("~empty:{}", p.project_id),
+                label: p.name(),
+                hint: None,
+                list: Vec::new(),
+                project: Some(p.name()),
+                host: None,
+                project_id: Some(p.project_id.clone()),
+            });
+        }
+    }
+    if prefs.group == "project" {
+        groups.extend(empty_projects);
+        groups.sort_by_key(|a| a.label.to_lowercase());
+        groups.extend(plugin_groups);
+    } else {
+        groups.extend(plugin_groups);
+        groups.extend(empty_projects);
+    }
+    let by_key: HashMap<String, usize> = visible
+        .iter()
+        .chain(owned.iter())
+        .map(|(r, x)| (x.key(), *r))
+        .collect();
     for g in &mut groups {
         let list = std::mem::take(&mut g.list);
         for x in list {
@@ -336,6 +764,7 @@ fn model(needle: &str) -> Model {
                         s: x.s.clone(),
                         nested: true,
                         sub: Some(it),
+                        hid: x.hid.clone(),
                     })
                     .collect()
             };
@@ -351,11 +780,37 @@ fn model(needle: &str) -> Model {
             }
         }
     }
+    let diff_rows = first_of_workspace(&groups);
+    let active_id = active.clone().unwrap_or_default();
+    let mut sections = (prefs.by_host && !chats)
+        .then(|| split_by_host(&groups, &active_id, &host_name, !all_hosts))
+        .filter(|s| !s.is_empty());
+    let mut attention = Vec::new();
+    if sections.as_ref().is_some_and(|s| s.len() > 1) && prefs.group == "attention" {
+        let urgent = |g: &Group| g.key == Bucket::Needs.id() || g.key == Bucket::Failed.id();
+        attention = groups
+            .iter()
+            .filter(|g| urgent(g))
+            .flat_map(|g| g.list.iter().cloned())
+            .collect();
+        if !attention.is_empty() {
+            let rest: Vec<Group> = groups.iter().filter(|g| !urgent(g)).cloned().collect();
+            sections = Some(split_by_host(&rest, &active_id, &host_name, !all_hosts));
+        }
+    }
+    // The host is named once: sections and project headers already say it, so rows repeat it
+    // only in groupings that do not (attention, labels), and only when several hosts list.
+    let host_shown = sections.is_some() || (prefs.group == "project" && !chats);
+    let projects = groups.iter().filter(|g| g.list.is_empty()).count();
     Model {
         groups,
         counts,
         total,
-        mixed: others > 0 && scope == "all",
+        projects,
+        sections,
+        row_host: prefs.show.host && !host_shown && multi_host,
+        attention,
+        diff_rows,
     }
 }
 
@@ -368,15 +823,24 @@ pub fn SessionList() -> impl IntoView {
     let q = RwSignal::new(String::new());
     let needle = Memo::new(move |_| q.get().trim().to_lowercase());
     let m = Memo::new(move |_| model(&needle.get()));
+    // Re-sorts glide (v9, #217): rows that moved slide from where they were.
+    let scroll = NodeRef::<html::Div>::new();
+    let tops = StoredValue::new(HashMap::<String, f64>::new());
+    Effect::new(move |_| {
+        m.track();
+        let animate = crate::state::look::motion(app.prefs);
+        request_animation_frame(move || flip_rows(scroll, tops, animate));
+    });
     let scope_at = RwSignal::new(None::<At>);
     let display_at = RwSignal::new(None::<At>);
     let sub_at = RwSignal::new(None::<At>);
     let menu_at = RwSignal::new(None::<At>);
     let menu_agent = RwSignal::new(None::<String>);
     let filter = NodeRef::<html::Input>::new();
-    // "/" focuses the filter.
+    // The filter-sessions shortcut ("/" by default) focuses the filter.
     let handle = window_event_listener(leptos::ev::keydown, move |ev| {
-        if ev.key() != "/" || ev.meta_key() || ev.ctrl_key() {
+        use crate::state::keymap;
+        if !keymap::matches_event(keymap::Action::FilterSessions, &ev) {
             return;
         }
         let typing = ev
@@ -402,6 +866,13 @@ pub fn SessionList() -> impl IntoView {
             && app.sessions().is_empty()
             && app.conn.active_link().conn == Conn::Connecting
     };
+    let body = Memo::new(move |_| {
+        body_kind(
+            &scope(),
+            loading(),
+            m.with(|m| m.total == 0 && m.projects == 0),
+        )
+    });
     let on_menu = Callback::new(move |(id, at): (String, At)| {
         menu_agent.set(Some(id));
         menu_at.set(Some(at));
@@ -452,31 +923,42 @@ pub fn SessionList() -> impl IntoView {
                 </button>
             </div>
             {move || {
-                if scope() == "archived" {
-                    return view! { <history::HistoryList /> }.into_any();
+                // Only the body kind is tracked here: reading `m` directly would rebuild the whole
+                // list (and replay its enter animations) on every agent tick.
+                match body.get() {
+                    Body::Archived => return view! { <history::HistoryList /> }.into_any(),
+                    Body::Loading => return view! { <SkeletonRows rows=6 /> }.into_any(),
+                    Body::Empty => {
+                        return view! { <Empty name=name() chats=chats() all=scope() == "all" /> }.into_any()
+                    }
+                    Body::List => {}
                 }
-                if loading() {
-                    return view! { <SkeletonRows rows=6 /> }.into_any();
-                }
-                if m.with(|m| m.total == 0) {
-                    return view! { <Empty name=name() chats=chats() all=scope() == "all" /> }.into_any();
-                }
+                // Separate-by-host rebuilds only when the layout changes, not on every agent tick:
+                // rows read their live state from `m` themselves. Read `shape` with `with`, not
+                // `track`: tracking an unread memo never subscribes, so the sections froze at their
+                // first layout and an archived row stayed in the list (#219).
+                let shape = Memo::new(move |_| m.with(|m| m.sections.as_ref().map(|secs| secs.iter().map(section_key).collect::<Vec<_>>())));
                 view! {
                     <Show when=move || !chats()>
                         <summary::StatusSummary counts=Signal::derive(move || m.with(|m| m.counts.clone())) />
-                        {move || {
-                            let ids: Vec<String> = m.with(|m| m.groups.iter().flat_map(|g| g.list.iter()).filter(|x| x.host.is_none()).map(|x| x.s.agent.id.clone()).collect());
-                            let n = list::subwork::running_in(&ids);
-                            (n > 0).then(|| view! {
-                                <div class="sub-caption m-enter">
-                                    <span class="sub-chip-mark"></span>
-                                    <span class="t-mono sub-caption-n">{n}</span>
-                                    <span class="sub-caption-t">{if n == 1 { "sub-process running" } else { "sub-processes running" }}</span>
-                                </div>
-                            })
-                        }}
+                        // A memo so agent ticks that leave the count alone don't rebuild (and re-animate) the caption.
+                        {
+                            let running = Memo::new(move |_| {
+                                let ids: Vec<String> = m.with(|m| m.groups.iter().flat_map(|g| g.list.iter()).filter(|x| x.host.is_none()).map(|x| x.s.agent.id.clone()).collect());
+                                list::subwork::running_in(&ids)
+                            });
+                            view! {
+                                <Show when=move || running.get() != 0>
+                                    <div class="sub-caption m-enter">
+                                        <span class="sub-chip-mark"></span>
+                                        <span class="t-mono sub-caption-n">{move || running.get()}</span>
+                                        <span class="sub-caption-t">{move || if running.get() == 1 { "sub-process running" } else { "sub-processes running" }}</span>
+                                    </div>
+                                </Show>
+                            }
+                        }
                     </Show>
-                    <div class="slist-filter cut" style="--c:5px">
+                    <div class="slist-filter cut">
                         <input
                             node_ref=filter
                             class="slist-filter-in"
@@ -490,51 +972,30 @@ pub fn SessionList() -> impl IntoView {
                                 }
                             }
                         />
-                        <span class="t-mono kbd">"/"</span>
+                        {move || crate::state::keymap::hint(crate::state::keymap::Action::FilterSessions).map(|k| view! { <span class="t-mono kbd">{k}</span> })}
                     </div>
-                    <div class="panel-scroll">
-                        <For
-                            each=move || m.get().groups
-                            key=|g| (g.key.clone(), g.list.iter().map(|x| x.key()).collect::<Vec<_>>().join(","))
-                            children=move |g| {
-                                let n = g.list.len();
-                                view! {
-                                    <div class="sgroup">
-                                        <div class="sgroup-head">
-                                            <span class="sgroup-text">
-                                                <span class="t-label">{g.label.clone()}</span>
-                                                {g.hint.map(|h| view! { <span class="sgroup-hint">{h}</span> })}
-                                            </span>
-                                            <span class="t-mono group-count">{n}</span>
-                                        </div>
-                                        <For
-                                            each=move || g.list.clone()
-                                            key=|x| x.key()
-                                            children=move |x| {
-                                                let key = x.key();
-                                                let item = Memo::new(move |_| {
-                                                    m.with(|m| {
-                                                        m.groups
-                                                            .iter()
-                                                            .flat_map(|g| g.list.iter())
-                                                            .find(|y| y.key() == key)
-                                                            .cloned()
-                                                    })
-                                                });
-                                                let host = x.host.clone().filter(|_| true);
-                                                let mixed = Signal::derive(move || m.with(|m| m.mixed));
-                                                if let Some(sub) = x.sub.clone() {
-                                                    let parent = x.s.agent.id.clone();
-                                                    let live = Signal::derive(move || item.get().and_then(|x| x.sub).unwrap_or_else(|| sub.clone()));
-                                                    return view! { <SubRow parent=parent sub=live /> }.into_any();
-                                                }
-                                                view! { <Row item=item fallback=x chat=chats() mixed=mixed host=host on_menu=on_menu /> }.into_any()
-                                            }
-                                        />
-                                    </div>
-                                }
+                    <div class="panel-scroll" node_ref=scroll>
+                        {move || match { shape.with(|_| ()); m.with_untracked(|m| m.sections.clone()) } {
+                            Some(secs) => { let n = secs.len(); view! {
+                                <AttentionView m=m on_menu=on_menu />
+                                // `data-n`: the Tech look hides the header of a lone host section.
+                                <div class="host-secs" data-n=n>
+                                    {secs
+                                        .into_iter()
+                                        .map(|sec| view! { <HostSectionView sec=sec m=m chat=chats() on_menu=on_menu /> })
+                                        .collect_view()}
+                                </div>
                             }
-                        />
+                            .into_any() }
+                            None => view! {
+                                <For
+                                    each=move || m.get().groups
+                                    key=group_key
+                                    children=move |g| view! { <GroupView g=g m=m chat=chats() on_menu=on_menu /> }
+                                />
+                            }
+                            .into_any(),
+                        }}
                         <Show when=move || m.with(|m| m.groups.is_empty())>
                             <span class="slist-none">"Nothing matches."</span>
                         </Show>
@@ -549,7 +1010,351 @@ pub fn SessionList() -> impl IntoView {
             <DisplayMenu at=display_at />
             <SubagentMenu at=sub_at />
             <SessionMenu at=menu_at agent=menu_agent />
-            <sheets::SessionSheets />
+        </div>
+    }
+}
+
+/// FLIP: measures each row against the scroll content, and slides a row that moved from its old
+/// place. The first measure (and motion off) only records.
+fn flip_rows(scroll: NodeRef<html::Div>, tops: StoredValue<HashMap<String, f64>>, animate: bool) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(box_) = scroll.get_untracked() else {
+        return;
+    };
+    let el: &web_sys::Element = box_.as_ref();
+    let base = el.get_bounding_client_rect().top() - f64::from(el.scroll_top());
+    let Ok(rows) = el.query_selector_all(".srow2[data-k]") else {
+        return;
+    };
+    let old = tops.get_value();
+    let mut now = HashMap::new();
+    for i in 0..rows.length() {
+        let Some(row) = rows
+            .item(i)
+            .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+        else {
+            continue;
+        };
+        let Some(k) = row.get_attribute("data-k") else {
+            continue;
+        };
+        let top = row.get_bounding_client_rect().top() - base;
+        if let (true, Some(was)) = (animate, old.get(&k)) {
+            let d = was - top;
+            if d.abs() > 1.0 && d.abs() < 1200.0 {
+                let frames = js_sys::Array::of2(
+                    &js_sys::JSON::parse(&format!(r#"{{"transform":"translateY({d}px)"}}"#))
+                        .unwrap_or(JsValue::NULL),
+                    &js_sys::JSON::parse(r#"{"transform":"none"}"#).unwrap_or(JsValue::NULL),
+                );
+                let opts =
+                    js_sys::JSON::parse(r#"{"duration":550,"easing":"cubic-bezier(.2,.7,.2,1)"}"#)
+                        .unwrap_or(JsValue::NULL);
+                if let Ok(f) = js_sys::Reflect::get(&row, &"animate".into()) {
+                    if let Some(f) = f.dyn_ref::<js_sys::Function>() {
+                        let _ = f.call2(&row, &frames, &opts);
+                    }
+                }
+            }
+        }
+        now.insert(k, top);
+    }
+    tops.set_value(now);
+}
+
+/// What the session panel shows below its header. The panel rebuilds only when this changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Archived,
+    Loading,
+    Empty,
+    List,
+}
+
+fn body_kind(scope: &str, loading: bool, empty: bool) -> Body {
+    if scope == "archived" {
+        Body::Archived
+    } else if loading {
+        Body::Loading
+    } else if empty {
+        Body::Empty
+    } else {
+        Body::List
+    }
+}
+
+fn section_key(s: &Section) -> (String, String, usize, Vec<(String, String)>) {
+    (
+        s.key.clone(),
+        s.name.clone(),
+        s.count,
+        s.groups.iter().map(group_key).collect(),
+    )
+}
+
+fn group_key(g: &Group) -> (String, String) {
+    (
+        g.key.clone(),
+        g.list.iter().map(|x| x.key()).collect::<Vec<_>>().join(","),
+    )
+}
+
+#[component]
+fn GroupView(
+    g: Group,
+    m: Memo<Model>,
+    chat: bool,
+    on_menu: Callback<(String, At)>,
+) -> impl IntoView {
+    let n = g.list.len();
+    let l = list::get();
+    let gkey = StoredValue::new(g.key.clone());
+    let open = Signal::derive(move || {
+        l.prefs
+            .with(|p| !p.collapsed_projects.contains(&gkey.get_value()))
+    });
+    let toggle = Callback::new(move |_: ()| {
+        let k = gkey.get_value();
+        l.prefs.update(|p| {
+            if let Some(i) = p.collapsed_projects.iter().position(|x| *x == k) {
+                p.collapsed_projects.remove(i);
+            } else {
+                p.collapsed_projects.push(k);
+            }
+        })
+    });
+    let head = match g.project.clone() {
+        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n project_id=g.project_id.clone() open=open toggle=toggle /> }.into_any(),
+        None => view! {
+            <div class="sgroup-head">
+                <span class="sgroup-text">
+                    <span class="t-label">{g.label.clone()}</span>
+                    {g.hint.map(|h| view! { <span class="sgroup-hint">{h}</span> })}
+                </span>
+                <span class="t-mono group-count">{n}</span>
+            </div>
+        }
+        .into_any(),
+    };
+    let in_project = g.project.is_some();
+    let empty = (n == 0).then(|| {
+        let pid = g.project_id.clone();
+        view! {
+            // Stays in Sessions: starts a session on the project rather than leaving for its home.
+            <button class="srow-empty" on:click=move |_| if let Some(id) = pid.clone() {
+                crate::state::get().ui.new_session_in(id);
+            }>
+                <span class="srow-empty-t">{move || crate::i18n::t("proj.no_sessions")}</span>
+                <span class="srow-empty-h">{move || crate::i18n::t("proj.no_sessions_hint")}</span>
+            </button>
+        }
+    });
+    view! {
+        <div class="sgroup">
+            {head}
+            <div style:display=move || (!open.get()).then_some("none")>
+            {empty}
+            <For
+                each=move || g.list.clone()
+                key=|x| x.key()
+                children=move |x| {
+                    let key = x.key();
+                    let k2 = key.clone();
+                    let item = Memo::new(move |_| {
+                        m.with(|m| {
+                            m.groups
+                                .iter()
+                                .flat_map(|g| g.list.iter())
+                                .find(|y| y.key() == key)
+                                .cloned()
+                        })
+                    });
+                    let host = x.host.clone();
+                    let row_host = Signal::derive(move || m.with(|m| m.row_host));
+                    let show_diff = Signal::derive(move || m.with(|m| m.diff_rows.contains(&k2)));
+                    if let Some(sub) = x.sub.clone() {
+                        let parent = x.s.agent.id.clone();
+                        let live = Signal::derive(move || item.get().and_then(|x| x.sub).unwrap_or_else(|| sub.clone()));
+                        return view! { <SubRow parent=parent sub=live /> }.into_any();
+                    }
+                    view! {
+                        <Row item=item fallback=x chat=chat row_host=row_host host=host
+                            in_project=in_project show_diff=show_diff on_menu=on_menu />
+                    }.into_any()
+                }
+            />
+            </div>
+        </div>
+    }
+}
+
+/// The project's first letter on a chamfered tile in its hue (header 22px, row tag 14px).
+#[component]
+fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
+    let h = hue(&name);
+    let letter = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    let style = format!(
+        "--c:{}px;--cut-bg:color-mix(in srgb, {h} 16%, transparent);color:{h}",
+        if small { 3 } else { 5 }
+    );
+    view! {
+        <span class="proj-av cut t-display" class:sm=small style=style aria-hidden="true">{letter}</span>
+    }
+}
+
+/// A project group's header: a chamfered letter avatar in the project's hue, then its name.
+/// Clicking the header collapses/expands its sessions; + offers the project's own actions.
+#[component]
+fn ProjectHead(
+    name: String,
+    host: Option<String>,
+    count: usize,
+    project_id: Option<String>,
+    open: Signal<bool>,
+    toggle: Callback<()>,
+) -> impl IntoView {
+    let at = RwSignal::new(None::<At>);
+    let pid = StoredValue::new(project_id.clone());
+    let entries = Signal::derive(move || {
+        pid.get_value()
+            .and_then(|id| projects::project(&id))
+            .map(|p| project_sheets::project_menu(&p, true))
+            .unwrap_or_default()
+    });
+    let has_id = project_id.is_some();
+    view! {
+        <div class="proj-head" class:linked=has_id role="heading" attr:aria-level="3"
+            aria-expanded=move || open.get().to_string() on:click=move |_| toggle.run(())>
+            <span class="host-chev" class:open=move || open.get()><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
+            <ProjectAvatar name=name.clone() small=false />
+            <span class="t-display proj-name">{name}</span>
+            {has_id.then(|| view! {
+                <button
+                    class="icon-btn proj-add"
+                    aria-label=move || crate::i18n::t("proj.actions")
+                    title=move || crate::i18n::t("proj.actions")
+                    on:click=move |ev| { ev.stop_propagation(); at.set(Some(menus::below(&ev, true, 240.0))) }
+                >
+                    <Icon ico=Ico::Plus size=14.0 />
+                </button>
+                <menus::PopMenu at=at entries=entries width=240.0 />
+            })}
+            {host.map(|h| view! {
+                <span class="proj-host">
+                    <Icon ico=Ico::Server size=11.0 class="faint" />
+                    <span class="t-mono proj-host-t">{h}</span>
+                </span>
+            })}
+            <span class="t-mono group-count">{count}</span>
+        </div>
+    }
+}
+
+/// A row's project in flat groupings: the header's avatar, small, then the name in its hue.
+#[component]
+fn ProjectTag(name: String) -> impl IntoView {
+    let h = hue(&name);
+    view! {
+        <span class="proj-tag">
+            <ProjectAvatar name=name.clone() small=true />
+            <span class="srow2-proj" style=format!("color:{h}")>{name}</span>
+        </span>
+    }
+}
+
+/// Separate by host + Attention: what needs you, from every host, above the host sections. Each
+/// row leads with its host (in the host's accent, matching its section header) and the reason.
+#[component]
+fn AttentionView(m: Memo<Model>, on_menu: Callback<(String, At)>) -> impl IntoView {
+    let list = Memo::new(move |_| m.with(|m| m.attention.clone()));
+    let row_host = Signal::derive(|| false);
+    view! {
+        <Show when=move || list.with(|l| !l.is_empty())>
+            <div class="sgroup attn-sec">
+                <div class="sgroup-head">
+                    <span class="sgroup-text"><span class="t-label">"Needs attention"</span></span>
+                    <span class="t-mono group-count">{move || list.with(Vec::len)}</span>
+                </div>
+                <For
+                    each=move || list.get()
+                    key=|x| x.key()
+                    children=move |x| {
+                        let key = x.key();
+                        let k2 = key.clone();
+                        let item = Memo::new(move |_| {
+                            m.with(|m| m.attention.iter().find(|y| y.key() == key).cloned())
+                        });
+                        let host = x.host.clone();
+                        let show_diff = Signal::derive(move || m.with(|m| m.diff_rows.contains(&k2)));
+                        if let Some(sub) = x.sub.clone() {
+                        let parent = x.s.agent.id.clone();
+                        let live = Signal::derive(move || item.get().and_then(|x| x.sub).unwrap_or_else(|| sub.clone()));
+                        return view! { <SubRow parent=parent sub=live /> }.into_any();
+                    }
+                        view! {
+                            <Row item=item fallback=x chat=false row_host=row_host host=host
+                                in_project=false show_diff=show_diff on_menu=on_menu lead=true />
+                        }.into_any()
+                    }
+                />
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn HostSectionView(
+    sec: Section,
+    m: Memo<Model>,
+    chat: bool,
+    on_menu: Callback<(String, At)>,
+) -> impl IntoView {
+    let l = list::get();
+    let key = StoredValue::new(sec.key.clone());
+    let open = move || {
+        l.prefs
+            .with(|p| !p.collapsed_hosts.contains(&key.get_value()))
+    };
+    let toggle = move |_| {
+        let k = key.get_value();
+        l.prefs.update(|p| {
+            if let Some(i) = p.collapsed_hosts.iter().position(|x| *x == k) {
+                p.collapsed_hosts.remove(i);
+            } else {
+                p.collapsed_hosts.push(k);
+            }
+        })
+    };
+    let groups = StoredValue::new(sec.groups);
+    let plain = host_look(&sec.key).badge == HostBadge::Hidden;
+    let hc = (!plain).then(|| format!("--hc:{}", host_color(&sec.key)));
+    view! {
+        <div class="host-sec">
+            <button
+                class="host-head"
+                style=hc
+                aria-expanded=move || open().to_string()
+                aria-label=format!("{}, {} sessions", sec.name, sec.count)
+                on:click=toggle
+            >
+                <span class="host-chev" class:open=open><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
+                {(!plain).then(|| view! { <span class="host-ico"><Icon ico=Ico::Server size=12.0 /></span> })}
+                <span class="host-name">{sec.name.clone()}</span>
+                <span class="t-mono group-count">{sec.count}</span>
+            </button>
+            <Show when=open>
+                <div class="host-body m-enter">
+                    {groups
+                        .get_value()
+                        .into_iter()
+                        .map(|g| view! { <GroupView g=g m=m chat=chat on_menu=on_menu /> })
+                        .collect_view()}
+                </div>
+            </Show>
         </div>
     }
 }
@@ -594,11 +1399,17 @@ fn Empty(name: String, chats: bool, all: bool) -> impl IntoView {
 /// Makes the session's host active (when it is another), then opens the session.
 fn open_on_its_host(host: Option<String>, id: String) {
     let app = crate::state::get();
-    if let Some(h) = host {
+    // Only switch when the row's host isn't already active: `activate` on the active host
+    // reconnects it and drops its sessions, so the opened session vanishes and the main pane
+    // falls back to "Start something" (#220). A row can still carry its host after that host
+    // became active (stale prop, or a click landing mid-rebuild).
+    if let Some(h) =
+        host.filter(|h| app.hosts.active_id.get_untracked().as_deref() != Some(h.as_str()))
+    {
         app.conn.activate(&h);
     }
     app.ui.set_tool(crate::state::Tool::Sessions);
-    app.ui.select(Some(id));
+    app.ui.open_chat(id);
 }
 
 #[component]
@@ -606,47 +1417,63 @@ fn Row(
     item: Memo<Option<Item>>,
     fallback: Item,
     chat: bool,
-    mixed: Signal<bool>,
+    /// Rows carry a host line (several hosts list and no header names them).
+    row_host: Signal<bool>,
     host: Option<String>,
+    /// Under a project header, which already names the project.
+    in_project: bool,
+    /// Draw the workspace diff stat (only its first row in a group does).
+    show_diff: Signal<bool>,
     on_menu: Callback<(String, At)>,
+    /// Lead with a host line (host icon and name in its accent, then why it needs you).
+    #[prop(optional)]
+    lead: bool,
 ) -> impl IntoView {
     let app = crate::state::get();
     let d = projects::get();
     let l = list::get();
     let fallback = StoredValue::new(fallback);
     let it = move || item.get().unwrap_or_else(|| fallback.get_value());
-    let elsewhere = host.is_some();
-    let host = StoredValue::new(host);
+    // Read live: the row keeps its key (and DOM) when its host becomes the active one, so the
+    // host it was built with goes stale.
+    let _ = host;
+    let host = move || it().host;
+    let elsewhere = move || host().is_some();
     let id = StoredValue::new(fallback.with_value(|f| f.s.agent.id.clone()));
     let selected = Signal::derive(move || {
-        !elsewhere && app.ui.selected.get().as_deref() == Some(id.get_value().as_str())
+        !elsewhere() && app.ui.selected.get().as_deref() == Some(id.get_value().as_str())
     });
     let ws = move || d.workspace(it().s.workspace_id().as_deref());
     let hidden = move || l.hidden.with(|h| h.contains(&id.get_value()));
-    let open = move || open_on_its_host(host.get_value(), id.get_value());
+    let open = move || open_on_its_host(host(), id.get_value());
     let menu_at = move |at: At| {
         // The menu acts on the active host's stores, so a row from another host makes its host
         // active first (as a click would), then gets its menu like any other row.
-        if elsewhere {
+        // Read the id first: switching host rebuilds the list and disposes this row.
+        let id = id.get_value();
+        if elsewhere() {
             open();
         }
-        on_menu.run((id.get_value(), at));
+        on_menu.run((id, at));
     };
     // Long press (touch) opens the menu.
     let press_timer = StoredValue::new(None::<TimeoutHandle>);
     let long_fired = StoredValue::new(false);
     let host_label = move || {
-        let h = host.get_value();
-        match h {
-            Some(h) => app.hosts.find(&h).map(|x| x.name),
-            None if mixed.get() => app.hosts.active().map(|x| x.name),
-            None => None,
+        if !row_host.get() {
+            return None;
         }
-        .filter(|_| l.prefs.with(|p| p.show.host) || mixed.get())
+        match host() {
+            Some(h) => app.hosts.find(&h).map(|x| x.name),
+            None => app.hosts.active().map(|x| x.name),
+        }
     };
     view! {
         <div
             class="srow2"
+            data-k=fallback.with_value(Item::key)
+            data-st=move || crate::components::status_icon::state_of(row_bucket(&it().s.agent))
+            class:unread=move || bucket_of(&it().s.agent) == Bucket::Review
             class:on=move || selected.get()
             class:hidden-row=hidden
             class:nested=move || it().nested
@@ -684,12 +1511,79 @@ fn Row(
             on:touchmove=move |_| { if let Some(h) = press_timer.get_value() { h.clear(); } }
         >
             <Brackets on=selected />
+            {lead.then(|| {
+                let hid = host().or_else(|| app.active_host()).unwrap_or_default();
+                let name = host()
+                    .and_then(|h| app.hosts.find(&h))
+                    .or_else(|| app.hosts.active())
+                    .map(|h| h.name)
+                    .unwrap_or_else(|| "host".into());
+                let reason = move || {
+                    let x = it();
+                    if bucket_of(&x.s.agent) == Bucket::Failed {
+                        return ("error", true);
+                    }
+                    let kind = x
+                        .s
+                        .first_permission()
+                        .and_then(|p| p.get("kind").and_then(|v| v.as_str()).map(str::to_owned));
+                    (match kind.as_deref() {
+                        Some("question") => "question",
+                        Some("plan") => "plan ready",
+                        Some(_) => "permission",
+                        None => "waiting",
+                    }, false)
+                };
+                let badge = host_look(&hid).badge;
+                view! {
+                    <div class="arow-line1" style=format!("--hc:{}", host_color(&hid)) title=name.clone()>
+                        {(badge != HostBadge::Hidden).then(|| view! {
+                            <span class="host-ico arow-host"><Icon ico=Ico::Server size=10.0 /></span>
+                            {(badge == HostBadge::Name).then(|| view! { <span class="t-mono arow-host">{name.clone()}</span> })}
+                            <span class="arow-dot">"·"</span>
+                        })}
+                        <span class="arow-reason" class:err=move || reason().1>{move || reason().0}</span>
+                    </div>
+                }
+            })}
+            // Clean (#217): one status icon, the title, then provider mark · account · age. The
+            // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
+            {move || {
+                let subs = if elsewhere() { Vec::new() } else { list::subwork::subagent_states(&id.get_value()) };
+                if subs.iter().any(|s| s == "running") {
+                    view! { <SubagentRing states=subs /> }.into_any()
+                } else {
+                    view! { <StatusIcon bucket=Signal::derive(move || row_bucket(&it().s.agent)) /> }.into_any()
+                }
+            }}
+            <div class="sl-mid">
+                <span class="sl-t">{move || it().s.agent.title_or_untitled()}</span>
+                {move || {
+                    let x = it();
+                    if x.nested {
+                        return None;
+                    }
+                    let a = &x.s.agent;
+                    let hid = host().or_else(|| app.active_host()).unwrap_or_default();
+                    let account = crate::state::accounts::of(&hid)
+                        .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")));
+                    let age = ago(&a.updated_at);
+                    Some(view! {
+                        <span class="sl-sub">
+                            <ProviderMark provider=a.provider.clone() />
+                            {account.map(|n| view! { <span class="sl-acct">{n}</span> })}
+                            <span class="sl-ago">{age}</span>
+                            {agents_running(&a.id).map(|t| view! { <span class="sl-agents">{t}</span> })}
+                        </span>
+                    })
+                }}
+            </div>
             <div class="srow2-top">
                 <span class="srow2-glyph">
                     {move || if chat {
                         view! { <Icon ico=Ico::MessageSquare size=12.0 class="muted" /> }.into_any()
                     } else {
-                        view! { <StatusGlyph bucket=bucket_of(&it().s.agent) /> }.into_any()
+                        view! { <StatusGlyph bucket=row_bucket(&it().s.agent) /> }.into_any()
                     }}
                 </span>
                 <span class="srow2-title">
@@ -706,7 +1600,7 @@ fn Row(
                 {move || ws().and_then(|w| w.pinned_at).map(|_| view! { <Icon ico=Ico::Pin size=11.0 class="faint" /> })}
                 {move || {
                     // Running sub-work (ui-next SubWorkChip): the active host's sessions only.
-                    let n = if elsewhere { 0 } else { list::subwork::running(&id.get_value()) };
+                    let n = if elsewhere() { 0 } else { list::subwork::running(&id.get_value()) };
                     (n > 0).then(|| view! {
                         <span class="t-mono sub-chip" title="Sub-work running">
                             <span class="sub-chip-mark"></span>
@@ -725,22 +1619,28 @@ fn Row(
                     if x.nested {
                         out.push(view! { <span class="t-mono srow2-branch">"subagent"</span> }.into_any());
                     }
-                    if let Some(h) = host_label() {
-                        out.push(view! { <span class="t-mono srow2-host">{h}</span> }.into_any());
-                    }
                     if chat {
                         let m = a.model.clone().unwrap_or_else(|| a.provider.clone());
                         out.push(view! { <span class="srow2-proj">{format!("{m} · read-only sandbox")}</span> }.into_any());
                     } else {
-                        if p.show.project {
-                            out.push(view! { <span class="srow2-proj">{x.s.project_name()}</span> }.into_any());
+                        if p.show.project && !in_project {
+                            out.push(view! { <ProjectTag name=x.s.project_name() /> }.into_any());
                         }
-                        if let Some(b) = x.s.branch().filter(|_| p.show.branch && p.title != "branch") {
+                        let title = a.title_or_untitled();
+                        if let Some(b) = telling(x.s.branch().as_deref(), &title).filter(|_| p.show.branch && p.title != "branch") {
                             out.push(view! { <span class="t-mono srow2-branch">{b}</span> }.into_any());
                         }
                         if p.show.provider {
                             out.push(view! { <span class="t-mono srow2-branch">{a.provider.clone()}</span> }.into_any());
                         }
+                    }
+                    if let Some(ds) = ws().and_then(|w| w.diff_stat).filter(|d| show_diff.get() && (d.additions > 0 || d.deletions > 0)) {
+                        out.push(view! {
+                            <span class="t-mono srow2-diff">
+                                <span class="add">{format!("+{}", ds.additions)}</span>" "
+                                <span class="del">{format!("−{}", ds.deletions)}</span>
+                            </span>
+                        }.into_any());
                     }
                     if p.show.labels {
                         for name in ws().map(|w| w.labels).unwrap_or_default() {
@@ -751,6 +1651,12 @@ fn Row(
                     out
                 }}
             </div>
+            {move || host_label().map(|h| view! {
+                <div class="srow2-hostline">
+                    <Icon ico=Ico::Server size=10.0 class="faint" />
+                    <span class="t-mono srow2-host">{h}</span>
+                </div>
+            })}
             {move || {
                 let x = it();
                 (bucket_of(&x.s.agent) == Bucket::Failed)
@@ -781,7 +1687,7 @@ fn Row(
                 let agent_id = x.s.agent.id.clone();
                 let act = move |ev: leptos::ev::MouseEvent| {
                     ev.stop_propagation();
-                    if plan || question || elsewhere {
+                    if plan || question || elsewhere() {
                         open();
                     } else if let Err(e) = projects::answer_permission(&agent_id, &perm_id, true) {
                         menus::toast_err(e);
@@ -799,7 +1705,7 @@ fn Row(
                                 view! { <span class="t-mono perm-text">{fallback}</span> }.into_any()
                             }}
                         </span>
-                        <button class="approve cut" style="--c:6px" on:click=act>
+                        <button class="approve cut" on:click=act>
                             <span class="approve-t">{label}</span>
                             {(!question).then(|| view! { <span class="t-mono approve-k">"A"</span> })}
                         </button>
@@ -837,6 +1743,14 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
             on:keydown=move |ev| if ev.key() == "Enter" { open() }
         >
             <Brackets on=selected />
+            // Clean look: status icon, title, then its latest activity (Tech hides these).
+            <StatusIcon bucket=Signal::derive(move || sub.with(|s| s.status.bucket())) />
+            <div class="sl-mid">
+                <span class="sl-t">{move || sub.with(|s| s.label.clone())}</span>
+                {move || sub.with(|s| s.activity.clone().or_else(|| s.detail.clone())).map(|a| view! {
+                    <span class="sl-sub">{a}</span>
+                })}
+            </div>
             <div class="srow2-top">
                 <span class="srow2-glyph">
                     {move || view! { <StatusGlyph bucket=sub.with(|s| s.status.bucket()) /> }}
@@ -853,5 +1767,144 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
                 })}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hue_matches_ui_next() {
+        // Values from ui-next's `hueOf` (dark, then light scheme).
+        let cases = [
+            ("frogg", "#7cdec6", "#2e9e82"),
+            ("website", "#c67cde", "#822e9e"),
+            (
+                "a-very-long-project-name-that-overflows",
+                "#dec67c",
+                "#9e822e",
+            ),
+            ("Ünïcødé 🐸", "#dede7c", "#9e9e2e"),
+            ("", "#de7c7c", "#9e2e2e"),
+        ];
+        for (name, dark, light) in cases {
+            assert_eq!(hue_of(name, false), dark, "{name} dark");
+            assert_eq!(hue_of(name, true), light, "{name} light");
+        }
+    }
+
+    #[test]
+    fn telling_drops_plain_and_title_branches() {
+        assert_eq!(telling(Some("main"), "Fix it"), None);
+        assert_eq!(telling(Some("develop"), "Fix it"), None);
+        assert_eq!(telling(Some("Fix-It"), "fix-it"), None);
+        assert_eq!(telling(None, "x"), None);
+        assert_eq!(telling(Some("feat/a"), "x").as_deref(), Some("feat/a"));
+    }
+
+    fn g(key: &str, label: &str) -> Group {
+        Group {
+            key: key.into(),
+            label: label.into(),
+            hint: None,
+            list: Vec::new(),
+            project: None,
+            host: None,
+            project_id: None,
+        }
+    }
+
+    fn item(id: &str) -> Item {
+        let a =
+            serde_json::json!({"id": id, "provider": "claude", "cwd": "/x", "status": "running"});
+        Item {
+            host: None,
+            s: Session::from_entry(&a, None).unwrap(),
+            nested: false,
+            sub: None,
+            hid: "h".into(),
+        }
+    }
+
+    #[test]
+    fn a_new_session_changes_the_section_layout_key() {
+        // The separate-by-host list rebuilds only when `section_key` changes. A session created
+        // into an existing project must change it, or the new row never shows up.
+        let mut grp = g("h:frogg", "frogg");
+        grp.list = vec![item("a1")];
+        let sec = |groups: Vec<Group>| Section {
+            key: "h".into(),
+            name: "frogg-dev".into(),
+            count: groups.iter().map(|g| g.list.len()).sum(),
+            groups,
+        };
+        let before = section_key(&sec(vec![grp.clone()]));
+        let mut added = grp.clone();
+        added.list.insert(0, item("a2"));
+        let after = section_key(&sec(vec![added]));
+        assert_ne!(before, after, "a new row must rebuild the sections");
+        assert_ne!(
+            group_key(&grp),
+            group_key(&{
+                let mut x = grp.clone();
+                x.list.push(item("a2"));
+                x
+            })
+        );
+        // An agent tick (same rows) must not rebuild them.
+        let mut ticked = grp.clone();
+        ticked.list[0].s.agent.status = "idle".into();
+        assert_eq!(before, section_key(&sec(vec![ticked])));
+    }
+
+    #[test]
+    fn body_kind_ignores_row_changes() {
+        assert_eq!(body_kind("archived", true, true), Body::Archived);
+        assert_eq!(body_kind("all", true, true), Body::Loading);
+        assert_eq!(body_kind("all", false, true), Body::Empty);
+        assert_eq!(body_kind("all", false, false), Body::List);
+    }
+
+    #[test]
+    fn plugin_label_uses_the_last_id_segment() {
+        assert_eq!(plugin_label("frogg.discord"), "Plugin · discord");
+        assert_eq!(plugin_label("fx"), "Plugin · fx");
+        assert_eq!(plugin_label(""), "Plugin · ");
+    }
+
+    #[test]
+    fn ring_segments_split_the_circle() {
+        assert!(ring_segments(0, 10.0).is_empty());
+        assert_eq!(ring_segments(1, 10.0), vec![(0.0, 10.0)]);
+        let s = ring_segments(4, 40.0);
+        assert_eq!(s.len(), 4);
+        assert_eq!(s[2].0, 20.0);
+        assert!(s.iter().all(|(_, l)| *l > 0.0 && *l < 10.0));
+    }
+
+    #[test]
+    fn ring_caption_counts_running() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(ring_caption(&v(&["completed", "failed"])), None);
+        assert_eq!(
+            ring_caption(&v(&["running", "completed", "running"])).as_deref(),
+            Some("2 of 3 agents running")
+        );
+    }
+
+    #[test]
+    fn no_label_sorts_last_with_a_hint() {
+        let mut gs = vec![g("~none", "No label"), g("l:b", "b"), g("l:a", "a")];
+        order_label_groups(&mut gs);
+        let keys: Vec<_> = gs.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["l:a", "l:b", "~none"]);
+        assert_eq!(gs[2].hint, Some("Sessions without a label"));
+        let mut only = vec![g("~none", "No label")];
+        order_label_groups(&mut only);
+        assert_eq!(
+            only[0].hint,
+            Some("Nothing is labelled yet. Add labels from a session's menu")
+        );
     }
 }

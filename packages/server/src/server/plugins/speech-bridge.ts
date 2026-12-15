@@ -4,6 +4,7 @@ import { STTManager } from "../agent/stt-manager.js";
 import type { SpeechService } from "../speech/speech-runtime.js";
 import type { PluginSpeechBridge } from "./runtime.js";
 import { PluginServiceError } from "./errors.js";
+import { decodeEncodedAudio } from "./encoded-audio.js";
 
 const MAX_TRANSCRIBE_BYTES = 16 * 1024 * 1024;
 
@@ -39,16 +40,24 @@ export function createPluginSpeechBridge(deps: {
       if (!speech?.resolveStt()) {
         throw new PluginServiceError("not_active", "This host has no speech-to-text backend");
       }
-      const audio = Buffer.from(input.pcm16, "base64");
+      const raw = Buffer.from("pcm16" in input ? input.pcm16 : input.audio, "base64");
+      if (raw.length === 0) return { text: "" };
+      if (raw.length > MAX_TRANSCRIBE_BYTES) {
+        throw new PluginServiceError("invalid_request", "audio is too long to transcribe");
+      }
+      const { pcm16: audio, sampleRate } =
+        "pcm16" in input
+          ? { pcm16: raw, sampleRate: input.sampleRate }
+          : await decodeEncodedAudio(raw, input.mimeType);
       if (audio.length === 0) return { text: "" };
-      if (audio.length > MAX_TRANSCRIBE_BYTES) {
+      if (audio.length > MAX_TRANSCRIBE_BYTES * 4) {
         throw new PluginServiceError("invalid_request", "audio is too long to transcribe");
       }
       const stt = new STTManager("plugin", deps.logger, () => speech.resolveStt(), {
         language: input.language ?? speech.resolveSttLanguage(),
       });
       try {
-        const result = await stt.transcribe(audio, `audio/pcm;rate=${input.sampleRate}`, {
+        const result = await stt.transcribe(audio, `audio/pcm;rate=${sampleRate}`, {
           label: "plugin",
         });
         return { text: result.text, ...(result.language ? { language: result.language } : {}) };

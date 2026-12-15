@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Frogg Next runs client plugins.** Plugins → **Install on: This client** lists
+  `client`-scope plugins from trusted sources, checks each repository signature, checksum and
+  manifest on the device, and runs each plugin in its own sandbox. Their commands, session and
+  composer actions, panels and views work alongside host plugins, and a `hybrid` plugin's
+  Installed row offers to install its client half. Plugin microphone capture and local-folder
+  links are not in Frogg Next yet (#184).
+
+- **Frogg Next on Android and iOS keeps hosts connected in the background.** Switching away
+  holds host connections for 15 minutes (on Android through a foreground service with a
+  low-priority notification), then disconnects; coming back reconnects at once and checks
+  connections that may have died while away. iOS has no native keep-alive yet, so there the
+  return path does the work. Not yet validated on a physical device.
+
 - **Rust daemon front (Frogg Next, experimental, off by default).** Frogg Next daemon bundles
   for Linux and macOS carry `bin/frogg-daemond`, the Rust front from `apps/daemon-rs`. With
   `FROGG_RS_FRONT=1`, `daemon start` runs it in place of the Node supervisor: it listens

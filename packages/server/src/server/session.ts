@@ -1,3 +1,4 @@
+import type { AgentTimelineRow } from "./agent/agent-timeline-store-types.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../utils/path.js";
 import { createdAtFields, projectCreatedAtField } from "./workspace-created-at.js";
 import { ProjectImportService } from "./project-import/service.js";
@@ -5,6 +6,7 @@ import { dispatchProjectImport } from "./project-import/dispatch.js";
 import equal from "fast-deep-equal";
 import { createHash } from "node:crypto";
 import type { ConnectedClient } from "@frogg/protocol/device-access";
+import type { MessageOnBehalfOf } from "@frogg/protocol/messages";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, resolve, sep } from "path";
@@ -82,6 +84,8 @@ import { WorkspaceLabelsSession } from "./session/workspace-labels/workspace-lab
 import { PluginsSession } from "./session/plugins/plugins-session.js";
 import type { PluginService } from "./plugins/plugin-service.js";
 import { ProjectTodosSession } from "./session/project-todos/project-todos-session.js";
+import { CiRunsSession } from "./session/ci-runs/ci-runs-session.js";
+import type { CiRunWatcher } from "../services/ci/ci-run-watcher.js";
 import type { ProjectTodoService } from "./project-todos/service.js";
 import { AgentLifecycleSession } from "./session/agent-lifecycle/agent-lifecycle-session.js";
 import { WorkspaceMetadataSession } from "./session/workspace-metadata/workspace-metadata-session.js";
@@ -128,6 +132,7 @@ import {
   type AgentPersistenceHandle,
   type AgentPermissionResponse,
   type AgentRunOptions,
+  type MessageSender,
   type AgentSessionConfig,
   type ProviderSnapshotAccount,
 } from "./agent/agent-sdk-types.js";
@@ -261,10 +266,15 @@ import {
   type CreateFroggWorktreeInput,
   type CreateFroggWorktreeResult,
 } from "./frogg-worktree-service.js";
+import {
+  createWorkspaceArchiveViewService,
+  type WorkspaceArchiveViewService,
+} from "./session/workspace-archive/workspace-archive-view-service.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import {
   buildAgentSessionConfig as buildWorktreeAgentSessionConfig,
   createFroggWorktreeWorkflow as createWorktreeWorkflow,
+  runWorktreeSetupInBackground,
   type CreateFroggWorktreeSetupContinuationInput,
   type CreateFroggWorktreeWorkflowResult,
   handleCreateFroggWorktreeRequest as handleCreateWorktreeRequest,
@@ -273,6 +283,13 @@ import {
   handleWorkspaceSetupStatusRequest as handleWorkspaceSetupStatusRequestMessage,
 } from "./worktree-session.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "./workspace-archive-service.js";
+import {
+  listMinimalTranscripts,
+  readArchivedChat,
+  restoreSessionsFromArchive,
+  searchMinimalTranscripts,
+  unarchiveSessionsArchivedWithWorkspace,
+} from "./workspace-archive-bundle.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   OWNER_OFFER_MESSAGE_TYPES,
@@ -477,6 +494,7 @@ export interface SessionOptions {
   workspaceLabelService?: WorkspaceLabelService;
   pluginService?: PluginService | null;
   projectTodoService?: ProjectTodoService | null;
+  ciRunWatcher?: CiRunWatcher | null;
   filesystem?: SessionFileSystem;
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
@@ -538,9 +556,25 @@ export interface SessionOptions {
   /** Name a credential-less client gave itself in its hello. */
   deviceName?: string | null;
   clientType?: string | null;
+  /** Hello `platform` ("desktop", "android", "web", ...). */
+  platform?: string | null;
+  /**
+   * The person this connection's messages are stamped with (`sender.principalId`),
+   * and their label when the daemon knows one.
+   */
+  senderPrincipal?: { id: string; label?: string | null } | null;
+  /**
+   * A trusted local bridge (owner, local token, loopback, not a browser): its
+   * prompts may name who they are relayed for (`onBehalfOf`). See
+   * `isTrustedBridgeAdmission` in websocket-server.ts.
+   */
+  bridgeTrusted?: boolean;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
 }
+
+/** `sender.principalId` of every owner-role connection. */
+export const OWNER_SENDER_PRINCIPAL = "owner";
 
 export type SessionLifecycleIntent =
   | {
@@ -638,7 +672,9 @@ type DaemonUpdateMessage = Extract<
       | "daemon.update.request"
       | "daemon.update.check.request"
       | "daemon.update.start.request"
-      | "daemon.update.get_status.request";
+      | "daemon.update.get_status.request"
+      | "daemon.service.get_status.request"
+      | "daemon.service.install.request";
   }
 >;
 
@@ -647,6 +683,8 @@ const DAEMON_UPDATE_MESSAGE_TYPES: ReadonlySet<SessionInboundMessage["type"]> = 
   "daemon.update.check.request",
   "daemon.update.start.request",
   "daemon.update.get_status.request",
+  "daemon.service.get_status.request",
+  "daemon.service.install.request",
 ] satisfies DaemonUpdateMessage["type"][]);
 
 function isDaemonUpdateMessage(msg: SessionInboundMessage): msg is DaemonUpdateMessage {
@@ -713,6 +751,7 @@ export class Session {
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly projectImport: ProjectImportService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
+  private readonly workspaceArchiveView: WorkspaceArchiveViewService;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly spokenAlerts: SessionOptions["spokenAlerts"];
@@ -734,6 +773,7 @@ export class Session {
   private readonly workspaceLabels: WorkspaceLabelsSession;
   private readonly plugins: PluginsSession;
   private readonly projectTodos: ProjectTodosSession;
+  private readonly ciRuns: CiRunsSession;
   private readonly workspaceMetadata: WorkspaceMetadataSession;
   private projectSyncEnabled = false;
   private readonly workspaceUpdateTails = new Map<string, Promise<void>>();
@@ -768,6 +808,9 @@ export class Session {
   private device: CallerDevice | null = null;
   private clientType: string | null = null;
   private helloDeviceName: string | null = null;
+  private platform: string | null = null;
+  private senderPrincipal: { id: string; label?: string | null } | null = null;
+  private bridgeTrusted = false;
   private readonly connectedAt = new Date().toISOString();
   private readonly providerCatalogSession: ProviderCatalogSession;
   private readonly providerAccountSession: ProviderAccountSession;
@@ -808,6 +851,7 @@ export class Session {
       workspaceLabelService,
       pluginService,
       projectTodoService,
+      ciRunWatcher,
       filesystem,
       checkoutDiffManager,
       github,
@@ -909,6 +953,10 @@ export class Session {
       service: projectTodoService,
       emit: (message) => this.emit(message),
     });
+    this.ciRuns = new CiRunsSession({
+      watcher: ciRunWatcher,
+      emit: (message) => this.emit(message),
+    });
     this.filesystem = filesystem ?? nodeSessionFileSystem;
     this.github = github ?? createGitHubService();
     this.renameCurrentBranch = renameCurrentBranch ?? renameCurrentBranchDefault;
@@ -927,7 +975,10 @@ export class Session {
     });
     this.projectImport = new ProjectImportService(this.froggHome, {
       listNative: async (cwd) => {
-        const sessions = await this.agentManager.listImportableSessions({ cwd, limit: 500 });
+        const sessions = await this.agentManager.listImportableSessions({
+          cwd,
+          limit: 500,
+        });
         const result = [];
         for (const session of sessions) {
           const existing = (
@@ -936,7 +987,10 @@ export class Session {
               session.providerHandleId,
             )
           ).find((record) => !record.archivedAt);
-          result.push({ ...session, alreadyImportedAgentId: existing?.id ?? null });
+          result.push({
+            ...session,
+            alreadyImportedAgentId: existing?.id ?? null,
+          });
         }
         return result;
       },
@@ -971,6 +1025,24 @@ export class Session {
         return { agentId: result.snapshot.id, skipped: false };
       },
     });
+    this.workspaceArchiveView = createWorkspaceArchiveViewService({
+      froggHome: this.froggHome,
+      worktreesRoot: this.worktreesRoot,
+      listWorkspaces: () => this.workspaceRegistry.list(),
+      removeWorkspaceRecord: async (workspaceId) => {
+        await this.workspaceRegistry.remove(workspaceId);
+      },
+      removeAgentsForWorkspace: async (workspace) => {
+        const root = workspace.worktreeRoot ?? workspace.cwd;
+        const inside = createRealpathAwarePathMatcher(root);
+        for (const record of await this.agentStorage.list()) {
+          if (!record.archivedAt) continue;
+          if (record.cwd === root || record.cwd.startsWith(root + sep) || inside(record.cwd)) {
+            await this.agentStorage.remove(record.id);
+          }
+        }
+      },
+    });
     this.workspaceRecovery = createWorkspaceRecoveryService({
       froggHome: this.froggHome,
       worktreesRoot: this.worktreesRoot,
@@ -979,6 +1051,28 @@ export class Session {
       isDirectory: (path) => this.filesystem.isDirectory(path),
       unarchiveWorkspace: async (workspace) => {
         await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+      },
+      startSetup: (input) => {
+        const dependencies = this.worktreeWorkflowDependencies();
+        const runSetup = (signal: AbortSignal) =>
+          runWorktreeSetupInBackground(
+            dependencies,
+            {
+              requestCwd: input.repoRoot,
+              repoRoot: input.repoRoot,
+              workspaceId: input.workspaceId,
+              worktree: {
+                branchName: input.branch,
+                worktreePath: input.worktreePath,
+              },
+              shouldBootstrap: true,
+              slug: basename(input.worktreePath),
+              worktreePath: input.worktreePath,
+              workspaceCwd: input.workspaceCwd,
+            },
+            signal,
+          );
+        this.workspaceSetupRuntime.start(input.workspaceId, runSetup);
       },
     });
     this.checkoutSession = new CheckoutSession({
@@ -1041,7 +1135,9 @@ export class Session {
       providerUpdateService,
       providerUpdatePreferences,
     );
-    this.providerAccountStore = new ProviderAccountStore({ froggHome: this.froggHome });
+    this.providerAccountStore = new ProviderAccountStore({
+      froggHome: this.froggHome,
+    });
     this.providerAccountSession = new ProviderAccountSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1435,7 +1531,10 @@ export class Session {
   private async publishProjectUpdate(update: ProjectUpdate): Promise<void> {
     const projectedPayload =
       update.kind === "upsert"
-        ? { kind: "upsert" as const, project: await this.buildProjectDescriptor(update.project) }
+        ? {
+            kind: "upsert" as const,
+            project: await this.buildProjectDescriptor(update.project),
+          }
         : update;
     const message: SessionOutboundMessage = {
       type: "project.update",
@@ -1638,7 +1737,11 @@ export class Session {
     const t0 = Date.now();
     const cancellation = await this.agentManager.cancelAgentRun(agentId);
     this.sessionLogger.debug(
-      { agentId, cancellation: cancellation.status, durationMs: Date.now() - t0 },
+      {
+        agentId,
+        cancellation: cancellation.status,
+        durationMs: Date.now() - t0,
+      },
       "interruptAgentIfRunning: cancelAgentRun completed",
     );
     if (cancellation.status === "refused") {
@@ -1732,7 +1835,11 @@ export class Session {
       );
     } catch (error) {
       this.sessionLogger.warn(
-        { err: error, workspaceId: mutation.workspaceId, mutationKind: mutation.kind },
+        {
+          err: error,
+          workspaceId: mutation.workspaceId,
+          mutationKind: mutation.kind,
+        },
         "Failed to apply workspace mutation to session",
       );
     }
@@ -1750,7 +1857,10 @@ export class Session {
     const descriptor = descriptorsByWorkspaceId.get(mutation.workspaceId);
     if (
       !descriptor ||
-      !this.matchesWorkspaceFilter({ workspace: descriptor, filter: subscription.filter })
+      !this.matchesWorkspaceFilter({
+        workspace: descriptor,
+        filter: subscription.filter,
+      })
     ) {
       this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
       return;
@@ -1812,7 +1922,11 @@ export class Session {
       await this.emitWorkspaceUpdatesForWorkspaceIds(projectWorkspaceIds);
     } catch (error) {
       this.sessionLogger.warn(
-        { err: error, projectId: mutation.projectId, mutationKind: mutation.kind },
+        {
+          err: error,
+          projectId: mutation.projectId,
+          mutationKind: mutation.kind,
+        },
         "Failed to apply project mutation to session",
       );
     }
@@ -2062,15 +2176,17 @@ export class Session {
     try {
       const capability = this.providerAccountStore.getCapability(provider);
       if (!capability?.enabled) return undefined;
-      const accounts = this.providerAccountStore.list(provider).map((account) => {
-        const snapshot: ProviderSnapshotAccount = {
-          id: account.id,
-          name: account.name,
-          authenticated: account.authenticated,
-        };
-        if (account.preferences) snapshot.preferences = account.preferences;
-        return snapshot;
-      });
+      const accounts = this.providerAccountStore
+        .list(provider, { includeImplicitDefault: true })
+        .map((account) => {
+          const snapshot: ProviderSnapshotAccount = {
+            id: account.id,
+            name: account.name,
+            authenticated: account.authenticated,
+          };
+          if (account.preferences) snapshot.preferences = account.preferences;
+          return snapshot;
+        });
       return {
         accounts,
         defaultAccountId: this.providerAccountStore.activeAccountIds()[provider] ?? null,
@@ -2239,6 +2355,11 @@ export class Session {
     this.authorization.replaceRole(role);
   }
 
+  /** A socket that is not a trusted bridge joined this session: drop the trust for good. */
+  public revokeBridgeTrust(): void {
+    this.bridgeTrusted = false;
+  }
+
   public setLocalityTrusted(localityTrusted: boolean): void {
     this.localityTrusted = localityTrusted;
   }
@@ -2253,7 +2374,12 @@ export class Session {
     const respond = (role: DeviceRole | null, error: string | null) =>
       this.emit({
         type: "auth.device.set_role.response",
-        payload: { requestId: msg.requestId, credentialId: msg.credentialId, role, error },
+        payload: {
+          requestId: msg.requestId,
+          credentialId: msg.credentialId,
+          role,
+          error,
+        },
       });
     if (!this.deviceRoles) {
       respond(null, "Device roles cannot be managed on this daemon");
@@ -2304,7 +2430,68 @@ export class Session {
    * A one-way hash of the install id. The raw client id doubles as the key a
    * reconnect resumes this session under, so it must never reach another client.
    */
-  private clientKey(): string {
+  /**
+   * The principal stamped on this connection's messages; null when none is known.
+   * Every owner-role connection is the daemon's owner: password and local-token
+   * clients, and phones paired by code, each get a principal of their own, but
+   * they are one person, so their messages share `OWNER_SENDER_PRINCIPAL`.
+   */
+  public getSenderPrincipalId(): string | null {
+    if (!this.senderPrincipal) return null;
+    return this.authorization.getRole() === "owner"
+      ? OWNER_SENDER_PRINCIPAL
+      : this.senderPrincipal.id;
+  }
+
+  /**
+   * Who a prompt sent on this connection came from, stamped on its user_message
+   * row. Built from the authenticated connection only; nothing a client sends in
+   * a message can set it. Undefined when the connection has no known principal.
+   */
+  private messageSender(onBehalfOf?: MessageOnBehalfOf): MessageSender | undefined {
+    if (onBehalfOf) {
+      if (this.bridgeTrusted && this.authorization.getRole() === "owner") {
+        return this.relayedSender(onBehalfOf);
+      }
+      // Not a bridge: the field is ignored and the real sender is stamped.
+      this.sessionLogger.warn(
+        { source: onBehalfOf.source },
+        "Ignoring onBehalfOf from a connection that is not a trusted bridge",
+      );
+    }
+    const principalId = this.getSenderPrincipalId();
+    if (!principalId) return undefined;
+    // The owner is named by the device it sends from; a pairing's label is
+    // whoever was invited under it.
+    const displayName =
+      principalId === OWNER_SENDER_PRINCIPAL ? undefined : this.senderPrincipal?.label?.trim();
+    const deviceName = (this.device?.name ?? this.helloDeviceName ?? "").trim();
+    return {
+      principalId,
+      ...(displayName ? { displayName } : {}),
+      clientKey: this.clientKey(),
+      ...(this.clientType ? { clientType: this.clientType } : {}),
+      ...(deviceName ? { deviceName } : {}),
+      ...(this.platform ? { platform: this.platform } : {}),
+    };
+  }
+
+  /**
+   * The sender of a prompt a trusted bridge relayed for someone outside Frogg. Its
+   * principal is namespaced by source so it never collides with a Frogg principal
+   * (or with the owner), and it carries no device: the bridge host is not theirs.
+   */
+  private relayedSender(onBehalfOf: MessageOnBehalfOf): MessageSender {
+    return {
+      principalId: `${onBehalfOf.source}:${onBehalfOf.externalId}`,
+      displayName: onBehalfOf.displayName.trim() || onBehalfOf.externalId,
+      clientKey: this.clientKey(),
+      ...(this.clientType ? { clientType: this.clientType } : {}),
+      source: onBehalfOf.source,
+    };
+  }
+
+  public clientKey(): string {
     return createHash("sha256").update(`frogg-client:${this.clientId}`).digest("hex").slice(0, 16);
   }
 
@@ -2332,6 +2519,9 @@ export class Session {
     this.device = options.device ?? null;
     this.clientType = options.clientType ?? null;
     this.helloDeviceName = options.deviceName ?? null;
+    this.platform = options.platform?.trim() || null;
+    this.senderPrincipal = options.senderPrincipal ?? null;
+    this.bridgeTrusted = options.bridgeTrusted ?? false;
     return new DeviceAccessSession({
       host: { emit: (msg) => this.emit(msg) },
       deviceAccess: options.deviceAccess ?? null,
@@ -2378,7 +2568,8 @@ export class Session {
     return (
       this.workspaceLabels.dispatch(msg) ??
       this.plugins.dispatch(msg) ??
-      this.projectTodos.dispatch(msg)
+      this.projectTodos.dispatch(msg) ??
+      this.ciRuns.dispatch(msg)
     );
   }
 
@@ -2692,6 +2883,12 @@ export class Session {
       case "daemon.update.get_status.request":
         this.daemonSession.handleUpdateGetStatusRequest(msg);
         return undefined;
+      case "daemon.service.get_status.request":
+        this.daemonSession.handleServiceGetStatusRequest(msg);
+        return undefined;
+      case "daemon.service.install.request":
+        this.daemonSession.handleServiceInstallRequest(msg);
+        return undefined;
       default:
         return undefined;
     }
@@ -2704,6 +2901,20 @@ export class Session {
         return this.daemonSession.handleHostGetMetricsRequest(msg);
       case "daemon.storage.list.request":
         return this.daemonSession.handleStorageListRequest(msg);
+      case "daemon.storage.get_status.request":
+        return this.daemonSession.handleStorageGetStatusRequest(msg);
+      case "archive.chats.search.request":
+        return this.handleArchiveChatsSearchRequest(msg);
+      case "archive.chats.get_transcript.request":
+        return this.handleArchiveChatsGetTranscriptRequest(msg);
+      case "daemon.storage.scan.request":
+        return this.daemonSession.handleStorageScanRequest(msg);
+      case "daemon.storage.list_dir.request":
+        return this.daemonSession.handleStorageListDirRequest(msg);
+      case "daemon.storage.preview_cleanup.request":
+        return this.daemonSession.handleStoragePreviewCleanupRequest(msg);
+      case "daemon.storage.run_cleanup.request":
+        return this.daemonSession.handleStorageRunCleanupRequest(msg);
       case "daemon.storage.clean.request":
         return this.daemonSession.handleStorageCleanRequest(msg, {
           canManageDaemon: this.authorization.allowsPermission("daemon.manage"),
@@ -2740,6 +2951,10 @@ export class Session {
         return this.daemonSession.handleGetPairingOfferRequest(msg);
       case "daemon.get_security_posture.request":
         return this.daemonSession.handleGetSecurityPostureRequest(msg);
+      case "daemon.connector.get_status.request":
+        return this.daemonSession.handleConnectorGetStatusRequest(msg);
+      case "daemon.connector.update.request":
+        return this.daemonSession.handleConnectorUpdateRequest(msg);
       case "daemon.set_security_finding_acknowledged.request":
         return this.daemonSession.handleSetSecurityFindingAcknowledgedRequest(msg);
       default:
@@ -2776,7 +2991,10 @@ export class Session {
       case "get_daemon_config_request":
         this.emit({
           type: "get_daemon_config_response",
-          payload: { requestId: msg.requestId, config: this.daemonConfigStore.get() },
+          payload: {
+            requestId: msg.requestId,
+            config: this.daemonConfigStore.get(),
+          },
         });
         return undefined;
       case "daemon.get_status.request":
@@ -2859,6 +3077,8 @@ export class Session {
         return this.checkoutSession.handleCheckoutForgeGetCheckDetailsRequest(msg);
       case "checkout.ci.download_job_log.request":
         return this.checkoutSession.handleCheckoutCiDownloadJobLogRequest(msg);
+      case "checkout.ci.get_job_log_tail.request":
+        return this.checkoutSession.handleCheckoutCiGetJobLogTailRequest(msg);
       case "checkout.ci.list_runs.request":
         return this.checkoutSession.handleCheckoutCiListRunsRequest(msg);
       case "checkout.streams.get_graph.request":
@@ -2988,6 +3208,10 @@ export class Session {
         return this.handleWorkspaceRecoveryInspectRequest(msg);
       case "workspace.recovery.restore.request":
         return this.handleWorkspaceRecoveryRestoreRequest(msg);
+      case "workspace.archive.list.request":
+        return this.handleWorkspaceArchiveListRequest(msg);
+      case "workspace.archive.apply.request":
+        return this.handleWorkspaceArchiveApplyRequest(msg);
       default:
         return undefined;
     }
@@ -3034,6 +3258,8 @@ export class Session {
         return this.providerAccountSession.handleProviderAccountDeleteRequest(msg);
       case "provider.account.set_active.request":
         return this.providerAccountSession.handleProviderAccountSetActiveRequest(msg);
+      case "provider.account.set_enabled.request":
+        return this.providerAccountSession.handleProviderAccountSetEnabledRequest(msg);
       case "provider.account.rename.request":
         return this.providerAccountSession.handleProviderAccountRenameRequest(msg);
       case "provider.account.sign_out.request":
@@ -3092,7 +3318,10 @@ export class Session {
             requestId: msg.requestId,
             notificationId: msg.notificationId,
             audio: entry
-              ? { base64: entry.bytes.toString("base64"), mimeType: entry.mimeType }
+              ? {
+                  base64: entry.bytes.toString("base64"),
+                  mimeType: entry.mimeType,
+                }
               : null,
           },
         });
@@ -3187,7 +3416,11 @@ export class Session {
         agents.push(result.value);
       } else {
         this.sessionLogger.warn(
-          { err: result.reason, agentId: msg.agentIds[i], requestId: msg.requestId },
+          {
+            err: result.reason,
+            agentId: msg.agentIds[i],
+            requestId: msg.requestId,
+          },
           "Failed to archive agent during close_items batch",
         );
       }
@@ -3457,7 +3690,12 @@ export class Session {
     } catch (error) {
       this.emit({
         type: "project.icon.get.response",
-        payload: { projectId, icon: null, error: getErrorMessage(error), requestId },
+        payload: {
+          projectId,
+          icon: null,
+          error: getErrorMessage(error),
+          requestId,
+        },
       });
     }
   }
@@ -3561,6 +3799,54 @@ export class Session {
     }
   }
 
+  private async handleWorkspaceArchiveListRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.list.request" }>,
+  ): Promise<void> {
+    try {
+      const entries = await this.workspaceArchiveView.list({
+        refresh: request.refresh,
+      });
+      this.emit({
+        type: "workspace.archive.list.response",
+        payload: { requestId: request.requestId, entries, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.archive.list.response",
+        payload: {
+          requestId: request.requestId,
+          entries: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleWorkspaceArchiveApplyRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.apply.request" }>,
+  ): Promise<void> {
+    try {
+      const results = await this.workspaceArchiveView.apply({
+        workspaceIds: request.workspaceIds,
+        action: request.action,
+        confirmGuarded: request.confirmGuarded,
+      });
+      this.emit({
+        type: "workspace.archive.apply.response",
+        payload: { requestId: request.requestId, results, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "workspace.archive.apply.response",
+        payload: {
+          requestId: request.requestId,
+          results: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
   private async handleWorkspaceRecoveryInspectRequest(
     request: Extract<SessionInboundMessage, { type: "workspace.recovery.inspect.request" }>,
   ): Promise<void> {
@@ -3591,7 +3877,11 @@ export class Session {
     } catch (error) {
       const message = getErrorMessageOr(error, "Failed to recover workspace");
       this.sessionLogger.warn(
-        { err: error, workspaceId: request.workspaceId, requestId: request.requestId },
+        {
+          err: error,
+          workspaceId: request.workspaceId,
+          requestId: request.requestId,
+        },
         "session: workspace.recovery.restore.request rejected",
       );
       this.emit({
@@ -3604,6 +3894,14 @@ export class Session {
         },
       });
     }
+  }
+
+  private withMessageSender(
+    runOptions: AgentRunOptions | undefined,
+    onBehalfOf?: MessageOnBehalfOf,
+  ): AgentRunOptions | undefined {
+    const sender = this.messageSender(onBehalfOf);
+    return sender ? { ...runOptions, sender } : runOptions;
   }
 
   /**
@@ -3644,7 +3942,7 @@ export class Session {
         agentId,
         prompt,
         messageId,
-        runOptions,
+        runOptions: this.withMessageSender(runOptions),
         // A typed or spoken message from the human answers any permission the
         // agent is blocked on.
         clearPendingPermissions: true,
@@ -3747,6 +4045,7 @@ export class Session {
           worktreeName,
           initialPrompt,
           clientMessageId,
+          sender: this.messageSender(msg.onBehalfOf),
           outputSchema,
           images,
           attachments,
@@ -3768,7 +4067,9 @@ export class Session {
             cwd: resolvedIntent.config.cwd,
             firstAgentContext,
           },
-          { currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd) },
+          {
+            currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd),
+          },
         );
       }
       this.createAgentLifecycleDispatch.registerAutoArchiveIfRequested({
@@ -3841,7 +4142,11 @@ export class Session {
     const intent = await resolveCreateAgentIntent({
       explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? request.workspaceId,
       caller: callerAgent
-        ? { id: callerAgent.id, cwd: callerAgent.cwd, workspaceId: callerAgent.workspaceId }
+        ? {
+            id: callerAgent.id,
+            cwd: callerAgent.cwd,
+            workspaceId: callerAgent.workspaceId,
+          }
         : null,
       labels: request.labels,
       resolveWorkspace: async (workspaceId) => {
@@ -4068,7 +4373,9 @@ export class Session {
           logger: this.sessionLogger,
         });
       }
-      await this.agentManager.hydrateTimelineFromProvider(agentId, { broadcast: true });
+      await this.agentManager.hydrateTimelineFromProvider(agentId, {
+        broadcast: true,
+      });
       await this.agentUpdates.forwardLiveAgent(snapshot);
       const timelineSize = this.agentManager.getTimeline(agentId).length;
       if (requestId) {
@@ -4240,7 +4547,13 @@ export class Session {
       this.emitForSource(
         {
           type: "agent_stream",
-          payload: { agentId, event, timestamp: row.timestamp, seq: row.seq, epoch },
+          payload: {
+            agentId,
+            event,
+            timestamp: row.timestamp,
+            seq: row.seq,
+            epoch,
+          },
         },
         source,
       );
@@ -4620,7 +4933,11 @@ export class Session {
   }
 
   private async listTerminalActivityContributions(): Promise<
-    Array<{ cwd: string; workspaceId?: string; activity: TerminalActivity | null }>
+    Array<{
+      cwd: string;
+      workspaceId?: string;
+      activity: TerminalActivity | null;
+    }>
   > {
     const terminalManager = this.terminalManager;
     if (!terminalManager) {
@@ -4631,11 +4948,14 @@ export class Session {
       directories.map((cwd) => terminalManager.getTerminals(cwd)),
     );
     return terminalsByDirectory.flat().map((session) => {
-      const contribution: { cwd: string; workspaceId?: string; activity: TerminalActivity | null } =
-        {
-          cwd: session.cwd,
-          activity: session.getActivity(),
-        };
+      const contribution: {
+        cwd: string;
+        workspaceId?: string;
+        activity: TerminalActivity | null;
+      } = {
+        cwd: session.cwd,
+        activity: session.getActivity(),
+      };
       if (session.workspaceId) {
         contribution.workspaceId = session.workspaceId;
       }
@@ -5151,11 +5471,17 @@ export class Session {
     }
 
     const checkout = checkoutLiteFromGitSnapshot(workspace.cwd, snapshot.git);
-    const displayName = deriveWorkspaceDisplayName({ cwd: workspace.cwd, checkout });
+    const displayName = deriveWorkspaceDisplayName({
+      cwd: workspace.cwd,
+      checkout,
+    });
 
     return {
       ...base,
-      name: resolveWorkspaceName({ title: workspace.title, derivedDisplayName: displayName }),
+      name: resolveWorkspaceName({
+        title: workspace.title,
+        derivedDisplayName: displayName,
+      }),
       diffStat: snapshot.git.diffStat ?? null,
       gitRuntime: this.buildWorkspaceGitRuntimePayload(snapshot) ?? undefined,
       githubRuntime: this.buildWorkspaceGitHubRuntimePayload(snapshot),
@@ -5301,7 +5627,11 @@ export class Session {
   private flushBootstrappedWorkspaceUpdates(options?: {
     snapshotByWorkspaceId?: Map<
       string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
+      {
+        status: string;
+        statusEnteredAt: string | null;
+        activityAtMs: number | null;
+      }
     >;
   }): void {
     const subscription = this.workspaceUpdatesSubscription;
@@ -5366,8 +5696,97 @@ export class Session {
     };
   }
 
+  private async handleArchiveChatsSearchRequest(
+    msg: Extract<SessionInboundMessage, { type: "archive.chats.search.request" }>,
+  ): Promise<void> {
+    try {
+      const transcripts = await listMinimalTranscripts(this.froggHome);
+      const chats = searchMinimalTranscripts(transcripts, msg.query ?? "", msg.limit ?? 200);
+      this.emit({
+        type: "archive.chats.search.response",
+        payload: { requestId: msg.requestId, chats, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "archive.chats.search.response",
+        payload: {
+          requestId: msg.requestId,
+          chats: [],
+          error: getErrorMessageOr(error, "Failed to search archived chats"),
+        },
+      });
+    }
+  }
+
+  private async handleArchiveChatsGetTranscriptRequest(
+    msg: Extract<SessionInboundMessage, { type: "archive.chats.get_transcript.request" }>,
+  ): Promise<void> {
+    const found = await readArchivedChat(this.froggHome, msg.workspaceId, msg.agentId);
+    this.emit({
+      type: "archive.chats.get_transcript.response",
+      payload: {
+        requestId: msg.requestId,
+        chat: found?.chat ?? null,
+        messages: found?.messages ?? [],
+        error: found ? null : "Archived chat not found",
+      },
+    });
+  }
+
+  /**
+   * A session's chat for the archive. A session that isn't loaded is resumed for history only,
+   * read, and closed again.
+   */
+  private async readTimelineForArchive(agentId: string): Promise<AgentTimelineRow[]> {
+    if (this.agentManager.getAgent(agentId)) {
+      return this.agentManager.readCommittedTimelineRows(agentId);
+    }
+    try {
+      await ensureAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      return await this.agentManager.readCommittedTimelineRows(agentId);
+    } catch (error) {
+      this.sessionLogger.warn(
+        { err: error, agentId },
+        "Couldn't load a session's chat to archive it",
+      );
+      return [];
+    } finally {
+      await this.agentManager.closeAgent(agentId).catch(() => undefined);
+    }
+  }
+
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
+    const archivedAt = (await this.workspaceRegistry.get(workspaceId))?.archivedAt ?? null;
     await this.workspaceRecovery.restore(workspaceId);
+    await restoreSessionsFromArchive(
+      {
+        froggHome: this.froggHome,
+        hasRecord: async (id) => (await this.agentStorage.get(id)) !== null,
+        upsertRecord: (record) => this.agentStorage.upsert(record),
+      },
+      workspaceId,
+    ).catch((error: unknown) => {
+      this.sessionLogger.warn(
+        { err: error, workspaceId },
+        "Failed to restore sessions from archive",
+      );
+      return [];
+    });
+    await unarchiveSessionsArchivedWithWorkspace(
+      {
+        listByWorkspace: (id) => this.agentStorage.listByWorkspace(id),
+        unarchive: (agentId) => unarchiveAgentState(this.agentStorage, this.agentManager, agentId),
+      },
+      workspaceId,
+      archivedAt,
+    ).catch((error: unknown) => {
+      this.sessionLogger.warn({ err: error, workspaceId }, "Failed to unarchive restored sessions");
+      return [];
+    });
     const workspace = await this.workspaceRegistry.get(workspaceId);
     if (!workspace) {
       throw new Error(`Recovered workspace record not found: ${workspaceId}`);
@@ -5422,7 +5841,11 @@ export class Session {
       this.gitMutation.notifyGitMutation(result.worktree.worktreePath, "create-worktree"),
     ]).catch((error) => {
       this.sessionLogger.warn(
-        { err: error, cwd: input.cwd, worktreePath: result.worktree.worktreePath },
+        {
+          err: error,
+          cwd: input.cwd,
+          worktreePath: result.worktree.worktreePath,
+        },
         "Failed to warm git snapshots after creating worktree",
       );
     });
@@ -5716,7 +6139,9 @@ export class Session {
       });
 
       if (subscriptionId) {
-        this.agentUpdates.flushBootstrapped(subscriptionId, { snapshotUpdatedAtByAgentId });
+        this.agentUpdates.flushBootstrapped(subscriptionId, {
+          snapshotUpdatedAtByAgentId,
+        });
       }
     } catch (error) {
       if (subscriptionId) {
@@ -5781,7 +6206,9 @@ export class Session {
           requestId: request.requestId,
           entries: result.entries,
           ...(result.filteredAlreadyImportedCount > 0
-            ? { filteredAlreadyImportedCount: result.filteredAlreadyImportedCount }
+            ? {
+                filteredAlreadyImportedCount: result.filteredAlreadyImportedCount,
+              }
             : {}),
         },
       });
@@ -5963,12 +6390,20 @@ export class Session {
   private buildBootstrapSnapshot(entries: FetchWorkspacesResponseEntry[]): {
     snapshotByWorkspaceId: Map<
       string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
+      {
+        status: string;
+        statusEnteredAt: string | null;
+        activityAtMs: number | null;
+      }
     >;
   } {
     const snapshotByWorkspaceId = new Map<
       string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
+      {
+        status: string;
+        statusEnteredAt: string | null;
+        activityAtMs: number | null;
+      }
     >();
     for (const entry of entries) {
       const parsedActivity = entry.activityAt ? Date.parse(entry.activityAt) : null;
@@ -6033,7 +6468,11 @@ export class Session {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to create workspace";
       this.sessionLogger.error(
-        { err: error, sourceKind: request.source.kind, requestId: request.requestId },
+        {
+          err: error,
+          sourceKind: request.source.kind,
+          requestId: request.requestId,
+        },
         "Failed to create workspace",
       );
       const errorCode = error instanceof WorkspaceProvisioningError ? error.code : undefined;
@@ -6118,7 +6557,11 @@ export class Session {
       request.firstAgentContext ? "running" : undefined,
     );
     void this.workspaceGitService
-      .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
+      .getSnapshot(workspace.cwd, {
+        force: true,
+        includeForge: true,
+        reason: "open_project",
+      })
       .catch((error) => {
         this.sessionLogger.warn(
           { err: error, cwd: workspace.cwd },
@@ -6541,7 +6984,11 @@ export class Session {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to clone GitHub repo";
       this.sessionLogger.error(
-        { err: error, repo: request.repo, targetDirectory: request.targetDirectory },
+        {
+          err: error,
+          repo: request.repo,
+          targetDirectory: request.targetDirectory,
+        },
         "Failed to clone GitHub project",
       );
       this.emit({
@@ -6704,40 +7151,40 @@ export class Session {
       setupContinuation?: CreateFroggWorktreeSetupContinuationInput;
     },
   ): Promise<CreateFroggWorktreeWorkflowResult> {
-    return createWorktreeWorkflow(
-      {
-        froggHome: this.froggHome,
-        worktreesRoot: this.worktreesRoot,
-        createFroggWorktree: (workflowInput, serviceOptions) =>
-          this.createFroggWorktree(workflowInput, serviceOptions),
-        warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
-        autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
-          this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
-            currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
-          }),
-        startWorkspaceSetup: (workspaceId, operation) =>
-          this.workspaceSetupRuntime.start(workspaceId, operation),
-        emitWorkspaceUpdateForWorkspaceId: (workspaceId) =>
-          this.emitWorkspaceUpdateForWorkspaceId(workspaceId),
-        cacheWorkspaceSetupSnapshot: (workspaceId, snapshot) => {
-          this.workspaceSetupSnapshots.set(workspaceId, snapshot);
-        },
-        emit: (message) => this.emit(message),
-        sessionLogger: this.sessionLogger,
-        terminalManager: this.terminalManager,
-        archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
-        serviceProxy: this.serviceProxy,
-        scriptRuntimeStore: this.scriptRuntimeStore,
-        getDaemonTcpPort: this.getDaemonTcpPort,
-        getWorkspaceServiceBindHost: this.getWorkspaceServiceBindHost,
-        serviceProxyPublicBaseUrl: this.serviceProxyPublicBaseUrl,
-        onScriptsChanged: (workspaceId, workspaceDirectory) => {
-          this.workspaceScripts.emitStatusUpdate(workspaceId, workspaceDirectory);
-        },
+    return createWorktreeWorkflow(this.worktreeWorkflowDependencies(), input, options);
+  }
+
+  private worktreeWorkflowDependencies(): Parameters<typeof createWorktreeWorkflow>[0] {
+    return {
+      froggHome: this.froggHome,
+      worktreesRoot: this.worktreesRoot,
+      createFroggWorktree: (workflowInput, serviceOptions) =>
+        this.createFroggWorktree(workflowInput, serviceOptions),
+      warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
+      autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
+        this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
+          currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
+        }),
+      startWorkspaceSetup: (workspaceId, operation) =>
+        this.workspaceSetupRuntime.start(workspaceId, operation),
+      emitWorkspaceUpdateForWorkspaceId: (workspaceId) =>
+        this.emitWorkspaceUpdateForWorkspaceId(workspaceId),
+      cacheWorkspaceSetupSnapshot: (workspaceId, snapshot) => {
+        this.workspaceSetupSnapshots.set(workspaceId, snapshot);
       },
-      input,
-      options,
-    );
+      emit: (message) => this.emit(message),
+      sessionLogger: this.sessionLogger,
+      terminalManager: this.terminalManager,
+      archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
+      serviceProxy: this.serviceProxy,
+      scriptRuntimeStore: this.scriptRuntimeStore,
+      getDaemonTcpPort: this.getDaemonTcpPort,
+      getWorkspaceServiceBindHost: this.getWorkspaceServiceBindHost,
+      serviceProxyPublicBaseUrl: this.serviceProxyPublicBaseUrl,
+      onScriptsChanged: (workspaceId, workspaceDirectory) => {
+        this.workspaceScripts.emitStatusUpdate(workspaceId, workspaceDirectory);
+      },
+    };
   }
 
   private async handleWorkspaceSetupStatusRequest(
@@ -6761,7 +7208,7 @@ export class Session {
         throw new Error(`Workspace not found: ${request.workspaceId}`);
       }
 
-      await archiveByScope(
+      const archiveResult = await archiveByScope(
         {
           froggHome: this.froggHome,
           froggWorktreesBaseRoot: this.worktreesRoot,
@@ -6781,6 +7228,15 @@ export class Session {
           killTerminalsForWorkspace: (workspaceId) =>
             this.terminalController.killTerminalsForWorkspace(workspaceId),
           stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
+          ...(this.daemonConfigStore.get().archiveCleanup !== false
+            ? {
+                archiveCleanup: {
+                  readTimeline: (agentId: string) => this.readTimelineForArchive(agentId),
+                  purgeSession: (agentId: string) =>
+                    this.agentLifecycle.delete(agentId, `archive-purge-${request.requestId}`),
+                },
+              }
+            : {}),
           sessionLogger: this.sessionLogger,
         },
         {
@@ -6797,6 +7253,11 @@ export class Session {
           requestId: request.requestId,
           workspaceId: request.workspaceId,
           archivedAt,
+          ...(archiveResult.checkoutKeptReason
+            ? { checkoutKept: archiveResult.checkoutKeptReason }
+            : {}),
+          ...(archiveResult.archiveDir ? { archiveDir: archiveResult.archiveDir } : {}),
+          checkoutRemoved: archiveResult.checkoutRemoved === true,
           error: null,
         },
       });
@@ -6959,7 +7420,12 @@ export class Session {
     if (!resolved.ok) {
       this.emit({
         type: "fetch_agent_response",
-        payload: { requestId, agent: null, project: null, error: resolved.error },
+        payload: {
+          requestId,
+          agent: null,
+          project: null,
+          error: resolved.error,
+        },
       });
       return;
     }
@@ -7019,7 +7485,10 @@ export class Session {
   private selectCanonicalTimelineProjection(input: {
     timeline: AgentTimelineFetchResult;
   }): AgentTimelineProjectionSelection {
-    const entries = projectTimelineRows({ rows: input.timeline.rows, mode: "canonical" });
+    const entries = projectTimelineRows({
+      rows: input.timeline.rows,
+      mode: "canonical",
+    });
     return {
       timeline: input.timeline,
       entries,
@@ -7057,13 +7526,19 @@ export class Session {
     timeline: AgentTimelineFetchResult;
     entries: readonly TimelineProjectionEntry[];
   } {
-    const timeline = this.agentManager.fetchTimeline(agentId, { direction: "tail", limit: 0 });
+    const timeline = this.agentManager.fetchTimeline(agentId, {
+      direction: "tail",
+      limit: 0,
+    });
     const key = `${timeline.epoch}:${timeline.window.nextSeq}:${timeline.window.minSeq}:${timeline.rows.length}`;
     const cached = this.fullTimelineProjectionCache.get(agentId);
     if (cached && cached.key === key) {
       return { timeline: cached.timeline, entries: cached.entries };
     }
-    const entries = projectTimelineRows({ rows: timeline.rows, mode: "projected" });
+    const entries = projectTimelineRows({
+      rows: timeline.rows,
+      mode: "projected",
+    });
     this.fullTimelineProjectionCache.set(agentId, { key, timeline, entries });
     return { timeline, entries };
   }
@@ -7121,7 +7596,9 @@ export class Session {
     fullTimeline?: AgentTimelineFetchResult;
   }): AgentTimelineProjectionSelection {
     if (input.projection === "canonical") {
-      return this.selectCanonicalTimelineProjection({ timeline: input.controlTimeline });
+      return this.selectCanonicalTimelineProjection({
+        timeline: input.controlTimeline,
+      });
     }
 
     return this.selectProjectedTimelineProjection(input);
@@ -7165,11 +7642,17 @@ export class Session {
       });
       const startCursor =
         selectedTimeline.startSeq !== null
-          ? { epoch: selectedTimeline.timeline.epoch, seq: selectedTimeline.startSeq }
+          ? {
+              epoch: selectedTimeline.timeline.epoch,
+              seq: selectedTimeline.startSeq,
+            }
           : null;
       const endCursor =
         selectedTimeline.endSeq !== null
-          ? { epoch: selectedTimeline.timeline.epoch, seq: selectedTimeline.endSeq }
+          ? {
+              epoch: selectedTimeline.timeline.epoch,
+              seq: selectedTimeline.endSeq,
+            }
           : null;
 
       this.emitForSource(
@@ -7303,7 +7786,9 @@ export class Session {
   ): Promise<void> {
     const cwd = msg.cwd?.trim() ? msg.cwd.trim() : null;
     try {
-      const definitions = await listProviderAgentDefinitions({ projectRoot: cwd });
+      const definitions = await listProviderAgentDefinitions({
+        projectRoot: cwd,
+      });
       this.emit({
         type: "agent.provider_definitions.list.response",
         payload: { requestId: msg.requestId, cwd, definitions, error: null },
@@ -7507,7 +7992,9 @@ export class Session {
         },
         "agent.session.send_agent_message",
       );
-      let dispatchResult: { disposition: "out_of_band" | "steered" | "turn_started" };
+      let dispatchResult: {
+        disposition: "out_of_band" | "steered" | "turn_started";
+      };
       try {
         dispatchResult = await sendPromptToAgent({
           agentManager: this.agentManager,
@@ -7515,7 +8002,9 @@ export class Session {
           agentId,
           prompt,
           messageId: msg.messageId,
-          activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
+          // Steer by default: an interrupt cancels the turn and its background subagents.
+          activeTurnBehavior: msg.activeTurnBehavior ?? "steer",
+          runOptions: this.withMessageSender(undefined, msg.onBehalfOf),
           clearPendingPermissions: true,
           logger: this.sessionLogger,
         });
@@ -7668,7 +8157,13 @@ export class Session {
 
       this.emit({
         type: "wait_for_finish_response",
-        payload: { requestId, status, final, error, lastMessage: result.lastMessage },
+        payload: {
+          requestId,
+          status,
+          final,
+          error,
+          lastMessage: result.lastMessage,
+        },
       });
     } catch (error) {
       const isAbort =
@@ -7693,11 +8188,19 @@ export class Session {
 
       const final = await this.getAgentPayloadById(agentId);
       if (!final) {
-        throw new Error(`Agent ${agentId} disappeared while waiting`, { cause: error });
+        throw new Error(`Agent ${agentId} disappeared while waiting`, {
+          cause: error,
+        });
       }
       this.emit({
         type: "wait_for_finish_response",
-        payload: { requestId, status: "timeout", final, error: null, lastMessage: null },
+        payload: {
+          requestId,
+          status: "timeout",
+          final,
+          error: null,
+          lastMessage: null,
+        },
       });
     } finally {
       if (timeoutHandle) {
@@ -7772,6 +8275,7 @@ export class Session {
     this.unsubscribeWorkspaceMutations = null;
     this.workspaceLabels.close();
     this.projectTodos.close();
+    this.ciRuns.close();
     this.agentUpdates.dispose();
     await this.hubExecutionController?.cleanup();
     if (this.unsubscribeTerminalWorkspaceContributionEvents) {

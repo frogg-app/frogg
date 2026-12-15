@@ -5,7 +5,10 @@ import { exportPublicKey, generateKeyPair } from "@frogg/relay";
 import { startRelayTransport } from "./relay-transport";
 
 function createMockLogger() {
-  const messages: { level: "debug" | "info" | "warn" | "error"; args: unknown[] }[] = [];
+  const messages: {
+    level: "debug" | "info" | "warn" | "error";
+    args: unknown[];
+  }[] = [];
   const logger = {
     messages,
     child: () => logger,
@@ -348,5 +351,53 @@ describe("relay-transport control lifecycle", () => {
 
     expect(relay.sockets[0]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
     expect(relay.sockets[1]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
+  });
+});
+
+describe("relay-transport connector HTTP tunnel", () => {
+  test("answers http_request control frames with http_response", async () => {
+    const relay = createFakeWebSockets();
+    const handleHttpRequest = vi.fn(async (frame: { id: string }) => ({
+      type: "http_response" as const,
+      id: frame.id,
+      status: 200,
+      headers: { "content-type": "application/json" },
+      bodyBase64: Buffer.from("{}").toString("base64"),
+    }));
+    const controller = startRelayTransport({
+      logger: createMockLogger() as unknown as pino.Logger,
+      attachSocket: async () => undefined,
+      relayEndpoint: "relay.test:443",
+      relayUseTls: true,
+      serverId: "srv_1",
+      createWebSocket: relay.createWebSocket,
+      handleHttpRequest,
+    });
+    const control = relay.sockets[0]!;
+    control.open();
+    control.message(
+      JSON.stringify({
+        type: "http_request",
+        id: "http_1",
+        method: "GET",
+        path: "/mcp",
+        baseUrl: "https://relay.test/d/srv_1",
+        headers: { Accept: "application/json" },
+        bodyBase64: null,
+      }),
+    );
+    await vi.waitFor(() => expect(control.sent).toHaveLength(1));
+    expect(handleHttpRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "http_1",
+        headers: { accept: "application/json" },
+      }),
+    );
+    expect(JSON.parse(control.sent[0] as string)).toMatchObject({
+      type: "http_response",
+      id: "http_1",
+      status: 200,
+    });
+    await controller.stop();
   });
 });

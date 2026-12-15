@@ -88,6 +88,12 @@ describe("PluginRuntime events and speech", () => {
     expect(await runtime.call("stt", { pcm16: "AAAA", sampleRate: 16000 }, {})).toEqual({
       text: "hello",
     });
+    expect(await runtime.call("stt", { audio: "AAAA", mimeType: "audio/ogg" }, {})).toEqual({
+      text: "hello",
+    });
+    await expect(
+      runtime.call("stt", { audio: "AAAA", mimeType: "audio/mpeg" }, {}),
+    ).rejects.toThrow(/mimeType/);
     await expect(runtime.call("stt", { pcm16: "AAAA", sampleRate: 1 }, {})).rejects.toThrow(
       /sampleRate|rate/,
     );

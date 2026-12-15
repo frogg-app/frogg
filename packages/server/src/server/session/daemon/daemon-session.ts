@@ -1,7 +1,11 @@
 import { brand } from "@frogg/branding";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import type {
+  ConnectorStatus,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "../../messages.js";
 import { getPidLockInfo } from "../../pid-lock.js";
 import { generateLocalPairingOffer } from "../../pairing-offer.js";
 import {
@@ -15,6 +19,7 @@ import type { HubRelationshipManagement } from "../../hub/relationship-controlle
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
 import { defaultUpdateChannel, type DaemonUpdateService } from "./daemon-update-service.js";
 import type { DevDaemonService } from "./dev-daemon-service.js";
+import type { DaemonServiceInstaller } from "./daemon-service-installer.js";
 import type { WebUiServer } from "../../web-ui-server.js";
 import type { MutableStorageAlertsConfig, SecurityPosture } from "@frogg/protocol/messages";
 import { DEFAULT_STORAGE_ALERTS } from "@frogg/protocol/messages";
@@ -27,6 +32,20 @@ import { evaluateStorageAlert } from "../../host/storage-alerts.js";
 import type { SkillCatalog } from "../../skills/catalog.js";
 import type { TailscaleNodeStatus } from "@frogg/protocol/tailscale";
 
+const CONNECTOR_UNAVAILABLE = "The Claude connector is not available on this daemon";
+
+/** The slice of ConnectorService the session needs. */
+export interface DaemonConnectorControl {
+  getStatus(): ConnectorStatus;
+  setEnabled(enabled: boolean): void;
+  respondToConsent(
+    consentId: string,
+    approve: boolean,
+    scopes?: Array<"read" | "operate">,
+  ): boolean;
+  revokeClient(grantId: string): boolean;
+}
+
 export interface DaemonRuntimeConfig {
   listen: string | null;
   worktreesRoot?: string;
@@ -34,12 +53,16 @@ export interface DaemonRuntimeConfig {
   desktopManaged?: boolean;
   /** Versioned-install self-update; absent on daemons started without bootstrap wiring. */
   update?: DaemonUpdateService;
+  /** Background-service status and install (`daemon.service.*`); absent without bootstrap wiring. */
+  service?: DaemonServiceInstaller;
   /** Development daemon (`dev:live`) launch/stop; absent without bootstrap wiring. */
   devDaemon?: DevDaemonService;
   /** The web client's own server; absent without bootstrap wiring. */
   webUi?: WebUiServer;
   /** The daemon machine's Tailscale node (tailscale/node-status.ts); null without Tailscale. */
   getTailscaleStatus?(): TailscaleNodeStatus | null;
+  /** Claude connector (connector/connector-service.ts); absent without bootstrap wiring. */
+  connector?: DaemonConnectorControl;
   /** Live security findings (security-posture.ts); absent without bootstrap wiring. */
   getSecurityPosture?(): SecurityPosture;
   /** Host metrics and owned-storage sizes/cleanup; absent without bootstrap wiring. */
@@ -176,7 +199,9 @@ export class DaemonSession {
         return;
       }
       if (msg.type === "hub.management.daemon.disconnect.request") {
-        const result = await this.hubRelationships.disconnect({ force: msg.force ?? false });
+        const result = await this.hubRelationships.disconnect({
+          force: msg.force ?? false,
+        });
         this.host.emit({
           type: "hub.management.daemon.disconnect.response",
           payload: { requestId: msg.requestId, ...result },
@@ -185,7 +210,10 @@ export class DaemonSession {
       }
       this.host.emit({
         type: "hub.management.daemon.get_status.response",
-        payload: { requestId: msg.requestId, status: this.hubRelationships.status() },
+        payload: {
+          requestId: msg.requestId,
+          status: this.hubRelationships.status(),
+        },
       });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to handle Hub relationship request");
@@ -216,7 +244,11 @@ export class DaemonSession {
       this.logger.warn({ err: error }, "Failed to sample host metrics");
       this.host.emit({
         type: "daemon.host.get_metrics.response",
-        payload: { requestId: msg.requestId, metrics: null, error: errorMessage(error) },
+        payload: {
+          requestId: msg.requestId,
+          metrics: null,
+          error: errorMessage(error),
+        },
       });
     }
   }
@@ -236,7 +268,11 @@ export class DaemonSession {
       this.logger.warn({ err: error }, "Failed to list skills");
       this.host.emit({
         type: "daemon.skills.list.response",
-        payload: { requestId: msg.requestId, skills: [], error: errorMessage(error) },
+        payload: {
+          requestId: msg.requestId,
+          skills: [],
+          error: errorMessage(error),
+        },
       });
     }
   }
@@ -257,7 +293,11 @@ export class DaemonSession {
       this.logger.warn({ err: error, skillId: msg.skillId }, "Failed to switch skill");
       this.host.emit({
         type: "daemon.skills.set_enabled.response",
-        payload: { requestId: msg.requestId, skill: null, error: errorMessage(error) },
+        payload: {
+          requestId: msg.requestId,
+          skill: null,
+          error: errorMessage(error),
+        },
       });
     }
   }
@@ -272,7 +312,12 @@ export class DaemonSession {
       if (content === null) throw new Error(`Unknown skill: ${msg.skillId}`);
       this.host.emit({
         type: "daemon.skills.get_content.response",
-        payload: { requestId: msg.requestId, skillId: msg.skillId, content, error: null },
+        payload: {
+          requestId: msg.requestId,
+          skillId: msg.skillId,
+          content,
+          error: null,
+        },
       });
     } catch (error) {
       this.host.emit({
@@ -289,6 +334,152 @@ export class DaemonSession {
 
   private getStorageAlerts(): MutableStorageAlertsConfig {
     return this.daemonRuntimeConfig?.getStorageAlerts?.() ?? DEFAULT_STORAGE_ALERTS;
+  }
+
+  private storageScanner() {
+    const scanner = this.daemonRuntimeConfig?.hostResources?.scanner;
+    if (!scanner) throw new Error("Storage scanning is not available on this daemon");
+    return scanner;
+  }
+
+  async handleStorageGetStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.storage.get_status.request" }>,
+  ): Promise<void> {
+    try {
+      const status = await this.storageScanner().status();
+      this.host.emit({
+        type: "daemon.storage.get_status.response",
+        payload: { requestId: msg.requestId, ...status, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "daemon.storage.get_status.response",
+        payload: {
+          requestId: msg.requestId,
+          hostname: "",
+          disk: null,
+          lowSpace: false,
+          lowSpaceThresholdBytes: 0,
+          error: errorMessage(error),
+        },
+      });
+    }
+  }
+
+  /** Progress frames go to this client only, and always precede the response. */
+  async handleStorageScanRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.storage.scan.request" }>,
+  ): Promise<void> {
+    try {
+      const report = await this.storageScanner().scan({
+        refresh: msg.refresh === true,
+        onProgress: (progress) =>
+          this.host.emit({
+            type: "daemon.storage.scan_progress",
+            payload: { scanId: msg.requestId, ...progress },
+          }),
+      });
+      this.host.emit({
+        type: "daemon.storage.scan.response",
+        payload: { requestId: msg.requestId, report, error: null },
+      });
+    } catch (error) {
+      this.logger.warn({ err: error }, "Storage scan failed");
+      this.host.emit({
+        type: "daemon.storage.scan.response",
+        payload: {
+          requestId: msg.requestId,
+          report: null,
+          error: errorMessage(error),
+        },
+      });
+    }
+  }
+
+  async handleStorageListDirRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.storage.list_dir.request" }>,
+  ): Promise<void> {
+    try {
+      const listed = await this.storageScanner().listDir(msg.path);
+      this.host.emit({
+        type: "daemon.storage.list_dir.response",
+        payload: { requestId: msg.requestId, ...listed, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "daemon.storage.list_dir.response",
+        payload: {
+          requestId: msg.requestId,
+          path: msg.path,
+          entries: [],
+          error: errorMessage(error),
+        },
+      });
+    }
+  }
+
+  async handleStoragePreviewCleanupRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.storage.preview_cleanup.request" }>,
+  ): Promise<void> {
+    try {
+      const preview = await this.storageScanner().previewCleanup(msg.targets);
+      const items = preview.map(({ kind, path, bytes, safe, reason }) => ({
+        kind,
+        path,
+        bytes,
+        safe,
+        reason,
+      }));
+      this.host.emit({
+        type: "daemon.storage.preview_cleanup.response",
+        payload: {
+          requestId: msg.requestId,
+          items,
+          totalBytes: items.reduce((sum, item) => sum + (item.safe ? item.bytes : 0), 0),
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "daemon.storage.preview_cleanup.response",
+        payload: {
+          requestId: msg.requestId,
+          items: [],
+          totalBytes: 0,
+          error: errorMessage(error),
+        },
+      });
+    }
+  }
+
+  async handleStorageRunCleanupRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.storage.run_cleanup.request" }>,
+  ): Promise<void> {
+    try {
+      const result = await this.storageScanner().runCleanup(msg.targets, {
+        onProgress: (progress) =>
+          this.host.emit({
+            type: "daemon.storage.cleanup_progress",
+            payload: { cleanupId: msg.requestId, ...progress },
+          }),
+      });
+      this.host.emit({
+        type: "daemon.storage.run_cleanup.response",
+        payload: { requestId: msg.requestId, ...result, error: null },
+      });
+    } catch (error) {
+      this.logger.warn({ err: error }, "Storage cleanup failed");
+      this.host.emit({
+        type: "daemon.storage.run_cleanup.response",
+        payload: {
+          requestId: msg.requestId,
+          removed: [],
+          skipped: [],
+          bytesFreed: 0,
+          error: errorMessage(error),
+        },
+      });
+    }
   }
 
   async handleStorageListRequest(
@@ -404,6 +595,45 @@ export class DaemonSession {
     }
   }
 
+  handleConnectorGetStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.connector.get_status.request" }>,
+  ): Promise<void> {
+    const connector = this.daemonRuntimeConfig?.connector;
+    this.host.emit({
+      type: "daemon.connector.get_status.response",
+      payload: connector
+        ? { requestId: msg.requestId, status: connector.getStatus(), error: null }
+        : { requestId: msg.requestId, status: null, error: CONNECTOR_UNAVAILABLE },
+    });
+    return Promise.resolve();
+  }
+
+  handleConnectorUpdateRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.connector.update.request" }>,
+  ): Promise<void> {
+    const connector = this.daemonRuntimeConfig?.connector;
+    const reply = (error: string | null) =>
+      this.host.emit({
+        type: "daemon.connector.update.response",
+        payload: { requestId: msg.requestId, status: connector?.getStatus() ?? null, error },
+      });
+    if (!connector) {
+      reply(CONNECTOR_UNAVAILABLE);
+      return Promise.resolve();
+    }
+    const change = msg.change;
+    if (change.action === "set_enabled") {
+      connector.setEnabled(change.enabled);
+      reply(null);
+    } else if (change.action === "respond_consent") {
+      const ok = connector.respondToConsent(change.consentId, change.approve, change.scopes);
+      reply(ok ? null : "That connection request has expired or was already answered");
+    } else {
+      reply(connector.revokeClient(change.grantId) ? null : "Unknown connected client");
+    }
+    return Promise.resolve();
+  }
+
   handleGetSecurityPostureRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.get_security_posture.request" }>,
   ): Promise<void> {
@@ -430,12 +660,21 @@ export class DaemonSession {
     const setAcknowledged = this.daemonRuntimeConfig?.setSecurityFindingAcknowledged;
     let payload: { posture: SecurityPosture | null; error: string | null };
     if (!setAcknowledged) {
-      payload = { posture: null, error: "Security findings cannot be acknowledged on this daemon" };
+      payload = {
+        posture: null,
+        error: "Security findings cannot be acknowledged on this daemon",
+      };
     } else {
       try {
-        payload = { posture: setAcknowledged(msg.findingId, msg.acknowledged), error: null };
+        payload = {
+          posture: setAcknowledged(msg.findingId, msg.acknowledged),
+          error: null,
+        };
       } catch (error) {
-        payload = { posture: null, error: error instanceof Error ? error.message : String(error) };
+        payload = {
+          posture: null,
+          error: error instanceof Error ? error.message : String(error),
+        };
       }
     }
     this.host.emit({
@@ -592,11 +831,60 @@ export class DaemonSession {
     const update = this.daemonRuntimeConfig?.update;
     const payload = update
       ? update.status()
-      : { ...this.updateUnavailable(), installDir: null, run: null, lastResult: null };
+      : {
+          ...this.updateUnavailable(),
+          installDir: null,
+          run: null,
+          lastResult: null,
+        };
     this.host.emit({
       type: "daemon.update.get_status.response",
       payload: { requestId: msg.requestId, ...payload },
     });
+  }
+
+  handleServiceGetStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.service.get_status.request" }>,
+  ): void {
+    const service = this.daemonRuntimeConfig?.service;
+    let payload: {
+      status: ReturnType<DaemonServiceInstaller["status"]> | null;
+      error: string | null;
+    };
+    try {
+      payload = service
+        ? { status: service.status(), error: null }
+        : { status: null, error: SERVICE_UNAVAILABLE };
+    } catch (error) {
+      payload = { status: null, error: error instanceof Error ? error.message : String(error) };
+    }
+    this.host.emit({
+      type: "daemon.service.get_status.response",
+      payload: { requestId: msg.requestId, ...payload },
+    });
+  }
+
+  /** Replies before handing off: under systemd the install restarts this very process. */
+  handleServiceInstallRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.service.install.request" }>,
+  ): void {
+    const service = this.daemonRuntimeConfig?.service;
+    const start = service
+      ? service.prepare()
+      : { accepted: false, restarting: false, error: SERVICE_UNAVAILABLE };
+    this.host.emit({
+      type: "daemon.service.install.response",
+      payload: { requestId: msg.requestId, ...start },
+    });
+    if (!service || !start.accepted) return;
+    // Let the response flush before systemd stops this process.
+    setTimeout(() => {
+      try {
+        service.handOff();
+      } catch (error) {
+        this.logger.error({ err: error }, "service install hand-off failed");
+      }
+    }, SERVICE_HANDOFF_DELAY_MS);
   }
 
   async handleDevDaemonGetStatusRequest(
@@ -613,7 +901,11 @@ export class DaemonSession {
     } catch (error) {
       this.host.emit({
         type: "rpc_error",
-        payload: { requestId: msg.requestId, requestType: msg.type, error: errorMessage(error) },
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: errorMessage(error),
+        },
       });
     }
   }
@@ -680,7 +972,10 @@ export class DaemonSession {
     try {
       switch (msg.type) {
         case "daemon.web_ui.update.request":
-          error = await server.update({ startOnLaunch: msg.startOnLaunch, host: msg.host });
+          error = await server.update({
+            startOnLaunch: msg.startOnLaunch,
+            host: msg.host,
+          });
           break;
         case "daemon.web_ui.start.request":
           error = await server.start();
@@ -711,7 +1006,11 @@ export class DaemonSession {
     }
   }
 
-  private updateUnavailable(): { updatable: false; reason: string; currentVersion: string } {
+  private updateUnavailable(): {
+    updatable: false;
+    reason: string;
+    currentVersion: string;
+  } {
     return {
       updatable: false,
       reason: "Self-update is not available on this daemon.",
@@ -725,3 +1024,5 @@ const DEV_DAEMON_UNAVAILABLE = "Development daemon management is not available o
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+const SERVICE_UNAVAILABLE = "Background-service management is not available on this daemon.";
+const SERVICE_HANDOFF_DELAY_MS = 300;

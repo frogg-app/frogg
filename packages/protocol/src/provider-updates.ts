@@ -28,6 +28,15 @@ export interface ProviderUpdateDescriptor {
   selfUpdateArgs?: readonly string[];
   /** Shown when the provider cannot be updated by us. */
   manualInstallUrl?: string;
+  /**
+   * The vendor's own installer, per host OS family. Used for a first install
+   * when npm is missing or cannot install, so a fresh host without Node still
+   * gets the CLI. `unix` runs under `sh -c` (Linux and macOS), `windows` under
+   * PowerShell.
+   */
+  nativeInstall?: { unix?: string; windows?: string };
+  /** Home-relative directories the native installer puts the binary in. */
+  nativeBinDirs?: readonly string[];
 }
 
 const NPM_VERSION_ARGS = ["--version"];
@@ -41,6 +50,11 @@ export const PROVIDER_UPDATE_DESCRIPTORS: ProviderUpdateDescriptor[] = [
     npmPackage: "@anthropic-ai/claude-code",
     selfUpdateArgs: ["update"],
     manualInstallUrl: "https://docs.claude.com/en/docs/claude-code/setup",
+    nativeInstall: {
+      unix: "curl -fsSL https://claude.ai/install.sh | bash",
+      windows: "irm https://claude.ai/install.ps1 | iex",
+    },
+    nativeBinDirs: [".local/bin"],
   },
   {
     provider: "codex",
@@ -58,6 +72,8 @@ export const PROVIDER_UPDATE_DESCRIPTORS: ProviderUpdateDescriptor[] = [
     kind: "npm",
     npmPackage: "@github/copilot",
     manualInstallUrl: "https://github.com/github/copilot-cli",
+    nativeInstall: { unix: "curl -fsSL https://gh.io/copilot-install | bash" },
+    nativeBinDirs: [".local/bin"],
   },
   {
     provider: "opencode",
@@ -67,6 +83,16 @@ export const PROVIDER_UPDATE_DESCRIPTORS: ProviderUpdateDescriptor[] = [
     npmPackage: "opencode-ai",
     selfUpdateArgs: ["upgrade"],
     manualInstallUrl: "https://opencode.ai/docs",
+    nativeInstall: { unix: "curl -fsSL https://opencode.ai/install | bash" },
+    nativeBinDirs: [".opencode/bin", ".local/bin"],
+  },
+  {
+    provider: "gemini",
+    binaryNames: ["gemini"],
+    versionArgs: NPM_VERSION_ARGS,
+    kind: "npm",
+    npmPackage: "@google/gemini-cli",
+    manualInstallUrl: "https://github.com/google-gemini/gemini-cli",
   },
   {
     provider: "pi",

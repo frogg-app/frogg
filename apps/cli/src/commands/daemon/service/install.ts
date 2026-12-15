@@ -8,6 +8,7 @@ import path from "node:path";
 
 import {
   DEFAULT_SERVICE_LISTEN,
+  LINGER_HINT,
   resolveServicePlan,
   type ServiceCommand,
   type ServicePlanInput,
@@ -106,6 +107,7 @@ function buildPlanInput(
     homeDir,
     env,
     command: { program: cli.program, args },
+    supervisorCommand: { program: cli.program, args: [...cli.args, "supervisor"] },
     listen,
     persistListen,
     froggHome,
@@ -137,9 +139,10 @@ export function installLoginService(options: ServiceActionOptions = {}): Service
   const warnings: string[] = [];
   let failure: string | null = null;
 
-  if (plan.file) {
-    mkdirSync(path.dirname(plan.file.path), { recursive: true });
-    writeFileSync(plan.file.path, plan.file.contents);
+  for (const file of [plan.file, ...(plan.extraFiles ?? [])]) {
+    if (!file) continue;
+    mkdirSync(path.dirname(file.path), { recursive: true });
+    writeFileSync(file.path, file.contents);
   }
   for (const command of plan.install) {
     const error = run(command);
@@ -149,6 +152,10 @@ export function installLoginService(options: ServiceActionOptions = {}): Service
     break;
   }
   if (failure) warnings.push(failure);
+  const hints = failure ? [] : [...plan.hints];
+  // Linger is best effort: polkit usually lets a user enable it for themselves; when it
+  // does not (no sudo, locked-down host) say how instead of failing the install.
+  if (!failure && plan.linger && run(plan.linger) !== null) hints.push(LINGER_HINT);
 
   return {
     action: failure ? "failed" : "installed",
@@ -159,7 +166,7 @@ export function installLoginService(options: ServiceActionOptions = {}): Service
     home: input.froggHome ?? null,
     command: describeCommand(input),
     warnings,
-    hints: failure ? [] : plan.hints,
+    hints,
     message: failure
       ? `Could not set up ${plan.label} to start ${brand.name} when you log in: ${failure}`
       : `${brand.name} will start when you log in (${plan.label}).`,
@@ -177,6 +184,7 @@ export function uninstallLoginService(options: ServiceActionOptions = {}): Servi
     if (run(command) === null && plan.platform === "win32") existed = true;
   }
   if (plan.file && existed) rmSync(plan.file.path, { force: true });
+  for (const file of plan.extraFiles ?? []) rmSync(file.path, { force: true });
 
   return {
     action: existed ? "uninstalled" : "not_installed",

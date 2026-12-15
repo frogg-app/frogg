@@ -1,5 +1,4 @@
 import { brand } from "@frogg/branding";
-import { brandEnv } from "@frogg/branding/identity";
 import { Command, Option } from "commander";
 import chalk from "chalk";
 import { resolveCliVersion } from "../../../version.js";
@@ -8,8 +7,12 @@ import { applyUpdate } from "./apply.js";
 import { resolveInstallDir } from "./layout.js";
 import { isStableVersion } from "./semver.js";
 import type { UpdateChannel } from "./releases.js";
-import { runSelfUpdate, type SelfUpdateProgress, type SelfUpdateResult } from "./run.js";
-import { resolveLocalDaemonState } from "../local-daemon.js";
+import {
+  resolveSelfUpdateListen,
+  runSelfUpdate,
+  type SelfUpdateProgress,
+  type SelfUpdateResult,
+} from "./run.js";
 import { detectServiceManager } from "./service.js";
 
 interface SelfUpdateCommandOptions {
@@ -102,9 +105,7 @@ async function runApply(options: SelfUpdateCommandOptions): Promise<number> {
   const service = detectServiceManager({
     installDir,
     home: options.home,
-    listen:
-      brandEnv(brand, process.env, "LISTEN") ||
-      resolveLocalDaemonState({ home: options.home }).listen,
+    listen: resolveSelfUpdateListen(process.env, options.home),
     platform: process.platform,
   });
   const outcome = await applyUpdate(

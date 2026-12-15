@@ -37,6 +37,8 @@ pub fn Appearance() -> impl IntoView {
     let prefs = app.prefs;
     view! {
         <ThemeSettings />
+        <LayoutSettings />
+        <SessionListSettings />
         <Section title="Look and feel">
             <Row label="Density" hint="Row height and padding in lists and panels">
                 <Seg
@@ -66,6 +68,203 @@ pub fn Appearance() -> impl IntoView {
                     on_change=Callback::new(move |v: String| prefs.set("fontMono", v))
                 />
             </Row>
+            <Row label="Text size" hint="Interface text">
+                <Seg
+                    options=opts(look::SIZES)
+                    value=Signal::derive(move || look::text_size(prefs))
+                    on_change=Callback::new(move |v: String| prefs.set("textSize", v))
+                />
+            </Row>
+            <Row label="Code size" hint="Code blocks, diffs and terminals">
+                <Seg
+                    options=opts(look::SIZES)
+                    value=Signal::derive(move || look::code_size(prefs))
+                    on_change=Callback::new(move |v: String| prefs.set("codeSize", v))
+                />
+            </Row>
+            <Row label="Syntax colours" hint="Highlighting in code and diffs">
+                <Select
+                    options=syntax_options(app.theme)
+                    value=Signal::derive(move || look::syntax_theme(prefs))
+                    on_change=Callback::new(move |v: String| prefs.set("syntaxTheme", v))
+                />
+            </Row>
+            <Row label="Language" hint="The rail, tabs, menus and Go-to are translated so far; the rest is still English">
+                <Select
+                    options=look::LANGUAGES.iter().map(|(c, l)| SelectOption::new(*c, *l)).collect()
+                    value=Signal::derive(move || look::known_language(&look::language(prefs)).to_owned())
+                    on_change=Callback::new(move |v: String| prefs.set("language", v))
+                />
+            </Row>
+        </Section>
+        <RailItems />
+    }
+}
+
+/// Session list look, density and status icons (#217), kept in `ThemeChoice::overrides` over
+/// the active theme's own choice ("" = the theme's).
+#[component]
+fn SessionListSettings() -> impl IntoView {
+    let theme = crate::state::get().theme;
+    let get = move |k: &'static str| {
+        Signal::derive(move || {
+            theme
+                .choice
+                .with(|c| c.overrides.get(k).cloned().unwrap_or_default())
+        })
+    };
+    let set = move |k: &'static str| {
+        Callback::new(move |v: String| {
+            let mut c = theme.choice.get_untracked();
+            if v.is_empty() {
+                c.overrides.remove(k);
+            } else {
+                c.overrides.insert(k.to_owned(), v);
+            }
+            theme.set(c);
+        })
+    };
+    view! {
+        <Section title="Session list">
+            <Row label="Style" hint="Clean: status icon, title and account, hosts and projects as plain headers. Tech: boxed rows with mono details">
+                <Seg
+                    options=opts(&[("", "Theme default"), ("clean", "Clean"), ("tech", "Tech")])
+                    value=get("sessionList")
+                    on_change=set("sessionList")
+                />
+            </Row>
+            <Row label="Rows" hint="Comfortable: title over account and age. Compact: one line">
+                <Seg
+                    options=opts(&[("", "Theme default"), ("comfortable", "Comfortable"), ("compact", "Compact")])
+                    value=get("listDensity")
+                    on_change=set("listDensity")
+                />
+            </Row>
+            <Row label="Status icons" hint="How needs-you reads; the other states keep their icons">
+                <Seg
+                    options=opts(&[("", "Theme default"), ("bang", "! Bang"), ("diamond", "◇ Diamond")])
+                    value=get("statusIcons")
+                    on_change=set("statusIcons")
+                />
+            </Row>
+        </Section>
+    }
+}
+
+/// The active theme's layouts (contract v2). The choice is kept per theme.
+#[component]
+fn LayoutSettings() -> impl IntoView {
+    let theme = crate::state::get().theme;
+    view! {
+        {move || {
+            let layouts = theme.layouts();
+            (layouts.len() > 1).then(|| {
+                let options = layouts
+                    .iter()
+                    .map(|l| (l.id.to_owned(), l.label.to_owned()))
+                    .collect::<Vec<_>>();
+                view! {
+                    <Section title="Layout">
+                        <Row
+                            label="Arrangement"
+                            hint=Signal::derive(move || theme.layout.get().description.to_owned())
+                        >
+                            <Seg
+                                options=options
+                                value=Signal::derive(move || theme.layout.get().id.to_owned())
+                                on_change=Callback::new(move |v: String| theme.set_layout(&v))
+                            />
+                        </Row>
+                    </Section>
+                }
+            })
+        }}
+    }
+}
+
+fn syntax_options(theme: crate::theme::ThemeStore) -> Vec<SelectOption> {
+    let mut v = vec![SelectOption::new("", "Match theme")];
+    v.extend(
+        theme
+            .list()
+            .into_iter()
+            .filter(|t| !t.syntax.is_empty())
+            .map(|t| SelectOption::new(t.id, t.label)),
+    );
+    v
+}
+
+/// Rail items: show, hide and reorder within each group. Settings can't be hidden.
+#[component]
+fn RailItems() -> impl IntoView {
+    use crate::shell::tools::{arrange, hideable, move_in_order, GROUP_NAMES};
+    let prefs = crate::state::get().prefs;
+    let order = move || prefs.get::<Vec<String>>("railOrder");
+    let hidden = move || prefs.get::<Vec<String>>("railHidden");
+    let mv = move |id: crate::state::Tool, d: i32| {
+        prefs.set("railOrder", move_in_order(&order(), id, d));
+    };
+    let toggle = move |id: &'static str| {
+        let mut h = hidden();
+        if let Some(i) = h.iter().position(|x| x == id) {
+            h.remove(i);
+        } else {
+            h.push(id.to_owned());
+        }
+        prefs.set("railHidden", h);
+    };
+    let reset = move |()| {
+        prefs.set("railOrder", Vec::<String>::new());
+        prefs.set("railHidden", Vec::<String>::new());
+    };
+    view! {
+        <Section title="Rail">
+            {move || {
+                let groups = arrange(&order(), &[]);
+                let h = hidden();
+                groups.into_iter().enumerate().map(|(gi, g)| {
+                    let n = g.len();
+                    let rows = g.into_iter().enumerate().map(|(i, t)| {
+                        let id = t.id;
+                        let key = id.id();
+                        let off = h.iter().any(|x| x == key) && hideable(id);
+                        view! {
+                            <div class="set-row rail-item" class:off=off>
+                                <span class="rail-item-ico"><Icon ico=t.icon size=15.0 /></span>
+                                <span class="set-row-label rail-item-t">{t.label}</span>
+                                <div class="rail-item-acts">
+                                    <button class="icon-btn" aria-label=format!("Move {} up", t.label)
+                                        disabled=i == 0 on:click=move |_| mv(id, -1)>
+                                        <Icon ico=Ico::ArrowUp size=13.0 />
+                                    </button>
+                                    <button class="icon-btn" aria-label=format!("Move {} down", t.label)
+                                        disabled=i + 1 == n on:click=move |_| mv(id, 1)>
+                                        <Icon ico=Ico::ArrowDown size=13.0 />
+                                    </button>
+                                    {hideable(id).then(|| view! {
+                                        <button class="icon-btn"
+                                            aria-label=format!("{} {}", if off { "Show" } else { "Hide" }, t.label)
+                                            aria-pressed=(!off).to_string()
+                                            on:click=move |_| toggle(key)>
+                                            <Icon ico=if off { Ico::EyeOff } else { Ico::Eye } size=13.0 />
+                                        </button>
+                                    })}
+                                </div>
+                            </div>
+                        }
+                    }).collect_view();
+                    view! {
+                        <div class="rail-items-group">
+                            <span class="rail-items-g">{GROUP_NAMES[gi]}</span>
+                            {rows}
+                        </div>
+                    }
+                }).collect_view()
+            }}
+            <div class="set-row">
+                <span class="set-row-hint">"Hidden tools stay in the command palette."</span>
+                <Button label="Reset rail" kind=ButtonKind::Ghost on_press=Callback::new(reset) />
+            </div>
         </Section>
     }
 }
@@ -77,7 +276,7 @@ fn ThemeSettings() -> impl IntoView {
     let current = Memo::new(move |_| {
         let id = theme.choice.with(|c| c.id.clone());
         if id.is_empty() {
-            "material".to_owned()
+            crate::theme::themes::DEFAULT_THEME_ID.to_owned()
         } else {
             id
         }
@@ -89,7 +288,11 @@ fn ThemeSettings() -> impl IntoView {
             overrides,
         });
     };
-    let count = Memo::new(move |_| theme.choice.with(|c| c.overrides.len()));
+    let count = Memo::new(move |_| {
+        theme
+            .choice
+            .with(|c| c.overrides.values().filter(|v| is_hex(v)).count())
+    });
     view! {
         <Section title="Theme">
             <div class="theme-cards">
@@ -156,8 +359,10 @@ fn ThemeSettings() -> impl IntoView {
                 <Button
                     label="Reset overrides"
                     on_press=Callback::new(move |_| {
-                        let id = theme.choice.with_untracked(|c| c.id.clone());
-                        theme.set(ThemeChoice { id, overrides: Default::default() });
+                        // Colours only: the session list's look choices stay.
+                        let mut c = theme.choice.get_untracked();
+                        c.overrides.retain(|_, v| !is_hex(v));
+                        theme.set(c);
                     })
                 />
             </div>
@@ -237,14 +442,13 @@ pub fn ChatComposer() -> impl IntoView {
         </Section>
         <Section title="Transcript">
             <Row label="Tool calls"><PrefSeg key="toolCalls" options=&[("full", "Full detail"), ("summary", "Summary")] /></Row>
-            <Row label="Expand reasoning"><PrefToggle key="expandReasoning" /></Row>
-            <Row label="Chat outline" hint="Jump list of your messages at the right edge"><PrefToggle key="chatOutline" /></Row>
-            <Row label="Open subagents"><PrefSeg key="subagents" options=&[("tab", "In a tab"), ("pane", "Side pane")] /></Row>
+            <Row label="Expand reasoning" hint="Thinking starts open; off clamps it to 3 lines"><PrefToggle key="expandReasoning" /></Row>
+            <ReasoningOverrides />
+            <Row label="Sender in solo chats" hint="Show the device each message came from, even when only you are in the chat"><PrefToggle key="senderInSolo" /></Row>
         </Section>
         <Section title="Links and files from chat">
-            <Row label="Service URLs"><PrefSeg key="serviceUrls" options=&[("ask", "Ask"), ("frogg", "In Frogg"), ("external", "External browser")] /></Row>
-            <Row label="Pull requests open in"><PrefSeg key="prLinks" options=&[("tool", "PRs & CI tool"), ("pane", "Side pane"), ("browser", "Browser")] /></Row>
-            <Row label="Downloads"><PrefSeg key="downloads" options=&[("ask", "Ask every time"), ("folder", "Save to folder")] /></Row>
+            <Row label="Service URLs"><PrefSeg key="serviceUrls" options=&[("ask", "Ask"), ("external", "Browser")] /></Row>
+            <Row label="Pull requests open in"><PrefSeg key="prLinks" options=&[("tool", "PRs & CI tool"), ("browser", "Browser")] /></Row>
             <Row label="Show hidden folders in pickers"><PrefToggle key="hiddenFolders" /></Row>
         </Section>
         <Section title="Session list">
@@ -254,6 +458,7 @@ pub fn ChatComposer() -> impl IntoView {
             >
                 <SortSeg />
             </Row>
+            <Row label="All hosts" hint="Projects and sessions from every connected host in one list, grouped by host; hides the host switcher"><PrefToggle key="allHosts" /></Row>
         </Section>
     }
 }
@@ -271,35 +476,16 @@ fn SortSeg() -> impl IntoView {
     }
 }
 
-const WHERE: &[(&str, &str)] = &[("main", "Main area"), ("pane", "Side pane")];
-
 #[component]
 pub fn FilesEditor() -> impl IntoView {
     let prefs = crate::state::get().prefs;
-    let editors = vec![
-        SelectOption::new("vscode", "VS Code"),
-        SelectOption::new("cursor", "Cursor"),
-        SelectOption::new("zed", "Zed"),
-        SelectOption::new("idea", "IntelliJ IDEA"),
-        SelectOption::new("system", "System default"),
-    ];
     view! {
         <Section title="Editor">
-            <Row label="Vim keybindings"><PrefToggle key="vim" /></Row>
-            <Row label="Open files from the explorer"><PrefSeg key="openFiles" options=WHERE /></Row>
             <Row
                 label="Keep every opened file as a tab"
                 hint="Off: a single click opens a preview tab (italic) that the next click replaces; edit it or double-click its tab to keep it"
             >
                 <PrefToggle key="autoPinTabs" />
-            </Row>
-            <Row label="Open diffs"><PrefSeg key="openDiffs" options=WHERE /></Row>
-            <Row label="Default external editor">
-                <Select
-                    options=editors
-                    value=Signal::derive(move || prefs.text("externalEditor"))
-                    on_change=Callback::new(move |v: String| prefs.set("externalEditor", v))
-                />
             </Row>
         </Section>
         <Section title="Source control">
@@ -324,40 +510,139 @@ pub fn FilesEditor() -> impl IntoView {
             <Row label="Copy on select"><PrefToggle key="copyOnSelect" /></Row>
             <Row label="List terminals from every host" hint="Off: the Terminals panel lists only the active host's terminals"><PrefToggle key="terminalsAllHosts" /></Row>
             <Row label="Show terminals in the Sessions list" hint="Lists each host's terminals under its sessions, grouped by host, and hides the Terminals tool"><PrefToggle key="sessionsWithTerminals" /></Row>
-            <Row label="Legacy renderer" hint="Use only if text renders incorrectly"><PrefToggle key="legacyRenderer" /></Row>
         </Section>
     }
 }
 
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("Command palette", "⌘K"),
-    ("New session", "⌘N"),
-    ("Approve permission", "A"),
-    ("Deny permission", "Esc"),
-    ("Next / previous session", "J / K"),
-    ("Filter sessions", "/"),
-    ("New terminal", "⌃`"),
-];
-
+/// Keyboard shortcuts (classic `keyboard-shortcuts-dialog.tsx`): every global shortcut with its
+/// binding; Change captures the next key combo (Esc cancels), warning when another action already
+/// has it; Clear unbinds; Reset restores the default. Stored in the `keybindings` pref.
 #[component]
 pub fn Shortcuts() -> impl IntoView {
+    use crate::state::keymap::{self, Action, Combo, ACTIONS};
+    let apple = crate::state::kbd::is_apple();
+    // The action waiting for a key, and a captured combo held back by a conflict.
+    let capturing = RwSignal::new(None::<Action>);
+    let pending = RwSignal::new(None::<(Action, Combo, Vec<Action>)>);
+    let commit = move |a: Action, c: &Combo, steal: &[Action]| {
+        keymap::update(|m| {
+            for other in steal {
+                keymap::set(m, *other, None);
+            }
+            keymap::set(m, a, Some(c));
+        });
+        capturing.set(None);
+        pending.set(None);
+    };
+    let on_key = move |a: Action, ev: web_sys::KeyboardEvent| {
+        if capturing.get_untracked() != Some(a) {
+            return;
+        }
+        ev.prevent_default();
+        ev.stop_propagation();
+        let plain_esc = ev.key() == "Escape" && !ev.meta_key() && !ev.ctrl_key() && !ev.alt_key();
+        if plain_esc {
+            capturing.set(None);
+            return;
+        }
+        let Some(combo) = keymap::event_combo(&ev) else {
+            return; // a lone modifier: keep waiting for the key
+        };
+        let clash = keymap::conflicts(&untrack(keymap::overrides), a, &combo, apple);
+        if clash.is_empty() {
+            commit(a, &combo, &[]);
+        } else {
+            capturing.set(None);
+            pending.set(Some((a, combo, clash)));
+        }
+    };
+    let row = move |a: Action| {
+        let binding = move || keymap::binding(&keymap::overrides(), a);
+        let is_default = move || keymap::is_default(&keymap::overrides(), a);
+        let listening = move || capturing.get() == Some(a);
+        let warn = move || {
+            pending.with(|p| {
+                p.as_ref().filter(|(pa, ..)| *pa == a).map(|(_, c, clash)| {
+                    let names = clash
+                        .iter()
+                        .map(|x| x.label())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (
+                        c.clone(),
+                        format!("{} is already used by {names}", c.display(apple)),
+                    )
+                })
+            })
+        };
+        let hint = Signal::derive(move || warn().map(|(_, w)| w).unwrap_or_default());
+        view! {
+            <Row label=a.label() hint=hint bad=Signal::derive(move || warn().is_some())>
+                {move || match warn() {
+                    Some((c, _)) => {
+                        let steal = pending.with_untracked(|p| p.as_ref().map(|p| p.2.clone()).unwrap_or_default());
+                        view! {
+                            <Button kind=ButtonKind::Danger label="Replace" on_press=Callback::new(move |_| commit(a, &c, &steal)) />
+                            <Button kind=ButtonKind::Ghost label="Cancel" on_press=Callback::new(move |_| pending.set(None)) />
+                        }.into_any()
+                    }
+                    None => view! {
+                        <button
+                            class="kbd-chip kbd-bind t-mono"
+                            class:listening=listening
+                            class:unbound=move || binding().is_none()
+                            title="Click, then press the new shortcut"
+                            on:click=move |_| {
+                                pending.set(None);
+                                capturing.update(|c| *c = if *c == Some(a) { None } else { Some(a) });
+                            }
+                            on:keydown=move |ev| on_key(a, ev)
+                            on:blur=move |_| if capturing.get_untracked() == Some(a) { capturing.set(None) }
+                        >
+                            {move || if listening() {
+                                "Press keys…".to_owned()
+                            } else {
+                                binding().map(|c| c.display(apple)).unwrap_or_else(|| "Not set".into())
+                            }}
+                        </button>
+                        <Show when=move || binding().is_some()>
+                            <button class="icon-btn" title="Clear" aria-label="Clear shortcut"
+                                on:click=move |_| keymap::update(|m| keymap::set(m, a, None))>
+                                <Icon ico=Ico::X size=14.0 />
+                            </button>
+                        </Show>
+                        <Show when=move || !is_default()>
+                            <button class="icon-btn" title=format!("Reset to {}", a.default_combo().display(apple))
+                                aria-label="Reset shortcut"
+                                on:click=move |_| keymap::update(|m| keymap::reset(m, a))>
+                                <Icon ico=Ico::RefreshCw size=14.0 />
+                            </button>
+                        </Show>
+                    }.into_any(),
+                }}
+            </Row>
+        }
+    };
+    let any_custom = move || !keymap::overrides().is_empty();
     view! {
         <Section title="Global">
-            {SHORTCUTS
-                .iter()
-                .map(|(label, k)| view! {
-                    <Row label=*label><span class="kbd-chip t-mono">{crate::state::kbd::kbd(k)}</span></Row>
-                })
-                .collect_view()}
+            {ACTIONS.into_iter().map(row).collect_view()}
         </Section>
+        <Show when=any_custom>
+            <div class="set-actions">
+                <Button kind=ButtonKind::Ghost label="Reset all to defaults" icon=Ico::RefreshCw
+                    on_press=Callback::new(move |_| {
+                        pending.set(None);
+                        keymap::update(keymap::reset_all);
+                    }) />
+            </div>
+        </Show>
     }
 }
 
 const CHANNELS: &[(&str, &str)] = &[
     ("inbox", "Inbox"),
     ("desktop", "Desktop"),
-    ("push", "Push"),
-    ("spoken", "Spoken"),
     ("sound", "Sound"),
 ];
 
@@ -455,11 +740,11 @@ pub fn Notifications() -> impl IntoView {
             </div>
         </Section>
         <Section title="This device">
-            <Row label="OS notifications" hint="Desktop and push alerts while Frogg isn't focused">
+            <Row label="OS notifications" hint="OS alerts while Frogg isn't focused">
                 <NotifyPermission />
             </Row>
             <Row label="Play sound"><PrefToggle key="playSound" /></Row>
-            <Row label="Quiet hours" hint="Hold desktop and push; Inbox still records">
+            <Row label="Quiet hours" hint="Hold OS alerts; Inbox still records">
                 <TextField
                     value=Signal::derive(move || prefs.text("quietFrom"))
                     on_change=Callback::new(move |v: String| prefs.set("quietFrom", v))
@@ -474,6 +759,40 @@ pub fn Notifications() -> impl IntoView {
                     mono=true
                 />
             </Row>
+        </Section>
+        {crate::state::notify::mobile().then(|| view! { <AgentNotifySection /> })}
+    }
+}
+
+/// Agent notifications on the phone (state/notify.rs, native/alerts.rs): local notifications
+/// raised from the live host connections. Per-session muting lives in the session menu and
+/// applies on every platform; desktop otherwise follows "Deliver by type".
+#[component]
+fn AgentNotifySection() -> impl IntoView {
+    let prefs = crate::state::get().prefs;
+    let hint = match crate::native::platform() {
+        crate::native::Platform::Android => {
+            "Stays connected in the background (an ongoing \"Connected\" notification) to alert you"
+        }
+        _ => "iOS can't keep hosts connected in the background: alerts arrive only while Frogg is running",
+    };
+    let muted = move || prefs.get::<Vec<String>>("notifyMuted").len();
+    view! {
+        <Section title="Agent notifications">
+            <Row label="Notify me about agents" hint=hint>
+                <PrefToggle key="notifyEnabled" />
+            </Row>
+            <Show when=move || prefs.flag("notifyEnabled")>
+                <Row label="Agent finished"><PrefToggle key="notifyFinished" /></Row>
+                <Row label="Needs permission"><PrefToggle key="notifyPermission" /></Row>
+                <Row label="Error"><PrefToggle key="notifyError" /></Row>
+            </Show>
+            <Show when=move || { muted() > 0 }>
+                <Row label="Muted sessions" hint=Signal::derive(move || format!("{} muted from the session menu", muted()))>
+                    <Button kind=ButtonKind::Ghost label="Unmute all"
+                        on_press=Callback::new(move |_| prefs.set("notifyMuted", Vec::<String>::new())) />
+                </Row>
+            </Show>
         </Section>
     }
 }
@@ -697,4 +1016,25 @@ pub fn DesignOptions() -> impl IntoView {
             </Block>
         </Section>
     }
+}
+
+/// Per-provider override of "Expand reasoning" (#145): shows the effective state, so an
+/// untouched provider reads Expanded while the global toggle is on.
+#[component]
+fn ReasoningOverrides() -> impl IntoView {
+    let prefs = crate::state::get().prefs;
+    crate::state::prefs::REASONING_PROVIDERS
+        .iter()
+        .map(|&p| {
+            view! {
+                <Row label=format!("Reasoning · {}", crate::views::chat::provider_label(p))>
+                    <Seg
+                        options=opts(&[("open", "Expanded"), ("closed", "Collapsed")])
+                        value=Signal::derive(move || if prefs.reasoning_open(p) { "open".to_owned() } else { "closed".to_owned() })
+                        on_change=Callback::new(move |v: String| prefs.set_reasoning_override(p, &v))
+                    />
+                </Row>
+            }
+        })
+        .collect_view()
 }

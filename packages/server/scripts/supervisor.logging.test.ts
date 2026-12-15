@@ -99,7 +99,14 @@ async function runSupervisorFixture(options: {
   });
 
   const log = await readFile(logPath, "utf8");
-  return { code, signal, elapsedMs: Date.now() - startedAt, log, stdout, stderr };
+  return {
+    code,
+    signal,
+    elapsedMs: Date.now() - startedAt,
+    log,
+    stdout,
+    stderr,
+  };
 }
 
 describe("supervisor durable logging", () => {
@@ -385,5 +392,25 @@ describe("supervisor crash backoff", () => {
     expect(result.stderr).toContain("port 9999 is already in use by pid 42 (node)");
     expect(result.stderr).toContain("Restarting worker in 0.3s (attempt 3)");
     expect(result.log).toContain('"msg":"Worker could not listen"');
+  });
+
+  test("restarts a worker that exits after a stray SIGTERM (#155)", async () => {
+    const counterDir = await mkdtemp(path.join(tmpdir(), "frogg-supervisor-sigterm-"));
+    const counter = path.join(counterDir, "count");
+    const result = await runSupervisorFixture({
+      restartOnCrash: true,
+      crashBackoff: { initialMs: 50, maxMs: 50 },
+      workerSource: `
+        import { readFileSync, writeFileSync } from "node:fs";
+        let n = 0;
+        try { n = Number(readFileSync(${JSON.stringify(counter)}, "utf8")); } catch {}
+        writeFileSync(${JSON.stringify(counter)}, String(n + 1));
+        if (n >= 1) process.exit(0);
+        process.exit(143);
+      `,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain("Restarting worker in");
   });
 });

@@ -454,6 +454,8 @@ export const MutableDaemonConfigSchema = z
     autoArchiveAfterMerge: z.boolean().default(false),
     // COMPAT(autoResumeOnUsageLimit): added in v1.5.38; absent means an older daemon without the feature.
     autoResumeOnUsageLimit: z.boolean().optional(),
+    // COMPAT(archiveCleanup): added in v1.6.14-next; absent means an older daemon that keeps checkouts.
+    archiveCleanup: z.boolean().optional(),
     // COMPAT(usageStats): added in v1.6.14; absent means an older daemon that never sends statistics.
     usageStats: z.boolean().optional(),
     // COMPAT(companionModel): added in v1.5.43; absent means an older daemon without the picker.
@@ -487,6 +489,7 @@ export const MutableDaemonConfigPatchSchema = z
     metadataGeneration: MutableMetadataGenerationConfigSchema.partial().optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
     autoResumeOnUsageLimit: z.boolean().optional(),
+    archiveCleanup: z.boolean().optional(),
     usageStats: z.boolean().optional(),
     companionModel: z.string().trim().min(1).max(200).nullable().optional(),
     cleanCut: MutableCleanCutConfigPatchSchema.optional(),
@@ -515,6 +518,7 @@ import type {
   AgentProviderNotice,
   ToolCallDetail,
   ToolCallTimelineItem,
+  AgentSessionUsage,
   AgentUsage,
   JsonValue,
 } from "./agent-types.js";
@@ -678,6 +682,14 @@ const AgentUsageSchema: z.ZodType<AgentUsage> = z.object({
   totalCostUsd: z.number().optional(),
   contextWindowMaxTokens: z.number().optional(),
   contextWindowUsedTokens: z.number().optional(),
+});
+
+const AgentSessionUsageSchema: z.ZodType<AgentSessionUsage> = z.object({
+  inputTokens: z.number(),
+  cachedInputTokens: z.number(),
+  outputTokens: z.number(),
+  totalCostUsd: z.number().optional(),
+  turns: z.number(),
 });
 
 const McpStdioServerConfigSchema = z.object({
@@ -958,12 +970,32 @@ const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
+// COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
+// Stamped by the daemon from the sending connection; absent on rows written
+// before it, by providers, or by a daemon without features.messageSender.
+export const MessageSenderSchema = z.object({
+  principalId: z.string(),
+  displayName: z.string().optional(),
+  // The hashed install key (as PresenceParticipant.clientKey), never the raw clientId.
+  clientKey: z.string(),
+  clientType: z.string().optional(),
+  deviceName: z.string().optional(),
+  platform: z.string().optional(),
+  // COMPAT(messageOnBehalfOf): added in v1.6.14. Set when a trusted local bridge
+  // relayed the prompt for someone outside Frogg: where it came from ("discord").
+  // A free string so a newer daemon's source never fails an older client's parse.
+  source: z.string().optional(),
+});
+export type MessageSenderPayload = z.infer<typeof MessageSenderSchema>;
+
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
   z.object({
     type: z.literal("user_message"),
     text: z.string(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
+    sender: MessageSenderSchema.optional(),
+    images: z.array(z.object({ path: z.string(), mimeType: z.string() })).optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
@@ -1161,6 +1193,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   persistence: AgentPersistenceHandleSchema.nullable(),
   runtimeInfo: AgentRuntimeInfoSchema.optional(),
   lastUsage: AgentUsageSchema.optional(),
+  // COMPAT(agentSessionUsage): the session's running totals across turns.
+  sessionUsage: AgentSessionUsageSchema.optional(),
   // COMPAT(lastUsageAt): added in v1.5.44. When `lastUsage` was reported, i.e.
   // when the provider last sent this conversation's context to the model.
   // Unlike `updatedAt` it is not bumped by restarts, reloads or metadata edits,
@@ -1445,6 +1479,21 @@ export const WorkspaceRecoveryInspectRequestSchema = z.object({
   type: z.literal("workspace.recovery.inspect.request"),
   workspaceId: z.string(),
   requestId: z.string(),
+});
+
+export const WorkspaceArchiveListRequestSchema = z.object({
+  type: z.literal("workspace.archive.list.request"),
+  requestId: z.string(),
+  refresh: z.boolean().optional(),
+});
+
+export const WorkspaceArchiveApplyRequestSchema = z.object({
+  type: z.literal("workspace.archive.apply.request"),
+  requestId: z.string(),
+  workspaceIds: z.array(z.string()),
+  action: z.enum(["prune", "shelve", "delete"]),
+  // Guarded rows (pinned, unpushed, dirty snapshot) the user ticked one by one.
+  confirmGuarded: z.array(z.string()).optional(),
 });
 
 export const WorkspaceRecoveryRestoreRequestSchema = z.object({
@@ -1763,6 +1812,19 @@ export const FetchAgentRequestMessageSchema = z.object({
   agentId: z.string(),
 });
 
+// COMPAT(messageOnBehalfOf): added in v1.6.14, remove gate after 2027-12-05.
+// Who a bridge relays a prompt for. The daemon honours it only from a trusted
+// bridge connection (owner, local token, loopback, not a browser) and ignores it
+// from any other client, which keeps its own stamped sender. Send it only when
+// server_info.features.messageOnBehalfOf; an older daemon rejects the field.
+export const MessageOnBehalfOfSchema = z.object({
+  source: z.enum(["discord"]),
+  /** The person's id on the source (a Discord user id); groups their messages. */
+  externalId: z.string().min(1).max(64),
+  displayName: z.string().min(1).max(80),
+});
+export type MessageOnBehalfOf = z.infer<typeof MessageOnBehalfOfSchema>;
+
 export const SendAgentMessageRequestSchema = z.object({
   type: z.literal("send_agent_message_request"),
   requestId: z.string(),
@@ -1773,6 +1835,7 @@ export const SendAgentMessageRequestSchema = z.object({
   activeTurnBehavior: ActiveTurnBehaviorSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
+  onBehalfOf: MessageOnBehalfOfSchema.optional(),
 });
 
 export const WaitForFinishRequestSchema = z.object({
@@ -1787,6 +1850,60 @@ export const DaemonGetStatusRequestSchema = z.object({
   type: z.literal("daemon.get_status.request"),
   requestId: z.string(),
 });
+
+/** Claude connector (remote MCP) state: enabled flag, public URL, connected clients, consents. */
+export const ConnectorScopeSchema = z.enum(["read", "operate"]);
+
+export const ConnectorStatusSchema = z.object({
+  enabled: z.boolean(),
+  url: z.string().nullable(),
+  clients: z.array(
+    z.object({
+      grantId: z.string(),
+      clientId: z.string(),
+      clientName: z.string(),
+      scopes: z.array(ConnectorScopeSchema),
+      createdAt: z.number(),
+      lastUsedAt: z.number().nullable(),
+    }),
+  ),
+  pendingConsents: z.array(
+    z.object({
+      consentId: z.string(),
+      userCode: z.string(),
+      clientName: z.string(),
+      scopes: z.array(ConnectorScopeSchema),
+      createdAt: z.number(),
+      expiresAt: z.number(),
+    }),
+  ),
+});
+export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>;
+
+export const DaemonConnectorGetStatusRequestSchema = z.object({
+  type: z.literal("daemon.connector.get_status.request"),
+  requestId: z.string(),
+});
+export type DaemonConnectorGetStatusRequest = z.infer<typeof DaemonConnectorGetStatusRequestSchema>;
+
+/** One change to the connector: switch it on/off, answer a consent, or revoke a client. */
+export const DaemonConnectorUpdateActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("set_enabled"), enabled: z.boolean() }),
+  z.object({
+    action: z.literal("respond_consent"),
+    consentId: z.string(),
+    approve: z.boolean(),
+    scopes: z.array(ConnectorScopeSchema).optional(),
+  }),
+  z.object({ action: z.literal("revoke_client"), grantId: z.string() }),
+]);
+
+export const DaemonConnectorUpdateRequestSchema = z.object({
+  type: z.literal("daemon.connector.update.request"),
+  requestId: z.string(),
+  change: DaemonConnectorUpdateActionSchema,
+});
+export type DaemonConnectorUpdateRequest = z.infer<typeof DaemonConnectorUpdateRequestSchema>;
 
 /** Owner-only: the daemon's security findings (see SecurityPostureSchema). */
 export const DaemonGetSecurityPostureRequestSchema = z.object({
@@ -1831,6 +1948,88 @@ export const DaemonStorageCleanRequestSchema = z.object({
   categoryId: z.string().min(1).max(64),
 });
 export type DaemonStorageCleanRequest = z.infer<typeof DaemonStorageCleanRequestSchema>;
+
+/**
+ * Full-text search over archived chats' minimal transcripts (user and assistant messages),
+ * without unarchiving. An empty query lists every archived chat, newest first.
+ * Gated on `features.archivedChats`.
+ */
+export const ArchiveChatsSearchRequestSchema = z.object({
+  type: z.literal("archive.chats.search.request"),
+  query: z.string().max(500).optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+  requestId: z.string(),
+});
+export type ArchiveChatsSearchRequest = z.infer<typeof ArchiveChatsSearchRequestSchema>;
+
+/** One archived chat's minimal transcript, read-only. Gated on `features.archivedChats`. */
+export const ArchiveChatsGetTranscriptRequestSchema = z.object({
+  type: z.literal("archive.chats.get_transcript.request"),
+  workspaceId: z.string(),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+export type ArchiveChatsGetTranscriptRequest = z.infer<
+  typeof ArchiveChatsGetTranscriptRequestSchema
+>;
+
+/** Disk free/total for the volume holding FROGG_HOME. Gated on `features.storageScan`. */
+export const DaemonStorageGetStatusRequestSchema = z.object({
+  type: z.literal("daemon.storage.get_status.request"),
+  requestId: z.string(),
+});
+export type DaemonStorageGetStatusRequest = z.infer<typeof DaemonStorageGetStatusRequestSchema>;
+
+/**
+ * Host-wide storage breakdown (projects, worktrees, build caches, sessions,
+ * docker). Streams `daemon.storage.scan_progress` frames to the requesting
+ * client before the response. Gated on `features.storageScan`.
+ */
+export const DaemonStorageScanRequestSchema = z.object({
+  type: z.literal("daemon.storage.scan.request"),
+  requestId: z.string(),
+  /** Bypass the daemon's size cache. */
+  refresh: z.boolean().optional(),
+});
+export type DaemonStorageScanRequest = z.infer<typeof DaemonStorageScanRequestSchema>;
+
+/**
+ * One level of a directory for the storage map's drill-down: each child's size and the newest
+ * modification time anywhere under it. Only inside a known project, worktree or FROGG_HOME.
+ * Gated on `features.storageListDir`.
+ */
+export const DaemonStorageListDirRequestSchema = z.object({
+  type: z.literal("daemon.storage.list_dir.request"),
+  requestId: z.string(),
+  path: z.string().min(1).max(4096),
+});
+export type DaemonStorageListDirRequest = z.infer<typeof DaemonStorageListDirRequestSchema>;
+
+export const StorageCleanupTargetSchema = z.object({
+  /** `path`: a git-ignored file or folder inside a known worktree or checkout (node_modules, target, …). */
+  kind: z.enum(["worktree", "build_cache", "docker_build_cache", "path"]),
+  /** Absolute path; `"docker"` for docker_build_cache. */
+  path: z.string().min(1).max(4096),
+});
+export type StorageCleanupTarget = z.infer<typeof StorageCleanupTargetSchema>;
+
+/** What run_cleanup would remove. Deletes nothing; omitted targets = every safe candidate. */
+export const DaemonStoragePreviewCleanupRequestSchema = z.object({
+  type: z.literal("daemon.storage.preview_cleanup.request"),
+  requestId: z.string(),
+  targets: z.array(StorageCleanupTargetSchema).max(500).optional(),
+});
+export type DaemonStoragePreviewCleanupRequest = z.infer<
+  typeof DaemonStoragePreviewCleanupRequestSchema
+>;
+
+/** Remove the given targets; each is re-validated and unsafe ones are skipped. */
+export const DaemonStorageRunCleanupRequestSchema = z.object({
+  type: z.literal("daemon.storage.run_cleanup.request"),
+  requestId: z.string(),
+  targets: z.array(StorageCleanupTargetSchema).min(1).max(500),
+});
+export type DaemonStorageRunCleanupRequest = z.infer<typeof DaemonStorageRunCleanupRequestSchema>;
 
 /** The skills built into the product (not the user's or a project's), with whether each is on. */
 export const DaemonSkillsListRequestSchema = z.object({
@@ -1890,6 +2089,17 @@ export const DaemonUpdateStartRequestSchema = z.object({
 
 export const DaemonUpdateGetStatusRequestSchema = z.object({
   type: z.literal("daemon.update.get_status.request"),
+  requestId: z.string(),
+});
+
+// Background service (systemd unit / launchd agent / Windows logon launcher), its watchdog
+// generation, the Linux supervisor and linger, and an owner-only install/repair.
+export const DaemonServiceGetStatusRequestSchema = z.object({
+  type: z.literal("daemon.service.get_status.request"),
+  requestId: z.string(),
+});
+export const DaemonServiceInstallRequestSchema = z.object({
+  type: z.literal("daemon.service.install.request"),
   requestId: z.string(),
 });
 
@@ -2085,6 +2295,8 @@ export const CreateAgentRequestMessageSchema = z.object({
   worktree: CreateAgentWorktreeTargetSchema.optional(),
   autoArchive: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
+  // COMPAT(messageOnBehalfOf): see MessageOnBehalfOfSchema; stamps initialPrompt.
+  onBehalfOf: MessageOnBehalfOfSchema.optional(),
   requestId: z.string(),
 });
 
@@ -2219,6 +2431,17 @@ export const ProviderAccountSetActiveRequestMessageSchema = z.object({
  * account (`providerAccountDefaultId(provider)`), which the daemon materialises
  * as a stored record carrying just the name override.
  */
+/**
+ * Switches extra-account support for one provider on or off; the owner-facing
+ * equivalent of editing `providerAccounts.<provider>.enabled` in config.json.
+ */
+export const ProviderAccountSetEnabledRequestMessageSchema = z.object({
+  type: z.literal("provider.account.set_enabled.request"),
+  provider: z.string(),
+  enabled: z.boolean(),
+  requestId: z.string(),
+});
+
 export const ProviderAccountRenameRequestMessageSchema = z.object({
   type: z.literal("provider.account.rename.request"),
   accountId: z.string(),
@@ -2693,6 +2916,47 @@ export const WorkspaceRecoveryInspectResponseSchema = z.object({
   }),
 });
 
+export const WorkspaceArchiveEntrySchema = z.object({
+  workspaceId: z.string(),
+  projectId: z.string(),
+  title: z.string(),
+  branch: z.string().nullable(),
+  cwd: z.string(),
+  archivedAt: z.string(),
+  state: z.enum(["full", "pruned", "shelved"]),
+  bytes: z.number().nullable(),
+  buildBytes: z.number().nullable(),
+  pinned: z.boolean(),
+  unpushedCommits: z.number(),
+  hasSnapshot: z.boolean(),
+  merged: z.boolean(),
+  eligible: z.boolean(),
+});
+
+export const WorkspaceArchiveListResponseSchema = z.object({
+  type: z.literal("workspace.archive.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    entries: z.array(WorkspaceArchiveEntrySchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const WorkspaceArchiveApplyResponseSchema = z.object({
+  type: z.literal("workspace.archive.apply.response"),
+  payload: z.object({
+    requestId: z.string(),
+    results: z.array(
+      z.object({
+        workspaceId: z.string(),
+        ok: z.boolean(),
+        error: z.string().nullable(),
+      }),
+    ),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceRecoveryRestoreResponseSchema = z.object({
   type: z.literal("workspace.recovery.restore.response"),
   payload: z.object({
@@ -2840,12 +3104,40 @@ export const CheckoutForgeSetAutoMergeRequestSchema = z.object({
  * agent can read, so a composer can attach it without pasting the whole log.
  * GitHub Actions jobs only; `jobId` is the id from checkout.ci.list_runs.
  */
+/** The last lines of a CI job's log, for the run view's inspector. */
+export const CheckoutCiGetJobLogTailRequestSchema = z.object({
+  type: z.literal("checkout.ci.get_job_log_tail.request"),
+  cwd: z.string(),
+  jobId: z.string(),
+  /** How many trailing lines; the daemon caps it. */
+  lines: z.number().int().positive().optional(),
+  requestId: z.string(),
+});
+
 export const CheckoutCiDownloadJobLogRequestSchema = z.object({
   type: z.literal("checkout.ci.download_job_log.request"),
   cwd: z.string(),
   jobId: z.string(),
   /** Used for the saved file's name. */
   jobName: z.string().optional(),
+  requestId: z.string(),
+});
+
+/**
+ * Watch the CI runs that belong to this checkout (GitHub Actions runs for its HEAD, upstream and
+ * branch). The daemon polls while at least one client watches, faster while a run is active, and
+ * pushes `checkout.ci.watched_runs.update` whenever the set changes. Idempotent per cwd.
+ */
+export const CheckoutCiWatchRunsRequestSchema = z.object({
+  type: z.literal("checkout.ci.watch_runs.request"),
+  cwd: z.string(),
+  requestId: z.string(),
+});
+
+/** Stop watching a checkout's CI runs. */
+export const CheckoutCiUnwatchRunsRequestSchema = z.object({
+  type: z.literal("checkout.ci.unwatch_runs.request"),
+  cwd: z.string(),
   requestId: z.string(),
 });
 
@@ -3301,6 +3593,15 @@ const FileExplorerEntrySchema = z.object({
   kind: z.enum(["file", "directory"]),
   size: z.number(),
   modifiedAt: z.string(),
+  // Folder-browser probes, present only when the request set `probe` and the entry is a
+  // directory within the daemon's probe limit. Older daemons omit them.
+  childCount: z.number().int().nonnegative().optional(),
+  git: z
+    .object({
+      branch: z.string().nullable(),
+      changed: z.number().int().nonnegative().nullable(),
+    })
+    .optional(),
 });
 
 const FileExplorerFileSchema = z.object({
@@ -3328,6 +3629,8 @@ export const FileExplorerRequestSchema = z.object({
   requestId: z.string(),
   acceptBinary: z.boolean().optional(),
   maxBytes: z.number().int().positive().optional(),
+  // List mode: also probe each subfolder for a child count and git status (folder browser).
+  probe: z.boolean().optional(),
 });
 
 export const FileVersionSchema = z.discriminatedUnion("status", [
@@ -3573,6 +3876,11 @@ export const CreateTerminalRequestSchema = z.object({
   agentId: z.string().optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
+  // COMPAT(terminalStartCommand): added in v1.6.14. A raw shell command line the
+  // daemon runs in the host's own shell, leaving an interactive shell open after it
+  // (Unix: `$SHELL -c '<cmd>; exec $SHELL'`; Windows: PowerShell -NoExit, else cmd /K).
+  // Ignored when `command` is set. Gate on features.terminalStartCommand.
+  startCommand: z.string().optional(),
   // Run the terminal under a provider account's config directory. The daemon
   // resolves the account server-side and applies its env overlay to the PTY;
   // clients never supply an env map. With no `command`, the capability's
@@ -3838,6 +4146,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceLabelDeleteInspectRequestSchema,
   WorkspaceRecoveryInspectRequestSchema,
   WorkspaceRecoveryRestoreRequestSchema,
+  WorkspaceArchiveListRequestSchema,
+  WorkspaceArchiveApplyRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
   WaitForFinishRequestSchema,
@@ -3845,17 +4155,28 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonHostGetMetricsRequestSchema,
   DaemonStorageListRequestSchema,
   DaemonStorageCleanRequestSchema,
+  DaemonStorageGetStatusRequestSchema,
+  ArchiveChatsSearchRequestSchema,
+  ArchiveChatsGetTranscriptRequestSchema,
+  DaemonStorageScanRequestSchema,
+  DaemonStorageListDirRequestSchema,
+  DaemonStoragePreviewCleanupRequestSchema,
+  DaemonStorageRunCleanupRequestSchema,
   DaemonSkillsListRequestSchema,
   DaemonSkillsSetEnabledRequestSchema,
   DaemonSkillsGetContentRequestSchema,
   DaemonGetPairingOfferRequestSchema,
   DaemonGetSecurityPostureRequestSchema,
   DaemonSetSecurityFindingAcknowledgedRequestSchema,
+  DaemonConnectorGetStatusRequestSchema,
+  DaemonConnectorUpdateRequestSchema,
   AuthDeviceSetRoleRequestSchema,
   DaemonConfigReloadRequestSchema,
   DaemonUpdateCheckRequestSchema,
   DaemonUpdateStartRequestSchema,
   DaemonUpdateGetStatusRequestSchema,
+  DaemonServiceGetStatusRequestSchema,
+  DaemonServiceInstallRequestSchema,
   DaemonDevDaemonGetStatusRequestSchema,
   DaemonDevDaemonStartRequestSchema,
   DaemonDevDaemonStopRequestSchema,
@@ -3895,6 +4216,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderAccountDeleteRequestMessageSchema,
   ProviderAccountSetActiveRequestMessageSchema,
   ProviderAccountRenameRequestMessageSchema,
+  ProviderAccountSetEnabledRequestMessageSchema,
   ProviderAccountSignOutRequestMessageSchema,
   ProviderAccountExportRequestMessageSchema,
   ProviderAccountImportRequestMessageSchema,
@@ -3940,6 +4262,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutCiListRunsRequestSchema,
   CheckoutStreamsGetGraphRequestSchema,
   CheckoutCiDownloadJobLogRequestSchema,
+  CheckoutCiGetJobLogTailRequestSchema,
+  CheckoutCiWatchRunsRequestSchema,
+  CheckoutCiUnwatchRunsRequestSchema,
   CheckoutGithubSetAutoMergeRequestSchema,
   CheckoutCommitsListRequestSchema,
   CheckoutCommitFileDiffRequestSchema,
@@ -4379,6 +4704,12 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(deviceRoles): added in v1.6.0, remove optional parsing after 2027-09-22.
     // The connecting device role, as enforced per RPC; owner without a device credential.
     callerRole: DeviceRoleSchema.optional(),
+    // COMPAT(messageSender): added in v1.6.14, remove optional after 2027-12-04.
+    // The principal this connection's messages are stamped with (sender.principalId),
+    // so a client can tell its own messages from other people's.
+    callerPrincipalId: z.string().optional(),
+    // This connection's sender.clientKey, so a client can tell "this device" apart.
+    callerClientKey: z.string().optional(),
     // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
     desktopManaged: z.boolean().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
@@ -4404,6 +4735,15 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(directoryZip): added in v1.6.14, remove after 2027-10-15.
         // fs.directory.zip.request is available.
         directoryZip: z.boolean().optional(),
+        // COMPAT(terminalStartCommand): added in v1.6.14, remove after 2027-12-05.
+        // create_terminal_request honours startCommand, wrapped for the host shell.
+        terminalStartCommand: z.boolean().optional(),
+        // COMPAT(ciJobLogTail): added in v1.6.14, remove gate after 2027-12-06.
+        // checkout.ci.get_job_log_tail is available.
+        ciJobLogTail: z.boolean().optional(),
+        // COMPAT(ciRunWatch): added in v1.6.14, remove after 2027-11-25.
+        // checkout.ci.watch_runs / unwatch_runs and the watched_runs.update push.
+        ciRunWatch: z.boolean().optional(),
         // COMPAT(projectTodos): added in v1.6.5, remove after 2027-09-27.
         // project.todo.* RPCs and the project.todo.changed push event.
         projectTodos: z.boolean().optional(),
@@ -4417,6 +4757,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(providerAccountManagement): added in v1.4.2, remove after 2027-09-17.
         // provider.account.rename / sign_out / export / import are available.
         providerAccountManagement: z.boolean().optional(),
+        // COMPAT(providerAccountSetEnabled): added in v1.6.14, remove after 2027-11-19.
+        // provider.account.set_enabled is available to owner pairings.
+        providerAccountSetEnabled: z.boolean().optional(),
         // COMPAT(providerAccountAllowedModels): added in v1.4.2, remove after 2027-09-17.
         // provider.account.set_allowed_models is available and the daemon enforces
         // per-account model restrictions when an agent is created or resumed.
@@ -4528,6 +4871,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonSelfUpdate: z.boolean().optional(),
         // COMPAT(daemonUpdateRuns): added in v0.1.14 (Frogg), remove gate after 2027-03-03.
         daemonUpdateRuns: z.boolean().optional(),
+        // COMPAT(daemonService): added in v1.6.14-next.46 (Frogg), remove gate after 2027-06-01.
+        daemonService: z.boolean().optional(),
         // COMPAT(daemonUpdateProgressBytes): added in v1.5.11 (Frogg), remove gate after
         // 2027-09-20. Daemon reports download byte counts on daemon.update.run.progress.
         daemonUpdateProgressBytes: z.boolean().optional(),
@@ -4608,6 +4953,13 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(sessionPresence): added in v1.6.0, remove gate after 2027-09-22.
         // presence.report / presence.get / presence.update.
         sessionPresence: z.boolean().optional(),
+        // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
+        // user_message rows carry a daemon-stamped sender and server_info.callerPrincipalId.
+        messageSender: z.boolean().optional(),
+        // COMPAT(messageOnBehalfOf): added in v1.6.14, remove gate after 2027-12-05.
+        // send_agent_message_request / create_agent_request accept onBehalfOf from
+        // a trusted bridge, stamping MessageSender.source.
+        messageOnBehalfOf: z.boolean().optional(),
         // COMPAT(connectedClients): added in v1.5.52, remove gate after 2027-09-26.
         // presence.list_connections and PresenceParticipant.clientKey.
         connectedClients: z.boolean().optional(),
@@ -4622,6 +4974,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(securityAcknowledge): added in v1.5.36, remove gate after 2027-09-24.
         // daemon.set_security_finding_acknowledged is available.
         securityAcknowledge: z.boolean().optional(),
+        // COMPAT(claudeConnector): added in v1.6.14, remove gate after 2027-12-12.
+        // daemon.connector.get_status / daemon.connector.update are available.
+        claudeConnector: z.boolean().optional(),
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.
         // checkout.ci.download_job_log is available.
         ciJobLogs: z.boolean().optional(),
@@ -4634,6 +4989,20 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.
         // `daemon.storage` config and the storage_alert status are available.
         storageAlerts: z.boolean().optional(),
+        // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
+        // daemon.storage.get_status, .scan (+ scan_progress), .preview_cleanup and
+        // .run_cleanup are available.
+        storageScan: z.boolean().optional(),
+        // COMPAT(archivedChats): added in v1.6.14-next, remove gate after 2028-12-11.
+        // archive.chats.search / get_transcript browse archived chats without unarchiving.
+        archivedChats: z.boolean().optional(),
+        // COMPAT(storageListDir): added in v1.6.14, remove gate after 2028-12-05.
+        // daemon.storage.list_dir is available and cleanup accepts `path` targets.
+        storageListDir: z.boolean().optional(),
+        // COMPAT(archiveView): added in v1.6.14, remove gate after 2028-12-05.
+        // workspace.archive.list and workspace.archive.apply are available, and
+        // restore re-applies archive snapshots and runs setup.
+        archiveView: z.boolean().optional(),
       })
       .optional(),
     // COMPAT(securityPosture): added in v1.6.0. Present for owner connections
@@ -5466,6 +5835,12 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     archivedAt: z.string().nullable(),
+    // COMPAT(archiveCleanup): set when archive cleanup kept the checkout to protect work.
+    checkoutKept: z.enum(["uncommitted", "unpushed", "unknown"]).optional(),
+    // COMPAT(archiveCleanup): the folder holding the chat transcript and session bundle.
+    archiveDir: z.string().optional(),
+    // COMPAT(archiveCleanup): true when archive removed the checkout from disk.
+    checkoutRemoved: z.boolean().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -5868,6 +6243,279 @@ export const DaemonStorageCleanResponseSchema = z.object({
   }),
 });
 
+export const StorageDiskSchema = z.object({
+  path: z.string(),
+  totalBytes: z.number(),
+  freeBytes: z.number(),
+  usedBytes: z.number(),
+});
+export type StorageDisk = z.infer<typeof StorageDiskSchema>;
+
+export const ArchivedChatSchema = z.object({
+  workspaceId: z.string(),
+  agentId: z.string(),
+  title: z.string().nullable(),
+  provider: z.string(),
+  archivedAt: z.string(),
+  createdAt: z.string(),
+  branch: z.string().nullable(),
+  workspaceTitle: z.string().nullable(),
+  messageCount: z.number(),
+  snippet: z.string().nullable(),
+});
+export type ArchivedChat = z.infer<typeof ArchivedChatSchema>;
+
+export const ArchiveChatsSearchResponseSchema = z.object({
+  type: z.literal("archive.chats.search.response"),
+  payload: z.object({
+    requestId: z.string(),
+    chats: z.array(ArchivedChatSchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ArchivedChatMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  timestamp: z.string(),
+});
+
+export const ArchiveChatsGetTranscriptResponseSchema = z.object({
+  type: z.literal("archive.chats.get_transcript.response"),
+  payload: z.object({
+    requestId: z.string(),
+    chat: ArchivedChatSchema.nullable(),
+    messages: z.array(ArchivedChatMessageSchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const DaemonStorageGetStatusResponseSchema = z.object({
+  type: z.literal("daemon.storage.get_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    hostname: z.string(),
+    /** Volume holding FROGG_HOME; null when statfs is unavailable. */
+    disk: StorageDiskSchema.nullable(),
+    /** freeBytes < lowSpaceThresholdBytes. */
+    lowSpace: z.boolean(),
+    /** max(5 GiB, 10% of totalBytes); 0 when disk is null. */
+    lowSpaceThresholdBytes: z.number(),
+    error: z.string().nullable(),
+  }),
+});
+
+/** One measured block of the scan; ids are stable across scans. */
+export const StorageNodeSchema = z.object({
+  /** e.g. "project:/abs", "worktree:/abs", "cache:/abs/node_modules", "docker:images". */
+  id: z.string(),
+  parentId: z.string().nullable(),
+  /** project | worktree | build_cache | session | docker | frogg_home; unknown kinds may appear. */
+  kind: z.string(),
+  label: z.string(),
+  path: z.string().nullable(),
+  bytes: z.number(),
+});
+export type StorageNode = z.infer<typeof StorageNodeSchema>;
+
+export const StorageWorktreeSchema = z.object({
+  path: z.string(),
+  repoRoot: z.string(),
+  /** frogg | external. */
+  owner: z.string(),
+  /** frogg | claude_agent | codex | other. */
+  agentKind: z.string(),
+  branch: z.string().nullable(),
+  /** ms since epoch; 0 when unknown. */
+  lastActivityAt: z.number(),
+  /** HEAD is in the base branch, directly or as a squash/rebase merge. */
+  merged: z.boolean(),
+  mergedInto: z.string().nullable(),
+  /** `git status --porcelain` lines; -1 = unknown. */
+  uncommittedCount: z.number(),
+  locked: z.boolean(),
+  missing: z.boolean(),
+  /** Active workspace or live agent inside it. */
+  inUse: z.boolean(),
+  bytes: z.number(),
+  buildCacheBytes: z.number(),
+  createdBy: z
+    .object({
+      /** frogg_agent | claude_agent | workspace. */
+      kind: z.string(),
+      id: z.string(),
+      title: z.string().nullable(),
+    })
+    .nullable(),
+  cleanable: z.boolean(),
+  /** uncommitted | in_use | locked | unmerged | unknown_state; null when cleanable. */
+  cleanBlockedReason: z.string().nullable(),
+});
+
+/** Server push to the client that sent the scan request; precedes its response. */
+export const DaemonStorageScanProgressSchema = z.object({
+  type: z.literal("daemon.storage.scan_progress"),
+  payload: z.object({
+    /** The scan request's requestId. */
+    scanId: z.string(),
+    /** discovering | worktrees | projects | build_caches | sessions | docker | git | done. */
+    phase: z.string(),
+    node: StorageNodeSchema.nullable(),
+    /**
+     * `git` phase: one worktree's git, age and merge state, streamed after every size is in.
+     * Absent on older daemons, which read git state before measuring.
+     */
+    worktree: StorageWorktreeSchema.nullable().optional(),
+    scannedBytes: z.number(),
+    completed: z.number(),
+    /** Nodes expected once known; null while discovering. */
+    total: z.number().nullable(),
+  }),
+});
+export type StorageWorktree = z.infer<typeof StorageWorktreeSchema>;
+
+export const StorageReportSchema = z.object({
+  computedAt: z.string(),
+  hostname: z.string(),
+  disk: StorageDiskSchema.nullable(),
+  lowSpace: z.boolean(),
+  lowSpaceThresholdBytes: z.number(),
+  /** Overlapping totals: build_caches live inside projects/worktrees. Do not sum. */
+  categories: z.array(z.object({ id: z.string(), bytes: z.number() })),
+  projects: z.array(
+    z.object({
+      rootPath: z.string(),
+      name: z.string(),
+      projectId: z.string().nullable(),
+      checkoutBytes: z.number(),
+      worktreeBytes: z.number(),
+      buildCacheBytes: z.number(),
+      worktreeCount: z.number(),
+    }),
+  ),
+  worktrees: z.array(StorageWorktreeSchema),
+  buildCaches: z.array(
+    z.object({
+      path: z.string(),
+      /** node_modules | target. */
+      kind: z.string(),
+      bytes: z.number(),
+      worktreePath: z.string().nullable(),
+      projectRoot: z.string().nullable(),
+      inUse: z.boolean(),
+    }),
+  ),
+  sessions: z.array(
+    z.object({
+      agentId: z.string(),
+      provider: z.string(),
+      title: z.string().nullable(),
+      cwd: z.string(),
+      live: z.boolean(),
+      archived: z.boolean(),
+      lastActivityAt: z.number().nullable(),
+      recordBytes: z.number(),
+      worktreeBytes: z.number(),
+    }),
+  ),
+  /** null when docker is absent or unreachable. */
+  docker: z
+    .object({
+      imagesBytes: z.number(),
+      containersBytes: z.number(),
+      volumesBytes: z.number(),
+      buildCacheBytes: z.number(),
+      reclaimableBytes: z.number(),
+    })
+    .nullable(),
+  froggHomeBytes: z.number(),
+});
+export type StorageReport = z.infer<typeof StorageReportSchema>;
+
+export const DaemonStorageScanResponseSchema = z.object({
+  type: z.literal("daemon.storage.scan.response"),
+  payload: z.object({
+    requestId: z.string(),
+    report: StorageReportSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const StorageCleanupPreviewItemSchema = z.object({
+  kind: z.string(),
+  path: z.string(),
+  bytes: z.number(),
+  safe: z.boolean(),
+  /** Set when !safe: uncommitted | in_use | locked | unmerged | unknown_state | not_found | not_a_cache. */
+  reason: z.string().nullable(),
+});
+export type StorageCleanupPreviewItem = z.infer<typeof StorageCleanupPreviewItemSchema>;
+
+export const StorageDirEntrySchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  bytes: z.number(),
+  /** Newest mtime (ms) of anything under the entry. */
+  modifiedAt: z.number(),
+  isDir: z.boolean(),
+  /** Git-ignored inside its checkout: removable as a `path` cleanup target. */
+  ignored: z.boolean(),
+});
+export type StorageDirEntry = z.infer<typeof StorageDirEntrySchema>;
+
+export const DaemonStorageListDirResponseSchema = z.object({
+  type: z.literal("daemon.storage.list_dir.response"),
+  payload: z.object({
+    requestId: z.string(),
+    path: z.string(),
+    entries: z.array(StorageDirEntrySchema),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonStorageListDirResponse = z.infer<typeof DaemonStorageListDirResponseSchema>;
+
+export const DaemonStoragePreviewCleanupResponseSchema = z.object({
+  type: z.literal("daemon.storage.preview_cleanup.response"),
+  payload: z.object({
+    requestId: z.string(),
+    items: z.array(StorageCleanupPreviewItemSchema),
+    /** Sum of safe items. */
+    totalBytes: z.number(),
+    error: z.string().nullable(),
+  }),
+});
+
+/**
+ * Server push to the client that sent the run_cleanup request, once before each item and once
+ * when all are done (`current` null); precedes its response. Absent from older daemons.
+ */
+export const DaemonStorageCleanupProgressSchema = z.object({
+  type: z.literal("daemon.storage.cleanup_progress"),
+  payload: z.object({
+    /** The run_cleanup request's requestId. */
+    cleanupId: z.string(),
+    /** Items finished (removed or skipped). */
+    completed: z.number(),
+    total: z.number(),
+    bytesFreed: z.number(),
+    removedCount: z.number(),
+    skippedCount: z.number(),
+    /** The item being removed now; null once every item is done. */
+    current: StorageCleanupTargetSchema.nullable(),
+  }),
+});
+
+export const DaemonStorageRunCleanupResponseSchema = z.object({
+  type: z.literal("daemon.storage.run_cleanup.response"),
+  payload: z.object({
+    requestId: z.string(),
+    removed: z.array(z.object({ kind: z.string(), path: z.string(), bytes: z.number() })),
+    skipped: z.array(z.object({ kind: z.string(), path: z.string(), reason: z.string() })),
+    bytesFreed: z.number(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const SkillLocationSchema = z.object({
   /** built_in today; kept open so other sources can be added without a wire change. */
   scope: z.string(),
@@ -5972,6 +6620,24 @@ export const DaemonGetPairingOfferResponseSchema = z.object({
       relayEnabled: z.boolean(),
     })
     .passthrough(),
+});
+
+export const DaemonConnectorGetStatusResponseSchema = z.object({
+  type: z.literal("daemon.connector.get_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: ConnectorStatusSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const DaemonConnectorUpdateResponseSchema = z.object({
+  type: z.literal("daemon.connector.update.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: ConnectorStatusSchema.nullable(),
+    error: z.string().nullable(),
+  }),
 });
 
 export const DaemonGetSecurityPostureResponseSchema = z.object({
@@ -6098,6 +6764,57 @@ export const DaemonUpdateGetStatusResponseSchema = z.object({
   }),
 });
 export type DaemonUpdateGetStatusResponse = z.infer<typeof DaemonUpdateGetStatusResponseSchema>;
+
+export const DaemonServiceStatusSchema = z.object({
+  platform: z.string(),
+  /** The platform has a login service the daemon can be registered with. */
+  supported: z.boolean(),
+  /** The app may install/repair it here; `reason` says why not. */
+  canInstall: z.boolean(),
+  reason: z.string().nullable(),
+  /** Linux: this daemon runs inside its own systemd unit. Null elsewhere. */
+  underService: z.boolean().nullable(),
+  daemon: z.object({
+    installed: z.boolean(),
+    /** The unit is the current generation (watchdog, OOM policy); false when missing. */
+    current: z.boolean(),
+    file: z.string().nullable(),
+    unitVersion: z.number().nullable(),
+    latestVersion: z.number(),
+  }),
+  /** Linux supervisor unit installed; null where there is none. */
+  supervisor: z.boolean().nullable(),
+  /** Linux user linger; null where it does not apply. */
+  linger: z.boolean().nullable(),
+  /** Something is missing or outdated, so the app may suggest installing. */
+  needsAction: z.boolean(),
+  /** A hand-off install is still running. */
+  installing: z.boolean(),
+  lastInstall: z.object({ at: z.string(), ok: z.boolean(), message: z.string() }).nullable(),
+});
+export type DaemonServiceStatus = z.infer<typeof DaemonServiceStatusSchema>;
+
+export const DaemonServiceGetStatusResponseSchema = z.object({
+  type: z.literal("daemon.service.get_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: DaemonServiceStatusSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonServiceGetStatusResponse = z.infer<typeof DaemonServiceGetStatusResponseSchema>;
+
+export const DaemonServiceInstallResponseSchema = z.object({
+  type: z.literal("daemon.service.install.response"),
+  payload: z.object({
+    requestId: z.string(),
+    accepted: z.boolean(),
+    /** The daemon is about to restart under the service; expect a disconnect. */
+    restarting: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+export type DaemonServiceInstallResponse = z.infer<typeof DaemonServiceInstallResponseSchema>;
 
 // Broadcast to every session while a self-update run is in flight; not correlated.
 export const DaemonUpdateRunProgressMessageSchema = z.object({
@@ -6717,6 +7434,8 @@ export const CheckoutForgeSetAutoMergeResponseSchema = z.object({
 export const CiStepSchema = z.object({
   name: z.string(),
   status: z.string(),
+  startedAt: z.string().nullable().optional(),
+  completedAt: z.string().nullable().optional(),
 });
 
 export const CiRunnerSchema = z.object({
@@ -6736,6 +7455,20 @@ export const CiJobSchema = z.object({
   url: z.string().nullable(),
   runner: CiRunnerSchema.nullable(),
   steps: z.array(CiStepSchema),
+  /** When the job was queued; `startedAt` minus this is its wait for a runner. */
+  createdAt: z.string().nullable().optional(),
+  /**
+   * Ids of the jobs in the same run this one waits on, from the workflow's `needs`. Absent when
+   * the provider or workflow gives no dependency information.
+   */
+  needs: z.array(z.string()).optional(),
+});
+
+/** A finished earlier run of the same workflow on the same branch. */
+export const CiRunHistoryEntrySchema = z.object({
+  number: z.number().nullable(),
+  status: z.string(),
+  durationSec: z.number().nullable(),
 });
 
 export const CiRunSchema = z.object({
@@ -6748,6 +7481,8 @@ export const CiRunSchema = z.object({
    * hidden.
    */
   branch: z.string().nullable().optional(),
+  /** The commit the run is for, when the provider reports it. */
+  headSha: z.string().nullable().optional(),
   number: z.number().nullable(),
   trigger: z.string().nullable(),
   status: z.string(),
@@ -6756,11 +7491,24 @@ export const CiRunSchema = z.object({
   completedAt: z.string().nullable(),
   url: z.string().nullable(),
   jobs: z.array(CiJobSchema),
+  /** Earlier finished runs of this workflow on this branch, newest first. */
+  history: z.array(CiRunHistoryEntrySchema).optional(),
 });
 
 export const CiProviderErrorSchema = z.object({
   provider: z.string(),
   message: z.string(),
+});
+
+export const CheckoutCiGetJobLogTailResponseSchema = z.object({
+  type: z.literal("checkout.ci.get_job_log_tail.response"),
+  payload: z.object({
+    cwd: z.string(),
+    jobId: z.string(),
+    lines: z.array(z.string()),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
 });
 
 export const CheckoutCiDownloadJobLogResponseSchema = z.object({
@@ -6771,6 +7519,39 @@ export const CheckoutCiDownloadJobLogResponseSchema = z.object({
     file: UploadedFileAttachmentSchema.nullable(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
+  }),
+});
+
+export const CheckoutCiWatchRunsResponseSchema = z.object({
+  type: z.literal("checkout.ci.watch_runs.response"),
+  payload: z.object({
+    cwd: z.string(),
+    /** The watcher's latest set; empty until the first poll lands. */
+    runs: z.array(CiRunSchema),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const CheckoutCiUnwatchRunsResponseSchema = z.object({
+  type: z.literal("checkout.ci.unwatch_runs.response"),
+  payload: z.object({
+    cwd: z.string(),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
+/**
+ * Push to sessions watching `cwd`: its active runs plus ones that finished recently, newest
+ * first. Empty when there is nothing to show, including when `gh` is missing or unauthenticated
+ * or the remote is not on GitHub.
+ */
+export const CheckoutCiWatchedRunsUpdateSchema = z.object({
+  type: z.literal("checkout.ci.watched_runs.update"),
+  payload: z.object({
+    cwd: z.string(),
+    runs: z.array(CiRunSchema),
   }),
 });
 
@@ -6871,6 +7652,8 @@ export const ReleaseStreamEventSchema = z.object({
 export const ReleaseStreamsConfigSchema = z.object({
   development: z.string(),
   stable: z.string(),
+  /** The next-line branch (X.Y.Z-next.N releases); absent from older daemons. */
+  next: z.string().optional(),
   upstream: z
     .object({
       remote: z.string(),
@@ -7832,6 +8615,11 @@ export const ProviderAccountSetActiveResponseMessageSchema = z.object({
   payload: ProviderAccountResponsePayloadSchema,
 });
 
+export const ProviderAccountSetEnabledResponseMessageSchema = z.object({
+  type: z.literal("provider.account.set_enabled.response"),
+  payload: ProviderAccountResponsePayloadSchema,
+});
+
 export const ProviderAccountRenameResponseMessageSchema = z.object({
   type: z.literal("provider.account.rename.response"),
   payload: ProviderAccountResponsePayloadSchema,
@@ -8283,12 +9071,23 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonHostGetMetricsResponseSchema,
   DaemonStorageListResponseSchema,
   DaemonStorageCleanResponseSchema,
+  DaemonStorageGetStatusResponseSchema,
+  ArchiveChatsSearchResponseSchema,
+  ArchiveChatsGetTranscriptResponseSchema,
+  DaemonStorageScanProgressSchema,
+  DaemonStorageScanResponseSchema,
+  DaemonStoragePreviewCleanupResponseSchema,
+  DaemonStorageListDirResponseSchema,
+  DaemonStorageCleanupProgressSchema,
+  DaemonStorageRunCleanupResponseSchema,
   DaemonSkillsListResponseSchema,
   DaemonSkillsSetEnabledResponseSchema,
   DaemonSkillsGetContentResponseSchema,
   DaemonGetPairingOfferResponseSchema,
   DaemonGetSecurityPostureResponseSchema,
   DaemonSetSecurityFindingAcknowledgedResponseSchema,
+  DaemonConnectorGetStatusResponseSchema,
+  DaemonConnectorUpdateResponseSchema,
   AuthDeviceSetRoleResponseSchema,
   DaemonConfigReloadResponseSchema,
   HubManagementDaemonConnectResponseSchema,
@@ -8318,6 +9117,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspacePinSetResponseSchema,
   WorkspaceRecoveryInspectResponseSchema,
   WorkspaceRecoveryRestoreResponseSchema,
+  WorkspaceArchiveListResponseSchema,
+  WorkspaceArchiveApplyResponseSchema,
   WaitForFinishResponseMessageSchema,
   AgentPermissionRequestMessageSchema,
   AgentPermissionResolvedMessageSchema,
@@ -8341,6 +9142,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutCiListRunsResponseSchema,
   CheckoutStreamsGetGraphResponseSchema,
   CheckoutCiDownloadJobLogResponseSchema,
+  CheckoutCiGetJobLogTailResponseSchema,
+  CheckoutCiWatchRunsResponseSchema,
+  CheckoutCiUnwatchRunsResponseSchema,
+  CheckoutCiWatchedRunsUpdateSchema,
   CheckoutGithubSetAutoMergeResponseSchema,
   CheckoutCommitsListResponseSchema,
   CheckoutCommitFileDiffResponseSchema,
@@ -8394,6 +9199,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderAccountDeleteResponseMessageSchema,
   ProviderAccountSetActiveResponseMessageSchema,
   ProviderAccountRenameResponseMessageSchema,
+  ProviderAccountSetEnabledResponseMessageSchema,
   ProviderAccountSignOutResponseMessageSchema,
   ProviderAccountExportResponseMessageSchema,
   ProviderAccountImportResponseMessageSchema,
@@ -8437,6 +9243,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateStartResponseSchema,
   DaemonUpdateGetStatusResponseSchema,
   DaemonUpdateRunProgressMessageSchema,
+  DaemonServiceGetStatusResponseSchema,
+  DaemonServiceInstallResponseSchema,
   DaemonDevDaemonGetStatusResponseSchema,
   DaemonDevDaemonStartResponseSchema,
   DaemonDevDaemonStopResponseSchema,
@@ -8605,10 +9413,26 @@ export type DaemonGetStatusResponse = z.infer<typeof DaemonGetStatusResponseSche
 export type DaemonHostGetMetricsResponse = z.infer<typeof DaemonHostGetMetricsResponseSchema>;
 export type DaemonStorageListResponse = z.infer<typeof DaemonStorageListResponseSchema>;
 export type DaemonStorageCleanResponse = z.infer<typeof DaemonStorageCleanResponseSchema>;
+export type DaemonStorageGetStatusResponse = z.infer<typeof DaemonStorageGetStatusResponseSchema>;
+export type ArchiveChatsSearchResponse = z.infer<typeof ArchiveChatsSearchResponseSchema>;
+export type ArchiveChatsGetTranscriptResponse = z.infer<
+  typeof ArchiveChatsGetTranscriptResponseSchema
+>;
+export type DaemonStorageScanProgress = z.infer<typeof DaemonStorageScanProgressSchema>;
+export type DaemonStorageScanResponse = z.infer<typeof DaemonStorageScanResponseSchema>;
+export type DaemonStoragePreviewCleanupResponse = z.infer<
+  typeof DaemonStoragePreviewCleanupResponseSchema
+>;
+export type DaemonStorageCleanupProgress = z.infer<typeof DaemonStorageCleanupProgressSchema>;
+export type DaemonStorageRunCleanupResponse = z.infer<typeof DaemonStorageRunCleanupResponseSchema>;
 export type DaemonSkillsListResponse = z.infer<typeof DaemonSkillsListResponseSchema>;
 export type DaemonSkillsSetEnabledResponse = z.infer<typeof DaemonSkillsSetEnabledResponseSchema>;
 export type DaemonSkillsGetContentResponse = z.infer<typeof DaemonSkillsGetContentResponseSchema>;
 export type DaemonGetPairingOfferResponse = z.infer<typeof DaemonGetPairingOfferResponseSchema>;
+export type DaemonConnectorGetStatusResponse = z.infer<
+  typeof DaemonConnectorGetStatusResponseSchema
+>;
+export type DaemonConnectorUpdateResponse = z.infer<typeof DaemonConnectorUpdateResponseSchema>;
 export type DaemonGetSecurityPostureResponse = z.infer<
   typeof DaemonGetSecurityPostureResponseSchema
 >;
@@ -8690,6 +9514,12 @@ export type ProviderAccountDeleteResponseMessage = z.infer<
 >;
 export type ProviderAccountSetActiveResponseMessage = z.infer<
   typeof ProviderAccountSetActiveResponseMessageSchema
+>;
+export type ProviderAccountSetEnabledRequestMessage = z.infer<
+  typeof ProviderAccountSetEnabledRequestMessageSchema
+>;
+export type ProviderAccountSetEnabledResponseMessage = z.infer<
+  typeof ProviderAccountSetEnabledResponseMessageSchema
 >;
 export type ProviderAccountRenameRequestMessage = z.infer<
   typeof ProviderAccountRenameRequestMessageSchema
@@ -8868,9 +9698,17 @@ export type ReleaseStreamChange = z.infer<typeof ReleaseStreamChangeSchema>;
 export type ReleaseStreamFlow = z.infer<typeof ReleaseStreamFlowSchema>;
 export type ReleaseStreamEvent = z.infer<typeof ReleaseStreamEventSchema>;
 export type ReleaseStreamsConfig = z.infer<typeof ReleaseStreamsConfigSchema>;
+export type CheckoutCiWatchRunsRequest = z.infer<typeof CheckoutCiWatchRunsRequestSchema>;
+export type CheckoutCiWatchRunsResponse = z.infer<typeof CheckoutCiWatchRunsResponseSchema>;
+export type CheckoutCiUnwatchRunsRequest = z.infer<typeof CheckoutCiUnwatchRunsRequestSchema>;
+export type CheckoutCiUnwatchRunsResponse = z.infer<typeof CheckoutCiUnwatchRunsResponseSchema>;
+export type CheckoutCiWatchedRunsUpdate = z.infer<typeof CheckoutCiWatchedRunsUpdateSchema>;
 export type CheckoutCiDownloadJobLogResponse = z.infer<
   typeof CheckoutCiDownloadJobLogResponseSchema
 >;
+export type CheckoutCiGetJobLogTailRequest = z.infer<typeof CheckoutCiGetJobLogTailRequestSchema>;
+export type CheckoutCiGetJobLogTailResponse = z.infer<typeof CheckoutCiGetJobLogTailResponseSchema>;
+export type CiRunHistoryEntry = z.infer<typeof CiRunHistoryEntrySchema>;
 export type CiRun = z.infer<typeof CiRunSchema>;
 export type CiJob = z.infer<typeof CiJobSchema>;
 export type CiRunner = z.infer<typeof CiRunnerSchema>;
@@ -9062,6 +9900,10 @@ export const WSHelloMessageSchema = z.object({
   // COMPAT(sessionPresence): added in v1.6.0. Shown to other participants when
   // the connection has no paired-device credential (loopback / trusted LAN).
   deviceName: z.string().max(120).optional(),
+  // COMPAT(messageSender): added in v1.6.14. What the client runs on ("desktop",
+  // "android", "ios", "web", ...); clientType has no desktop. A free string so a
+  // daemon never rejects a hello from a newer client.
+  platform: z.string().max(40).optional(),
   // COMPAT(relayCredential): added in v1.6.0, remove gate after 2027-09-22.
   // A tunnelled transport (relay) carries no HTTP headers to the daemon, so the
   // client's device credential or daemon password travels inside the hello.
@@ -9154,3 +9996,9 @@ export function parseServerInfoStatusPayload(payload: unknown): ServerInfoStatus
 export * from "./device-access-rpc.js";
 export * from "./plugins/rpc-schemas.js";
 export * from "./todos/rpc-schemas.js";
+
+export type WorkspaceArchiveEntry = z.infer<typeof WorkspaceArchiveEntrySchema>;
+export type WorkspaceArchiveListRequest = z.infer<typeof WorkspaceArchiveListRequestSchema>;
+export type WorkspaceArchiveListResponse = z.infer<typeof WorkspaceArchiveListResponseSchema>;
+export type WorkspaceArchiveApplyRequest = z.infer<typeof WorkspaceArchiveApplyRequestSchema>;
+export type WorkspaceArchiveApplyResponse = z.infer<typeof WorkspaceArchiveApplyResponseSchema>;

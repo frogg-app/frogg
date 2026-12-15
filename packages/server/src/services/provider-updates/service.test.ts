@@ -263,6 +263,47 @@ describe("ProviderUpdateService.update", () => {
     });
   });
 
+  it("runs the native installer for this OS when npm is missing on a fresh host", async () => {
+    findExecutableMock.mockResolvedValueOnce(null).mockResolvedValue("/home/u/.local/bin/claude");
+    execCommandMock.mockResolvedValue({ stdout: "2.0.0", stderr: "" });
+    const installer = vi.fn(async () => {
+      throw new Error("spawn npm ENOENT");
+    });
+    const nativeInstaller = vi.fn(async () => ({ output: "installed" }));
+    const descriptor = {
+      ...DESCRIPTORS[0],
+      nativeInstall: { unix: "unix-script", windows: "win-script" },
+    };
+
+    const result = await createService({
+      descriptors: [descriptor, DESCRIPTORS[1]],
+      installer,
+      nativeInstaller,
+      platform: "win32",
+    }).update("claude");
+
+    expect(nativeInstaller).toHaveBeenCalledWith("win-script", "win32", undefined);
+    expect(result).toMatchObject({ updated: true, installedVersion: "2.0.0", error: null });
+  });
+
+  it("reports the npm error when the OS has no native installer", async () => {
+    findExecutableMock.mockResolvedValue(null);
+    const installer = vi.fn(async () => {
+      throw new Error("spawn npm ENOENT");
+    });
+    const nativeInstaller = vi.fn();
+
+    const result = await createService({
+      descriptors: [{ ...DESCRIPTORS[0], nativeInstall: { unix: "unix-script" } }, DESCRIPTORS[1]],
+      installer,
+      nativeInstaller,
+      platform: "win32",
+    }).update("claude");
+
+    expect(nativeInstaller).not.toHaveBeenCalled();
+    expect(result.error).toContain("ENOENT");
+  });
+
   it("refuses a provider it does not distribute", async () => {
     const installer = vi.fn();
     const result = await createService({ installer }).update("pi");

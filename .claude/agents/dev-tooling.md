@@ -44,8 +44,8 @@ protocol and client before believing the error.
 
 ```bash
 npm run typecheck        # all workspaces
-npx oxfmt --check .      # format
-npx oxlint               # lint
+npm run check:static     # oxfmt + rustfmt + oxlint + plugin scaffold (same as CI and pre-push)
+npm run format           # fix formatting
 node scripts/ci/verify.mjs          # all of the above plus unit tests, in parallel
 node scripts/ci/verify.mjs --fast   # gates only, no tests
 ```

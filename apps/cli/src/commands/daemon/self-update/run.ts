@@ -258,12 +258,24 @@ async function installCandidate(
   rmSync(sidecarPath, { force: true });
 }
 
+/**
+ * The daemon's public listen address. Behind the Rust gateway (`--supervise`) the
+ * Node worker gets `LISTEN=127.0.0.1:<ephemeral>` plus `PUBLIC_LISTEN=<real address>`,
+ * and a self-update the daemon spawns inherits both. The ephemeral port dies with the
+ * worker on restart, so verifying against it always fails; prefer PUBLIC_LISTEN.
+ * Only the brand's own keys: a fork's CLI run from a shell a stock daemon spawned
+ * inherits FROGG_LISTEN, which names that daemon, not this one.
+ */
+export function resolveSelfUpdateListen(env: NodeJS.ProcessEnv, home: string | undefined): string {
+  return (
+    brandEnv(brand, env, "PUBLIC_LISTEN")?.trim() ||
+    brandEnv(brand, env, "LISTEN")?.trim() ||
+    resolveLocalDaemonState({ home }).listen
+  );
+}
+
 function resolveHttpBase(options: SelfUpdateOptions, env: NodeJS.ProcessEnv): string | null {
-  // The brand's own LISTEN: a fork's CLI run from a shell a stock daemon spawned inherits
-  // FROGG_LISTEN, which names that daemon, not this one.
-  const listen =
-    brandEnv(brand, env, "LISTEN") || resolveLocalDaemonState({ home: options.home }).listen;
-  return resolveLoopbackHttpBase(listen);
+  return resolveLoopbackHttpBase(resolveSelfUpdateListen(env, options.home));
 }
 
 async function waitForOutcome(

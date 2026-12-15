@@ -557,7 +557,7 @@ describe("archiveIfSafe", () => {
     });
 
     expect(archivedWorkspaceIds.has(workspaceA)).toBe(true);
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true); // archive keeps the checkout (build output pruned)
   });
 
   test("real outcome: an unarchived workspace is not archived again for the same merged PR", async () => {

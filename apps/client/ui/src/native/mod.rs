@@ -32,7 +32,7 @@
 //! native::clipboard_write("text").await;
 //! let text = native::clipboard_read().await;
 //!
-//! // Pairing links (`frogg-next-rs://pair…`): the launch link is in `launch().pair`; links that
+//! // Pairing links (`frogg-next://pair…`): the launch link is in `launch().pair`; links that
 //! // arrive while running come through the subscription (also replays one still pending).
 //! native::on_open_url(|url| { /* parse with frogg_client_core pairing */ });
 //!
@@ -47,6 +47,14 @@
 #![allow(dead_code)] // The API is for other streams; not all of it is called yet.
 
 pub mod alerts;
+pub mod desktop;
+pub mod mic;
+pub mod save_image;
+pub mod scan;
+pub mod sniff;
+pub mod ssh;
+
+pub use save_image::{save_image, Saved};
 
 use leptos::task::spawn_local;
 use serde::de::DeserializeOwned;
@@ -162,6 +170,63 @@ pub fn platform() -> Platform {
     }
 }
 
+impl Platform {
+    /// The hello's `platform`: what the person is holding, not which OS.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Platform::Windows | Platform::Mac | Platform::Linux => "desktop",
+            Platform::Android => "android",
+            Platform::Ios => "ios",
+            Platform::Web => "web",
+        }
+    }
+}
+
+/// A name for this device when the daemon has none from a pairing ("Chrome on Windows",
+/// "Linux"); goes in the hello's `deviceName`.
+pub fn device_label() -> String {
+    device_label_for(platform(), &user_agent())
+}
+
+/// [`device_label`] over an explicit platform and user agent.
+pub fn device_label_for(platform: Platform, ua: &str) -> String {
+    let os = if ua.contains("Android") {
+        "Android"
+    } else if ua.contains("iPhone") {
+        "iPhone"
+    } else if ua.contains("iPad") {
+        "iPad"
+    } else if ua.contains("Windows") {
+        "Windows"
+    } else if ua.contains("Mac OS") {
+        "Mac"
+    } else if ua.contains("CrOS") {
+        "ChromeOS"
+    } else {
+        "Linux"
+    };
+    match platform {
+        Platform::Web => {
+            // Edge and Opera carry "Chrome" too, and Chrome carries "Safari": most specific first.
+            let browser = if ua.contains("Edg/") {
+                "Edge"
+            } else if ua.contains("OPR/") {
+                "Opera"
+            } else if ua.contains("Firefox/") {
+                "Firefox"
+            } else if ua.contains("Chrome/") {
+                "Chrome"
+            } else if ua.contains("Safari/") {
+                "Safari"
+            } else {
+                "Browser"
+            };
+            format!("{browser} on {os}")
+        }
+        _ => os.to_owned(),
+    }
+}
+
 /// The title bar the UI should draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chrome {
@@ -197,7 +262,7 @@ pub fn chrome() -> Chrome {
 pub struct Launch {
     /// This machine's daemon (`127.0.0.1:9969`), a hint only: nothing connects without pairing.
     pub daemon: Option<String>,
-    /// A `frogg-next-rs://pair…` link the app was launched with.
+    /// A `frogg-next://pair…` link the app was launched with.
     pub pair: Option<String>,
     /// Set in a popped-out session window: the session to show.
     pub popout: Option<String>,
@@ -346,6 +411,28 @@ pub async fn notify_permission() -> bool {
     Notification::permission() == NotificationPermission::Granted
 }
 
+/// An agent notification: as [`notify_with`], and tapping it (Android) opens the agent's
+/// session through `frogg-next://notification?agentId=…&serverId=…` (MainActivity.kt).
+pub fn notify_agent(
+    title: &str,
+    body: Option<&str>,
+    sound: bool,
+    agent_id: &str,
+    server_id: Option<&str>,
+) {
+    if is_tauri() {
+        fire(
+            "notify",
+            serde_json::json!({
+                "title": title, "body": body, "sound": sound,
+                "agentId": agent_id, "serverId": server_id,
+            }),
+        );
+        return;
+    }
+    notify_with(title, body, sound);
+}
+
 /// As [`notify`], with the platform's default sound when `sound` (web: `silent` otherwise).
 pub fn notify_with(title: &str, body: Option<&str>, sound: bool) {
     if is_tauri() {
@@ -403,6 +490,12 @@ fn decode_base64(data: &str) -> Vec<u8> {
 
 /// Opens the file picker. An empty list means cancelled.
 pub async fn pick_files(multiple: bool) -> Result<Vec<PickedFile>, String> {
+    let mut files = pick_files_raw(multiple).await?;
+    files.iter_mut().for_each(sniff::fix_type);
+    Ok(files)
+}
+
+async fn pick_files_raw(multiple: bool) -> Result<Vec<PickedFile>, String> {
     if is_tauri() {
         let files: Vec<WirePickedFile> =
             invoke("pick_files", serde_json::json!({ "multiple": multiple })).await?;
@@ -509,6 +602,17 @@ pub async fn clipboard_read() -> Result<String, String> {
         .map_err(js_error)
 }
 
+/// This device's push token (FCM on Android; None elsewhere or without Firebase).
+pub async fn push_device_token() -> Option<String> {
+    if !is_tauri() {
+        return None;
+    }
+    invoke::<Option<String>>("push_device_token", ())
+        .await
+        .ok()
+        .flatten()
+}
+
 // ----- deep links -----------------------------------------------------------------------------
 
 /// Listens to a shell event for the app's lifetime; the callback gets the event payload.
@@ -533,14 +637,14 @@ pub fn listen(event: &'static str, callback: impl Fn(serde_json::Value) + 'stati
     );
 }
 
-/// Calls `callback` with each `frogg-next-rs://` link the OS hands the running app, starting
+/// Calls `callback` with each `frogg-next://` link the OS hands the running app, starting
 /// with one still pending from before the UI loaded. The launch link is in [`launch`]`().pair`.
-/// The text of a `frogg-next-rs://share?text=…` link: the Android shell turns a share
+/// The text of a `frogg-next://share?text=…` link: the Android shell turns a share
 /// (ACTION_SEND) from another app into one. None for any other link.
 pub fn share_text(url: &str) -> Option<String> {
     let rest = url
-        .strip_prefix("frogg-next-rs://share")
-        .or_else(|| url.strip_prefix("frogg-next-rs:share"))?;
+        .strip_prefix("frogg-next://share")
+        .or_else(|| url.strip_prefix("frogg-next:share"))?;
     let query = rest.strip_prefix('/').unwrap_or(rest).strip_prefix('?')?;
     query
         .split('&')
@@ -549,7 +653,7 @@ pub fn share_text(url: &str) -> Option<String> {
         .filter(|t| !t.trim().is_empty())
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -654,7 +758,7 @@ pub fn updates() -> leptos::prelude::RwSignal<Option<UpdateState>> {
         return s;
     }
     // A root owner of its own: the first reader may be a page that unmounts.
-    let owner = Owner::new_root(None);
+    let owner = crate::state::app_root();
     let s = owner.with(|| RwSignal::new(None::<UpdateState>));
     std::mem::forget(owner);
     UPDATES.with(|u| u.set(Some(s)));
@@ -676,6 +780,30 @@ pub fn on_update_state(callback: impl Fn(UpdateState) + 'static) {
             callback(s);
         }
     });
+}
+
+/// Whether leaving the app should keep host connections alive (Android: a foreground service
+/// while in the background; a no-op elsewhere). See `state::background`.
+pub async fn background_keepalive(
+    enabled: bool,
+    persistent: bool,
+    hosts: u32,
+) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct Args {
+        enabled: bool,
+        persistent: bool,
+        hosts: u32,
+    }
+    invoke::<()>(
+        "background_keepalive",
+        Args {
+            enabled,
+            persistent,
+            hosts,
+        },
+    )
+    .await
 }
 
 pub async fn update_check() -> UpdateState {
@@ -702,18 +830,50 @@ mod share_tests {
     #[test]
     fn reads_share_links() {
         assert_eq!(
-            share_text("frogg-next-rs://share?text=fix%20the%20bug%E2%9C%93+now").as_deref(),
+            share_text("frogg-next://share?text=fix%20the%20bug%E2%9C%93+now").as_deref(),
             Some("fix the bug\u{2713} now")
         );
         assert_eq!(
-            share_text("frogg-next-rs://share/?a=1&text=hi").as_deref(),
+            share_text("frogg-next://share/?a=1&text=hi").as_deref(),
             Some("hi")
         );
-        assert_eq!(share_text("frogg-next-rs://share?text=").as_deref(), None);
-        assert_eq!(share_text("frogg-next-rs://pair?x=1"), None);
+        assert_eq!(share_text("frogg-next://share?text=").as_deref(), None);
+        assert_eq!(share_text("frogg-next://pair?x=1"), None);
         assert_eq!(
-            share_text("frogg-next-rs://share?text=100%").as_deref(),
+            share_text("frogg-next://share?text=100%").as_deref(),
             Some("100%")
         );
+    }
+}
+
+#[cfg(test)]
+mod device_label_tests {
+    use super::{device_label_for, Platform};
+
+    const WIN_CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                              (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+    const MAC_EDGE: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+                            (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0";
+    const ANDROID: &str = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36";
+
+    #[test]
+    fn web_names_browser_and_os() {
+        assert_eq!(
+            device_label_for(Platform::Web, WIN_CHROME),
+            "Chrome on Windows"
+        );
+        assert_eq!(device_label_for(Platform::Web, MAC_EDGE), "Edge on Mac");
+    }
+
+    #[test]
+    fn apps_name_the_os_and_platform_wire_values() {
+        assert_eq!(device_label_for(Platform::Android, ANDROID), "Android");
+        assert_eq!(
+            device_label_for(Platform::Linux, "X11; Linux x86_64"),
+            "Linux"
+        );
+        assert_eq!(Platform::Linux.wire(), "desktop");
+        assert_eq!(Platform::Android.wire(), "android");
+        assert_eq!(Platform::Web.wire(), "web");
     }
 }

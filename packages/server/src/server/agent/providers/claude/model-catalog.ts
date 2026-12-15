@@ -19,7 +19,7 @@ import type { AgentModelDefinition, AgentSelectOption } from "../../agent-sdk-ty
 
 export type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
-export const CLAUDE_DEFAULT_THINKING_OPTION_ID = "high";
+export const CLAUDE_DEFAULT_THINKING_OPTION_ID = "low";
 export const CLAUDE_DISABLED_THINKING_OPTION_ID = "off";
 export const CLAUDE_ULTRACODE_THINKING_OPTION_ID = "ultracode";
 

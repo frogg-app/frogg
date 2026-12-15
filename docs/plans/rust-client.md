@@ -5,8 +5,10 @@ with a Leptos UI compiled to WebAssembly, shipped in a Tauri v2 shell on desktop
 and as a plain WASM bundle on the web. This overrides option C's "not recommended" verdict in
 [rust-rebuild.md](rust-rebuild.md); the daemon migration there continues independently.
 
-Work lands on `frogg-next` only. `apps/ui-next` stays the shipping Frogg Next client until the
-Rust client passes the parity and performance gates below; `apps/ui` (stable) is untouched.
+Work lands on `frogg-next` only; `apps/ui` (stable) is untouched. Owner decision at the switch:
+`frogg-next` is entirely Rust. The Rust client ships as Frogg Next and replaces the Electron
+desktop app and the Expo Android app, and `apps/ui-next` is deleted (phase 8 below,
+[rust-switch-ci-contract.md](rust-switch-ci-contract.md)).
 
 ## Architecture
 
@@ -52,8 +54,9 @@ Decisions:
 
 ## Phases
 
-Each phase lands on `frogg-next` behind its own app id (`frogg-next-rs`), so it never replaces
-the shipping Frogg Next install until phase 8.
+Phases 0 to 7 landed on `frogg-next` behind their own app id (`app.frogg.next.rs`, "Frogg
+Next RS"), installable beside the shipping Frogg Next. Phase 8 moved the client onto Frogg Next's
+identity.
 
 0. **Foundation (S).** Shared `frogg-protocol` crate; Cargo workspace `apps/client`; Leptos CSR
    app built by Trunk; Tauri v2 shell loading it; client core connects, sends `hello`, lists
@@ -88,7 +91,7 @@ the shipping Frogg Next install until phase 8.
 | 5 Flows             | Reached                                                                   |
 | 6 Native            | Reached on desktop; Android builds in CI, not yet run on a real device    |
 | 7 Lab and parity    | Not started (parity checked by the smoke walk and live verification only) |
-| 8 Switch            | Not started                                                               |
+| 8 Switch            | Reached on the branch; the first `-next.N` built from it is unverified    |
 
 Verified live against a real Claude provider: daemon restart mid-turn (reconnect about 0.8 s after
 the daemon is healthy; the resumed turn completes and a message sent meanwhile is answered),
@@ -98,11 +101,33 @@ address prefill, file editor Revert, subagent step counts, and a warning-free de
 What remains:
 
 - Android on a real device (keyboard insets, share intents, background behaviour).
-- A signing key for the Tauri updater.
 - iOS.
 - Protocol decode slimming for WASM size (release is about 2.1 MB gzip, just over the gate).
 - CI re-run and cancel: needs a daemon RPC.
-- Phase 7 lab fixtures and screenshot parity, then the phase 8 switch.
+- Phase 7 lab fixtures and screenshot parity (the switch went ahead of it by owner decision).
+- Verify the switch on real installs: Electron on Windows, Linux and macOS, and the Expo APK,
+  each updating to the first Rust `-next.N`.
+
+### The switch (phase 8)
+
+- Identity: product `Frogg Next`, app id and Android package `app.frogg.next`, binary and deb
+  package `frogg-next`, scheme `frogg-next` (it still pairs from `frogg-next-rs://` links),
+  Tauri feed `frogg-next-latest.json`, release assets `Frogg-Next-<v>-*`.
+- Updater key: generated at the switch; public key in `tauri.conf.json`, private key in the
+  `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)` repo secrets and offline under
+  `~/.frogg-secrets/tauri-updater/`.
+- Electron installs: each release also carries `frogg-next-latest.yml`,
+  `frogg-next-latest-linux.yml` and `frogg-next-latest-mac.yml`, electron-updater feeds that
+  point at the Tauri NSIS installer and AppImage. Windows and AppImage installs update
+  themselves; the NSIS installer first removes the per-user Electron install. Mac and deb
+  installs are offered the Tauri dmg and deb, which replace the old app by name and package.
+- Expo installs: the APK updater picks up `Frogg-Next-<v>-android-universal.apk`, same package
+  and key, higher `versionCode`.
+- Saved hosts and settings do not carry over from Electron or Expo (different storage); users
+  pair again. Rust preview installs (`app.frogg.next.rs`) are not migrated.
+- The daemon's web UI on a `-next.N` is the Rust client's Trunk build
+  (`build:daemon-web-ui -- --app client`); it dials the daemon port the web UI server names in
+  its injected connection hint.
 
 ## Gates
 

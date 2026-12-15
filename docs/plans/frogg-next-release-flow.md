@@ -41,15 +41,13 @@ desktop and Android follow stable only), 2164f316 (side-by-side beta daemon reti
   fresh install finds the normal daemon. That mirrors how `brand.next` works for Frogg Next.
 - **Frogg Next has its own line.** `frogg-next` is long-lived. Its pushes run CI in
   `frogg-next.yml`, and a green push cuts `X.Y.Z-next.N` and dispatches the release build. Frogg
-  Next keeps its own build workflows (`ui-next-desktop.yml`, `ui-next-android.yml`), package
+  Next is the Rust client (`apps/client`, built by `rust-client.yml`), with its own package
   names (`Frogg-Next-*`), feeds (`frogg-next-latest*.yml`) and checksums.
 - **One publisher.** `release.yml` stays the only workflow that creates and publishes a GitHub
   release. It routes on the tag's line: stable → classic, `beta` → frogg beta, `next` → Frogg
   Next. The daemon bundles, Docker image, metadata and publish verification stay in one place
   instead of a second copy in a Frogg Next workflow drifting from the first. Frogg Next's "own
   build in gh" is its own CI and cut workflow plus its own build workflows; flagged below.
-- `ui-next-desktop.yml` and `ui-next-android.yml` build artifacts on `frogg-next` pushes instead
-  of `main` pushes.
 
 ### Versions
 
@@ -153,3 +151,62 @@ Installed builds cannot be changed, so the old ones need a bridge:
   two branches on one channel.
 - **The frogg beta icon ribbon** comes back with the identity. Drop it if two plain icons are
   preferred.
+
+## CI builds once (rs/ci)
+
+- `frogg-next.yml` is the one entry workflow for the branch. Pull requests run the jobs their
+  paths touch. Every push runs everything a release needs: `ci.yml`, `rust-client.yml`,
+  `rust-daemon.yml` (protocol gate) and `daemon-bundles.yml` (every daemon target).
+- On a push, `plan` computes the version the cut will take (`streams.mjs next --print`). The Rust
+  client and daemon bundles are built with that version stamped into the tree
+  (`scripts/ci/stamp-version.mjs`), and a `stamp-<version>` marker artifact is uploaded.
+- When every gate passes, `cut frogg next` cuts and tags as before, then dispatches `release.yml`
+  with `ci-run=<run id>`. `meta` runs `scripts/ci/resolve-ci-artifacts.mjs`. If the run is a
+  frogg-next push run whose commit is the tag's tested source, the tag changes only
+  version-owned files, the marker matches the tag and every bundle exists, `next-rs` and
+  `daemon-reuse` attach that run's artifacts. Otherwise the release builds them itself.
+- A manual Release run must start on the tag's stream branch. A copy of `release.yml` on a
+  feature branch cannot publish.
+- The daemon bench runs as a separate workflow and never gates a cut. There are no Electron or
+  Expo Frogg Next clients: `next-rs` (the Rust client's desktop bundles, APK and feeds) gates
+  publication of a `-next.N`, and runs on Android-only runs too.
+- Every `-next.N` daemon bundle carries `bin/frogg-daemond` (Windows via `cargo xwin`) and serves
+  the Rust client as its web UI (`build:daemon-web-ui -- --app client`).
+
+## Cutting on a busy branch, staged releases, runner caches
+
+- **Every green run cuts what it tested.** `cut frogg next` runs `streams.mjs cut-next --tested
+<run sha>`. On the tip the cut fast-forwards as before. Behind it, the tag goes on a
+  version-only commit whose parent is the tested commit (so `tested-chain` and
+  `resolve-ci-artifacts.mjs` still match the run), and a `chore(release): cut ... into frogg-next`
+  merge carries it into the tip; nobody's commits are rewritten. Version and tag come from the
+  tip, and branch and tag go up in one `git push --atomic`, so two runs cannot cut one version: the
+  loser refetches and recomputes. A commit a newer cut already contains (`git tag --contains`),
+  a release cut, or a commit force-pushed away is skipped. A run whose stamp lost a race to
+  another cut gets a warning and the release builds its own artifacts.
+- **Concurrency.** Pull requests cancel their own older run. Push and manual runs each get a
+  group of their own; `plan` of a push cancels older unfinished push runs whose cut step has not
+  started (`scripts/ci/next-run-jobs.mjs cancel-superseded`). A run that has started its cut keeps
+  running so its late jobs finish, and the cut job's `always()` condition keeps a cut in flight
+  from being cancelled. Manual (`scope=minimal`) runs are never cancelled and never queue behind
+  push CI.
+- **Staged release.** The cut job starts after `ci` and `rust-daemon`, then waits for the core
+  jobs (`next-run-jobs.mjs wait-core`): the Rust client's check, WASM bundle, browser smoke and
+  `desktop linux-x64`; the shared daemon build and the `linux-x64`/`linux-arm64` daemon bundles.
+  The release's `meta` vets the run against those core artifacts only. `next-core` attaches the
+  Linux client and `daemon-reuse` the Linux daemon bundles; publication waits on them, the
+  metadata and verification. `next-late` attaches the Windows, macOS and Android clients and the
+  other daemon targets from the same vetted run as each artifact lands (before or after
+  publication), and fails if the run ends without it.
+  `scripts/release/attach-next-assets.mjs` uploads a platform's payloads and signatures, then its
+  own electron-updater feed, then rewrites `frogg-next-latest.json` and the SHA256SUMS list from the
+  release's assets (GitHub's digests and the uploaded `.sig` files) and repeats until they match
+  the release, so concurrent uploaders converge and no feed names a missing file. Daemon
+  self-update already takes only a release carrying its own bundle. Docker no longer gates a
+  `-next.N` publication. Without a reusable run, `next-rs` and `daemon` build everything and gate
+  publication as before.
+- **Self-hosted caches.** `.github/actions/rust-target-dir` puts `CARGO_TARGET_DIR` outside the
+  checkout on self-hosted runners (`D:/frogg-ci-cache/<runner>/<repo>/<workspace>/<key>` on
+  Windows, `~/.cache/frogg-ci/...` elsewhere) and those jobs skip Swatinem/rust-cache. Bundle
+  globs and the daemon's Rust front path read the action's `dir` output. Hosted runners are
+  unchanged.

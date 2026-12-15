@@ -2,19 +2,27 @@
 //! (windowed, bottom-anchored, with load-earlier), pending permissions, the live activity line
 //! and the composer.
 
+mod attention;
 mod chips;
-mod composer;
+mod ci_cards;
+pub mod composer;
 mod composer_size;
+mod devserver;
+mod dictation;
 mod item;
 mod lightbox;
 mod notices;
 mod permission;
+mod queued;
 mod relay;
 pub(crate) mod reveal;
+mod scroll_lock;
+mod sender;
 pub mod session_menu;
 pub mod session_state;
 pub(crate) mod subwork;
 mod tool;
+pub mod usage_slot;
 
 use frogg_client_core::DaemonClient;
 use leptos::prelude::*;
@@ -38,11 +46,6 @@ pub use permission::PermissionCard;
 /// Rows rendered at first; "Show earlier" widens the window before asking the host for more.
 const WINDOW: usize = 120;
 const WINDOW_STEP: usize = 100;
-/// Within this distance of the bottom the view follows new content.
-const PIN_PX: i32 = 48;
-/// Within this many px of the end a resize keeps the view at the end.
-const SLACK_PX: i32 = 24;
-
 const PARENT_LABEL: &str = "frogg.parent-agent-id";
 
 pub(crate) fn toast_err(title: &str, e: impl std::fmt::Display) {
@@ -82,7 +85,7 @@ fn bucket_text(b: Bucket) -> &'static str {
     match b {
         Bucket::Needs => "Needs you",
         Bucket::Failed => "Failed",
-        Bucket::Review => "Ready to review",
+        Bucket::Review => "Done",
         Bucket::Working => "Working",
         Bucket::Idle => "Idle",
     }
@@ -162,6 +165,13 @@ pub fn Chat(
     });
     Effect::new(move |_| subwork::open_detail().set(work.detail.get()));
     on_cleanup(|| subwork::open_detail().set(None));
+    // Tool rows settle calls the timeline left "running" once the agent is no longer working.
+    provide_context(subwork::TurnLive(Signal::derive(move || {
+        session.with(|s| {
+            s.as_ref()
+                .map(|s| matches!(s.agent.status.as_str(), "running" | "initializing"))
+        })
+    })));
 
     // Subscribe and fetch the tail whenever the host is (back) online; drop the listeners on
     // close or before the next connection's.
@@ -196,16 +206,35 @@ pub fn Chat(
         });
     }
     on_cleanup(drop_listeners);
-    // Opening a session clears its "needs review" mark.
+    // Seen = open in a visible, focused window (ui-next `daemon/attention.ts`): clears "Ready to
+    // review" on open, on returning to the window and on a finish in front of the user; typing
+    // clears it too (below). Permission requests are answered, never marked read. One request per
+    // raised flag (agent + attentionTimestamp) while it is in flight.
+    let window_active = RwSignal::new(attention::window_active());
+    {
+        let update = move || window_active.set(attention::window_active());
+        let a = window_event_listener(leptos::ev::focus, move |_| update());
+        let b = window_event_listener(leptos::ev::blur, move |_| update());
+        let c = window_event_listener(leptos::ev::visibilitychange, move |_| update());
+        on_cleanup(move || {
+            a.remove();
+            b.remove();
+            c.remove();
+        });
+    }
+    let mark_seen = move || {
+        let Some(s) = session.get_untracked() else {
+            return;
+        };
+        if !online.get_untracked() {
+            return;
+        }
+        attention::clear(&s.agent);
+    };
     Effect::new(move |_| {
-        let Some(s) = session.get() else { return };
-        if s.agent.requires_attention == Some(true) && online.get() {
-            if let Some(c) = app.conn.client() {
-                let ids = vec![s.agent.id.clone()];
-                spawn_local(async move {
-                    let _ = c.clear_agent_attention(&ids).await;
-                });
-            }
+        session.track();
+        if online.get() && window_active.get() {
+            mark_seen();
         }
     });
 
@@ -220,23 +249,51 @@ pub fn Chat(
     let hidden = move || rows.with(Vec::len).saturating_sub(window.get());
     let rows = tl.rows.clone();
     let last_key = Memo::new(move |_| rows.with(|r| r.last().map(|x| x.uid)));
+    let rows = tl.rows.clone();
+    provide_context(queued::QueuedRows(Memo::new(move |_| {
+        let run = running.get();
+        rows.with(|r| queued::queued_uids(r, run))
+    })));
+    let viewer = sender::viewer_memo();
+    let all_rows = tl.rows.clone();
+    provide_context(sender::SenderCtx {
+        viewer,
+        runs: Memo::new(move |_| visible.with(|r| sender::row_runs(r))),
+        shared: Memo::new(move |_| {
+            let v = viewer.get();
+            all_rows.with(|r| sender::has_others(r, v.as_ref()))
+        }),
+    });
+    // Copy under each turn's reply; Retry under the last one while the session is idle.
+    {
+        let rows = tl.rows.clone();
+        let turns = Memo::new(move |_| {
+            rows.with(|r| {
+                item::reply_turns(r.iter().map(|x| {
+                    x.entry
+                        .with(|e| (x.uid, e.kind().to_owned(), e.text().to_owned()))
+                }))
+            })
+        });
+        provide_context(item::ReplyActs {
+            agent_id: id,
+            turns,
+            idle: Signal::derive(move || {
+                session.with(|s| {
+                    s.as_ref().is_some_and(|s| {
+                        !matches!(s.agent.status.as_str(), "running" | "initializing")
+                    })
+                })
+            }),
+        });
+    }
 
-    // Bottom anchoring: follow new content while pinned; keep the view still when rows are
-    // added above.
-    let scroller = NodeRef::<leptos::html::Div>::new();
-    let pinned = StoredValue::new(true);
-    let restore_from_bottom = StoredValue::new(None::<i32>);
-    let on_scroll = move |_| {
-        if let Some(el) = scroller.get_untracked() {
-            let gap = el.scroll_height() - el.scroll_top() - el.client_height();
-            pinned.set_value(gap < PIN_PX);
-        }
-    };
-    let keep_place = move || {
-        if let Some(el) = scroller.get_untracked() {
-            restore_from_bottom.set_value(Some(el.scroll_height() - el.scroll_top()));
-        }
-    };
+    // Bottom anchoring: follow new content while pinned; scrolled up, keep what is on screen
+    // still while content changes (rows added above, streaming, images).
+    let lock = scroll_lock::ScrollLock::new();
+    let scroller = lock.scroller;
+    let on_scroll = move |_| lock.on_scroll();
+    let keep_place = move || lock.keep_place();
     {
         let tick = tl.tick.clone();
         Effect::new(move |_| {
@@ -244,58 +301,7 @@ pub fn Chat(
             window.track();
             perms.track();
             running.track();
-            request_animation_frame(move || {
-                let Some(el) = scroller.try_get_untracked().flatten() else {
-                    return;
-                };
-                if let Some(from_bottom) =
-                    restore_from_bottom.try_update_value(Option::take).flatten()
-                {
-                    el.set_scroll_top(el.scroll_height() - from_bottom);
-                } else if pinned.try_get_value().unwrap_or(false) {
-                    el.set_scroll_top(el.scroll_height());
-                }
-            });
-        });
-    }
-    // Content that grows after layout (images loading, clamps opening) and a viewport that
-    // shrinks (composer growing, keyboard up) keep the distance from the end; within SLACK of
-    // the end the view stays pinned (ui-next `useBottomAnchor`).
-    {
-        use wasm_bindgen::closure::Closure;
-        use wasm_bindgen::JsCast;
-        let last = StoredValue::new((0i32, 0i32));
-        let observer =
-            StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
-        Effect::new(move |_| {
-            let Some(el) = scroller.get() else { return };
-            let body = el.first_element_child();
-            let el2 = el.clone();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                let (h, content) = (el2.client_height(), el2.scroll_height());
-                let (ph, pc) = last.get_value();
-                if ph != 0 && (h != ph || content != pc) {
-                    let gap = (pc - ph - el2.scroll_top()).max(0);
-                    if gap <= SLACK_PX || pinned.get_value() {
-                        el2.set_scroll_top(content);
-                    } else if h != ph {
-                        el2.set_scroll_top((content - h - gap).max(0));
-                    }
-                }
-                last.set_value((el2.client_height(), el2.scroll_height()));
-            });
-            if let Ok(ro) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-                ro.observe(&el);
-                if let Some(b) = body {
-                    ro.observe(&b);
-                }
-                observer.set_value(Some((ro, cb)));
-            }
-        });
-        on_cleanup(move || {
-            if let Some((ro, _)) = observer.try_update_value(Option::take).flatten() {
-                ro.disconnect();
-            }
+            lock.settle();
         });
     }
     let show_earlier = {
@@ -332,10 +338,20 @@ pub fn Chat(
                 "connecting to the host"
             };
             view! {
-                <div class="tl-loading">
+                // Shaped like a conversation: a prompt on the right, a reply's lines on the left.
+                <div class="tl-loading" aria-busy="true">
                     <span class="t-label m-shimmer-text">{text}</span>
-                    <div class="skel-row"></div>
-                    <div class="skel-row short"></div>
+                    <div class="tl-skel user"><div class="skel-bar sweep" style="width:46%"></div></div>
+                    <div class="tl-skel">
+                        <div class="skel-bar sweep" style="width:88%"></div>
+                        <div class="skel-bar sweep" style="width:94%"></div>
+                        <div class="skel-bar sweep" style="width:62%"></div>
+                    </div>
+                    <div class="tl-skel call"><div class="skel-bar sweep" style="width:38%"></div></div>
+                    <div class="tl-skel">
+                        <div class="skel-bar sweep" style="width:80%"></div>
+                        <div class="skel-bar sweep" style="width:52%"></div>
+                    </div>
                 </div>
             }
         })
@@ -361,10 +377,22 @@ pub fn Chat(
     };
     let phone = app.viewport.form_factor.get_untracked() == crate::theme::layout::FormFactor::Phone;
     let typing = RwSignal::new(false);
+    Effect::new(move |_| {
+        if typing.get() {
+            mark_seen();
+        }
+    });
+    // Stale while revalidate: cached rows show at once; a slim bar under the header says the
+    // view is still catching up with the host and fades once it is in sync.
+    let catching_up = {
+        let (loaded, syncing) = (tl.loaded.clone(), tl.syncing.clone());
+        Memo::new(move |_| loaded.get() && syncing.get() > 0)
+    };
     let host_for_detail = host.clone();
     view! {
         <div class="chat" class:phone=phone>
             <ChatHead session=session on_back=on_back rows=all_rows />
+            <div class="chat-sync" class:on=catching_up role="progressbar" aria-label="Updating the conversation" aria-hidden=move || (!catching_up.get()).to_string()></div>
             {move || match work.detail.get() {
                 Some(sub) => view! {
                     <subwork::SubWorkDetail
@@ -380,6 +408,7 @@ pub fn Chat(
             }}
             <div class="chat-main" class:hidden=move || work.detail.with(Option::is_some)>
                 <subwork::SubWorkStrip work=work />
+                <div class="chat-scroll-wrap">
                 <div class="chat-scroll" node_ref=scroller on:scroll=on_scroll>
                     <div class="chat-body" on:click=lightbox::on_image_click>
                         <Show when=can_show_earlier.clone()>
@@ -404,7 +433,7 @@ pub fn Chat(
                                 let streaming = Signal::derive(move || {
                                     running.get() && last_key.get() == Some(uid)
                                 });
-                                view! { <TimelineItem entry=r.entry provider=provider streaming=streaming /> }
+                                view! { <TimelineItem entry=r.entry provider=provider streaming=streaming uid=uid /> }
                             }
                         />
                         // Keyed on the request id, so a live agent update keeps a half-typed reply.
@@ -429,6 +458,8 @@ pub fn Chat(
                             <session_state::SessionState session=session online=online rows=all_rows work=work />
                         </Show>
                     </div>
+                </div>
+                <ci_cards::FloatingCiCards cwd=Signal::derive(move || session.with(|s| s.as_ref().map(|s| s.agent.cwd.clone()))) />
                 </div>
                 <div class="chat-composer">
                     <Viewers agent_id=agent_id.clone() online=online typing=typing />
@@ -527,6 +558,8 @@ fn ChatHead(
                     let tip = full.clone();
                     view! { <span class="t-display chat-title chat-title-reveal" title=tip>{full}</span> }
                 }}
+                <devserver::DevServerChip session=session />
+                <usage_slot::UsageSlot session=session host=usage_slot::UsageHost::Header />
                 <session_menu::SessionMenu session=session rows=rows />
             </div>
             <div class="chat-sub">

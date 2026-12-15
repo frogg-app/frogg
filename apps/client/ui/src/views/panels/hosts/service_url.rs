@@ -4,8 +4,6 @@
 //! Callers (port chips, sub-work links) call [`open_service_url`]: it acts on a remembered
 //! choice, else shows [`ServiceUrlDialog`] (mounted once at the app root).
 
-#![allow(dead_code)] // `open_service_url` is for the sub-work port chips (7c) to call.
-
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -73,6 +71,14 @@ fn act(url: String, how: &str) {
 
 /// Opens or copies `url` the way the user chose, asking when there's no saved choice.
 pub fn open_service_url(url: &str, service: Option<&str>, port: Option<u16>) {
+    // Settings → Chat → Service URLs: "Browser" skips the question.
+    if crate::state::get()
+        .prefs
+        .get_untracked::<String>("serviceUrls")
+        == "external"
+    {
+        return act(url.to_owned(), "browser");
+    }
     match saved_choice() {
         Some(how) => act(url.to_owned(), &how),
         None => ask_signal().set(Some(ServiceUrlAsk {

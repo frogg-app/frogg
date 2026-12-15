@@ -60,6 +60,7 @@ import { getReleaseStreams } from "../../../services/release-streams/release-str
 import {
   fetchGitHubActionsJobLog,
   parseGitHubActionsJobId,
+  tailLines,
   type GitHubApiGet,
 } from "../../../services/ci/github-actions.js";
 import { saveCiJobLog } from "../../../services/ci/job-log-file.js";
@@ -99,7 +100,9 @@ class NoResolvedForgeServiceError extends Error {
 }
 
 type ForgeSearchResultItem = SearchResult["items"][number];
-type LegacyGithubSearchResultItem = Omit<ForgeSearchResultItem, "kind"> & { kind: "issue" | "pr" };
+type LegacyGithubSearchResultItem = Omit<ForgeSearchResultItem, "kind"> & {
+  kind: "issue" | "pr";
+};
 
 function toLegacyGithubSearchItems(items: ForgeSearchResultItem[]): LegacyGithubSearchResultItem[] {
   return items.map((item) => {
@@ -225,7 +228,10 @@ export class CheckoutSession {
     error: unknown,
   ): Promise<{ forge: string; authState: ForgeAuthState }> {
     if (error instanceof NoResolvedForgeServiceError) {
-      return { forge: await this.resolveForgeIdForError(cwd), authState: error.authState };
+      return {
+        forge: await this.resolveForgeIdForError(cwd),
+        authState: error.authState,
+      };
     }
     try {
       const resolution = await this.workspaceGitService.resolveForge(cwd);
@@ -279,7 +285,9 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      const { baseRef, commits } = await listCheckoutCommits({ cwd: expandTilde(cwd) });
+      const { baseRef, commits } = await listCheckoutCommits({
+        cwd: expandTilde(cwd),
+      });
       this.host.emit({
         type: "checkout.commits.list.response",
         payload: { cwd, baseRef, commits, error: null, requestId },
@@ -287,7 +295,13 @@ export class CheckoutSession {
     } catch (error) {
       this.host.emit({
         type: "checkout.commits.list.response",
-        payload: { cwd, baseRef: null, commits: [], error: toCheckoutError(error), requestId },
+        payload: {
+          cwd,
+          baseRef: null,
+          commits: [],
+          error: toCheckoutError(error),
+          requestId,
+        },
       });
     }
   }
@@ -300,7 +314,11 @@ export class CheckoutSession {
       if (path.length === 0 || isAbsolute(path) || path.split(/[\\/]/).includes("..")) {
         throw new Error(`Invalid path: ${path}`);
       }
-      const file = await getCommitFileDiff({ cwd: expandTilde(cwd), sha, path });
+      const file = await getCommitFileDiff({
+        cwd: expandTilde(cwd),
+        sha,
+        path,
+      });
       this.host.emit({
         type: "checkout.commits.file_diff.response",
         payload: { cwd, sha, path, file, error: null, requestId },
@@ -308,7 +326,14 @@ export class CheckoutSession {
     } catch (error) {
       this.host.emit({
         type: "checkout.commits.file_diff.response",
-        payload: { cwd, sha, path, file: null, error: toCheckoutError(error), requestId },
+        payload: {
+          cwd,
+          sha,
+          path,
+          file: null,
+          error: toCheckoutError(error),
+          requestId,
+        },
       });
     }
   }
@@ -457,7 +482,9 @@ export class CheckoutSession {
     const resolvedCwd = expandTilde(cwd);
 
     try {
-      (await this.resolveForgeService(resolvedCwd))?.service.invalidate({ cwd: resolvedCwd });
+      (await this.resolveForgeService(resolvedCwd))?.service.invalidate({
+        cwd: resolvedCwd,
+      });
       await this.workspaceGitService.getSnapshot(resolvedCwd, {
         force: true,
         includeForge: true,
@@ -583,7 +610,9 @@ export class CheckoutSession {
 
     try {
       const result = await this.host.renameCurrentBranch(cwd, branch);
-      await this.gitMutation.notifyGitMutation(cwd, "rename-branch", { invalidateForge: true });
+      await this.gitMutation.notifyGitMutation(cwd, "rename-branch", {
+        invalidateForge: true,
+      });
       this.scheduleDiffRefresh(cwd);
       this.host.handleWorkspaceGitBranchSnapshot(cwd, result.currentBranch);
 
@@ -634,7 +663,12 @@ export class CheckoutSession {
     } catch (error) {
       this.host.emit({
         type: "checkout.discard_changes.response",
-        payload: { cwd, success: false, error: toCheckoutError(error), requestId },
+        payload: {
+          cwd,
+          success: false,
+          error: toCheckoutError(error),
+          requestId,
+        },
       });
     }
   }
@@ -661,7 +695,12 @@ export class CheckoutSession {
     } catch (error) {
       this.host.emit({
         type: "stash_save_response",
-        payload: { cwd, success: false, error: toCheckoutError(error), requestId },
+        payload: {
+          cwd,
+          success: false,
+          error: toCheckoutError(error),
+          requestId,
+        },
       });
     }
   }
@@ -684,7 +723,12 @@ export class CheckoutSession {
     } catch (error) {
       this.host.emit({
         type: "stash_pop_response",
-        payload: { cwd, success: false, error: toCheckoutError(error), requestId },
+        payload: {
+          cwd,
+          success: false,
+          error: toCheckoutError(error),
+          requestId,
+        },
       });
     }
   }
@@ -695,7 +739,9 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
     const froggOnly = msg.froggOnly !== false;
     try {
-      const entries = await this.workspaceGitService.listStashes(cwd, { froggOnly });
+      const entries = await this.workspaceGitService.listStashes(cwd, {
+        froggOnly,
+      });
 
       this.host.emit({
         type: "stash_list_response",
@@ -786,7 +832,9 @@ export class CheckoutSession {
         { froggHome: this.froggHome, worktreesRoot: this.worktreesRoot },
       );
       await Promise.all([
-        this.gitMutation.notifyGitMutation(mutatedCwd, "merge-to-base", { invalidateForge: true }),
+        this.gitMutation.notifyGitMutation(mutatedCwd, "merge-to-base", {
+          invalidateForge: true,
+        }),
         ...(mutatedCwd !== cwd ? [this.gitMutation.notifyGitMutation(cwd, "merge-to-base")] : []),
       ]);
       this.scheduleDiffRefresh(cwd);
@@ -831,7 +879,9 @@ export class CheckoutSession {
         baseRef: msg.baseRef,
         requireCleanTarget: msg.requireCleanTarget ?? true,
       });
-      await this.gitMutation.notifyGitMutation(cwd, "merge-from-base", { invalidateForge: true });
+      await this.gitMutation.notifyGitMutation(cwd, "merge-from-base", {
+        invalidateForge: true,
+      });
       this.scheduleDiffRefresh(cwd);
 
       this.host.emit({
@@ -863,7 +913,9 @@ export class CheckoutSession {
 
     try {
       await pullCurrentBranch(cwd);
-      await this.gitMutation.notifyGitMutation(cwd, "pull", { invalidateForge: true });
+      await this.gitMutation.notifyGitMutation(cwd, "pull", {
+        invalidateForge: true,
+      });
       this.scheduleDiffRefresh(cwd);
 
       this.host.emit({
@@ -895,7 +947,9 @@ export class CheckoutSession {
 
     try {
       await pushCurrentBranch(cwd);
-      await this.gitMutation.notifyGitMutation(cwd, "push", { invalidateForge: true });
+      await this.gitMutation.notifyGitMutation(cwd, "push", {
+        invalidateForge: true,
+      });
       this.host.emit({
         type: "checkout_push_response",
         payload: {
@@ -943,7 +997,9 @@ export class CheckoutSession {
         },
         service,
       );
-      await this.gitMutation.notifyGitMutation(cwd, "create-pr", { invalidateForge: true });
+      await this.gitMutation.notifyGitMutation(cwd, "create-pr", {
+        invalidateForge: true,
+      });
 
       this.host.emit({
         type: "checkout_pr_create_response",
@@ -987,7 +1043,9 @@ export class CheckoutSession {
         mergeMethod: msg.mergeMethod,
         status: pullRequest,
       });
-      await this.gitMutation.notifyGitMutation(cwd, "merge-pr", { invalidateForge: true });
+      await this.gitMutation.notifyGitMutation(cwd, "merge-pr", {
+        invalidateForge: true,
+      });
 
       this.host.emit({
         type: "checkout_pr_merge_response",
@@ -1197,7 +1255,9 @@ export class CheckoutSession {
           truncated: false,
           error: {
             kind: "unknown",
-            message: `${getForgeDefinitionOrNeutral(forge).displayName} CLI is unavailable or not authenticated`,
+            message: `${
+              getForgeDefinitionOrNeutral(forge).displayName
+            } CLI is unavailable or not authenticated`,
           },
           requestId,
           githubFeaturesEnabled: false,
@@ -1397,11 +1457,17 @@ export class CheckoutSession {
       if (!repoRoot) {
         this.host.emit({
           type: responseType,
-          payload: { ...empty, error: { code: "NOT_GIT_REPO", message: "Not a git repository" } },
+          payload: {
+            ...empty,
+            error: { code: "NOT_GIT_REPO", message: "Not a git repository" },
+          },
         });
         return;
       }
-      const result = await getReleaseStreams({ repoRoot, fetch: msg.fetch === true });
+      const result = await getReleaseStreams({
+        repoRoot,
+        fetch: msg.fetch === true,
+      });
       this.host.emit({
         type: responseType,
         payload: { cwd, ...result, error: null, requestId },
@@ -1421,6 +1487,63 @@ export class CheckoutSession {
   }
 
   /**
+   * The last lines of a GitHub Actions job's log for the run inspector. GitHub only serves a
+   * job's log once the job has finished, so a running job answers with an error the app shows
+   * in place of the tail.
+   */
+  async handleCheckoutCiGetJobLogTailRequest(
+    msg: Extract<SessionInboundMessage, { type: "checkout.ci.get_job_log_tail.request" }>,
+  ): Promise<void> {
+    const { cwd, jobId, requestId } = msg;
+    const responseType = "checkout.ci.get_job_log_tail.response" as const;
+    const fail = (message: string) =>
+      this.host.emit({
+        type: responseType,
+        payload: {
+          cwd,
+          jobId,
+          lines: [],
+          error: { code: "UNKNOWN", message },
+          requestId,
+        },
+      });
+    try {
+      const githubJobId = parseGitHubActionsJobId(jobId);
+      if (githubJobId === null) {
+        fail("Logs are only available for GitHub Actions jobs");
+        return;
+      }
+      const resolvedCwd = expandTilde(cwd);
+      const forge = await this.resolveForgeService(resolvedCwd);
+      const service = forge?.forge === "github" ? forge.service : null;
+      const apiGetText =
+        service && "apiGetText" in service && typeof service.apiGetText === "function"
+          ? (service.apiGetText as (input: { cwd: string; path: string }) => Promise<string>)
+          : null;
+      if (!apiGetText) {
+        fail("This checkout has no GitHub remote to read job logs from");
+        return;
+      }
+      const text = await fetchGitHubActionsJobLog({
+        apiText: (path) => apiGetText({ cwd: resolvedCwd, path }),
+        jobId: githubJobId,
+      });
+      this.host.emit({
+        type: responseType,
+        payload: {
+          cwd,
+          jobId,
+          lines: tailLines(text, msg.lines),
+          error: null,
+          requestId,
+        },
+      });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
    * Save a GitHub Actions job's log under uploads and return it as a file, so the
    * app can attach it to a chat and the agent reads it from disk when it needs to.
    */
@@ -1432,7 +1555,13 @@ export class CheckoutSession {
     const fail = (message: string) =>
       this.host.emit({
         type: responseType,
-        payload: { cwd, jobId, file: null, error: { code: "UNKNOWN", message }, requestId },
+        payload: {
+          cwd,
+          jobId,
+          file: null,
+          error: { code: "UNKNOWN", message },
+          requestId,
+        },
       });
     try {
       const githubJobId = parseGitHubActionsJobId(jobId);

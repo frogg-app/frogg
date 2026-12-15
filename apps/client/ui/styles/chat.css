@@ -101,8 +101,8 @@
   overflow-anchor: none;
 }
 .chat-body {
-  padding: 18px 24px;
-  max-width: 860px;
+  padding: 18px var(--tl-gutter);
+  max-width: var(--tl-w);
   width: 100%;
   margin: 0 auto;
   display: flex;
@@ -133,8 +133,63 @@
   gap: 10px;
   margin-top: 12px;
 }
-.tl-loading .skel-row.short {
-  width: 60%;
+/* First open with nothing cached: conversation-shaped placeholders. */
+.tl-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+  animation: fade calc(240ms * var(--motion)) ease-out both;
+}
+.tl-skel.user {
+  align-items: flex-end;
+}
+.tl-skel.user .skel-bar {
+  height: 28px;
+  border-left: 2px solid var(--cyan2);
+}
+.tl-skel.call .skel-bar {
+  height: 22px;
+}
+
+/* Under the header while a cached chat catches up with the host (stale while revalidate). The
+   beam is the session summary bar's working sweep; the track fades out once in sync. */
+.chat-sync {
+  position: relative;
+  height: 2px;
+  margin-top: calc(-1 * var(--bw));
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity calc(320ms * var(--motion)) var(--ease);
+}
+.chat-sync.on {
+  opacity: 1;
+  transition-duration: calc(120ms * var(--motion));
+  /* Quick switches that are already in sync never flash the bar. */
+  transition-delay: calc(150ms * var(--motion));
+}
+.chat-sync::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 45%;
+  left: -45%;
+  background: linear-gradient(90deg, transparent, var(--cyan2), transparent);
+  animation: summary-beam calc(1.7s * var(--motion)) cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  animation-play-state: paused;
+}
+.chat-sync.on::after {
+  animation-play-state: running;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-sync::after {
+    left: 0;
+    width: 100%;
+    animation: none;
+    background: color-mix(in srgb, var(--cyan2) 45%, transparent);
+  }
 }
 
 .tl-user {
@@ -919,9 +974,9 @@
   flex-direction: column;
   gap: 6px;
   width: 100%;
-  max-width: 860px;
+  max-width: var(--tl-w);
   align-self: center;
-  padding: 14px 24px 12px;
+  padding: 14px var(--tl-gutter) 12px;
   border-bottom: var(--bw) solid var(--line);
 }
 .subdetail-kind {
@@ -1293,8 +1348,163 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Steered into a running turn and not read yet: an outline instead of the filled, cyan-edged
+   bubble, until the agent's next output settles it. */
+.tl-user {
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+.tl-user.queued,
+.tl-msg.mine .tl-user.queued,
+.tl-msg.theirs .tl-user.queued {
+  background: transparent;
+  border: 1px dashed var(--line2);
+  padding-left: 15px;
+  color: var(--muted);
+}
+.tl-user.queued .tl-user-img,
+.tl-user.queued .tl-user-img-wrap {
+  opacity: 0.6;
+}
+.tl-user-queued {
+  display: block;
+  margin-bottom: 2px;
+  font-size: calc(var(--label-size) * var(--text-scale));
+  letter-spacing: var(--label-tracking);
+  text-transform: var(--label-transform);
+  line-height: 16px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-user {
+    transition: none;
+  }
+}
 .chat-body .fr-md-img {
   cursor: zoom-in;
+}
+
+/* ---- Who sent it (mockup 03): mine right, theirs left with avatar and name ---- */
+.tl-msg {
+  display: flex;
+  flex-direction: column;
+  max-width: 85%;
+  margin-top: 4px;
+  min-width: 0;
+}
+.tl-msg.first {
+  margin-top: 14px;
+}
+.tl-msg.mine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.tl-msg.theirs {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+.tl-msg-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.tl-msg .tl-user {
+  align-self: auto;
+  max-width: 100%;
+  margin-top: 0;
+  border-left: 0;
+}
+.tl-msg.mine .tl-user {
+  background: var(--cyan-wash2);
+}
+.tl-msg.theirs .tl-user {
+  background: var(--raise);
+}
+.tl-msg-name {
+  margin: 0 0 4px 36px;
+  font-size: calc(12.5px * var(--text-scale));
+  font-weight: 600;
+  color: var(--who);
+}
+.tl-avatar {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 600;
+  color: var(--who);
+  background: color-mix(in srgb, var(--who) 16%, transparent);
+}
+.tl-avatar.hidden {
+  visibility: hidden;
+}
+.tl-msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--faint);
+}
+.tl-msg.theirs .tl-msg-meta {
+  margin-left: 36px;
+}
+.tl-device {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--r-chip);
+  background: var(--wash2);
+  color: var(--faint);
+  white-space: nowrap;
+}
+.tl-device.glyph {
+  padding: 0;
+  background: none;
+}
+.tl-device.other {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+.tl-msg-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px 24px;
+  margin: 4px 0 8px;
+}
+.tl-msg-details dt {
+  color: var(--faint);
+}
+.tl-msg-details dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.tl-msg-details dd.other {
+  color: var(--amber);
+}
+.tl-msg-faint {
+  color: var(--faint);
+}
+.chat.phone .tl-msg {
+  max-width: 92%;
+  -webkit-touch-callout: none;
+}
+/* The wrapper already caps the width; the bare bubble's phone cap would shrink it again. */
+.chat.phone .tl-msg .tl-user {
+  max-width: 100%;
 }
 
 /* ---- Relayed message (another agent talking to this one) ---- */
@@ -1399,6 +1609,10 @@
   max-width: 100%;
   max-height: calc(100% - 28px);
   object-fit: contain;
+  /* Pinch-zoom and pan are handled in lightbox.rs. */
+  touch-action: none;
+  transform-origin: center;
+  will-change: transform;
 }
 .lightbox-alt {
   font-size: calc(11.5px * var(--text-scale));
@@ -1408,10 +1622,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lightbox-x {
+.lightbox-actions {
   position: absolute;
   top: 18px;
   right: 18px;
+  display: flex;
+  gap: 8px;
+}
+.lightbox-x {
   padding: 6px;
   display: flex;
   background: var(--panel);
@@ -1421,4 +1639,285 @@
 }
 .lightbox-x:hover {
   color: var(--text);
+}
+.lightbox-x:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---- Floating CI job cards (ui-next ci/FloatingCiCards.tsx) ---- */
+.chat-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ci-float {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 236px;
+  z-index: 30;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+}
+.ci-card {
+  position: relative;
+  width: 236px;
+  min-height: 40px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--raise) 94%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow) 50%, transparent);
+  transition:
+    box-shadow calc(180ms * var(--motion)) var(--ease-std, ease-out),
+    opacity calc(180ms * var(--motion)) ease-out;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  pointer-events: auto;
+  animation: ci-card-in calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
+}
+@keyframes ci-card-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+.ci-card.lifted {
+  opacity: 0.95;
+  box-shadow: 0 16px 40px color-mix(in srgb, var(--shadow) 60%, transparent);
+  cursor: grabbing;
+}
+.ci-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.ci-ring rect {
+  transition: stroke-dasharray calc(400ms * var(--motion)) var(--ease-std, ease-out);
+}
+.ci-card-in {
+  position: relative;
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 0 6px;
+}
+.ci-grip {
+  width: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  opacity: 0.7;
+}
+.ci-dot {
+  width: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--faint);
+}
+.ci-card-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  cursor: pointer;
+}
+.ci-card-title {
+  font-size: 11px;
+  line-height: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ci-card-sub {
+  font-size: 9px;
+  line-height: 12px;
+  margin-top: 1px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ci-card-pct {
+  font-size: 9px;
+}
+.ci-card-tog {
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--line2);
+  background: var(--wash);
+  color: var(--text);
+  font-size: 9.5px;
+  cursor: pointer;
+  transition: background-color calc(120ms * var(--motion)) ease-out;
+}
+.ci-card-tog:hover {
+  background: var(--wash2);
+}
+/* Collapsed, the caret points up: the pane opens upward. */
+.ci-card-tog svg {
+  transform: rotate(180deg);
+  transition: transform calc(200ms * var(--motion)) var(--ease-std, ease-out);
+}
+.ci-card-tog.open svg {
+  transform: none;
+}
+.ci-detail {
+  position: relative;
+  padding: 10px 12px 0;
+  font-size: 11px;
+  border-bottom: 1px solid var(--line);
+  cursor: default;
+  animation: ci-detail-in calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
+}
+@keyframes ci-detail-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+.ci-sec {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  margin: 4px 0 2px;
+}
+.ci-sec:first-child {
+  margin-top: 0;
+}
+.ci-jr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2.5px 0;
+}
+.ci-jr-more {
+  color: var(--faint);
+  padding-left: 15px;
+  font-size: 10px;
+}
+.ci-jn {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.ci-quiet {
+  color: var(--muted);
+}
+.ci-loud {
+  color: var(--coral);
+}
+.ci-jt {
+  font-size: 9.5px;
+  color: var(--muted);
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ci-jd {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 4px;
+}
+.ci-jd.ok {
+  background: var(--mint);
+}
+.ci-jd.run {
+  background: var(--cyan);
+}
+.ci-jd.fail {
+  background: var(--coral);
+  border-radius: 1px;
+}
+.ci-jd.wait {
+  border: 1px solid var(--faint);
+}
+.ci-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  padding: 6px 0 8px;
+  border-top: 1px solid var(--line);
+}
+.ci-foot-fill {
+  flex: 1;
+}
+.ci-btn {
+  font-size: 10px;
+  padding: 2px 7px;
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.ci-btn:hover {
+  background: var(--wash);
+}
+.ci-card-x {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  transition: background-color calc(120ms * var(--motion)) ease-out;
+}
+.ci-card-x:hover {
+  background: var(--wash);
+  color: var(--text);
+}
+
+/* Image attachment thumbnail that opens a preview (ui-next Attach.tsx). */
+.att-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.att-thumb {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border: var(--bw) solid var(--line);
+  opacity: 0.9;
+  transition:
+    opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out),
+    border-color calc(var(--dur-short, 120ms) * var(--motion)) var(--ease-std, ease-out);
+}
+.att-preview:hover .att-thumb {
+  opacity: 1;
+  border-color: var(--muted);
+}
+/* Phone: the send row must never wrap. Usage meters give way (clip) so Send stays right. */
+.composer.compact .composer-bar > .usage-slot {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.composer.compact .composer-bar > .usage-slot .um-label,
+.composer.compact .composer-bar > .usage-slot .um-name {
+  display: none;
 }

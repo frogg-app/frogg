@@ -21,7 +21,19 @@ Everything else lives in [AGENTS.md](AGENTS.md).
   reimplement `apps/ui` changes in `apps/ui-next`. Never `release:sync-main` or merge one line
   into the other. See `docs/plans/split-main-and-main-next.md`.
 
+## Subagents
+
+Every subagent or spawned Frogg agent runs Opus 5.5 at **low** effort (`thinkingOptionId: "low"`), always, unless the user asks for another
+level for that agent. Brief subagents with the same rule.
+
 ## Replies
 
 Be terse. Use a few short bullets: the outcome first, then any action the user must take. No
 tables, recaps or detail the user didn't ask for. This is for replies to the user; subagents reporting to an orchestrator can be as detailed as the task needs.
+
+## Publishing: minimal by default
+
+When asked to publish or release Frogg Next, publish **minimal** unless told otherwise: Windows,
+macOS and Android clients plus the Linux daemon. Run
+`gh workflow run frogg-next.yml --repo frogg-app/frogg --ref frogg-next -f scope=minimal` (see
+`contributing/release-process.mdx`). Use `scope=full` only on an explicit request.

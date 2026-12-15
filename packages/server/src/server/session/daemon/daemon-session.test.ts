@@ -799,3 +799,66 @@ describe("DaemonSession self-update RPCs", () => {
     });
   });
 });
+
+describe("daemon.service.*", () => {
+  test("reports unavailable without wiring", () => {
+    const { subsystem, emitted } = makeSubsystem({});
+    subsystem.handleServiceGetStatusRequest({
+      type: "daemon.service.get_status.request",
+      requestId: "r1",
+    });
+    expect(emitted[0]).toMatchObject({
+      type: "daemon.service.get_status.response",
+      payload: { requestId: "r1", status: null },
+    });
+  });
+
+  test("install responds before handing off", async () => {
+    const order: string[] = [];
+    const service = {
+      status: () => {
+        throw new Error("unused");
+      },
+      prepare: () => ({ accepted: true, restarting: true, error: null }),
+      handOff: () => order.push("handOff"),
+    };
+    const { subsystem, emitted } = makeSubsystem({
+      daemonRuntimeConfig: {
+        listen: null,
+        getRelayConfig: () => null,
+        service: service as never,
+      },
+    });
+    subsystem.handleServiceInstallRequest({
+      type: "daemon.service.install.request",
+      requestId: "r2",
+    });
+    order.push(`emitted:${emitted.length}`);
+    expect(emitted[0]).toMatchObject({
+      type: "daemon.service.install.response",
+      payload: { requestId: "r2", accepted: true, restarting: true, error: null },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(order).toEqual(["emitted:1", "handOff"]);
+  });
+
+  test("a refused install never hands off", async () => {
+    let handedOff = false;
+    const service = {
+      prepare: () => ({ accepted: false, restarting: false, error: "nope" }),
+      handOff: () => {
+        handedOff = true;
+      },
+    };
+    const { subsystem, emitted } = makeSubsystem({
+      daemonRuntimeConfig: { listen: null, getRelayConfig: () => null, service: service as never },
+    });
+    subsystem.handleServiceInstallRequest({
+      type: "daemon.service.install.request",
+      requestId: "r3",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(emitted[0]).toMatchObject({ payload: { accepted: false, error: "nope" } });
+    expect(handedOff).toBe(false);
+  });
+});

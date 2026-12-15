@@ -12,7 +12,12 @@ import type {
 } from "../../worktree-session.js";
 import type { AgentAttachment, FirstAgentContext, GitSetupOptions } from "../../messages.js";
 import type { AgentManager, CreateAgentOptions, ManagedAgent } from "../agent-manager.js";
-import type { AgentPromptInput, AgentRunOptions, AgentSessionConfig } from "../agent-sdk-types.js";
+import type {
+  AgentPromptInput,
+  AgentRunOptions,
+  AgentSessionConfig,
+  MessageSender,
+} from "../agent-sdk-types.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentOwner } from "../agent-owner.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
@@ -60,6 +65,8 @@ export interface CreateAgentFromSessionInput {
   worktreeName?: string;
   initialPrompt?: string;
   clientMessageId?: string;
+  /** Daemon-stamped author of the initial prompt; see AgentRunOptions.sender. */
+  sender?: MessageSender;
   outputSchema?: Record<string, unknown>;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
@@ -272,6 +279,7 @@ async function resolveSessionCreateAgent(
       ? {
           ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
           ...(clientMessageId ? { clientMessageId } : {}),
+          ...(clientMessageId && input.sender ? { sender: input.sender } : {}),
         }
       : undefined;
   const workspaceId = setupContinuation ? createdWorkspaceId : input.workspaceId;

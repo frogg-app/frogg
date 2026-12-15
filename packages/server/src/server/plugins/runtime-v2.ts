@@ -148,7 +148,7 @@ export function buildAgentsV2(
           throw new PluginServiceError("invalid_request", "provider is required");
         if (typeof input.workspaceId !== "string" || !input.workspaceId)
           throw new PluginServiceError("invalid_request", "workspaceId is required");
-        return agents().create(input);
+        return agents().create(input, `plugin:${deps.pluginId}`);
       }),
     cancel: (agentId, options) =>
       manage("agents.cancel", agentId, options, () => agents().cancel(agentId)),

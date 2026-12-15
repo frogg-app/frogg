@@ -3,6 +3,8 @@ import type { KeyPair } from "@frogg/relay/e2ee";
 import type { ExternalSocketMetadata } from "./websocket-server.js";
 import {
   startRelayTransport,
+  type RelayHttpRequestFrame,
+  type RelayHttpResponseFrame,
   type RelaySocketLike,
   type RelayTransportController,
 } from "./relay-transport.js";
@@ -22,10 +24,13 @@ interface RelayRuntimeOptions {
   serverId: string;
   daemonKeyPair: KeyPair;
   startTransport?: typeof startRelayTransport;
+  handleHttpRequest?: (request: RelayHttpRequestFrame) => Promise<RelayHttpResponseFrame>;
 }
 
 export interface RelayRuntime {
   getConfig(): RelayRuntimeConfig;
+  /** Public connector URL (https://<relay>/d/<serverId>/mcp), or null when relay is off. */
+  getConnectorUrl(): string | null;
   setEnabled(enabled: boolean): void;
   /** Replace the relay endpoint; restarts an active transport, empty endpoint stops it. */
   setEndpoint(next: { endpoint: string; useTls: boolean }): void;
@@ -52,6 +57,7 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
       relayUseTls: config.useTls,
       serverId: options.serverId,
       daemonKeyPair: options.daemonKeyPair,
+      handleHttpRequest: options.handleHttpRequest,
     });
   }
 
@@ -110,8 +116,18 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
 
   return {
     getConfig: () => config,
+    getConnectorUrl: () => buildRelayConnectorUrl(config, options.serverId),
     setEnabled,
     setEndpoint,
     stop,
   };
+}
+
+export function buildRelayConnectorUrl(
+  config: Pick<RelayRuntimeConfig, "enabled" | "publicEndpoint" | "publicUseTls">,
+  serverId: string,
+): string | null {
+  if (!config.enabled || !config.publicEndpoint) return null;
+  const scheme = config.publicUseTls ? "https" : "http";
+  return `${scheme}://${config.publicEndpoint}/d/${encodeURIComponent(serverId)}/mcp`;
 }

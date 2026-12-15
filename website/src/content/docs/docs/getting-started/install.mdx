@@ -36,7 +36,11 @@ The script:
   `app.frogg.frogg-daemon` (macOS) listening on `0.0.0.0:9999` with the web app enabled,
 - waits until the new daemon reports healthy.
 
-Re-running it upgrades in place. On Linux, keep the daemon running after you log out:
+Re-running it upgrades in place. The service always restarts: on Linux it restarts on any
+exit (`Restart=always`, no start limit) and a systemd watchdog restarts a daemon that stops
+responding for 30 seconds; on macOS launchd keeps it alive. On Linux the installer also enables
+linger so the daemon keeps running after you log out. If your system refuses that without
+root, run:
 
 ```sh
 sudo loginctl enable-linger "$USER"

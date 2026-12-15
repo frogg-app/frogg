@@ -229,7 +229,7 @@ pub fn InboxDetail(
                                     .unwrap_or_default();
                                 let simple = kind != "plan" && kind != "question";
                                 view! {
-                                    <div class="inbox-box perm cut cut-stroke flip" style="--c:10px">
+                                    <div class="inbox-box perm cut cut-stroke flip">
                                         <span class="inbox-box-head amber">{if kind == "plan" { "Plan ready".to_string() } else { title }}</span>
                                         <pre class="t-mono inbox-pre">{detail}</pre>
                                         <div class="inbox-actions">
@@ -252,7 +252,7 @@ pub fn InboxDetail(
                             })
                             .collect_view()}
                         {error.map(|e| view! {
-                            <div class="inbox-box fail cut cut-stroke flip" style="--c:10px">
+                            <div class="inbox-box fail cut cut-stroke flip">
                                 <span class="inbox-box-head coral">"Failed"</span>
                                 <span class="t-mono inbox-fail">{e}</span>
                                 <div class="inbox-actions">
@@ -260,7 +260,7 @@ pub fn InboxDetail(
                                 </div>
                             </div>
                         })}
-                        <div class="inbox-box cut cut-stroke" style="--c:10px">
+                        <div class="inbox-box cut cut-stroke">
                             <span class="inbox-box-head">"Context"</span>
                             {move || match reply.get() {
                                 None => view! { <span class="faint">"Loading…"</span> }.into_any(),

@@ -1,4 +1,5 @@
-//! Global keyboard shortcuts (ui-next `Palette.tsx` `useGlobalKeys`): ⌘K / Ctrl+K palette,
+//! Global keyboard shortcuts (ui-next `Palette.tsx` `useGlobalKeys`), rebindable through
+//! `state::keymap`. Defaults: ⌘K / Ctrl+K palette,
 //! ⌘N / Ctrl+N new session, bare j / k move through sessions in status order, bare a / Esc
 //! approve or deny the selected session's first pending permission, ⌃` opens a terminal in the
 //! active checkout. "/" (filter sessions) lives with the sessions list.
@@ -99,44 +100,55 @@ pub(super) fn new_terminal() {
     });
 }
 
-/// Installs the document-level shortcut handler for the life of the app.
+/// Installs the document-level shortcut handler for the life of the app. Keys resolve through
+/// the user's bindings (`state::keymap`); bare bindings (no ⌘ / Ctrl / Alt) act only outside text
+/// fields, dialogs and popovers.
 pub fn install() {
+    use crate::state::keymap::{self, Action};
     let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        let Some(combo) = keymap::event_combo(&ev) else {
+            return;
+        };
+        let Some(action) = keymap::resolve(
+            &untrack(keymap::overrides),
+            &combo,
+            crate::state::kbd::is_apple(),
+        ) else {
+            return;
+        };
         let app = crate::state::get();
         let ui = app.ui;
-        let key = ev.key().to_lowercase();
         let modal = ui.palette_open.get_untracked()
             || ui.new_session_open.get_untracked()
             || ui.host_sheet_open.get_untracked();
-        let bare = !is_typing(&ev) && !ev.meta_key() && !ev.ctrl_key() && !ev.alt_key() && !modal;
-        if bare && (key == "j" || key == "k") && !overlay_open() {
-            ev.prevent_default();
-            move_selection(key == "j");
+        if combo.bare() && (is_typing(&ev) || modal || overlay_open()) {
             return;
         }
-        // The permission card handles its own keys while focused.
-        if bare
-            && !ev.default_prevented()
-            && (key == "a" || key == "escape")
-            && !overlay_open()
-            && answer_selected(key == "a")
-        {
-            ev.prevent_default();
-            return;
-        }
-        if ev.ctrl_key() && !ev.meta_key() && (ev.code() == "Backquote" || key == "`") {
-            ev.prevent_default();
-            new_terminal();
-            return;
-        }
-        let m = ev.meta_key() || ev.ctrl_key();
-        if m && key == "n" && !ev.shift_key() {
-            ev.prevent_default();
-            ui.set_new_session(true, None);
-        }
-        if m && key == "k" {
-            ev.prevent_default();
-            ui.palette_open.update(|o| *o = !*o);
+        match action {
+            Action::NextSession | Action::PrevSession => {
+                ev.prevent_default();
+                move_selection(action == Action::NextSession);
+            }
+            // The permission card handles its own keys while focused.
+            Action::Approve | Action::Deny => {
+                if !ev.default_prevented() && answer_selected(action == Action::Approve) {
+                    ev.prevent_default();
+                }
+            }
+            Action::NewTerminal => {
+                ev.prevent_default();
+                new_terminal();
+            }
+            Action::NewSession => {
+                ev.prevent_default();
+                ui.set_new_session(true, None);
+            }
+            Action::Palette => {
+                ev.prevent_default();
+                ui.palette_open.update(|o| *o = !*o);
+            }
+            // Handled by the sessions list, which owns the filter field.
+            Action::FilterSessions => {}
         }
     });
     std::mem::forget(handle);

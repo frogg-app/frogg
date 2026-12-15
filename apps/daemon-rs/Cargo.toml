@@ -1,6 +1,6 @@
 [package]
 name = "frogg-daemon"
-version = "1.6.14-next.18"
+version = "1.6.14-next.56"
 description = "Frogg daemon (Rust) — protocol-compatible front half of the Frogg daemon"
 edition = "2021"
 license = "Apache-2.0"
@@ -42,6 +42,9 @@ bcrypt = "0.15"
 portable-pty = "0.8"
 vt100 = "0.15"
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [profile.release]
 lto = "thin"

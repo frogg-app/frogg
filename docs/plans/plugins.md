@@ -73,8 +73,10 @@ Entry module default-exports `activate(ctx)` and optionally `deactivate()`.
 - `ctx.ui.setBadge()/notify()` — updates declarative contributions (`ui.contribute`)
 - `ctx.events.emit(event, data)` — pushes `plugins.event` to the plugin's client halves on
   every connected app (`rpc`; JSON, 256 KB cap)
-- `ctx.speech.available()/transcribe({ pcm16, sampleRate })/synthesize(text)` — the host's
-  configured STT/TTS backends (`speech`); audio is base64, synthesis returns a MIME type
+- `ctx.speech.available()/transcribe(...)/synthesize(text)` — the host's
+  configured STT/TTS backends (`speech`); audio is base64, synthesis returns a MIME type.
+  `transcribe` takes `{ pcm16, sampleRate }` or encoded `{ audio, mimeType }`
+  (`audio/ogg`/`audio/opus` Ogg-Opus, `audio/wav` PCM16), decoded host-side
 
 Plugins run in the daemon process, each loaded via dynamic `import()` with an
 error boundary. v1 is **not** a sandbox: capability gating limits the API
@@ -282,6 +284,14 @@ existing conventions.
 Client-scope plugins and the client halves of hybrid plugins, on desktop (Electron) and web.
 Code: `apps/ui/src/plugins/client-runtime/`, desktop storage in
 `apps/desktop/src/features/client-plugins.ts`, API types in `api-v1.ts` (`ClientPluginContext`).
+
+Frogg Next's Rust client (`apps/client`) has its own port in `apps/client/ui/src/plugins/` (#184):
+the same wire (`bootstrap.js` is copied from `sandbox-bootstrap.ts`), on-device verification in
+Rust (ed25519, sha256, tar), sandboxes loaded from `data:` URLs (opaque origin, own CSP; the Tauri
+CSP allows `frame-src data:`), records in `localStorage`. Not yet ported there: plugin microphone
+capture (`media.capture.*` answers `incompatible`), desktop dev-folder links and brand
+allow/deny lists (no compiled brand config in that client); hybrid `ctx.rpc.call` goes to the
+active host.
 
 Client API v1 (`activate(ctx)`; members exist only with the capability):
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Ico, Icon, StatusGlyph};
+use crate::components::{Button, ButtonKind, Ico, Icon, StatusGlyph};
 use crate::state::Bucket;
 use crate::theme::{TOAST_LIFE_MS, TOAST_OUT_MS};
 
@@ -58,6 +58,8 @@ pub struct Toast {
     pub detail: Option<String>,
     pub kind: ToastKind,
     pub action: Option<ToastAction>,
+    /// A second, quieter choice beside the action (Keep beside Remove). Always dismisses.
+    pub secondary: Option<ToastAction>,
     pub sticky: bool,
     /// The action leaves the toast up (Retry may need pressing again).
     pub keep_on_action: bool,
@@ -74,6 +76,7 @@ impl Toast {
             detail: None,
             kind,
             action: None,
+            secondary: None,
             sticky: false,
             keep_on_action: false,
             leaving: false,
@@ -94,6 +97,18 @@ impl Toast {
     #[allow(dead_code)]
     pub fn sticky(mut self) -> Self {
         self.sticky = true;
+        self
+    }
+
+    pub fn secondary(
+        mut self,
+        label: impl Into<String>,
+        run: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        self.secondary = Some(ToastAction {
+            label: label.into(),
+            run: Callback::new(move |_| run()),
+        });
         self
     }
 
@@ -432,6 +447,14 @@ pub fn ToastHost() -> impl IntoView {
                         }
                     };
                     let act_label = t.action.as_ref().map(|a| a.label.clone());
+                    let second = t.secondary.clone();
+                    let act2 = move || {
+                        toasts.dismiss(id);
+                        if let Some(a) = &second {
+                            a.run.run(());
+                        }
+                    };
+                    let act2_label = t.secondary.as_ref().map(|a| a.label.clone());
                     let drain = (!t.sticky && !t.leaving).then(|| view! {
                         <span
                             class="toast-drain"
@@ -466,6 +489,11 @@ pub fn ToastHost() -> impl IntoView {
                                                 {format!("[ {} ]", l.to_uppercase())}
                                             </button>
                                         })}
+                                        {act2_label.map(|l| view! {
+                                            <button class="toast-hud-act t-mono" on:click=move |_| act2()>
+                                                {format!("[ {} ]", l.to_uppercase())}
+                                            </button>
+                                        })}
                                     </div>
                                     {drain}
                                 </div>
@@ -473,7 +501,7 @@ pub fn ToastHost() -> impl IntoView {
                         }
                         // C: faceted, triangle mesh at the leading edge, gem glyph.
                         "facet" => view! {
-                            <div class=format!("toast toast-facet cut cut-stroke {motion} k-{}", kind.id()) style="--c:10px">
+                            <div class=format!("toast toast-facet cut cut-stroke {motion} k-{}", kind.id())>
                                 <svg class="toast-mesh" viewBox="0 0 40 64" preserveAspectRatio="none" aria-hidden="true">
                                     {MESH.iter().map(|(p, o)| view! { <polygon points=*p opacity=o.to_string()></polygon> }).collect_view()}
                                 </svg>
@@ -492,6 +520,9 @@ pub fn ToastHost() -> impl IntoView {
                                         {act_label.map(|l| view! {
                                             <button class="toast-link" on:click=move |_| act()>{format!("{l} →")}</button>
                                         })}
+                                        {act2_label.map(|l| view! {
+                                            <button class="toast-link" on:click=move |_| act2()>{l}</button>
+                                        })}
                                     </div>
                                 </div>
                                 <button class="icon-btn toast-facet-x" aria-label="Dismiss" on:click=close>
@@ -502,7 +533,7 @@ pub fn ToastHost() -> impl IntoView {
                         }.into_any(),
                         // A (default): chamfered card, kind bracket corners, edge bar, tag.
                         _ => view! {
-                            <div class=format!("toast cut cut-stroke {motion} k-{}", kind.id()) style="--c:10px">
+                            <div class=format!("toast cut cut-stroke {motion} k-{}", kind.id())>
                                 <span class="toast-edge"></span>
                                 <span class=if snap { "toast-corners snap" } else { "toast-corners" }>
                                     <i class="tc tl"></i>
@@ -519,11 +550,26 @@ pub fn ToastHost() -> impl IntoView {
                                     </div>
                                     <div class="toast-title">{title_v}</div>
                                     {move || detail_v().map(|d| view! { <div class="toast-detail">{d}</div> })}
-                                    {act_label.map(|l| view! {
-                                        <button class="btn cut btn-tint toast-act" style="--c:6px" on:click=move |_| act()>
-                                            <span class="btn-l">{l}</span>
-                                        </button>
-                                    })}
+                                    <div class="toast-acts">
+                                        {act_label.map(|l| view! {
+                                            <div class="toast-act">
+                                                <Button
+                                                    label=l
+                                                    kind=ButtonKind::Primary
+                                                    on_press=Callback::new(move |_| act())
+                                                />
+                                            </div>
+                                        })}
+                                        {act2_label.map(|l| view! {
+                                            <div class="toast-act">
+                                                <Button
+                                                    label=l
+                                                    kind=ButtonKind::Ghost
+                                                    on_press=Callback::new(move |_| act2())
+                                                />
+                                            </div>
+                                        })}
+                                    </div>
                                 </div>
                                 {drain}
                             </div>
@@ -649,6 +695,91 @@ pub fn host_toasts(app: crate::state::AppState) {
                 app.toasts.update(id, Some(title), Some(Some(detail)));
             }
         }
+    });
+}
+
+/// Where the dismissed update version is kept, so a dismissed release doesn't come back.
+const UPDATE_DISMISSED_KEY: &str = "frogg.next.updateDismissed";
+
+/// The prompt an update state warrants: (title, action label, installs), or None.
+fn update_prompt(s: &crate::native::UpdateState) -> Option<(String, &'static str, bool)> {
+    let v = s.latest_version.clone().unwrap_or_default();
+    match (s.status.as_str(), s.mode.as_str()) {
+        ("ready", "apk") => Some((format!("Frogg {v} is ready to install"), "Install", true)),
+        ("ready", _) => Some((format!("Frogg {v} is ready"), "Restart now", true)),
+        ("available", "download") => Some((format!("Frogg {v} is available"), "Download", false)),
+        ("available", "apk") => Some((format!("Frogg {v} is available"), "Download now", false)),
+        _ => None,
+    }
+}
+
+/// A sticky bottom-right toast when an app update is ready (auto mode, once downloaded) or
+/// available to fetch (download / apk mode), with the action and a dismiss that sticks for that
+/// version. Call once from the app root.
+pub fn update_toasts(app: crate::state::AppState) {
+    use crate::native;
+    let state = native::updates();
+    // (prompt key, toast id) of the toast up now.
+    let live = StoredValue::new(None::<(String, u64)>);
+    Effect::new(move |_| {
+        let Some(s) = state.get() else { return };
+        let prompt = update_prompt(&s);
+        let key = prompt
+            .as_ref()
+            .map(|(t, l, _)| format!("{}|{t}|{l}", s.latest_version.clone().unwrap_or_default()));
+        if let Some((k, id)) = live.get_value() {
+            if Some(&k) == key.as_ref() && app.toasts.showing(id) {
+                return;
+            }
+            if Some(&k) != key.as_ref() {
+                app.toasts.dismiss(id);
+                live.set_value(None);
+            }
+        }
+        let (Some((title, label, installs)), Some(key)) = (prompt, key) else {
+            return;
+        };
+        if live.get_value().is_some_and(|(k, _)| k == key) {
+            return; // Already shown and dismissed this run.
+        }
+        let version = s.latest_version.clone().unwrap_or_default();
+        let dismissed: Option<String> = crate::state::storage::get_json(UPDATE_DISMISSED_KEY);
+        if dismissed.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        let detail = format!("You're on {}.", s.current_version);
+        let id = app.toasts.push(
+            Toast::new(ToastKind::Info, title)
+                .detail(detail)
+                .sticky()
+                .action(label, move || {
+                    // Acting isn't dismissing: don't silence the version.
+                    live.set_value(None);
+                    leptos::task::spawn_local(async move {
+                        let r = if installs {
+                            native::update_install().await
+                        } else {
+                            native::update_download().await
+                        };
+                        if let Err(e) = r {
+                            app.toasts
+                                .push(Toast::new(ToastKind::Error, "Update failed").detail(e));
+                        }
+                    });
+                }),
+        );
+        live.set_value(Some((key, id)));
+        // Dismissing via the X (not the action) silences this version.
+        let v2 = version.clone();
+        Effect::new(move |_| {
+            let gone = app
+                .toasts
+                .list
+                .with(|l| l.iter().any(|t| t.id == id && t.leaving));
+            if gone && live.get_value().is_some_and(|(_, x)| x == id) {
+                crate::state::storage::set_json(UPDATE_DISMISSED_KEY, &v2);
+            }
+        });
     });
 }
 

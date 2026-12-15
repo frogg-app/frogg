@@ -129,6 +129,12 @@ pub fn Offline(host: Host) -> impl IntoView {
                 .into_any();
         }
         let refusal = auth_refusal(e.as_ref());
+        // Reached but not admitted: authorization is a pairing code, entered right here.
+        if let Some(r) = refusal.as_ref().filter(|_| !h.is_relay()) {
+            let unclaimed = r.kind == super::access::RefusalKind::Unclaimed;
+            return view! { <super::deploy::AuthorizeBanner host=h unclaimed=unclaimed /> }
+                .into_any();
+        }
         let first = connecting && l.attempt == 0 && l.error.is_none();
         let last = h.last_online_at.as_deref().map(config::ago);
         let (title, body) = if first {

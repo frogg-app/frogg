@@ -111,8 +111,9 @@ additive, but it cannot ship as "still v1":
 
 ## Client API additions
 
-- `ctx.ui.openExternal(url)` (`ui.external`) routes through
-  `apps/ui/src/utils/open-external-url.ts`. https only; desktop and web.
+- `ctx.ui.openExternal(url)` (`ui.external`): done. Rust client validates in
+  `apps/client/ui/src/plugins/bridge.rs` and opens via `native::open_external`; https only,
+  other schemes resolve `false`. Desktop and web.
 - **Device-code pattern:** for OAuth and bot setup on headless or mobile-only setups, a
   daemon panel (`kind: "markdown"` or `"form"`) shows the code and URL. This needs no new API;
   it gets documented as the recommended pattern because client plugins can't run on mobile.
@@ -209,5 +210,5 @@ Where the build bent the design above.
   tools are reachable. Non-chat agents also get a short connector summary in the hidden daemon
   system context. `frogg.discord` uses it for read-only `list_channels` and
   `read_channel_history`.
-- **Not done**: encoded-audio input for `ctx.speech.transcribe` (Discord voice notes are
-  OGG/Opus); plugins must decode to PCM16 themselves for now.
+- Encoded-audio input for `ctx.speech.transcribe`: `{ audio, mimeType }` with Ogg/Opus
+  (Discord voice notes) or PCM16 WAV, decoded host-side (#198).

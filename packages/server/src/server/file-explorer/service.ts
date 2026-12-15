@@ -1,9 +1,10 @@
-import { constants, promises as fs, type BigIntStats, type Stats } from "fs";
+import { constants, promises as fs, type BigIntStats, type Dirent, type Stats } from "fs";
 import type { FileHandle } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
+import { probeDirectories } from "./probe.js";
 
 export type ExplorerEntryKind = "file" | "directory";
 export type ExplorerFileKind = "text" | "image" | "binary";
@@ -12,6 +13,16 @@ export type ExplorerEncoding = "utf-8" | "base64" | "none";
 export interface ListDirectoryParams {
   root: string;
   relativePath?: string;
+  /** Add child counts and git status to subfolders (folder browser). */
+  probe?: boolean;
+}
+
+/** A listing the daemon may not read (EACCES/EPERM), reported to clients as "Permission denied: <path>". */
+export class PermissionDeniedError extends Error {
+  constructor(readonly targetPath: string) {
+    super(`Permission denied: ${targetPath}`);
+    this.name = "PermissionDeniedError";
+  }
 }
 
 export interface ReadFileParams {
@@ -48,6 +59,8 @@ export interface FileExplorerEntry {
   kind: ExplorerEntryKind;
   size: number;
   modifiedAt: string;
+  childCount?: number;
+  git?: { branch: string | null; changed: number | null };
 }
 
 export interface FileExplorerDirectory {
@@ -144,15 +157,22 @@ interface EntryPayloadParams {
 export async function listDirectoryEntries({
   root,
   relativePath = ".",
+  probe = false,
 }: ListDirectoryParams): Promise<FileExplorerDirectory> {
   const directoryPath = await resolveScopedPath({ root, relativePath });
-  const stats = await fs.stat(directoryPath.resolvedPath);
-
-  if (!stats.isDirectory()) {
-    throw new Error("Requested path is not a directory");
+  let dirents: Dirent[];
+  try {
+    const stats = await fs.stat(directoryPath.resolvedPath);
+    if (!stats.isDirectory()) {
+      throw new Error("Requested path is not a directory");
+    }
+    dirents = await fs.readdir(directoryPath.resolvedPath, { withFileTypes: true });
+  } catch (error) {
+    if (isUnreadableEntryError(error) && (error as NodeJS.ErrnoException).code !== "EBUSY") {
+      throw new PermissionDeniedError(directoryPath.requestedPath);
+    }
+    throw error;
   }
-
-  const dirents = await fs.readdir(directoryPath.resolvedPath, { withFileTypes: true });
 
   const entriesWithNulls = await Promise.all(
     dirents.map(async (dirent) => {
@@ -189,6 +209,18 @@ export async function listDirectoryEntries({
     }
     return a.name.localeCompare(b.name);
   });
+
+  if (probe) {
+    const dirs = entries.filter((entry) => entry.kind === "directory");
+    const absolute = (entry: FileExplorerEntry) =>
+      path.join(directoryPath.resolvedPath, entry.name);
+    const probes = await probeDirectories(dirs.map(absolute));
+    for (const entry of dirs) {
+      const found = probes.get(absolute(entry));
+      if (found?.childCount !== undefined) entry.childCount = found.childCount;
+      if (found?.git) entry.git = found.git;
+    }
+  }
 
   return {
     path: normalizeRelativePath({ root, targetPath: directoryPath.requestedPath }),

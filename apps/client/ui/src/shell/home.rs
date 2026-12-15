@@ -26,7 +26,11 @@ pub fn Home() -> impl IntoView {
             Ico::Plus,
             "Add a project",
             "Browse this host or open a path",
-            Some(Callback::new(move |_| ui.set_new_session(true, None))),
+            // Projects need no session or provider: the dialog only adds the folder.
+            Some(Callback::new(move |_| {
+                ui.set_tool(Tool::Sessions);
+                crate::state::sessions::get().open(crate::state::sessions::Sheet::AddProject);
+            })),
         ),
         (
             Ico::Upload,
@@ -65,7 +69,7 @@ pub fn Home() -> impl IntoView {
                         .map(|(ico, title, sub, run)| {
                             view! {
                                 <button class="home-card-wrap" on:click=move |_| if let Some(r) = run { r.run(()) }>
-                                    <div class="home-card cut flip" style="--c:12px">
+                                    <div class="home-card cut flip">
                                         <Icon ico=ico size=18.0 class="cyan2" />
                                         <span class="home-card-title">{title}</span>
                                         <span class="home-card-sub">{sub}</span>

@@ -1,21 +1,27 @@
 //! Settings page bodies, one module per scope.
 
+pub mod account_prefs;
 pub mod agents;
 pub mod app;
 pub mod ci;
+pub mod connector;
 pub mod context;
 pub mod design_previews;
+pub mod desktop;
 pub mod developer;
 pub mod host;
 pub mod labels;
 pub mod metadata;
 pub mod plugins;
 pub mod project;
+pub mod providers;
 pub mod resources;
 pub mod scripts;
 pub mod security;
+pub mod service;
 pub mod terminals;
 pub mod tools;
+pub mod updates;
 pub mod voice;
 pub mod worktrees;
 pub mod you;
@@ -34,7 +40,7 @@ pub fn body(page: &Page) -> AnyView {
         "keys" => view! { <you::Shortcuts /> }.into_any(),
         "notify" => view! { <you::Notifications /> }.into_any(),
         "design" => view! { <you::DesignOptions /> }.into_any(),
-        "providers" => view! { <agents::Providers /> }.into_any(),
+        "providers" => view! { <providers::Providers /> }.into_any(),
         "accounts" => view! { <agents::Accounts /> }.into_any(),
         "modes" => view! { <agents::PermissionModes /> }.into_any(),
         "usage" => view! { <agents::UsageLimits /> }.into_any(),
@@ -46,10 +52,12 @@ pub fn body(page: &Page) -> AnyView {
         "context" => view! { <context::ContextCleanCut /> }.into_any(),
         "tools" => host_page(|| view! { <tools::ToolsPrompts /> }.into_any()),
         "security" => host_page(|| view! { <security::Security /> }.into_any()),
+        "connector" => host_page(|| view! { <connector::ClaudeConnector /> }.into_any()),
         "labels" => host_page(|| view! { <labels::SessionLabels /> }.into_any()),
         "onboarding" => view! { <app::GettingStarted /> }.into_any(),
         "privacy" => view! { <app::Privacy /> }.into_any(),
         "about" => view! { <app::About /> }.into_any(),
+        "desktop" => view! { <desktop::DesktopApp /> }.into_any(),
         "updates" => view! { <app::AppUpdates /> }.into_any(),
         "terminals" => host_page(|| view! { <terminals::TerminalProfiles /> }.into_any()),
         "resources" => host_page(|| view! { <resources::ResourcesStorage /> }.into_any()),

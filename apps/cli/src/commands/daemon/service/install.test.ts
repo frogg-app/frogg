@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { installLoginService, uninstallLoginService } from "./install.js";
-import { LAUNCHD_LABEL, WINDOWS_RUN_VALUE, type ServiceCommand } from "./plan.js";
+import { LAUNCHD_LABEL, LINGER_HINT, WINDOWS_RUN_VALUE, type ServiceCommand } from "./plan.js";
 
 /**
  * Uses the launchd plan with a scratch home. Commands are stubbed: `ok` makes
@@ -196,6 +196,48 @@ describe("Windows login service", () => {
           run: () => "not found",
         }).action,
       ).toBe("not_installed");
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("linger", () => {
+  const linger = (command: ServiceCommand) => command.program === "loginctl";
+
+  test("is enabled on install without a hint when loginctl succeeds", () => {
+    const homeDir = scratchHome();
+    const ran: ServiceCommand[] = [];
+    try {
+      const installed = installLoginService({
+        platform: "linux",
+        homeDir,
+        env: { PATH: "/usr/bin" },
+        run: (command) => {
+          ran.push(command);
+          return null;
+        },
+      });
+      expect(installed.action).toBe("installed");
+      expect(ran.at(-1)).toEqual({ program: "loginctl", args: ["enable-linger"] });
+      expect(installed.hints).not.toContain(LINGER_HINT);
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("falls back to the sudo hint when loginctl is refused", () => {
+    const homeDir = scratchHome();
+    try {
+      const installed = installLoginService({
+        platform: "linux",
+        homeDir,
+        env: { PATH: "/usr/bin" },
+        run: (command) => (linger(command) ? "loginctl: access denied" : null),
+      });
+      expect(installed.action).toBe("installed");
+      expect(installed.warnings).toEqual([]);
+      expect(installed.hints).toContain(LINGER_HINT);
     } finally {
       rmSync(homeDir, { recursive: true, force: true });
     }

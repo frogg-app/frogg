@@ -18,18 +18,18 @@ mod generated_tests;
 mod hostnames;
 mod http_proxy;
 mod http_routes;
-#[cfg(unix)]
 mod local_token;
 mod netclass;
-#[cfg(unix)]
 mod pidlock;
 mod proxy;
 mod pty;
+mod sdnotify;
 mod search;
-#[cfg(unix)]
 mod supervisor;
 mod terminals;
 mod web_ui;
+#[cfg(windows)]
+mod winproc;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -90,25 +90,21 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    // Before any thread or child can see NOTIFY_SOCKET.
+    let notifier = sdnotify::Notifier::from_env();
     let cli = cli::Cli::parse(std::env::args().skip(1))?;
     let home = daemon_config::resolve_home();
     let persisted = daemon_config::load(home.as_deref());
     let config = config::Config::from_env(persisted.listen.as_deref())?;
 
-    #[cfg(unix)]
     let supervised = match cli.supervise {
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
         None => None,
     };
-    #[cfg(not(unix))]
-    if cli.supervise.is_some() {
-        anyhow::bail!("--supervise is not supported on this platform yet");
-    }
 
     // A fixed upstream keeps its sender alive for the life of the process.
     let (fixed_upstream, mut upstream) = watch::channel(config.upstream.clone());
     let mut expects_upstream = config.upstream.is_some();
-    #[cfg(unix)]
     if let Some(prep) = supervised.as_ref() {
         upstream = prep.upstream.clone();
         expects_upstream = true;
@@ -172,7 +168,6 @@ async fn main() -> anyhow::Result<()> {
 
     // Clients can connect from here on; the worker starts behind the listener.
     let (done_tx, done_rx) = oneshot::channel::<i32>();
-    #[cfg(unix)]
     let stop = match supervised {
         Some(prep) => Some(prep.start(done_tx)),
         None => {
@@ -180,35 +175,43 @@ async fn main() -> anyhow::Result<()> {
             None
         }
     };
-    #[cfg(not(unix))]
-    drop(done_tx);
+    // systemd `Type=notify`: up once the listener is bound; then the watchdog heartbeat.
+    notifier.ready_and_watch();
 
     let shutdown = async move {
         #[cfg(unix)]
-        {
-            let mut sigterm =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("SIGTERM handler");
-            let reason = tokio::select! {
-                _ = tokio::signal::ctrl_c() => "supervisor_received_SIGINT",
-                _ = sigterm.recv() => "supervisor_received_SIGTERM",
-                // Only a supervised run sends; standalone drops the sender and this disables.
-                Ok(code) = done_rx => return code,
-            };
-            match stop {
-                // Supervised: stop the worker first, then exit with the supervisor.
-                Some((handle, done)) => {
-                    handle.request(reason);
-                    done.await.unwrap_or(0)
-                }
-                None => 0,
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        #[cfg(unix)]
+        let terminate = sigterm.recv();
+        // Windows: console close and logoff/shutdown are the terminate equivalents. A
+        // TerminateProcess (Node's `process.kill`) is not catchable; the worker then sees its
+        // channel close and exits on its own.
+        #[cfg(windows)]
+        let mut ctrl_close = tokio::signal::windows::ctrl_close().expect("ctrl_close handler");
+        #[cfg(windows)]
+        let mut ctrl_shutdown =
+            tokio::signal::windows::ctrl_shutdown().expect("ctrl_shutdown handler");
+        #[cfg(windows)]
+        let terminate = async {
+            tokio::select! {
+                _ = ctrl_close.recv() => {}
+                _ = ctrl_shutdown.recv() => {}
             }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = done_rx;
-            let _ = tokio::signal::ctrl_c().await;
-            0
+        };
+        let reason = tokio::select! {
+            _ = tokio::signal::ctrl_c() => "supervisor_received_SIGINT",
+            _ = terminate => "supervisor_received_SIGTERM",
+            // Only a supervised run sends; standalone drops the sender and this disables.
+            Ok(code) = done_rx => return code,
+        };
+        match stop {
+            // Supervised: stop the worker first, then exit with the supervisor.
+            Some((handle, done)) => {
+                handle.request(reason);
+                done.await.unwrap_or(0)
+            }
+            None => 0,
         }
     };
     let (code_tx, code_rx) = oneshot::channel::<i32>();
@@ -233,7 +236,6 @@ async fn main() -> anyhow::Result<()> {
     std::process::exit(code_rx.await.unwrap_or(0));
 }
 
-#[cfg(unix)]
 struct Supervision {
     supervisor: supervisor::Supervisor,
     upstream: supervisor::UpstreamUrl,
@@ -244,7 +246,6 @@ struct Supervision {
 /// Takes the PID lock and the local token before the listener opens, as the Node supervisor
 /// does before it forks, so a second daemon fails fast and loopback clients can authenticate
 /// from the first connection.
-#[cfg(unix)]
 fn prepare_supervision(
     spec: cli::SuperviseArgs,
     home: Option<&std::path::Path>,
@@ -291,7 +292,6 @@ fn prepare_supervision(
     })
 }
 
-#[cfg(unix)]
 impl Supervision {
     /// Starts the worker and the lock heartbeat. `done` receives the exit code once the
     /// supervisor has stopped and the lock is released.
@@ -328,7 +328,6 @@ impl Supervision {
     }
 }
 
-#[cfg(unix)]
 fn log_path(home: &std::path::Path) -> std::path::PathBuf {
     let configured = std::fs::read_to_string(home.join("config.json"))
         .ok()
@@ -658,6 +657,7 @@ async fn ws_upgrade(
         role,
         bearer: token,
         ip: peer.ip().to_string(),
+        browser: origin.is_some(),
     };
     ws.on_upgrade(move |socket| handle_socket(socket, state, client))
 }
@@ -695,6 +695,9 @@ struct Client {
     role: Option<auth::Role>,
     bearer: Option<String>,
     ip: String,
+    /// The client sent an `Origin` (a browser). Node only sees this front's own dial,
+    /// which has none, so it is told; see `proxy::Upstream::connect`.
+    browser: bool,
 }
 
 /// How long a client's frames wait for a supervised worker that is still starting before the
@@ -726,6 +729,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         let mut upstream = state.upstream.clone();
         let bearer = client.bearer.clone();
         let ip = client.ip.clone();
+        let browser = client.browser;
         tokio::spawn(async move {
             let result = async {
                 let url = tokio::time::timeout(UPSTREAM_WAIT, upstream.wait_for(Option::is_some))
@@ -734,7 +738,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     .map_err(|_| anyhow::anyhow!("daemon worker supervisor stopped"))?
                     .clone()
                     .unwrap_or_default();
-                proxy::Upstream::connect(&url, bearer.as_deref(), &ip).await
+                proxy::Upstream::connect(&url, bearer.as_deref(), &ip, browser).await
             }
             .await;
             let _ = connected_tx.send(result);
@@ -930,7 +934,23 @@ fn native_terminal_reply(
             let rows = size.and_then(|s| s.get("rows")?.as_u64()).unwrap_or(24) as u16;
             let cols = size.and_then(|s| s.get("cols")?.as_u64()).unwrap_or(80) as u16;
 
-            let payload = match terminals.create(cwd, rows, cols) {
+            let str_field = |key: &str| message.get(key).and_then(|v| v.as_str());
+            let args: Vec<String> = message
+                .get("args")
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let launch = terminals::resolve_launch_for_host(
+                str_field("command"),
+                &args,
+                str_field("startCommand"),
+            );
+
+            let payload = match terminals.create(cwd, rows, cols, &launch) {
                 Ok((id, _slot)) => json!({
                     "terminal": {
                         "id": id,

@@ -3,18 +3,252 @@
 
 use frogg_render::Markdown;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use serde_json::Value;
 
+use super::queued::QueuedRows;
 use super::relay::{parse_relay, resolve_sender, split_images, Piece, Relay};
 use super::reveal::RevealReply;
+use super::sender::{RunPos, Sender, SenderCtx, SenderMessage};
 use super::tool::ToolCall;
 use crate::components::{Ico, Icon};
 use crate::state::timeline::{sent, Entry};
 use frogg_render::markdown::HostImage;
 
-/// Links in rendered markdown open outside the app.
+/// Links in rendered markdown: service URLs (a local port) go through the Service URLs
+/// choice, pull/merge request links follow "Pull requests open in", the rest open outside.
 pub fn on_link() -> Callback<String> {
-    Callback::new(|href: String| crate::native::open_external(&href))
+    Callback::new(|href: String| match classify_link(&href) {
+        Link::Service(port) => {
+            crate::views::panels::hosts::service_url::open_service_url(&href, None, port)
+        }
+        Link::Pr if crate::state::get().prefs.get_untracked::<String>("prLinks") == "tool" => {
+            crate::state::get().ui.set_tool(crate::state::ui::Tool::Prs)
+        }
+        _ => crate::native::open_external(&href),
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum Link {
+    Service(Option<u16>),
+    Pr,
+    Other,
+}
+
+fn classify_link(href: &str) -> Link {
+    let Some(rest) = href
+        .strip_prefix("http://")
+        .or_else(|| href.strip_prefix("https://"))
+    else {
+        return Link::Other;
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || authority.starts_with('[') => {
+            (h, p.parse::<u16>().ok())
+        }
+        _ => (authority, None),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1") || host.ends_with(".localhost")
+    {
+        return Link::Service(port);
+    }
+    let segs: Vec<&str> = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .collect();
+    let is_pr = segs
+        .windows(2)
+        .any(|w| matches!(w[0], "pull" | "merge_requests") && w[1].parse::<u64>().is_ok());
+    if is_pr {
+        Link::Pr
+    } else {
+        Link::Other
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::{classify_link, Link};
+
+    #[test]
+    fn classifies_links() {
+        assert_eq!(
+            classify_link("http://localhost:3000/x"),
+            Link::Service(Some(3000))
+        );
+        assert_eq!(classify_link("http://127.0.0.1/"), Link::Service(None));
+        assert_eq!(classify_link("https://github.com/a/b/pull/12"), Link::Pr);
+        assert_eq!(
+            classify_link("https://gitlab.com/a/b/-/merge_requests/3#n"),
+            Link::Pr
+        );
+        assert_eq!(classify_link("https://example.com/pull/x"), Link::Other);
+        assert_eq!(classify_link("mailto:a@b.c"), Link::Other);
+    }
+}
+
+/// Each turn's closing reply: `(reply uid, the prompt that started its turn)`, oldest first.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ReplyTurns {
+    pub ends: Vec<(u64, Option<String>)>,
+}
+
+impl ReplyTurns {
+    fn find(&self, uid: u64) -> Option<&(u64, Option<String>)> {
+        self.ends.iter().find(|(u, _)| *u == uid)
+    }
+
+    fn is_last(&self, uid: u64) -> bool {
+        self.ends.last().is_some_and(|(u, _)| *u == uid)
+    }
+}
+
+/// The closing reply of each turn from `(uid, kind, text)` rows: the last assistant message
+/// before the next user message, with that turn's prompt.
+pub fn reply_turns(rows: impl Iterator<Item = (u64, String, String)>) -> ReplyTurns {
+    let mut ends = Vec::new();
+    let mut prompt: Option<String> = None;
+    let mut last: Option<u64> = None;
+    for (uid, kind, text) in rows {
+        match kind.as_str() {
+            "user_message" => {
+                if let Some(u) = last.take() {
+                    ends.push((u, prompt.clone()));
+                }
+                prompt = Some(text).filter(|t| !t.trim().is_empty());
+            }
+            "assistant_message" => last = Some(uid),
+            _ => {}
+        }
+    }
+    if let Some(u) = last {
+        ends.push((u, prompt));
+    }
+    ReplyTurns { ends }
+}
+
+/// What the reply actions need from the chat (provided by `Chat`, absent in sub-work views).
+#[derive(Clone, Copy)]
+pub struct ReplyActs {
+    pub agent_id: StoredValue<String>,
+    pub turns: Memo<ReplyTurns>,
+    pub idle: Signal<bool>,
+}
+
+/// Copy and Retry under a turn's reply. Bracket themes show them on hover; themes without the
+/// author head (`data-author="none"`) always (CSS).
+#[component]
+fn ReplyActions(uid: u64, text: Signal<String>, acts: ReplyActs) -> impl IntoView {
+    let end = Memo::new(move |_| acts.turns.with(|t| t.find(uid).is_some()));
+    let retry = Memo::new(move |_| {
+        if !acts.idle.get() {
+            return None;
+        }
+        acts.turns
+            .with(|t| {
+                t.is_last(uid)
+                    .then(|| t.find(uid).and_then(|(_, p)| p.clone()))
+            })
+            .flatten()
+    });
+    let copied = RwSignal::new(false);
+    let copy = move |_| {
+        let t = text.get_untracked();
+        spawn_local(async move {
+            match crate::native::clipboard_write(&t).await {
+                Ok(()) => {
+                    copied.set(true);
+                    set_timeout(
+                        move || {
+                            let _ = copied.try_set(false);
+                        },
+                        std::time::Duration::from_millis(1400),
+                    );
+                }
+                Err(e) => super::toast_err("Could not copy the reply", e),
+            }
+        });
+    };
+    let busy = RwSignal::new(false);
+    let do_retry = move |_| {
+        let Some(prompt) = retry.get_untracked() else {
+            return;
+        };
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let agent = acts.agent_id.get_value();
+        spawn_local(async move {
+            if let Err(e) = super::composer::send(&agent, &prompt, &[]).await {
+                super::toast_err("Could not retry", e);
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    view! {
+        <Show when=move || end.get()>
+            <div class="tl-reply-acts">
+                <button
+                    class="icon-btn tl-act"
+                    aria-label="Copy reply"
+                    title=move || if copied.get() { "Copied" } else { "Copy reply" }
+                    on:click=copy
+                >
+                    <Icon ico=Signal::derive(move || if copied.get() { Ico::Check } else { Ico::Copy }) size=14.0 />
+                </button>
+                {move || retry.get().is_some().then(|| view! {
+                    <button
+                        class="icon-btn tl-act"
+                        aria-label="Retry"
+                        title="Retry"
+                        disabled=move || busy.get()
+                        on:click=do_retry
+                    >
+                        <Icon ico=Ico::RotateCcw size=14.0 />
+                    </button>
+                })}
+            </div>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::reply_turns;
+
+    fn r(uid: u64, kind: &str, text: &str) -> (u64, String, String) {
+        (uid, kind.to_owned(), text.to_owned())
+    }
+
+    #[test]
+    fn closing_reply_of_each_turn_with_its_prompt() {
+        let t = reply_turns(
+            vec![
+                r(1, "user_message", "first"),
+                r(2, "assistant_message", "a"),
+                r(3, "tool_call", ""),
+                r(4, "assistant_message", "b"),
+                r(5, "user_message", "second"),
+                r(6, "reasoning", ""),
+                r(7, "assistant_message", "c"),
+                r(8, "tool_call", ""),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            t.ends,
+            vec![(4, Some("first".into())), (7, Some("second".into()))]
+        );
+        assert!(t.is_last(7) && !t.is_last(4));
+        let none = reply_turns(vec![r(1, "user_message", "x")].into_iter());
+        assert!(none.ends.is_empty());
+    }
 }
 
 #[component]
@@ -24,6 +258,9 @@ pub fn TimelineItem(
     /// The last row while the turn runs: the reply shows a live caret.
     #[prop(into)]
     streaming: Signal<bool>,
+    /// The row's render id; with a [`SenderCtx`] in context, user messages show their sender.
+    #[prop(optional)]
+    uid: Option<u64>,
 ) -> impl IntoView {
     // The row's kind never changes; its content does (streamed text, a tool call settling).
     let kind = entry.with_untracked(|e| e.kind().to_owned());
@@ -32,7 +269,20 @@ pub fn TimelineItem(
     match kind.as_str() {
         "user_message" => {
             let message_id = entry.with_untracked(|e| e.str("messageId").map(str::to_owned));
-            view! { <UserMessage text=text message_id=message_id /> }.into_any()
+            let e = entry.clone();
+            let images = Signal::derive(move || e.with(|e| prompt_images(&e.item)));
+            let rows = use_context::<QueuedRows>();
+            let queued = Signal::derive(move || {
+                uid.zip(rows)
+                    .is_some_and(|(uid, QueuedRows(q))| q.with(|q| q.contains(&uid)))
+            });
+            match (use_context::<SenderCtx>(), uid) {
+                (Some(ctx), Some(uid)) => {
+                    view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued /> }
+                        .into_any()
+                }
+                _ => view! { <UserMessage text=text images=images message_id=message_id queued=queued /> }.into_any(),
+            }
         }
         "assistant_message" => view! {
             <div class="tl-reply m-enter">
@@ -41,11 +291,22 @@ pub fn TimelineItem(
                     <span class="tl-who">{move || provider.get()}</span>
                 </div>
                 <RevealReply text=text streaming=streaming on_link=on_link() />
+                {uid.zip(use_context::<ReplyActs>()).map(|(uid, acts)| view! {
+                    <ReplyActions uid=uid text=text acts=acts />
+                })}
             </div>
         }
         .into_any(),
         "reasoning" => {
-            let open = RwSignal::new(false);
+            // The row gets the provider's display label; map it back to its id for the override.
+            let label = provider.get_untracked();
+            let id = crate::state::prefs::REASONING_PROVIDERS
+                .iter()
+                .find(|p| super::provider_label(p) == label)
+                .copied()
+                .unwrap_or("");
+            let prefs = crate::state::get().prefs;
+            let open = RwSignal::new(untrack(|| prefs.reasoning_open(id)));
             view! {
                 <button
                     class="tl-reasoning"
@@ -106,22 +367,88 @@ pub fn TimelineItem(
     }
 }
 
-/// A user turn: the user's own bubble, or a message relayed from another agent.
+/// A user turn in a chat that knows senders: placed by who sent it when the daemon stamped a
+/// sender, else the plain bubble (older daemons, provider history).
 #[component]
-fn UserMessage(#[prop(into)] text: Signal<String>, message_id: Option<String>) -> impl IntoView {
-    let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
+fn SentUserMessage(
+    entry: ArcRwSignal<Entry>,
+    text: Signal<String>,
+    images: Signal<Vec<String>>,
+    message_id: Option<String>,
+    ctx: SenderCtx,
+    uid: u64,
+    queued: Signal<bool>,
+) -> impl IntoView {
+    let e = entry.clone();
+    let sender = Memo::new(move |_| e.with(|e| Sender::of(&e.item)));
+    let timestamp = Memo::new(move |_| entry.with(|e| e.timestamp.clone()));
+    let pos = Signal::derive(move || {
+        ctx.runs.with(|r| {
+            r.get(&uid).copied().unwrap_or(RunPos {
+                first: true,
+                last: true,
+            })
+        })
+    });
     let message_id = StoredValue::new(message_id);
-    move || match relay.get() {
-        Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
-        None => view! { <UserBubble text=text message_id=message_id.get_value() /> }.into_any(),
+    let prefs = crate::state::get().prefs;
+    // Memoised so the view below rebuilds only when the placement really changes: the viewer,
+    // `shared` and rows settle in several steps as a chat opens, and each rebuild disposes the
+    // previous SenderMessage (and anything it had queued).
+    let placed = Memo::new(move |_| {
+        let show = ctx.shared.get() || prefs.get::<bool>("senderInSolo");
+        sender
+            .get()
+            .filter(|_| show)
+            .and_then(|s| ctx.viewer.get().map(|v| (v.side(&s), s)))
+    });
+    move || {
+        match placed.get() {
+        Some((side, s)) => view! {
+            <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
+                <UserMessage text=text images=images message_id=message_id.get_value() queued=queued />
+            </SenderMessage>
+        }
+        .into_any(),
+        None => view! { <UserMessage text=text images=images message_id=message_id.get_value() queued=queued /> }
+            .into_any(),
+    }
     }
 }
 
-/// The user's own turn: plain text (line breaks kept), right-aligned, cyan edge. Images written
+/// A user turn: the user's own bubble, or a message relayed from another agent.
+#[component]
+fn UserMessage(
+    #[prop(into)] text: Signal<String>,
+    /// Host paths of the images the daemon saved with the prompt.
+    images: Signal<Vec<String>>,
+    message_id: Option<String>,
+    /// Steered into the running turn and not picked up yet (see `queued`).
+    #[prop(into)]
+    queued: Signal<bool>,
+) -> impl IntoView {
+    let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
+    let message_id = StoredValue::new(message_id);
+    move || {
+        match relay.get() {
+        Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
+        None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued /> }
+            .into_any(),
+    }
+    }
+}
+
+/// The user's own turn: plain text (line breaks kept), right-aligned, cyan edge (a dashed outline with a
+/// "Steering…" tag, while it waits for the agent to pick it up). Images written
 /// into the text as markdown render inline (host files through `HostImage`); what this device attached shows under the text,
 /// pictures first, the rest (and pictures after a reload) as name chips.
 #[component]
-fn UserBubble(#[prop(into)] text: Signal<String>, message_id: Option<String>) -> impl IntoView {
+fn UserBubble(
+    #[prop(into)] text: Signal<String>,
+    images: Signal<Vec<String>>,
+    message_id: Option<String>,
+    queued: Signal<bool>,
+) -> impl IntoView {
     let message_id = StoredValue::new(message_id);
     let sent = Memo::new(move |_| {
         message_id
@@ -133,9 +460,15 @@ fn UserBubble(#[prop(into)] text: Signal<String>, message_id: Option<String>) ->
     let wide = move || {
         pieces.with(|p| p.iter().any(|x| matches!(x, Piece::Img { .. })))
             || sent.with(|s| s.iter().any(|x| x.uri.is_some()))
+            || images.with(|i| !i.is_empty())
     };
     view! {
-        <div class="tl-user m-enter" class:wide=wide>
+        <div class="tl-user m-enter" class:wide=wide class:queued=move || queued.get()>
+            {move || queued.get().then(|| view! {
+                <span class="tl-user-queued t-mono" title="Steered into the running turn; the agent reads it before its next tool call">
+                    "Steering…"
+                </span>
+            })}
             {move || {
                 let wide = wide();
                 pieces
@@ -157,14 +490,31 @@ fn UserBubble(#[prop(into)] text: Signal<String>, message_id: Option<String>) ->
                     .collect_view()
             }}
             {move || {
+                images
+                    .get()
+                    .into_iter()
+                    .map(|src| view! {
+                        <span class="tl-user-img-wrap"><HostImage src=src alt="Attached image" /></span>
+                    })
+                    .collect_view()
+            }}
+            {move || {
+                // The daemon's saved copies (above) supersede this device's in-memory ones.
+                let daemon = images.with(|i| !i.is_empty());
                 sent.get()
                     .into_iter()
+                    .filter(move |_| !daemon)
                     .filter_map(|x| x.uri.clone().map(|u| (u, x.name)))
                     .map(|(u, name)| view! { <img class="tl-user-img" src=u alt=name /> })
                     .collect_view()
             }}
             {move || {
-                let chips: Vec<_> = sent.get().into_iter().filter(|x| x.uri.is_none()).collect();
+                let daemon = images.with(|i| !i.is_empty());
+                let chips: Vec<_> = sent
+                    .get()
+                    .into_iter()
+                    .filter(|x| x.uri.is_none() && !(daemon && x.kind == "image"))
+                    .collect();
                 (!chips.is_empty()).then(|| view! {
                     <div class="tl-user-chips">
                         {chips
@@ -252,4 +602,17 @@ pub fn TodoList(#[prop(into)] items: Signal<Vec<Value>>) -> impl IntoView {
             }}
         </div>
     }
+}
+
+/// Host paths of a `user_message`'s saved prompt images (`images: [{path, mimeType}]`).
+fn prompt_images(item: &serde_json::Value) -> Vec<String> {
+    item.get("images")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| i.get("path").and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }

@@ -1,4 +1,5 @@
 import { brand } from "@frogg/branding";
+import { pairingScheme } from "@frogg/branding/identity";
 /**
  * The pairing landing page behind `https://pair.frogg.app/code/<code>`: the
  * daemon renders it itself, so an owner can point that hostname at their own
@@ -60,8 +61,9 @@ const SCRIPT = `
 (function(){
   var copy=document.getElementById('copy');
   if(copy){copy.addEventListener('click',function(){
-    var code=document.getElementById('code').textContent;
-    if(navigator.clipboard){navigator.clipboard.writeText(code).then(function(){copy.textContent='Copied';});}
+    // The full link: every app version accepts it, the bare payload only newer ones.
+    var link=location.origin+'/code/'+document.body.dataset.code;
+    if(navigator.clipboard){navigator.clipboard.writeText(link).then(function(){copy.textContent='Copied';});}
   });}
   var pairHere=document.getElementById('pair-here');
   if(pairHere){pairHere.addEventListener('click',function(event){
@@ -75,7 +77,7 @@ const SCRIPT = `
 
 export function renderPairingCodePage(input: PairingCodePageInput): string {
   const code = escapeHtml(input.code);
-  const deepLink = buildPairingDeepLink(`#offer=${input.code}`, brand.scheme);
+  const deepLink = buildPairingDeepLink(`#offer=${input.code}`, pairingScheme(brand));
   const openInApp = deepLink
     ? `<a class="button" href="${escapeHtml(deepLink)}">Open in ${escapeHtml(brand.name)}</a>`
     : "";
@@ -97,13 +99,13 @@ ${host}
   <ol>
     <li>On a phone: open the ${escapeHtml(brand.name)} app and scan the code above.</li>
     <li>On a computer with the ${escapeHtml(brand.name)} desktop app: <em>Open in ${escapeHtml(brand.name)}</em>.</li>
-    <li>Or open the app, choose <em>Paste pairing link</em>, and paste the code below.</li>
+    <li>Or open the app, choose <em>Paste pairing link</em>, and paste the copied link.</li>
   </ol>
   <p class="link" id="code">${code}</p>
   <div class="row">
     ${openInApp}
     ${pairHere}
-    <button id="copy" type="button" class="secondary">Copy code</button>
+    <button id="copy" type="button" class="secondary">Copy link</button>
   </div>
   <div class="meta">Pairing codes are single-use and expire after a few minutes. Treat this one like a password: anyone who has it can pair with the daemon.</div>
 <script>${SCRIPT}</script>`,

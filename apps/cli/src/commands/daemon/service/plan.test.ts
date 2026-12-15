@@ -5,6 +5,7 @@ import {
   LAUNCHD_LABEL,
   resolveServicePlan,
   SERVICE_NAME,
+  SUPERVISOR_SERVICE_NAME,
   LEGACY_WINDOWS_TASK_NAME,
   WINDOWS_RUN_VALUE,
   windowsRunCommand,
@@ -30,6 +31,25 @@ function planInput(overrides: Partial<ServicePlanInput> = {}): ServicePlanInput 
 }
 
 describe("systemd user unit", () => {
+  test("installs the supervisor as its own unit, independent of the daemon", () => {
+    const plan = resolveServicePlan(
+      planInput({ supervisorCommand: { program: "/opt/frogg/bin/frogg", args: ["supervisor"] } }),
+    );
+    const unit = plan.extraFiles?.[0];
+    expect(unit?.path).toBe(
+      path.join(HOME_DIR, ".config", "systemd", "user", `${SUPERVISOR_SERVICE_NAME}.service`),
+    );
+    expect(unit?.contents).toContain('ExecStart="/opt/frogg/bin/frogg" "supervisor"');
+    expect(unit?.contents).toMatch(/^Restart=always$/m);
+    expect(unit?.contents).not.toMatch(/^(BindsTo|Requires|PartOf)=/m);
+    expect(unit?.contents).toContain("Environment=FROGG_LISTEN=127.0.0.1:9991");
+    const supervisorSteps = plan.install.filter((c) => c.args.includes(SUPERVISOR_SERVICE_NAME));
+    expect(supervisorSteps.length).toBe(2);
+    expect(supervisorSteps.every((c) => c.optional)).toBe(true);
+    expect(plan.uninstall.some((c) => c.args.includes(SUPERVISOR_SERVICE_NAME))).toBe(true);
+    expect(resolveServicePlan(planInput()).extraFiles).toEqual([]);
+  });
+
   test("preserves execution descendants only when explicitly opted in", () => {
     const legacy = resolveServicePlan(planInput());
     expect(legacy.file?.contents).toContain("KillMode=mixed");
@@ -40,6 +60,13 @@ describe("systemd user unit", () => {
       'ExecStop="/opt/frogg/bin/frogg" "daemon" "stop" "--force"',
     );
     expect(independent.file?.contents).toContain("Environment=FROGG_EXECUTION_SERVICE=1");
+  });
+
+  test("keeps the daemon running when a child is OOM-killed", () => {
+    const contents = resolveServicePlan(planInput()).file?.contents ?? "";
+    expect(contents).toMatch(/^OOMPolicy=continue$/m);
+    expect(contents).not.toMatch(/^OOMPolicy=stop$/m);
+    expect(contents).not.toMatch(/^OOMScoreAdjust=-/m);
   });
 
   test("is written under XDG_CONFIG_HOME and starts the daemon in the foreground", () => {
@@ -61,7 +88,25 @@ describe("systemd user unit", () => {
       program: "systemctl",
       args: ["--user", "enable", SERVICE_NAME],
     });
-    expect(plan.hints.join(" ")).toContain("loginctl enable-linger");
+    expect(plan.linger).toEqual({ program: "loginctl", args: ["enable-linger"] });
+    expect(plan.hints).toEqual([]);
+  });
+
+  test("always restarts and is supervised by the systemd watchdog", () => {
+    const contents = resolveServicePlan(planInput()).file?.contents ?? "";
+    const unit = contents.slice(0, contents.indexOf("[Service]"));
+    expect(unit).toMatch(/^StartLimitIntervalSec=0$/m);
+    for (const line of [
+      "Type=notify",
+      "NotifyAccess=all",
+      "WatchdogSec=30",
+      "Restart=always",
+      "RestartSec=5",
+    ]) {
+      expect(contents).toMatch(new RegExp(`^${line}$`, "m"));
+    }
+    expect(contents).not.toMatch(/^Restart=on-failure$/m);
+    expect(contents).not.toMatch(/^Type=simple$/m);
   });
 
   test("falls back to ~/.config and omits FROGG_HOME when the home is not pinned", () => {
@@ -93,9 +138,8 @@ describe("launchd agent", () => {
     expect(contents).toContain("<key>FROGG_LISTEN</key><string>127.0.0.1:9991</string>");
     expect(contents).toContain(`<key>FROGG_HOME</key><string>${HOME_DIR}/.frogg</string>`);
     expect(contents).toContain("<key>RunAtLoad</key><true/>");
-    expect(contents).toContain(
-      "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
-    );
+    expect(contents).toContain("<key>KeepAlive</key><true/>");
+    expect(contents).toContain("<key>ThrottleInterval</key><integer>5</integer>");
     expect(plan.install.at(-1)).toEqual({
       program: "launchctl",
       args: ["bootstrap", "gui/501", plan.file?.path ?? ""],

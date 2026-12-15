@@ -22,11 +22,13 @@ export interface StatusGroup {
 export function buildStatusGroups(
   workspaces: SidebarWorkspaceEntry[],
   projectNamesByViewKey: Map<string, string>,
+  /** The bucket a row is grouped under; defaults to its live status. */
+  bucketOf: (ws: SidebarWorkspaceEntry) => StatusBucket = (ws) => ws.statusBucket,
 ): StatusGroup[] {
   const bucketRows = new Map<StatusBucket, SidebarWorkspaceEntry[]>();
 
   for (const ws of workspaces) {
-    const bucket: StatusBucket = ws.statusBucket;
+    const bucket = bucketOf(ws);
     let rows = bucketRows.get(bucket);
     if (!rows) {
       rows = [];

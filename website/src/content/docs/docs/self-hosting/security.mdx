@@ -382,6 +382,12 @@ relay is not otherwise documented here.
 If relay is enabled without an endpoint, the daemon starts, logs a warning and reports
 relay as unavailable in pairing offers.
 
+The relay also serves the [Claude connector](/docs/agents-and-providers/claude-connector/) at
+`https://<relay>/d/<serverId>/`. That route is plain HTTPS, not end-to-end encrypted: the relay
+terminates TLS and forwards each request to the daemon over its control connection. Only the
+connector's OAuth and MCP paths are forwarded, and the daemon answers 404 while the
+connector is off.
+
 ## MCP endpoint
 
 `/mcp/agents` lets agents control the daemon, so it always demands a credential, whatever

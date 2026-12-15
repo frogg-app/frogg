@@ -290,6 +290,11 @@ interface SessionForTestOptions {
   clientId?: string;
   permissions?: readonly DaemonPermission[];
   role?: DeviceRole;
+  /** Connection identity the websocket server would pass (device, hello fields, principal). */
+  connection?: Pick<
+    SessionOptions,
+    "device" | "deviceName" | "clientType" | "platform" | "senderPrincipal" | "bridgeTrusted"
+  >;
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
   github?: Partial<ForgeService & GitHubService>;
@@ -433,6 +438,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
     ...(options.role ? { role: options.role } : {}),
+    ...options.connection,
   };
   return new Session(sessionOptions);
 }
@@ -1857,6 +1863,54 @@ describe("daemon status + pairing RPC", () => {
       {
         type: "daemon.get_security_posture.response",
         payload: { requestId: "posture-1", posture, error: null },
+      },
+    ]);
+  });
+
+  test("daemon.connector.* routes to the connector control", async () => {
+    const messages: unknown[] = [];
+    const status = { enabled: false, url: null, clients: [], pendingConsents: [] };
+    const connector = {
+      getStatus: vi.fn(() => status),
+      setEnabled: vi.fn((enabled: boolean) => {
+        status.enabled = enabled;
+      }),
+      respondToConsent: vi.fn(() => false),
+      revokeClient: vi.fn(() => true),
+    };
+    const session = createSessionForTest({
+      messages,
+      froggHome: makeHome(),
+      daemonRuntimeConfig: { listen: null, getRelayConfig: () => null, connector },
+    });
+    await session.handleMessage({ type: "daemon.connector.get_status.request", requestId: "c1" });
+    await session.handleMessage({
+      type: "daemon.connector.update.request",
+      requestId: "c2",
+      change: { action: "set_enabled", enabled: true },
+    });
+    await session.handleMessage({
+      type: "daemon.connector.update.request",
+      requestId: "c3",
+      change: { action: "respond_consent", consentId: "x", approve: true },
+    });
+    expect(connector.setEnabled).toHaveBeenCalledWith(true);
+    expect(messages).toEqual([
+      {
+        type: "daemon.connector.get_status.response",
+        payload: { requestId: "c1", status, error: null },
+      },
+      {
+        type: "daemon.connector.update.response",
+        payload: { requestId: "c2", status, error: null },
+      },
+      {
+        type: "daemon.connector.update.response",
+        payload: {
+          requestId: "c3",
+          status,
+          error: "That connection request has expired or was already answered",
+        },
       },
     ]);
   });
@@ -5555,6 +5609,212 @@ describe("project import dispatch routing", () => {
       type: message.type.replace(".request", ".response"),
       payload: { requestId: message.requestId, error: "Import expired; select the source again" },
     });
+    await session.cleanup();
+  });
+});
+
+describe("message sender", () => {
+  function senderOf(session: Session): unknown {
+    return asSessionInternalsHelper<{ messageSender: () => unknown }>(session).messageSender();
+  }
+
+  test("an owner-role connection is stamped as the owner, named by its device", async () => {
+    const session = createSessionForTest({
+      clientId: "raw-client-id",
+      connection: {
+        device: { id: "crd_1", name: "Pixel 8", role: "owner" },
+        clientType: "mobile",
+        platform: "android",
+        senderPrincipal: { id: "prn_phone", label: "Pixel 8" },
+      },
+    });
+    const sender = senderOf(session);
+    expect(sender).toEqual({
+      principalId: "owner",
+      clientKey: session.clientKey(),
+      clientType: "mobile",
+      deviceName: "Pixel 8",
+      platform: "android",
+    });
+    // The raw client id is a session-resume key and never leaves the connection.
+    expect(JSON.stringify(sender)).not.toContain("raw-client-id");
+    expect(session.getSenderPrincipalId()).toBe("owner");
+    await session.cleanup();
+  });
+
+  test("another person keeps their own principal and label", async () => {
+    const session = createSessionForTest({
+      role: "operator",
+      connection: {
+        device: { id: "crd_2", name: "Chrome", role: "operator" },
+        clientType: "browser",
+        platform: "web",
+        senderPrincipal: { id: "prn_priya", label: "Priya" },
+      },
+    });
+    expect(senderOf(session)).toMatchObject({
+      principalId: "prn_priya",
+      displayName: "Priya",
+      deviceName: "Chrome",
+      platform: "web",
+    });
+    await session.cleanup();
+  });
+
+  test("a connection with no known principal stamps nothing", async () => {
+    const session = createSessionForTest();
+    expect(senderOf(session)).toBeUndefined();
+    expect(session.getSenderPrincipalId()).toBeNull();
+    await session.cleanup();
+  });
+
+  test("send_agent_message_request runs with the connection's sender, not one from the client", async () => {
+    // Taking the out-of-band path ends dispatch right after the run options are built.
+    const tryRunOutOfBand = vi.fn(() => true);
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        listAgents: vi.fn(() => [{ id: "agent-1" }]),
+        waitForAgentClose: vi.fn(async () => undefined),
+        getAgent: vi.fn(() => ({ id: "agent-1", lifecycle: "idle" })),
+        tryRunOutOfBand,
+      },
+      connection: {
+        clientType: "browser",
+        platform: "desktop",
+        senderPrincipal: { id: "prn_x", label: null },
+      },
+    });
+    await session.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-1",
+      agentId: "agent-1",
+      text: "hi",
+      messageId: "m-1",
+      sender: { principalId: "spoofed", clientKey: "spoofed" },
+    } as never);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "send_agent_message_response",
+        payload: expect.objectContaining({ accepted: true }),
+      }),
+    );
+    const runOptions = (tryRunOutOfBand.mock.calls[0] as unknown[])[2];
+    expect(runOptions).toMatchObject({
+      clientMessageId: "m-1",
+      sender: {
+        principalId: "owner",
+        clientKey: session.clientKey(),
+        platform: "desktop",
+      },
+    });
+    await session.cleanup();
+  });
+});
+
+describe("message sender on behalf of (Discord bridge)", () => {
+  const alice = { source: "discord", externalId: "111", displayName: "alice" } as const;
+
+  async function sendAs(
+    connection: NonNullable<SessionForTestOptions["connection"]>,
+    onBehalfOf: unknown,
+    role?: DeviceRole,
+  ) {
+    const tryRunOutOfBand = vi.fn(() => true);
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      role,
+      agentManager: {
+        listAgents: vi.fn(() => [{ id: "agent-1" }]),
+        waitForAgentClose: vi.fn(async () => undefined),
+        getAgent: vi.fn(() => ({ id: "agent-1", lifecycle: "idle" })),
+        tryRunOutOfBand,
+      },
+      connection,
+    });
+    await session.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-1",
+      agentId: "agent-1",
+      text: "hi",
+      onBehalfOf,
+    } as never);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "send_agent_message_response",
+        payload: expect.objectContaining({ accepted: true }),
+      }),
+    );
+    const runOptions = (tryRunOutOfBand.mock.calls[0] as unknown[])[2] as {
+      sender?: Record<string, unknown>;
+    };
+    return { session, sender: runOptions.sender };
+  }
+
+  test("a trusted bridge stamps the Discord author, not its own device", async () => {
+    const { session, sender } = await sendAs(
+      {
+        clientType: "cli",
+        deviceName: "frogg-host",
+        senderPrincipal: { id: "prn_local", label: null },
+        bridgeTrusted: true,
+      },
+      alice,
+    );
+    expect(sender).toEqual({
+      principalId: "discord:111",
+      displayName: "alice",
+      clientKey: session.clientKey(),
+      clientType: "cli",
+      source: "discord",
+    });
+    await session.cleanup();
+  });
+
+  test("an ordinary client cannot forge a Discord author", async () => {
+    const { session, sender } = await sendAs(
+      {
+        clientType: "browser",
+        platform: "web",
+        senderPrincipal: { id: "prn_x", label: null },
+      },
+      alice,
+    );
+    expect(sender).toMatchObject({ principalId: "owner", platform: "web" });
+    expect(sender).not.toHaveProperty("source");
+    expect(sender?.displayName).toBeUndefined();
+    await session.cleanup();
+  });
+
+  test("a bridge that is not owner-role cannot relay", async () => {
+    const { session, sender } = await sendAs(
+      {
+        clientType: "cli",
+        senderPrincipal: { id: "prn_priya", label: "Priya" },
+        bridgeTrusted: true,
+      },
+      alice,
+      "operator",
+    );
+    expect(sender).toMatchObject({ principalId: "prn_priya", displayName: "Priya" });
+    expect(sender).not.toHaveProperty("source");
+    await session.cleanup();
+  });
+
+  test("trust revoked by an untrusted socket joining the session stays revoked", async () => {
+    const session = createSessionForTest({
+      connection: { senderPrincipal: { id: "prn_local", label: null }, bridgeTrusted: true },
+    });
+    const senderOf = (o: unknown) =>
+      asSessionInternalsHelper<{ messageSender: (o: unknown) => unknown }>(session).messageSender(
+        o,
+      );
+    expect(senderOf(alice)).toMatchObject({ source: "discord" });
+    session.revokeBridgeTrust();
+    expect(senderOf(alice)).toMatchObject({ principalId: "owner" });
+    expect(senderOf(alice)).not.toHaveProperty("source");
     await session.cleanup();
   });
 });

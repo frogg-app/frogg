@@ -218,7 +218,9 @@ export function buildWorkspaceScriptPayloads(
   const workspaceDirectory = options.workspaceDirectory;
   const projectSlug = options.gitMetadata?.projectSlug ?? deriveProjectSlug(workspaceDirectory);
   const branchName = options.gitMetadata?.currentBranch ?? null;
-  const scriptConfigs = getScriptConfigs(options.froggConfig);
+  const scriptConfigs = getScriptConfigs(options.froggConfig, {
+    repoRoot: workspaceDirectory,
+  });
   const runtimeEntries = new Map(
     options.runtimeStore
       .listForWorkspace(workspaceId)

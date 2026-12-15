@@ -119,8 +119,8 @@ The individual gates, if you need them alone:
 
 ```bash
 npm run typecheck        # every workspace
-npx oxfmt --check .      # format; drop --check to fix
-npx oxlint               # lint
+npm run check:static     # oxfmt + rustfmt + oxlint + plugin scaffold (same as CI and pre-push)
+npm run format           # fix formatting (pinned oxfmt + rustfmt)
 ```
 
 `lefthook` runs format and lint on staged files at commit time and typechecks only the

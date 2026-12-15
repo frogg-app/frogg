@@ -27,7 +27,7 @@ export function syncCargoLockVersions(lock, names, version) {
   let next = lock;
   for (const name of names) {
     next = next.replace(
-      new RegExp(`(\\[\\[package\\]\\]\\nname = "${name}"\\nversion = ")[^"]+(")`),
+      new RegExp(`(\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = ")[^"]+(")`),
       `$1${version}$2`,
     );
   }

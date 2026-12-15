@@ -22,10 +22,20 @@ pub fn App() -> impl IntoView {
             app.hosts.active_id.set(Some(h));
         }
     }
+    // A dev stack names its tab after the session that launched it: "Frogg [storage, context menus]".
+    Effect::new(move |_| {
+        if let Some(t) = state::devserver::get().dev_title.get() {
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                doc.set_title(&format!("Frogg [{t}]"));
+            }
+        }
+    });
     keys::install();
     crate::shell::back::install();
+    crate::shell::nav_history::install();
     crate::shell::keyboard::install();
     app.conn.start();
+    state::background::install(app.conn, app.prefs);
     crate::shell::toast::host_toasts(app);
     if let Some(route) = popout {
         return view! {
@@ -37,12 +47,16 @@ pub fn App() -> impl IntoView {
     }
     pair_links(app);
     native::alerts::install();
+    crate::shell::toast::update_toasts(app);
+    state::merge_offer::install(app);
     view! {
         <TitleBar />
         <Shell />
         <Palette />
         <flows::new_session::NewSession />
         <HostSheet />
+        <crate::views::panels::hosts::deploy::DeployWizard />
+        <crate::views::sessions::sheets::SessionSheets />
         <flows::signin::SignInDialog />
         <flows::onboarding::Onboarding />
         <ToastHost />
@@ -53,13 +67,32 @@ pub fn App() -> impl IntoView {
     .into_any()
 }
 
+/// Removes `?pair=` from the address bar, so a reload doesn't offer the same link again.
+fn drop_pair_query() {
+    let Some(w) = web_sys::window() else { return };
+    let Ok(href) = w.location().href() else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::new(&href) else {
+        return;
+    };
+    url.search_params().delete("pair");
+    if let Ok(h) = w.history() {
+        let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url.href()));
+    }
+}
+
 /// Pairing links from the launch URL (`?pair=`) and from the OS while running open the host
 /// sheet's pairing form for confirmation (ui-next `offerPairLink`).
 fn pair_links(app: state::AppState) {
     // A pairing link offers the host; a share link (Android share sheet) starts a session.
     let route = move |url: String| {
-        if let Some(text) = native::share_text(&url) {
+        if let Some((agent, server)) = state::notify::parse_link(&url) {
+            state::notify::open_link(app, agent, server);
+        } else if let Some(text) = native::share_text(&url) {
             app.ui.set_new_session(true, Some(text));
+        } else if let Some(target) = crate::shell::agent_link::parse(&url) {
+            crate::shell::agent_link::open(app, target);
         } else if frogg_client_core::pairing::is_pair_url(&url) {
             app.ui.pair_link.set(Some(url));
             app.ui.host_sheet_open.set(true);
@@ -67,7 +100,24 @@ fn pair_links(app: state::AppState) {
     };
     // The launch link rides in the `?pair=` query, whatever kind it is.
     if let Some(url) = native::launch().pair {
-        if native::share_text(&url).is_some() {
+        drop_pair_query();
+        // Already paired with that daemon (e.g. a dev launcher's link reopened on reload): the
+        // saved host is used as is, no confirmation sheet.
+        let known = frogg_client_core::pairing::parse_connection_offer(&url)
+            .ok()
+            .flatten()
+            .is_some_and(|o| {
+                let sid = o.server_id().to_string();
+                app.hosts.hosts.with_untracked(|hs| {
+                    hs.iter()
+                        .any(|h| h.server_id.as_deref() == Some(sid.as_str()))
+                })
+            });
+        if known {
+        } else if native::share_text(&url).is_some()
+            || state::notify::parse_link(&url).is_some()
+            || crate::shell::agent_link::parse(&url).is_some()
+        {
             route(url);
         } else {
             app.ui.pair_link.set(Some(url));

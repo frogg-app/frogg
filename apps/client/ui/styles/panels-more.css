@@ -58,18 +58,9 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
-.pn-tab-menu {
-  position: absolute;
-  top: 100%;
-  width: 230px;
-  z-index: 30;
-}
-.pn-tab-menu .floating {
-  top: 2px;
-}
 .pn-tab-more {
   opacity: 0;
-  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) ease;
+  transition: opacity calc(var(--dur-short, 120ms) * var(--motion)) var(--ease);
 }
 .pn-tab:hover .pn-tab-more,
 .pn-tab.on .pn-tab-more {
@@ -90,9 +81,6 @@
   position: relative;
   display: flex;
   align-items: center;
-}
-.pn-rel .menu {
-  top: 100%;
 }
 
 /* Files: editor */
@@ -599,7 +587,7 @@
   background: var(--cyan2);
   transition:
     width calc(var(--dur-long, 600ms) * var(--motion)) var(--ease),
-    background-color calc(var(--dur-long, 300ms) * var(--motion)) ease;
+    background-color calc(var(--dur-long, 300ms) * var(--motion)) var(--ease);
 }
 .pn-ci-track.fail .pn-ci-fill {
   background: var(--coral);
@@ -916,4 +904,40 @@
   padding: 16px;
   font-size: calc(10.5px * var(--text-scale));
   color: var(--faint);
+}
+
+/* Plugins → This client (#184): device-installed client plugins and their sandboxed views. */
+.pn-client-hint {
+  display: block;
+  padding: 0 0 4px;
+}
+.pn-plugin-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: var(--bw) solid var(--line2);
+}
+.pn-plugin-view-frame {
+  position: relative;
+  height: 320px;
+  border: var(--bw) solid var(--line2);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg2, transparent);
+}
+.pn-plugin-view-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pn-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pn-target .seg {
+  flex: 1;
 }

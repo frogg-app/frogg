@@ -60,17 +60,35 @@ export function resolveProviderAccountEnvById(
   env: ProviderAccountEnvOverlay;
   loginCommand: { command: string; args: string[] };
 } | null {
-  // A provider's default account (`default:<provider>`) is its primary config directory; it is
-  // listed like any other account but never stored, so signing it in resolves it here.
-  const defaultOf = parseProviderAccountDefaultId(accountId);
-  const account = defaultOf ? null : store.findAccount(accountId);
-  const provider = defaultOf ?? account?.provider;
-  if (!provider) return null;
-  const configDir = account?.configDir ?? store.primaryConfigDir(provider);
-  const capability = store.getCapability(provider);
-  if (!capability || !capability.enabled || !configDir) return null;
+  // A provider's default account (`default:<provider>`) is its primary config
+  // directory: listed like any other account but never stored. Signing it in is
+  // the login a user would run by hand, so it needs no opt-in; only extra
+  // accounts depend on the capability being enabled. Env mode pins the primary
+  // dir explicitly; home mode leaves HOME alone, since the primary dir sits
+  // inside the real home rather than being one.
+  const defaultProvider = parseProviderAccountDefaultId(accountId);
+  if (defaultProvider && !store.findAccount(accountId)) {
+    const capability = store.getCapability(defaultProvider);
+    const primaryDir = store.primaryConfigDir(defaultProvider);
+    if (!capability || !primaryDir) return null;
+    return {
+      env:
+        providerAccountConfigDirMode(capability) === "home"
+          ? {}
+          : { [capability.configDirEnv]: primaryDir },
+      loginCommand: {
+        command: capability.loginCommand.command,
+        args: [...capability.loginCommand.args],
+      },
+    };
+  }
+
+  const account = store.findAccount(accountId);
+  if (!account) return null;
+  const capability = store.getCapability(account.provider);
+  if (!capability || !capability.enabled) return null;
   return {
-    env: { [capability.configDirEnv]: configDir },
+    env: { [capability.configDirEnv]: account.configDir },
     loginCommand: {
       command: capability.loginCommand.command,
       args: [...capability.loginCommand.args],
@@ -145,7 +163,10 @@ export function resolveAgentProviderAccountEnv(
   const account = store.findAccount(accountId);
   if (!account || account.provider !== provider) {
     // Deleted (or foreign-provider) account: fall back to default resolution.
-    return { env: resolveProviderAccountEnv(store, provider), unknownAccountId: accountId };
+    return {
+      env: resolveProviderAccountEnv(store, provider),
+      unknownAccountId: accountId,
+    };
   }
 
   return {

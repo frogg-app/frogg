@@ -1,13 +1,19 @@
 //! Side panels and their detail views (wave 2, panels stream), one module per tool.
 
+pub mod archive;
+pub mod archived_chats;
+pub mod ci_timeline;
 pub mod companion;
 pub mod files;
 pub mod hosts;
 pub mod inbox;
 pub mod plugins;
+pub mod plugins_client;
 pub mod prs;
 pub mod scm;
 pub mod search;
+pub mod storage;
+pub mod storage_clean;
 pub mod tasks;
 pub mod terminals;
 pub mod usage;

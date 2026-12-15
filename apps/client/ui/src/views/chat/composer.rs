@@ -1,8 +1,8 @@
 //! The message box (ui-next `Composer.tsx`, `chat/Attach.tsx`, `chat/SlashMenu.tsx`,
-//! `chat/AgentControls.tsx`, `chat/ContextMeter.tsx`): Enter sends, Shift+Enter breaks the line,
-//! `/` opens the session's commands, files attach from the picker, a paste or a drop. While a
-//! turn runs an empty box offers Stop; a typed message is sent and the daemon queues it behind
-//! the running turn.
+//! `chat/AgentControls.tsx`; the context ring moved to `shell::usage_meter`): Enter sends,
+//! Shift+Enter breaks the line, `/` opens the session's commands, files attach from the picker,
+//! a paste or a drop. While a turn runs an empty box offers Stop; a typed message is sent and the
+//! daemon queues it behind the running turn.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 
 use super::chips::{AccountChip, ProviderChip};
 use super::{client_or_toast, composer_size, session_menu, session_state, toast_err};
-use crate::components::{Ico, Icon, Select, SelectOption};
+use crate::components::{Ico, Icon, ModelPicker, Select, SelectOption, ThinkingSwitch};
 use crate::native::PickedFile;
 use crate::shell::toast::ToastKind;
 use crate::state::timeline::{sent, Entry};
@@ -235,8 +235,23 @@ fn attach(files: Vec<PickedFile>, atts: RwSignal<Vec<Att>>) {
     }
 }
 
+/// The pictures a paste attaches (ui-next `pasteRules`): none when the text should paste instead.
+pub fn paste_pictures(ev: &leptos::ev::ClipboardEvent) -> Vec<web_sys::File> {
+    let files = transfer_files(ev.as_ref(), "clipboardData");
+    if files.is_empty() {
+        return files;
+    }
+    let text = ev
+        .clipboard_data()
+        .and_then(|d| d.get_data("text/plain").ok())
+        .unwrap_or_default();
+    let meta: Vec<(String, String)> = files.iter().map(|f| (f.name(), f.type_())).collect();
+    let keep = crate::native::sniff::pictures_to_attach(&meta, &text);
+    keep.into_iter().map(|i| files[i].clone()).collect()
+}
+
 /// Reads the `File`s of a paste or drop (`DataTransfer.files`) into picks.
-fn transfer_files(ev: &web_sys::Event, field: &str) -> Vec<web_sys::File> {
+pub fn transfer_files(ev: &web_sys::Event, field: &str) -> Vec<web_sys::File> {
     let Ok(dt) = js_sys::Reflect::get(ev, &field.into()) else {
         return Vec::new();
     };
@@ -249,7 +264,7 @@ fn transfer_files(ev: &web_sys::Event, field: &str) -> Vec<web_sys::File> {
     (0..list.length()).filter_map(|i| list.get(i)).collect()
 }
 
-async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
+pub async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
     let mut out = Vec::new();
     for file in files {
         let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
@@ -262,16 +277,27 @@ async fn read_files(files: Vec<web_sys::File>) -> Vec<PickedFile> {
             bytes: js_sys::Uint8Array::new(&buf).to_vec(),
         });
     }
+    for f in &mut out {
+        crate::native::sniff::fix_type(f);
+        // A picture pasted with no file behind it gets a readable name.
+        if f.mime.starts_with("image/") && crate::native::sniff::is_unnamed(&f.name) {
+            f.name = crate::native::sniff::pasted_name(&f.mime);
+        }
+    }
     out
 }
 
 /// Sends a message with its attachments: images inline, uploaded files and fork context as
 /// `attachments[]`. Also the held-message send in `session_state`.
 pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(), String> {
-    let client = crate::state::get()
-        .conn
-        .client()
-        .ok_or("Not connected to a host")?;
+    let app = crate::state::get();
+    let client = app.conn.client().ok_or("Not connected to a host")?;
+    // A send while a turn runs steers it unless the user chose Interrupt. Interrupting cancels the
+    // turn and every background subagent it started; the daemon has no queue mode, so Queue steers.
+    let busy = match app.prefs.get_untracked::<String>("busyEnter").as_str() {
+        "interrupt" => "interrupt",
+        _ => "steer",
+    };
     let images: Vec<Value> = atts
         .iter()
         .filter_map(|a| match &a.kind {
@@ -317,6 +343,7 @@ pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(),
                 message_id: Some(message_id),
                 images: (!images.is_empty()).then_some(Value::Array(images)),
                 attachments: (!files.is_empty()).then_some(Value::Array(files)),
+                active_turn_behavior: Some(busy.into()),
                 ..Default::default()
             },
         )
@@ -412,6 +439,9 @@ pub fn Composer(
         );
     }
     let text = RwSignal::new(draft.text);
+    // Client plugins' ctx.composer.insertText writes into the latest composer (#184).
+    crate::plugins::runtime::register_composer(text);
+    on_cleanup(move || crate::plugins::runtime::unregister_composer(text));
     let atts = RwSignal::new(draft.atts);
     let stash = RwSignal::new(draft.stash);
     let sending = RwSignal::new(false);
@@ -720,6 +750,11 @@ pub fn Composer(
             toggle_stash();
             return;
         }
+        if k == "Tab" && ev.shift_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.alt_key() {
+            ev.prevent_default();
+            crate::state::modes::cycle_agent(&id.get_value());
+            return;
+        }
         let m = matches.get_untracked();
         if slash_query.get_untracked().is_some() && !m.is_empty() {
             match k.as_str() {
@@ -747,14 +782,18 @@ pub fn Composer(
             slash_closed.set(true);
             return;
         }
-        if k == "Enter" && !ev.shift_key() && !ev.is_composing() {
+        // On touch screens Enter is a new line and the button sends, as in ui-next.
+        if enter_sends(&ev) {
             ev.prevent_default();
             submit(false);
         }
     };
     let on_paste = move |ev: leptos::ev::ClipboardEvent| {
-        let files = transfer_files(ev.as_ref(), "clipboardData");
-        if agentless || files.is_empty() || !online.get_untracked() {
+        if agentless || !online.get_untracked() {
+            return;
+        }
+        let files = paste_pictures(&ev);
+        if files.is_empty() {
             return;
         }
         ev.prevent_default();
@@ -875,10 +914,36 @@ pub fn Composer(
                                     _ => None,
                                 };
                                 let up = progress.is_some();
+                                // Image chips show a thumbnail that opens a preview (ui-next ddc8b770).
+                                let uri = match &a.kind {
+                                    AttKind::Image { mime, data } => Some(format!("data:{mime};base64,{data}")),
+                                    _ => None,
+                                };
+                                let head = match uri {
+                                    Some(uri) => {
+                                        let name = a.name.clone();
+                                        let src = uri.clone();
+                                        view! {
+                                            <button
+                                                class="att-preview"
+                                                aria-label=format!("Preview {name}")
+                                                on:click=move |_| super::lightbox::open(src.clone(), name.clone())
+                                            >
+                                                <img class="att-thumb" src=uri alt="" />
+                                                <span class="att-name t-mono">{a.name.clone()}</span>
+                                            </button>
+                                        }
+                                        .into_any()
+                                    }
+                                    None => view! {
+                                        <Icon ico=ico size=12.0 />
+                                        <span class="att-name t-mono">{a.name.clone()}</span>
+                                    }
+                                    .into_any(),
+                                };
                                 view! {
                                     <span class="att-chip m-enter" class:uploading=up>
-                                        <Icon ico=ico size=12.0 />
-                                        <span class="att-name t-mono">{a.name}</span>
+                                        {head}
                                         {progress.map(|p| view! {
                                             <span class="att-up t-label">
                                                 {move || format!("{}% of {}", (p.get() * 100.0).floor() as u32, format_bytes(size))}
@@ -956,11 +1021,13 @@ pub fn Composer(
                             <ProviderChip session=session rows=rows compact=compact />
                             <AgentControls session=session />
                             <AccountChip session=session />
-                            <ContextMeter session=session />
+                            <super::usage_slot::UsageSlot session=session host=super::usage_slot::UsageHost::Composer />
                         }
                         .into_any()
                     }}
                     <span class="spacer"></span>
+                    <PluginComposerActions session=session />
+                    <super::dictation::Dictation text=text />
                     <button
                         class="icon-btn composer-expand"
                         aria-label=move || if expanded() { "Shrink the message box" } else { "Expand the message box" }
@@ -1027,6 +1094,55 @@ pub fn Composer(
     }
 }
 
+/// Plugin composer buttons (`contributes.composerActions`, #187): each calls its plugin RPC
+/// with `{ agentId, cwd }` (null when the composer has no agent, e.g. Home).
+#[component]
+fn PluginComposerActions(session: Memo<Option<Session>>) -> impl IntoView {
+    use crate::state::plugin_contrib as pc;
+    move || {
+        pc::store()
+            .get()
+            .composer_actions
+            .into_iter()
+            .map(|c| {
+                let title = format!("{} ({})", c.title, c.plugin_id);
+                let label = c.title.clone();
+                view! {
+                    <button
+                        class="chip-btn composer-plugin-action"
+                        title=title
+                        aria-label=c.title.clone()
+                        on:click=move |_| {
+                            let s = session.get_untracked();
+                            let p = pc::params(
+                                s.as_ref().map(|s| s.agent.id.as_str()),
+                                s.as_ref().map(|s| s.agent.cwd.as_str()),
+                            );
+                            pc::invoke(&c, p)
+                        }
+                    >
+                        <Icon ico=Ico::Puzzle size=12.0 />
+                        <span class="chip-t">{label}</span>
+                    </button>
+                }
+            })
+            .collect_view()
+    }
+}
+
+/// A touch-first device, whose on-screen keyboard's Enter means a new line.
+/// The chat composer's send key: Enter sends, Shift+Enter is a new line, never while an IME
+/// is composing, and on touch screens Enter is always a new line (the button sends).
+pub(crate) fn enter_sends(ev: &web_sys::KeyboardEvent) -> bool {
+    ev.key() == "Enter" && !ev.shift_key() && !ev.is_composing() && !touch_keyboard()
+}
+
+fn touch_keyboard() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
 fn opt_str(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_owned)
 }
@@ -1082,6 +1198,28 @@ fn info_toast(title: &str, detail: String) {
         .push(crate::shell::toast::Toast::new(ToastKind::Info, title.to_owned()).detail(detail));
 }
 
+/// Applies a thinking level to the session `id`, telling the user what the provider made of it.
+fn set_thinking(id: String) -> Callback<String> {
+    Callback::new(move |v: String| {
+        let Some(c) = client_or_toast() else { return };
+        let id = id.clone();
+        spawn_local(async move {
+            match c.set_agent_thinking_option(&id, Some(&v)).await {
+                Ok(notice) => {
+                    if let Some(m) = notice
+                        .as_ref()
+                        .and_then(|n| n.get("message"))
+                        .and_then(Value::as_str)
+                    {
+                        info_toast("Thinking level", m.to_owned());
+                    }
+                }
+                Err(e) => toast_err("Could not change thinking level", e),
+            }
+        });
+    })
+}
+
 /// Model, thinking and mode pickers for the live session, fed by the host's provider snapshot.
 #[component]
 fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
@@ -1130,13 +1268,27 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
             options.insert(0, SelectOption::new(shown.clone(), shown.clone()));
         }
         let id = a.id.clone();
+        let group = crate::state::config::provider_label(&a.provider);
+        // "Extended thinking": the same setting as the Thinking chip, when the model's levels
+        // include an off to switch with.
+        let def = model_def(&defs, model.get().as_deref());
+        let thinking = def.and_then(|d| {
+            let levels = options_of(d.get("thinkingOptions")?.as_array()?);
+            let current = thinking_id(&a.raw, Some(d)).unwrap_or_default();
+            ThinkingSwitch::new(
+                &levels,
+                opt_str(d, "defaultThinkingOptionId").as_deref(),
+                Signal::stored(current),
+                set_thinking(id.clone()),
+            )
+        });
         Some(view! {
-            <Select
-                options=options
+            <ModelPicker
+                groups=vec![(group, options)]
                 value=shown
                 placeholder="default model"
                 chip=true
-                mono=true
+                thinking=thinking
                 on_change=Callback::new(move |v: String| {
                     let Some(c) = client_or_toast() else { return };
                     let id = id.clone();
@@ -1165,24 +1317,7 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
                 value=current
                 placeholder="thinking"
                 chip=true
-                on_change=Callback::new(move |v: String| {
-                    let Some(c) = client_or_toast() else { return };
-                    let id = id.clone();
-                    spawn_local(async move {
-                        match c.set_agent_thinking_option(&id, Some(&v)).await {
-                            Ok(notice) => {
-                                if let Some(m) = notice
-                                    .as_ref()
-                                    .and_then(|n| n.get("message"))
-                                    .and_then(Value::as_str)
-                                {
-                                    info_toast("Thinking level", m.to_owned());
-                                }
-                            }
-                            Err(e) => toast_err("Could not change thinking level", e),
-                        }
-                    });
-                })
+                on_change=set_thinking(id)
             />
         })
     };
@@ -1194,9 +1329,17 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
         }
         let current = opt_str(&a.raw, "currentModeId").unwrap_or_default();
         let id = a.id.clone();
+        let prefs = crate::state::get().prefs;
+        let wt = crate::state::modes::in_worktree(&a.cwd);
+        let options: Vec<SelectOption> = options_of(&modes)
+            .into_iter()
+            .filter(|o| {
+                o.value == current || crate::state::modes::allowed(prefs, &o.value, &o.label, wt)
+            })
+            .collect();
         Some(view! {
             <Select
-                options=options_of(&modes)
+                options=options
                 value=current
                 chip=true
                 on_change=Callback::new(move |v: String| {
@@ -1217,69 +1360,6 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
             {thinking_chip}
             {mode_chip}
         </span>
-    }
-}
-
-/// "12K" from a thousand tokens up.
-pub fn ktok(n: f64) -> String {
-    if n >= 1000.0 {
-        format!("{}K", (n / 1000.0).round())
-    } else {
-        format!("{}", n.round())
-    }
-}
-
-const RING: f64 = 14.0;
-const RING_STROKE: f64 = 2.0;
-
-/// Context window fill for the last turn: a ring plus percentage, token counts on hover.
-#[component]
-fn ContextMeter(session: Memo<Option<Session>>) -> impl IntoView {
-    let usage = Memo::new(move |_| {
-        let s = session.get()?;
-        let u = s.agent.raw.get("lastUsage")?;
-        let used = u.get("contextWindowUsedTokens")?.as_f64()?;
-        let max = u.get("contextWindowMaxTokens")?.as_f64()?;
-        (max > 0.0).then_some((used, max))
-    });
-    move || {
-        usage.get().map(|(used, max)| {
-            let p = (used / max * 100.0).clamp(0.0, 100.0);
-            let tone = if p >= 90.0 {
-                "var(--coral)"
-            } else if p >= 70.0 {
-                "var(--amber)"
-            } else {
-                "var(--cyan)"
-            };
-            let r = (RING - RING_STROKE) / 2.0;
-            let circ = 2.0 * std::f64::consts::PI * r;
-            let c = RING / 2.0;
-            let label = format!("Context {p:.0}% · {} of {} tokens", ktok(used), ktok(max));
-            view! {
-                <span class="ctx-meter" title=label.clone() aria-label=label>
-                    <svg width=RING height=RING viewBox=format!("0 0 {RING} {RING}")>
-                        <circle cx=c cy=c r=r fill="none" stroke="var(--line2)" stroke-width=RING_STROKE />
-                        <circle
-                            class="ctx-arc"
-                            cx=c
-                            cy=c
-                            r=r
-                            fill="none"
-                            stroke=tone
-                            stroke-width=RING_STROKE
-                            stroke-linecap="round"
-                            stroke-dasharray=circ
-                            stroke-dashoffset=circ * (1.0 - p / 100.0)
-                            transform=format!("rotate(-90 {c} {c})")
-                        />
-                    </svg>
-                    <span class="t-mono ctx-pct" style=(p >= 70.0).then(|| format!("color:{tone}"))>
-                        {format!("{p:.0}%")}
-                    </span>
-                </span>
-            }
-        })
     }
 }
 
@@ -1365,11 +1445,5 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(12 * 1024 * 1024), "12 MB");
-    }
-
-    #[test]
-    fn token_counts() {
-        assert_eq!(ktok(950.0), "950");
-        assert_eq!(ktok(12_400.0), "12K");
     }
 }

@@ -82,6 +82,7 @@ pub fn HostOverview() -> impl IntoView {
             })}
         </Section>
         <WebClient />
+        <super::service::BackgroundService />
         <Section title="Danger zone">
             <Row label="Remove host" hint=Signal::derive(move || format!("Forget {} on this device. The daemon keeps running", name.get()))>
                 <Confirm
@@ -167,7 +168,18 @@ const ROLES: &[(&str, &str)] = &[
     ("operator", "Operator"),
     ("viewer", "Viewer"),
 ];
-const INVITE_ROLES: &[(&str, &str)] = &[("operator", "Operator"), ("viewer", "Viewer")];
+const INVITE_ROLES: &[(&str, &str)] = &[
+    ("operator", "Operator"),
+    ("viewer", "Viewer"),
+    ("owner", "Owner"),
+];
+/// Roles an owner can grant when approving a pairing request (the daemon's `DEVICE_ROLES`).
+/// The default is operator; owner is only accepted from an owner caller.
+pub const APPROVE_ROLES: &[(&str, &str)] = &[
+    ("viewer", "Viewer"),
+    ("operator", "Operator"),
+    ("owner", "Owner"),
+];
 
 pub fn device_icon(name: &str) -> Ico {
     let n = name.to_lowercase();
@@ -207,6 +219,83 @@ pub fn seen_text(d: &Value) -> String {
         Some(via) => format!("{seen} · {via}"),
         None => seen,
     }
+}
+
+/// What the UI must do before changing a device's role or revoking it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Guard {
+    Ok,
+    /// Allowed, but ask first with this message.
+    Confirm(String),
+    /// Refused client-side with this reason (the daemon refuses it too).
+    Blocked(String),
+}
+
+const LAST_OWNER: &str = "This is the last owner device. Promote another device to owner first.";
+
+fn is(d: &Value, key: &str) -> bool {
+    d.get(key) == Some(&Value::Bool(true))
+}
+
+pub fn owner_count(devices: &[Value]) -> usize {
+    devices
+        .iter()
+        .filter(|d| d.get("role").and_then(Value::as_str) == Some("owner"))
+        .count()
+}
+
+/// Guard for setting `device`'s role to `to`.
+pub fn role_guard(devices: &[Value], device: &Value, to: &str) -> Guard {
+    let from = device.get("role").and_then(Value::as_str).unwrap_or("");
+    if from == to {
+        return Guard::Ok;
+    }
+    if from == "owner" && owner_count(devices) <= 1 {
+        return Guard::Blocked(LAST_OWNER.to_owned());
+    }
+    if is(device, "current") {
+        return Guard::Confirm(format!(
+            "Make this app {} {to}? It loses owner access and can't undo this itself.",
+            an(to)
+        ));
+    }
+    if to == "owner" {
+        return Guard::Confirm(format!(
+            "Make {} an owner? Owners can pair devices and change security.",
+            s(device, "name")
+        ));
+    }
+    Guard::Ok
+}
+
+/// Guard for revoking `device`.
+pub fn revoke_guard(devices: &[Value], device: &Value) -> Guard {
+    if device.get("role").and_then(Value::as_str) == Some("owner") && owner_count(devices) <= 1 {
+        return Guard::Blocked(LAST_OWNER.to_owned());
+    }
+    if is(device, "current") {
+        return Guard::Confirm(
+            "Revoke this app? It disconnects now and must pair again.".to_owned(),
+        );
+    }
+    Guard::Confirm(format!(
+        "Revoke {}? Its connections close now.",
+        s(device, "name")
+    ))
+}
+
+/// Connected devices first (this app on top), then most recently seen.
+pub fn sort_devices(list: &mut [Value]) {
+    let seen = |d: &Value| {
+        d.get("lastSeenAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    list.sort_by(|a, b| {
+        let key = |d: &Value| (is(d, "connected"), is(d, "current"));
+        key(b).cmp(&key(a)).then_with(|| seen(b).cmp(&seen(a)))
+    });
 }
 
 fn an(word: &str) -> &'static str {
@@ -271,7 +360,21 @@ pub fn DevicesAccess() -> impl IntoView {
                         {if list.is_empty() {
                             view! { <Block><span class="set-row-hint">"No devices registered yet."</span></Block> }.into_any()
                         } else {
-                            list.into_iter().map(|d| view! { <DeviceRow device=d on_change=Callback::new(move |_| devices.reload()) /> }).collect_view().into_any()
+                            let mut sorted = list.clone();
+                            sort_devices(&mut sorted);
+                            let all = StoredValue::new(list.clone());
+                            let (now, rest): (Vec<_>, Vec<_>) = sorted.into_iter().partition(|d| is(d, "connected"));
+                            let row = move |d: Value| view! { <DeviceRow device=d all=all on_change=Callback::new(move |_| devices.reload()) /> };
+                            view! {
+                                {(!now.is_empty()).then(|| view! {
+                                    <div class="set-sub t-label">{format!("Connected now · {}", now.len())}</div>
+                                    {now.into_iter().map(row).collect_view()}
+                                })}
+                                {(!rest.is_empty()).then(|| view! {
+                                    <div class="set-sub t-label">"Not connected"</div>
+                                    {rest.into_iter().map(row).collect_view()}
+                                })}
+                            }.into_any()
                         }}
                     }
                 }}
@@ -319,51 +422,94 @@ pub fn PairBar() -> impl IntoView {
         </Banner>
         <ErrorLine text=Signal::derive(move || act.error.get().map(|e| pairing_error_text(&e, config::caller_role().as_deref()))) />
         {move || code.get().filter(|c| c.get("code").and_then(Value::as_str).is_some()).map(|c| view! {
-            <PairingCode code=c on_done=Callback::new(move |_| code.set(None)) />
+            <PairingCode code=c on_done=Callback::new(move |_| code.set(None)) on_regenerate=create />
         })}
     }
 }
 
-/// A minted pairing code with its links.
-#[component]
-pub fn PairingCode(code: Value, on_done: Callback<()>) -> impl IntoView {
-    let raw = s(&code, "code").replace('-', "");
-    let shown = if raw.len() > 4 {
+/// `ABCD1234` → `ABCD-1234`.
+pub fn format_code(code: &str) -> String {
+    let raw = code.replace('-', "");
+    if raw.len() > 4 && raw.is_char_boundary(4) {
         format!("{}-{}", &raw[..4], &raw[4..])
     } else {
         raw
-    };
+    }
+}
+
+/// The warning shown for a code that grants owner.
+pub fn owner_code_warning(role: &str) -> Option<&'static str> {
+    (role == "owner").then_some(
+        "This code makes the new device an owner: it can pair others, change security and revoke this app. Share it only with your own devices.",
+    )
+}
+
+/// A minted pairing code: QR, code, expiry countdown, fingerprint, links and a new code.
+#[component]
+pub fn PairingCode(
+    code: Value,
+    on_done: Callback<()>,
+    #[prop(optional)] on_regenerate: Option<Callback<()>>,
+) -> impl IntoView {
+    use crate::views::panels::hosts::pair::{use_countdown, Qr};
+    let shown = format_code(&s(&code, "code"));
     let role = code
         .get("role")
         .and_then(Value::as_str)
         .unwrap_or("operator")
         .to_owned();
-    let expires = code
+    let expires_at = code
         .get("expiresAt")
         .and_then(Value::as_str)
-        .map(|t| {
-            let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(t));
-            format!(
-                " · expires {}",
-                String::from(d.to_locale_string("default", &wasm_bindgen::JsValue::UNDEFINED))
-            )
-        })
-        .unwrap_or_default();
+        .map(str::to_owned);
+    let left = use_countdown(Signal::derive(move || expires_at.clone()));
+    let expired = Signal::derive(move || left.get().as_deref() == Some("expired"));
+    let fp = code
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .filter(|f| !f.is_empty())
+        .map(|f| crate::state::pairing::short_fingerprint(Some(f), 4));
     let endpoints = code
         .get("endpoints")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let link = endpoints
+        .first()
+        .map(|e| s(e, "deepLink"))
+        .unwrap_or_default();
+    let warn = owner_code_warning(&role);
     view! {
         <Section title="Pairing code">
             <Block>
-                <span class="pair-code t-mono">{shown}</span>
-                <span class="set-row-hint">{format!("Enter it on the new device, or open the link there. Grants {role}{expires}.")}</span>
+                <div class="pair-card" class:expired=expired>
+                    {(!link.is_empty()).then(|| view! { <Qr value=link.clone() size=152.0 /> })}
+                    <div class="pair-card-text">
+                        <span class="pair-code t-mono">{shown}</span>
+                        <span class="set-row-hint">{format!("Scan it, open the link, or enter the code on the new device. Grants {role}.")}</span>
+                        <span class="set-row-hint">
+                            {move || match left.get() {
+                                Some(t) if t == "expired" => "Expired. Make a new code.".to_owned(),
+                                Some(t) => format!("Expires {t}"),
+                                None => String::new(),
+                            }}
+                        </span>
+                        {fp.map(|f| view! {
+                            <span class="set-row-hint">"Host fingerprint " <span class="t-mono cyan2">{f}</span></span>
+                        })}
+                    </div>
+                </div>
             </Block>
+            {warn.map(|w| view! { <Block><span class="set-err">{w}</span></Block> })}
             {endpoints.into_iter().map(|e| view! {
                 <Item title=format!("{}:{}", s(&e, "host"), e.get("port").map(|p| p.to_string()).unwrap_or_default()) sub=s(&e, "deepLink") mono=true />
             }).collect_view()}
-            <Block><Acts><Button label="Done" on_press=on_done /></Acts></Block>
+            <Block>
+                <Acts>
+                    {on_regenerate.map(|r| view! { <Button label="New code" on_press=r /> })}
+                    <Button label="Done" on_press=on_done />
+                </Acts>
+            </Block>
         </Section>
     }
 }
@@ -398,7 +544,7 @@ fn PendingRow(req: Value, on_done: Callback<()>) -> impl IntoView {
     );
     view! {
         <Item ico=Ico::ShieldAlert title=s(&req, "deviceName") sub=sub>
-            <Seg options=opts(INVITE_ROLES) value=role on_change=Callback::new(move |v| role.set(v)) />
+            <Seg options=opts(APPROVE_ROLES) value=role on_change=Callback::new(move |v| role.set(v)) />
             <Button label="Deny" disabled=Signal::derive(move || act.busy()) on_press=Callback::new(move |_| decide("deny")) />
             <Button
                 kind=ButtonKind::Primary
@@ -411,19 +557,32 @@ fn PendingRow(req: Value, on_done: Callback<()>) -> impl IntoView {
     }
 }
 
+#[derive(Clone, PartialEq)]
+enum Pending {
+    Role(String),
+    Revoke,
+}
+
 #[component]
-fn DeviceRow(device: Value, on_change: Callback<()>) -> impl IntoView {
+fn DeviceRow(
+    device: Value,
+    all: StoredValue<Vec<Value>>,
+    on_change: Callback<()>,
+) -> impl IntoView {
     let act = Action::new();
-    let current = device.get("current") == Some(&Value::Bool(true));
+    let current = is(&device, "current");
     let owner = config::caller_role().is_none_or(|r| r == "owner");
-    let can_roles =
-        config::feature_untracked("deviceRoleManagement") == Some(true) && owner && !current;
+    let can_roles = config::feature_untracked("deviceRoleManagement") == Some(true) && owner;
     let name = RwSignal::new(None::<String>);
     let draft = RwSignal::new(String::new());
     let id = StoredValue::new(s(&device, "id"));
     let dname = s(&device, "name");
     let role = s(&device, "role");
+    let sel = RwSignal::new(role.clone());
+    let ask = RwSignal::new(None::<(String, Pending)>);
+    let blocked = RwSignal::new(None::<String>);
     let seen = seen_text(&device);
+    let dev = StoredValue::new(device);
     let run = move |key: &'static str, req: &'static str, fields: Value| {
         act.run(
             key,
@@ -434,6 +593,39 @@ fn DeviceRow(device: Value, on_change: Callback<()>) -> impl IntoView {
             },
         );
     };
+    let apply = move |p: Pending| match p {
+        Pending::Role(r) => run(
+            "role",
+            "auth.device.set_role.request",
+            json!({ "credentialId": id.get_value(), "role": r }),
+        ),
+        Pending::Revoke => run(
+            "revoke",
+            "auth.device.revoke.request",
+            json!({ "deviceId": id.get_value() }),
+        ),
+    };
+    let check = move |p: Pending| {
+        blocked.set(None);
+        let g = all.with_value(|list| {
+            dev.with_value(|d| match &p {
+                Pending::Role(r) => role_guard(list, d, r),
+                Pending::Revoke => revoke_guard(list, d),
+            })
+        });
+        match g {
+            Guard::Ok => apply(p),
+            Guard::Confirm(msg) => ask.set(Some((msg, p))),
+            Guard::Blocked(why) => {
+                sel.set(dev.with_value(|d| s(d, "role")));
+                blocked.set(Some(why));
+            }
+        }
+    };
+    let cancel = Callback::new(move |_| {
+        sel.set(dev.with_value(|d| s(d, "role")));
+        ask.set(None);
+    });
     let save = Callback::new(move |_| {
         let n = draft.get_untracked().trim().to_owned();
         if !n.is_empty() {
@@ -445,9 +637,36 @@ fn DeviceRow(device: Value, on_change: Callback<()>) -> impl IntoView {
         }
     });
     let dname2 = dname.clone();
+    let sub = Signal::derive(move || {
+        act.error
+            .get()
+            .or_else(|| ask.get().map(|(m, _)| m))
+            .or_else(|| blocked.get())
+            .unwrap_or_else(|| seen.clone())
+    });
     view! {
-        <Item ico=device_icon(&dname) title=dname.clone() sub=Signal::derive(move || act.error.get().unwrap_or_else(|| seen.clone()))>
-            {move || if name.get().is_some() {
+        <Item ico=device_icon(&dname) title=dname.clone() sub=sub>
+            {move || if let Some((_, p)) = ask.get() {
+                let danger = p == Pending::Revoke || matches!(&p, Pending::Role(_) if current);
+                let label = match &p {
+                    Pending::Revoke if current => "Revoke this app".to_owned(),
+                    Pending::Revoke => "Revoke access".to_owned(),
+                    Pending::Role(r) => format!("Make {r}"),
+                };
+                view! {
+                    <span class="set-acts m-enter">
+                        <Button label="Cancel" on_press=cancel />
+                        <Button
+                            kind=if danger { ButtonKind::Danger } else { ButtonKind::Primary }
+                            label=label
+                            on_press=Callback::new(move |_| {
+                                ask.set(None);
+                                apply(p.clone());
+                            })
+                        />
+                    </span>
+                }.into_any()
+            } else if name.get().is_some() {
                 view! {
                     <Input value=draft autofocus=true on_enter=save />
                     <Button label="Cancel" on_press=Callback::new(move |_| name.set(None)) />
@@ -460,22 +679,22 @@ fn DeviceRow(device: Value, on_change: Callback<()>) -> impl IntoView {
                         view! {
                             <Select
                                 options=ROLES.iter().map(|(v, l)| SelectOption::new(*v, *l)).collect()
-                                value=role.clone()
-                                on_change=Callback::new(move |r: String| run("role", "auth.device.set_role.request", json!({ "credentialId": id.get_value(), "role": r })))
+                                value=sel
+                                on_change=Callback::new(move |r: String| {
+                                    sel.set(r.clone());
+                                    check(Pending::Role(r));
+                                })
                             />
                         }.into_any()
                     } else {
                         view! { <span class="t-mono">{role.clone()}</span> }.into_any()
                     }}
-                    <Button label="Rename" on_press=Callback::new(move |_| { draft.set(dn.clone()); name.set(Some(String::new())); }) />
-                    {(!current).then(|| view! {
-                        <Confirm
-                            label="Revoke…"
-                            confirm="Revoke access"
-                            pending=Signal::derive(move || act.pending.get() == Some("revoke"))
-                            on_confirm=Callback::new(move |_| run("revoke", "auth.device.revoke.request", json!({ "deviceId": id.get_value() })))
-                        />
-                    })}
+                    <Button label="Nickname" on_press=Callback::new(move |_| { draft.set(dn.clone()); name.set(Some(String::new())); }) />
+                    <Button
+                        label=Signal::derive(move || if act.pending.get() == Some("revoke") { "Working…".to_owned() } else { "Revoke…".to_owned() })
+                        disabled=Signal::derive(move || act.busy())
+                        on_press=Callback::new(move |_| check(Pending::Revoke))
+                    />
                 }.into_any()
             }}
         </Item>
@@ -487,18 +706,27 @@ fn DeviceRow(device: Value, on_change: Callback<()>) -> impl IntoView {
 #[component]
 pub fn Automation() -> impl IntoView {
     let cfg = config::get();
+    let app = crate::state::get();
     move || {
         if cfg.config.with(Option::is_none) {
             return view! { <span class="t-label">"loading…"</span> }.into_any();
         }
         let resume = cfg.flag("/autoResumeOnUsageLimit");
-        let choose = cfg
-            .at("/metadataGeneration/providers")
-            .and_then(|v| v.as_array().map(|a| !a.is_empty()))
-            .unwrap_or(false);
         view! {
             <Section title="Sessions">
-                <Row label="Archive sessions when their PR merges" hint="The worktree is kept; the session leaves the list.">
+                <Row label="Offer to remove merged workspaces" hint="When a workspace's PR merges and everything is pushed, a toast offers Remove or Keep. Set on this device.">
+                    <Toggle
+                        value=Signal::derive(move || app.prefs.flag("offerRemoveAfterMerge"))
+                        on_change=Callback::new(move |v: bool| app.prefs.set("offerRemoveAfterMerge", v))
+                    />
+                </Row>
+                <Row label="Clean up when archiving" hint="Saves the chat as a text file, packs the session into the archive and removes the checkout. Work that isn't pushed is never removed; unarchive checks the branch out again.">
+                    <Toggle
+                        value=Signal::derive(move || cfg.flag("/archiveCleanup").unwrap_or(true))
+                        on_change=Callback::new(move |v: bool| cfg.patch(json!({ "archiveCleanup": v })))
+                    />
+                </Row>
+                <Row label="Archive sessions when their PR merges" hint="The session leaves the list.">
                     <Toggle
                         value=Signal::derive(move || cfg.flag("/autoArchiveAfterMerge").unwrap_or(false))
                         on_change=Callback::new(move |v: bool| cfg.patch(json!({ "autoArchiveAfterMerge": v })))
@@ -513,12 +741,152 @@ pub fn Automation() -> impl IntoView {
                 </Row>
             </Section>
             <Section title="Generated names, commits and PR text">
-                <Row label="Model" hint="Which provider writes titles, branch names and commit messages.">
-                    <Value text=if choose { "Chosen per provider" } else { "Automatic" } />
+                <Row label="Model" hint="Writes titles, branch names and commit messages. Falls back to the automatic choice when unavailable.">
+                    <GenerationModel />
                 </Row>
             </Section>
         }
         .into_any()
+    }
+}
+
+/// Option value for "let the daemon choose" (no configured `metadataGeneration.providers`).
+pub const AUTO_MODEL: &str = "";
+const SEP: char = '\u{1f}';
+
+/// Picker options from a providers snapshot: Automatic, then every enabled+ready provider/model.
+pub fn generation_options(snapshot: &Value) -> Vec<SelectOption> {
+    let mut out = vec![SelectOption {
+        value: AUTO_MODEL.into(),
+        label: "Automatic".into(),
+        hint: Some("A small, fast model from whichever provider is ready".into()),
+    }];
+    for e in snapshot["entries"].as_array().into_iter().flatten() {
+        if e["enabled"] != Value::Bool(true) || e["status"] != "ready" {
+            continue;
+        }
+        let Some(provider) = e["provider"].as_str() else {
+            continue;
+        };
+        let pname = e["label"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::state::sessions::provider_label(provider));
+        for m in e["models"].as_array().into_iter().flatten() {
+            let Some(id) = m["id"].as_str() else { continue };
+            let label = m["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(id);
+            out.push(SelectOption {
+                value: format!("{provider}{SEP}{id}"),
+                label: format!("{pname} · {label}"),
+                hint: None,
+            });
+        }
+    }
+    out
+}
+
+/// The picker value for the configured `metadataGeneration.providers` (first entry wins).
+pub fn generation_value(providers: Option<&Value>) -> String {
+    providers
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|p| {
+            let provider = p["provider"].as_str()?;
+            Some(match p["model"].as_str() {
+                Some(m) => format!("{provider}{SEP}{m}"),
+                None => provider.to_owned(),
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// The config patch for a picked value.
+pub fn generation_patch(value: &str) -> Value {
+    let providers = match value.split_once(SEP) {
+        _ if value.is_empty() => json!([]),
+        Some((p, m)) => json!([{ "provider": p, "model": m }]),
+        None => json!([{ "provider": value }]),
+    };
+    json!({ "metadataGeneration": { "providers": providers } })
+}
+
+#[component]
+fn GenerationModel() -> impl IntoView {
+    let cfg = config::get();
+    let snap = config::use_rpc(
+        |c: DaemonClient| async move {
+            let s = c
+                .get_providers_snapshot(None, None)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(&s).map_err(|e| e.to_string())
+        },
+        Signal::derive(|| true),
+        None,
+    );
+    let value =
+        Signal::derive(move || generation_value(cfg.at("/metadataGeneration/providers").as_ref()));
+    move || {
+        let mut options = snap
+            .data
+            .get()
+            .map(|s| generation_options(&s))
+            .unwrap_or_else(|| generation_options(&Value::Null));
+        // Keep a configured model visible even if its provider is not ready right now.
+        let v = value.get();
+        if !options.iter().any(|o| o.value == v) {
+            options.push(SelectOption {
+                value: v.clone(),
+                label: v.replace(SEP, " · "),
+                hint: Some("Not available now; the automatic choice is used".into()),
+            });
+        }
+        view! {
+            <Select
+                options=options
+                value=value
+                searchable=true
+                on_change=Callback::new(move |v: String| cfg.patch(generation_patch(&v)))
+            />
+        }
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    #[test]
+    fn options_list_ready_models_after_automatic() {
+        let snap = json!({ "entries": [
+            { "provider": "claude", "enabled": true, "status": "ready", "label": "Claude",
+              "models": [{ "id": "haiku", "label": "Haiku" }, { "id": "opus", "label": "" }] },
+            { "provider": "codex", "enabled": false, "status": "ready", "models": [{ "id": "x" }] },
+            { "provider": "gemini", "enabled": true, "status": "error", "models": [{ "id": "y" }] },
+        ]});
+        let o = generation_options(&snap);
+        let labels: Vec<_> = o.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Automatic", "Claude · Haiku", "Claude · opus"]);
+        assert_eq!(o[1].value, format!("claude{SEP}haiku"));
+    }
+
+    #[test]
+    fn value_and_patch_round_trip() {
+        assert_eq!(generation_value(None), AUTO_MODEL);
+        assert_eq!(generation_value(Some(&json!([]))), AUTO_MODEL);
+        let v = generation_value(Some(&json!([{ "provider": "claude", "model": "haiku" }])));
+        assert_eq!(
+            generation_patch(&v),
+            json!({ "metadataGeneration": { "providers": [{ "provider": "claude", "model": "haiku" }] } })
+        );
+        assert_eq!(
+            generation_patch(AUTO_MODEL),
+            json!({ "metadataGeneration": { "providers": [] } })
+        );
+        assert_eq!(
+            generation_patch("codex"),
+            json!({ "metadataGeneration": { "providers": [{ "provider": "codex" }] } })
+        );
     }
 }
 
@@ -573,16 +941,7 @@ pub fn DaemonUpdates() -> impl IntoView {
             <Block>{move || view! { <HostUpdate version=version.get() /> }}</Block>
         </Section>
         <ErrorLine text=Signal::derive(move || status.error.get().or_else(|| update.error.get())) />
-        {move || update.data.get().and_then(|u| u.get("run").filter(|r| !r.is_null()).cloned()).map(|r| view! {
-            <Section title="Updating">
-                <Row
-                    label=format!("{} → {}", r.get("from").and_then(Value::as_str).unwrap_or("?"), s(&r, "to"))
-                    hint=r.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| s(&r, "phase"))
-                >
-                    <Value text=s(&r, "phase") />
-                </Row>
-            </Section>
-        })}
+        <super::updates::RunProgress run=Signal::derive(move || update.data.get().and_then(|u| u.get("run").filter(|r| !r.is_null()).cloned())) />
         <Section title="Updates">
             {move || match auto.get() {
                 None => view! { <Row label="Automatic updates" hint="Configuration unavailable" /> }.into_any(),
@@ -1054,4 +1413,71 @@ async fn fetch_releases() -> Result<Vec<Release>, String> {
 async fn fetch_releases() -> Result<Vec<Release>, String> {
     let _ = RELEASE_REPO;
     Err("not available off the web".to_owned())
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    fn dev(id: &str, role: &str, current: bool, connected: bool, seen: Option<&str>) -> Value {
+        json!({ "id": id, "name": id, "role": role, "current": current, "connected": connected, "lastSeenAt": seen })
+    }
+
+    #[test]
+    fn last_owner_cannot_be_demoted_or_revoked() {
+        let me = dev("me", "owner", true, true, None);
+        let other = dev("pixel", "operator", false, false, None);
+        let list = vec![me.clone(), other.clone()];
+        assert!(matches!(
+            role_guard(&list, &me, "viewer"),
+            Guard::Blocked(_)
+        ));
+        assert!(matches!(revoke_guard(&list, &me), Guard::Blocked(_)));
+        assert_eq!(role_guard(&list, &me, "owner"), Guard::Ok);
+        assert_eq!(role_guard(&list, &other, "viewer"), Guard::Ok);
+        assert!(matches!(
+            role_guard(&list, &other, "owner"),
+            Guard::Confirm(_)
+        ));
+        assert!(matches!(revoke_guard(&list, &other), Guard::Confirm(_)));
+    }
+
+    #[test]
+    fn self_demote_and_revoke_ask_first() {
+        let me = dev("me", "owner", true, true, None);
+        let laptop = dev("laptop", "owner", false, true, None);
+        let list = vec![me.clone(), laptop.clone()];
+        match role_guard(&list, &me, "operator") {
+            Guard::Confirm(m) => assert!(m.contains("this app an operator")),
+            g => panic!("{g:?}"),
+        }
+        match revoke_guard(&list, &me) {
+            Guard::Confirm(m) => assert!(m.contains("this app")),
+            g => panic!("{g:?}"),
+        }
+        assert_eq!(role_guard(&list, &laptop, "viewer"), Guard::Ok);
+    }
+
+    #[test]
+    fn connected_first_then_recent() {
+        let mut list = vec![
+            dev("old", "viewer", false, false, Some("2026-01-01T00:00:00Z")),
+            dev("new", "viewer", false, false, Some("2026-06-01T00:00:00Z")),
+            dev("live", "operator", false, true, None),
+            dev("me", "owner", true, true, None),
+            dev("never", "viewer", false, false, None),
+        ];
+        sort_devices(&mut list);
+        let ids: Vec<_> = list.iter().map(|d| s(d, "id")).collect();
+        assert_eq!(ids, ["me", "live", "new", "old", "never"]);
+    }
+
+    #[test]
+    fn codes_and_owner_warning() {
+        assert_eq!(format_code("ABCD1234"), "ABCD-1234");
+        assert_eq!(format_code("ABCD-1234"), "ABCD-1234");
+        assert_eq!(format_code("AB"), "AB");
+        assert!(owner_code_warning("owner").is_some());
+        assert!(owner_code_warning("operator").is_none());
+    }
 }

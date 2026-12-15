@@ -10,9 +10,15 @@ use super::storage;
 
 const KEY: &str = "frogg.next.prefs";
 const METER_DEFAULTS_V: u64 = 2;
+/// Bumped when reasoning started open by default (#145): drops the old saved `false`.
+const REASONING_DEFAULTS_V: u64 = 1;
+/// Providers with a per-provider reasoning override in Settings.
+pub const REASONING_PROVIDERS: &[&str] = &[
+    "claude", "codex", "gemini", "opencode", "copilot", "cursor", "amp",
+];
 
-fn ch(inbox: bool, desktop: bool, push: bool, spoken: bool, sound: bool) -> Value {
-    json!({ "inbox": inbox, "desktop": desktop, "push": push, "spoken": spoken, "sound": sound })
+fn ch(inbox: bool, desktop: bool, sound: bool) -> Value {
+    json!({ "inbox": inbox, "desktop": desktop, "sound": sound })
 }
 
 /// `PREF_DEFAULTS` from prefs.ts.
@@ -28,50 +34,41 @@ pub fn defaults() -> Map<String, Value> {
         "headingReveal": "stagger",
         "busyEnter": "steer",
         "toolCalls": "full",
-        "expandReasoning": false,
-        "chatOutline": true,
-        "subagents": "tab",
+        "expandReasoning": true,
+        "reasoningByProvider": {},
+        "senderInSolo": true,
         "serviceUrls": "ask",
         "prLinks": "tool",
-        "downloads": "ask",
         "hiddenFolders": false,
-        "vim": false,
-        "openFiles": "main",
-        "openDiffs": "main",
-        "externalEditor": "vscode",
+        "folderFavourites": null,
         "scrollback": 10000,
         "copyOnSelect": false,
-        "legacyRenderer": false,
         "keepDays": "30",
         "railBadge": "attention",
+        "offerRemoveAfterMerge": true,
+        "serviceHintDismissed": {},
         "deliver": {
-            "needsYou": ch(true, true, true, false, true),
-            "failed": ch(true, true, true, false, false),
-            "finished": ch(true, true, false, false, false),
-            "host": ch(true, true, false, false, false),
-            "updates": ch(true, false, false, false, false),
-            "plugins": ch(true, false, false, false, false),
-            "pairing": ch(true, true, true, false, true),
+            "needsYou": ch(true, true, true),
+            "failed": ch(true, true, false),
+            "finished": ch(true, true, false),
+            "host": ch(true, true, false),
+            "updates": ch(true, false, false),
+            "plugins": ch(true, false, false),
+            "pairing": ch(true, true, true),
         },
         "playSound": true,
+        "notifyEnabled": true,
+        "notifyFinished": true,
+        "notifyPermission": true,
+        "notifyError": true,
+        "notifyMuted": [],
         "quietFrom": "22:00",
         "quietTo": "07:30",
         "companion": true,
-        "replyLength": "brief",
-        "spokenUpdates": "both",
-        "acknowledge": false,
-        "audioMode": "call",
-        "voiceSpeed": 1.3,
-        "pause": "natural",
-        "bargeIn": "instant",
-        "animateVoice": true,
-        "showReplyText": true,
-        "codexVoice": false,
-        "autoplayAlerts": false,
-        "confirmReplies": true,
-        "defaultMode": "edits",
+        "dictation": true,
+        "defaultMode": "auto",
         "allowUnattended": true,
-        "unattendedWorktreesOnly": true,
+        "unattendedWorktreesOnly": false,
         "shiftTab": "safe",
         "meterTimer": true,
         "meterSeconds": 120,
@@ -80,12 +77,13 @@ pub fn defaults() -> Map<String, Value> {
         "warnPct": 65,
         "criticalPct": 90,
         "meterAnimate": true,
+        "meterCost": false,
         "resumeCountdown": "reset",
-        "suggestSwitch": true,
         "staleCacheWarning": true,
         "railPinned": false,
         "terminalListHidden": false,
         "terminalsAllHosts": true,
+        "allHosts": false,
         "sessionsWithTerminals": false,
         "autoPinTabs": false,
         "scmGraph": true,
@@ -96,6 +94,13 @@ pub fn defaults() -> Map<String, Value> {
         "scmBaseCommits": true,
         "scmStashes": true,
         "toastSeconds": 5,
+        "railOrder": [],
+        "railHidden": [],
+        "textSize": "100",
+        "codeSize": "100",
+        "syntaxTheme": "",
+        "language": "en",
+        "keybindings": {},
     });
     match v {
         Value::Object(m) => m,
@@ -119,6 +124,14 @@ fn load() -> Map<String, Value> {
             saved.remove(k);
         }
     }
+    if saved
+        .get("reasoningDefaultsV")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        < REASONING_DEFAULTS_V
+    {
+        saved.remove("expandReasoning");
+    }
     if let (Some(Value::Object(d)), Some(Value::Object(s))) =
         (prefs.get("deliver").cloned(), saved.remove("deliver"))
     {
@@ -141,6 +154,7 @@ impl Prefs {
         Effect::new(move |_| {
             let mut out = all.get();
             out.insert("meterDefaultsV".into(), json!(METER_DEFAULTS_V));
+            out.insert("reasoningDefaultsV".into(), json!(REASONING_DEFAULTS_V));
             storage::set_json(KEY, &out);
         });
         Self { all }
@@ -181,6 +195,42 @@ impl Prefs {
         self.all
             .with(|m| m.get(key).and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_default()
+    }
+
+    /// A provider's reasoning override: "open", "closed", or "" to follow the global toggle.
+    pub fn reasoning_override(&self, provider: &str) -> String {
+        self.all.with(|m| {
+            m.get("reasoningByProvider")
+                .and_then(|o| o.get(provider))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
+    pub fn set_reasoning_override(&self, provider: &str, v: &str) {
+        self.all.update(|m| {
+            let mut o = m
+                .get("reasoningByProvider")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if v.is_empty() {
+                o.remove(provider);
+            } else {
+                o.insert(provider.to_owned(), json!(v));
+            }
+            m.insert("reasoningByProvider".into(), Value::Object(o));
+        });
+    }
+
+    /// Whether reasoning starts expanded for this provider id.
+    pub fn reasoning_open(&self, provider: &str) -> bool {
+        match self.reasoning_override(provider).as_str() {
+            "open" => true,
+            "closed" => false,
+            _ => self.get::<bool>("expandReasoning"),
+        }
     }
 
     pub fn rail_pinned(&self) -> bool {

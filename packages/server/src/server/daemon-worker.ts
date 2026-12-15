@@ -17,8 +17,12 @@ import {
 } from "@frogg/protocol/provider-accounts";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { describePortHolder, findPortHolder, isAddressInUse } from "./port-holder.js";
+import { openSupervisorChannel } from "./supervisor-channel.js";
+import { installChildOomScore } from "./child-oom-score.js";
 
 process.title = `${brand.name} Daemon`;
+// Spawned builds should be OOM-killed before the daemon (#146).
+installChildOomScore();
 
 type SupervisorLifecycleMessage =
   | {
@@ -153,7 +157,9 @@ function bootstrapFromEnvironment(): BootstrapResult {
   try {
     normalizeBrandEnvironment(brand, process.env);
     const froggHome = resolveFroggHome();
-    const config = loadConfig(froggHome, { cli: parseDaemonCliOverrides(process.argv.slice(2)) });
+    const config = loadConfig(froggHome, {
+      cli: parseDaemonCliOverrides(process.argv.slice(2)),
+    });
     const logger = createRootLogger({ log: config.log }, { froggHome, file: false });
     warnOnLegacyAccountProviders(config, logger);
     warnOnUnverifiedProviderAccounts(froggHome, logger);
@@ -185,6 +191,7 @@ async function main() {
     });
   };
 
+  const STRAY_SIGTERM_EXIT_CODE = 143;
   const beginShutdown = (
     signal: string,
     options?: {
@@ -234,13 +241,13 @@ async function main() {
     installExitHook();
   };
 
+  const supervisor = openSupervisorChannel();
   const sendSupervisorLifecycleMessage = (message: SupervisorLifecycleMessage): boolean => {
-    if (typeof process.send !== "function") {
+    if (!supervisor) {
       return false;
     }
     try {
-      process.send(message);
-      return true;
+      return supervisor.send(message);
     } catch (err) {
       logger.error({ err, message }, "Failed to send lifecycle IPC message to supervisor");
       return false;
@@ -250,10 +257,19 @@ async function main() {
   const handleLifecycleIntent = (intent: DaemonLifecycleIntent) => {
     if (intent.type === "shutdown") {
       logger.warn(
-        { clientId: intent.clientId, requestId: intent.requestId, reason: intent.reason },
+        {
+          clientId: intent.clientId,
+          requestId: intent.requestId,
+          reason: intent.reason,
+        },
         "Shutdown requested via websocket",
       );
-      if (sendSupervisorLifecycleMessage({ type: "frogg:shutdown", reason: intent.reason })) {
+      if (
+        sendSupervisorLifecycleMessage({
+          type: "frogg:shutdown",
+          reason: intent.reason,
+        })
+      ) {
         return;
       }
       beginShutdown("shutdown lifecycle intent", { reason: intent.reason });
@@ -261,7 +277,11 @@ async function main() {
     }
 
     logger.warn(
-      { clientId: intent.clientId, requestId: intent.requestId, reason: intent.reason },
+      {
+        clientId: intent.clientId,
+        requestId: intent.requestId,
+        reason: intent.reason,
+      },
       "Restart requested via websocket",
     );
     if (
@@ -279,7 +299,7 @@ async function main() {
   };
 
   const installSupervisorLivenessGuard = () => {
-    if (typeof process.send !== "function") {
+    if (!supervisor) {
       return;
     }
 
@@ -297,7 +317,8 @@ async function main() {
         ...getProcessDiagnostics(),
         supervisorPid,
         currentParentPid: process.ppid,
-        ipcConnected: typeof process.connected === "boolean" ? process.connected : null,
+        ipcConnected: supervisor.connected(),
+        channel: supervisor.kind,
         heartbeatAgeMs: Date.now() - lastSupervisorHeartbeatAt,
       });
 
@@ -307,7 +328,7 @@ async function main() {
       process.exit(0);
     };
 
-    process.on("message", (message: unknown) => {
+    supervisor.onMessage((message: unknown) => {
       if (typeof message !== "object" || message === null || !("type" in message)) {
         return;
       }
@@ -323,10 +344,10 @@ async function main() {
         });
       }
     });
-    process.on("disconnect", () => exitAfterSupervisorLoss("ipc_disconnect_event"));
+    supervisor.onDisconnect(() => exitAfterSupervisorLoss("ipc_disconnect_event"));
 
     const timer = setInterval(() => {
-      const ipcConnected = typeof process.connected === "boolean" ? process.connected : true;
+      const ipcConnected = supervisor.connected();
       const heartbeatExpired = Date.now() - lastSupervisorHeartbeatAt > 3500;
       const supervisorChanged = process.ppid !== supervisorPid;
 
@@ -386,7 +407,9 @@ async function main() {
       const port = typeof failure.port === "number" ? failure.port : NaN;
       if (Number.isFinite(port)) {
         const holder = await findPortHolder(host, port);
-        const message = `${brand.name} cannot listen on ${host}:${port}: ${describePortHolder(holder)}`;
+        const message = `${
+          brand.name
+        } cannot listen on ${host}:${port}: ${describePortHolder(holder)}`;
         logger.fatal({ err, holder }, message);
         sendSupervisorLifecycleMessage({
           type: "frogg:listen-failed",
@@ -400,7 +423,15 @@ async function main() {
     throw err;
   }
 
-  process.on("SIGTERM", () => beginShutdown("SIGTERM"));
+  // A SIGTERM sent straight to a supervised worker (not via the supervisor) is not a
+  // requested stop: exit 143 so the supervisor restarts the worker instead of exiting
+  // cleanly and leaving `Restart=on-failure` units dead (#155).
+  process.on("SIGTERM", () =>
+    beginShutdown(
+      "SIGTERM",
+      process.send ? { successExitCode: STRAY_SIGTERM_EXIT_CODE } : undefined,
+    ),
+  );
   process.on("SIGINT", () => beginShutdown("SIGINT"));
 
   process.on("uncaughtException", (err) => {

@@ -9,12 +9,14 @@ import { runRestartCommand } from "./restart.js";
 import { runSetPasswordCommand } from "./set-password.js";
 import { runClaimModeCommand } from "./claim-mode.js";
 import { runTrustLanCommand } from "./trust-lan.js";
+import { runConnectorCommand } from "./connector.js";
 import { pairCommand } from "./pair.js";
 import { runDaemonReloadCommand } from "./reload.js";
 import { runClaimStatusCommand, runResetClaimCommand } from "./claim.js";
 import { runAuthClaimCommand } from "./auth-claim.js";
 import { selfUpdateCommand } from "./self-update/command.js";
 import { runInstallServiceCommand, runUninstallServiceCommand } from "./service/command.js";
+import { runSupervisor } from "./supervisor/main.js";
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions, addJsonOption } from "../../utils/command-options.js";
 
@@ -96,6 +98,26 @@ export function addDaemonLifecycleCommands(program: Command): Command {
           command,
         );
       }),
+    );
+
+  program
+    .command("supervisor")
+    .description(
+      `Serve the ${brand.name} status/admin page; stays up when the daemon is down (port: daemon + 1)`,
+    )
+    .option("--listen <host:port>", "Listen target (default: the daemon's host, port + 1)")
+    .option("--home <path>", `${brand.name} home directory (default: ~/${brand.homeDir})`)
+    .option("--unit <name>", "systemd user unit of the daemon")
+    .option("--allow-actions", "Enable the restart/stop/start buttons for owners")
+    .action(
+      async (options: {
+        listen?: string;
+        home?: string;
+        unit?: string;
+        allowActions?: boolean;
+      }) => {
+        await runSupervisor(options);
+      },
     );
 
   addJsonOption(
@@ -188,6 +210,17 @@ export function createAuthCommand(): Command {
   )
     .option("--home <path>", `${brand.name} home directory (default: ~/${brand.homeDir})`)
     .action(withOutput(runClaimModeCommand));
+
+  addJsonAndDaemonHostOptions(
+    auth
+      .command("connector")
+      .description(
+        "Claude connector (remote MCP): show status, turn it on|off, approve|deny a connection code, or revoke a connected client",
+      )
+      .argument("[action]", "status (default), on, off, approve, deny or revoke")
+      .argument("[arg]", "connection code for approve/deny, client id for revoke")
+      .option("--scope <scope>", "approve with read only instead of the requested scope"),
+  ).action(withOutput(runConnectorCommand));
 
   return auth;
 }

@@ -22,6 +22,7 @@ Official Frogg continues to use `FROGG_*`.
 | ----------------------- | ------------------------- | ------- |
 | `FROGG_HOME`              | `~/.frogg`                  | State directory |
 | `FROGG_LISTEN`            | brand bind on port `9999` (`0.0.0.0:9999` for `frogg`) | Listen target (`host:port`, port, socket or pipe) |
+| `FROGG_CHILD_OOM_SCORE_ADJ` | `500`                 | Linux: `oom_score_adj` (1-1000) the daemon gives processes it spawns, so builds and installs that exhaust memory are OOM-killed before the daemon. `off` disables. The systemd unit also sets `OOMPolicy=continue` so a killed child never stops the service |
 | `PORT`                  |                           | Port used only when neither `FROGG_LISTEN` nor `daemon.listen` is set; the bind host still comes from the brand |
 | `FROGG_PASSWORD`          |                           | Plaintext password, hashed at startup. Overrides `daemon.auth.password`. Also read by the CLI as its credential. Set it in the service environment, not on a command line |
 | `FROGG_TRUST_LAN`         | brand default (`true` for `frogg`) | Treat private-network clients like loopback. Ignored while claim mode is on |
@@ -37,7 +38,7 @@ Official Frogg continues to use `FROGG_*`.
 | `FROGG_WEB_UI_DIST_DIR`   | bundled                   | Serve another web build |
 | `FROGG_PAIRING_BASE_URL`  | `https://pair.frogg.app`  | Pairing link base. Legacy alias `FROGG_APP_BASE_URL` |
 | `FROGG_PRIMARY_LAN_IP`    | detected                  | LAN address advertised in pairing offers |
-| `FROGG_RS_FRONT`          | off                       | Frogg Next daemon bundles on Linux and macOS: `1` makes `daemon start` run the Rust front (`bin/frogg-daemond`) in front of the Node daemon. Falls back to the Node daemon, with a warning, when the binary is missing or on Windows. Experimental |
+| `FROGG_RS_FRONT`          | Next: on                  | Whether `daemon start` runs the Rust daemon (`bin/frogg-daemond`) in front of the Node worker; on by default for Frogg Next, off for stable. `0` starts the Node supervisor instead; `1` opts in on stable. Starts the Node daemon when the binary is missing (with a warning only when set to `1`) |
 | `FROGG_RS_FRONT_BIN`      | `bin/frogg-daemond`       | Path to another Rust front binary, with `FROGG_RS_FRONT=1` |
 
 ## Daemon: relay and service proxy

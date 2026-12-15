@@ -2,7 +2,7 @@
 //!
 //! Releases live on GitHub (`frogg-app/frogg`). A prerelease build follows prereleases and a
 //! stable build follows stable releases; the newest matching release that carries the
-//! `frogg-next-rs-latest.json` feed (Tauri's updater manifest, signed with the updater key) wins.
+//! `frogg-next-latest.json` feed (Tauri's updater manifest, signed with the updater key) wins.
 //! The feed is then handed to `tauri-plugin-updater`, which verifies and installs in place.
 //!
 //! The shell checks on start and every [`CHECK_EVERY`]. In `auto` mode a found update downloads
@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub const REPOSITORY: &str = "frogg-app/frogg";
-pub const FEED: &str = "frogg-next-rs-latest.json";
+pub const FEED: &str = "frogg-next-latest.json";
 /// Event carrying every [`UpdateState`] change to the UI.
 pub const STATE_EVENT: &str = "frogg://update-state";
 /// Background check interval (ui-next: "on start and every few hours").
@@ -160,7 +160,7 @@ async fn latest(current: &semver::Version) -> Result<Option<Selected>, String> {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let releases: Vec<Release> = reqwest::Client::builder()
-        .user_agent("frogg-next-rs-updater")
+        .user_agent("frogg-next-updater")
         .build()
         .map_err(|e| e.to_string())?
         .get(format!(

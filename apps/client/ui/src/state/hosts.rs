@@ -54,6 +54,69 @@ pub struct Host {
     pub last_online_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routes: Option<Vec<HostRoute>>,
+    /// Per-device look in the sidebar (colour, badge). Absent means the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<HostAppearance>,
+    /// Reached over SSH (desktop): `endpoint` is then this run's local tunnel, reopened at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<crate::native::ssh::SshTarget>,
+}
+
+/// Theme colours a host can be pinned to; anything else falls back to the hashed palette.
+pub const HOST_COLOR_NAMES: [&str; 6] = ["cyan", "violet", "mint", "amber", "coral", "deep"];
+
+/// How the sidebar badges a host's sessions (classic `hosts/appearance.ts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostBadge {
+    /// Icon and name.
+    #[default]
+    Name,
+    /// Icon only; the name moves to the tooltip.
+    Icon,
+    /// No host badge on session rows; the section header stays plain.
+    Hidden,
+}
+
+impl HostBadge {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Icon => "icon",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "icon" => Self::Icon,
+            "hidden" => Self::Hidden,
+            _ => Self::Name,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostAppearance {
+    /// One of [`HOST_COLOR_NAMES`]; None means automatic (hashed from the host id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub badge: HostBadge,
+}
+
+impl HostAppearance {
+    /// The pinned colour as a CSS value, if it names a known theme colour.
+    pub fn css_color(&self) -> Option<String> {
+        self.color
+            .as_deref()
+            .filter(|c| HOST_COLOR_NAMES.contains(c))
+            .map(|c| format!("var(--{c})"))
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.css_color().is_none() && self.badge == HostBadge::Name
+    }
 }
 
 impl Host {
@@ -70,7 +133,14 @@ impl Host {
             role: None,
             last_online_at: None,
             routes: None,
+            appearance: None,
+            ssh: None,
         }
+    }
+
+    /// The sidebar look, defaults filled in.
+    pub fn look(&self) -> HostAppearance {
+        self.appearance.clone().unwrap_or_default()
     }
 
     pub fn is_relay(&self) -> bool {
@@ -215,6 +285,18 @@ impl Hosts {
         self.find(&id)
     }
 
+    /// The active saved host, else the first saved one.
+    pub fn active_or_first(&self) -> Option<Host> {
+        let active = self.active_id.get_untracked();
+        self.hosts.with_untracked(|hs| {
+            active
+                .as_ref()
+                .and_then(|id| hs.iter().find(|h| &h.id == id))
+                .or_else(|| hs.first())
+                .cloned()
+        })
+    }
+
     /// The host to connect to: the saved active one, else the first, else a new entry for
     /// `fallback_endpoint`.
     pub fn active_or_default(&self, fallback_endpoint: &str) -> Host {
@@ -274,7 +356,8 @@ impl Hosts {
             .into_iter()
             .filter(|r| !same_route(r, &next_route))
             .collect();
-        if !same_route(&prev, &next_route) {
+        // An SSH host's endpoint is a per-run tunnel port, not a route worth keeping.
+        if existing.ssh.is_none() && !same_route(&prev, &next_route) {
             routes.insert(
                 0,
                 HostRoute {
@@ -300,6 +383,8 @@ impl Hosts {
             role: input.role.or(existing.role),
             last_online_at: existing.last_online_at,
             routes: (!routes.is_empty()).then_some(routes),
+            appearance: input.appearance.or(existing.appearance),
+            ssh: input.ssh,
         };
         self.replace(host.clone());
         host
@@ -322,6 +407,11 @@ impl Hosts {
 
     pub fn rename(&self, id: &str, name: &str) {
         self.update(id, |h| h.name = name.to_owned());
+    }
+
+    /// Sets a host's sidebar look; the defaults are stored as no entry at all.
+    pub fn set_appearance(&self, id: &str, look: HostAppearance) {
+        self.update(id, |h| h.appearance = (!look.is_default()).then_some(look));
     }
 
     /// Updates a saved host in place; returns the new entry, or None if it is gone.
@@ -373,6 +463,49 @@ impl Hosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_round_trips_and_defaults() {
+        let raw = r#"{"id":"h","name":"box","endpoint":"box:1"}"#;
+        let h: Host = serde_json::from_str(raw).unwrap();
+        assert_eq!(h.look(), HostAppearance::default());
+        assert!(!serde_json::to_string(&h).unwrap().contains("appearance"));
+
+        let mut h2 = h.clone();
+        h2.appearance = Some(HostAppearance {
+            color: Some("mint".into()),
+            badge: HostBadge::Icon,
+        });
+        let json = serde_json::to_string(&h2).unwrap();
+        assert!(json.contains(r#""appearance":{"color":"mint","badge":"icon"}"#));
+        let back: Host = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, h2);
+    }
+
+    #[test]
+    fn appearance_colour_and_badge_parsing() {
+        let a = HostAppearance {
+            color: Some("violet".into()),
+            badge: HostBadge::Name,
+        };
+        assert_eq!(a.css_color().as_deref(), Some("var(--violet)"));
+        assert!(!a.is_default());
+        let bogus = HostAppearance {
+            color: Some("red; x".into()),
+            badge: HostBadge::Name,
+        };
+        assert_eq!(bogus.css_color(), None);
+        assert!(bogus.is_default());
+        for b in [HostBadge::Name, HostBadge::Icon, HostBadge::Hidden] {
+            assert_eq!(HostBadge::parse(b.id()), b);
+        }
+        assert_eq!(HostBadge::parse("junk"), HostBadge::Name);
+        let h: Host = serde_json::from_str(
+            r#"{"id":"h","name":"b","endpoint":"b:1","appearance":{"badge":"hidden"}}"#,
+        )
+        .unwrap();
+        assert_eq!(h.look().badge, HostBadge::Hidden);
+    }
 
     #[test]
     fn parses_addresses() {

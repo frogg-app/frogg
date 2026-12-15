@@ -1,3 +1,8 @@
+import {
+  sanitizeSessionUsage,
+  toWireSessionUsage,
+  type WireSessionUsage,
+} from "./session-usage.js";
 import type {
   AgentListItemPayload,
   AgentSnapshotPayload,
@@ -93,6 +98,8 @@ export function toStoredAgentRecord(
     // COMPAT(lastUsageAt): added in v1.5.44. Kept on disk so the stale-cache
     // warning still knows how long the conversation has sat after a restart.
     lastUsageAt: agent.lastUsageAt ? agent.lastUsageAt.toISOString() : null,
+    // COMPAT(agentSessionUsage): kept on disk with the provider's last running cost.
+    sessionUsage: sanitizeSessionUsage(agent.sessionUsage),
     requiresAttention: agent.attention.requiresAttention,
     attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
     attentionTimestamp: agent.attention.requiresAttention
@@ -154,6 +161,10 @@ export function toAgentPayload(
   }
   if (agent.lastUsageAt) {
     payload.lastUsageAt = agent.lastUsageAt.toISOString();
+  }
+  const sessionUsage = toWireSessionUsage(agent.sessionUsage);
+  if (sessionUsage) {
+    payload.sessionUsage = sessionUsage;
   }
 
   if (agent.autoResume) {
@@ -221,10 +232,13 @@ function buildStoredPersistenceHandle(
 function buildStoredUsagePatch(record: StoredAgentRecord): {
   lastUsage?: AgentUsage;
   lastUsageAt?: string;
+  sessionUsage?: WireSessionUsage;
 } {
   const usage = sanitizeUsage(record.lastUsage);
+  const sessionUsage = toWireSessionUsage(record.sessionUsage);
   return {
     ...(usage ? { lastUsage: usage } : {}),
+    ...(sessionUsage ? { sessionUsage } : {}),
     // COMPAT(lastUsageAt): added in v1.5.44.
     ...(record.lastUsageAt ? { lastUsageAt: record.lastUsageAt } : {}),
   };

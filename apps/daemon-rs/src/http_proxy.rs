@@ -12,12 +12,21 @@ use hyper_util::rt::TokioExecutor;
 
 /// Prefixes owned by the daemon. Anything else is a client-side route and
 /// correctly falls through to the SPA.
-const DAEMON_PREFIXES: [&str; 3] = ["/api/", "/mcp/", "/public/"];
+const DAEMON_PREFIXES: [&str; 4] = ["/api/", "/mcp/", "/public/", "/connector/"];
+
+/// RFC 8414 / RFC 9728 discovery for the local Claude connector inserts the
+/// well-known segment before the issuer path: `/.well-known/<kind>/connector`.
+fn is_connector_well_known(path: &str) -> bool {
+    path.strip_prefix("/.well-known/oauth-")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, issuer)| issuer == "connector" || issuer.starts_with("connector/"))
+}
 
 pub fn is_daemon_path(path: &str) -> bool {
-    DAEMON_PREFIXES
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
+    is_connector_well_known(path)
+        || DAEMON_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
         || DAEMON_PREFIXES
             .iter()
             .any(|prefix| path == prefix.trim_end_matches('/'))
@@ -159,6 +168,17 @@ mod tests {
         assert!(is_daemon_path("/api/health"));
         assert!(is_daemon_path("/mcp/agents"));
         assert!(is_daemon_path("/public/logo.png"));
+        assert!(is_daemon_path("/connector/mcp"));
+        assert!(is_daemon_path(
+            "/.well-known/oauth-authorization-server/connector"
+        ));
+        assert!(is_daemon_path(
+            "/.well-known/oauth-protected-resource/connector/mcp"
+        ));
+        assert!(!is_daemon_path("/.well-known/oauth-authorization-server"));
+        assert!(!is_daemon_path(
+            "/.well-known/oauth-authorization-server/connectorx"
+        ));
         // Client-side routes must still reach the SPA.
         assert!(!is_daemon_path("/"));
         assert!(!is_daemon_path("/workspace/abc"));

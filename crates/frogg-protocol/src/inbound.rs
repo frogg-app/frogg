@@ -31,6 +31,8 @@ pub struct Hello {
     #[serde(rename = "deviceName", skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<HelloAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<HelloCapabilities>,
@@ -245,6 +247,10 @@ pub enum SessionMessage {
     WorkspaceRecoveryInspectRequest(WorkspaceRecoveryInspectRequest),
     #[serde(rename = "workspace.recovery.restore.request")]
     WorkspaceRecoveryRestoreRequest(WorkspaceRecoveryRestoreRequest),
+    #[serde(rename = "workspace.archive.list.request")]
+    WorkspaceArchiveListRequest(WorkspaceArchiveListRequest),
+    #[serde(rename = "workspace.archive.apply.request")]
+    WorkspaceArchiveApplyRequest(WorkspaceArchiveApplyRequest),
     #[serde(rename = "set_voice_mode")]
     SetVoiceMode(SetVoiceMode),
     #[serde(rename = "send_agent_message_request")]
@@ -259,6 +265,20 @@ pub enum SessionMessage {
     DaemonStorageListRequest(DaemonStorageListRequest),
     #[serde(rename = "daemon.storage.clean.request")]
     DaemonStorageCleanRequest(DaemonStorageCleanRequest),
+    #[serde(rename = "daemon.storage.get_status.request")]
+    DaemonStorageGetStatusRequest(DaemonStorageGetStatusRequest),
+    #[serde(rename = "archive.chats.search.request")]
+    ArchiveChatsSearchRequest(ArchiveChatsSearchRequest),
+    #[serde(rename = "archive.chats.get_transcript.request")]
+    ArchiveChatsGetTranscriptRequest(ArchiveChatsGetTranscriptRequest),
+    #[serde(rename = "daemon.storage.scan.request")]
+    DaemonStorageScanRequest(DaemonStorageScanRequest),
+    #[serde(rename = "daemon.storage.list_dir.request")]
+    DaemonStorageListDirRequest(DaemonStorageListDirRequest),
+    #[serde(rename = "daemon.storage.preview_cleanup.request")]
+    DaemonStoragePreviewCleanupRequest(DaemonStoragePreviewCleanupRequest),
+    #[serde(rename = "daemon.storage.run_cleanup.request")]
+    DaemonStorageRunCleanupRequest(DaemonStorageRunCleanupRequest),
     #[serde(rename = "daemon.skills.list.request")]
     DaemonSkillsListRequest(DaemonSkillsListRequest),
     #[serde(rename = "daemon.skills.set_enabled.request")]
@@ -271,6 +291,10 @@ pub enum SessionMessage {
     DaemonGetSecurityPostureRequest(DaemonGetSecurityPostureRequest),
     #[serde(rename = "daemon.set_security_finding_acknowledged.request")]
     DaemonSetSecurityFindingAcknowledgedRequest(DaemonSetSecurityFindingAcknowledgedRequest),
+    #[serde(rename = "daemon.connector.get_status.request")]
+    DaemonConnectorGetStatusRequest(DaemonConnectorGetStatusRequest),
+    #[serde(rename = "daemon.connector.update.request")]
+    DaemonConnectorUpdateRequest(DaemonConnectorUpdateRequest),
     #[serde(rename = "auth.device.set_role.request")]
     AuthDeviceSetRoleRequest(AuthDeviceSetRoleRequest),
     #[serde(rename = "daemon.config.reload.request")]
@@ -281,6 +305,10 @@ pub enum SessionMessage {
     DaemonUpdateStartRequest(DaemonUpdateStartRequest),
     #[serde(rename = "daemon.update.get_status.request")]
     DaemonUpdateGetStatusRequest(DaemonUpdateGetStatusRequest),
+    #[serde(rename = "daemon.service.get_status.request")]
+    DaemonServiceGetStatusRequest(DaemonServiceGetStatusRequest),
+    #[serde(rename = "daemon.service.install.request")]
+    DaemonServiceInstallRequest(DaemonServiceInstallRequest),
     #[serde(rename = "daemon.dev_daemon.get_status.request")]
     DaemonDevDaemonGetStatusRequest(DaemonDevDaemonGetStatusRequest),
     #[serde(rename = "daemon.dev_daemon.start.request")]
@@ -359,6 +387,8 @@ pub enum SessionMessage {
     ProviderAccountSetActiveRequest(ProviderAccountSetActiveRequest),
     #[serde(rename = "provider.account.rename.request")]
     ProviderAccountRenameRequest(ProviderAccountRenameRequest),
+    #[serde(rename = "provider.account.set_enabled.request")]
+    ProviderAccountSetEnabledRequest(ProviderAccountSetEnabledRequest),
     #[serde(rename = "provider.account.sign_out.request")]
     ProviderAccountSignOutRequest(ProviderAccountSignOutRequest),
     #[serde(rename = "provider.account.export.request")]
@@ -449,6 +479,12 @@ pub enum SessionMessage {
     CheckoutStreamsGetGraphRequest(CheckoutStreamsGetGraphRequest),
     #[serde(rename = "checkout.ci.download_job_log.request")]
     CheckoutCiDownloadJobLogRequest(CheckoutCiDownloadJobLogRequest),
+    #[serde(rename = "checkout.ci.get_job_log_tail.request")]
+    CheckoutCiGetJobLogTailRequest(CheckoutCiGetJobLogTailRequest),
+    #[serde(rename = "checkout.ci.watch_runs.request")]
+    CheckoutCiWatchRunsRequest(CheckoutCiWatchRunsRequest),
+    #[serde(rename = "checkout.ci.unwatch_runs.request")]
+    CheckoutCiUnwatchRunsRequest(CheckoutCiUnwatchRunsRequest),
     #[serde(rename = "checkout.github.set_auto_merge.request")]
     CheckoutGithubSetAutoMergeRequest(CheckoutGithubSetAutoMergeRequest),
     #[serde(rename = "checkout.commits.list.request")]
@@ -1692,6 +1728,35 @@ pub struct WorkspaceRecoveryRestoreRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveListRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveApplyRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "workspaceIds")]
+    pub workspace_ids: Vec<String>,
+    pub action: WorkspaceArchiveApplyRequestAction,
+    #[serde(rename = "confirmGuarded", skip_serializing_if = "Option::is_none")]
+    pub confirm_guarded: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WorkspaceArchiveApplyRequestAction {
+    #[serde(rename = "prune")]
+    Prune,
+    #[serde(rename = "shelve")]
+    Shelve,
+    #[serde(rename = "delete")]
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetVoiceMode {
     pub enabled: bool,
     #[serde(rename = "agentId", skip_serializing_if = "Option::is_none")]
@@ -1715,6 +1780,8 @@ pub struct SendAgentMessageRequest {
     pub images: Option<Vec<SendAgentMessageRequestImagesItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<serde_json::Value>,
+    #[serde(rename = "onBehalfOf", skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<SendAgentMessageRequestOnBehalfOf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1730,6 +1797,21 @@ pub struct SendAgentMessageRequestImagesItem {
     pub data: String,
     #[serde(rename = "mimeType")]
     pub mime_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendAgentMessageRequestOnBehalfOf {
+    pub source: SendAgentMessageRequestOnBehalfOfSource,
+    #[serde(rename = "externalId")]
+    pub external_id: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SendAgentMessageRequestOnBehalfOfSource {
+    #[serde(rename = "discord")]
+    Discord,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1768,6 +1850,98 @@ pub struct DaemonStorageCleanRequest {
     pub request_id: String,
     #[serde(rename = "categoryId")]
     pub category_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptRequest {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageScanRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageListDirRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStoragePreviewCleanupRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<DaemonStoragePreviewCleanupRequestTargetsItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStoragePreviewCleanupRequestTargetsItem {
+    pub kind: DaemonStoragePreviewCleanupRequestTargetsItemKind,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DaemonStoragePreviewCleanupRequestTargetsItemKind {
+    #[serde(rename = "worktree")]
+    Worktree,
+    #[serde(rename = "build_cache")]
+    BuildCache,
+    #[serde(rename = "docker_build_cache")]
+    DockerBuildCache,
+    #[serde(rename = "path")]
+    Path,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub targets: Vec<DaemonStorageRunCleanupRequestTargetsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonStorageRunCleanupRequestTargetsItem {
+    pub kind: DaemonStorageRunCleanupRequestTargetsItemKind,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DaemonStorageRunCleanupRequestTargetsItemKind {
+    #[serde(rename = "worktree")]
+    Worktree,
+    #[serde(rename = "build_cache")]
+    BuildCache,
+    #[serde(rename = "docker_build_cache")]
+    DockerBuildCache,
+    #[serde(rename = "path")]
+    Path,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1812,6 +1986,19 @@ pub struct DaemonSetSecurityFindingAcknowledgedRequest {
     #[serde(rename = "findingId")]
     pub finding_id: String,
     pub acknowledged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonConnectorUpdateRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub change: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1875,6 +2062,18 @@ pub enum DaemonUpdateStartRequestChannel {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonUpdateGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceGetStatusRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonServiceInstallRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -2089,6 +2288,8 @@ pub struct SetDaemonConfigRequestConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub auto_resume_on_usage_limit: Option<bool>,
+    #[serde(rename = "archiveCleanup", skip_serializing_if = "Option::is_none")]
+    pub archive_cleanup: Option<bool>,
     #[serde(rename = "usageStats", skip_serializing_if = "Option::is_none")]
     pub usage_stats: Option<bool>,
     #[serde(rename = "companionModel", skip_serializing_if = "Option::is_none")]
@@ -2377,6 +2578,8 @@ pub struct WriteProjectConfigRequestConfigStreams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stable: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<WriteProjectConfigRequestConfigStreamsUpstream>,
 }
 
@@ -2463,6 +2666,8 @@ pub struct CreateAgentRequest {
     pub auto_archive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<serde_json::Value>,
+    #[serde(rename = "onBehalfOf", skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<CreateAgentRequestOnBehalfOf>,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -2550,6 +2755,21 @@ pub struct CreateAgentRequestGitCheckoutSource {
     pub number: i64,
     #[serde(rename = "projectPath", skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateAgentRequestOnBehalfOf {
+    pub source: CreateAgentRequestOnBehalfOfSource,
+    #[serde(rename = "externalId")]
+    pub external_id: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CreateAgentRequestOnBehalfOfSource {
+    #[serde(rename = "discord")]
+    Discord,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2715,6 +2935,14 @@ pub struct ProviderAccountRenameRequest {
     #[serde(rename = "accountId")]
     pub account_id: String,
     pub name: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountSetEnabledRequest {
+    pub provider: String,
+    pub enabled: bool,
     #[serde(rename = "requestId")]
     pub request_id: String,
 }
@@ -3372,6 +3600,31 @@ pub struct CheckoutCiDownloadJobLogRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiGetJobLogTailRequest {
+    pub cwd: String,
+    #[serde(rename = "jobId")]
+    pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<i64>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiWatchRunsRequest {
+    pub cwd: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiUnwatchRunsRequest {
+    pub cwd: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckoutGithubSetAutoMergeRequest {
     pub cwd: String,
     pub enabled: bool,
@@ -3835,6 +4088,8 @@ pub struct FileExplorerRequest {
     pub accept_binary: Option<bool>,
     #[serde(rename = "maxBytes", skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4098,6 +4353,8 @@ pub struct CreateTerminalRequest {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    #[serde(rename = "startCommand", skip_serializing_if = "Option::is_none")]
+    pub start_command: Option<String>,
     #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

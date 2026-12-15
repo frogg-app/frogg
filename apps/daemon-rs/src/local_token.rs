@@ -5,6 +5,7 @@
 //! `ensure()` then reuses it.
 
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -21,12 +22,12 @@ pub fn ensure(home: &Path) -> std::io::Result<String> {
     let token = format!("flt1.{}", base64url(&random_bytes()?));
     let tmp = home.join(format!("{FILENAME}.{}.tmp", std::process::id()));
     {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        // Windows: the profile directory's ACL keeps the token private, as the Node daemon relies on.
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&tmp)?;
         file.write_all(format!("{token}\n").as_bytes())?;
         file.sync_all()?;
     }
@@ -34,10 +35,11 @@ pub fn ensure(home: &Path) -> std::io::Result<String> {
     Ok(token)
 }
 
+/// The OS CSPRNG (getrandom / BCryptGenRandom) through uuid v4: 122 random bits per uuid.
 fn random_bytes() -> std::io::Result<[u8; 32]> {
-    use std::io::Read;
     let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
     Ok(bytes)
 }
 
@@ -71,17 +73,20 @@ mod tests {
 
     #[test]
     fn creates_a_private_token_once() {
-        use std::os::unix::fs::PermissionsExt;
         let home = std::env::temp_dir().join(format!("frogg-local-token-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let first = ensure(&home).unwrap();
         assert!(first.starts_with("flt1.") && first.len() == 5 + 43);
         assert_eq!(ensure(&home).unwrap(), first);
-        let mode = std::fs::metadata(home.join(FILENAME))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(home.join(FILENAME))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }

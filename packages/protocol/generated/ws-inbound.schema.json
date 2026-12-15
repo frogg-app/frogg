@@ -47,6 +47,10 @@
           "type": "string",
           "maxLength": 120
         },
+        "platform": {
+          "type": "string",
+          "maxLength": 40
+        },
         "auth": {
           "type": "object",
           "properties": {
@@ -3464,6 +3468,63 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "workspace.archive.list.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "refresh": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace.archive.apply.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "workspaceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "prune",
+                    "shelve",
+                    "delete"
+                  ]
+                },
+                "confirmGuarded": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "workspaceIds",
+                "action"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "set_voice_mode"
                 },
                 "enabled": {
@@ -3525,7 +3586,33 @@
                     ]
                   }
                 },
-                "attachments": {}
+                "attachments": {},
+                "onBehalfOf": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "discord"
+                      ]
+                    },
+                    "externalId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "displayName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "externalId",
+                    "displayName"
+                  ]
+                }
               },
               "required": [
                 "type",
@@ -3630,6 +3717,200 @@
                 "type",
                 "requestId",
                 "categoryId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.get_status.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "archive.chats.search.request"
+                },
+                "query": {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "archive.chats.get_transcript.request"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "agentId": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "workspaceId",
+                "agentId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.scan.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "refresh": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.list_dir.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "path"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.preview_cleanup.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "targets": {
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "worktree",
+                          "build_cache",
+                          "docker_build_cache",
+                          "path"
+                        ]
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.storage.run_cleanup.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "targets": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "worktree",
+                          "build_cache",
+                          "docker_build_cache",
+                          "path"
+                        ]
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "targets"
               ]
             },
             {
@@ -3759,6 +4040,105 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "daemon.connector.get_status.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.connector.update.request"
+                },
+                "requestId": {
+                  "type": "string"
+                },
+                "change": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "set_enabled"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "enabled"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "respond_consent"
+                        },
+                        "consentId": {
+                          "type": "string"
+                        },
+                        "approve": {
+                          "type": "boolean"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "read",
+                              "operate"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "consentId",
+                        "approve"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "revoke_client"
+                        },
+                        "grantId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "grantId"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "requestId",
+                "change"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "auth.device.set_role.request"
                 },
                 "requestId": {
@@ -3855,6 +4235,38 @@
                 "type": {
                   "type": "string",
                   "const": "daemon.update.get_status.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.service.get_status.request"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "daemon.service.install.request"
                 },
                 "requestId": {
                   "type": "string"
@@ -4312,6 +4724,9 @@
                       "type": "boolean"
                     },
                     "autoResumeOnUsageLimit": {
+                      "type": "boolean"
+                    },
+                    "archiveCleanup": {
                       "type": "boolean"
                     },
                     "usageStats": {
@@ -4781,6 +5196,9 @@
                           "type": "string"
                         },
                         "stable": {
+                          "type": "string"
+                        },
+                        "next": {
                           "type": "string"
                         },
                         "upstream": {
@@ -5350,6 +5768,32 @@
                     "type": "string"
                   }
                 },
+                "onBehalfOf": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "discord"
+                      ]
+                    },
+                    "externalId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "displayName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "externalId",
+                    "displayName"
+                  ]
+                },
                 "requestId": {
                   "type": "string"
                 }
@@ -5772,6 +6216,30 @@
                 "type",
                 "accountId",
                 "name",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "provider.account.set_enabled.request"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "provider",
+                "enabled",
                 "requestId"
               ]
             },
@@ -7447,6 +7915,75 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "checkout.ci.get_job_log_tail.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "jobId": {
+                  "type": "string"
+                },
+                "lines": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cwd",
+                "jobId",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "checkout.ci.watch_runs.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cwd",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "checkout.ci.unwatch_runs.request"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "requestId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "cwd",
+                "requestId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "checkout.github.set_auto_merge.request"
                 },
                 "cwd": {
@@ -8506,6 +9043,9 @@
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
+                },
+                "probe": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -9145,6 +9685,9 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "startCommand": {
+                  "type": "string"
                 },
                 "providerAccountId": {
                   "type": "string"

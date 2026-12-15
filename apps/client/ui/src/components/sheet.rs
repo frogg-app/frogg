@@ -47,7 +47,7 @@ pub fn Sheet(
                         };
                         format!("sheet cut flip cut-stroke {} {motion}", if phone { "phone" } else { "wide" })
                     }
-                    style=format!("--c:14px;--w:{width}px")
+                    style=format!("--w:{width}px")
                     role="dialog"
                     aria-modal="true"
                 >
@@ -73,9 +73,10 @@ pub fn Sheet(
     }
 }
 
-/// A popover anchored inside a positioned parent: below it (`up = false`) or above it. Once laid
-/// out it flips to the side with more room when the preferred one can't fit it, then shifts and
-/// caps its height so no edge leaves the window (ui-next `Floating.web.tsx`).
+/// A popover for the element it is placed in (its anchor): below it (`up = false`) or above it.
+/// It renders on the top layer (a portal, `position: fixed`), so it is never clipped by a dialog
+/// or scroller and never changes the layout under it. Once laid out it flips to the side with
+/// more room, caps its height to that room, and shifts sideways to stay in the window.
 #[component]
 pub fn Floating(
     #[prop(into)] open: Signal<bool>,
@@ -83,76 +84,168 @@ pub fn Floating(
     #[prop(optional)] up: bool,
     #[prop(optional)] align_right: bool,
     #[prop(optional, into)] class: String,
+    /// Opens at this viewport point (a right-click) instead of against the anchor.
+    #[prop(optional, into)]
+    point: MaybeProp<(f64, f64)>,
+    /// Narrowest the popover gets (it is never narrower than its anchor). Default 180px.
+    #[prop(optional)]
+    min_width: Option<f64>,
+    /// On phones, dock to the bottom edge as a sheet instead of hanging off the anchor.
+    #[prop(optional)]
+    sheet_on_phone: bool,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let vp = crate::state::get().viewport;
+    let as_sheet = move || sheet_on_phone && vp.phone();
+    let min_w = min_width.unwrap_or(180.0);
     let p = use_presence(open, OVERLAY_OUT_MS);
     // One Escape (or system back) closes only the top layer.
     crate::shell::modal_stack::use_modal_layer(open, on_close);
     let children = StoredValue::new(children);
     let class = StoredValue::new(class);
     let node = NodeRef::<leptos::html::Div>::new();
-    // The side actually used: `up` until a measurement says the other side has more room.
+    // Marks the anchor in place; the popover itself lives in the portal.
+    let marker = NodeRef::<leptos::html::Span>::new();
     let side_up = RwSignal::new(up);
     Effect::new(move |_| {
         if !p.mounted.get() {
             side_up.set(up);
             return;
         }
-        request_animation_frame(move || place(node, up, side_up));
-    });
-    view! {
-        <Show when=move || p.mounted.get()>
-            <div class="floating-catch" on:click=move |_| on_close.run(())></div>
-            <div
-                node_ref=node
-                class=move || {
-                    let up = side_up.get();
-                    let motion = match (up, p.closing.get()) {
-                        (_, true) => "m-pop-out",
-                        (true, false) => "m-pop-up",
-                        (false, false) => "m-pop-down",
-                    };
-                    format!(
-                        "floating {} {} {motion} {}",
-                        if up { "up" } else { "down" },
-                        if align_right { "right" } else { "left" },
-                        class.get_value(),
-                    )
+        let pt = point.get();
+        if as_sheet() {
+            request_animation_frame(move || {
+                if let Some(el) = node.get_untracked() {
+                    let _ = web_sys::HtmlElement::style(&el).remove_property("visibility");
                 }
-            >
-                {move || children.with_value(|c| c())}
-            </div>
-        </Show>
+            });
+            return;
+        }
+        request_animation_frame(move || place(node, marker, pt, up, align_right, min_w, side_up));
+    });
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        if p.mounted.get_untracked() && !as_sheet() {
+            place(
+                node,
+                marker,
+                point.get_untracked(),
+                up,
+                align_right,
+                min_w,
+                side_up,
+            );
+        }
+    });
+    on_cleanup(move || resize.remove());
+    view! {
+        <span node_ref=marker class="floating-anchor" aria-hidden="true"></span>
+        <leptos::portal::Portal>
+            <Show when=move || p.mounted.get()>
+                <div
+                    class="floating-catch"
+                    class:sheet-scrim=as_sheet
+                    on:click=move |_| on_close.run(())
+                    on:contextmenu=move |ev| {
+                        ev.prevent_default();
+                        on_close.run(());
+                    }
+                ></div>
+                <div
+                    node_ref=node
+                    class=move || {
+                        let up = side_up.get();
+                        if as_sheet() {
+                            let motion = if p.closing.get() { "m-sheet-out" } else { "m-sheet-in" };
+                            return format!("floating as-sheet {motion} {}", class.get_value());
+                        }
+                        let motion = match (up, p.closing.get()) {
+                            (_, true) => "m-pop-out",
+                            (true, false) => "m-pop-up",
+                            (false, false) => "m-pop-down",
+                        };
+                        format!(
+                            "floating {} {motion} {}",
+                            if up { "up" } else { "down" },
+                            class.get_value(),
+                        )
+                    }
+                    style="visibility:hidden"
+                >
+                    {move || children.with_value(|c| c())}
+                </div>
+            </Show>
+        </leptos::portal::Portal>
     }
 }
 
-/// Picks the side for a `Floating`, caps its height to that side's room, then keeps it in view.
-fn place(node: NodeRef<leptos::html::Div>, prefer_up: bool, side_up: RwSignal<bool>) {
+/// Places a `Floating` against its anchor's rect: side with room, height capped to it, and
+/// horizontally inside the window.
+fn place(
+    node: NodeRef<leptos::html::Div>,
+    marker: NodeRef<leptos::html::Span>,
+    point: Option<(f64, f64)>,
+    prefer_up: bool,
+    align_right: bool,
+    min_width: f64,
+    side_up: RwSignal<bool>,
+) {
     use super::fit;
-    let Some(el) = node.get_untracked() else {
+    let (Some(el), Some(m)) = (node.get_untracked(), marker.get_untracked()) else {
         return;
     };
-    let Some(anchor) = el.parent_element() else {
-        return;
+    // A pointer-opened menu anchors to a zero-size rect at the pointer, left-aligned.
+    let (a_top, a_bottom, a_left, a_right, a_width) = match point {
+        Some((x, y)) => (y, y, x, x, 0.0),
+        None => {
+            let Some(anchor) = m.parent_element() else {
+                return;
+            };
+            let a = anchor.get_bounding_client_rect();
+            (a.top(), a.bottom(), a.left(), a.right(), a.width())
+        }
     };
-    let a = anchor.get_bounding_client_rect();
-    let need = el.scroll_height() as f64 + 2.0;
-    let (above, below) = fit::room_around(a.top(), a.bottom(), 4.0);
-    let up = fit::flip_up(prefer_up, need, above, below);
+    let align_right = align_right && point.is_none();
     let style = web_sys::HtmlElement::style(&el);
+    let _ = style.set_property("min-width", &format!("{}px", a_width.max(min_width)));
+    let _ = style.remove_property("max-height");
+    let need = el.scroll_height() as f64 + 2.0;
+    let (above, below) = fit::room_around(a_top, a_bottom, 4.0);
+    let up = fit::flip_up(prefer_up, need, above, below);
     let room = if up { above } else { below }.max(80.0);
-    if need > room {
-        let _ = style.set_property("max-height", &format!("{room}px"));
+    let _ = style.set_property("max-height", &format!("{}px", need.min(room)));
+    let (vw, vh) = web_sys::window()
+        .map(|w| {
+            (
+                w.inner_width()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1024.0),
+                w.inner_height()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(768.0),
+            )
+        })
+        .unwrap_or((1024.0, 768.0));
+    if up {
+        let _ = style.set_property(
+            "bottom",
+            &format!("{}px", vh - a_top + if point.is_some() { 0.0 } else { 4.0 }),
+        );
+        let _ = style.remove_property("top");
     } else {
-        let _ = style.remove_property("max-height");
+        let _ = style.set_property(
+            "top",
+            &format!("{}px", a_bottom + if point.is_some() { 0.0 } else { 4.0 }),
+        );
+        let _ = style.remove_property("bottom");
     }
+    let w = el.get_bounding_client_rect().width();
+    let left = if align_right { a_right - w } else { a_left };
+    let left = left.min(vw - w - 8.0).max(8.0);
+    let _ = style.set_property("left", &format!("{left}px"));
+    let _ = style.remove_property("visibility");
     if up != side_up.get_untracked() {
         side_up.set(up);
     }
-    // After the class swap lands, clamp what's left (sideways overflow, tiny windows).
-    request_animation_frame(move || {
-        if let Some(el) = node.get_untracked() {
-            fit::keep_in_view(&el);
-        }
-    });
 }

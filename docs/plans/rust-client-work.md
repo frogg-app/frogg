@@ -10,7 +10,8 @@ behaviour and look is `apps/ui-next`.
 The "usable" bar, before parity polish:
 
 1. CI builds the Rust client for Linux, Windows, macOS (Tauri bundles) and Android (APK) as
-   **Frogg Next RS** (`app.frogg.next.rs`), installable beside Frogg Next and frogg.
+   **Frogg Next RS** (`app.frogg.next.rs`), installable beside Frogg Next and frogg (until the
+   phase 8 switch, which ships it as Frogg Next, `app.frogg.next`).
 2. Hosts: add a host by address (direct WebSocket, password or device token), pair with a code
    or link (relay, E2EE), several saved hosts, switch between them, reconnect.
 3. Sessions: rail and list of agents with status, open one, timeline (user/assistant messages,
@@ -38,8 +39,8 @@ Then parity: walk `apps/ui-next/PARITY.md`, the lab entries, and the remaining p
   reads), `views/` (screens and panels, one module per area), `native/` (Tauri bridge; no-ops
   on the web). Breakpoints: phone < 700 px ≤ tablet < 1100 px ≤ desktop.
 - **Storage**: `state::storage` (localStorage on every target; the Tauri WebView persists it).
-- **Identity**: app id `app.frogg.next.rs`, product name "Frogg Next RS", default daemon
-  `127.0.0.1:9969`.
+- **Identity**: app id `app.frogg.next`, product name "Frogg Next", scheme `frogg-next`,
+  default daemon `127.0.0.1:9969` (was `app.frogg.next.rs` / "Frogg Next RS" before the switch).
 
 ## Waves
 

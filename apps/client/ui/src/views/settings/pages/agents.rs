@@ -11,23 +11,10 @@ use crate::state::config::{self, call, ns, provider_label, s, Action};
 use crate::state::hosts::Host;
 use crate::state::signin::{open_sign_in, SignInTarget};
 use crate::state::Conn;
+use crate::views::new_session::ModelInfo;
 use crate::views::settings::kit::*;
 
-fn status_tint(st: &str) -> &'static str {
-    match st {
-        "ready" => "mint",
-        "error" | "unavailable" => "coral",
-        _ => "amber",
-    }
-}
-
-fn tokens(n: f64) -> String {
-    if n >= 1_000_000.0 {
-        format!("{}M", n / 1_000_000.0)
-    } else {
-        format!("{}k", (n / 1000.0).round())
-    }
-}
+use super::account_prefs::{account_tint, AccountPrefs};
 
 fn entries(v: &Option<Value>) -> Vec<Value> {
     v.as_ref()
@@ -37,215 +24,48 @@ fn entries(v: &Option<Value>) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-#[component]
-pub fn Providers() -> impl IntoView {
-    let cfg = config::get();
-    let open = RwSignal::new(None::<String>);
-    // Re-read while a provider is still probing its CLI.
-    Effect::new(move |_| {
-        let probing = cfg
-            .providers
-            .with(|p| entries(p).iter().any(|e| s(e, "status") == "loading"));
-        if probing {
-            set_timeout(
-                move || cfg.load_providers(),
-                std::time::Duration::from_millis(2500),
-            );
-        }
-    });
-    let owner = config::is_owner();
-    view! {
-        {move || {
-            let list = cfg.providers.with(entries);
-            if cfg.providers.with(Option::is_none) {
-                return view! { <span class="t-label">"loading…"</span> }.into_any();
-            }
-            view! {
-                <Section title="Installed providers">
-                    {list.into_iter().map(|e| view! { <ProviderRow entry=e open=open can_edit=owner /> }).collect_view()}
-                </Section>
-            }
-            .into_any()
-        }}
-        <Note>
-            {if owner {
-                "A provider that is off stays installed but can't start new agents on this host."
-            } else {
-                "Only the host's owner can turn providers on or off."
-            }}
-        </Note>
-    }
+/// A provider the host doesn't build in but runs over ACP once it's in `providers.<id>` of its
+/// config.json (ui-next `daemon/provider-catalog.ts`, mirroring the classic app's catalog).
+pub struct CatalogProvider {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub command: &'static [&'static str],
 }
 
-#[component]
-fn ProviderRow(entry: Value, open: RwSignal<Option<String>>, can_edit: bool) -> impl IntoView {
-    let cfg = config::get();
-    let id = s(&entry, "provider");
-    let label = entry
-        .get("label")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| provider_label(&id));
-    let enabled = entry
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let status = s(&entry, "status");
-    let error = entry
-        .get("error")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let snap_models = entry
-        .get("models")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let fresh = RwSignal::new(None::<Vec<Value>>);
-    let loading = RwSignal::new(false);
-    let models_err = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
-    let id_s = StoredValue::new(id.clone());
-    let is_open = Memo::new(move |_| open.get().as_deref() == Some(id_s.get_value().as_str()));
-    // Opening a provider asks it for the full, current list.
-    Effect::new(move |_| {
-        if !is_open.get() || fresh.get_untracked().is_some() || loading.get_untracked() {
-            return;
-        }
-        let Ok(c) = config::need() else { return };
-        loading.set(true);
-        let pid = id_s.get_value();
-        spawn_local(async move {
-            match call(
-                &c,
-                "list_provider_models_request",
-                json!({ "provider": pid }),
-                "list_provider_models_response",
-                Some(90_000),
-            )
-            .await
-            {
-                Ok(v) => fresh.set(Some(
-                    v.get("models")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default(),
-                )),
-                Err(e) => models_err.set(Some(e)),
-            }
-            loading.set(false);
-        });
-    });
-    let count = snap_models.len();
-    let fetched = entry
-        .get("fetchedAt")
-        .and_then(Value::as_str)
-        .map(config::ago);
-    let hint = error.clone().unwrap_or_else(|| {
-        format!(
-            "{count} model{}{}",
-            if count == 1 { "" } else { "s" },
-            fetched
-                .map(|f| format!(" · checked {f}"))
-                .unwrap_or_default()
-        )
-    });
-    let snap = StoredValue::new(snap_models);
-    let set_enabled = Callback::new(move |on: bool| {
-        let pid = id_s.get_value();
-        busy.set(true);
-        cfg.patch(json!({ "providers": { pid.clone(): { "enabled": on } } }));
-        spawn_local(async move {
-            if on {
-                if let Ok(c) = config::need() {
-                    let _ = call(
-                        &c,
-                        "refresh_providers_snapshot_request",
-                        json!({ "providers": [pid] }),
-                        "refresh_providers_snapshot_response",
-                        Some(120_000),
-                    )
-                    .await;
-                }
-            }
-            cfg.load();
-            busy.set(false);
-        });
-    });
-    let label2 = label.clone();
-    view! {
-        <div class="prov">
-            <div class="prov-head">
-                <button
-                    class="prov-row"
-                    aria-expanded=move || is_open.get().to_string()
-                    aria-label=format!("Show {label2} models")
-                    on:click=move |_| {
-                        let me = id_s.get_value();
-                        open.update(|o| *o = if o.as_deref() == Some(me.as_str()) { None } else { Some(me) });
-                    }
-                >
-                    <span class="chev" class:open=move || is_open.get()><Icon ico=Ico::ChevronRight size=13.0 /></span>
-                    <span class="prov-text">
-                        <span class="set-row-label">{label.clone()}</span>
-                        <span class="set-row-hint" class:bad=error.is_some()>{hint}</span>
-                    </span>
-                    {if enabled {
-                        view! { <Pill text=status.clone() tint=status_tint(&status) /> }.into_any()
-                    } else {
-                        view! { <Pill text="off" /> }.into_any()
-                    }}
-                </button>
-                <span class="prov-switch">
-                    <Toggle
-                        value=enabled
-                        on_change=set_enabled
-                        disabled=Signal::derive(move || !can_edit || busy.get())
-                        label=format!("{} {label}", if enabled { "Turn off" } else { "Turn on" })
-                    />
-                </span>
-            </div>
-            <Show when=move || is_open.get()>
-                <div class="prov-models m-enter">
-                    {move || {
-                        let list = fresh.get().unwrap_or_else(|| snap.get_value());
-                        let empty = list.is_empty();
-                        view! {
-                            {list.into_iter().map(|m| view! { <ModelRow m=m /> }).collect_view()}
-                            {(empty && !loading.get()).then(|| view! { <span class="set-row-hint">"This provider reports no models."</span> })}
-                            {loading.get().then(|| view! { <span class="set-row-hint">"Asking the provider for its full list…"</span> })}
-                            {move || models_err.get().filter(|_| empty).map(|e| view! { <span class="set-err t-mono">{e}</span> })}
-                        }
-                    }}
-                </div>
-            </Show>
-        </div>
-    }
+pub const PROVIDER_CATALOG: &[CatalogProvider] = &[
+    CatalogProvider {
+        id: "gemini",
+        title: "Gemini CLI",
+        description: "Google's official CLI for Gemini",
+        command: &["npx", "-y", "@google/gemini-cli@0.52.0", "--acp"],
+    },
+    CatalogProvider {
+        id: "hermes",
+        title: "Hermes",
+        description: "Nous Research self-improving AI agent",
+        command: &["hermes", "acp"],
+    },
+];
+
+/// Catalog providers the host doesn't list yet.
+pub fn addable_providers(installed: &[String]) -> Vec<&'static CatalogProvider> {
+    PROVIDER_CATALOG
+        .iter()
+        .filter(|p| !installed.iter().any(|i| i == p.id))
+        .collect()
 }
 
-#[component]
-fn ModelRow(m: Value) -> impl IntoView {
-    let label = m
-        .get("label")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| s(&m, "id"));
-    let hidden = m.get("isSelectable") == Some(&Value::Bool(false));
-    let default = m.get("isDefault") == Some(&Value::Bool(true));
-    let ctx = m.get("contextWindowMaxTokens").and_then(Value::as_f64);
-    view! {
-        <div class="model">
-            <div class="model-text">
-                <span class="model-head">
-                    <span class:muted=hidden>{label}</span>
-                    {default.then(|| view! { <Pill text="default" tint="cyan2" /> })}
-                    {hidden.then(|| view! { <Pill text="hidden" /> })}
-                </span>
-                {m.get("description").and_then(Value::as_str).map(|d| view! { <span class="set-row-hint clamp2">{d.to_owned()}</span> })}
-            </div>
-            {ctx.map(|c| view! { <span class="t-mono faint">{format!("{} ctx", tokens(c))}</span> })}
-            <span class="t-mono model-id">{s(&m, "id")}</span>
-        </div>
-    }
+/// The config patch that installs a catalog provider, switched on.
+pub fn catalog_provider_patch(p: &CatalogProvider) -> Value {
+    json!({ "providers": { p.id: {
+        "extends": "acp",
+        "label": p.title,
+        "description": p.description,
+        "command": p.command,
+        "env": {},
+        "enabled": true,
+    } } })
 }
 
 // ----- accounts -------------------------------------------------------------------------------
@@ -281,7 +101,24 @@ async fn load_accounts(c: DaemonClient) -> config::Answer {
             }
         }
     }
-    Ok(json!({ "list": list, "usage": usage }))
+    // Model catalogue per provider, for the default-model and model-access pickers.
+    let mut models = serde_json::Map::new();
+    if let Ok(snap) = call(
+        &c,
+        "get_providers_snapshot_request",
+        json!({}),
+        "get_providers_snapshot_response",
+        None,
+    )
+    .await
+    {
+        for e in entries(&Some(snap)) {
+            if let Some(m) = e.get("models") {
+                models.insert(s(&e, "provider"), m.clone());
+            }
+        }
+    }
+    Ok(json!({ "list": list, "usage": usage, "models": models }))
 }
 
 #[component]
@@ -522,7 +359,19 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                 .map(|c| s(c, "provider"))
                 .filter(|p| !groups.iter().any(|g| &g.0 == p))
                 .collect();
+            // Providers whose extra accounts are switched on. An older daemon that does not say is
+            // taken as on, so its accounts stay addable.
+            let enabled: std::collections::HashSet<String> = d
+                .pointer("/list/capabilities")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.get("enabled") != Some(&Value::Bool(false)))
+                .map(|c| s(c, "provider"))
+                .collect();
+            let rest_on: Vec<(String, bool)> = rest.iter().map(|p| (p.clone(), enabled.contains(p))).collect();
             let usage = d.get("usage").cloned().unwrap_or(Value::Null);
+            let models = d.get("models").cloned().unwrap_or(Value::Null);
             let hid = hid.get_value();
             let all: Vec<String> = groups.iter().map(|g| g.0.clone()).collect();
             let hid_t = hid.clone();
@@ -532,26 +381,31 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
                     .enumerate()
                     .map(|(i, (prov, accts))| {
                         let tint = SWATCH[i % SWATCH.len()];
+                        let on_prov = enabled.contains(&prov);
                         let hid2 = hid.clone();
                         let hid = hid.clone();
                         let usage = usage.clone();
+                        let pm: Vec<ModelInfo> = models
+                            .get(&prov)
+                            .and_then(|m| serde_json::from_value(m.clone()).ok())
+                            .unwrap_or_default();
                         view! {
                             <Section title=provider_label(&prov)>
                                 {accts
                                     .into_iter()
                                     .map(|a| {
                                         let u = usage.get(s(&a, "id")).cloned();
-                                        view! { <AccountRow host_id=hid.clone() account=a usage=u tint=tint reload=reload /> }
+                                        view! { <AccountRow host_id=hid.clone() account=a usage=u tint=tint models=pm.clone() reload=reload /> }
                                     })
                                     .collect_view()}
-                                <AddAccount host_id=hid2 provider=prov reload=reload />
+                                <AddAccount host_id=hid2 enabled=on_prov provider=prov reload=reload />
                             </Section>
                         }
                     })
                     .collect_view()}
                 {(!rest.is_empty()).then(|| view! {
                     <Section title="Other providers">
-                        {rest.into_iter().map(|p| view! { <AddAccount host_id=hid.clone() provider=p reload=reload /> }).collect_view()}
+                        {rest_on.into_iter().map(|(p, on)| view! { <AddAccount host_id=hid.clone() enabled=on provider=p reload=reload /> }).collect_view()}
                     </Section>
                 })}
                 <Transfer host_id=hid_t providers=all reload=reload />
@@ -561,7 +415,7 @@ fn HostAccounts(host: Host, named: bool) -> impl IntoView {
     }
 }
 
-fn client_of(host_id: &str) -> Result<DaemonClient, String> {
+pub(super) fn client_of(host_id: &str) -> Result<DaemonClient, String> {
     crate::state::get()
         .conn
         .client_of(host_id)
@@ -575,8 +429,11 @@ fn AccountRow(
     account: Value,
     usage: Option<Value>,
     tint: &'static str,
+    models: Vec<ModelInfo>,
     reload: Callback<()>,
 ) -> impl IntoView {
+    let tint = account_tint(&account, tint);
+    let prefs_view = StoredValue::new((account.clone(), models));
     let open = RwSignal::new(false);
     let act = Action::new();
     let id = s(&account, "id");
@@ -613,6 +470,7 @@ fn AccountRow(
         .into_iter()
         .take(2)
         .collect();
+    let new_name = RwSignal::new(s(&account, "name"));
     let ctx = StoredValue::new((host_id, id, provider));
     let rpc = move |key: &'static str, req: &'static str, fields: Value| {
         let (h, _, _) = ctx.get_value();
@@ -623,6 +481,18 @@ fn AccountRow(
                 ns(&c, req, fields).await
             },
             move |_| reload.run(()),
+        );
+    };
+    let rename = move || {
+        let n = new_name.get_untracked().trim().to_owned();
+        if n.is_empty() {
+            return;
+        }
+        let (_, id, _) = ctx.get_value();
+        rpc(
+            "rename",
+            "provider.account.rename.request",
+            json!({ "accountId": id, "name": n }),
         );
     };
     let sign_in = Callback::new(move |_| {
@@ -641,7 +511,9 @@ fn AccountRow(
                 <div class="acct-text">
                     <span class="acct-name">
                         {s(&account, "name")}
-                        {active.then(|| view! { <Pill text="default" /> })}
+                        // "active", not "default": a provider's built-in account is itself
+                        // named "default" until renamed, so the old badge read as a duplicate.
+                        {active.then(|| view! { <Pill text="active" /> })}
                     </span>
                     <span class="set-row-hint ellipsis">{sub}</span>
                 </div>
@@ -664,10 +536,25 @@ fn AccountRow(
             <Show when=move || open.get()>
                 <div class="acct-manage m-enter">
                     <ErrorLine text=act.error />
+                    // Every account can be renamed, the built-in `default:<provider>` one
+                    // included; only the label changes, the config directory stays put.
+                    <div class="set-acts grow">
+                        <Input value=new_name placeholder="Account name" grow=true on_enter=Callback::new(move |_| rename()) />
+                        <Button
+                            label="Rename"
+                            disabled=Signal::derive(move || act.busy() || new_name.get().trim().is_empty())
+                            on_press=Callback::new(move |_| rename())
+                        />
+                    </div>
+                    {move || {
+                        let (a, m) = prefs_view.get_value();
+                        let (h, _, _) = ctx.get_value();
+                        view! { <AccountPrefs host_id=h account=a models=m reload=reload /> }
+                    }}
                     <Acts>
                         {(!active).then(|| view! {
                             <Button
-                                label="Make default"
+                                label="Make active"
                                 disabled=Signal::derive(move || act.busy())
                                 on_press=Callback::new(move |_| {
                                     let (_, id, p) = ctx.get_value();
@@ -704,7 +591,14 @@ fn AccountRow(
 }
 
 #[component]
-fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl IntoView {
+fn AddAccount(
+    host_id: String,
+    provider: String,
+    /// Extra accounts are off for some providers until an owner turns them on; the daemon refuses
+    /// the switch for anyone else and the error line says so (ui-next 78dde400).
+    enabled: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
     let adding = RwSignal::new(false);
     let name = RwSignal::new(String::new());
     let act = Action::new();
@@ -734,6 +628,41 @@ fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl I
             },
         );
     });
+    let turn_on = Callback::new(move |_| {
+        let (h, p) = ctx.get_value();
+        act.run(
+            "enable",
+            async move {
+                let c = client_of(&h)?;
+                ns(
+                    &c,
+                    "provider.account.set_enabled.request",
+                    json!({ "provider": p, "enabled": true }),
+                )
+                .await
+            },
+            move |_| {
+                reload.run(());
+                adding.set(true);
+            },
+        );
+    });
+    if !enabled {
+        let label = label.clone();
+        return view! {
+            <div class="acct-add">
+                <div class="set-acts">
+                    <Button
+                        label=Signal::derive(move || if act.busy() { "Turning on…".to_owned() } else { format!("Turn on {label} accounts") })
+                        on_press=turn_on
+                        disabled=Signal::derive(move || act.busy())
+                    />
+                </div>
+                <ErrorLine text=act.error />
+            </div>
+        }
+        .into_any();
+    }
     view! {
         <div class="acct-add">
             {move || if adding.get() {
@@ -756,6 +685,7 @@ fn AddAccount(host_id: String, provider: String, reload: Callback<()>) -> impl I
             <ErrorLine text=act.error />
         </div>
     }
+    .into_any()
 }
 
 // ----- permission modes -----------------------------------------------------------------------
@@ -913,15 +843,16 @@ pub fn UsageLimits() -> impl IntoView {
             <Row label="Warning at"><NumField value=num("warnPct") on_change=set_num("warnPct") unit="%" min=1.0 max=100.0 /></Row>
             <Row label="Critical at"><NumField value=num("criticalPct") on_change=set_num("criticalPct") unit="%" min=1.0 max=100.0 /></Row>
             <Row label="Animate changes"><PrefToggle key="meterAnimate" /></Row>
+            <Row label="Show cost" hint="The session's spend next to the rings; off by default"><PrefToggle key="meterCost" /></Row>
         </Section>
         <Note>"Device settings for the rings in the composer and status bar"</Note>
-        <LimitHit usage=usage />
+        <LimitHit />
     }
 }
 
-/// "When a limit is hit": the host's auto-resume, the composer countdown, account switching.
+/// "When a limit is hit": the host's auto-resume and the composer countdown.
 #[component]
-fn LimitHit(usage: config::Rpc) -> impl IntoView {
+fn LimitHit() -> impl IntoView {
     let app = crate::state::get();
     let prefs = app.prefs;
     let cfg = config::get();
@@ -931,28 +862,8 @@ fn LimitHit(usage: config::Rpc) -> impl IntoView {
             .server_name
             .unwrap_or_else(|| "host".to_owned())
     });
-    // Providers with more than one account reporting usage can suggest a switch.
-    let multi = Signal::derive(move || {
-        let list = usage
-            .data
-            .get()
-            .and_then(|d| d.get("providers").and_then(Value::as_array).cloned())
-            .unwrap_or_default();
-        let mut names: Vec<String> = Vec::new();
-        for p in &list {
-            let id = s(p, "providerId");
-            let n = list.iter().filter(|q| s(q, "providerId") == id).count();
-            let label = provider_label(&id);
-            if n > 1 && !names.contains(&label) {
-                names.push(label);
-            }
-        }
-        names
-    });
     let countdown = vec![
-        SelectOption::new("reset", "Immediately at reset"),
-        SelectOption::new("1m", "1 minute after reset"),
-        SelectOption::new("5m", "5 minutes after reset"),
+        SelectOption::new("reset", "Count down to the reset"),
         SelectOption::new("off", "No countdown"),
     ];
     view! {
@@ -977,19 +888,28 @@ fn LimitHit(usage: config::Rpc) -> impl IntoView {
                     on_change=Callback::new(move |v: String| prefs.set("resumeCountdown", v))
                 />
             </Row>
-            <Row
-                label="Suggest moving to another account"
-                hint=Signal::derive(move || {
-                    let m = multi.get();
-                    if m.is_empty() {
-                        "Needs a second account on the same provider".to_owned()
-                    } else {
-                        format!("Offers the {} account with headroom", m.join(" or "))
-                    }
-                })
-            >
-                <PrefToggle key="suggestSwitch" />
-            </Row>
         </Section>
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_is_offered_until_installed() {
+        assert_eq!(addable_providers(&[]).len(), 2);
+        assert!(addable_providers(&["gemini".into(), "hermes".into()]).is_empty());
+        assert_eq!(addable_providers(&["gemini".into()])[0].id, "hermes");
+    }
+
+    #[test]
+    fn patch_matches_classic_config_entry() {
+        let p = catalog_provider_patch(&PROVIDER_CATALOG[0]);
+        let g = &p["providers"]["gemini"];
+        assert_eq!(g["extends"], "acp");
+        assert_eq!(g["enabled"], true);
+        assert_eq!(g["command"][2], "@google/gemini-cli@0.52.0");
+        assert!(g["env"].as_object().unwrap().is_empty());
     }
 }

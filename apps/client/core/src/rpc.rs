@@ -98,6 +98,10 @@ pub struct CreateTerminalOptions {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// A raw command line the daemon wraps for its host shell, leaving the shell open
+    /// afterwards. Only for daemons advertising `features.terminalStartCommand`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     /// `{ rows, cols }`.
@@ -353,6 +357,18 @@ impl DaemonClient {
         .await
     }
 
+    /// `fetchAgent`: one agent by id, archived ones included (`agent` is null when unknown).
+    pub async fn fetch_agent(&self, agent_id: &str) -> Result<outbound::FetchAgentResponsePayload> {
+        let rid = self.new_request_id();
+        self.call(
+            "fetch_agent_request",
+            json!({ "requestId": rid, "agentId": agent_id }),
+            "fetch_agent_response",
+            None,
+        )
+        .await
+    }
+
     pub async fn fetch_agent_history(
         &self,
         req: &inbound::FetchAgentHistoryRequest,
@@ -450,6 +466,128 @@ impl DaemonClient {
             )
             .await?;
         Ok(p.archived_at)
+    }
+
+    /// Archives a whole workspace: stops its agents and terminals, archives the record and
+    /// prunes the checkout's build output. Returns `archivedAt`.
+    pub async fn archive_workspace(&self, workspace_id: &str) -> Result<Option<String>> {
+        let f = self
+            .rpc_frame(
+                "archive_workspace_request",
+                json!({ "workspaceId": workspace_id }),
+                "archive_workspace_response",
+                Some(120_000),
+            )
+            .await?;
+        let p = &f.json()["payload"];
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p.get("archivedAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
+    /// Archives a workspace and returns the whole response payload: `archivedAt`, plus from
+    /// daemons with archive cleanup `checkoutRemoved`, `checkoutKept` and `archiveDir`.
+    pub async fn archive_workspace_detail(&self, workspace_id: &str) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                "archive_workspace_request",
+                json!({ "workspaceId": workspace_id }),
+                "archive_workspace_response",
+                Some(120_000),
+            )
+            .await?;
+        let p = f.json()["payload"].clone();
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p)
+    }
+
+    /// Archived chats whose minimal transcript matches every term of `query` (all chats when
+    /// empty), newest first. `server_info.features.archivedChats`.
+    pub async fn archive_chats_search(&self, query: &str, limit: u32) -> Result<Vec<Value>> {
+        let f = self
+            .rpc_frame(
+                "archive.chats.search.request",
+                json!({ "query": query, "limit": limit }),
+                "archive.chats.search.response",
+                Some(30_000),
+            )
+            .await?;
+        let p = f.json()["payload"].clone();
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p["chats"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// One archived chat's user and assistant messages, read-only: `{ chat, messages }`.
+    pub async fn archive_chats_get_transcript(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+    ) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                "archive.chats.get_transcript.request",
+                json!({ "workspaceId": workspace_id, "agentId": agent_id }),
+                "archive.chats.get_transcript.response",
+                Some(30_000),
+            )
+            .await?;
+        let p = f.json()["payload"].clone();
+        if let Some(e) = p.get("error").and_then(Value::as_str) {
+            return Err(Error::Daemon(e.to_owned()));
+        }
+        Ok(p)
+    }
+
+    /// Archived sessions with disk state and sizes (`server_info.features.archiveView`).
+    pub async fn list_archive(&self, refresh: bool) -> Result<Value> {
+        let f = self
+            .ns_frame(
+                "workspace.archive.list.request",
+                json!({ "refresh": refresh }),
+                Some(300_000),
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
+    /// `action`: `prune` | `shelve` | `delete`. Returns the per-row results payload.
+    pub async fn apply_archive(
+        &self,
+        workspace_ids: &[String],
+        action: &str,
+        confirm_guarded: &[String],
+    ) -> Result<Value> {
+        let f = self
+            .ns_frame(
+                "workspace.archive.apply.request",
+                json!({
+                    "workspaceIds": workspace_ids,
+                    "action": action,
+                    "confirmGuarded": confirm_guarded,
+                }),
+                Some(600_000),
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
+    /// Restores an archived workspace (recreating a shelved checkout) and starts setup.
+    pub async fn restore_workspace(&self, workspace_id: &str) -> Result<()> {
+        let f = self
+            .ns_frame(
+                "workspace.recovery.restore.request",
+                json!({ "workspaceId": workspace_id }),
+                Some(300_000),
+            )
+            .await?;
+        check_accepted(&f, "accepted", "restore rejected")
     }
 
     pub async fn detach_agent(&self, agent_id: &str) -> Result<()> {
@@ -882,6 +1020,51 @@ impl DaemonClient {
             .await
     }
 
+    /// Sets (or, with `None`, clears) a project's display name.
+    pub async fn rename_project(
+        &self,
+        project_id: &str,
+        custom_name: Option<&str>,
+    ) -> Result<outbound::ProjectRenameResponsePayload> {
+        self.ns(
+            "project.rename.request",
+            json!({ "projectId": project_id, "customName": custom_name }),
+            None,
+        )
+        .await
+    }
+
+    /// Removes a project from the host: archives its workspaces (and their sessions) and drops
+    /// the project record. Files on disk are left alone. Gate: `projectRemove`.
+    pub async fn remove_project(
+        &self,
+        project_id: &str,
+    ) -> Result<outbound::ProjectRemoveResponsePayload> {
+        self.ns(
+            "project.remove.request",
+            json!({ "projectId": project_id }),
+            None,
+        )
+        .await
+    }
+
+    /// Clones `repo` (a git remote URL, or `owner/repo` with `clone_protocol`) into a new folder
+    /// under `target_directory` and registers it as a project. Gate: `projectGithubClone`.
+    pub async fn clone_project(
+        &self,
+        repo: &str,
+        clone_protocol: Option<&str>,
+        target_directory: &str,
+    ) -> Result<outbound::ProjectGithubCloneResponsePayload> {
+        let mut body = json!({ "repo": repo, "targetDirectory": target_directory });
+        if let Some(p) = clone_protocol {
+            body["cloneProtocol"] = json!(p);
+        }
+        // The daemon allows the clone five minutes; wait a little longer than that.
+        self.ns("project.github.clone.request", body, Some(330_000))
+            .await
+    }
+
     pub async fn create_project_directory(
         &self,
         parent_path: &str,
@@ -991,6 +1174,18 @@ impl DaemonClient {
     }
 
     // ---- checkout / git -----------------------------------------------------------------------
+
+    /// Frogg-owned worktrees of the repo containing `cwd` (`{ worktrees: [{ worktreePath,
+    /// branchName?, .. }], error }`).
+    pub async fn list_frogg_worktrees(&self, cwd: &str) -> Result<Value> {
+        self.call(
+            "frogg_worktree_list_request",
+            json!({ "cwd": cwd }),
+            "frogg_worktree_list_response",
+            None,
+        )
+        .await
+    }
 
     pub async fn get_checkout_status(&self, cwd: &str) -> Result<Value> {
         self.call(
@@ -1187,13 +1382,21 @@ impl DaemonClient {
         &self,
         cwd: &str,
     ) -> Result<outbound::CheckoutPrStatusResponsePayload> {
-        self.call(
-            "checkout_pr_status_request",
-            json!({ "cwd": cwd }),
-            "checkout_pr_status_response",
-            None,
-        )
-        .await
+        let mut v: Value = self
+            .call(
+                "checkout_pr_status_request",
+                json!({ "cwd": cwd }),
+                "checkout_pr_status_response",
+                None,
+            )
+            .await?;
+        // The schema defaults `forge` to "github" and the daemon omits it when no forge resolved
+        // (a checkout with no remote); the generated type requires it, so apply the default here.
+        if let Some(o) = v.as_object_mut() {
+            o.entry("forge").or_insert_with(|| json!("github"));
+        }
+        serde_json::from_value(v)
+            .map_err(|e| Error::Decode(format!("checkout_pr_status_response: {e}")))
     }
 
     /// `method` is required when enabling.
@@ -1220,6 +1423,21 @@ impl DaemonClient {
             "checkout.ci.list_runs.request",
             json!({ "cwd": cwd }),
             Some(45_000),
+        )
+        .await
+    }
+
+    /// The last `lines` lines of a finished CI job's log (`features.ciJobLogTail`).
+    pub async fn checkout_ci_get_job_log_tail(
+        &self,
+        cwd: &str,
+        job_id: &str,
+        lines: u32,
+    ) -> Result<outbound::CheckoutCiGetJobLogTailResponsePayload> {
+        self.ns(
+            "checkout.ci.get_job_log_tail.request",
+            json!({ "cwd": cwd, "jobId": job_id, "lines": lines }),
+            Some(60_000),
         )
         .await
     }
@@ -1308,6 +1526,25 @@ impl DaemonClient {
     pub async fn list_directory(&self, cwd: &str, path: &str) -> Result<Value> {
         let f = self
             .file_explorer(cwd, path, "list", None, false, None)
+            .await?;
+        check_error(&f)?;
+        let dir = f.json()["payload"]["directory"].clone();
+        if dir.is_null() {
+            return Err(Error::Daemon("Directory listing unavailable.".into()));
+        }
+        Ok(dir)
+    }
+
+    /// [`Self::list_directory`] with `probe: true`: subfolders also carry `childCount` and
+    /// `git { branch, changed }` when the daemon supports it (older daemons omit them).
+    pub async fn list_directory_probed(&self, cwd: &str, path: &str) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                "file_explorer_request",
+                json!({ "cwd": cwd, "path": path, "mode": "list", "probe": true }),
+                "file_explorer_response",
+                None,
+            )
             .await?;
         check_error(&f)?;
         let dir = f.json()["payload"]["directory"].clone();
@@ -1669,6 +1906,34 @@ impl DaemonClient {
         self.send_session(obj(json!({ "type": "subscribe_terminals_request", "cwd": cwd, "workspaceId": workspace_id })))
     }
 
+    // ---- dictation ----------------------------------------------------------------------------
+
+    /// Opens a dictation stream (`dictation_stream_start`); results arrive as
+    /// `dictation_stream_{ack,partial,final,error}` session events keyed by `dictationId`.
+    pub fn dictation_start(&self, dictation_id: &str, format: &str) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_start", "dictationId": dictation_id, "format": format }))
+    }
+
+    /// One base64 audio chunk; `seq` counts up from 0.
+    pub fn dictation_chunk(
+        &self,
+        dictation_id: &str,
+        seq: u64,
+        audio: &str,
+        format: &str,
+    ) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_chunk", "dictationId": dictation_id, "seq": seq, "audio": audio, "format": format }))
+    }
+
+    /// Ends the stream; `final_seq` is the last chunk's seq.
+    pub fn dictation_finish(&self, dictation_id: &str, final_seq: u64) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_finish", "dictationId": dictation_id, "finalSeq": final_seq }))
+    }
+
+    pub fn dictation_cancel(&self, dictation_id: &str) -> Result<()> {
+        self.send_session(json!({ "type": "dictation_stream_cancel", "dictationId": dictation_id }))
+    }
+
     // ---- providers ----------------------------------------------------------------------------
 
     pub async fn get_providers_snapshot(
@@ -1813,6 +2078,21 @@ impl DaemonClient {
         .await
     }
 
+    /// Renames an account's display name. Works for a provider's implicit
+    /// `default:<provider>` account too; nothing on disk moves.
+    pub async fn rename_provider_account(
+        &self,
+        account_id: &str,
+        name: &str,
+    ) -> Result<outbound::ProviderAccountRenameResponsePayload> {
+        self.ns(
+            "provider.account.rename.request",
+            json!({ "accountId": account_id, "name": name }),
+            None,
+        )
+        .await
+    }
+
     pub async fn sign_out_provider_account(
         &self,
         account_id: &str,
@@ -1844,6 +2124,18 @@ impl DaemonClient {
         let mut fields = json!({ "accountId": account_id });
         fields["preferences"] = preferences.unwrap_or(Value::Null);
         self.ns_keep_nulls("provider.account.set_preferences.request", fields, None)
+            .await
+    }
+
+    /// `None` clears the restriction (every model); `Some(&[])` permits none.
+    pub async fn set_provider_account_allowed_models(
+        &self,
+        account_id: &str,
+        allowed_models: Option<&[String]>,
+    ) -> Result<outbound::ProviderAccountSetAllowedModelsResponsePayload> {
+        let mut fields = json!({ "accountId": account_id });
+        fields["allowedModels"] = json!(allowed_models);
+        self.ns_keep_nulls("provider.account.set_allowed_models.request", fields, None)
             .await
     }
 
@@ -2010,6 +2302,88 @@ impl DaemonClient {
         .await
     }
 
+    /// `daemon.storage.get_status` (gated on `server_info.features.storageScan`). Returns the
+    /// raw payload; the daemon reports failures in `payload.error`.
+    pub async fn storage_status(&self) -> Result<Value> {
+        self.storage_payload("daemon.storage.get_status", json!({}), None)
+            .await
+    }
+
+    /// `daemon.storage.scan`. `request_id` is the caller's so it can match the
+    /// `daemon.storage.scan_progress` pushes (`payload.scanId`) it subscribes to first.
+    pub async fn storage_scan(
+        &self,
+        request_id: &str,
+        refresh: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        self.storage_payload(
+            "daemon.storage.scan",
+            json!({ "requestId": request_id, "refresh": refresh }),
+            timeout_ms,
+        )
+        .await
+    }
+
+    /// `daemon.storage.preview_cleanup`. `targets` None = every safe candidate.
+    pub async fn storage_preview_cleanup(
+        &self,
+        targets: Option<Value>,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        let mut fields = json!({});
+        if let Some(t) = targets {
+            fields["targets"] = t;
+        }
+        self.storage_payload("daemon.storage.preview_cleanup", fields, timeout_ms)
+            .await
+    }
+
+    /// `daemon.storage.list_dir`: one level of a directory with sizes and newest mtimes
+    /// (`features.storageListDir`).
+    pub async fn storage_list_dir(&self, path: &str, timeout_ms: Option<u64>) -> Result<Value> {
+        self.storage_payload(
+            "daemon.storage.list_dir",
+            json!({ "path": path }),
+            timeout_ms,
+        )
+        .await
+    }
+
+    /// `daemon.storage.run_cleanup` (`workspace.write`). Targets are re-validated daemon-side.
+    /// `request_id`, when given, matches the `daemon.storage.cleanup_progress` pushes
+    /// (`payload.cleanupId`) the caller subscribes to first.
+    pub async fn storage_run_cleanup(
+        &self,
+        request_id: Option<&str>,
+        targets: Value,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        let mut fields = json!({ "targets": targets });
+        if let Some(r) = request_id {
+            fields["requestId"] = r.into();
+        }
+        self.storage_payload("daemon.storage.run_cleanup", fields, timeout_ms)
+            .await
+    }
+
+    async fn storage_payload(
+        &self,
+        base: &str,
+        fields: Value,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        let f = self
+            .rpc_frame(
+                &format!("{base}.request"),
+                fields,
+                &format!("{base}.response"),
+                timeout_ms,
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
     /// Returns the `restart_requested` status payload.
     pub async fn restart_server(&self, reason: Option<&str>) -> Result<Value> {
         let reason = reason.filter(|r| !r.trim().is_empty());
@@ -2018,6 +2392,20 @@ impl DaemonClient {
                 "restart_server_request",
                 json!({ "reason": reason }),
                 &["restart_requested"],
+                None,
+            )
+            .await?;
+        Ok(f.json()["payload"].clone())
+    }
+
+    /// Asks the daemon to stop for good (owner only); returns the `shutdown_requested` payload.
+    /// Callers must only send this to a daemon the user picked and confirmed.
+    pub async fn shutdown_server(&self) -> Result<Value> {
+        let f = self
+            .status_frame(
+                "shutdown_server_request",
+                json!({}),
+                &["shutdown_requested"],
                 None,
             )
             .await?;

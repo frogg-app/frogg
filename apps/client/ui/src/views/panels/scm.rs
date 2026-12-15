@@ -6,7 +6,9 @@ use frogg_render::{parse_unified, DiffMode, FileDiff};
 use leptos::prelude::*;
 
 use super::util::{plural, Ask, Confirm};
-use crate::components::{Brackets, Button, ButtonKind, Floating, Ico, Icon, Menu, MenuItem, Seg};
+use crate::components::{
+    Brackets, Button, ButtonKind, Floating, Ico, Icon, Menu, MenuHead, MenuItem, Seg,
+};
 use crate::shell::panel_head::{GroupHead, PanelHead};
 use crate::state::checkout::{base_name, online, session_cwd};
 use crate::state::scm::{store, Compare, DiffFile, Status};
@@ -262,7 +264,7 @@ fn BranchMenu(open: RwSignal<bool>, current: Option<String>) -> impl IntoView {
                 />
             </div>
             <div class="pn-branch-list">
-                <span class="t-label pn-branch-group">"Recent"</span>
+                <MenuHead text="Recent" class="pn-branch-group" />
                 {move || {
                     let Some(list) = s.branches.get() else {
                         return view! { <span class="t-mono faint pn-branch-note">"loading branches…"</span> }.into_any();
@@ -308,7 +310,7 @@ fn BranchMenu(open: RwSignal<bool>, current: Option<String>) -> impl IntoView {
                         .into_any()
                 }}
                 {move || s.pr.get().flatten().map(|p| view! {
-                    <span class="t-label pn-branch-group">"Pull requests"</span>
+                    <MenuHead text="Pull requests" class="pn-branch-group" />
                     <div class="pn-branch-row static">
                         <Icon ico=Ico::GitPullRequest size=13.0 class="faint" />
                         <span class="pn-branch-row-text">
@@ -363,7 +365,7 @@ fn BranchCard(git: Status) -> impl IntoView {
     let current = git.current_branch.clone();
     let base = git.base_ref.clone();
     view! {
-        <div class="pn-branch cut" style="--c:8px">
+        <div class="pn-branch cut">
             <div class="rel">
                 <button
                     class="pn-branch-head"

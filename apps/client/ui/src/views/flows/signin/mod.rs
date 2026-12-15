@@ -52,6 +52,12 @@ struct Live {
     terminal: Option<String>,
     listener: Option<u64>,
     poll: Option<IntervalHandle>,
+    /// Exit and connection listeners on `client`.
+    extra: Vec<u64>,
+    /// Fails the sign-in if the provider never answers a submitted code.
+    code_timer: Option<TimeoutHandle>,
+    /// Arms `code_timer` once the login runs.
+    arm: Option<Rc<dyn Fn()>>,
     alive: bool,
 }
 
@@ -91,6 +97,9 @@ fn SignIn(target: SignInTarget, on_retry: Callback<()>) -> impl IntoView {
         terminal: None,
         listener: None,
         poll: None,
+        extra: Vec::new(),
+        code_timer: None,
+        arm: None,
         alive: true,
     });
     let name = provider_label(&target.provider);
@@ -102,7 +111,14 @@ fn SignIn(target: SignInTarget, on_retry: Callback<()>) -> impl IntoView {
                 if let Some(p) = l.poll.take() {
                     p.clear();
                 }
+                if let Some(t) = l.code_timer.take() {
+                    t.clear();
+                }
+                l.arm = None;
                 if let Some(c) = l.client.clone() {
+                    for id in l.extra.drain(..) {
+                        c.unsubscribe(id);
+                    }
                     if let Some(id) = l.listener.take() {
                         c.unsubscribe(id);
                     }
@@ -121,9 +137,31 @@ fn SignIn(target: SignInTarget, on_retry: Callback<()>) -> impl IntoView {
         teardown();
     });
 
+    let settled = move || matches!(phase.get_untracked(), Phase::Done | Phase::Failed);
+    let stop_timers = move || {
+        let _ = live.try_update_value(|l| {
+            if let Some(p) = l.poll.take() {
+                p.clear();
+            }
+            if let Some(t) = l.code_timer.take() {
+                t.clear();
+            }
+        });
+    };
     let fail = move |msg: String| {
+        if settled() {
+            return;
+        }
+        stop_timers();
         error.set(Some(msg));
         phase.set(Phase::Failed);
+    };
+    let finish = move || {
+        if settled() {
+            return;
+        }
+        stop_timers();
+        phase.set(Phase::Done);
     };
     let alive = move || live.try_with_value(|l| l.alive).unwrap_or(false);
     let run = {
@@ -207,6 +245,7 @@ fn SignIn(target: SignInTarget, on_retry: Callback<()>) -> impl IntoView {
                 }
                 phase.set(Phase::Waiting);
                 let raw = Rc::new(RefCell::new(String::new()));
+                let raw_exit = raw.clone();
                 let tid = id.clone();
                 let listener = client.on_terminal_stream_event(move |e| {
                     let (term, data, restore) = match e {
@@ -234,15 +273,118 @@ fn SignIn(target: SignInTarget, on_retry: Callback<()>) -> impl IntoView {
                         .find(|i| r.is_char_boundary(*i))
                         .unwrap_or(r.len());
                     tail.set(r[start..].to_owned());
-                    if next.done {
-                        phase.set(Phase::Done);
-                    }
+                    let done = next.done;
                     state.set(next);
+                    if done {
+                        finish();
+                    }
                 });
                 let _ = live.try_update_value(|l| l.listener = Some(listener));
-                let _ = client
-                    .subscribe_terminal(&id, Some(json!({ "mode": "full-snapshot", "size": { "rows": ROWS, "cols": COLS } })))
-                    .await;
+                // The login command ended: its output, or a credential that appeared, says how.
+                let settle = {
+                    let c = client.clone();
+                    let provider = target.provider.clone();
+                    let aid = s(&acct, "id");
+                    let raw = raw_exit.clone();
+                    Rc::new(move || {
+                        if !alive() || settled() {
+                            return;
+                        }
+                        let (c, provider, aid, raw) =
+                            (c.clone(), provider.clone(), aid.clone(), raw.clone());
+                        spawn_local(async move {
+                            let now = ns(
+                                &c,
+                                "provider.account.list.request",
+                                json!({ "provider": provider }),
+                            )
+                            .await
+                            .ok()
+                            .and_then(|r| {
+                                r.get("accounts")?
+                                    .as_array()?
+                                    .iter()
+                                    .find(|x| s(x, "id") == aid)
+                                    .map(|a| a.get("authenticated") == Some(&Value::Bool(true)))
+                            })
+                            .unwrap_or(false);
+                            let text = raw.borrow().clone();
+                            match signin::settle_on_exit(&text, was_signed_in, now) {
+                                Ok(()) => finish(),
+                                Err(e) => fail(e),
+                            }
+                        });
+                    })
+                };
+                let exit = {
+                    let settle = settle.clone();
+                    let tid = id.clone();
+                    client.subscribe(move |e| {
+                        let frogg_client_core::Event::Session(f) = e else {
+                            return;
+                        };
+                        if f.kind == "terminal_stream_exit"
+                            && f.payload::<Value>()
+                                .ok()
+                                .and_then(|p| {
+                                    p.get("terminalId")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
+                                })
+                                .as_deref()
+                                == Some(tid.as_str())
+                        {
+                            settle();
+                        }
+                    })
+                };
+                // A phone drops its connection while the user is in the browser, and the daemon
+                // forgets the stream subscription with it. Resubscribe with a full snapshot so the
+                // CLI's success line still arrives; a login that ended meanwhile is settled.
+                let subscribe = {
+                    let c = client.clone();
+                    let tid = id.clone();
+                    let settle = settle.clone();
+                    move || {
+                        let (c, tid, settle) = (c.clone(), tid.clone(), settle.clone());
+                        async move {
+                            let r = c
+                                .subscribe_terminal(&tid, Some(json!({ "mode": "full-snapshot", "size": { "rows": ROWS, "cols": COLS } })))
+                                .await;
+                            if r.is_err() {
+                                settle();
+                            }
+                        }
+                    }
+                };
+                let was_online = Rc::new(std::cell::Cell::new(true));
+                let conn = {
+                    let subscribe = subscribe.clone();
+                    client.subscribe_connection_status(move |st| {
+                        let online = st == frogg_client_core::ConnectionState::Connected;
+                        if online && !was_online.get() && alive() && !settled() {
+                            spawn_local(subscribe());
+                        }
+                        was_online.set(online);
+                    })
+                };
+                let _ = live.try_update_value(|l| l.extra.extend([exit, conn]));
+                subscribe().await;
+                // Never leave "Checking with the provider" up forever once a code goes in.
+                let arm: Rc<dyn Fn()> = Rc::new(move || {
+                    let h = set_timeout_with_handle(
+                        move || fail("The provider did not confirm the sign-in. Check the code, then try again.".to_owned()),
+                        std::time::Duration::from_millis(signin::CODE_CHECK_TIMEOUT_MS),
+                    )
+                    .ok();
+                    let _ = live.try_update_value(|l| {
+                        if let Some(t) = l.code_timer.take() {
+                            t.clear();
+                        }
+                        l.code_timer = h;
+                    });
+                });
+                let _ = live.try_update_value(|l| l.arm = Some(arm));
                 // A signed-out account that turns signed-in is done even if the CLI said nothing we know.
                 if !was_signed_in {
                     let c = client.clone();
@@ -268,7 +410,7 @@ fn SignIn(target: SignInTarget, on_retry: Callback<()>) -> impl IntoView {
                                     if now.is_some_and(|a| {
                                         a.get("authenticated") == Some(&Value::Bool(true))
                                     }) {
-                                        phase.set(Phase::Done);
+                                        finish();
                                     }
                                 }
                             });
@@ -291,7 +433,10 @@ fn SignIn(target: SignInTarget, on_retry: Callback<()>) -> impl IntoView {
                 let _ =
                     c.send_terminal_input(id, TerminalInput::Input(format!("{}\r", code.trim())));
             }
-        })
+        });
+        if let Some(arm) = live.with_value(|l| l.arm.clone()) {
+            arm();
+        }
     });
     let name2 = name.clone();
     let failed = move || {

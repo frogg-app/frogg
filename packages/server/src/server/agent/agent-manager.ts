@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { addTurnUsage, sanitizeSessionUsage, type SessionUsageState } from "./session-usage.js";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { parseShellEscape, prependShellContext, shellEscape } from "./shell-escape.js";
 import type { SkillLaunchPolicy } from "../skills/catalog.js";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
@@ -44,6 +46,7 @@ import {
   type SteerResult,
   type AgentStreamEvent,
   type AgentTimelineItem,
+  type MessageSender,
   type AgentUsage,
   type AgentRuntimeInfo,
   type ImportedTimelineEntry,
@@ -101,6 +104,38 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
 };
 
 type TimeoutResult = "completed" | "timed_out";
+
+const IMAGE_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** Saves a prompt's image blocks under `root` (content-addressed) so the timeline can show them. */
+function savePromptImages(
+  root: string | undefined,
+  prompt: AgentPromptInput,
+): Array<{ path: string; mimeType: string }> {
+  if (!root || typeof prompt === "string") return [];
+  const out: Array<{ path: string; mimeType: string }> = [];
+  for (const block of prompt) {
+    if (block.type !== "image") continue;
+    const ext = IMAGE_EXT[block.mimeType];
+    if (!ext) continue;
+    try {
+      const bytes = Buffer.from(block.data, "base64");
+      const name = `${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}.${ext}`;
+      const path = join(root, name);
+      mkdirSync(root, { recursive: true });
+      writeFileSync(path, bytes);
+      out.push({ path, mimeType: block.mimeType });
+    } catch {
+      // Best effort: the prompt still goes through without its thumbnail.
+    }
+  }
+  return out;
+}
 
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
@@ -335,6 +370,8 @@ export interface AgentManagerOptions {
   mcpAuthToken?: string;
   /** Root of the chat directories; agents inside it launch with the chat profile. */
   chatsRoot?: string;
+  /** Where prompt image attachments are saved for the timeline to render. */
+  promptImagesRoot?: string;
   froggToolsEnabled?: boolean;
   /** The host's current skill choices, read at every launch. */
   resolveSkillLaunchPolicy?: () => SkillLaunchPolicy;
@@ -448,6 +485,8 @@ interface ManagedAgentBase {
    * cache-expiry warnings survive a daemon restart.
    */
   lastUsageAt?: Date | null;
+  /** COMPAT(agentSessionUsage): running totals across this session's turns. */
+  sessionUsage?: SessionUsageState;
   lastError?: string;
   attention: AttentionState;
   /** A resume prompt queued for after the provider's usage limit resets; see usage-limit-auto-resume. */
@@ -777,6 +816,7 @@ export class AgentManager {
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
   private readonly chatsRoot: string | undefined;
+  private readonly promptImagesRoot: string | undefined;
   private froggToolsEnabled = true;
   private resolveSkillLaunchPolicy?: () => SkillLaunchPolicy;
   private froggToolCatalogFactory: FroggToolCatalogFactory | null = null;
@@ -809,6 +849,7 @@ export class AgentManager {
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
     this.chatsRoot = options.chatsRoot;
+    this.promptImagesRoot = options.promptImagesRoot;
     this.configureFroggTools(options);
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.resolveProviderAccountSystemPrompt = options.resolveProviderAccountSystemPrompt;
@@ -1207,6 +1248,14 @@ export class AgentManager {
     return this.timelineStore.getRows(id);
   }
 
+  /** Committed timeline rows for any known agent, loaded or not; empty when none are kept. */
+  async readCommittedTimelineRows(id: string): Promise<AgentTimelineRow[]> {
+    if (this.durableTimelineStore) {
+      return await this.durableTimelineStore.getCommittedRows(id);
+    }
+    return this.getAgent(id) ? this.timelineStore.getRows(id) : [];
+  }
+
   fetchTimeline(id: string, options?: AgentTimelineFetchOptions): AgentTimelineFetchResult {
     this.requireAgent(id);
     return this.timelineStore.fetch(id, options);
@@ -1597,6 +1646,7 @@ export class AgentManager {
       provider,
       lastUsage: preservedLastUsage,
       lastUsageAt: preservedLastUsageAt,
+      sessionUsage: preservedSessionUsage,
     } = resolveReloadSource(existing, overrides, options?.freshSession ?? false);
     // A fresh session (a clean cut) starts past whatever failed in the old one: carrying its
     // error over would leave a "session failed" state on a conversation that is fine.
@@ -1648,6 +1698,7 @@ export class AgentManager {
       historyPrimed: rehydrateFromDisk ? false : preservedHistoryPrimed,
       lastUsage: preservedLastUsage,
       lastUsageAt: preservedLastUsageAt,
+      sessionUsage: preservedSessionUsage,
       lastError: preservedLastError,
       attention: preservedAttention,
     };
@@ -1987,6 +2038,7 @@ export class AgentManager {
         // restart still shows what the conversation costs.
         lastUsage: record.lastUsage,
         lastUsageAt: record.lastUsageAt ? new Date(record.lastUsageAt) : null,
+        sessionUsage: sanitizeSessionUsage(record.sessionUsage),
         lastError: record.lastError ?? undefined,
         attention: { requiresAttention: false },
         internal: record.internal,
@@ -2390,7 +2442,9 @@ export class AgentManager {
       return false;
     }
     if (options?.clientMessageId) {
-      this.recordSubmittedPrompt(agent, prompt, options.clientMessageId);
+      this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, {
+        sender: options.sender,
+      });
       this.emitState(agent);
     }
     const dispatch = (event: AgentStreamEvent): void => {
@@ -2607,6 +2661,7 @@ export class AgentManager {
         this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, {
           messageId: options.clientMessageId,
           turnId,
+          sender: options.sender,
           providerMessageId:
             stagedSubmittedPromptEcho?.item.type === "user_message"
               ? stagedSubmittedPromptEcho.item.messageId
@@ -2806,7 +2861,7 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
-        await this.recordAcceptedSteer(agent, prompt, options?.clientMessageId, expectedTurnId);
+        await this.recordAcceptedSteer(agent, prompt, options, expectedTurnId);
       }
       return admission;
     });
@@ -2836,7 +2891,7 @@ export class AgentManager {
             expectedTurnId,
           });
           if (admission.status === "accepted") {
-            await this.recordAcceptedSteer(agent, prompt, options?.clientMessageId, expectedTurnId);
+            await this.recordAcceptedSteer(agent, prompt, options, expectedTurnId);
           }
           return admission;
         })
@@ -2939,15 +2994,17 @@ export class AgentManager {
   private async recordAcceptedSteer(
     agent: ActiveManagedAgent,
     prompt: AgentPromptInput,
-    clientMessageId: string | undefined,
+    options: AgentRunOptions | undefined,
     expectedTurnId: string,
   ): Promise<void> {
+    const clientMessageId = options?.clientMessageId;
     if (!clientMessageId) {
       return;
     }
     this.recordSubmittedPrompt(agent, prompt, clientMessageId, {
       messageId: clientMessageId,
       turnId: expectedTurnId,
+      sender: options?.sender,
     });
     this.emitState(agent);
   }
@@ -3537,6 +3594,7 @@ export class AgentManager {
       historyPrimed?: boolean;
       lastUsage?: AgentUsage;
       lastUsageAt?: Date | null;
+      sessionUsage?: SessionUsageState;
       lastError?: string;
       attention?: AttentionState;
       initialTitle?: string | null;
@@ -3690,6 +3748,7 @@ export class AgentManager {
           historyPrimed?: boolean;
           lastUsage?: AgentUsage;
           lastUsageAt?: Date | null;
+          sessionUsage?: SessionUsageState;
           lastError?: string;
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
@@ -3732,6 +3791,7 @@ export class AgentManager {
       lastUserMessageAt: options?.lastUserMessageAt ?? null,
       lastUsage: options?.lastUsage,
       lastUsageAt: options?.lastUsageAt,
+      sessionUsage: options?.sessionUsage,
       lastError: options?.lastError,
       attention: resolveInitialAttention(options?.attention),
       internal: config.internal ?? false,
@@ -4508,6 +4568,7 @@ export class AgentManager {
     if (event.usage) {
       agent.lastUsage = { ...agent.lastUsage, ...event.usage };
     }
+    agent.sessionUsage = addTurnUsage(agent.sessionUsage, event.usage);
     // A completed turn used the prompt cache whether or not it reported
     // figures, so the cache clock restarts here either way.
     agent.lastUsageAt = new Date();
@@ -4745,18 +4806,26 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     prompt: AgentPromptInput,
     clientMessageId: string,
-    options?: { messageId?: string; providerMessageId?: string; turnId?: string },
+    options?: {
+      messageId?: string;
+      providerMessageId?: string;
+      turnId?: string;
+      sender?: MessageSender;
+    },
   ): void {
     if (this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId)) {
       return;
     }
     this.touchUpdatedAt(agent);
     agent.lastUserMessageAt = new Date();
+    const images = savePromptImages(this.promptImagesRoot, prompt);
     const item: AgentTimelineItem = {
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(options?.messageId ? { messageId: options.messageId } : {}),
+      ...(options?.sender ? { sender: options.sender } : {}),
+      ...(images.length > 0 ? { images } : {}),
     };
     this.recordAndDispatchTimelineItem(agent.id, item, agent.provider, options?.turnId, options);
   }
@@ -5580,6 +5649,7 @@ function resolveReloadSource(
   provider: AgentProvider;
   lastUsage: AgentUsage | undefined;
   lastUsageAt: Date | null | undefined;
+  sessionUsage: SessionUsageState | undefined;
 } {
   if (freshSession) {
     return {
@@ -5587,6 +5657,9 @@ function resolveReloadSource(
       provider: overrides?.provider ?? existing.provider,
       lastUsage: { contextWindowUsedTokens: 0 },
       lastUsageAt: new Date(),
+      // A clean cut starts a new provider session; the totals carry on, since the spend is
+      // the same conversation's.
+      sessionUsage: existing.sessionUsage,
     };
   }
   return {
@@ -5594,5 +5667,6 @@ function resolveReloadSource(
     provider: existing.persistence?.provider ?? existing.provider,
     lastUsage: existing.lastUsage,
     lastUsageAt: existing.lastUsageAt,
+    sessionUsage: existing.sessionUsage,
   };
 }

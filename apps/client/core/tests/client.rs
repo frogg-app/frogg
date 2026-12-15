@@ -57,6 +57,7 @@ fn config() -> ClientConfig {
         client_type: inbound::HelloClientType::Browser,
         app_version: Some("1.0.0".into()),
         device_name: None,
+        platform: Some("desktop".into()),
     }
 }
 
@@ -162,6 +163,7 @@ fn hello_then_connected_on_server_info_with_bearer_protocol() {
     assert_eq!(hello["type"], "hello");
     assert_eq!(hello["clientId"], "cid_test");
     assert_eq!(hello["capabilities"]["compactProviderSnapshots"], true);
+    assert_eq!(hello["platform"], "desktop");
     assert!(
         hello.get("auth").is_none(),
         "direct connections authenticate in the handshake"
@@ -334,6 +336,35 @@ fn quick_retries_follow_a_drop_of_a_live_connection_only() {
     assert_eq!(h.attempts.borrow().len(), 5);
     h.clock.advance(1);
     assert_eq!(h.attempts.borrow().len(), 6, "then the regular backoff");
+}
+
+#[test]
+fn connect_after_retries_stopped_dials_exactly_once() {
+    let h = harness();
+    h.client.set_reconnect_enabled(false);
+    h.sink().close(None, "");
+    h.clock.advance(600_000);
+    assert_eq!(h.attempts.borrow().len(), 1, "retries stopped");
+
+    // A user pick redials once; a failure leaves it stopped again.
+    h.client.connect();
+    assert_eq!(h.attempts.borrow().len(), 2);
+    assert_eq!(h.client.state(), ConnectionState::Connecting);
+    h.sink().close(None, "");
+    assert_eq!(h.client.state(), ConnectionState::Disconnected);
+    h.clock.advance(600_000);
+    assert_eq!(h.attempts.borrow().len(), 2, "no loop after the one dial");
+}
+
+#[test]
+fn connect_while_backing_off_dials_now_without_a_second_dial() {
+    let h = harness();
+    h.sink().close(None, "");
+    h.client.connect();
+    assert_eq!(h.attempts.borrow().len(), 2, "dialled now");
+    // The pending backoff timer was cleared, so it doesn't fire a parallel dial.
+    h.clock.advance(1_500);
+    assert_eq!(h.attempts.borrow().len(), 2);
 }
 
 #[test]

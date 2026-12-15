@@ -1,10 +1,17 @@
-// Release assets of the Rust client, Frogg Next RS (apps/client, .github/workflows/rust-client.yml).
+// Release assets of Frogg Next, the Rust client (apps/client, .github/workflows/rust-client.yml).
 //
-// Renames the Tauri bundles of every platform to Frogg-Next-RS-<version>-<platform>-<arch>.<ext>,
-// writes Frogg-Next-RS-<version>-SHA256SUMS and, when the bundles carry updater signatures (built
-// with FROGG_NEXT_RS_UPDATER_KEY), frogg-next-rs-latest.json: Tauri v2's static updater manifest.
-// The app's updater (apps/client/src-tauri/src/updates.rs) picks the newest release of its channel
-// that carries that feed.
+// Renames the Tauri bundles of every platform to Frogg-Next-<version>-<platform>-<arch>.<ext>,
+// writes Frogg-Next-<version>-SHA256SUMS and:
+// - frogg-next-latest.json, Tauri v2's static updater manifest, when the bundles carry updater
+//   signatures (built with the updater key). The app's updater (apps/client/src-tauri/src/updates.rs)
+//   picks the newest release of its channel that carries that feed.
+// - frogg-next-latest.yml, frogg-next-latest-linux.yml and frogg-next-latest-mac.yml: the
+//   electron-updater feeds the retired Electron Frogg Next reads (apps/ui-next/desktop, up to
+//   1.6.14-next.27). They point at the Tauri NSIS installer and AppImage, so an Electron install
+//   updates itself onto the Rust build; the Mac feed only marks the release, since the Electron
+//   Mac build offers the dmg (Frogg-Next-<v>-mac-<arch>.dmg) for download. The deb keeps the
+//   Electron name (Frogg-Next-<v>-linux-x86_64.deb) and the same package name, so it upgrades.
+//   The Expo Android app updates to Frogg-Next-<v>-android-universal.apk by name too.
 //
 //   node scripts/release/rust-client-assets.mjs --in <bundles> --out <dir> --version <v>
 //     [--repo owner/name] [--tag vX.Y.Z-next.N] [--pub-date <iso>]
@@ -14,8 +21,14 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
-export const RUST_CLIENT_PREFIX = "Frogg-Next-RS";
-export const RUST_CLIENT_FEED = "frogg-next-rs-latest.json";
+export const RUST_CLIENT_PREFIX = "Frogg-Next";
+export const RUST_CLIENT_FEED = "frogg-next-latest.json";
+/** electron-updater feeds of the retired Electron build, by the bundle kind each points at. */
+export const ELECTRON_MIGRATION_FEEDS = Object.freeze({
+  "frogg-next-latest.yml": "windows-x64.exe",
+  "frogg-next-latest-linux.yml": "linux-x64.AppImage",
+  "frogg-next-latest-mac.yml": "mac-arm64.dmg",
+});
 
 export const rustClientChecksumsName = (version) => `${RUST_CLIENT_PREFIX}-${version}-SHA256SUMS`;
 
@@ -24,14 +37,14 @@ export const rustClientChecksumsName = (version) => `${RUST_CLIENT_PREFIX}-${ver
  * the updater installs, the Tauri platform keys of the feed (`<os>-<arch>` and the installer form).
  */
 const KINDS = [
-  { suffix: ".deb", name: "linux-x64.deb" },
+  { suffix: ".deb", name: "linux-x86_64.deb" },
   {
     suffix: ".AppImage",
     name: "linux-x64.AppImage",
     feed: ["linux-x86_64", "linux-x86_64-appimage"],
   },
   { suffix: ".exe", name: "windows-x64.exe", feed: ["windows-x86_64", "windows-x86_64-nsis"] },
-  { suffix: ".dmg", name: "macos-arm64.dmg" },
+  { suffix: ".dmg", name: "mac-arm64.dmg" },
   {
     suffix: ".app.tar.gz",
     name: "macos-arm64.app.tar.gz",
@@ -83,10 +96,30 @@ export function buildRustClientFeed({ version, names, signatures, repo, tag, pub
   if (!Object.keys(platforms).length) return null;
   return {
     version,
-    notes: `Frogg Next RS ${version}: https://github.com/${repo}/releases/tag/${tag}`,
+    notes: `Frogg Next ${version}: https://github.com/${repo}/releases/tag/${tag}`,
     pub_date: pubDate,
     platforms,
   };
+}
+
+/**
+ * An electron-updater feed (latest.yml) for one installer: the Electron build checks `version`,
+ * downloads `path` from the release and verifies its base64 sha512 and size.
+ * @param {{ version: string, name: string, bytes: Buffer, releaseDate: string }} options
+ */
+export function buildElectronMigrationFeed({ version, name, bytes, releaseDate }) {
+  const sha512 = createHash("sha512").update(bytes).digest("base64");
+  return [
+    `version: ${version}`,
+    "files:",
+    `  - url: ${name}`,
+    `    sha512: ${sha512}`,
+    `    size: ${bytes.length}`,
+    `path: ${name}`,
+    `sha512: ${sha512}`,
+    `releaseDate: '${releaseDate}'`,
+    "",
+  ].join("\n");
 }
 
 function walk(directory) {
@@ -113,7 +146,7 @@ function main() {
   const tag = values.tag ?? `v${version}`;
   const plan = planRustClientAssets(walk(values.in), version);
   if (!plan.some(({ name }) => !name.endsWith(".sig")))
-    throw new Error(`No Frogg Next RS bundles under ${values.in}`);
+    throw new Error(`No Frogg Next bundles under ${values.in}`);
   mkdirSync(values.out, { recursive: true });
   const signatures = {};
   for (const { source, name } of plan) {
@@ -141,6 +174,17 @@ function main() {
     console.log(`${RUST_CLIENT_FEED}: ${Object.keys(feed.platforms).join(", ")}`);
   } else {
     console.log(`No updater signatures: no ${RUST_CLIENT_FEED}.`);
+  }
+  const releaseDate = values["pub-date"] ?? new Date().toISOString();
+  for (const [feedName, kind] of Object.entries(ELECTRON_MIGRATION_FEEDS)) {
+    const name = `${RUST_CLIENT_PREFIX}-${version}-${kind}`;
+    if (!names.includes(name)) continue;
+    const bytes = readFileSync(path.join(values.out, name));
+    writeFileSync(
+      path.join(values.out, feedName),
+      buildElectronMigrationFeed({ version, name, bytes, releaseDate }),
+    );
+    console.log(`${feedName}: ${name}`);
   }
   for (const name of names) console.log(name);
 }

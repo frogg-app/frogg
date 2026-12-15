@@ -101,8 +101,11 @@ import type {
   CheckoutPrMergeMethod,
   CheckoutForgeSetAutoMergeResponse,
   CheckoutCiListRunsResponse,
+  CheckoutCiWatchRunsResponse,
+  CheckoutCiUnwatchRunsResponse,
   CheckoutStreamsGetGraphResponse,
   CheckoutCiDownloadJobLogResponse,
+  CheckoutCiGetJobLogTailResponse,
   CheckoutGithubSetAutoMergeResponse,
   CheckoutForgeGetCheckDetailsResponse,
   CheckoutGithubGetCheckDetailsResponse,
@@ -150,6 +153,7 @@ import type {
   ProviderAccountDeleteResponseMessage,
   ProviderAccountSetActiveResponseMessage,
   ProviderAccountRenameResponseMessage,
+  ProviderAccountSetEnabledResponseMessage,
   ProviderAccountSignOutResponseMessage,
   ProviderAccountExportResponseMessage,
   ProviderAccountImportResponseMessage,
@@ -159,11 +163,15 @@ import type {
   DaemonHostGetMetricsResponse,
   DaemonStorageCleanResponse,
   DaemonStorageListResponse,
+  DaemonStorageListDirResponse,
   DaemonSkillsListResponse,
   DaemonSkillsSetEnabledResponse,
   DaemonSkillsGetContentResponse,
   DaemonGetPairingOfferResponse,
   DaemonGetSecurityPostureResponse,
+  DaemonConnectorGetStatusResponse,
+  DaemonConnectorUpdateRequest,
+  DaemonConnectorUpdateResponse,
   DaemonSetSecurityFindingAcknowledgedResponse,
   DaemonConfigReloadResponse,
   DaemonUpdateChannel,
@@ -470,6 +478,11 @@ export interface SendMessageOptions {
   activeTurnBehavior?: ActiveTurnBehavior;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
+  /**
+   * Who a trusted bridge relays this prompt for. Send only when
+   * `serverInfo.features.messageOnBehalfOf`; other connections have it ignored.
+   */
+  onBehalfOf?: SendAgentMessageRequest["onBehalfOf"];
 }
 
 export interface AgentAttentionRequiredNotification {
@@ -502,6 +515,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
+  /** See `SendMessageOptions.onBehalfOf`; stamps the initial prompt. */
+  onBehalfOf?: CreateAgentRequestMessage["onBehalfOf"];
 }
 
 export interface CreateFroggWorktreeInput extends Pick<
@@ -565,6 +580,8 @@ export type {
   PluginRepo,
 };
 export type CheckoutCiListRunsPayload = CheckoutCiListRunsResponse["payload"];
+export type CheckoutCiWatchRunsPayload = CheckoutCiWatchRunsResponse["payload"];
+export type CheckoutCiUnwatchRunsPayload = CheckoutCiUnwatchRunsResponse["payload"];
 export type CheckoutStreamsGetGraphPayload = CheckoutStreamsGetGraphResponse["payload"];
 type CheckoutGithubSetAutoMergePayload = CheckoutGithubSetAutoMergeResponse["payload"];
 type CheckoutForgeGetCheckDetailsPayload = CheckoutForgeGetCheckDetailsResponse["payload"];
@@ -643,6 +660,7 @@ type ProviderAccountCreatePayload = ProviderAccountCreateResponseMessage["payloa
 type ProviderAccountDeletePayload = ProviderAccountDeleteResponseMessage["payload"];
 type ProviderAccountSetActivePayload = ProviderAccountSetActiveResponseMessage["payload"];
 type ProviderAccountRenamePayload = ProviderAccountRenameResponseMessage["payload"];
+type ProviderAccountSetEnabledPayload = ProviderAccountSetEnabledResponseMessage["payload"];
 type ProviderAccountSignOutPayload = ProviderAccountSignOutResponseMessage["payload"];
 type ProviderAccountExportPayload = ProviderAccountExportResponseMessage["payload"];
 type ProviderAccountImportPayload = ProviderAccountImportResponseMessage["payload"];
@@ -658,8 +676,11 @@ type DaemonSkillsGetContentPayload = DaemonSkillsGetContentResponse["payload"];
 type DaemonStorageCleanPayload = DaemonStorageCleanResponse["payload"];
 type DaemonPairingOfferPayload = DaemonGetPairingOfferResponse["payload"];
 type DaemonSecurityPosturePayload = DaemonGetSecurityPostureResponse["payload"];
+type DaemonConnectorStatusPayload = DaemonConnectorGetStatusResponse["payload"];
+type DaemonConnectorUpdatePayload = DaemonConnectorUpdateResponse["payload"];
 type DaemonSecurityAcknowledgePayload = DaemonSetSecurityFindingAcknowledgedResponse["payload"];
 type CheckoutCiDownloadJobLogPayload = CheckoutCiDownloadJobLogResponse["payload"];
+type CheckoutCiGetJobLogTailPayload = CheckoutCiGetJobLogTailResponse["payload"];
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
   SessionOutboundMessage,
@@ -2418,7 +2439,10 @@ export class DaemonClient {
       `project.todo.${TOp}.response` & CorrelatedResponseType
     >({
       requestId,
-      message: { ...(fields as Record<string, unknown>), type: `project.todo.${op}.request` },
+      message: {
+        ...(fields as Record<string, unknown>),
+        type: `project.todo.${op}.request`,
+      },
     });
   }
 
@@ -2887,6 +2911,7 @@ export class DaemonClient {
       ...(options.labels && Object.keys(options.labels).length > 0
         ? { labels: options.labels }
         : {}),
+      ...(options.onBehalfOf ? { onBehalfOf: options.onBehalfOf } : {}),
     });
 
     const status = await this.sendRequest({
@@ -3449,6 +3474,7 @@ export class DaemonClient {
       ...(options?.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
       ...(options?.images ? { images: options.images } : {}),
       ...(options?.attachments ? { attachments: options.attachments } : {}),
+      ...(options?.onBehalfOf ? { onBehalfOf: options.onBehalfOf } : {}),
     });
     const payload = await this.sendRequest({
       requestId,
@@ -4553,6 +4579,18 @@ export class DaemonClient {
     });
   }
 
+  /** The last lines of a finished CI job's log (features.ciJobLogTail). */
+  async checkoutCiGetJobLogTail(
+    input: { cwd: string; jobId: string; lines?: number },
+    requestId?: string,
+  ): Promise<CheckoutCiGetJobLogTailPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.get_job_log_tail.response">({
+      requestId,
+      message: { type: "checkout.ci.get_job_log_tail.request", ...input },
+      timeout: 60_000,
+    });
+  }
+
   async checkoutCiListRuns(cwd: string, requestId?: string): Promise<CheckoutCiListRunsPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.list_runs.response">({
       requestId,
@@ -4561,6 +4599,29 @@ export class DaemonClient {
         cwd,
       },
       timeout: 45000,
+    });
+  }
+
+  /**
+   * Watch the checkout's own CI runs; updates arrive as `checkout.ci.watched_runs.update`.
+   * Gate on `features.ciRunWatch`.
+   */
+  async checkoutCiWatchRuns(cwd: string, requestId?: string): Promise<CheckoutCiWatchRunsPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.watch_runs.response">({
+      requestId,
+      message: { type: "checkout.ci.watch_runs.request", cwd },
+      timeout: 15000,
+    });
+  }
+
+  async checkoutCiUnwatchRuns(
+    cwd: string,
+    requestId?: string,
+  ): Promise<CheckoutCiUnwatchRunsPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.ci.unwatch_runs.response">({
+      requestId,
+      message: { type: "checkout.ci.unwatch_runs.request", cwd },
+      timeout: 15000,
     });
   }
 
@@ -5455,7 +5516,10 @@ export class DaemonClient {
     void response.catch(() => undefined);
     const end = () =>
       this.sendBinaryFrame(
-        encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId }),
+        encodeFileTransferFrame({
+          opcode: FileTransferOpcode.FileEnd,
+          requestId,
+        }),
       );
     this.sendBinaryFrame(
       encodeFileTransferFrame({
@@ -5486,7 +5550,11 @@ export class DaemonClient {
         signal?.throwIfAborted();
         if (done.settled) break;
         this.sendBinaryFrame(
-          encodeFileTransferFrame({ opcode: FileTransferOpcode.FileChunk, requestId, payload }),
+          encodeFileTransferFrame({
+            opcode: FileTransferOpcode.FileChunk,
+            requestId,
+            payload,
+          }),
         );
         sent += payload.byteLength;
         input.onProgress?.(sent, size);
@@ -5518,7 +5586,10 @@ export class DaemonClient {
     requestId?: string;
   }): Promise<DirectoryZipPayload & { bytes: Uint8Array | null }> {
     const requestId = this.createRequestId(input.requestId);
-    this.pendingBinaryFileReads.set(requestId, { cwd: input.cwd, path: input.path });
+    this.pendingBinaryFileReads.set(requestId, {
+      cwd: input.cwd,
+      path: input.path,
+    });
     try {
       const payload =
         await this.sendNamespacedCorrelatedSessionRequest<"fs.directory.zip.response">({
@@ -5781,7 +5852,11 @@ export class DaemonClient {
     }
     return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.rebuild.response">({
       requestId,
-      message: { type: "daemon.dev_daemon.rebuild.request", target, ...(cwd ? { cwd } : {}) },
+      message: {
+        type: "daemon.dev_daemon.rebuild.request",
+        target,
+        ...(cwd ? { cwd } : {}),
+      },
     });
   }
 
@@ -5790,7 +5865,10 @@ export class DaemonClient {
     this.requireDaemonChannelControlSupport();
     return this.sendNamespacedCorrelatedSessionRequest<"daemon.dev_daemon.stop.response">({
       requestId,
-      message: { type: "daemon.dev_daemon.stop.request", ...(cwd ? { cwd } : {}) },
+      message: {
+        type: "daemon.dev_daemon.stop.request",
+        ...(cwd ? { cwd } : {}),
+      },
       timeout: DAEMON_CONTROL_TIMEOUT_MS,
     });
   }
@@ -5896,6 +5974,29 @@ export class DaemonClient {
     });
   }
 
+  /** Claude connector state (features.claudeConnector). Owner-only. */
+  async getConnectorStatus(options?: {
+    requestId?: string;
+    timeout?: number;
+  }): Promise<DaemonConnectorStatusPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.connector.get_status.response">({
+      requestId: options?.requestId,
+      message: { type: "daemon.connector.get_status.request" },
+      timeout: options?.timeout,
+    });
+  }
+
+  /** Enable/disable the connector, answer a consent, or revoke a client (features.claudeConnector). */
+  async updateConnector(
+    change: DaemonConnectorUpdateRequest["change"],
+    requestId?: string,
+  ): Promise<DaemonConnectorUpdatePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.connector.update.response">({
+      requestId,
+      message: { type: "daemon.connector.update.request", change },
+    });
+  }
+
   /** Owner-only security findings (features.securityPosture). */
   async getDaemonSecurityPosture(options?: {
     requestId?: string;
@@ -5955,6 +6056,18 @@ export class DaemonClient {
     });
   }
 
+  /** One level of a directory with sizes and newest mtimes (features.storageListDir). */
+  async listStorageDir(
+    path: string,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<DaemonStorageListDirResponse["payload"]> {
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.storage.list_dir.response">({
+      requestId: options?.requestId,
+      message: { type: "daemon.storage.list_dir.request", path },
+      timeout: options?.timeout ?? 600_000,
+    });
+  }
+
   /** Clean one cleanable storage category (owner/admin: daemon.manage). */
   async cleanOwnedStorage(
     categoryId: string,
@@ -5989,7 +6102,11 @@ export class DaemonClient {
   ): Promise<DaemonSkillsSetEnabledPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"daemon.skills.set_enabled.response">({
       requestId: options?.requestId,
-      message: { type: "daemon.skills.set_enabled.request", skillId, enabled },
+      message: {
+        type: "daemon.skills.set_enabled.request",
+        skillId,
+        enabled,
+      },
       timeout: options?.timeout ?? 30_000,
     });
   }
@@ -6379,6 +6496,22 @@ export class DaemonClient {
         type: "provider.account.set_active.request",
         provider: input.provider,
         accountId: input.accountId,
+      },
+    });
+  }
+
+  /** Owner-only: switches extra-account support for a provider on or off. */
+  async setProviderAccountsEnabled(input: {
+    provider: string;
+    enabled: boolean;
+    requestId?: string;
+  }): Promise<ProviderAccountSetEnabledPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: input.requestId,
+      message: {
+        type: "provider.account.set_enabled.request",
+        provider: input.provider,
+        enabled: input.enabled,
       },
     });
   }

@@ -15,6 +15,10 @@ use super::get;
 pub struct Step {
     pub name: String,
     pub status: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -35,6 +39,34 @@ pub struct Job {
     pub steps: Vec<Step>,
     #[serde(default)]
     pub attempt: Option<f64>,
+    #[serde(default)]
+    pub runner: Option<Runner>,
+    /// When the job was queued; absent on daemons that do not report it.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// Ids of the jobs this one waits on; `None` when the workflow gave no dependencies.
+    #[serde(default)]
+    pub needs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    #[serde(default)]
+    pub number: Option<f64>,
+    pub status: String,
+    #[serde(default)]
+    pub duration_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Runner {
+    pub name: String,
+    #[serde(default)]
+    pub hosted: bool,
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -60,6 +92,9 @@ pub struct Run {
     pub url: Option<String>,
     #[serde(default)]
     pub jobs: Vec<Job>,
+    /// Earlier finished runs of this workflow on this branch, newest first.
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
     /// Commit title, actor, commit and re-run attempt, when the forge reports them.
     #[serde(default)]
     pub title: Option<String>,
@@ -67,6 +102,9 @@ pub struct Run {
     pub actor: Option<String>,
     #[serde(default)]
     pub sha: Option<String>,
+    /// The run's head commit (the wire name; `sha` is kept for older daemons).
+    #[serde(default)]
+    pub head_sha: Option<String>,
     #[serde(default)]
     pub attempt: Option<f64>,
 }
@@ -177,6 +215,8 @@ pub struct Ci {
     pub runs: RwSignal<Option<Vec<Run>>>,
     pub branch: RwSignal<Option<String>>,
     pub provider_errors: RwSignal<Vec<(String, String)>>,
+    /// Providers the daemon asked; empty when the repo has no GitHub remote or CI config.
+    pub providers: RwSignal<Option<Vec<String>>>,
 }
 
 thread_local! {
@@ -188,6 +228,7 @@ fn reset(c: Ci) {
     c.runs.set(None);
     c.branch.set(None);
     c.provider_errors.set(Vec::new());
+    c.providers.set(None);
 }
 
 pub fn store() -> Ci {
@@ -200,6 +241,7 @@ pub fn store() -> Ci {
             runs: RwSignal::new(None),
             branch: RwSignal::new(None),
             provider_errors: RwSignal::new(Vec::new()),
+            providers: RwSignal::new(None),
         },
         reset,
     );
@@ -208,6 +250,19 @@ pub fn store() -> Ci {
 }
 
 impl Ci {
+    /// The tab PRs & CI should open on: the pull request when the branch has one, else CI runs.
+    /// "pr" until the status has loaded, so a branch with a PR never flashes CI first.
+    pub fn default_tab(self) -> &'static str {
+        let no_pr = self
+            .pr
+            .with(|p| p.as_ref().is_some_and(|p| p["status"].is_null()));
+        if no_pr {
+            "ci"
+        } else {
+            "pr"
+        }
+    }
+
     pub fn load(self, cwd: String) {
         let Some(c) = get().conn.client() else { return };
         let c2 = c.clone();
@@ -242,6 +297,11 @@ impl Ci {
                 })
                 .unwrap_or_default();
             self.branch.set(v["branch"].as_str().map(str::to_owned));
+            self.providers.set(v["providers"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect()
+            }));
             self.provider_errors.set(
                 v["providerErrors"]
                     .as_array()

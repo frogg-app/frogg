@@ -255,7 +255,7 @@ fn ObCard(phone: bool) -> impl IntoView {
         .into_any();
     }
     view! {
-        <div class="ob-card cut cut-stroke" style="--c:16px">
+        <div class="ob-card cut cut-stroke">
             <div class="ob-head">
                 <span class="t-label">"Getting started"</span>
                 <span class="ob-head-progress">
@@ -339,7 +339,7 @@ pub fn ResumeChip(#[prop(optional)] docked: bool) -> impl IntoView {
                 let phone = app.viewport.phone();
                 view! {
                     <div class="ob-chip-place" class:phone=phone class:docked=docked class:detail=move || phone && crate::shell::layout::has_phone_detail(app)>
-                        <div class="ob-chip m-rise" class:cut=!docked class:ok=finished_away style="--c:10px">
+                        <div class="ob-chip m-rise" class:cut=!docked class:ok=finished_away>
                             <button class="ob-chip-main" on:click=resume>
                                 {if finished_away {
                                     view! { <span class="ob-chip-done m-snap"><Icon ico=Ico::Check size=11.0 stroke=3.0 /></span> }.into_any()

@@ -45,7 +45,13 @@ export function verifyReleaseAssets({
   verifyRetainedPlatforms(descriptor, previousDescriptor);
   const assets = new Map(release.assets.map((asset) => [asset.name, asset]));
   for (const [protocol, update] of Object.entries(descriptor.updatePaths)) {
-    verifyUpdateProtocol({ protocol, update, version: descriptor.version, manifests, assets });
+    verifyUpdateProtocol({
+      protocol,
+      update,
+      version: descriptor.version,
+      manifests,
+      assets,
+    });
   }
   if (!assets.has("release.json")) throw new Error("Release descriptor is not uploaded");
   // Releases cut before the single-identity model carry no `client`.
@@ -56,6 +62,29 @@ export function verifyReleaseAssets({
 }
 
 const lower = (value) => value.toLowerCase();
+
+/** Errors that mean a shared file is momentarily absent, not that the release is wrong. */
+export const TRANSIENT_MISSING =
+  /is not uploaded|No Frogg Next feed is uploaded|names a missing payload/;
+
+/**
+ * Runs `check`, retrying (with a fresh read each time) while it fails only because an asset is
+ * missing, for at most `attempts` tries. A backstop: attach-next-assets.mjs keeps that gap short.
+ */
+export async function retryTransientMissing(
+  check,
+  { attempts = 6, delayMs = 10_000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {},
+) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await check();
+    } catch (error) {
+      if (attempt >= attempts || !TRANSIENT_MISSING.test(String(error?.message))) throw error;
+      console.warn(`::warning::${error.message}; re-reading the release (attempt ${attempt})`);
+      await sleep(delayMs);
+    }
+  }
+}
 
 function verifyClientAssets({ descriptor, assets, brand, nextFeeds }) {
   const names = [...assets.keys()];
@@ -87,9 +116,11 @@ function verifyClientAssets({ descriptor, assets, brand, nextFeeds }) {
   const { feeds, checksums } = descriptor.froggNext ?? {};
   if (!Array.isArray(feeds) || !feeds.length || typeof checksums !== "string")
     throw new Error("Frogg Next release descriptor names no feeds or checksum list");
-  for (const name of [...feeds, checksums]) {
-    if (!assets.has(name)) throw new Error(`Frogg Next asset is not uploaded: ${name}`);
-  }
+  // A staged release publishes before every platform lands; each platform's feed arrives with its
+  // payload (attach-next-assets.mjs), so only the checksum list and one feed must be there.
+  if (!assets.has(checksums)) throw new Error(`Frogg Next asset is not uploaded: ${checksums}`);
+  if (!feeds.some((name) => assets.has(name)))
+    throw new Error(`No Frogg Next feed is uploaded: ${feeds.join(", ")}`);
   for (const feed of feeds) verifyNextFeed(feed, nextFeeds[feed], assets);
   verifyNextChecksums(checksums, nextFeeds[checksums], assets);
   verifyRustClientAssets(descriptor, assets, nextFeeds);
@@ -181,7 +212,9 @@ async function downloadNextFeeds({ gh, values, release, descriptor, directory })
   if (names.some((name) => typeof name !== "string" || path.basename(name) !== name))
     throw new Error("Invalid Frogg Next asset filename");
   const texts = {};
-  for (const name of names.filter((entry) => release.assets.some((a) => a.name === entry))) {
+  for (const name of [...new Set(names)].filter((entry) =>
+    release.assets.some((a) => a.name === entry),
+  )) {
     gh([
       "release",
       "download",
@@ -309,30 +342,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   )
     throw new Error("Provide --repo OWNER/REPO --tag vVERSION");
   const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  const releases = listReleases(gh, values.repo);
-  const release = releases.find((candidate) => candidate.tag_name === values.tag);
-  if (!release) throw new Error(`Release not found: ${values.tag}`);
-  const directory = await mkdtemp(path.join(os.tmpdir(), "frogg-release-verify-"));
-  try {
-    gh([
-      "release",
-      "download",
-      values.tag,
-      "--repo",
-      values.repo,
-      "--dir",
-      directory,
-      "--pattern",
-      "release.json",
-    ]);
-    const descriptor = JSON.parse(await readFile(path.join(directory, "release.json"), "utf8"));
-    const manifests = {};
-    const names = automaticUpdates(descriptor).flatMap(({ adapter, update }) =>
-      adapter.manifestNames(update),
-    );
-    for (const name of new Set(names)) {
-      if (typeof name !== "string" || path.basename(name) !== name)
-        throw new Error("Invalid manifest filename");
+  // Parallel attach jobs (attach-next-assets.mjs) swap the shared Frogg Next files in place while
+  // this runs, so a check can land in the instant one is missing: re-read the release and retry.
+  await retryTransientMissing(async () => {
+    const releases = listReleases(gh, values.repo);
+    const release = releases.find((candidate) => candidate.tag_name === values.tag);
+    if (!release) throw new Error(`Release not found: ${values.tag}`);
+    const directory = await mkdtemp(path.join(os.tmpdir(), "frogg-release-verify-"));
+    try {
       gh([
         "release",
         "download",
@@ -342,47 +359,80 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         "--dir",
         directory,
         "--pattern",
-        name,
+        "release.json",
       ]);
-      manifests[name] = JSON.parse(await readFile(path.join(directory, name), "utf8"));
-    }
-    const nextFeeds =
-      descriptor.client === "frogg-next"
-        ? await downloadNextFeeds({ gh, values, release, descriptor, directory })
-        : {};
-    const brand = values.brand ? JSON.parse(await readFile(values.brand, "utf8")) : undefined;
-    const previousDescriptor = await loadPreviousDescriptor(
-      gh,
-      values.repo,
-      descriptor.version,
-      directory,
-    );
-    verifyReleaseAssets({ descriptor, manifests, release, previousDescriptor, brand, nextFeeds });
-    if (!values["assets-dir"] && automaticUpdates(descriptor).length) {
-      const payloadNames = automaticUpdates(descriptor).flatMap(({ adapter, update }) =>
-        adapter.payloadNames(update),
+      const descriptor = JSON.parse(await readFile(path.join(directory, "release.json"), "utf8"));
+      const manifests = {};
+      const names = automaticUpdates(descriptor).flatMap(({ adapter, update }) =>
+        adapter.manifestNames(update),
       );
-      if (payloadNames.some((name) => typeof name !== "string" || path.basename(name) !== name))
-        throw new Error("Invalid payload filename");
-      const patterns = payloadNames.flatMap((name) => ["--pattern", name]);
-      gh([
-        "release",
-        "download",
-        values.tag,
-        "--repo",
+      for (const name of new Set(names)) {
+        if (typeof name !== "string" || path.basename(name) !== name)
+          throw new Error("Invalid manifest filename");
+        gh([
+          "release",
+          "download",
+          values.tag,
+          "--repo",
+          values.repo,
+          "--dir",
+          directory,
+          "--pattern",
+          name,
+        ]);
+        manifests[name] = JSON.parse(await readFile(path.join(directory, name), "utf8"));
+      }
+      const nextFeeds =
+        descriptor.client === "frogg-next"
+          ? await downloadNextFeeds({
+              gh,
+              values,
+              release,
+              descriptor,
+              directory,
+            })
+          : {};
+      const brand = values.brand ? JSON.parse(await readFile(values.brand, "utf8")) : undefined;
+      const previousDescriptor = await loadPreviousDescriptor(
+        gh,
         values.repo,
-        "--dir",
+        descriptor.version,
         directory,
-        ...patterns,
-      ]);
+      );
+      verifyReleaseAssets({
+        descriptor,
+        manifests,
+        release,
+        previousDescriptor,
+        brand,
+        nextFeeds,
+      });
+      if (!values["assets-dir"] && automaticUpdates(descriptor).length) {
+        const payloadNames = automaticUpdates(descriptor).flatMap(({ adapter, update }) =>
+          adapter.payloadNames(update),
+        );
+        if (payloadNames.some((name) => typeof name !== "string" || path.basename(name) !== name))
+          throw new Error("Invalid payload filename");
+        const patterns = payloadNames.flatMap((name) => ["--pattern", name]);
+        gh([
+          "release",
+          "download",
+          values.tag,
+          "--repo",
+          values.repo,
+          "--dir",
+          directory,
+          ...patterns,
+        ]);
+      }
+      await verifyReleasePayloads(descriptor, values["assets-dir"] ?? directory);
+      console.log(
+        descriptor.client === "frogg-next"
+          ? `Verified ${values.tag}: Frogg Next feeds and checksums match the uploaded assets, and no classic app payloads are attached.`
+          : `Verified ${values.tag}: exact desktop payload names, sizes and SHA-256/SHA-512 hashes match payload bytes and GitHub assets.`,
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
-    await verifyReleasePayloads(descriptor, values["assets-dir"] ?? directory);
-    console.log(
-      descriptor.client === "frogg-next"
-        ? `Verified ${values.tag}: Frogg Next feeds and checksums match the uploaded assets, and no classic app payloads are attached.`
-        : `Verified ${values.tag}: exact desktop payload names, sizes and SHA-256/SHA-512 hashes match payload bytes and GitHub assets.`,
-    );
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  });
 }

@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn qr_draws_runs() {
-        let (d, n) = qr_path("frogg-next-rs://pair?x=1").unwrap();
+        let (d, n) = qr_path("frogg-next://pair?x=1").unwrap();
         assert!(n >= 25);
         assert!(d.starts_with('M'));
     }

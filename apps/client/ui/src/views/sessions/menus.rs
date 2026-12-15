@@ -5,7 +5,9 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::components::{Ico, Icon, Seg, Select, SelectOption};
+use crate::components::{
+    Check, Floating, Ico, MenuHead, MenuList, MenuRow, MenuSep, Seg, Select, SelectOption,
+};
 use crate::state::projects::{self, Directory};
 use crate::state::sessions::{self as list, SessionExt, Sheet};
 use crate::state::Session;
@@ -41,27 +43,6 @@ pub fn pointer(ev: &web_sys::MouseEvent) -> At {
         x: ev.client_x() as f64,
         y: ev.client_y() as f64,
     }
-}
-
-/// Keeps a `width`-wide box inside the window.
-fn clamp(at: At, width: f64) -> (f64, f64) {
-    let (vw, vh) = web_sys::window()
-        .map(|w| {
-            (
-                w.inner_width()
-                    .ok()
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(1200.0),
-                w.inner_height()
-                    .ok()
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(800.0),
-            )
-        })
-        .unwrap_or((1200.0, 800.0));
-    let x = at.x.min(vw - width - 8.0).max(8.0);
-    let y = at.y.min(vh - 120.0).max(8.0);
-    (x, y)
 }
 
 #[derive(Clone)]
@@ -115,53 +96,31 @@ impl Entry {
     }
 }
 
-/// A fixed-layer popover at `at`; closes on a press outside or Escape.
+/// `Floating` driven by an `At` signal: open while it holds a point, closed on `None`. Keeps the
+/// last point through the exit motion so the box doesn't jump to its marker.
 #[component]
-pub fn Pop(
+pub fn AtFloating(
     at: RwSignal<Option<At>>,
     #[prop(default = 260.0)] width: f64,
     #[prop(optional, into)] class: String,
     children: ChildrenFn,
 ) -> impl IntoView {
-    let handle = window_event_listener(leptos::ev::keydown, move |ev| {
-        if at.get_untracked().is_some() && ev.key() == "Escape" {
-            at.set(None);
+    let last = StoredValue::new((0.0, 0.0));
+    let point = Signal::derive(move || {
+        if let Some(a) = at.get() {
+            last.set_value((a.x, a.y));
         }
-    });
-    on_cleanup(move || handle.remove());
-    let children = StoredValue::new(children);
-    let class = StoredValue::new(class);
-    // `clamp` only knows the width; once laid out, pull the whole box back inside the window
-    // (a long context menu opened near the bottom would otherwise run off it).
-    let node = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move |_| {
-        if at.get().is_some() {
-            request_animation_frame(move || {
-                if let Some(el) = node.get_untracked() {
-                    crate::components::fit::keep_in_view(&el);
-                }
-            });
-        }
+        Some(last.get_value())
     });
     view! {
-        <leptos::portal::Portal>
-        <Show when=move || at.get().is_some()>
-            <div class="floating-catch" on:click=move |_| at.set(None) on:contextmenu=move |ev| {
-                ev.prevent_default();
-                at.set(None);
-            }></div>
-            <div
-                node_ref=node
-                class=move || format!("pop m-pop-down {}", class.get_value())
-                style=move || {
-                    let (x, y) = clamp(at.get().unwrap_or(At { x: 0.0, y: 0.0 }), width);
-                    format!("left:{x}px;top:{y}px;width:{width}px")
-                }
-            >
-                {move || children.with_value(|c| c())}
-            </div>
-        </Show>
-        </leptos::portal::Portal>
+        <Floating
+            open=Signal::derive(move || at.with(Option::is_some))
+            on_close=Callback::new(move |_| at.set(None))
+            point=point
+            min_width=width
+            class=class
+            children=children
+        />
     }
 }
 
@@ -173,41 +132,39 @@ pub fn PopMenu(
     #[prop(default = 260.0)] width: f64,
 ) -> impl IntoView {
     view! {
-        <Pop at=at width=width class="menu">
-            {move || {
-                entries
-                    .get()
-                    .into_iter()
-                    .map(|e| match e {
-                        Entry::Head(h) => view! { <div class="t-label pop-head">{h}</div> }.into_any(),
-                        Entry::Sep => view! { <div class="pop-sep"></div> }.into_any(),
-                        Entry::Item { label, hint, icon, on, danger, run } => {
-                            view! {
-                                <button
-                                    class="menu-item pop-item"
-                                    class:danger=danger
-                                    class:on=on
-                                    on:click=move |_| {
-                                        at.set(None);
-                                        run.run(());
-                                    }
-                                >
-                                    <span class="pop-ico">
-                                        {icon.map(|ic| view! { <Icon ico=ic size=14.0 /> })}
-                                    </span>
-                                    <span class="pop-body">
-                                        <span class="menu-label">{label}</span>
-                                        {hint.map(|h| view! { <span class="pop-hint">{h}</span> })}
-                                    </span>
-                                    {on.then(|| view! { <Icon ico=Ico::Check size=13.0 class="opt-check" /> })}
-                                </button>
+        <AtFloating at=at width=width class="menu pop">
+            <MenuList>
+                {move || {
+                    entries
+                        .get()
+                        .into_iter()
+                        .map(|e| match e {
+                            Entry::Head(h) => view! { <MenuHead text=h class="pop-head" /> }.into_any(),
+                            Entry::Sep => view! { <MenuSep class="pop-sep" /> }.into_any(),
+                            Entry::Item { label, hint, icon, on, danger, run } => {
+                                view! {
+                                    <MenuRow
+                                        title=label
+                                        icon=icon
+                                        icon_slot=true
+                                        desc=hint
+                                        check=Check::Trail
+                                        selected=on
+                                        danger=danger
+                                        class="pop-item"
+                                        on_press=Callback::new(move |_| {
+                                            at.set(None);
+                                            run.run(());
+                                        })
+                                    />
+                                }
+                                .into_any()
                             }
-                            .into_any()
-                        }
-                    })
-                    .collect_view()
-            }}
-        </Pop>
+                        })
+                        .collect_view()
+                }}
+            </MenuList>
+        </AtFloating>
     }
 }
 
@@ -229,7 +186,8 @@ pub fn project_id_of(s: &Session, d: &Directory) -> Option<String> {
     let key = s.project.as_ref().map(|p| p.project_key.clone())?;
     d.projects.with(|ps| {
         ps.iter()
-            .find(|p| p.project_key.as_deref() == Some(key.as_str()))
+            // Daemons send the project id in `projectKey`, older ones the project's own key.
+            .find(|p| p.project_id == key || p.project_key.as_deref() == Some(key.as_str()))
             .map(|p| p.project_id.clone())
     })
 }
@@ -415,7 +373,9 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
         ("labels", "Labels"),
     ]);
     let titles = opts(&[("title", "Title"), ("branch", "Branch")]);
+    let plugin_modes = opts(&[("group", "Group"), ("hide", "Hide"), ("inline", "Inline")]);
     let sorts = vec![
+        SelectOption::new("smart", "Unread, then status"),
         SelectOption::new("state", "Attention first"),
         SelectOption::new("recent", "Recent activity"),
         SelectOption::new("created", "Created"),
@@ -450,8 +410,8 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
         })
     };
     view! {
-        <Pop at=at width=330.0 class="display-pop">
-            <span class="t-label pop-head">"Display"</span>
+        <AtFloating at=at width=330.0 class="pop display-pop">
+            <MenuHead text="Display" class="pop-head" />
             <div class="pop-line">
                 <span>"Group"</span>
                 <Seg
@@ -486,7 +446,22 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.subagents = v))
                 />
             </div>
-            <span class="t-label pop-head">"Show"</span>
+            <div class="pop-line">
+                <span>"Separate by host"</span>
+                <Toggle
+                    value=Signal::derive(move || l.prefs.with(|p| p.by_host))
+                    on_change=Callback::new(move |v| l.prefs.update(|p| p.by_host = v))
+                />
+            </div>
+            <div class="pop-line">
+                <span>"Plugin sessions"</span>
+                <Seg
+                    options=plugin_modes.clone()
+                    value=Signal::derive(move || l.prefs.with(|p| p.plugins.clone()))
+                    on_change=Callback::new(move |v| l.prefs.update(|p| p.plugins = v))
+                />
+            </div>
+            <MenuHead text="Show" class="pop-head" />
             <div class="show-chips">
                 {shows
                     .into_iter()
@@ -504,7 +479,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     })
                     .collect_view()}
             </div>
-            <span class="t-label pop-head">"Filter"</span>
+            <MenuHead text="Filter" class="pop-head" />
             <div class="pop-line">
                 <span>"Label"</span>
                 <div class="pop-select">
@@ -530,7 +505,7 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
                     on_change=Callback::new(move |v| l.prefs.update(|p| p.show_hidden = v))
                 />
             </div>
-        </Pop>
+        </AtFloating>
     }
 }
 
@@ -538,56 +513,27 @@ pub fn DisplayMenu(at: RwSignal<Option<At>>) -> impl IntoView {
 #[component]
 pub fn SubagentMenu(at: RwSignal<Option<At>>) -> impl IntoView {
     let l = list::get();
-    let opts: [(&'static str, &'static str, Ico); 3] = [
-        ("none", "None", Ico::EyeOff),
-        ("active", "Active", Ico::Activity),
-        ("all", "All", Ico::Layers),
-    ];
-    view! {
-        <Pop at=at width=200.0 class="menu">
-            <div class="t-label pop-head">"Subagents"</div>
-            {opts
-                .into_iter()
-                .map(|(k, label, ico)| {
-                    let on = move || l.prefs.with(|p| p.subagents == k);
-                    view! {
-                        <button
-                            class="menu-item pop-item"
-                            class:on=on
-                            aria-pressed=move || on().to_string()
-                            on:click=move |_| {
-                                l.prefs.update(|p| p.subagents = k.into());
-                                at.set(None);
-                            }
-                        >
-                            <span class="pop-ico"><Icon ico=ico size=14.0 /></span>
-                            <span class="pop-body"><span class="menu-label">{label}</span></span>
-                            <Show when=on>
-                                <Icon ico=Ico::Check size=13.0 class="opt-check" />
-                            </Show>
-                        </button>
-                    }
-                })
-                .collect_view()}
-        </Pop>
-    }
+    let entries = Signal::derive(move || {
+        let cur = l.prefs.with(|p| p.subagents.clone());
+        let set = move |k: &'static str| move || l.prefs.update(|p| p.subagents = k.into());
+        vec![
+            Entry::Head("Subagents".into()),
+            Entry::item("None", set("none"))
+                .icon(Ico::EyeOff)
+                .on(cur == "none"),
+            Entry::item("Active", set("active"))
+                .icon(Ico::Activity)
+                .on(cur == "active"),
+            Entry::item("All", set("all"))
+                .icon(Ico::Layers)
+                .on(cur == "all"),
+        ]
+    });
+    view! { <PopMenu at=at entries=entries width=200.0 /> }
 }
 
 /// A small on/off switch (ui-next `settings/controls` Toggle).
 #[component]
 pub fn Toggle(#[prop(into)] value: Signal<bool>, on_change: Callback<bool>) -> impl IntoView {
-    view! {
-        <button
-            class="toggle"
-            class:on=move || value.get()
-            role="switch"
-            aria-checked=move || value.get().to_string()
-            on:click=move |ev| {
-                ev.stop_propagation();
-                on_change.run(!value.get_untracked());
-            }
-        >
-            <span class="toggle-knob"></span>
-        </button>
-    }
+    view! { <crate::components::Switch value=value on_change=on_change /> }
 }

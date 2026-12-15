@@ -410,7 +410,8 @@ pub fn parse_direct_pairing_link(input: &str, scheme: &str) -> Option<DirectPair
 
 // ---- pair targets (ui-next pairing.ts) ------------------------------------------------------
 
-/// Schemes this app pairs from: its own, the stable app's, Frogg Next's and `frogg-beta`.
+/// Schemes this app pairs from: Frogg Next's own, the stable app's, `frogg-beta` and the
+/// retired `frogg-next-rs` (links from the side-by-side Rust build).
 pub const PAIR_SCHEMES: [&str; 4] = ["frogg-next-rs", "frogg", "frogg-next", "frogg-beta"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -452,6 +453,12 @@ pub fn parse_pair_input(input: &str, endpoint: Option<&str>, tls: bool) -> Optio
                 .map(|r| format!("frogg:{r}"))
         })
         .unwrap_or_else(|| raw.to_owned());
+    // The pairing page shows the bare offer payload to paste; treat it as a `#offer=` link.
+    let rewritten = if !rewritten.contains(':') && raw.len() > 32 {
+        format!("frogg://pair#offer={rewritten}")
+    } else {
+        rewritten
+    };
     match parse_connection_offer(&rewritten) {
         Ok(Some(offer)) => {
             return Some(PairTarget::Offer {
@@ -648,6 +655,7 @@ mod tests {
             format!("https://pair.frogg.app/code/{enc}/"),
             format!("frogg://pair#offer={enc}"),
             format!("frogg-next://pair#offer={enc}"),
+            enc.clone(),
             format!("https://x.test/?code={enc}"),
         ] {
             match parse_pair_input(&input, None, false) {

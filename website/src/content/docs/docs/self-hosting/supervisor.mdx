@@ -1,0 +1,66 @@
+---
+title: Supervisor status page
+description: A small authed status and admin page that stays up while the daemon is down.
+sidebar:
+  order: 6
+---
+
+import { Screenshot } from "@/components/docs";
+import statusPage from "@/assets/docs/supervisor/status-page.png";
+
+`frogg supervisor` serves a status page from its own process, so you can see why the daemon is
+down, and bring it back, without the daemon's help.
+
+<Screenshot src={statusPage} alt="The supervisor status page" />
+
+## Install
+
+`frogg install-service` installs it on Linux as a second systemd user unit,
+`frogg-supervisor.service`, next to `frogg.service`. It is not bound to the daemon unit, restarts
+on its own, and is capped at 192 MB. Uninstalling the service removes both units.
+
+It listens on the daemon's host at **the daemon's port + 1** (daemon on `127.0.0.1:9999` → page on
+`http://127.0.0.1:10000`). Run it by hand on macOS, Windows or a dev host:
+
+```bash
+frogg supervisor                          # foreground, read-only
+frogg supervisor --listen 0.0.0.0:7000    # explicit listen target
+frogg supervisor --allow-actions          # enable restart / stop / start
+```
+
+| Option / variable | Meaning |
+| --- | --- |
+| `--listen`, `FROGG_SUPERVISOR_LISTEN` | `host:port` to serve on |
+| `--home`, `FROGG_HOME` | Frogg home to read |
+| `--unit` | systemd user unit of the daemon (default `frogg`) |
+| `--allow-actions`, `FROGG_SUPERVISOR_ACTIONS=1` | Show working lifecycle buttons to owners |
+
+## Sign in
+
+The page takes the daemon's own credentials, read from `FROGG_HOME`, so they work while the
+daemon is down:
+
+- the daemon password (`frogg daemon set-password`): owner
+- a paired device key: that device's role
+- the `local-token` file contents, from loopback only: owner
+
+There is no anonymous access. A daemon with no password and no paired devices has nothing to
+sign in with; set a password first. Sessions are signed with a per-process key, so restarting
+the supervisor signs everyone out. Failed sign-ins are limited to 10 a minute per address.
+
+## What it shows
+
+- **Daemon health**: up/down, uptime, last watchdog ping, restart count, restart and crash
+  history from the journal, and the journal tail (`journalctl --user -u frogg`).
+- **System**: CPU, memory, swap, load, and CPU/memory of the daemon and every child, agents
+  tagged.
+- **Storage**: free disk, size of the Frogg home, worktrees and logs, largest worktrees.
+- **Connected devices**: live connection count and paired devices with last-seen times; while the
+  daemon is down, a "daemon down" banner and the paired list from `principals.json`.
+- **Version**: daemon and CLI versions, channel, listen target and server id.
+
+## Actions
+
+Restart, stop and start are **off by default**. With `--allow-actions` they work for owner
+sessions only and run `systemctl --user <action> frogg` (or `frogg <action>` off systemd).
+Requests must come from the page itself; cross-origin posts are refused.

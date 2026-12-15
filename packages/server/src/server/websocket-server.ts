@@ -129,6 +129,8 @@ import type { PresenceService } from "./presence-service.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import type { PluginService } from "./plugins/plugin-service.js";
 import type { ProjectTodoService } from "./project-todos/service.js";
+import { CiRunWatcher } from "../services/ci/ci-run-watcher.js";
+import { createGitHubCiScopeResolver } from "../services/ci/ci-watch-scope.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
   ApplicationSocketLease,
@@ -173,6 +175,8 @@ export { admissionForPrincipal, resolveAdmissionRole };
 
 export interface SessionAdmission {
   principalId: string;
+  /** The principal's label (who the person is), when the daemon knows one. */
+  principalLabel?: string | null;
   permissions: readonly DaemonPermission[];
   hubExecutionAgents?: HubExecutionAgents;
   /** The paired device whose credential admitted this connection, if any. */
@@ -542,6 +546,9 @@ interface SocketSessionOptions {
   device: CallerDevice | null;
   deviceName: string | null;
   clientType: string | null;
+  platform?: string | null;
+  senderPrincipal?: { id: string; label?: string | null } | null;
+  bridgeTrusted?: boolean;
   clientId: string;
   appVersion: string | null;
   clientCapabilities: Record<string, unknown> | null;
@@ -620,6 +627,18 @@ function serverInfoDevice(
   return { device: { id: device.id, name: device.name, role: device.role } };
 }
 
+/** How this connection's own messages are stamped (sender.principalId / clientKey). */
+function serverInfoSender(session: Session): {
+  callerPrincipalId?: string;
+  callerClientKey: string;
+} {
+  const principalId = session.getSenderPrincipalId();
+  return {
+    ...(principalId ? { callerPrincipalId: principalId } : {}),
+    callerClientKey: session.clientKey(),
+  };
+}
+
 function toCompanionCapability(companion: CompanionRuntime | undefined): ServerCapabilityState {
   return companion?.capability ?? { enabled: false, reason: COMPANION_DISABLED_MESSAGE };
 }
@@ -642,6 +661,8 @@ export class VoiceAssistantWebSocketServer {
   private pluginService: PluginService | null = null;
   private unsubscribePluginEvents: (() => void) | null = null;
   private projectTodoService: ProjectTodoService | null = null;
+  private readonly ciRunWatcher: CiRunWatcher;
+  private unsubscribeCiRunPokes: (() => void) | null = null;
   private readonly checkoutDiffManager: CheckoutDiffManager;
   private readonly github: ForgeService;
   private readonly workspaceGitService: WorkspaceGitService;
@@ -779,6 +800,7 @@ export class VoiceAssistantWebSocketServer {
     this.checkoutDiffManager = requiredServices.checkoutDiffManager;
     this.github = github ?? createGitHubService();
     this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
+    this.ciRunWatcher = this.createCiRunWatcher();
     this.workspaceAutoName = workspaceAutoName;
     this.downloadTokenStore = downloadTokenStore;
     this.froggHome = froggHome;
@@ -1249,6 +1271,36 @@ export class VoiceAssistantWebSocketServer {
   }
 
   /** Wire the persisted credential-role store; enables auth.device.set_role. */
+  /**
+   * One CI run watcher for the daemon, scoped per checkout. A push or a new HEAD changes the
+   * checkout's branch/upstream/ahead facts, which repolls a watched checkout straight away
+   * instead of waiting out the idle backoff.
+   */
+  private createCiRunWatcher(): CiRunWatcher {
+    const watcher = new CiRunWatcher({
+      resolveScope: createGitHubCiScopeResolver({
+        resolveForge: (cwd) => this.workspaceGitService.resolveForge(cwd),
+      }),
+      logger: this.logger.child({ module: "ci-run-watcher" }),
+    });
+    const signatures = new Map<string, string>();
+    const subscription = this.workspaceGitService.onSnapshotUpdated((snapshot) => {
+      const git = snapshot.git;
+      const signature = [
+        git.currentBranch,
+        git.upstreamRef,
+        git.aheadOfOrigin,
+        git.aheadBehind?.ahead,
+        git.aheadBehind?.behind,
+      ].join("|");
+      const previous = signatures.get(snapshot.cwd);
+      signatures.set(snapshot.cwd, signature);
+      if (previous !== undefined && previous !== signature) watcher.poke(snapshot.cwd);
+    });
+    this.unsubscribeCiRunPokes = () => subscription.unsubscribe();
+    return watcher;
+  }
+
   /** Installs the project to-do service before connections are accepted. */
   public setProjectTodoService(service: ProjectTodoService | null): void {
     this.projectTodoService = service;
@@ -1374,6 +1426,8 @@ export class VoiceAssistantWebSocketServer {
     await Promise.all(cleanupPromises);
     this.providerSnapshotManager.destroy();
     this.checkoutDiffManager.dispose();
+    this.unsubscribeCiRunPokes?.();
+    this.ciRunWatcher.dispose();
     await this.workspaceGitService.dispose();
     this.pendingConnections.clear();
     this.sessions.clear();
@@ -1586,8 +1640,10 @@ export class VoiceAssistantWebSocketServer {
     clientCapabilities: Record<string, unknown> | null;
     deviceName?: string | null;
     clientType?: string | null;
+    platform?: string | null;
     connectionLogger: pino.Logger;
     admission: SessionAdmission;
+    bridgeTrusted?: boolean;
   }): SessionConnection {
     const { ws, clientId, appVersion, clientCapabilities, connectionLogger, admission } = params;
     let connection: SessionConnection | null = null;
@@ -1600,6 +1656,12 @@ export class VoiceAssistantWebSocketServer {
       device: admission.device ?? null,
       deviceName: params.deviceName ?? null,
       clientType: params.clientType ?? null,
+      platform: params.platform ?? null,
+      senderPrincipal: {
+        id: admission.principalId,
+        label: admission.principalLabel ?? null,
+      },
+      bridgeTrusted: params.bridgeTrusted ?? false,
       role: resolveAdmissionRole(admission),
       localityTrusted: admission.localityTrusted ?? false,
       connectionLogger,
@@ -1675,6 +1737,9 @@ export class VoiceAssistantWebSocketServer {
       device: options.device,
       deviceName: options.deviceName,
       clientType: options.clientType,
+      platform: options.platform,
+      senderPrincipal: options.senderPrincipal,
+      bridgeTrusted: options.bridgeTrusted ?? false,
       deviceAccess: this.deviceAccess,
       presence: this.presence,
       listConnections: () => this.listSessions(),
@@ -1710,6 +1775,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceLabelService: this.workspaceLabelService ?? undefined,
       pluginService: this.pluginService,
       projectTodoService: this.projectTodoService,
+      ciRunWatcher: this.ciRunWatcher,
       directorySync: this.directorySync,
       checkoutDiffManager: this.checkoutDiffManager,
       github: this.github,
@@ -1889,8 +1955,10 @@ export class VoiceAssistantWebSocketServer {
       clientCapabilities: message.capabilities ?? null,
       deviceName: message.deviceName ?? null,
       clientType: message.clientType,
+      platform: message.platform ?? null,
       connectionLogger,
       admission: pending.admission,
+      bridgeTrusted: isTrustedBridge(pending),
     });
     this.sessions.set(ws, connection);
     if (connection.lifecycle === "reconnectable") {
@@ -1931,6 +1999,7 @@ export class VoiceAssistantWebSocketServer {
     return {
       ...admission,
       principalId: device.principalId,
+      principalLabel: device.principalLabel,
       device: { id: device.id, name: device.name, role: device.role },
     };
   }
@@ -1966,6 +2035,7 @@ export class VoiceAssistantWebSocketServer {
     }
     existing.session.setRole(resolveAdmissionRole(pending.admission));
     existing.session.setLocalityTrusted(pending.admission.localityTrusted ?? false);
+    if (!isTrustedBridge(pending)) existing.session.revokeBridgeTrust();
     existing.sockets.add(ws);
     this.sessions.set(ws, existing);
     pending.identity.sessionId = existing.session.getSessionId();
@@ -2015,6 +2085,12 @@ export class VoiceAssistantWebSocketServer {
 
   private skillsManagementFeature(): { skillsManagement?: true } {
     return this.daemonRuntimeConfig?.skills ? { skillsManagement: true } : {};
+  }
+
+  private storageScanFeature(): { storageScan?: true; storageListDir?: true } {
+    return this.daemonRuntimeConfig?.hostResources?.scanner
+      ? { storageScan: true, storageListDir: true }
+      : {};
   }
 
   private hostResourcesFeature(): { hostResources?: true } {
@@ -2096,6 +2172,8 @@ export class VoiceAssistantWebSocketServer {
       ...serverInfoDevice(session),
       // COMPAT(deviceRoles): added in v1.6.0, remove optional parsing after 2027-09-22.
       callerRole: session.getRole(),
+      // COMPAT(messageSender): added in v1.6.14, remove optional after 2027-12-04.
+      ...serverInfoSender(session),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
       desktopManaged: this.daemonRuntimeConfig?.desktopManaged === true,
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
@@ -2110,16 +2188,30 @@ export class VoiceAssistantWebSocketServer {
         ...this.deviceRoleFeatures(session),
         // COMPAT(chats): added in v1.5.57, remove gate after 2027-09-26.
         chats: true,
+        // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
+        messageSender: true,
+        // COMPAT(messageOnBehalfOf): added in v1.6.14, remove gate after 2027-12-05.
+        messageOnBehalfOf: true,
         // COMPAT(securityPosture): added in v1.6.0, remove gate after 2027-09-24.
         ...this.securityPostureFeature(),
+        // COMPAT(claudeConnector): added in v1.6.14, remove gate after 2027-12-12.
+        ...(this.daemonRuntimeConfig?.connector ? { claudeConnector: true } : {}),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.
         ciJobLogs: true,
+        // COMPAT(ciJobLogTail): added in v1.6.14, remove gate after 2027-12-06.
+        ciJobLogTail: true,
         // COMPAT(directoryZip): added in v1.6.14, remove gate after 2027-10-15.
         directoryZip: true,
+        // COMPAT(terminalStartCommand): added in v1.6.14, remove gate after 2027-12-05.
+        terminalStartCommand: true,
         // COMPAT(hostResources): added in v1.6.0, remove gate after 2027-09-26.
         ...this.hostResourcesFeature(),
+        // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
+        ...this.storageScanFeature(),
+        // COMPAT(archivedChats): added in v1.6.14-next, remove gate after 2028-12-11.
+        archivedChats: true,
         // COMPAT(skillsManagement): added in v1.6.6, remove gate after 2027-09-27.
         ...this.skillsManagementFeature(),
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.
@@ -2135,6 +2227,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.providerAccountsEnabled ? { providerAccountManagement: true } : {}),
         // COMPAT(providerAccountAllowedModels): added in v1.4.2, remove after 2027-09-17.
         ...(this.providerAccountsEnabled ? { providerAccountAllowedModels: true } : {}),
+        // COMPAT(providerAccountSetEnabled): added in v1.6.14, remove after 2027-11-19.
+        ...(this.providerAccountsEnabled ? { providerAccountSetEnabled: true } : {}),
         // COMPAT(providerAccountPreferences): added in v1.5.6, remove after 2027-09-19.
         ...(this.providerAccountsEnabled ? { providerAccountPreferences: true } : {}),
         providerUpdates: true,
@@ -2161,6 +2255,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.daemonRuntimeConfig?.webUi ? { webUiControl: true } : {}),
         // COMPAT(projectTodos): added in v1.6.5, remove after 2027-09-27.
         projectTodos: this.projectTodoService !== null,
+        // COMPAT(ciRunWatch): added in v1.6.14, remove after 2027-11-25.
+        ciRunWatch: true,
         // COMPAT(workspaceCreatedAt): added in v1.1.0, remove after 2027-03-14.
         workspaceCreatedAt: true,
         // COMPAT(spokenNotifications): added in v0.1.14, remove gate after 2027-09-03.
@@ -2232,6 +2328,8 @@ export class VoiceAssistantWebSocketServer {
         worktreeRestore: true,
         // COMPAT(workspaceRecovery): added in v0.1.105, remove after 2027-01-11 once daemon floor >= v0.1.105.
         workspaceRecovery: true,
+        // COMPAT(archiveView): added in v1.6.14, remove gate after 2028-12-05.
+        archiveView: true,
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: true,
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
@@ -2250,6 +2348,8 @@ export class VoiceAssistantWebSocketServer {
           !this.daemonRuntimeConfig?.update?.installInfo.runningRoot,
         // COMPAT(daemonUpdateRuns): added in v0.1.14 (Frogg), remove gate after 2027-03-03.
         daemonUpdateRuns: this.daemonRuntimeConfig?.update !== undefined,
+        // COMPAT(daemonService): added in v1.6.14-next.46 (Frogg), remove gate after 2027-06-01.
+        daemonService: this.daemonRuntimeConfig?.service !== undefined,
         // COMPAT(daemonUpdateProgressBytes): added in v1.5.11 (Frogg), remove gate after
         // 2027-09-20.
         daemonUpdateProgressBytes: this.daemonRuntimeConfig?.update !== undefined,
@@ -3286,9 +3386,16 @@ export class VoiceAssistantWebSocketServer {
   }
 }
 
+/**
+ * Set by the Rust front (proxy.rs BROWSER_HEADER) when the client behind it sent an
+ * `Origin`, which its own dial here does not carry. It only ever withdraws trust.
+ */
+const BROWSER_VIA_FRONT_HEADER = "x-frogg-browser";
+
 interface SocketRequestMetadata {
   host?: string;
   origin?: string;
+  browserViaFront?: boolean;
   userAgent?: string;
   remoteAddress?: string;
 }
@@ -3301,7 +3408,7 @@ function createWebSocketConnectionIdentity(
     connectionId: `conn_${randomUUID().replaceAll("-", "")}`,
     transport: metadata?.transport ?? "direct",
     peer: resolveConnectionPeer(requestMetadata, metadata),
-    browserOrigin: requestMetadata.origin !== undefined,
+    browserOrigin: requestMetadata.origin !== undefined || requestMetadata.browserViaFront === true,
     ...(requestMetadata.host ? { host: requestMetadata.host } : {}),
     ...(requestMetadata.origin ? { origin: requestMetadata.origin } : {}),
     ...(requestMetadata.userAgent ? { userAgent: requestMetadata.userAgent } : {}),
@@ -3309,6 +3416,27 @@ function createWebSocketConnectionIdentity(
     ...(metadata?.relayConnectionId ? { relayConnectionId: metadata.relayConnectionId } : {}),
     ...(metadata?.hubDaemonId ? { hubDaemonId: metadata.hubDaemonId } : {}),
   };
+}
+
+/**
+ * A connection that may relay prompts for someone outside Frogg (`onBehalfOf`, the
+ * Discord triage bridge): owner authority from the daemon's own local token, over
+ * a direct loopback socket or local IPC, and not a browser. A paired device, the
+ * password, a relay or hub link, or any remote peer never qualifies, so ordinary
+ * clients cannot put a name on a message that is not theirs.
+ */
+export function isTrustedBridge(pending: {
+  identity: Pick<WebSocketConnectionIdentity, "transport" | "peer" | "browserOrigin">;
+  admission: SessionAdmission;
+}): boolean {
+  const { identity, admission } = pending;
+  return (
+    admission.registerVia === "local" &&
+    resolveAdmissionRole(admission) === "owner" &&
+    identity.transport === "direct" &&
+    (identity.peer === "loopback" || identity.peer === "local_ipc") &&
+    !identity.browserOrigin
+  );
 }
 
 function sessionConnectionKey(principalId: string, clientId: string): string {
@@ -3358,6 +3486,7 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
       host?: unknown;
       origin?: unknown;
       "user-agent"?: unknown;
+      [BROWSER_VIA_FRONT_HEADER]?: unknown;
     };
     url?: unknown;
     socket?: {
@@ -3372,9 +3501,11 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
   const remoteAddress =
     typeof record.socket?.remoteAddress === "string" ? record.socket.remoteAddress : undefined;
 
+  const browserViaFront = record.headers?.[BROWSER_VIA_FRONT_HEADER] !== undefined;
   return {
     ...(host ? { host } : {}),
     ...(origin ? { origin } : {}),
+    ...(browserViaFront ? { browserViaFront } : {}),
     ...(userAgent ? { userAgent } : {}),
     ...(remoteAddress ? { remoteAddress } : {}),
   };
