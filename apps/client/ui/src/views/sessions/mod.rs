@@ -276,6 +276,69 @@ fn scope_name(scope: &str, d: &Directory) -> String {
     }
 }
 
+/// A row's bucket: an idle session whose background subagents are still running reads as
+/// Working, for its icon, grouping and sort, so ongoing work never looks idle.
+fn row_bucket(a: &crate::state::Agent) -> Bucket {
+    let b = bucket_of(a);
+    if b == Bucket::Idle && list::subwork::running_subagents(&a.id) > 0 {
+        Bucket::Working
+    } else {
+        b
+    }
+}
+
+/// "N of M agents running" while any of a session's subagents still run.
+fn agents_running(session: &str) -> Option<String> {
+    ring_caption(&list::subwork::subagent_states(session))
+}
+
+fn ring_caption(states: &[String]) -> Option<String> {
+    let n = states.iter().filter(|s| *s == "running").count();
+    (n > 0).then(|| format!("{n} of {} agents running", states.len()))
+}
+
+/// The ring's segments: (start offset, length) along a circumference `c`, one per subagent,
+/// with a small gap between segments when there are several.
+fn ring_segments(count: usize, c: f64) -> Vec<(f64, f64)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let step = c / count as f64;
+    let gap = if count > 1 {
+        (c * 0.06).min(step * 0.4)
+    } else {
+        0.0
+    };
+    (0..count).map(|i| (i as f64 * step, step - gap)).collect()
+}
+
+/// A segmented progress ring in place of the status icon: one arc per subagent, each in its own
+/// state (running pulses in the working colour, completed fills dim, failed in the error colour).
+#[component]
+fn SubagentRing(states: Vec<String>) -> impl IntoView {
+    const R: f64 = 6.0;
+    let c = std::f64::consts::TAU * R;
+    let title = ring_caption(&states).unwrap_or_default();
+    let segs = ring_segments(states.len(), c);
+    view! {
+        <svg class="sl-ring" viewBox="0 0 16 16" aria-label=title.clone() role="img">
+            <title>{title.clone()}</title>
+            {states.into_iter().zip(segs).map(|(st, (off, len))| {
+                let k = match st.as_str() {
+                    "running" => "running",
+                    "failed" => "failed",
+                    _ => "done",
+                };
+                view! {
+                    <circle cx="8" cy="8" r=R.to_string() data-sub=k
+                        stroke-dasharray=format!("{len:.2} {:.2}", c - len)
+                        stroke-dashoffset=format!("{:.2}", -off) />
+                }
+            }).collect_view()}
+        </svg>
+    }
+}
+
 /// The state and time a row is ordered and grouped by: (bucket, updated_at).
 type OrderKey = (Bucket, String);
 
@@ -289,7 +352,7 @@ thread_local! {
 /// it finishes with something to review); settling back to idle keeps its place, and a reviewed
 /// row stays under Ready to review until its next turn. Counts and row display stay live.
 fn order_key(key: &str, a: &crate::state::Agent) -> OrderKey {
-    let live = (bucket_of(a), a.updated_at.clone());
+    let live = (row_bucket(a), a.updated_at.clone());
     ORDER_ANCHORS.with(|m| {
         let mut m = m.borrow_mut();
         match m.get(key) {
@@ -345,7 +408,7 @@ fn sort_items(
             sort => {
                 let (oa, ob) = (of(a), of(b));
                 let bucket = |o: &Option<OrderKey>, x: &Item| {
-                    o.as_ref().map_or_else(|| bucket_of(&x.s.agent), |o| o.0)
+                    o.as_ref().map_or_else(|| row_bucket(&x.s.agent), |o| o.0)
                 };
                 let at = |o: &Option<OrderKey>, x: &Item| {
                     o.as_ref()
@@ -496,7 +559,7 @@ fn model(needle: &str) -> Model {
             continue;
         }
         total += 1;
-        let b = bucket_of(&pool[i].s.agent);
+        let b = row_bucket(&pool[i].s.agent);
         *counts.entry(b).or_insert(0) += 1;
         let w = worst.entry(r).or_insert(4);
         *w = (*w).min(order[&pool[i].key()].0.rank());
@@ -1354,7 +1417,7 @@ fn Row(
         <div
             class="srow2"
             data-k=fallback.with_value(Item::key)
-            data-st=move || crate::components::status_icon::state_of(bucket_of(&it().s.agent))
+            data-st=move || crate::components::status_icon::state_of(row_bucket(&it().s.agent))
             class:unread=move || bucket_of(&it().s.agent) == Bucket::Review
             class:on=move || selected.get()
             class:hidden-row=hidden
@@ -1430,7 +1493,14 @@ fn Row(
             })}
             // Clean (#217): one status icon, the title, then provider mark · account · age. The
             // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
-            <StatusIcon bucket=Signal::derive(move || bucket_of(&it().s.agent)) />
+            {move || {
+                let subs = if elsewhere() { Vec::new() } else { list::subwork::subagent_states(&id.get_value()) };
+                if subs.iter().any(|s| s == "running") {
+                    view! { <SubagentRing states=subs /> }.into_any()
+                } else {
+                    view! { <StatusIcon bucket=Signal::derive(move || row_bucket(&it().s.agent)) /> }.into_any()
+                }
+            }}
             <div class="sl-mid">
                 <span class="sl-t">{move || it().s.agent.title_or_untitled()}</span>
                 {move || {
@@ -1448,6 +1518,7 @@ fn Row(
                             <ProviderMark provider=a.provider.clone() />
                             {account.map(|n| view! { <span class="sl-acct">{n}</span> })}
                             <span class="sl-ago">{age}</span>
+                            {agents_running(&a.id).map(|t| view! { <span class="sl-agents">{t}</span> })}
                         </span>
                     })
                 }}
@@ -1457,7 +1528,7 @@ fn Row(
                     {move || if chat {
                         view! { <Icon ico=Ico::MessageSquare size=12.0 class="muted" /> }.into_any()
                     } else {
-                        view! { <StatusGlyph bucket=bucket_of(&it().s.agent) /> }.into_any()
+                        view! { <StatusGlyph bucket=row_bucket(&it().s.agent) /> }.into_any()
                     }}
                 </span>
                 <span class="srow2-title">
@@ -1690,6 +1761,26 @@ mod tests {
         assert_eq!(plugin_label("frogg.discord"), "Plugin · discord");
         assert_eq!(plugin_label("fx"), "Plugin · fx");
         assert_eq!(plugin_label(""), "Plugin · ");
+    }
+
+    #[test]
+    fn ring_segments_split_the_circle() {
+        assert!(ring_segments(0, 10.0).is_empty());
+        assert_eq!(ring_segments(1, 10.0), vec![(0.0, 10.0)]);
+        let s = ring_segments(4, 40.0);
+        assert_eq!(s.len(), 4);
+        assert_eq!(s[2].0, 20.0);
+        assert!(s.iter().all(|(_, l)| *l > 0.0 && *l < 10.0));
+    }
+
+    #[test]
+    fn ring_caption_counts_running() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(ring_caption(&v(&["completed", "failed"])), None);
+        assert_eq!(
+            ring_caption(&v(&["running", "completed", "running"])).as_deref(),
+            Some("2 of 3 agents running")
+        );
     }
 
     #[test]

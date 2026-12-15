@@ -458,7 +458,7 @@ pub mod paths {
 /// `agent.provider_subagents.update` pushes. Workspace scripts aren't counted here yet.
 pub mod subwork {
     use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
     use leptos::prelude::*;
     use leptos::task::spawn_local;
@@ -466,8 +466,8 @@ pub mod subwork {
 
     use frogg_client_core::{DaemonClient, Event};
 
-    /// Session id -> (subagent id -> status).
-    type Map = HashMap<String, HashMap<String, String>>;
+    /// Session id -> (subagent id -> status), ordered by id so a ring's segments hold still.
+    type Map = HashMap<String, BTreeMap<String, String>>;
 
     thread_local! {
         static STORE: Cell<Option<RwSignal<Map>>> = const { Cell::new(None) };
@@ -665,7 +665,7 @@ pub mod subwork {
                     let Ok(v) = serde_json::to_value(&r.subagents) else {
                         return;
                     };
-                    let subs: HashMap<String, String> = v
+                    let subs: BTreeMap<String, String> = v
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -687,7 +687,17 @@ pub mod subwork {
         });
     }
 
-    fn running_subagents(session: &str) -> usize {
+    /// Each of a session's subagents' own status (`running`, `completed`, `failed`, ...), in a
+    /// stable order (reactive). Empty when the session has none on the active host.
+    pub fn subagent_states(session: &str) -> Vec<String> {
+        store().with(|m| {
+            m.get(session)
+                .map(|x| x.values().cloned().collect())
+                .unwrap_or_default()
+        })
+    }
+
+    pub fn running_subagents(session: &str) -> usize {
         store().with(|m| {
             m.get(session)
                 .map(|x| x.values().filter(|s| *s == "running").count())
