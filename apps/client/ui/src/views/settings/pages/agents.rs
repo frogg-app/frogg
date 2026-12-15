@@ -33,12 +33,20 @@ pub struct CatalogProvider {
     pub command: &'static [&'static str],
 }
 
-pub const PROVIDER_CATALOG: &[CatalogProvider] = &[CatalogProvider {
-    id: "gemini",
-    title: "Gemini CLI",
-    description: "Google's official CLI for Gemini",
-    command: &["npx", "-y", "@google/gemini-cli@0.52.0", "--acp"],
-}];
+pub const PROVIDER_CATALOG: &[CatalogProvider] = &[
+    CatalogProvider {
+        id: "gemini",
+        title: "Gemini CLI",
+        description: "Google's official CLI for Gemini",
+        command: &["npx", "-y", "@google/gemini-cli@0.52.0", "--acp"],
+    },
+    CatalogProvider {
+        id: "hermes",
+        title: "Hermes",
+        description: "Nous Research self-improving AI agent",
+        command: &["hermes", "acp"],
+    },
+];
 
 /// Catalog providers the host doesn't list yet.
 pub fn addable_providers(installed: &[String]) -> Vec<&'static CatalogProvider> {
@@ -889,9 +897,10 @@ mod catalog_tests {
     use super::*;
 
     #[test]
-    fn gemini_is_offered_until_installed() {
-        assert_eq!(addable_providers(&[]).len(), 1);
-        assert!(addable_providers(&["gemini".into()]).is_empty());
+    fn catalog_is_offered_until_installed() {
+        assert_eq!(addable_providers(&[]).len(), 2);
+        assert!(addable_providers(&["gemini".into(), "hermes".into()]).is_empty());
+        assert_eq!(addable_providers(&["gemini".into()])[0].id, "hermes");
     }
 
     #[test]
