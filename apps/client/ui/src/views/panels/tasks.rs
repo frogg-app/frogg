@@ -806,7 +806,7 @@ fn TodoCard(
     let (pid, id) = (project.clone(), todo.id.clone());
     view! {
         <div
-            class="tb-card"
+            class="kcard tb-card"
             class:on=move || on.get()
             class:dragging=move || dragging.get()
             class:tb-ghost=ghost
@@ -836,9 +836,9 @@ fn TodoCard(
                 <PriorityGlyph priority=todo.priority.clone() />
                 {blocked.then(|| view! { <span class="tb-badge tb-badge-blocked">"Blocked"</span> })}
                 {claimed.then(|| view! { <span class="tb-badge tb-badge-claimed">"Claimed"</span> })}
-                {todo.category.clone().map(|c| view! { <span class="tb-chip">{c}</span> })}
+                {todo.category.clone().map(|c| view! { <span class="kchip tb-chip">{c}</span> })}
                 {project_name.map(|n| view! {
-                    <span class="tb-chip tb-chip-project"><Icon ico=Ico::Folder size=10.0 />{n}</span>
+                    <span class="kchip tb-chip tb-chip-project"><Icon ico=Ico::Folder size=10.0 />{n}</span>
                 })}
                 <span class="spacer"></span>
                 {has_plan.then(|| view! {
@@ -923,7 +923,7 @@ fn QuickAdd(status: &'static str, open: RwSignal<bool>) -> impl IntoView {
         });
     });
     view! {
-        <div class="tb-quick m-enter">
+        <div class="kcard tb-quick m-enter">
             <input
                 class="tb-quick-input"
                 placeholder="Title, then Enter"

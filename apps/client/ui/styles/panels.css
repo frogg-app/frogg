@@ -1787,15 +1787,13 @@
 }
 
 .tb-card {
+  /* Look (outlined / raised / flat) comes from .kcard and the theme's data-card. */
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
   min-width: 0;
-  background: var(--panel);
-  border-radius: var(--r-card);
-  box-shadow: var(--elev-1);
   cursor: pointer;
   transition:
     background var(--glide-ms) var(--ease),
@@ -1827,7 +1825,7 @@
   opacity: 0.96;
   box-shadow:
     inset 0 0 0 var(--bw) color-mix(in srgb, var(--cyan2) 60%, transparent),
-    0 18px 40px rgba(0, 0, 0, 0.55);
+    var(--elev-3);
 }
 .tb-dropline {
   flex: none;
@@ -1890,16 +1888,12 @@ body.dragging-tk * {
   color: var(--coral);
 }
 .tb-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  /* Fill / outline / text comes from .kchip and the theme's data-chip. */
   max-width: 140px;
   height: 18px;
   padding: 0 7px;
+  gap: 4px;
   font-size: calc(11px * var(--text-scale));
-  color: var(--muted);
-  background: var(--wash2);
-  border-radius: var(--r-chip);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2001,8 +1995,6 @@ body.dragging-tk * {
   flex-direction: column;
   gap: 4px;
   padding: 8px 10px;
-  background: var(--panel);
-  border-radius: var(--r-card);
   box-shadow: inset 0 0 0 var(--bw) color-mix(in srgb, var(--cyan2) 45%, transparent);
 }
 .tb-quick-input {
