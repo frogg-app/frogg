@@ -1653,7 +1653,15 @@ fn Row(
                 }
             }}
             <div class="sl-mid">
-                <span class="sl-t">{move || it().s.agent.title_or_untitled()}</span>
+                <span class="sl-t">
+                    {move || {
+                        let x = it();
+                        match x.s.branch() {
+                            Some(b) if l.prefs.with(|p| p.title == "branch") => b,
+                            _ => x.s.agent.title_or_untitled(),
+                        }
+                    }}
+                </span>
                 {move || {
                     let x = it();
                     if x.nested {
@@ -1664,11 +1672,24 @@ fn Row(
                     let account = crate::state::accounts::of(&hid)
                         .and_then(|h| h.name_for(&a.provider, a.raw.get("providerAccountId")));
                     let age = ago(&a.updated_at);
+                    // The display menu's SHOW toggles, as the Tech rows honour them.
+                    let p = l.prefs.get();
+                    let project = (p.show.project && !in_project).then(|| x.s.project_name());
+                    let branch = telling(x.s.branch().as_deref(), &a.title_or_untitled())
+                        .filter(|_| p.show.branch && p.title != "branch");
+                    let labels = if p.show.labels { ws().map(|w| w.labels).unwrap_or_default() } else { Vec::new() };
                     Some(view! {
                         <span class="sl-sub">
                             <ProviderMark provider=a.provider.clone() />
                             {account.map(|n| view! { <span class="sl-acct">{n}</span> })}
                             <span class="sl-ago">{age}</span>
+                            {project.map(|n| view! { <ProjectTag name=n /> })}
+                            {branch.map(|b| view! { <span class="t-mono sl-branch">{b}</span> })}
+                            {host_label().map(|h| view! { <span class="t-mono sl-host">{h}</span> })}
+                            {labels.into_iter().map(|name| {
+                                let c = d.label_color(&name);
+                                view! { <sheets::LabelChip name=name color=c /> }
+                            }).collect_view()}
                             {agents_running(&a.id).map(|t| view! { <span class="sl-agents">{t}</span> })}
                         </span>
                     })

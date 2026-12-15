@@ -343,6 +343,19 @@
 .sl-acct + .sl-ago::before {
   content: "· ";
 }
+/* Display-menu extras (branch, host): each after a dot, cut short before the age is. */
+.sl-sub > :is(.sl-branch, .sl-host) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sl-sub > :is(.sl-branch, .sl-host)::before {
+  content: "· ";
+}
+.sl-sub {
+  min-width: 0;
+  overflow: hidden;
+}
 
 /* Subagents: indented, smaller, greyed, their own status. */
 :root[data-session-list="clean"] .slist .srow2.nested {
