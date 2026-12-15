@@ -49,7 +49,14 @@ function useArchiveHost(requested: string | null) {
   return { serverId, supportedHosts, setPicked };
 }
 
-export function ArchivedChatsScreen({ serverId: requested = null }: { serverId?: string | null }) {
+export function ArchivedChatsScreen({
+  serverId: requested = null,
+  embedded = false,
+}: {
+  serverId?: string | null;
+  /** Rendered inside the Archive page Chats tab, which owns the header. */
+  embedded?: boolean;
+}) {
   const { t } = useTranslation();
   const { serverId, supportedHosts, setPicked } = useArchiveHost(requested);
   const [open, setOpen] = useState<ArchivedChat | null>(null);
@@ -73,7 +80,9 @@ export function ArchivedChatsScreen({ serverId: requested = null }: { serverId?:
 
   return (
     <View style={styles.container} testID="archived-chats-screen">
-      <MenuHeader title={`${t("archive.title")} › ${t("archive.chats.title")}`} />
+      {embedded ? null : (
+        <MenuHeader title={`${t("archive.title")} › ${t("archive.chats.title")}`} />
+      )}
       {body}
     </View>
   );
