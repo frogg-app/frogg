@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
-import { Settings } from "lucide-react-native";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -16,7 +15,7 @@ import { HostResourcesPage } from "@/screens/settings/host-resources-section";
 
 /**
  * `/hosts`: the rail's Hosts page. Hosts and ways to add one on the left; the selected host's
- * overview (status and load) on the right, with a big button to the host's settings.
+ * overview (status and load) on the right, with a button to the host's settings.
  */
 export function HostsScreen({ activeServerId }: { activeServerId: string | null }): ReactElement {
   const { t } = useTranslation();
@@ -58,19 +57,12 @@ export function HostsScreen({ activeServerId }: { activeServerId: string | null 
         <ScrollView style={styles.detail} contentContainerStyle={styles.detailContent}>
           {selectedHost ? (
             <View key={selectedHost.serverId}>
-              <Button
-                variant="default"
-                size="lg"
-                leftIcon={Settings}
-                onPress={openSettings}
-                style={styles.settingsButton}
-                testID="hosts-page-settings"
-              >
-                {t("hostsPage.settings")}
-              </Button>
               <View style={styles.detailHeader}>
                 <Text style={styles.eyebrow}>{t("hostsPage.eyebrow")}</Text>
                 <View style={styles.actions}>
+                  <Button size="sm" onPress={openSettings} testID="hosts-page-settings">
+                    {t("hostsPage.settings")}
+                  </Button>
                   <Button size="sm" onPress={openPair} testID="hosts-page-pair">
                     {t("settings.host.pairDevices.rowTitle")}
                   </Button>
@@ -119,7 +111,6 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     marginBottom: theme.spacing[2],
   },
-  settingsButton: { marginBottom: theme.spacing[4] },
   eyebrow: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   actions: { flexDirection: "row", gap: theme.spacing[2] },
   empty: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },

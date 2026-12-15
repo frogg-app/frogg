@@ -230,6 +230,26 @@ pub enum SessionMessage {
     OpenInEditorResponse(OpenInEditorResponse),
     #[serde(rename = "archive_workspace_response")]
     ArchiveWorkspaceResponse(ArchiveWorkspaceResponse),
+    #[serde(rename = "workspace.archive.inspect.response")]
+    WorkspaceArchiveInspectResponse(WorkspaceArchiveInspectResponse),
+    #[serde(rename = "archive.chats.search.response")]
+    ArchiveChatsSearchResponse(ArchiveChatsSearchResponse),
+    #[serde(rename = "archive.chats.get_transcript.response")]
+    ArchiveChatsGetTranscriptResponse(ArchiveChatsGetTranscriptResponse),
+    #[serde(rename = "workspace.delete.inspect.response")]
+    WorkspaceDeleteInspectResponse(WorkspaceDeleteInspectResponse),
+    #[serde(rename = "workspace.delete.response")]
+    WorkspaceDeleteResponse(WorkspaceDeleteResponse),
+    #[serde(rename = "uploads.drafts.sync.response")]
+    UploadsDraftsSyncResponse(UploadsDraftsSyncResponse),
+    #[serde(rename = "uploads.drafts.release.response")]
+    UploadsDraftsReleaseResponse(UploadsDraftsReleaseResponse),
+    #[serde(rename = "uploads.audit.response")]
+    UploadsAuditResponse(UploadsAuditResponse),
+    #[serde(rename = "uploads.release_device.response")]
+    UploadsReleaseDeviceResponse(UploadsReleaseDeviceResponse),
+    #[serde(rename = "uploads.rebuild.response")]
+    UploadsRebuildResponse(UploadsRebuildResponse),
     #[serde(rename = "fetch_agent_response")]
     FetchAgentResponse(FetchAgentResponse),
     #[serde(rename = "fetch_agent_timeline_response")]
@@ -238,6 +258,8 @@ pub enum SessionMessage {
     AgentTimelineReplacement(AgentTimelineReplacement),
     #[serde(rename = "agent.timeline.list_prompts.response")]
     AgentTimelineListPromptsResponse(AgentTimelineListPromptsResponse),
+    #[serde(rename = "agent.timeline.search.response")]
+    AgentTimelineSearchResponse(AgentTimelineSearchResponse),
     #[serde(rename = "agent.provider_subagents.list.response")]
     AgentProviderSubagentsListResponse(AgentProviderSubagentsListResponse),
     #[serde(rename = "agent.provider_subagents.timeline.get.response")]
@@ -324,6 +346,20 @@ pub enum SessionMessage {
     AgentCancelAutoResumeResponse(AgentCancelAutoResumeResponse),
     #[serde(rename = "agent.rewind.response")]
     AgentRewindResponse(AgentRewindResponse),
+    #[serde(rename = "agent.dismiss_failed_prompt.response")]
+    AgentDismissFailedPromptResponse(AgentDismissFailedPromptResponse),
+    #[serde(rename = "agent.branch.response")]
+    AgentBranchResponse(AgentBranchResponse),
+    #[serde(rename = "agent.delete.response")]
+    AgentDeleteResponse(AgentDeleteResponse),
+    #[serde(rename = "agent.delete.inspect.response")]
+    AgentDeleteInspectResponse(AgentDeleteInspectResponse),
+    #[serde(rename = "agent.data.list.response")]
+    AgentDataListResponse(AgentDataListResponse),
+    #[serde(rename = "agent.worktree.register.response")]
+    AgentWorktreeRegisterResponse(AgentWorktreeRegisterResponse),
+    #[serde(rename = "agent.worktree.unregister.response")]
+    AgentWorktreeUnregisterResponse(AgentWorktreeUnregisterResponse),
     #[serde(rename = "update_agent_response")]
     UpdateAgentResponse(UpdateAgentResponse),
     #[serde(rename = "project.rename.response")]
@@ -332,6 +368,10 @@ pub enum SessionMessage {
     ProjectIconSetResponse(ProjectIconSetResponse),
     #[serde(rename = "project.remove.response")]
     ProjectRemoveResponse(ProjectRemoveResponse),
+    #[serde(rename = "project.delete.inspect.response")]
+    ProjectDeleteInspectResponse(ProjectDeleteInspectResponse),
+    #[serde(rename = "project.delete.response")]
+    ProjectDeleteResponse(ProjectDeleteResponse),
     #[serde(rename = "workspace.title.set.response")]
     WorkspaceTitleSetResponse(WorkspaceTitleSetResponse),
     #[serde(rename = "workspace.pin.set.response")]
@@ -380,12 +420,20 @@ pub enum SessionMessage {
     CheckoutPrMergeResponse(CheckoutPrMergeResponse),
     #[serde(rename = "checkout.forge.set_auto_merge.response")]
     CheckoutForgeSetAutoMergeResponse(CheckoutForgeSetAutoMergeResponse),
+    #[serde(rename = "agent.reload_when_idle.response")]
+    AgentReloadWhenIdleResponse(AgentReloadWhenIdleResponse),
     #[serde(rename = "checkout.ci.list_runs.response")]
     CheckoutCiListRunsResponse(CheckoutCiListRunsResponse),
     #[serde(rename = "checkout.streams.get_graph.response")]
     CheckoutStreamsGetGraphResponse(CheckoutStreamsGetGraphResponse),
     #[serde(rename = "checkout.ci.download_job_log.response")]
     CheckoutCiDownloadJobLogResponse(CheckoutCiDownloadJobLogResponse),
+    #[serde(rename = "checkout.ci.start_local_run.response")]
+    CheckoutCiStartLocalRunResponse(CheckoutCiStartLocalRunResponse),
+    #[serde(rename = "checkout.ci.update_local_run.response")]
+    CheckoutCiUpdateLocalRunResponse(CheckoutCiUpdateLocalRunResponse),
+    #[serde(rename = "checkout.ci.get_local_run_log.response")]
+    CheckoutCiGetLocalRunLogResponse(CheckoutCiGetLocalRunLogResponse),
     #[serde(rename = "checkout.github.set_auto_merge.response")]
     CheckoutGithubSetAutoMergeResponse(CheckoutGithubSetAutoMergeResponse),
     #[serde(rename = "checkout.commits.list.response")]
@@ -500,6 +548,14 @@ pub enum SessionMessage {
     ProviderAccountSetAllowedModelsResponse(ProviderAccountSetAllowedModelsResponse),
     #[serde(rename = "provider.account.set_preferences.response")]
     ProviderAccountSetPreferencesResponse(ProviderAccountSetPreferencesResponse),
+    #[serde(rename = "provider.account.login.start.response")]
+    ProviderAccountLoginStartResponse(ProviderAccountLoginStartResponse),
+    #[serde(rename = "provider.account.login.submit.response")]
+    ProviderAccountLoginSubmitResponse(ProviderAccountLoginSubmitResponse),
+    #[serde(rename = "provider.account.login.cancel.response")]
+    ProviderAccountLoginCancelResponse(ProviderAccountLoginCancelResponse),
+    #[serde(rename = "provider.account.login.event")]
+    ProviderAccountLoginEvent(ProviderAccountLoginEvent),
     #[serde(rename = "list_commands_response")]
     ListCommandsResponse(ListCommandsResponse),
     #[serde(rename = "list_terminals_response")]
@@ -594,6 +650,8 @@ pub enum SessionMessage {
     DaemonDevDaemonStopResponse(DaemonDevDaemonStopResponse),
     #[serde(rename = "daemon.dev_daemon.rebuild.response")]
     DaemonDevDaemonRebuildResponse(DaemonDevDaemonRebuildResponse),
+    #[serde(rename = "daemon.dev_daemon.create_pairing_code.response")]
+    DaemonDevDaemonCreatePairingCodeResponse(DaemonDevDaemonCreatePairingCodeResponse),
     #[serde(rename = "daemon.web_ui.get_status.response")]
     DaemonWebUiGetStatusResponse(DaemonWebUiGetStatusResponse),
     #[serde(rename = "daemon.web_ui.update.response")]
@@ -606,6 +664,10 @@ pub enum SessionMessage {
     DaemonBetaChannelRunProgress(DaemonBetaChannelRunProgress),
     #[serde(rename = "daemon.beta_channel.run.completed")]
     DaemonBetaChannelRunCompleted(DaemonBetaChannelRunCompleted),
+    #[serde(rename = "session.reference.resolve.response")]
+    SessionReferenceResolveResponse(SessionReferenceResolveResponse),
+    #[serde(rename = "agent.mark_unread.response")]
+    AgentMarkUnreadResponse(AgentMarkUnreadResponse),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2074,6 +2136,8 @@ pub struct HubExecutionAgentUpdatePayloadAgent {
     pub runtime_info: Option<HubExecutionAgentUpdatePayloadAgentRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<HubExecutionAgentUpdatePayloadAgentLastUsage>,
+    #[serde(rename = "usageTotals", skip_serializing_if = "Option::is_none")]
+    pub usage_totals: Option<HubExecutionAgentUpdatePayloadAgentUsageTotals>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -2094,6 +2158,8 @@ pub struct HubExecutionAgentUpdatePayloadAgent {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "sessionNotices", skip_serializing_if = "Option::is_none")]
+    pub session_notices: Option<Vec<HubExecutionAgentUpdatePayloadAgentSessionNoticesItem>>,
     #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
     #[serde(rename = "autoResume", skip_serializing_if = "Option::is_none")]
@@ -2541,6 +2607,11 @@ pub struct HubExecutionAgentUpdatePayloadAgentLastUsage {
     pub input_tokens: Option<f64>,
     #[serde(rename = "cachedInputTokens", skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<f64>,
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<f64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
@@ -2555,6 +2626,57 @@ pub struct HubExecutionAgentUpdatePayloadAgentLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HubExecutionAgentUpdatePayloadAgentUsageTotals {
+    pub turns: f64,
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "cacheCreationInputTokens")]
+    pub cache_creation_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HubExecutionAgentUpdatePayloadAgentSessionNoticesItem {
+    pub id: String,
+    pub severity: HubExecutionAgentUpdatePayloadAgentSessionNoticesItemSeverity,
+    pub kind: String,
+    pub items: Vec<HubExecutionAgentUpdatePayloadAgentSessionNoticesItemItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HubExecutionAgentUpdatePayloadAgentSessionNoticesItemSeverity {
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HubExecutionAgentUpdatePayloadAgentSessionNoticesItemItemsItem {
+    pub server: String,
+    pub issue: HubExecutionAgentUpdatePayloadAgentSessionNoticesItemItemsItemIssue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HubExecutionAgentUpdatePayloadAgentSessionNoticesItemItemsItemIssue {
+    #[serde(rename = "needs-auth")]
+    NeedsAuth,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "dropped")]
+    Dropped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2623,6 +2745,11 @@ pub struct TurnCompletedUsage {
     pub input_tokens: Option<f64>,
     #[serde(rename = "cachedInputTokens", skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<f64>,
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<f64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
@@ -4060,6 +4187,11 @@ pub struct TurnCompleted2Usage {
     pub input_tokens: Option<f64>,
     #[serde(rename = "cachedInputTokens", skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<f64>,
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<f64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
@@ -4548,6 +4680,8 @@ pub struct AgentStatusPayloadInfo {
     pub runtime_info: Option<AgentStatusPayloadInfoRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<AgentStatusPayloadInfoLastUsage>,
+    #[serde(rename = "usageTotals", skip_serializing_if = "Option::is_none")]
+    pub usage_totals: Option<AgentStatusPayloadInfoUsageTotals>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -4568,6 +4702,8 @@ pub struct AgentStatusPayloadInfo {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "sessionNotices", skip_serializing_if = "Option::is_none")]
+    pub session_notices: Option<Vec<AgentStatusPayloadInfoSessionNoticesItem>>,
     #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
     #[serde(rename = "autoResume", skip_serializing_if = "Option::is_none")]
@@ -5014,6 +5150,11 @@ pub struct AgentStatusPayloadInfoLastUsage {
     pub input_tokens: Option<f64>,
     #[serde(rename = "cachedInputTokens", skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<f64>,
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<f64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
@@ -5028,6 +5169,57 @@ pub struct AgentStatusPayloadInfoLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentStatusPayloadInfoUsageTotals {
+    pub turns: f64,
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "cacheCreationInputTokens")]
+    pub cache_creation_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentStatusPayloadInfoSessionNoticesItem {
+    pub id: String,
+    pub severity: AgentStatusPayloadInfoSessionNoticesItemSeverity,
+    pub kind: String,
+    pub items: Vec<AgentStatusPayloadInfoSessionNoticesItemItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AgentStatusPayloadInfoSessionNoticesItemSeverity {
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentStatusPayloadInfoSessionNoticesItemItemsItem {
+    pub server: String,
+    pub issue: AgentStatusPayloadInfoSessionNoticesItemItemsItemIssue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AgentStatusPayloadInfoSessionNoticesItemItemsItemIssue {
+    #[serde(rename = "needs-auth")]
+    NeedsAuth,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "dropped")]
+    Dropped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5099,6 +5291,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgent {
     pub runtime_info: Option<FetchAgentsResponsePayloadEntriesItemAgentRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<FetchAgentsResponsePayloadEntriesItemAgentLastUsage>,
+    #[serde(rename = "usageTotals", skip_serializing_if = "Option::is_none")]
+    pub usage_totals: Option<FetchAgentsResponsePayloadEntriesItemAgentUsageTotals>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -5119,6 +5313,8 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgent {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "sessionNotices", skip_serializing_if = "Option::is_none")]
+    pub session_notices: Option<Vec<FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItem>>,
     #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
     #[serde(rename = "autoResume", skip_serializing_if = "Option::is_none")]
@@ -5569,6 +5765,11 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgentLastUsage {
     pub input_tokens: Option<f64>,
     #[serde(rename = "cachedInputTokens", skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<f64>,
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<f64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
@@ -5583,6 +5784,57 @@ pub struct FetchAgentsResponsePayloadEntriesItemAgentLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemAgentUsageTotals {
+    pub turns: f64,
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "cacheCreationInputTokens")]
+    pub cache_creation_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItem {
+    pub id: String,
+    pub severity: FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItemSeverity,
+    pub kind: String,
+    pub items: Vec<FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItemItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItemSeverity {
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItemItemsItem {
+    pub server: String,
+    pub issue: FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItemItemsItemIssue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FetchAgentsResponsePayloadEntriesItemAgentSessionNoticesItemItemsItemIssue {
+    #[serde(rename = "needs-auth")]
+    NeedsAuth,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "dropped")]
+    Dropped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5735,6 +5987,8 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgent {
     pub runtime_info: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentLastUsage>,
+    #[serde(rename = "usageTotals", skip_serializing_if = "Option::is_none")]
+    pub usage_totals: Option<FetchAgentHistoryResponsePayloadEntriesItemAgentUsageTotals>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -5755,6 +6009,9 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgent {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "sessionNotices", skip_serializing_if = "Option::is_none")]
+    pub session_notices:
+        Option<Vec<FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItem>>,
     #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
     #[serde(rename = "autoResume", skip_serializing_if = "Option::is_none")]
@@ -6209,6 +6466,11 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentLastUsage {
     pub input_tokens: Option<f64>,
     #[serde(rename = "cachedInputTokens", skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<f64>,
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<f64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
@@ -6223,6 +6485,57 @@ pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentUsageTotals {
+    pub turns: f64,
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "cacheCreationInputTokens")]
+    pub cache_creation_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItem {
+    pub id: String,
+    pub severity: FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItemSeverity,
+    pub kind: String,
+    pub items: Vec<FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItemItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItemSeverity {
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItemItemsItem {
+    pub server: String,
+    pub issue: FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItemItemsItemIssue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FetchAgentHistoryResponsePayloadEntriesItemAgentSessionNoticesItemItemsItemIssue {
+    #[serde(rename = "needs-auth")]
+    NeedsAuth,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "dropped")]
+    Dropped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6728,6 +7041,330 @@ pub struct ArchiveWorkspaceResponsePayload {
     pub archived_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(rename = "keptDirectory", skip_serializing_if = "Option::is_none")]
+    pub kept_directory: Option<ArchiveWorkspaceResponsePayloadKeptDirectory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveWorkspaceResponsePayloadKeptDirectory {
+    pub path: String,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveInspectResponse {
+    pub payload: WorkspaceArchiveInspectResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceArchiveInspectResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    pub directory: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchResponse {
+    pub payload: ArchiveChatsSearchResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub chats: Vec<ArchiveChatsSearchResponsePayloadChatsItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsSearchResponsePayloadChatsItem {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub provider: String,
+    #[serde(rename = "archivedAt")]
+    pub archived_at: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(rename = "workspaceTitle", skip_serializing_if = "Option::is_none")]
+    pub workspace_title: Option<String>,
+    #[serde(rename = "messageCount")]
+    pub message_count: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptResponse {
+    pub payload: ArchiveChatsGetTranscriptResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub chat: serde_json::Value,
+    pub messages: Vec<ArchiveChatsGetTranscriptResponsePayloadMessagesItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveChatsGetTranscriptResponsePayloadMessagesItem {
+    pub role: ArchiveChatsGetTranscriptResponsePayloadMessagesItemRole,
+    pub text: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ArchiveChatsGetTranscriptResponsePayloadMessagesItemRole {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectResponse {
+    pub payload: WorkspaceDeleteInspectResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "conversationCount")]
+    pub conversation_count: i64,
+    #[serde(rename = "undeletableAgents")]
+    pub undeletable_agents: Vec<WorkspaceDeleteInspectResponsePayloadUndeletableAgentsItem>,
+    pub branch: serde_json::Value,
+    #[serde(rename = "agentBranches", skip_serializing_if = "Option::is_none")]
+    pub agent_branches: Option<Vec<WorkspaceDeleteInspectResponsePayloadAgentBranchesItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(rename = "folderRisks", skip_serializing_if = "Option::is_none")]
+    pub folder_risks: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktrees: Option<Vec<WorkspaceDeleteInspectResponsePayloadWorktreesItem>>,
+    #[serde(rename = "keptWorktrees", skip_serializing_if = "Option::is_none")]
+    pub kept_worktrees: Option<Vec<WorkspaceDeleteInspectResponsePayloadKeptWorktreesItem>>,
+    #[serde(rename = "uploadCount", skip_serializing_if = "Option::is_none")]
+    pub upload_count: Option<i64>,
+    #[serde(rename = "worktreesAtRisk", skip_serializing_if = "Option::is_none")]
+    pub worktrees_at_risk: Option<Vec<WorkspaceDeleteInspectResponsePayloadWorktreesAtRiskItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectResponsePayloadUndeletableAgentsItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectResponsePayloadAgentBranchesItem {
+    pub name: String,
+    #[serde(rename = "uniqueCommitCount")]
+    pub unique_commit_count: serde_json::Value,
+    #[serde(rename = "usedBy", skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectResponsePayloadWorktreesItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "agentTitle", skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectResponsePayloadKeptWorktreesItem {
+    pub path: String,
+    #[serde(rename = "usedBy")]
+    pub used_by: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteInspectResponsePayloadWorktreesAtRiskItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "agentTitle", skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteResponse {
+    pub payload: WorkspaceDeleteResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "deletedAgentIds")]
+    pub deleted_agent_ids: Vec<String>,
+    #[serde(rename = "failedAgentId", skip_serializing_if = "Option::is_none")]
+    pub failed_agent_id: Option<String>,
+    #[serde(rename = "workspaceDeleted")]
+    pub workspace_deleted: bool,
+    #[serde(rename = "removedDirectory")]
+    pub removed_directory: bool,
+    #[serde(rename = "branchDeleted")]
+    pub branch_deleted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<Vec<String>>,
+    #[serde(rename = "worktreesAtRisk", skip_serializing_if = "Option::is_none")]
+    pub worktrees_at_risk: Option<Vec<WorkspaceDeleteResponsePayloadWorktreesAtRiskItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceDeleteResponsePayloadWorktreesAtRiskItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "agentTitle", skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsDraftsSyncResponse {
+    pub payload: UploadsDraftsSyncResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsDraftsSyncResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "releasedUploadIds")]
+    pub released_upload_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsDraftsReleaseResponse {
+    pub payload: UploadsDraftsReleaseResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsDraftsReleaseResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "releasedUploadIds")]
+    pub released_upload_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsAuditResponse {
+    pub payload: UploadsAuditResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsAuditResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "trackingSince", skip_serializing_if = "Option::is_none")]
+    pub tracking_since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
+    pub devices: Vec<UploadsAuditResponsePayloadDevicesItem>,
+    #[serde(rename = "preTrackingUploadCount")]
+    pub pre_tracking_upload_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsAuditResponsePayloadDevicesItem {
+    #[serde(rename = "deviceKey")]
+    pub device_key: String,
+    pub label: String,
+    #[serde(rename = "lastSeenAt")]
+    pub last_seen_at: String,
+    #[serde(rename = "reportsDrafts")]
+    pub reports_drafts: bool,
+    #[serde(rename = "isThisDevice", skip_serializing_if = "Option::is_none")]
+    pub is_this_device: Option<bool>,
+    pub uploads: Vec<UploadsAuditResponsePayloadDevicesItemUploadsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsAuditResponsePayloadDevicesItemUploadsItem {
+    #[serde(rename = "uploadId")]
+    pub upload_id: String,
+    #[serde(rename = "fileName", skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    pub size: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsReleaseDeviceResponse {
+    pub payload: UploadsReleaseDeviceResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsReleaseDeviceResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "releasedUploadIds")]
+    pub released_upload_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(rename = "deviceKey")]
+    pub device_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsRebuildResponse {
+    pub payload: UploadsRebuildResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UploadsRebuildResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub plan: serde_json::Value,
+    pub applied: bool,
+    #[serde(rename = "deletedUploadIds")]
+    pub deleted_upload_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6879,6 +7516,32 @@ pub struct AgentTimelineListPromptsResponsePayloadPromptsItem {
     pub seq: i64,
     pub timestamp: String,
     pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentTimelineSearchResponse {
+    pub payload: AgentTimelineSearchResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentTimelineSearchResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub epoch: String,
+    pub matches: Vec<AgentTimelineSearchResponsePayloadMatchesItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentTimelineSearchResponsePayloadMatchesItem {
+    #[serde(rename = "seqStart")]
+    pub seq_start: i64,
+    #[serde(rename = "seqEnd")]
+    pub seq_end: i64,
+    pub occurrences: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7169,6 +7832,8 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItem {
     pub runtime_info: Option<ClearAgentAttentionResponsePayloadAgentsItemRuntimeInfo>,
     #[serde(rename = "lastUsage", skip_serializing_if = "Option::is_none")]
     pub last_usage: Option<ClearAgentAttentionResponsePayloadAgentsItemLastUsage>,
+    #[serde(rename = "usageTotals", skip_serializing_if = "Option::is_none")]
+    pub usage_totals: Option<ClearAgentAttentionResponsePayloadAgentsItemUsageTotals>,
     #[serde(rename = "lastUsageAt", skip_serializing_if = "Option::is_none")]
     pub last_usage_at: Option<String>,
     #[serde(rename = "lastError", skip_serializing_if = "Option::is_none")]
@@ -7189,6 +7854,9 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItem {
         skip_serializing_if = "Option::is_none"
     )]
     pub provider_unavailable: Option<bool>,
+    #[serde(rename = "sessionNotices", skip_serializing_if = "Option::is_none")]
+    pub session_notices:
+        Option<Vec<ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItem>>,
     #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
     #[serde(rename = "autoResume", skip_serializing_if = "Option::is_none")]
@@ -7640,6 +8308,11 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItemLastUsage {
     pub input_tokens: Option<f64>,
     #[serde(rename = "cachedInputTokens", skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<f64>,
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<f64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<f64>,
     #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
@@ -7654,6 +8327,57 @@ pub struct ClearAgentAttentionResponsePayloadAgentsItemLastUsage {
         skip_serializing_if = "Option::is_none"
     )]
     pub context_window_used_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClearAgentAttentionResponsePayloadAgentsItemUsageTotals {
+    pub turns: f64,
+    #[serde(rename = "inputTokens")]
+    pub input_tokens: f64,
+    #[serde(rename = "cachedInputTokens")]
+    pub cached_input_tokens: f64,
+    #[serde(rename = "cacheCreationInputTokens")]
+    pub cache_creation_input_tokens: f64,
+    #[serde(rename = "outputTokens")]
+    pub output_tokens: f64,
+    #[serde(rename = "totalCostUsd", skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItem {
+    pub id: String,
+    pub severity: ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItemSeverity,
+    pub kind: String,
+    pub items: Vec<ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItemItemsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItemSeverity {
+    #[serde(rename = "info")]
+    Info,
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItemItemsItem {
+    pub server: String,
+    pub issue: ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItemItemsItemIssue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ClearAgentAttentionResponsePayloadAgentsItemSessionNoticesItemItemsItemIssue {
+    #[serde(rename = "needs-auth")]
+    NeedsAuth,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "dropped")]
+    Dropped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7718,6 +8442,14 @@ pub struct SendAgentMessageResponsePayload {
     pub accepted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<SendAgentMessageResponsePayloadErrorCode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SendAgentMessageResponsePayloadErrorCode {
+    #[serde(rename = "steer_refused")]
+    SteerRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8851,6 +9583,8 @@ pub struct AgentCleanCutResponsePayload {
     pub notice: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<AgentCleanCutResponsePayloadSubagentsItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<AgentCleanCutResponsePayloadFailure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8874,6 +9608,18 @@ pub enum AgentCleanCutResponsePayloadSubagentsItemStatus {
     Skipped,
     #[serde(rename = "failed")]
     Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentCleanCutResponsePayloadFailure {
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
+    pub provider_account_id: Option<String>,
+    #[serde(rename = "accountName", skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8924,6 +9670,196 @@ pub struct AgentRewindResponsePayload {
     #[serde(rename = "agentId")]
     pub agent_id: String,
     pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDismissFailedPromptResponse {
+    pub payload: AgentDismissFailedPromptResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDismissFailedPromptResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentBranchResponse {
+    pub payload: AgentBranchResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentBranchResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "branchedAgentId", skip_serializing_if = "Option::is_none")]
+    pub branched_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteResponse {
+    pub payload: AgentDeleteResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<Vec<String>>,
+    #[serde(rename = "worktreesAtRisk", skip_serializing_if = "Option::is_none")]
+    pub worktrees_at_risk: Option<Vec<AgentDeleteResponsePayloadWorktreesAtRiskItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteResponsePayloadWorktreesAtRiskItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "agentTitle", skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteInspectResponse {
+    pub payload: AgentDeleteInspectResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteInspectResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "worktreesAtRisk")]
+    pub worktrees_at_risk: Vec<AgentDeleteInspectResponsePayloadWorktreesAtRiskItem>,
+    pub branches: Vec<AgentDeleteInspectResponsePayloadBranchesItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktrees: Option<Vec<AgentDeleteInspectResponsePayloadWorktreesItem>>,
+    #[serde(rename = "keptWorktrees", skip_serializing_if = "Option::is_none")]
+    pub kept_worktrees: Option<Vec<AgentDeleteInspectResponsePayloadKeptWorktreesItem>>,
+    #[serde(rename = "uploadCount", skip_serializing_if = "Option::is_none")]
+    pub upload_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteInspectResponsePayloadWorktreesAtRiskItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "agentTitle", skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteInspectResponsePayloadBranchesItem {
+    pub name: String,
+    #[serde(rename = "uniqueCommitCount")]
+    pub unique_commit_count: serde_json::Value,
+    #[serde(rename = "usedBy", skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteInspectResponsePayloadWorktreesItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "agentTitle", skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDeleteInspectResponsePayloadKeptWorktreesItem {
+    pub path: String,
+    #[serde(rename = "usedBy")]
+    pub used_by: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDataListResponse {
+    pub payload: AgentDataListResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDataListResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub entries: Vec<AgentDataListResponsePayloadEntriesItem>,
+    pub gaps: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentDataListResponsePayloadEntriesItem {
+    pub kind: String,
+    pub path: String,
+    pub exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentWorktreeRegisterResponse {
+    pub payload: AgentWorktreeRegisterResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentWorktreeRegisterResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub worktree: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentWorktreeUnregisterResponse {
+    pub payload: AgentWorktreeUnregisterResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentWorktreeUnregisterResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub removed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -8996,6 +9932,86 @@ pub struct ProjectRemoveResponsePayload {
     pub removed_workspace_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteInspectResponse {
+    pub payload: ProjectDeleteInspectResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteInspectResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    #[serde(rename = "sessionCount")]
+    pub session_count: i64,
+    #[serde(rename = "conversationCount")]
+    pub conversation_count: i64,
+    #[serde(rename = "importedConversationCount")]
+    pub imported_conversation_count: serde_json::Value,
+    #[serde(rename = "uploadCount")]
+    pub upload_count: i64,
+    #[serde(rename = "atRiskWorktreeCount")]
+    pub at_risk_worktree_count: i64,
+    #[serde(rename = "undeletableAgents")]
+    pub undeletable_agents: Vec<ProjectDeleteInspectResponsePayloadUndeletableAgentsItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteInspectResponsePayloadUndeletableAgentsItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteResponse {
+    pub payload: ProjectDeleteResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    #[serde(rename = "deletedWorkspaceIds")]
+    pub deleted_workspace_ids: Vec<String>,
+    #[serde(rename = "failedWorkspaceId", skip_serializing_if = "Option::is_none")]
+    pub failed_workspace_id: Option<String>,
+    #[serde(rename = "projectDeleted")]
+    pub project_deleted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<Vec<String>>,
+    #[serde(rename = "worktreesAtRisk", skip_serializing_if = "Option::is_none")]
+    pub worktrees_at_risk: Option<Vec<ProjectDeleteResponsePayloadWorktreesAtRiskItem>>,
+    #[serde(
+        rename = "refusedForWorktrees",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refused_for_worktrees: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDeleteResponsePayloadWorktreesAtRiskItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "agentTitle", skip_serializing_if = "Option::is_none")]
+    pub agent_title: Option<String>,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9814,6 +10830,29 @@ pub struct CheckoutForgeSetAutoMergeResponsePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentReloadWhenIdleResponse {
+    pub payload: AgentReloadWhenIdleResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentReloadWhenIdleResponsePayload {
+    pub results: Vec<AgentReloadWhenIdleResponsePayloadResultsItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentReloadWhenIdleResponsePayloadResultsItem {
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckoutCiListRunsResponse {
     pub payload: CheckoutCiListRunsResponsePayload,
 }
@@ -9995,6 +11034,54 @@ pub struct CheckoutCiDownloadJobLogResponsePayload {
     #[serde(rename = "jobId")]
     pub job_id: String,
     pub file: serde_json::Value,
+    pub error: serde_json::Value,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiStartLocalRunResponse {
+    pub payload: CheckoutCiStartLocalRunResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiStartLocalRunResponsePayload {
+    pub cwd: String,
+    #[serde(rename = "runId", skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub error: serde_json::Value,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiUpdateLocalRunResponse {
+    pub payload: CheckoutCiUpdateLocalRunResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiUpdateLocalRunResponsePayload {
+    pub cwd: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub error: serde_json::Value,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiGetLocalRunLogResponse {
+    pub payload: CheckoutCiGetLocalRunLogResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckoutCiGetLocalRunLogResponsePayload {
+    pub cwd: String,
+    #[serde(rename = "jobId")]
+    pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub truncated: bool,
     pub error: serde_json::Value,
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -10898,9 +11985,16 @@ pub struct GetProvidersSnapshotResponsePayloadEntriesItem {
     #[serde(rename = "defaultModeId", skip_serializing_if = "Option::is_none")]
     pub default_mode_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<GetProvidersSnapshotResponsePayloadEntriesItemAccountsItem>>,
     #[serde(rename = "defaultAccountId", skip_serializing_if = "Option::is_none")]
     pub default_account_id: Option<String>,
+    #[serde(
+        rename = "supportsSessionDelete",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_session_delete: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -11028,10 +12122,17 @@ pub struct GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItem {
     #[serde(rename = "defaultModeId", skip_serializing_if = "Option::is_none")]
     pub default_mode_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts:
         Option<Vec<GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemAccountsItem>>,
     #[serde(rename = "defaultAccountId", skip_serializing_if = "Option::is_none")]
     pub default_account_id: Option<String>,
+    #[serde(
+        rename = "supportsSessionDelete",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_session_delete: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models:
         Option<Vec<GetProvidersSnapshotResponsePayloadCompactSnapshotEntriesItemModelsItem>>,
@@ -11182,9 +12283,16 @@ pub struct ProvidersSnapshotUpdatePayloadEntriesItem {
     #[serde(rename = "defaultModeId", skip_serializing_if = "Option::is_none")]
     pub default_mode_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<ProvidersSnapshotUpdatePayloadEntriesItemAccountsItem>>,
     #[serde(rename = "defaultAccountId", skip_serializing_if = "Option::is_none")]
     pub default_account_id: Option<String>,
+    #[serde(
+        rename = "supportsSessionDelete",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_session_delete: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -11312,9 +12420,16 @@ pub struct ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItem {
     #[serde(rename = "defaultModeId", skip_serializing_if = "Option::is_none")]
     pub default_mode_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemAccountsItem>>,
     #[serde(rename = "defaultAccountId", skip_serializing_if = "Option::is_none")]
     pub default_account_id: Option<String>,
+    #[serde(
+        rename = "supportsSessionDelete",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supports_session_delete: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<ProvidersSnapshotUpdatePayloadCompactSnapshotEntriesItemModelsItem>>,
 }
@@ -12722,6 +13837,61 @@ pub struct ProviderAccountSetPreferencesResponsePayloadCapabilitiesItemLoginComm
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginStartResponse {
+    pub payload: ProviderAccountLoginStartResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginStartResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "loginId", skip_serializing_if = "Option::is_none")]
+    pub login_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginSubmitResponse {
+    pub payload: ProviderAccountLoginSubmitResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginSubmitResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginCancelResponse {
+    pub payload: ProviderAccountLoginCancelResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginCancelResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginEvent {
+    pub payload: ProviderAccountLoginEventPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderAccountLoginEventPayload {
+    #[serde(rename = "loginId")]
+    pub login_id: String,
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub event: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListCommandsResponse {
     pub payload: ListCommandsResponsePayload,
 }
@@ -13700,6 +14870,18 @@ pub struct DaemonDevDaemonGetStatusResponsePayloadCheckoutsItem {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<DaemonDevDaemonGetStatusResponsePayloadCheckoutsItemReadiness>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DaemonDevDaemonGetStatusResponsePayloadCheckoutsItemReadiness {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "needs_deps")]
+    NeedsDeps,
+    #[serde(rename = "noexec")]
+    Noexec,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13768,6 +14950,26 @@ pub struct DaemonDevDaemonRebuildResponse {
 pub struct DaemonDevDaemonRebuildResponsePayload {
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonDevDaemonCreatePairingCodeResponse {
+    pub payload: DaemonDevDaemonCreatePairingCodeResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonDevDaemonCreatePairingCodeResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(rename = "serverId", skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    pub role: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -13943,4 +15145,36 @@ pub enum DaemonBetaChannelRunCompletedPayloadStatus {
     Succeeded,
     #[serde(rename = "failed")]
     Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionReferenceResolveResponse {
+    pub payload: SessionReferenceResolveResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionReferenceResolveResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub target: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentMarkUnreadResponse {
+    pub payload: AgentMarkUnreadResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentMarkUnreadResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    pub accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<serde_json::Value>,
 }
