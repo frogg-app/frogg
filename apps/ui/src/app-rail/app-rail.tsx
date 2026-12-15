@@ -303,7 +303,6 @@ export const AppRail = memo(function AppRail() {
   const isEnabled = useCallback(
     (id: RailToolId) => {
       if (id === "tasks") return Boolean(workspace && projectId && todosSupported);
-      if (id === "files" || id === "scm" || id === "prs") return workspace !== null;
       return true;
     },
     [projectId, todosSupported, workspace],
@@ -318,6 +317,8 @@ export const AppRail = memo(function AppRail() {
               workspace.workspaceId,
             )}` as Href,
           );
+        } else {
+          router.push("/scm" as Href);
         }
         return;
       }
@@ -487,13 +488,11 @@ export const AppRail = memo(function AppRail() {
   }, []);
   const onPick = useCallback(
     (id: RailToolId) => {
+      // Stays open while the pointer is on it; it folds only when the pointer leaves.
       navigate(id);
-      picked.current = id;
-      if (!pinned) closingUntil.current = Date.now() + CLOSE_MS;
-      setSuppressed(true);
       setFocus(false);
     },
-    [navigate, pinned],
+    [navigate],
   );
   const togglePin = useCallback(() => {
     const next = !pinned;
