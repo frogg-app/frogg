@@ -76,6 +76,7 @@ proj.changed = {n} alterados
 proj.changes = alterações
 proj.checking = Verificando…
 proj.clean = limpo
+proj.copy_workspace_id = Copiar ID do espaço de trabalho
 proj.detached = desanexado
 proj.empty.body = Adicione uma pasta em {host} para navegar pelos arquivos, abrir terminais e usar controle de versão. Sessões são opcionais; nenhum provedor necessário.
 proj.empty.title = Nenhum projeto ainda

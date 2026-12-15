@@ -76,6 +76,7 @@ proj.changed = {n} cambiados
 proj.changes = cambios
 proj.checking = Comprobando…
 proj.clean = limpio
+proj.copy_workspace_id = Copiar ID del espacio de trabajo
 proj.detached = desvinculado
 proj.empty.body = Añade una carpeta en {host} para explorar sus archivos, abrir terminales y usar control de versiones. Las sesiones son opcionales; no hace falta proveedor.
 proj.empty.title = Aún no hay proyectos

@@ -76,6 +76,7 @@ proj.changed = {n}개 변경됨
 proj.changes = 변경 있음
 proj.checking = 확인 중…
 proj.clean = 깨끗함
+proj.copy_workspace_id = 워크스페이스 ID 복사
 proj.detached = 분리됨
 proj.empty.body = {host}의 폴더를 추가해 파일을 탐색하고, 터미널을 열고, 소스 제어를 사용하세요. 세션은 선택 사항이며 공급자가 필요 없습니다.
 proj.empty.title = 아직 프로젝트가 없습니다

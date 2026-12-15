@@ -76,6 +76,7 @@ proj.changed = {n} modifiés
 proj.changes = modifications
 proj.checking = Vérification…
 proj.clean = propre
+proj.copy_workspace_id = Copier l’ID de l’espace de travail
 proj.detached = détaché
 proj.empty.body = Ajoutez un dossier sur {host} pour parcourir ses fichiers, ouvrir des terminaux et utiliser la gestion de versions. Les sessions sont facultatives ; aucun fournisseur requis.
 proj.empty.title = Aucun projet pour l'instant

@@ -76,6 +76,7 @@ proj.changed = {n} geändert
 proj.changes = Änderungen
 proj.checking = Wird geprüft…
 proj.clean = sauber
+proj.copy_workspace_id = Arbeitsbereich-ID kopieren
 proj.detached = losgelöst
 proj.empty.body = Füge einen Ordner auf {host} hinzu, um seine Dateien zu durchsuchen, Terminals zu öffnen und die Versionskontrolle zu nutzen. Sitzungen sind optional; kein Anbieter nötig.
 proj.empty.title = Noch keine Projekte

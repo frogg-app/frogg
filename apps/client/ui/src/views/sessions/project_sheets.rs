@@ -60,6 +60,20 @@ pub fn project_menu(p: &Project, with_home: bool) -> Vec<Entry> {
             .icon(Ico::House),
         );
     }
+    let ws = projects::get()
+        .workspaces
+        .with_untracked(|w| projects::main_workspace(p, w.values()));
+    if let Some(w) = ws {
+        let short = crate::views::chat::mentions::workspace_short_id(&w.id);
+        out.push(
+            Entry::item(t("proj.copy_workspace_id"), move || {
+                super::menus::copy(short.clone())
+            })
+            .hint(crate::views::chat::mentions::workspace_short_id(&w.id))
+            .icon(Ico::Copy),
+        );
+        out.push(Entry::Sep);
+    }
     let (r, x) = (p.clone(), p.clone());
     out.push(
         Entry::item(t("proj.rename"), move || {

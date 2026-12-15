@@ -256,7 +256,7 @@ pub fn ScopeMenu(at: RwSignal<Option<At>>) -> impl IntoView {
     view! { <PopMenu at=at entries=entries width=316.0 /> }
 }
 
-fn copy(text: String) {
+pub(super) fn copy(text: String) {
     if let Some(w) = web_sys::window() {
         let _ = w.navigator().clipboard().write_text(&text);
     }
@@ -321,8 +321,15 @@ pub fn SessionMenu(at: RwSignal<Option<At>>, agent: RwSignal<Option<String>>) ->
         if let Some(b) = s.branch() {
             out.push(Entry::item("Copy branch", move || copy(b.clone())).icon(Ico::Copy));
         }
+        let sid = crate::views::chat::mentions::session_id(&id);
+        let sid2 = sid.clone();
+        out.push(
+            Entry::item("Copy session ID", move || copy(sid2.clone()))
+                .hint(sid)
+                .icon(Ico::Copy),
+        );
         let id3 = id.clone();
-        out.push(Entry::item("Copy ID", move || copy(id3.clone())).icon(Ico::Copy));
+        out.push(Entry::item("Copy agent ID", move || copy(id3.clone())).icon(Ico::Copy));
         out.push(Entry::Sep);
         let id4 = id.clone();
         out.push(

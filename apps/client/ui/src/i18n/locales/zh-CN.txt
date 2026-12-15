@@ -76,6 +76,7 @@ proj.changed = {n} 项更改
 proj.changes = 有更改
 proj.checking = 正在检查…
 proj.clean = 无更改
+proj.copy_workspace_id = 复制工作区 ID
 proj.detached = 分离
 proj.empty.body = 在 {host} 上添加一个文件夹，即可浏览文件、打开终端并使用源代码管理。会话是可选的，无需提供方。
 proj.empty.title = 还没有项目

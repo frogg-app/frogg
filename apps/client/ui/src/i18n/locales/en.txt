@@ -76,6 +76,7 @@ proj.changed = {n} changed
 proj.changes = changes
 proj.checking = Checking…
 proj.clean = clean
+proj.copy_workspace_id = Copy workspace ID
 proj.detached = detached
 proj.empty.body = Add a folder on {host} to browse its files, open terminals and use source control. Sessions are optional; no provider needed.
 proj.empty.title = No projects yet

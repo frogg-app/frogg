@@ -65,6 +65,10 @@ pub struct Workspace {
     pub chat: Option<bool>,
     #[serde(rename = "diffStat", default)]
     pub diff_stat: Option<DiffStat>,
+    #[serde(rename = "workspaceDirectory", default)]
+    pub directory: Option<String>,
+    #[serde(rename = "workspaceKind", default)]
+    pub kind: Option<String>,
 }
 
 /// A workspace checkout's uncommitted change size.
@@ -613,6 +617,31 @@ pub fn sessionless<'a>(
 }
 
 /// The active host's project with this id (reactive).
+/// The workspace a project row stands for: its main checkout (the project root), else its only
+/// workspace. None while the directory has not listed one.
+pub fn main_workspace<'a>(
+    p: &Project,
+    ws: impl IntoIterator<Item = &'a Workspace>,
+) -> Option<Workspace> {
+    let mine: Vec<&Workspace> = ws
+        .into_iter()
+        .filter(|w| w.project_id.as_deref() == Some(p.project_id.as_str()))
+        .collect();
+    let root = p.project_root_path.trim_end_matches(['/', '\\']);
+    mine.iter()
+        .find(|w| {
+            w.directory
+                .as_deref()
+                .is_some_and(|d| d.trim_end_matches(['/', '\\']) == root)
+        })
+        .or_else(|| {
+            mine.iter()
+                .find(|w| matches!(w.kind.as_deref(), Some("local_checkout" | "directory")))
+        })
+        .or_else(|| (mine.len() == 1).then(|| &mine[0]))
+        .map(|w| (*w).clone())
+}
+
 pub fn project(id: &str) -> Option<Project> {
     get()
         .projects

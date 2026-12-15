@@ -76,6 +76,7 @@ proj.changed = {n} 件の変更
 proj.changes = 変更あり
 proj.checking = 確認中…
 proj.clean = 変更なし
+proj.copy_workspace_id = ワークスペース ID をコピー
 proj.detached = デタッチ
 proj.empty.body = {host} のフォルダを追加すると、ファイルの閲覧、ターミナル、ソース管理が使えます。セッションは任意で、プロバイダーは不要です。
 proj.empty.title = プロジェクトはまだありません
