@@ -943,8 +943,9 @@ pub fn Composer(
                                     }
                                     .into_any(),
                                 };
+                                let full = a.name.clone();
                                 view! {
-                                    <span class="att-chip m-enter" class:uploading=up>
+                                    <span class="att-chip m-enter" class:uploading=up title=full>
                                         {head}
                                         {progress.map(|p| view! {
                                             <span class="att-up t-label">
