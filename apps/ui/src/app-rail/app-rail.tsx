@@ -42,8 +42,6 @@ import {
   useActiveWorkspaceSelection,
   useLastWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
@@ -54,10 +52,8 @@ import type { Theme } from "@/styles/theme";
 import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
 import {
   buildHostWorkspaceRoute,
-  buildOpenProjectRoute,
   buildProjectTodosRoute,
   buildSessionsRoute,
-  buildSettingsHostSectionRoute,
   buildSettingsRoute,
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
@@ -175,7 +171,9 @@ const s = StyleSheet.create((theme) => ({
     shadowOffset: { width: 8, height: 0 },
     elevation: 16,
     ...web({
-      boxShadow: `10px 0 28px rgba(0, 0, 0, ${theme.colorScheme === "dark" ? 0.55 : 0.16}), 1px 0 0 ${alpha(theme.colors.accentBright, 0.08)}`,
+      boxShadow: `10px 0 28px rgba(0, 0, 0, ${
+        theme.colorScheme === "dark" ? 0.55 : 0.16
+      }), 1px 0 0 ${alpha(theme.colors.accentBright, 0.08)}`,
     }),
   },
   spacer: { flex: 1 },
@@ -196,13 +194,24 @@ const s = StyleSheet.create((theme) => ({
     ...web({ transition: "background-color 120ms ease-out" }),
   },
   riHover: { backgroundColor: theme.colors.surfaceSidebarHover },
-  riFocus: { borderWidth: 1, borderColor: alpha(theme.colors.accentBright, 0.45) },
+  riFocus: {
+    borderWidth: 1,
+    borderColor: alpha(theme.colors.accentBright, 0.45),
+  },
   riOn: { backgroundColor: theme.colors.surfaceSidebarSelected },
   riDisabled: { opacity: 0.4 },
-  icon: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+  icon: {
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   label: labelBase(theme),
   labelActive: { color: theme.colors.foreground },
-  labelOn: { opacity: 1, ...web({ transition: "opacity 200ms ease-out 60ms" }) },
+  labelOn: {
+    opacity: 1,
+    ...web({ transition: "opacity 200ms ease-out 60ms" }),
+  },
   pin: { marginTop: 4 },
   pinIn: { height: 28, flexDirection: "row", alignItems: "center" },
   pinT: { ...labelBase(theme), flex: 0, fontSize: 11.5 },
@@ -288,7 +297,6 @@ export const AppRail = memo(function AppRail() {
     lastPanelTool,
   });
   const dispatcher = useKeyboardActionDispatcher();
-  const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const openCompanion = useCompanionStore((state) => state.open);
   const openAddProject = useOpenAddProject();
 
@@ -303,6 +311,16 @@ export const AppRail = memo(function AppRail() {
 
   const navigate = useCallback(
     (id: RailToolId) => {
+      if (id === "scm") {
+        if (workspace) {
+          router.push(
+            `/scm?server=${encodeURIComponent(workspace.serverId)}&workspace=${encodeURIComponent(
+              workspace.workspaceId,
+            )}` as Href,
+          );
+        }
+        return;
+      }
       if (id === "files") {
         router.push("/files" as Href);
         return;
@@ -325,8 +343,7 @@ export const AppRail = memo(function AppRail() {
       }
       switch (id) {
         case "projects":
-          usePanelStore.getState().openDesktopAgentList();
-          router.push(buildOpenProjectRoute());
+          router.push("/projects" as Href);
           return;
         case "addProject":
           openAddProject();
@@ -335,7 +352,7 @@ export const AppRail = memo(function AppRail() {
           router.push(buildSessionsRoute());
           return;
         case "search":
-          setCommandCenterOpen(true);
+          router.push("/search" as Href);
           return;
         case "tasks":
           if (workspace && projectId) {
@@ -343,16 +360,16 @@ export const AppRail = memo(function AppRail() {
           }
           return;
         case "hosts":
-          setHostsOpen(true);
+          router.push(
+            (hostId ? `/hosts?serverId=${encodeURIComponent(hostId)}` : "/hosts") as Href,
+          );
           return;
         case "archive":
           router.push("/archive" as Href);
           return;
         case "storage":
           router.push(
-            (hostId
-              ? buildSettingsHostSectionRoute(hostId, "resources")
-              : buildSettingsRoute()) as Href,
+            (hostId ? `/storage?serverId=${encodeURIComponent(hostId)}` : "/storage") as Href,
           );
           return;
         case "plugins":
@@ -366,16 +383,7 @@ export const AppRail = memo(function AppRail() {
           return;
       }
     },
-    [
-      dispatcher,
-      hostId,
-      onWorkspaceScreen,
-      openAddProject,
-      openCompanion,
-      projectId,
-      setCommandCenterOpen,
-      workspace,
-    ],
+    [dispatcher, hostId, onWorkspaceScreen, openAddProject, openCompanion, projectId, workspace],
   );
 
   // Hover intent, fold-after-pick and keyboard focus, as Next's rail.

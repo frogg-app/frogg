@@ -73,12 +73,17 @@ export function resolveActiveRailTool(input: {
   lastPanelTool: RailPanelToolId | null;
 }): RailToolId | null {
   const { pathname } = input;
-  if (pathname === "/open-project") return "projects";
+  if (pathname === "/projects" || pathname === "/open-project") return "projects";
   if (pathname === "/archive") return "archive";
+  if (pathname === "/prs") return "prs";
+  if (pathname === "/hosts") return "hosts";
+  if (pathname === "/search") return "search";
   if (pathname === "/files") return "files";
   if (pathname === "/plugins") return "plugins";
   if (pathname === "/sessions" || /^\/h\/[^/]+\/sessions$/u.test(pathname)) return "sessions";
+  if (pathname === "/scm") return "scm";
   if (/^\/h\/[^/]+\/projects\/[^/]+\/todos$/u.test(pathname)) return "tasks";
+  if (pathname === "/storage") return "storage";
   const host = /^\/settings\/hosts\/[^/]+(?:\/([^/]+))?/u.exec(pathname);
   if (host) {
     if (host[1] === "resources") return "storage";
