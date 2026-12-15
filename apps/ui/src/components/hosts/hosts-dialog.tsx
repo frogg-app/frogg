@@ -57,7 +57,10 @@ interface HostsDialogProps {
   activeServerId: string | null;
 }
 
-type RemovingHost = { serverId: string; label: string };
+interface RemovingHost {
+  serverId: string;
+  label: string;
+}
 
 interface AddOption {
   step: AddHostStep;

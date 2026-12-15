@@ -50,8 +50,7 @@ function ProjectPicker({
             hostName: project.hostCount > 1 ? host.serverName : null,
             serverId: host.serverId,
             workspaceId: host.workspaces[0]!.id,
-            selected:
-              host.serverId === serverId && host.workspaces.some((w) => w.id === workspaceId),
+            selected: host.serverId === serverId && hasWorkspace(host.workspaces, workspaceId),
           })),
       ),
     [projects, serverId, workspaceId],
@@ -101,6 +100,10 @@ function ProjectPickerItem({
 }
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
+
+function hasWorkspace(workspaces: readonly { id: string }[], id: string | null): boolean {
+  return workspaces.some((w) => w.id === id);
+}
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/u);

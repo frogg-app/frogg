@@ -55,7 +55,15 @@ async function openAddProjectFlowSurface(
   page: Page,
   expectedPage: "host" | "method",
 ): Promise<void> {
-  await page.getByTestId("sidebar-add-project").click();
+  // Desktop: Add project lives on the rail's Projects page. Compact layouts keep it in the
+  // sidebar footer.
+  const rail = page.getByTestId("app-rail-projects");
+  if (await rail.isVisible()) {
+    await rail.click();
+    await page.getByTestId("projects-page-add").click();
+  } else {
+    await page.getByTestId("sidebar-add-project").click();
+  }
   await expect(addProjectFlow(page)).toBeVisible({ timeout: 30_000 });
   await expectAddProjectPage(page, expectedPage);
 }

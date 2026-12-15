@@ -533,6 +533,10 @@ export function AppearanceSection() {
     setCodeSizeDraft(String(settings.codeFontSize));
   }, [settings.codeFontSize]);
 
+  const handleLegacyViewChange = useCallback(
+    (legacyView: boolean) => void updateSettings({ legacyView }),
+    [updateSettings],
+  );
   const handleThemeChange = useCallback(
     (theme: BuiltInThemePreference) => {
       void updateSettings({ theme });
@@ -671,10 +675,7 @@ export function AppearanceSection() {
         <View style={settingsStyles.card}>
           <ThemeRow value={settings.theme} onChange={handleThemeChange} />
           {isNative ? null : (
-            <LegacyViewRow
-              value={settings.legacyView}
-              onChange={(legacyView) => void updateSettings({ legacyView })}
-            />
+            <LegacyViewRow value={settings.legacyView} onChange={handleLegacyViewChange} />
           )}
         </View>
       </SettingsSection>

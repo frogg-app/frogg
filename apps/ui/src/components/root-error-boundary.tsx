@@ -1,4 +1,4 @@
-import React, { Component, Fragment, type ErrorInfo, type ReactNode } from "react";
+import React, { Component, Fragment, useCallback, type ErrorInfo, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -66,6 +66,8 @@ export function RootErrorFallback({ error, onRetry }: RootErrorFallbackProps) {
   const insets = useSafeAreaInsets();
   const isCompact = useIsCompactFormFactor();
 
+  const copy = useCallback(() => void copyToClipboard(error), [error]);
+
   const retry = (
     <Button variant="default" onPress={onRetry} testID="root-error-boundary-retry">
       {t("common.actions.retry")}
@@ -93,12 +95,7 @@ export function RootErrorFallback({ error, onRetry }: RootErrorFallbackProps) {
         <View style={styles.details}>
           <View style={styles.detailsHeader}>
             <Text style={styles.detailsLabel}>{t("rootError.details")}</Text>
-            <Button
-              variant="ghost"
-              size="sm"
-              onPress={() => void copyToClipboard(error)}
-              testID="root-error-boundary-copy"
-            >
+            <Button variant="ghost" size="sm" onPress={copy} testID="root-error-boundary-copy">
               {t("common.actions.copy")}
             </Button>
           </View>

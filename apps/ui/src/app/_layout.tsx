@@ -466,6 +466,8 @@ interface AppContainerProps {
 
 const WINDOW_SIDEBAR_TOGGLE_HORIZONTAL_PADDING = 12;
 
+const SESSIONS_PATHS = new Set(["/", "/new", "/new-chat", "/sessions"]);
+
 function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppContainerProps) {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const daemons = useHosts();
@@ -534,12 +536,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const desktopSidebarMounted = hasMountedDesktopSidebar && !isWorkspaceFocusModeEnabled;
   // With the rail on, the sessions sidebar belongs to the Sessions view only: a session (or the
   // workspace restored at "/"), a new session, or session history. Rail pages take the full width.
-  const isSessionsSurface =
-    isWorkspaceRoute ||
-    pathname === "/" ||
-    pathname === "/new" ||
-    pathname === "/new-chat" ||
-    pathname === "/sessions";
+  const isSessionsSurface = isWorkspaceRoute || SESSIONS_PATHS.has(pathname);
   const sidebarHiddenByRail = !isCompactLayout && !settings.legacyView && !isSessionsSurface;
   const desktopSidebarVisible = resolveDesktopSidebarVisibility({
     chromeEnabled: chromeEnabled && !sidebarHiddenByRail,

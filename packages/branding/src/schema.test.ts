@@ -586,6 +586,7 @@ test("plugins block defaults and overrides", () => {
     repos: [],
     allowUserRepos: false,
     developerMode: "allowed",
+    remoteControl: "allowed",
     allow: [],
     deny: [],
     preinstalled: [],

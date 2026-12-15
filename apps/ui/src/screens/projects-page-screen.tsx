@@ -5,7 +5,7 @@
  */
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { router, type Href } from "expo-router";
 import { FolderPlus, GitBranch, Plus, Settings } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -18,6 +18,19 @@ import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { openProjectSettings } from "@/navigation/settings-navigation";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import type { ProjectHostEntry, ProjectSummary } from "@/utils/projects";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import type { Theme } from "@/styles/theme";
+
+const ThemedSettings = withUnistyles(Settings);
+const ThemedGitBranch = withUnistyles(GitBranch);
+const settingsIconMapping = (theme: Theme) => ({
+  size: theme.iconSize.sm,
+  color: theme.colors.foregroundMuted,
+});
+
+function iconButtonStyle({ hovered }: { hovered?: boolean }) {
+  return [styles.iconButton, hovered && styles.chipHovered];
+}
 
 interface Card {
   project: ProjectSummary;
@@ -104,14 +117,16 @@ export function ProjectsPageScreen() {
               <Chip
                 label={t("projectsPage.allHosts")}
                 active={hostFilter === null}
-                onPress={() => setHostFilter(null)}
+                value={null}
+                onSelect={setHostFilter}
               />
               {hosts.map((host) => (
                 <Chip
                   key={host.serverId}
                   label={host.serverName}
                   active={hostFilter === host.serverId}
-                  onPress={() => setHostFilter(host.serverId)}
+                  value={host.serverId}
+                  onSelect={setHostFilter}
                 />
               ))}
             </View>
@@ -140,17 +155,33 @@ export function ProjectsPageScreen() {
   );
 }
 
-function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+function Chip({
+  label,
+  active,
+  value,
+  onSelect,
+}: {
+  label: string;
+  active: boolean;
+  value: string | null;
+  onSelect: (value: string | null) => void;
+}) {
+  const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
+  const accessibilityState = useMemo(() => ({ selected: active }), [active]);
+  const chipStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.chip,
+      active && styles.chipActive,
+      hovered && !active && styles.chipHovered,
+    ],
+    [active],
+  );
   return (
     <Pressable
-      onPress={onPress}
+      onPress={handlePress}
       accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      style={({ hovered }: { hovered?: boolean }) => [
-        styles.chip,
-        active && styles.chipActive,
-        hovered && !active && styles.chipHovered,
-      ]}
+      accessibilityState={accessibilityState}
+      style={chipStyle}
     >
       <Text style={[styles.chipText, active && styles.chipTextActive]} numberOfLines={1}>
         {label}
@@ -161,7 +192,6 @@ function Chip({ label, active, onPress }: { label: string; active: boolean; onPr
 
 function ProjectCard({ project, host }: Card) {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
   const git = host.gitRuntime;
   const branch = git?.currentBranch ?? null;
   const ahead = git?.aheadBehind?.ahead ?? git?.aheadOfOrigin ?? 0;
@@ -190,12 +220,9 @@ function ProjectCard({ project, host }: Card) {
           accessibilityLabel={t("settings.projectList.editProject", {
             projectName: host.projectName,
           })}
-          style={({ hovered }: { hovered?: boolean }) => [
-            styles.iconButton,
-            hovered && styles.chipHovered,
-          ]}
+          style={iconButtonStyle}
         >
-          <Settings size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+          <ThemedSettings uniProps={settingsIconMapping} />
         </Pressable>
       </View>
       <Text style={styles.path} numberOfLines={1}>
@@ -204,7 +231,7 @@ function ProjectCard({ project, host }: Card) {
       <View style={styles.meta}>
         {branch ? (
           <View style={styles.metaItem}>
-            <GitBranch size={12} color={theme.colors.foregroundMuted} />
+            <ThemedGitBranch size={12} uniProps={mutedIconColorMapping} />
             <Text style={styles.metaText} numberOfLines={1}>
               {branch}
             </Text>

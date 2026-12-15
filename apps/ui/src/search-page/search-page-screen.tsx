@@ -3,9 +3,9 @@
  * "Start something" pane on the right. Reuses the history search, AgentList rows and the
  * existing add-project, import, providers, pairing and new-chat flows.
  */
-import { useCallback, useState, type ComponentType } from "react";
+import { useCallback, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { ArrowUp, Plus, Smartphone, Upload, Zap } from "lucide-react-native";
@@ -24,6 +24,8 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useHostChooser } from "@/hosts/host-chooser";
 import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import type { Theme } from "@/styles/theme";
 import {
   buildHostAgentDetailRoute,
   buildNewChatRoute,
@@ -32,6 +34,24 @@ import {
 
 const SEARCH_DEBOUNCE_MS = 200;
 const HISTORY_FILTER = { includeArchived: true };
+
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedArrowUp = withUnistyles(ArrowUp);
+const ThemedPlus = withUnistyles(Plus);
+const ThemedUpload = withUnistyles(Upload);
+const ThemedZap = withUnistyles(Zap);
+const ThemedSmartphone = withUnistyles(Smartphone);
+const accentForegroundColorMapping = (theme: Theme) => ({
+  color: theme.colors.accentForeground,
+});
+
+function cardStyle({ hovered }: { hovered?: boolean }) {
+  return [styles.card, hovered && styles.cardHovered];
+}
+
+function askBoxStyle({ hovered }: { hovered?: boolean }) {
+  return [styles.askBox, hovered && styles.cardHovered];
+}
 
 export function SearchPageScreen() {
   const { t } = useTranslation();
@@ -49,7 +69,6 @@ export function SearchPageScreen() {
 
 function SessionSearchColumn({ compact }: { compact: boolean }) {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
   const [input, setInput] = useState("");
   const search = useDebouncedValue(input, SEARCH_DEBOUNCE_MS).trim();
   const {
@@ -69,7 +88,7 @@ function SessionSearchColumn({ compact }: { compact: boolean }) {
   if (isInitialLoad) {
     list = (
       <View style={styles.centered}>
-        <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
+        <ThemedLoadingSpinner size="large" uniProps={mutedIconColorMapping} />
       </View>
     );
   } else if (isError && agents.length === 0) {
@@ -81,6 +100,9 @@ function SessionSearchColumn({ compact }: { compact: boolean }) {
         </Button>
       </View>
     );
+  } else if (agents.length === 0 && hostErrors.length > 0) {
+    // The host load error above already explains the empty list.
+    list = null;
   } else if (agents.length === 0) {
     list = (
       <View style={styles.centered} testID="search-page-empty">
@@ -134,7 +156,6 @@ function SessionSearchColumn({ compact }: { compact: boolean }) {
 
 function StartSomethingPane() {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
   const hosts = useHosts();
   const chooseHost = useHostChooser();
   const openAddProject = useOpenAddProject();
@@ -174,6 +195,8 @@ function StartSomethingPane() {
     });
   }, [chooseHost, t]);
   const onPair = useCallback(() => setPairOpen(true), []);
+  const closePair = useCallback(() => setPairOpen(false), []);
+  const closeImport = useCallback(() => setImportOpen(false), []);
   const onAsk = useCallback(() => {
     if (chatHostId) router.push(buildNewChatRoute(chatHostId) as Href);
   }, [chatHostId]);
@@ -183,28 +206,28 @@ function StartSomethingPane() {
       <Text style={styles.paneTitle}>{t("searchPage.start.title")}</Text>
       <View style={styles.cards}>
         <StartCard
-          icon={Plus}
+          icon={ThemedPlus}
           title={t("searchPage.start.addProject.title")}
           description={t("searchPage.start.addProject.description")}
           onPress={onAddProject}
           testID="search-page-add-project"
         />
         <StartCard
-          icon={Upload}
+          icon={ThemedUpload}
           title={t("searchPage.start.import.title")}
           description={t("searchPage.start.import.description")}
           onPress={onImport}
           testID="search-page-import"
         />
         <StartCard
-          icon={Zap}
+          icon={ThemedZap}
           title={t("searchPage.start.providers.title")}
           description={t("searchPage.start.providers.description")}
           onPress={onProviders}
           testID="search-page-providers"
         />
         <StartCard
-          icon={Smartphone}
+          icon={ThemedSmartphone}
           title={t("searchPage.start.pair.title")}
           description={t("searchPage.start.pair.description")}
           onPress={onPair}
@@ -218,26 +241,26 @@ function StartSomethingPane() {
           onPress={onAsk}
           disabled={!chatHostId}
           accessibilityRole="button"
-          style={({ hovered }) => [styles.askBox, hovered && styles.cardHovered]}
+          style={askBoxStyle}
           testID="search-page-ask"
         >
           <Text style={styles.muted}>{t("searchPage.ask.placeholder")}</Text>
           <View style={styles.askSend}>
-            <ArrowUp size={14} color={theme.colors.accentForeground} />
+            <ThemedArrowUp size={14} uniProps={accentForegroundColorMapping} />
           </View>
         </Pressable>
       </View>
       <PairDeviceModal
         serverId={localServerId ?? ""}
         visible={pairOpen}
-        onClose={() => setPairOpen(false)}
+        onClose={closePair}
         testID="search-page-pair-modal"
       />
       <ImportSessionSheet
         visible={importOpen}
         client={importClient}
         serverId={importServerId}
-        onClose={() => setImportOpen(false)}
+        onClose={closeImport}
         onImported={onImported}
       />
     </ScrollView>
@@ -245,22 +268,21 @@ function StartSomethingPane() {
 }
 
 function StartCard(props: {
-  icon: ComponentType<{ size?: number; color?: string }>;
+  icon: typeof ThemedPlus;
   title: string;
   description: string;
   onPress: () => void;
   testID: string;
 }) {
-  const { theme } = useUnistyles();
   const Icon = props.icon;
   return (
     <Pressable
       onPress={props.onPress}
       accessibilityRole="button"
       testID={props.testID}
-      style={({ hovered }) => [styles.card, hovered && styles.cardHovered]}
+      style={cardStyle}
     >
-      <Icon size={16} color={theme.colors.foregroundMuted} />
+      <Icon size={16} uniProps={mutedIconColorMapping} />
       <Text style={styles.cardTitle}>{props.title}</Text>
       <Text style={styles.cardDescription}>{props.description}</Text>
     </Pressable>

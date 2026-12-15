@@ -127,7 +127,8 @@ function PrsPage({
           <Chip
             label={t("prsPage.tabs.pullRequest")}
             active={tab === "pr"}
-            onPress={() => setTab("pr")}
+            value="pr"
+            onSelect={setTab}
           />
           <Chip
             label={
@@ -136,12 +137,14 @@ function PrsPage({
                 : t("prsPage.tabs.ciRuns")
             }
             active={tab === "ci"}
-            onPress={() => setTab("ci")}
+            value="ci"
+            onSelect={setTab}
           />
           <Chip
             label={t("prsPage.tabs.streams")}
             active={tab === "streams"}
-            onPress={() => setTab("streams")}
+            value="streams"
+            onSelect={setTab}
           />
         </View>
         {tab === "ci" ? (
@@ -151,12 +154,14 @@ function PrsPage({
                 <Chip
                   label={ci.branch}
                   active={!allBranches}
-                  onPress={() => setAllBranches(false)}
+                  value={false}
+                  onSelect={setAllBranches}
                 />
                 <Chip
                   label={t("prsPage.allBranches")}
                   active={allBranches}
-                  onPress={() => setAllBranches(true)}
+                  value
+                  onSelect={setAllBranches}
                 />
               </View>
             ) : null}
@@ -257,12 +262,16 @@ function RunRow({
     .join(" · ");
   const failedJob =
     run.status === "failure" ? run.jobs.find((job) => job.status === "failure") : undefined;
+  const handlePress = useCallback(() => onSelect(run.id), [onSelect, run.id]);
+  const rowStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.row,
+      (selected || hovered) && styles.rowSelected,
+    ],
+    [selected],
+  );
   return (
-    <Pressable
-      onPress={() => onSelect(run.id)}
-      style={({ hovered }) => [styles.row, (selected || hovered) && styles.rowSelected]}
-      testID="prs-page-run"
-    >
+    <Pressable onPress={handlePress} style={rowStyle} testID="prs-page-run">
       <CiStatusGlyph status={run.status} progress={run.progress} size={ICON_SIZE.sm} />
       <View style={styles.rowText}>
         <View style={styles.rowLine}>
@@ -287,13 +296,29 @@ function RunRow({
   );
 }
 
-function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+function Chip<T>({
+  label,
+  active,
+  value,
+  onSelect,
+}: {
+  label: string;
+  active: boolean;
+  value: T;
+  onSelect: (value: T) => void;
+}) {
+  const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
+  const accessibilityState = useMemo(() => ({ selected: active }), [active]);
+  const chipStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [styles.chip, (active || hovered) && styles.chipActive],
+    [active],
+  );
   return (
     <Pressable
-      onPress={onPress}
+      onPress={handlePress}
       accessibilityRole="tab"
-      accessibilityState={{ selected: active }}
-      style={({ hovered }) => [styles.chip, (active || hovered) && styles.chipActive]}
+      accessibilityState={accessibilityState}
+      style={chipStyle}
     >
       <Text style={active ? styles.chipTextActive : styles.chipText} numberOfLines={1}>
         {label}

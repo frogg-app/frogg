@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactElement } from "react";
+import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -9,11 +9,7 @@ import { NetworkServersList } from "@/components/network-servers-list";
 import { PairDeviceModal } from "@/desktop/components/pair-device-modal";
 import { openAddHostFlow } from "@/hosts/add-host-flow";
 import { useHosts } from "@/runtime/host-runtime";
-import {
-  HostDevicesPage,
-  HostSettingsPage,
-  HostUpdatesPage,
-} from "@/screens/settings/host-page";
+import { HostDevicesPage, HostSettingsPage, HostUpdatesPage } from "@/screens/settings/host-page";
 import { HostResourcesPage } from "@/screens/settings/host-resources-section";
 
 /**
@@ -36,6 +32,10 @@ export function HostsScreen({ activeServerId }: { activeServerId: string | null 
   const handleConnected = useCallback((result: { serverId: string }) => {
     setPicked(result.serverId);
   }, []);
+  const networkList = useMemo(
+    () => <NetworkServersList onConnected={handleConnected} testID="hosts-page-scan" />,
+    [handleConnected],
+  );
 
   return (
     <View style={styles.root} testID="hosts-page">
@@ -47,7 +47,7 @@ export function HostsScreen({ activeServerId }: { activeServerId: string | null 
             selectedServerId={selected}
             onOpenHost={setPicked}
             onAdd={openAddHostFlow}
-            middle={<NetworkServersList onConnected={handleConnected} testID="hosts-page-scan" />}
+            middle={networkList}
           />
         </ScrollView>
         <ScrollView style={styles.detail} contentContainerStyle={styles.detailContent}>

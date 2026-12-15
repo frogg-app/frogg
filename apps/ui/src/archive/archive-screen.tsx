@@ -51,7 +51,7 @@ export function groupArchivedWorkspaces(
     const checkout = project.checkout;
     byId.set(id, {
       workspaceId: id,
-      name: project.workspaceName || agent.cwd.split(/[\\/]/).filter(Boolean).pop() || id,
+      name: project.workspaceName || agent.cwd.split(/[\\/]/).findLast(Boolean) || id,
       projectName: project.projectName,
       branch: checkout.isGit ? checkout.currentBranch : null,
       isWorktree: checkout.isGit && checkout.isFroggOwnedWorktree,
@@ -78,20 +78,21 @@ export function ArchiveScreen({
     ],
     [t],
   );
+  const tabControl = useMemo(
+    () => (
+      <SegmentedControl
+        options={tabs}
+        value={tab}
+        onValueChange={setTab}
+        size="sm"
+        testID="archive-tabs"
+      />
+    ),
+    [tab, tabs],
+  );
   return (
     <View style={styles.container} testID="archive-screen">
-      <MenuHeader
-        title={t("archive.title")}
-        rightContent={
-          <SegmentedControl
-            options={tabs}
-            value={tab}
-            onValueChange={setTab}
-            size="sm"
-            testID="archive-tabs"
-          />
-        }
-      />
+      <MenuHeader title={t("archive.title")} rightContent={tabControl} />
       {tab === "workspaces" ? (
         <ArchivedWorkspaces requested={requested} />
       ) : (
@@ -159,26 +160,22 @@ function ArchivedWorkspaces({ requested }: { requested: string | null }) {
   const visible = all.filter(
     (w) =>
       (kind === "all" || (kind === "worktree") === w.isWorktree) &&
-      (!q ||
-        [w.name, w.projectName, w.branch ?? ""].some((v) => v.toLowerCase().includes(q))),
+      (!q || [w.name, w.projectName, w.branch ?? ""].some((v) => v.toLowerCase().includes(q))),
   );
   const sessions = all.reduce((sum, w) => sum + w.sessionCount, 0);
 
-  const run = useCallback(
-    async (id: string, action: () => Promise<void>) => {
-      setBusy(id);
-      setActionError(null);
-      try {
-        await action();
-        setReload((n) => n + 1);
-      } catch (error: unknown) {
-        setActionError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setBusy(null);
-      }
-    },
-    [],
-  );
+  const run = useCallback(async (id: string, action: () => Promise<void>) => {
+    setBusy(id);
+    setActionError(null);
+    try {
+      await action();
+      setReload((n) => n + 1);
+    } catch (error: unknown) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(null);
+    }
+  }, []);
   const handleRestore = useCallback(
     (w: ArchivedWorkspace) => {
       if (!client) return;
@@ -209,54 +206,45 @@ function ArchivedWorkspaces({ requested }: { requested: string | null }) {
 
   const renderItem = useCallback(
     ({ item }: { item: ArchivedWorkspace }) => (
-      <View style={styles.row} testID={`archived-workspace-row-${item.workspaceId}`}>
-        <View style={styles.rowText}>
-          <Text style={styles.rowTitle} numberOfLines={1}>
-            {item.name}
-          </Text>
-          <Text style={styles.rowMeta} numberOfLines={1}>
-            {[
-              item.projectName,
-              item.branch ?? t("archivePage.workspaces.noBranch"),
-              t("archivePage.workspaces.sessions", { count: item.sessionCount }),
-              t("archivePage.workspaces.archivedAgo", {
-                time: formatTimeAgo(new Date(item.archivedAt)),
-              }),
-            ].join(" · ")}
-          </Text>
-        </View>
-        {busy === item.workspaceId ? (
-          <LoadingSpinner size="small" color={styles.muted.color} />
-        ) : (
-          <View style={styles.actions}>
-            <Button
-              variant="outline"
-              size="sm"
-              leftIcon={RotateCcw}
-              disabled={busy !== null}
-              onPress={() => handleRestore(item)}
-              testID={`archived-workspace-restore-${item.workspaceId}`}
-            >
-              {t("archivePage.workspaces.restore")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              leftIcon={Trash2}
-              disabled={busy !== null}
-              accessibilityLabel={t("archivePage.workspaces.delete")}
-              onPress={() => void handleDelete(item)}
-              testID={`archived-workspace-delete-${item.workspaceId}`}
-            />
-          </View>
-        )}
-      </View>
+      <ArchivedWorkspaceRow
+        item={item}
+        busy={busy}
+        onRestore={handleRestore}
+        onDelete={handleDelete}
+      />
     ),
-    [busy, handleDelete, handleRestore, t],
+    [busy, handleDelete, handleRestore],
   );
 
   if (!serverId) {
     return <Centered text={t("archivePage.workspaces.noHosts")} />;
+  }
+
+  let body;
+  if (list.kind === "loading") {
+    body = <Centered />;
+  } else if (list.kind === "failed") {
+    body = <Centered text={t("archivePage.workspaces.loadFailed", { error: list.error })} />;
+  } else if (visible.length === 0) {
+    body = (
+      <Centered
+        testID="archived-workspaces-empty"
+        text={
+          all.length === 0
+            ? t("archivePage.workspaces.empty")
+            : t("archivePage.workspaces.noMatches")
+        }
+      />
+    );
+  } else {
+    body = (
+      <FlatList
+        data={visible}
+        keyExtractor={workspaceKey}
+        renderItem={renderItem}
+        contentContainerStyle={styles.listContent}
+      />
+    );
   }
 
   return (
@@ -275,7 +263,8 @@ function ArchivedWorkspaces({ requested }: { requested: string | null }) {
               key={host.serverId}
               label={host.label}
               active={host.serverId === serverId}
-              onPress={() => setPicked(host.serverId)}
+              value={host.serverId}
+              onSelect={setPicked}
               testID={`archive-host-chip-${host.serverId}`}
             />
           ))}
@@ -288,7 +277,8 @@ function ArchivedWorkspaces({ requested }: { requested: string | null }) {
               key={value}
               label={`${t(`archivePage.workspaces.filter.${value}`)} ${counts[value]}`}
               active={kind === value}
-              onPress={() => setKind(value)}
+              value={value}
+              onSelect={setKind}
               testID={`archive-filter-${value}`}
             />
           ))}
@@ -308,37 +298,90 @@ function ArchivedWorkspaces({ requested }: { requested: string | null }) {
           {t("archivePage.workspaces.actionFailed", { error: actionError })}
         </Text>
       ) : null}
-      {list.kind === "loading" ? (
-        <Centered />
-      ) : list.kind === "failed" ? (
-        <Centered text={t("archivePage.workspaces.loadFailed", { error: list.error })} />
-      ) : visible.length === 0 ? (
-        <Centered
-          testID="archived-workspaces-empty"
-          text={
-            all.length === 0
-              ? t("archivePage.workspaces.empty")
-              : t("archivePage.workspaces.noMatches")
-          }
-        />
+      {body}
+    </View>
+  );
+}
+
+function workspaceKey(w: ArchivedWorkspace) {
+  return w.workspaceId;
+}
+
+function ArchivedWorkspaceRow({
+  item,
+  busy,
+  onRestore,
+  onDelete,
+}: {
+  item: ArchivedWorkspace;
+  busy: string | null;
+  onRestore: (w: ArchivedWorkspace) => void;
+  onDelete: (w: ArchivedWorkspace) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const handleRestore = useCallback(() => onRestore(item), [onRestore, item]);
+  const handleDelete = useCallback(() => void onDelete(item), [onDelete, item]);
+  return (
+    <View style={styles.row} testID={`archived-workspace-row-${item.workspaceId}`}>
+      <View style={styles.rowText}>
+        <Text style={styles.rowTitle} numberOfLines={1}>
+          {item.name}
+        </Text>
+        <Text style={styles.rowMeta} numberOfLines={1}>
+          {[
+            item.projectName,
+            item.branch ?? t("archivePage.workspaces.noBranch"),
+            t("archivePage.workspaces.sessions", { count: item.sessionCount }),
+            t("archivePage.workspaces.archivedAgo", {
+              time: formatTimeAgo(new Date(item.archivedAt)),
+            }),
+          ].join(" · ")}
+        </Text>
+      </View>
+      {busy === item.workspaceId ? (
+        <LoadingSpinner size="small" color={styles.muted.color} />
       ) : (
-        <FlatList
-          data={visible}
-          keyExtractor={(w) => w.workspaceId}
-          renderItem={renderItem}
-          contentContainerStyle={styles.listContent}
-        />
+        <View style={styles.actions}>
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={RotateCcw}
+            disabled={busy !== null}
+            onPress={handleRestore}
+            testID={`archived-workspace-restore-${item.workspaceId}`}
+          >
+            {t("archivePage.workspaces.restore")}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={Trash2}
+            disabled={busy !== null}
+            accessibilityLabel={t("archivePage.workspaces.delete")}
+            onPress={handleDelete}
+            testID={`archived-workspace-delete-${item.workspaceId}`}
+          />
+        </View>
       )}
     </View>
   );
 }
 
-function Chip(props: { label: string; active: boolean; onPress: () => void; testID?: string }) {
+function Chip<T>(props: {
+  label: string;
+  active: boolean;
+  value: T;
+  onSelect: (value: T) => void;
+  testID?: string;
+}) {
+  const { value, onSelect, active } = props;
+  const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
+  const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Pressable
-      onPress={props.onPress}
+      onPress={handlePress}
       accessibilityRole="button"
-      accessibilityState={{ selected: props.active }}
+      accessibilityState={accessibilityState}
       style={[styles.chip, props.active && styles.chipActive]}
       testID={props.testID}
     >
@@ -362,7 +405,11 @@ function Centered({ text, testID }: { text?: string; testID?: string }) {
 const styles = StyleSheet.create((theme) => ({
   container: { flex: 1, backgroundColor: theme.colors.surface0 },
   centered: { flex: 1, justifyContent: "center", alignItems: "center", padding: theme.spacing[6] },
-  muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base, textAlign: "center" },
+  muted: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    textAlign: "center",
+  },
   summary: {
     paddingHorizontal: { xs: theme.spacing[3], md: theme.spacing[6] },
     paddingTop: theme.spacing[4],

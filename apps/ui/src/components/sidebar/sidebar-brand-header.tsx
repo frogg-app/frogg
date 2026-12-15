@@ -20,10 +20,7 @@ interface SidebarBrandHeaderProps {
  * Top sidebar row: the brand mark (a link home, like the Home nav item), then
  * the user's nav items as icon-only buttons.
  */
-export function SidebarBrandHeader({
-  onBeforeNavigate,
-  hideLogo,
-}: SidebarBrandHeaderProps) {
+export function SidebarBrandHeader({ onBeforeNavigate, hideLogo }: SidebarBrandHeaderProps) {
   const { items } = useSidebarNavItems();
   const hasNav = useMemo(() => items.some((item) => item.visible), [items]);
   const handleLogoPress = useCallback(() => {
@@ -49,11 +46,7 @@ export function SidebarBrandHeader({
       {hasNav ? (
         <>
           {hideLogo ? null : <View style={styles.divider} />}
-          <SidebarNavRows
-            style={styles.nav}
-            onBeforeNavigate={onBeforeNavigate}
-            iconOnly
-          />
+          <SidebarNavRows style={styles.nav} onBeforeNavigate={onBeforeNavigate} iconOnly />
         </>
       ) : null}
     </View>
