@@ -1684,7 +1684,7 @@
   position: relative;
 }
 .tb-board {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   gap: 10px;
@@ -2010,23 +2010,39 @@ body.dragging-tk * {
   color: var(--faint);
 }
 
-/* Drawer: a side peek beside the board, not a modal. */
+/* Drawer: a sibling of the board in the flex row. Opening animates its width, so the board
+   shrinks to what is left (its columns fit, else it scrolls); nothing sits on top of it. */
+.tb-pane {
+  --tb-drawer-w: min(420px, 42vw);
+}
 .tb-drawer {
-  flex: none;
+  flex: 0 0 0;
   width: 0;
+  min-width: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--panel);
-  border-left: var(--bw) solid var(--line);
-  transition: width var(--glide-ms) var(--ease);
+  border-left: 0 solid var(--line);
+  transition:
+    flex-basis var(--glide-ms) var(--ease),
+    width var(--glide-ms) var(--ease);
 }
 .tb-drawer.open {
-  width: min(440px, 46%);
-  box-shadow: var(--elev-drop-2);
+  flex-basis: var(--tb-drawer-w);
+  width: var(--tb-drawer-w);
+  border-left-width: var(--bw);
 }
+/* Content keeps the open width while the drawer animates, so it never reflows. */
 .tb-drawer > * {
-  min-width: 360px;
+  width: var(--tb-drawer-w);
+  flex-shrink: 0;
+}
+.tb-pane.drawer-open .tb-col {
+  min-width: 150px;
+}
+.tb-pane.drawer-open .tb-col.folded {
+  min-width: 40px;
 }
 .tb-drawer-head {
   display: flex;
@@ -2166,4 +2182,16 @@ body.dragging-tk * {
   .tb-col {
     min-width: 190px;
   }
+}
+/* When the board has to scroll (drawer open on a narrow window), a folded strip stays pinned
+   at the board's right edge instead of being cut in half by it. */
+.tb-col.folded {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--bg2);
+  box-shadow: inset 0 0 0 999px var(--wash);
+}
+.tb-col.folded:hover {
+  box-shadow: inset 0 0 0 999px var(--wash3);
 }
