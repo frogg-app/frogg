@@ -80,12 +80,6 @@
     transform: scale(1.3);
   }
 }
-@keyframes sl-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-  }
-}
 
 /* The icon itself (any look). */
 .st-ic {
@@ -160,6 +154,10 @@
 }
 
 /* ---- Clean (v9 baseline, v12 y5 headers) ---- */
+/* Rows are measured, and leaving ones fade, in the scroll content (glide.rs). */
+.slist .panel-scroll {
+  position: relative;
+}
 :root[data-session-list="clean"] .slist .panel-scroll {
   padding: 0 var(--sl-pad-x) 14px;
 }
@@ -289,7 +287,6 @@
   box-shadow: none;
   transition: background-color calc(700ms * var(--motion)) ease;
   will-change: transform;
-  animation: sl-enter calc(450ms * var(--motion)) ease;
 }
 :root[data-session-list="clean"] .slist .srow2::before,
 :root[data-session-list="clean"] .slist .srow2::after {
@@ -358,6 +355,9 @@
 :root[data-session-list="clean"] .slist .srow2.nested .sl-t {
   font-size: var(--sl-nest-title-size);
   color: var(--muted);
+}
+:root[data-session-list="clean"] .slist .srow2.nested.on .sl-t {
+  color: var(--text);
 }
 :root[data-session-list="clean"] .slist .srow2.nested .st-ic {
   width: var(--sl-nest-icon);

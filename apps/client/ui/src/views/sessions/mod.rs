@@ -4,6 +4,7 @@
 //! and the dialogs those open (rename, labels, archive, import, add project).
 
 pub mod folder;
+mod glide;
 pub mod history;
 pub mod inbox;
 pub mod menus;
@@ -346,43 +347,144 @@ fn SubagentRing(states: Vec<String>) -> impl IntoView {
     }
 }
 
-/// The state and time a row is ordered and grouped by: (bucket, updated_at).
-type OrderKey = (Bucket, String);
-
-thread_local! {
-    static ORDER_ANCHORS: std::cell::RefCell<HashMap<String, OrderKey>> = Default::default();
+/// Where a row is ordered and grouped.
+#[derive(Debug, Clone, PartialEq)]
+struct OrderKey {
+    bucket: Bucket,
+    /// When it last settled (ISO): the "recent activity" time. Starting a turn doesn't move it.
+    at: String,
+    /// Its turn in line: rows in progress keep the order they started in.
+    seq: u64,
+    /// A turn really ran since it last settled (not just a resume while opening it).
+    ran: bool,
 }
 
-/// Opening a session has side effects the daemon reports back: it clears "ready to review" and
-/// resuming an expired session touches `updated_at`. Ordering on those live values made rows jump
-/// on click. A row's anchor only moves when it leaves idle (a turn starts, it needs you, it fails,
-/// it finishes with something to review); settling back to idle keeps its place, and a reviewed
-/// row stays under Ready to review until its next turn. A working row keeps the place it started
-/// at until it settles. Counts and row display stay live.
-fn order_key(key: &str, a: &crate::state::Agent) -> OrderKey {
-    let live = (row_bucket(a), a.updated_at.clone());
-    ORDER_ANCHORS.with(|m| {
-        let mut m = m.borrow_mut();
-        match m.get(key) {
-            Some((b, at)) if live.0 == Bucket::Idle => {
-                let b = if *b == Bucket::Review {
+#[derive(Default)]
+struct OrderAnchors {
+    rows: HashMap<String, OrderKey>,
+    seq: u64,
+}
+
+thread_local! {
+    static ORDER_ANCHORS: std::cell::RefCell<OrderAnchors> = Default::default();
+}
+
+/// Mid-turn: working, or paused on a question or permission.
+fn in_progress(b: Bucket) -> bool {
+    matches!(b, Bucket::Working | Bucket::Needs)
+}
+
+impl OrderAnchors {
+    /// Moves a row's anchor along. Ordering on live values made rows jump: each tool call touches
+    /// `updated_at`, and opening a session clears "ready to review" and may resume it. So:
+    /// - rows in progress are equals: they keep the order they started in, and one that starts
+    ///   later joins behind them;
+    /// - finishing a turn (or failing) moves a row to that moment;
+    /// - opening a row leaves it in place, and a reviewed one stays under Ready to review until
+    ///   its next turn.
+    ///
+    /// `behind` is the time of the last row in progress a brand-new row must not jump ahead of.
+    fn advance(
+        &mut self,
+        key: &str,
+        live: Bucket,
+        updated_at: &str,
+        running: bool,
+        behind: Option<&str>,
+    ) -> OrderKey {
+        let prev = self.rows.get(key).cloned();
+        let mut next_seq = || {
+            self.seq += 1;
+            self.seq
+        };
+        let next = match prev {
+            None => OrderKey {
+                bucket: live,
+                at: behind.map_or(updated_at, |b| b.min(updated_at)).to_owned(),
+                seq: next_seq(),
+                ran: running,
+            },
+            Some(p) if in_progress(live) => OrderKey {
+                bucket: live,
+                seq: if in_progress(p.bucket) {
+                    p.seq
+                } else {
+                    next_seq()
+                },
+                ran: running || (p.ran && in_progress(p.bucket)),
+                at: p.at,
+            },
+            Some(p) if live == Bucket::Idle => OrderKey {
+                bucket: if p.bucket == Bucket::Review {
                     Bucket::Review
                 } else {
                     Bucket::Idle
-                };
-                (b, at.clone())
-            }
-            // Working rows hold the place they took when the turn started: each tool call
-            // touches `updated_at`, and ordering on it swapped busy rows back and forth.
-            Some((Bucket::Working, at)) if live.0 == Bucket::Working => {
-                (Bucket::Working, at.clone())
-            }
-            _ => {
-                m.insert(key.to_owned(), live.clone());
-                live
-            }
-        }
+                },
+                at: if in_progress(p.bucket) && p.ran {
+                    updated_at.to_owned()
+                } else {
+                    p.at
+                },
+                seq: p.seq,
+                ran: false,
+            },
+            Some(p) => OrderKey {
+                bucket: live,
+                at: updated_at.to_owned(),
+                seq: p.seq,
+                ran: false,
+            },
+        };
+        self.rows.insert(key.to_owned(), next.clone());
+        next
+    }
+}
+
+/// Every row's anchor. A session first seen on a host whose list was already up is new: it goes
+/// behind its project's rows in progress.
+fn order_keys(pool: &[Item]) -> HashMap<String, OrderKey> {
+    ORDER_ANCHORS.with(|m| {
+        let mut m = m.borrow_mut();
+        let known: HashSet<&str> = pool
+            .iter()
+            .filter(|x| m.rows.contains_key(&x.key()))
+            .map(|x| x.hid.as_str())
+            .collect();
+        pool.iter()
+            .map(|x| {
+                let key = x.key();
+                let behind = (!m.rows.contains_key(&key) && known.contains(x.hid.as_str()))
+                    .then(|| {
+                        let project = x.s.project_name();
+                        pool.iter()
+                            .filter(|y| y.hid == x.hid && y.s.project_name() == project)
+                            .filter_map(|y| m.rows.get(&y.key()))
+                            .filter(|k| in_progress(k.bucket))
+                            .map(|k| k.at.clone())
+                            .min()
+                    })
+                    .flatten();
+                let a = &x.s.agent;
+                let k = m.advance(
+                    &key,
+                    row_bucket(a),
+                    &a.updated_at,
+                    a.status == "running",
+                    behind.as_deref(),
+                );
+                (key, k)
+            })
+            .collect()
     })
+}
+
+/// Order within one sort tier. `tiered`: rows are ranked by state first, so two rows in progress
+/// share a tier and keep the order they started in; everything else is most recent first.
+fn order_cmp(a: &OrderKey, b: &OrderKey, tiered: bool) -> std::cmp::Ordering {
+    if tiered && in_progress(a.bucket) && in_progress(b.bucket) {
+        return a.seq.cmp(&b.seq);
+    }
+    b.at.cmp(&a.at).then(a.seq.cmp(&b.seq))
 }
 
 /// The default sort's rank (#217): unread (ready to review) first, then needs you, failed,
@@ -403,50 +505,33 @@ fn sort_items(
     pinned: &dyn Fn(&Session) -> bool,
     order: &HashMap<String, OrderKey>,
 ) {
-    let of = |x: &Item| order.get(&x.key()).cloned();
+    use std::cmp::Ordering;
     list.sort_by(|a, b| {
-        let p = pinned(&b.s).cmp(&pinned(&a.s));
-        if p != std::cmp::Ordering::Equal {
-            return p;
-        }
-        match prefs.sort.as_str() {
-            "title" => {
-                a.s.agent
-                    .title
-                    .clone()
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .cmp(&b.s.agent.title.clone().unwrap_or_default().to_lowercase())
-            }
-            sort => {
-                let (oa, ob) = (of(a), of(b));
-                let bucket = |o: &Option<OrderKey>, x: &Item| {
-                    o.as_ref().map_or_else(|| row_bucket(&x.s.agent), |o| o.0)
-                };
-                let at = |o: &Option<OrderKey>, x: &Item| {
-                    o.as_ref()
-                        .map_or_else(|| x.s.agent.updated_at.clone(), |o| o.1.clone())
-                };
-                if sort == "smart" {
-                    let r = smart_rank(bucket(&oa, a)).cmp(&smart_rank(bucket(&ob, b)));
-                    if r != std::cmp::Ordering::Equal {
-                        return r;
-                    }
+        let (ka, kb) = (a.key(), b.key());
+        let (oa, ob) = (&order[&ka], &order[&kb]);
+        let by_state = match prefs.sort.as_str() {
+            "smart" => smart_rank(oa.bucket).cmp(&smart_rank(ob.bucket)),
+            "state" => oa.bucket.rank().cmp(&ob.bucket.rank()),
+            // Grouped by attention, the groups are the tiers.
+            "recent" if prefs.group == "attention" => oa.bucket.rank().cmp(&ob.bucket.rank()),
+            _ => Ordering::Equal,
+        };
+        let tiered = prefs.sort != "recent" || prefs.group == "attention";
+        pinned(&b.s)
+            .cmp(&pinned(&a.s))
+            .then(by_state)
+            .then_with(|| match prefs.sort.as_str() {
+                "title" => {
+                    let t = |x: &Item| x.s.agent.title.clone().unwrap_or_default().to_lowercase();
+                    t(a).cmp(&t(b))
                 }
-                if sort == "state" {
-                    let r = bucket(&oa, a).rank().cmp(&bucket(&ob, b).rank());
-                    if r != std::cmp::Ordering::Equal {
-                        return r;
-                    }
+                "created" => {
+                    parse_ms(&b.s.agent.created_at).total_cmp(&parse_ms(&a.s.agent.created_at))
                 }
-                let (x, y) = if sort == "created" {
-                    (a.s.agent.created_at.clone(), b.s.agent.created_at.clone())
-                } else {
-                    (at(&oa, a), at(&ob, b))
-                };
-                parse_ms(&y).total_cmp(&parse_ms(&x))
-            }
-        }
+                _ => order_cmp(oa, ob, tiered),
+            })
+            // Ties must not fall back to the pool's order, which follows live activity.
+            .then_with(|| ka.cmp(&kb))
     });
 }
 
@@ -532,10 +617,7 @@ fn model(needle: &str) -> Model {
         cur
     };
     let roots: Vec<usize> = (0..pool.len()).map(root_of).collect();
-    let order: HashMap<String, OrderKey> = pool
-        .iter()
-        .map(|x| (x.key(), order_key(&x.key(), &x.s.agent)))
-        .collect();
+    let order = order_keys(&pool);
     let in_scope_root = |r: usize| {
         let s = &pool[r].s;
         if pool[r].host.is_some() {
@@ -577,7 +659,7 @@ fn model(needle: &str) -> Model {
         let b = row_bucket(&pool[i].s.agent);
         *counts.entry(b).or_insert(0) += 1;
         let w = worst.entry(r).or_insert(4);
-        *w = (*w).min(order[&pool[i].key()].0.rank());
+        *w = (*w).min(order[&pool[i].key()].bucket.rank());
         if passes(r) && matches(&pool[i].s) {
             shown.insert(r);
         }
@@ -593,6 +675,15 @@ fn model(needle: &str) -> Model {
             x.nested = true;
             kids.entry(r).or_default().push(x);
         }
+    }
+    // The pool follows live activity; child sessions list in the order they were spawned.
+    for k in kids.values_mut() {
+        k.sort_by(|a, b| {
+            let (x, y) = (&a.s.agent, &b.s.agent);
+            x.created_at
+                .cmp(&y.created_at)
+                .then_with(|| x.id.cmp(&y.id))
+        });
     }
     let mut visible: Vec<(usize, Item)> = shown.iter().map(|&r| (r, pool[r].clone())).collect();
     {
@@ -831,11 +922,11 @@ pub fn SessionList() -> impl IntoView {
     let m = Memo::new(move |_| model(&needle.get()));
     // Re-sorts glide (v9, #217): rows that moved slide from where they were.
     let scroll = NodeRef::<html::Div>::new();
-    let tops = StoredValue::new(HashMap::<String, f64>::new());
+    let spots = StoredValue::new_local(glide::Spots::default());
     Effect::new(move |_| {
         m.track();
         let animate = crate::state::look::motion(app.prefs);
-        request_animation_frame(move || flip_rows(scroll, tops, animate));
+        request_animation_frame(move || glide::play(scroll, spots, animate));
     });
     let scope_at = RwSignal::new(None::<At>);
     let display_at = RwSignal::new(None::<At>);
@@ -1022,78 +1113,6 @@ pub fn SessionList() -> impl IntoView {
     }
 }
 
-/// FLIP: measures each row against the scroll content, and slides a row that moved from its old
-/// place. The first measure (and motion off) only records.
-fn flip_rows(scroll: NodeRef<html::Div>, tops: StoredValue<HashMap<String, f64>>, animate: bool) {
-    use wasm_bindgen::{JsCast, JsValue};
-    let Some(box_) = scroll.get_untracked() else {
-        return;
-    };
-    let el: &web_sys::Element = box_.as_ref();
-    let base = el.get_bounding_client_rect().top() - f64::from(el.scroll_top());
-    let Ok(rows) = el.query_selector_all(".srow2[data-k]") else {
-        return;
-    };
-    let old = tops.get_value();
-    let mut now = HashMap::new();
-    let mut fresh = 0;
-    for i in 0..rows.length() {
-        let Some(row) = rows
-            .item(i)
-            .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
-        else {
-            continue;
-        };
-        let Some(k) = row.get_attribute("data-k") else {
-            continue;
-        };
-        let top = row.get_bounding_client_rect().top() - base;
-        // New since the last measure (and not the first paint): ease in where it lands while
-        // its neighbours glide aside.
-        if animate && !old.is_empty() && !old.contains_key(&k) {
-            // A short drop (it settles under its parent, never above it), staggered when several
-            // arrive in one pass.
-            let frames = js_sys::Array::of2(
-                &js_sys::JSON::parse(r#"{"opacity":0,"transform":"translateY(-2px)"}"#)
-                    .unwrap_or(JsValue::NULL),
-                &js_sys::JSON::parse(r#"{"opacity":1,"transform":"none"}"#)
-                    .unwrap_or(JsValue::NULL),
-            );
-            let delay = 80 + 55 * fresh.min(8);
-            fresh += 1;
-            let opts = js_sys::JSON::parse(&format!(
-                r#"{{"duration":360,"delay":{delay},"fill":"backwards","easing":"cubic-bezier(.2,.7,.2,1)"}}"#
-            ))
-            .unwrap_or(JsValue::NULL);
-            if let Ok(f) = js_sys::Reflect::get(&row, &"animate".into()) {
-                if let Some(f) = f.dyn_ref::<js_sys::Function>() {
-                    let _ = f.call2(&row, &frames, &opts);
-                }
-            }
-        }
-        if let (true, Some(was)) = (animate, old.get(&k)) {
-            let d = was - top;
-            if d.abs() > 1.0 && d.abs() < 1200.0 {
-                let frames = js_sys::Array::of2(
-                    &js_sys::JSON::parse(&format!(r#"{{"transform":"translateY({d}px)"}}"#))
-                        .unwrap_or(JsValue::NULL),
-                    &js_sys::JSON::parse(r#"{"transform":"none"}"#).unwrap_or(JsValue::NULL),
-                );
-                let opts =
-                    js_sys::JSON::parse(r#"{"duration":550,"easing":"cubic-bezier(.2,.7,.2,1)"}"#)
-                        .unwrap_or(JsValue::NULL);
-                if let Ok(f) = js_sys::Reflect::get(&row, &"animate".into()) {
-                    if let Some(f) = f.dyn_ref::<js_sys::Function>() {
-                        let _ = f.call2(&row, &frames, &opts);
-                    }
-                }
-            }
-        }
-        now.insert(k, top);
-    }
-    tops.set_value(now);
-}
-
 /// What the session panel shows below its header. The panel rebuilds only when this changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Body {
@@ -1169,10 +1188,12 @@ fn GroupView(
             }
         })
     });
+    // Headers glide with their rows.
+    let tag = format!("g:{}:{}", sec.get_value().unwrap_or_default(), g.key);
     let head = match g.project.clone() {
-        Some(name) => view! { <ProjectHead name=name host=g.host.clone() count=n project_id=g.project_id.clone() open=open toggle=toggle /> }.into_any(),
+        Some(name) => view! { <ProjectHead tag=tag.clone() name=name host=g.host.clone() count=n project_id=g.project_id.clone() open=open toggle=toggle /> }.into_any(),
         None => view! {
-            <div class="sgroup-head">
+            <div class="sgroup-head" data-k=tag.clone()>
                 <span class="sgroup-text">
                     <span class="t-label">{g.label.clone()}</span>
                     {g.hint.map(|h| view! { <span class="sgroup-hint">{h}</span> })}
@@ -1186,10 +1207,10 @@ fn GroupView(
     let pid = g.project_id.clone();
     let empty = move || {
         (n.get() == 0).then(|| {
-        let pid = pid.clone();
+        let (pid, tag) = (pid.clone(), tag.clone());
         view! {
             // Stays in Sessions: starts a session on the project rather than leaving for its home.
-            <button class="srow-empty" on:click=move |_| if let Some(id) = pid.clone() {
+            <button class="srow-empty" data-k=format!("e:{tag}") on:click=move |_| if let Some(id) = pid.clone() {
                 crate::state::get().ui.new_session_in(id);
             }>
                 <span class="srow-empty-t">{move || crate::i18n::t("proj.no_sessions")}</span>
@@ -1259,6 +1280,7 @@ fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
 /// Clicking the header collapses/expands its sessions; + starts a session in it, ... opens its actions.
 #[component]
 fn ProjectHead(
+    tag: String,
     name: String,
     host: Option<String>,
     #[prop(into)] count: Signal<usize>,
@@ -1276,7 +1298,7 @@ fn ProjectHead(
     });
     let has_id = project_id.is_some();
     view! {
-        <div class="proj-head" class:linked=has_id role="heading" attr:aria-level="3"
+        <div class="proj-head" data-k=tag class:linked=has_id role="heading" attr:aria-level="3"
             aria-expanded=move || open.get().to_string() on:click=move |_| toggle.run(())>
             <span class="host-chev" class:open=move || open.get()><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
             <ProjectAvatar name=name.clone() small=false />
@@ -1338,7 +1360,7 @@ fn AttentionView(m: Memo<Model>, on_menu: Callback<(String, At)>) -> impl IntoVi
     view! {
         <Show when=move || list.with(|l| !l.is_empty())>
             <div class="sgroup attn-sec">
-                <div class="sgroup-head">
+                <div class="sgroup-head" data-k="attn">
                     <span class="sgroup-text"><span class="t-label">"Needs attention"</span></span>
                     <span class="t-mono group-count">{move || list.with(Vec::len)}</span>
                 </div>
@@ -1409,6 +1431,7 @@ fn HostSectionView(
         <div class="host-sec">
             <button
                 class="host-head"
+                data-k=format!("h:{}", sec.key)
                 style=hc
                 aria-expanded=move || open().to_string()
                 aria-label=move || format!("{name}, {} sessions", live.with(|l| l.0))
@@ -1810,6 +1833,8 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
     view! {
         <div
             class="srow2 nested srow2-sub"
+            class:on=move || selected.get()
+            aria-current=move || selected.get().then_some("true")
             data-k=format!("{}/{}", parent.get_value(), sub.with_untracked(|s| s.id.clone()))
             role="button"
             tabindex="0"
@@ -1901,21 +1926,61 @@ mod tests {
         }
     }
 
+    /// `key` order under a state-first (`tiered`) or recent-first sort.
+    fn ordered(m: &OrderAnchors, tiered: bool) -> Vec<String> {
+        let mut v: Vec<_> = m.rows.iter().collect();
+        v.sort_by(|a, b| order_cmp(a.1, b.1, tiered));
+        v.into_iter().map(|(k, _)| k.clone()).collect()
+    }
+
     #[test]
-    fn a_working_row_keeps_its_place_until_it_settles() {
-        let agent = |status: &str, at: &str, attention: bool| {
-            let a = serde_json::json!({"id": "w1", "provider": "claude", "cwd": "/x",
-                "status": status, "updatedAt": at, "requiresAttention": attention,
-                "attentionReason": if attention { "finished" } else { "" }});
-            Session::from_entry(&a, None).unwrap().agent
-        };
-        let started = order_key("k:w1", &agent("running", "2026-12-15T08:00:00Z", false));
-        // Tool calls bump updated_at; the row's anchor stays where the turn started.
-        let ticked = order_key("k:w1", &agent("running", "2026-12-15T08:05:00Z", false));
-        assert_eq!(started, ticked);
-        // Finishing with something to review moves it up to its finish time.
-        let done = order_key("k:w1", &agent("idle", "2026-12-15T08:06:00Z", true));
-        assert_eq!(done.1, "2026-12-15T08:06:00Z");
+    fn a_row_that_starts_later_never_passes_one_in_progress() {
+        use Bucket::*;
+        let mut m = OrderAnchors::default();
+        // "b" was active more recently, but "a" starts first.
+        m.advance("a", Idle, "08:00", false, None);
+        m.advance("b", Idle, "08:30", false, None);
+        assert_eq!(ordered(&m, false), ["b", "a"]);
+        m.advance("a", Working, "09:00", true, None);
+        m.advance("b", Working, "09:01", true, None);
+        assert_eq!(ordered(&m, true), ["a", "b"], "b joins behind a");
+        assert_eq!(
+            ordered(&m, false),
+            ["b", "a"],
+            "recent: starting moves nothing"
+        );
+        // Tool calls and a permission prompt don't reorder them.
+        m.advance("b", Working, "09:05", true, None);
+        m.advance("a", Needs, "09:06", true, None);
+        m.advance("a", Working, "09:07", true, None);
+        assert_eq!(ordered(&m, true), ["a", "b"]);
+        assert_eq!(ordered(&m, false), ["b", "a"]);
+        // Finishing takes a row to the top of recent.
+        m.advance("a", Idle, "09:10", false, None);
+        assert_eq!(ordered(&m, false), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_new_session_goes_behind_the_rows_in_progress() {
+        let mut m = OrderAnchors::default();
+        m.advance("a", Bucket::Working, "08:00", true, None);
+        m.advance("new", Bucket::Working, "09:00", true, Some("08:00"));
+        assert_eq!(ordered(&m, true), ["a", "new"]);
+        assert_eq!(ordered(&m, false), ["a", "new"]);
+    }
+
+    #[test]
+    fn opening_a_session_does_not_move_it() {
+        let mut m = OrderAnchors::default();
+        m.advance("a", Bucket::Review, "08:00", false, None);
+        // Reviewed on open, then resumed without running a turn.
+        let seen = m.advance("a", Bucket::Idle, "09:00", false, None);
+        assert_eq!((seen.bucket, seen.at.as_str()), (Bucket::Review, "08:00"));
+        m.advance("a", Bucket::Working, "09:01", false, None);
+        assert_eq!(
+            m.advance("a", Bucket::Idle, "09:02", false, None).at,
+            "08:00"
+        );
     }
 
     #[test]

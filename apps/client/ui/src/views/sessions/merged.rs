@@ -177,7 +177,7 @@ pub fn MergedTerminals(#[prop(into)] needle: Signal<String>) -> impl IntoView {
     });
     view! {
         <Show when=move || !list.with(Vec::is_empty)>
-            <div class="sgroup merged-terms">
+            <div class="sgroup merged-terms" data-k="terms">
                 <div class="sgroup-head">
                     <span class="sgroup-text"><span class="t-label">"Terminals"</span></span>
                     <span class="t-mono group-count">{move || list.with(Vec::len)}</span>
@@ -232,7 +232,7 @@ pub fn MergedTerminals(#[prop(into)] needle: Signal<String>) -> impl IntoView {
                 let n = list.len();
                 let host = StoredValue::new(host);
                 view! {
-                    <div class="sgroup merged-terms">
+                    <div class="sgroup merged-terms" data-k=format!("terms:{name}")>
                         <div class="sgroup-head">
                             <span class="sgroup-text"><span class="t-label">{format!("Terminals · {name}")}</span></span>
                             <span class="t-mono group-count">{n}</span>
