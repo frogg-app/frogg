@@ -80,7 +80,7 @@ export function replaceSharedAsset(api, file, token = Math.random().toString(36)
     const assets = api.list();
     const fresh = assets.find((asset) => asset.name === staged);
     if (!fresh) throw new Error(`staged upload of ${name} is not on the release`);
-    for (const asset of assets) if (asset.name === name) api.remove(asset.id);
+    for (const asset of assets) if (asset.name === name) removeIfPresent(api, asset.id);
     try {
       api.rename(fresh.id, name);
       return;
@@ -90,6 +90,16 @@ export function replaceSharedAsset(api, file, token = Math.random().toString(36)
         throw error;
       }
     }
+  }
+}
+
+// Parallel attach jobs replace the same shared file, so another job may delete it between our
+// list and our delete. An asset that is already gone is the outcome we wanted.
+function removeIfPresent(api, id) {
+  try {
+    api.remove(id);
+  } catch (error) {
+    if (api.list().some((asset) => asset.id === id)) throw error;
   }
 }
 

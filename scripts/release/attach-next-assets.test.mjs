@@ -136,6 +136,25 @@ test("a rename that loses to a parallel uploader replaces that copy again", () =
   assert.notEqual(api.assets[0].id, 999);
 });
 
+test("a shared file a parallel job already deleted does not fail the replace", () => {
+  const api = fakeRelease(["frogg-next-latest.json"]);
+  const remove = api.remove;
+  api.remove = (id) => {
+    // Another attach job deleted it between our list and our delete.
+    api.assets.splice(
+      api.assets.findIndex((asset) => asset.id === id),
+      1,
+    );
+    api.remove = remove;
+    throw new Error("HTTP 404: Not Found");
+  };
+  replaceSharedAsset(api, "/tmp/frogg-next-latest.json", "t3");
+  assert.deepEqual(
+    api.assets.map((asset) => asset.name),
+    ["frogg-next-latest.json"],
+  );
+});
+
 test("staged copies are left out of the checksum list", () => {
   const assets = [
     { name: "Frogg-Next-1.0.0-next.2-linux-x64.AppImage", digest: digest("a") },
