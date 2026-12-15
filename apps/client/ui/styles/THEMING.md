@@ -251,3 +251,20 @@ Tokens (defaults in `styles/session-list.css`; override any through a theme's `t
 - Status, per state `working | needs | failed | unread | idle`: `status-<state>` (colour),
   `status-icon-<state>` (an SVG `url()` used as a mask), `status-motion-<state>` (`spin`,
   `blink`, `pop` or `none`).
+
+## Peer-message bubble
+
+A message from another agent renders as a left-hand bubble styled only through these tokens.
+Every built-in theme sets all of them in its `peer` list (`PEER_TOKENS` in
+`src/theme/themes.rs`, enforced by a test); defaults are in `styles/theme.css`. A contributed
+theme inherits its base theme's values and can override any of them in `tokens`.
+
+| Token                | Meaning                          |
+| -------------------- | -------------------------------- |
+| `peer-bubble-bg`     | bubble background                |
+| `peer-bubble-fg`     | bubble text                      |
+| `peer-name`          | sender name above the bubble     |
+| `peer-avatar-bg`     | initials avatar background       |
+| `peer-avatar-fg`     | initials avatar text             |
+| `peer-bubble-radius` | bubble `border-radius`           |
+| `peer-bubble-border` | bubble left edge (`border-left`) |

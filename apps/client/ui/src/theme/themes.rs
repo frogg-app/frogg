@@ -31,6 +31,9 @@ pub struct ThemeDef {
     /// Raw CSS injected after the base styles while this theme is active. Scope rules to
     /// `:root[data-theme="<id>"]`.
     pub css: &'static str,
+    /// The theme's peer-message bubble (a message from another agent): every key in
+    /// [`PEER_TOKENS`], written like `tokens`. Defaults live in styles/theme.css.
+    pub peer: Pairs,
     /// Component variants, base density and the layouts the theme offers (contract v2).
     pub look: Look,
 }
@@ -86,6 +89,17 @@ const BLUE_TECH_LOOK: Look = Look {
     },
     ..Look::BRACKET
 };
+
+/// The peer-message bubble standard: every built-in theme sets each of these.
+pub const PEER_TOKENS: &[&str] = &[
+    "peer-bubble-bg",
+    "peer-bubble-fg",
+    "peer-name",
+    "peer-avatar-bg",
+    "peer-avatar-fg",
+    "peer-bubble-radius",
+    "peer-bubble-border",
+];
 
 pub const GRAPHITE: ThemeDef = ThemeDef {
     id: "graphite",
@@ -153,6 +167,18 @@ pub const GRAPHITE: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    peer: &[
+        ("peer-bubble-bg", "var(--raise)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--violet)"),
+        (
+            "peer-avatar-bg",
+            "color-mix(in srgb, var(--violet) 16%, transparent)",
+        ),
+        ("peer-avatar-fg", "var(--violet)"),
+        ("peer-bubble-radius", "var(--r-card)"),
+        ("peer-bubble-border", "2px solid var(--violet)"),
+    ],
     look: GRAPHITE_LOOK,
 };
 
@@ -236,6 +262,18 @@ pub const GRAPHITE_LIGHT: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    peer: &[
+        ("peer-bubble-bg", "var(--raise)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--violet)"),
+        (
+            "peer-avatar-bg",
+            "color-mix(in srgb, var(--violet) 16%, transparent)",
+        ),
+        ("peer-avatar-fg", "var(--violet)"),
+        ("peer-bubble-radius", "var(--r-card)"),
+        ("peer-bubble-border", "2px solid var(--violet)"),
+    ],
     look: GRAPHITE_LOOK,
 };
 
@@ -422,6 +460,15 @@ pub const MATERIAL: ThemeDef = ThemeDef {
     ],
     tokens: MATERIAL_TOKENS,
     css: MATERIAL_CSS,
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--cyan2)"),
+        ("peer-avatar-bg", "var(--accent-container)"),
+        ("peer-avatar-fg", "var(--on-accent-container)"),
+        ("peer-bubble-radius", "4px 16px 16px 16px"),
+        ("peer-bubble-border", "0"),
+    ],
     look: MATERIAL_LOOK,
 };
 
@@ -466,6 +513,15 @@ pub const MATERIAL_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: MATERIAL_LIGHT_TOKENS,
     css: MATERIAL_CSS,
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--cyan)"),
+        ("peer-avatar-bg", "var(--accent-container)"),
+        ("peer-avatar-fg", "var(--on-accent-container)"),
+        ("peer-bubble-radius", "4px 16px 16px 16px"),
+        ("peer-bubble-border", "0"),
+    ],
     look: MATERIAL_LOOK,
 };
 
@@ -544,6 +600,15 @@ pub const BLUE_TECH: ThemeDef = ThemeDef {
     ],
     tokens: &[],
     css: "",
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--cyan)"),
+        ("peer-avatar-bg", "var(--cyan-wash2)"),
+        ("peer-avatar-fg", "var(--cyan2)"),
+        ("peer-bubble-radius", "0px"),
+        ("peer-bubble-border", "var(--bw) solid var(--line2)"),
+    ],
     look: BLUE_TECH_LOOK,
 };
 
@@ -705,6 +770,15 @@ pub const CLEAN: ThemeDef = ThemeDef {
     terminal: MATERIAL.terminal,
     tokens: CLEAN_TOKENS,
     css: CLEAN_CSS,
+    peer: &[
+        ("peer-bubble-bg", "var(--raise)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--text)"),
+        ("peer-avatar-bg", "var(--wash2)"),
+        ("peer-avatar-fg", "var(--muted)"),
+        ("peer-bubble-radius", "var(--r-card)"),
+        ("peer-bubble-border", "var(--bw) solid var(--line)"),
+    ],
     look: CLEAN_LOOK,
 };
 
@@ -750,6 +824,15 @@ pub const CLEAN_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: CLEAN_LIGHT_TOKENS,
     css: CLEAN_CSS,
+    peer: &[
+        ("peer-bubble-bg", "var(--raise)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--text)"),
+        ("peer-avatar-bg", "var(--wash2)"),
+        ("peer-avatar-fg", "var(--muted)"),
+        ("peer-bubble-radius", "var(--r-card)"),
+        ("peer-bubble-border", "var(--bw) solid var(--line)"),
+    ],
     look: CLEAN_LOOK,
 };
 
@@ -852,6 +935,15 @@ pub const CLAUDE: ThemeDef = ThemeDef {
     terminal: MATERIAL.terminal,
     tokens: CLAUDE_TOKENS,
     css: CLAUDE_CSS,
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--cyan2)"),
+        ("peer-avatar-bg", "var(--accent-container)"),
+        ("peer-avatar-fg", "var(--on-accent-container)"),
+        ("peer-bubble-radius", "4px 14px 14px 14px"),
+        ("peer-bubble-border", "var(--bw) solid var(--line)"),
+    ],
     look: CLAUDE_LOOK,
 };
 
@@ -896,6 +988,15 @@ pub const CLAUDE_LIGHT: ThemeDef = ThemeDef {
     terminal: GRAPHITE_LIGHT.terminal,
     tokens: CLAUDE_LIGHT_TOKENS,
     css: CLAUDE_CSS,
+    peer: &[
+        ("peer-bubble-bg", "var(--panel)"),
+        ("peer-bubble-fg", "var(--text)"),
+        ("peer-name", "var(--cyan)"),
+        ("peer-avatar-bg", "var(--accent-container)"),
+        ("peer-avatar-fg", "var(--on-accent-container)"),
+        ("peer-bubble-radius", "4px 14px 14px 14px"),
+        ("peer-bubble-border", "var(--bw) solid var(--line)"),
+    ],
     look: CLAUDE_LOOK,
 };
 
@@ -1108,6 +1209,7 @@ pub fn register(owner: &str, spec: &ThemeSpec) -> Option<String> {
         } else {
             css
         },
+        peer: base.peer,
         look: spec_look(base.look, spec),
     }));
     EXTRA.with(|e| {
@@ -1433,6 +1535,24 @@ mod tests {
                     assert!(ratio >= 4.5, "{} {fg} on {bg}: {ratio:.2}", t.id);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_builtin_theme_styles_the_peer_bubble() {
+        for t in THEMES {
+            for k in PEER_TOKENS {
+                assert!(
+                    t.peer.iter().any(|(n, v)| n == k && !v.is_empty()),
+                    "{} misses {k}",
+                    t.id
+                );
+            }
+            assert!(
+                t.peer.iter().all(|(n, _)| PEER_TOKENS.contains(n)),
+                "{}",
+                t.id
+            );
         }
     }
 

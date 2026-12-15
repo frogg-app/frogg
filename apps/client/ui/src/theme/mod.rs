@@ -358,10 +358,11 @@ fn inject_theme_css(def: &ThemeDef) {
     let _ = head.append_child(&el);
 }
 
-/// The stylesheet text for a theme: `:root:root { --token: value; … }` then its CSS.
+/// The stylesheet text for a theme: `:root:root { --token: value; … }` (peer-bubble tokens first,
+/// so a contributed theme's own `tokens` override them) then its CSS.
 pub fn theme_css(def: &ThemeDef) -> String {
     let mut out = String::from(":root:root {\n");
-    for (k, v) in def.tokens {
+    for (k, v) in def.peer.iter().chain(def.tokens) {
         if matches!(*k, "corners" | "ornaments") {
             continue;
         }

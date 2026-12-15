@@ -69,6 +69,14 @@
   --r-cut: 0px;
   --r-row: 0px;
   --bw: 1px;
+  /* Peer-message bubble (a message from another agent); every theme sets its own. */
+  --peer-bubble-bg: var(--raise);
+  --peer-bubble-fg: var(--text);
+  --peer-name: var(--violet);
+  --peer-avatar-bg: color-mix(in srgb, var(--violet) 16%, transparent);
+  --peer-avatar-fg: var(--violet);
+  --peer-bubble-radius: var(--r-card);
+  --peer-bubble-border: 2px solid var(--violet);
   /* Depth */
   --elev-1: none;
   --elev-2: 0 16px 40px color-mix(in srgb, var(--shadow) 67%, transparent);

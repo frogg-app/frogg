@@ -1582,7 +1582,22 @@
   padding: 10px 14px;
 }
 
-/* ---- Peer message (another agent): a "theirs" bubble from the sender layout ---- */
+/* ---- Peer message (another agent): a "theirs" bubble from the sender layout, styled by the
+   theme's --peer-* tokens (styles/theme.css, src/theme/themes.rs PEER_TOKENS) ---- */
+.tl-msg.theirs.tl-peer .tl-user {
+  background: var(--peer-bubble-bg);
+  color: var(--peer-bubble-fg);
+  border: 0;
+  border-left: var(--peer-bubble-border);
+  border-radius: var(--peer-bubble-radius);
+}
+.tl-peer .tl-msg-name {
+  color: var(--peer-name);
+}
+.tl-peer .tl-avatar {
+  background: var(--peer-avatar-bg);
+  color: var(--peer-avatar-fg);
+}
 .tl-peer-name {
   padding: 0;
   border: 0;
