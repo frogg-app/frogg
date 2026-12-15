@@ -1,16 +1,18 @@
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import pino from "pino";
+import { brand } from "@frogg/branding";
 import { afterEach, describe, expect, test } from "vitest";
 import type { SessionOutboundMessage } from "../../messages.js";
 import {
   describeDaemonInstall,
   findVersionRoot,
   readLastUpdateResult,
+  resolveInstallDir,
   type DaemonInstallInfo,
 } from "./daemon-update-install.js";
 import {
@@ -100,6 +102,19 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
 }
+
+describe("resolveInstallDir", () => {
+  test("defaults to the brand's own install root, not the classic one", () => {
+    expect(resolveInstallDir({}, "linux")).toBe(
+      path.join(homedir(), ".local", "share", brand.installId),
+    );
+  });
+
+  test("honours the brand's INSTALL_DIR override", () => {
+    const prefix = brand.envPrefix.replace(/_+$/, "");
+    expect(resolveInstallDir({ [`${prefix}_INSTALL_DIR`]: "/opt/x" }, "linux")).toBe("/opt/x");
+  });
+});
 
 describe("describeDaemonInstall", () => {
   test("recognizes a versioned install and points at its launcher", () => {

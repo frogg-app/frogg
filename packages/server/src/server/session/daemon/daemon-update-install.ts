@@ -1,4 +1,5 @@
 import { brand } from "@frogg/branding";
+import { brandEnv } from "@frogg/branding/identity";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,13 +38,15 @@ export function resolveInstallDir(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const explicit = env.FROGG_INSTALL_DIR?.trim();
+  // Same root as the CLI's self-update layout: each brand (frogg, frogg-beta,
+  // frogg-next) installs under its own directory.
+  const explicit = brandEnv(brand, env, "INSTALL_DIR");
   if (explicit) return explicit;
   if (platform === "win32") {
     const base = env.LOCALAPPDATA?.trim() || path.join(os.homedir(), "AppData", "Local");
-    return path.join(base, "frogg");
+    return path.join(base, brand.installId);
   }
-  return path.join(os.homedir(), ".local", "share", "frogg");
+  return path.join(os.homedir(), ".local", "share", brand.installId);
 }
 
 function safeRealpath(target: string): string | null {
