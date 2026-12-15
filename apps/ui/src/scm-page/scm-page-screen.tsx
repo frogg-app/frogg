@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { ChangesSurface } from "@/git/diff-pane";
+import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
 import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
 import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
@@ -26,10 +27,7 @@ export function ScmPageScreen({
   const [listState, setListState] = useState<ChangesState>(defaultChangesState);
   const [diffState, setDiffState] = useState<ChangesState>(defaultChangesState);
   const [focus, setFocus] = useState<{ path: string; requestId: number } | null>(null);
-  const selectFile = useCallback(
-    (path: string) => setFocus({ path, requestId: Date.now() }),
-    [],
-  );
+  const selectFile = useCallback((path: string) => setFocus({ path, requestId: Date.now() }), []);
   const { status } = useCheckoutStatusQuery({ serverId, cwd: cwd ?? "" });
   const git = status && status.isGit ? status : null;
   const ahead = git?.aheadOfOrigin ?? null;
@@ -43,40 +41,42 @@ export function ScmPageScreen({
           <Text style={styles.muted}>{t("scmPage.noWorkspace")}</Text>
         </View>
       ) : (
-        <View style={styles.body}>
-          <View style={styles.list} testID="scm-page-list">
-            {ahead !== null || behind !== null ? (
-              <Text style={styles.sync} testID="scm-page-sync">
-                {t("scmPage.aheadBehind", { ahead: ahead ?? 0, behind: behind ?? 0 })}
-              </Text>
-            ) : null}
-            <ChangesSurface
-              serverId={serverId}
-              workspaceId={workspaceId}
-              cwd={cwd}
-              enabled
-              presentation="tree"
-              onSelectDiffFile={selectFile}
-              onAddToChat={canAddToChat ? addFile : undefined}
-              state={listState}
-              onStateChange={setListState}
-            />
+        <DiffDocumentWorkspaceCacheProvider key={`${serverId}:${workspaceId}`}>
+          <View style={styles.body}>
+            <View style={styles.list} testID="scm-page-list">
+              {ahead !== null || behind !== null ? (
+                <Text style={styles.sync} testID="scm-page-sync">
+                  {t("scmPage.aheadBehind", { ahead: ahead ?? 0, behind: behind ?? 0 })}
+                </Text>
+              ) : null}
+              <ChangesSurface
+                serverId={serverId}
+                workspaceId={workspaceId}
+                cwd={cwd}
+                enabled
+                presentation="tree"
+                onSelectDiffFile={selectFile}
+                onAddToChat={canAddToChat ? addFile : undefined}
+                state={listState}
+                onStateChange={setListState}
+              />
+            </View>
+            <View style={styles.detail} testID="scm-page-diff">
+              <ChangesSurface
+                serverId={serverId}
+                workspaceId={workspaceId}
+                cwd={cwd}
+                enabled
+                presentation="diff"
+                focusPath={focus?.path}
+                focusRequestId={focus?.requestId}
+                onAddToChat={canAddToChat ? addFile : undefined}
+                state={diffState}
+                onStateChange={setDiffState}
+              />
+            </View>
           </View>
-          <View style={styles.detail} testID="scm-page-diff">
-            <ChangesSurface
-              serverId={serverId}
-              workspaceId={workspaceId}
-              cwd={cwd}
-              enabled
-              presentation="diff"
-              focusPath={focus?.path}
-              focusRequestId={focus?.requestId}
-              onAddToChat={canAddToChat ? addFile : undefined}
-              state={diffState}
-              onStateChange={setDiffState}
-            />
-          </View>
-        </View>
+        </DiffDocumentWorkspaceCacheProvider>
       )}
     </View>
   );

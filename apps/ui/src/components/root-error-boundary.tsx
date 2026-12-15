@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { formatCaughtValue } from "./root-error-details";
 
 interface RootErrorBoundaryProps {
@@ -90,7 +91,17 @@ export function RootErrorFallback({ error, onRetry }: RootErrorFallbackProps) {
           <Text style={styles.body}>{t("rootError.body")}</Text>
         </View>
         <View style={styles.details}>
-          <Text style={styles.detailsLabel}>{t("rootError.details")}</Text>
+          <View style={styles.detailsHeader}>
+            <Text style={styles.detailsLabel}>{t("rootError.details")}</Text>
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={() => void copyToClipboard(error)}
+              testID="root-error-boundary-copy"
+            >
+              {t("common.actions.copy")}
+            </Button>
+          </View>
           <ScrollableCodeSurface
             maxHeight={isCompact ? undefined : DETAILS_MAX_HEIGHT}
             style={styles.detailsSurface}
@@ -141,6 +152,11 @@ const styles = StyleSheet.create((theme) => ({
   details: {
     flexShrink: 1,
     gap: theme.spacing[2],
+  },
+  detailsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
   detailsLabel: {
     color: theme.colors.foregroundMuted,
