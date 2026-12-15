@@ -304,7 +304,7 @@ fn times(iso: &str) -> Option<(String, String)> {
 }
 
 /// One of the theme's accent hues per person, stable across reloads.
-fn person_hue(principal_id: &str) -> &'static str {
+pub(super) fn person_hue(principal_id: &str) -> &'static str {
     const HUES: [&str; 3] = ["var(--coral)", "var(--violet)", "var(--mint)"];
     let h = principal_id
         .bytes()
@@ -312,7 +312,7 @@ fn person_hue(principal_id: &str) -> &'static str {
     HUES[h as usize % HUES.len()]
 }
 
-fn initial(name: &str) -> String {
+pub(super) fn initial(name: &str) -> String {
     name.chars()
         .find(|c| c.is_alphanumeric())
         .map(|c| c.to_uppercase().collect())

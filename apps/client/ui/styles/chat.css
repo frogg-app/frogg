@@ -1582,50 +1582,25 @@
   padding: 10px 14px;
 }
 
-/* ---- Peer message (inline divider; no card) ---- */
-.tl-peer {
-  margin-top: 14px;
-}
-.tl-peer-rule {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.tl-peer-line {
-  flex: 1;
-  height: var(--bw);
-  background: var(--line);
-}
-.tl-peer-from {
-  max-width: 70%;
+/* ---- Peer message (another agent): a "theirs" bubble from the sender layout ---- */
+.tl-peer-name {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--cyan);
+  color: inherit;
   font: inherit;
-  font-size: calc(12px * var(--text-scale));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.tl-peer-from b {
-  font-weight: 600;
-}
-.tl-peer-from.link {
+.tl-peer-name.link {
   cursor: pointer;
 }
-.tl-peer-from.link:hover {
-  color: var(--cyan2);
+.tl-peer-name.link:hover {
+  text-decoration: underline;
 }
-.tl-peer-from:disabled {
-  cursor: default;
+.tl-peer-kind {
+  font-weight: 400;
+  color: var(--faint);
 }
 .tl-peer-body {
-  margin: 6px 0 0 18px;
-  color: var(--muted);
-  font-size: calc(13px * var(--text-scale));
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -1636,13 +1611,12 @@
   display: block;
 }
 .tl-peer-more {
-  margin-left: 18px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--faint);
   font: inherit;
-  font-size: calc(11.5px * var(--text-scale));
+  font-size: calc(12px * var(--text-scale));
   cursor: pointer;
 }
 .tl-peer-more:hover {

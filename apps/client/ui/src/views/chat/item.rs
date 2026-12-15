@@ -278,7 +278,9 @@ pub fn TimelineItem(
                 uid.zip(rows)
                     .is_some_and(|(uid, QueuedRows(q))| q.with(|q| q.contains(&uid)))
             });
-            match (use_context::<SenderCtx>(), uid) {
+            // Another agent's message keeps its own left-hand bubble, never the sender layout.
+            let peer = text.with_untracked(|t| parse_peer_message(t).is_some());
+            match (use_context::<SenderCtx>().filter(|_| !peer), uid) {
                 (Some(ctx), Some(uid)) => {
                     view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued /> }
                         .into_any()
@@ -434,7 +436,7 @@ fn UserMessage(
     let message_id = StoredValue::new(message_id);
     move || {
         if let Some(m) = peer.get() {
-            return view! { <PeerDivider msg=m /> }.into_any();
+            return view! { <PeerBubble msg=m /> }.into_any();
         }
         match relay.get() {
         Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
@@ -540,10 +542,10 @@ fn UserBubble(
 }
 
 /// Another agent talking to this one: sender chip (opens that session when it is known).
-/// A message from another agent as an inline divider: a centred "↳ message from {name}" row
-/// between thin rules (opens the sender's session), then the dimmed body clamped to two lines.
+/// A message from another agent: a left-hand bubble (the other side from the user's own) under
+/// its avatar and "{name} · agent" label (opens the sender's session), clamped to two lines.
 #[component]
-fn PeerDivider(msg: PeerMessage) -> impl IntoView {
+fn PeerBubble(msg: PeerMessage) -> impl IntoView {
     let app = crate::state::get();
     let want = msg.agent_id.clone();
     let sender = Memo::new(move |_| {
@@ -564,30 +566,35 @@ fn PeerDivider(msg: PeerMessage) -> impl IntoView {
         .clone()
         .or_else(|| msg.session.clone())
         .or_else(|| msg.agent_id.clone())
-        .unwrap_or_else(|| "another agent".to_owned());
+        .unwrap_or_else(|| "Another".to_owned());
+    let hue = super::sender::person_hue(msg.agent_id.as_deref().unwrap_or(&name));
     let expanded = RwSignal::new(false);
     let long = msg.body.lines().count() > 2 || msg.body.chars().count() > 160;
     view! {
-        <div class="tl-peer m-enter">
-            <div class="tl-peer-rule">
-                <span class="tl-peer-line"></span>
+        <div class="tl-msg theirs first last tl-peer m-enter" style=format!("--who:{hue}")>
+            <div class="tl-msg-name">
                 <button
-                    class="tl-peer-from"
+                    class="tl-peer-name"
                     class:link=move || sender.with(Option::is_some)
                     disabled=move || sender.with(Option::is_none)
                     title=move || sender.with(Option::is_some).then_some("Open its session")
                     on:click=open
                 >
-                    "↳ message from "<b>{name}</b>
+                    {name.clone()}
                 </button>
-                <span class="tl-peer-line"></span>
+                <span class="tl-peer-kind">" · agent"</span>
             </div>
-            <div class="tl-peer-body" class:open=move || expanded.get()>{msg.body.clone()}</div>
-            {long.then(|| view! {
-                <button class="tl-peer-more" on:click=move |_| expanded.update(|e| *e = !*e)>
-                    {move || if expanded.get() { "less" } else { "more" }}
-                </button>
-            })}
+            <div class="tl-msg-row">
+                <span class="tl-avatar" aria-hidden="true">{super::sender::initial(&name)}</span>
+                <div class="tl-user">
+                    <div class="tl-peer-body" class:open=move || expanded.get()>{msg.body.clone()}</div>
+                    {long.then(|| view! {
+                        <button class="tl-peer-more" on:click=move |_| expanded.update(|e| *e = !*e)>
+                            {move || if expanded.get() { "less" } else { "more" }}
+                        </button>
+                    })}
+                </div>
+            </div>
         </div>
     }
 }
