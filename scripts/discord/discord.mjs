@@ -1130,16 +1130,28 @@ async function dispatchPass(dry, sweep) {
     j.heads = [{ channel: state.ledger[rootId]?.threadId ?? rootId, id: m.id }];
   }
   for (const a of picked) threadJob(a.rootId).answers.push(a);
-  // A follow-up from the same author to a post whose agent hasn't opened a thread yet joins that agent.
+  // Every post is its own item, agent and thread. Only a text-less attachment (a screenshot sent just
+  // after its post) by the same author within two minutes joins that post, so unrelated posts sent close
+  // together never share a thread.
+  const at = (id) => Number(BigInt(id) >> 22n) + 1420070400000;
+  const attachmentOnly = (m) => !String(m.content ?? "").trim() && (m.attachments?.length ?? 0) > 0;
   const pending = Object.entries(state.ledger).filter(
     ([, v]) => v.open && v.agentId && !v.threadId,
   );
+  let last = null;
   for (const m of human) {
     if (replyToUser(m)) continue;
-    const prior = pending.findLast(([, v]) => v.authorId === m.author.id);
-    const j = prior
-      ? threadJob(prior[0])
-      : job(`post:${m.author.id}`, { roots: [], title: text(m) });
+    const near = (id) => at(m.id) - at(id) < 120_000;
+    const prior = attachmentOnly(m)
+      ? pending.findLast(([id, v]) => v.authorId === m.author.id && near(id))
+      : null;
+    const j =
+      attachmentOnly(m) && last?.author === m.author.id && near(last.id)
+        ? last.job
+        : prior
+          ? threadJob(prior[0])
+          : job(`post:${m.id}`, { roots: [], title: text(m) });
+    if (!attachmentOnly(m) || !last) last = { author: m.author.id, id: m.id, job: j };
     j.posts.push(m);
     j.heads = [{ channel: channelId, id: m.id }];
   }
