@@ -272,3 +272,40 @@
 .um-link:hover {
   color: var(--text);
 }
+
+/* Short of room, the meters give way first (as on the classic app): each gauge folds to its ring
+   with the window's initial inside, before the model and mode chips start to truncate. */
+.um-glyph {
+  display: none;
+}
+.composer-bar {
+  container: composer-bar / inline-size;
+}
+@container composer-bar (max-width: 720px) {
+  .um-composer .um-gauge {
+    position: relative;
+  }
+  .um-composer .um-ring {
+    width: 18px;
+    height: 18px;
+  }
+  .um-composer .um-glyph {
+    display: block;
+    position: absolute;
+    left: 0;
+    width: 18px;
+    text-align: center;
+    font-size: calc(8.5px * var(--text-scale));
+    color: var(--muted);
+  }
+  :root[data-meter="bars"] .um-composer .um-ring {
+    display: block;
+  }
+  .um-composer :is(.um-label, .um-pct, .um-cost, .um-bar) {
+    display: none !important;
+  }
+  .composer-bar .um-composer .um-btn {
+    gap: 4px;
+    padding: 0 4px;
+  }
+}

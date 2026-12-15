@@ -92,6 +92,7 @@ fn Gauge(
     tip: String,
 ) -> impl IntoView {
     let p = pct.map(|p| p.clamp(0.0, 100.0));
+    let glyph: String = label.chars().next().map(String::from).unwrap_or_default();
     let text = p
         .map(|p| format!("{}%", p.round()))
         .unwrap_or_else(|| "—".into());
@@ -101,6 +102,7 @@ fn Gauge(
                 <circle class="um-track" cx="8" cy="8" r="6.5" pathLength="100" />
                 <circle class="um-arc" cx="8" cy="8" r="6.5" pathLength="100" transform="rotate(-90 8 8)" />
             </svg>
+            <span class="um-glyph t-mono" aria-hidden="true">{glyph}</span>
             <span class="um-label t-mono">{label}</span>
             <span class="um-bar" aria-hidden="true"><i></i></span>
             <span class="um-pct t-mono">{text}</span>
