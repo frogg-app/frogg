@@ -1,7 +1,7 @@
 /** Long enough to ignore a pointer flying across the rail, too short to feel like a wait. */
-export const RAIL_OPEN_DELAY = 70;
+export const RAIL_OPEN_DELAY = 50;
 /** Forgives a brush past the edge without the rail lingering once the pointer has gone. */
-export const RAIL_CLOSE_DELAY = 100;
+export const RAIL_CLOSE_DELAY = 50;
 
 export interface RailHoverIntent {
   enter(): void;
