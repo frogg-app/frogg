@@ -96,15 +96,19 @@ export const useWorkspaceDraftSubmissionStore = create<WorkspaceDraftSubmissionS
       });
     },
     consumePending: (input) => {
-      const pending = get().pendingByDraftId[input.draftId];
+      // Keep the key a plain identifier. The web export's loose rest transform drops the read of a
+      // member-expression key (`{ [input.draftId]: _, ...rest }`), so nothing would be removed and
+      // every mounted copy of the draft tab would create its own agent.
+      const { draftId } = input;
+      const pending = get().pendingByDraftId[draftId];
       if (!matchesPendingSubmission(pending, input)) {
         return null;
       }
       set((state) => {
-        if (!matchesPendingSubmission(state.pendingByDraftId[input.draftId], input)) {
+        if (!matchesPendingSubmission(state.pendingByDraftId[draftId], input)) {
           return state;
         }
-        const { [input.draftId]: _removed, ...rest } = state.pendingByDraftId;
+        const { [draftId]: _removed, ...rest } = state.pendingByDraftId;
         return { pendingByDraftId: rest };
       });
       return pending;

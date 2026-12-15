@@ -2754,6 +2754,7 @@ export const ar: TranslationResources = {
     networkScan: {
       searching: "جارٍ البحث…",
       empty: "لم يتم العثور على خوادم.",
+      allAdded: "جميع الخوادم التي تم العثور عليها مضافة بالفعل.",
       cancelled: "تم إلغاء البحث.",
       failed: "تعذر البحث. حاول مرة أخرى.",
 

@@ -2810,6 +2810,7 @@ export const ru: TranslationResources = {
     networkScan: {
       searching: "Поиск…",
       empty: "Серверы не найдены.",
+      allAdded: "Все найденные серверы уже добавлены.",
       cancelled: "Поиск отменён.",
       failed: "Не удалось выполнить поиск. Повторите попытку.",
 

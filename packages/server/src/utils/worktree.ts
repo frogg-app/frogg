@@ -685,13 +685,26 @@ export async function runWorktreeSetupCommands(options: {
         }
       }
       throw new WorktreeSetupError(
-        `Worktree setup command failed: ${cmd}\n${result.stderr}`.trim(),
+        `Worktree setup command failed: ${cmd}\n${summarizeSetupStderr(result.stderr)}`.trim(),
         results,
       );
     }
   }
 
   return results;
+}
+
+const SETUP_ERROR_MAX_LINES = 40;
+
+/** The failure itself: package manager warnings can bury it under hundreds of lines. */
+export function summarizeSetupStderr(stderr: string): string {
+  const lines = stderr.split(/\r?\n/);
+  const relevant = lines.filter((line) => !/^\s*(?:npm|pnpm|yarn)?\s*warn(?:ing)?\b/i.test(line));
+  const kept = relevant.some((line) => line.trim()) ? relevant : lines;
+  while (kept.length > 0 && !kept[kept.length - 1].trim()) kept.pop();
+  return kept.length > SETUP_ERROR_MAX_LINES
+    ? ["…", ...kept.slice(-SETUP_ERROR_MAX_LINES)].join("\n")
+    : kept.join("\n");
 }
 
 async function resolveBranchNameForWorktreePath(worktreePath: string): Promise<string> {

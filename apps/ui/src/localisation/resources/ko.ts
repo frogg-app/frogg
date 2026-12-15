@@ -2776,6 +2776,7 @@ export const ko: TranslationResources = {
     networkScan: {
       searching: "검색 중…",
       empty: "서버를 찾을 수 없습니다.",
+      allAdded: "찾은 서버가 모두 이미 추가되어 있습니다.",
       cancelled: "검색이 취소되었습니다.",
       failed: "검색할 수 없습니다. 다시 시도하세요.",
 

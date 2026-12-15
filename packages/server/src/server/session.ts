@@ -1,3 +1,4 @@
+import { normalizeClientMessageId } from "./client-message-id.js";
 import { parseProviderAccountDefaultId } from "@frogg/protocol/provider-accounts";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../utils/path.js";
 import { createdAtFields, projectCreatedAtField } from "./workspace-created-at.js";
@@ -806,6 +807,7 @@ export class Session {
   private readonly workspaceMetadata: WorkspaceMetadataSession;
   private projectSyncEnabled = false;
   private readonly workspaceUpdateTails = new Map<string, Promise<void>>();
+  private readonly agentIdByCreateSubmission = new Map<string, Promise<string | null>>();
   private clientActivity: {
     deviceType: "web" | "mobile";
     focusedAgentId: string | null;
@@ -4169,9 +4171,43 @@ export class Session {
   }
 
   /**
-   * Handle create agent request
+   * Handle create agent request. A client message id names one submission, so a repeat of it
+   * answers with the agent the first request created instead of starting another.
    */
   private async handleCreateAgentRequest(msg: CreateAgentRequestMessage): Promise<void> {
+    const submissionId = normalizeClientMessageId(msg.clientMessageId);
+    if (!submissionId) {
+      await this.createAgentFromRequest(msg);
+      return;
+    }
+    const existingAgentId = await this.agentIdByCreateSubmission.get(submissionId);
+    const existing = existingAgentId ? this.agentManager.getAgent(existingAgentId) : null;
+    if (existing) {
+      this.sessionLogger.warn(
+        { agentId: existing.id, clientMessageId: submissionId },
+        "Ignored a repeated create agent request",
+      );
+      if (msg.requestId) {
+        this.emit({
+          type: "status",
+          payload: {
+            status: "agent_created",
+            agentId: existing.id,
+            requestId: msg.requestId,
+            agent: await this.buildAgentPayload(existing),
+          },
+        });
+      }
+      return;
+    }
+    const creation = this.createAgentFromRequest(msg);
+    this.agentIdByCreateSubmission.set(submissionId, creation);
+    // A failed create may be retried with the same id.
+    if (!(await creation)) this.agentIdByCreateSubmission.delete(submissionId);
+  }
+
+  /** Resolves to the new agent's id, or null when the create failed. */
+  private async createAgentFromRequest(msg: CreateAgentRequestMessage): Promise<string | null> {
     const {
       config,
       worktreeName,
@@ -4307,6 +4343,7 @@ export class Session {
         { agentId: snapshot.id, provider: snapshot.provider },
         `Created agent ${snapshot.id} (${snapshot.provider})`,
       );
+      return snapshot.id;
     } catch (error) {
       await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
         createdWorktree: createdWorktreeForCleanup,
@@ -4334,6 +4371,7 @@ export class Session {
           content: `Failed to create agent: ${wireError.message}`,
         },
       });
+      return null;
     }
   }
 
@@ -7574,6 +7612,7 @@ export class Session {
           }),
         startWorkspaceSetup: (workspaceId, operation) =>
           this.workspaceSetupRuntime.start(workspaceId, operation),
+        worktreeSetupStatus: this.workspaceSetupRuntime.status,
         emitWorkspaceUpdateForWorkspaceId: (workspaceId) =>
           this.emitWorkspaceUpdateForWorkspaceId(workspaceId),
         cacheWorkspaceSetupSnapshot: (workspaceId, snapshot) => {

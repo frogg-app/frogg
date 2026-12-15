@@ -1,3 +1,4 @@
+import type { WorktreeSetupRun } from "./worktree-setup-status.js";
 import { v4 as uuidv4 } from "uuid";
 import stripAnsi from "strip-ansi";
 import type { LocalCiRunStore } from "../services/ci/local-run-store.js";
@@ -43,6 +44,8 @@ export interface WorktreeBootstrapTerminalResult {
 }
 
 export interface RunAsyncWorktreeBootstrapOptions {
+  /** Closes the setup status agents wait on. */
+  setupRun?: WorktreeSetupRun | null;
   agentId: string;
   // Workspace the bootstrapped terminals belong to. Stamping it lets
   // workspaceId-scoped archive tear these terminals down.
@@ -653,6 +656,7 @@ export async function runAsyncWorktreeBootstrap(
         queueLiveRunningEmit();
       },
     });
+    options.setupRun?.finish("completed");
     await liveEmitQueue;
 
     const completed = await options.appendTimelineItem(
@@ -669,6 +673,7 @@ export async function runAsyncWorktreeBootstrap(
       return;
     }
   } catch (error) {
+    options.setupRun?.finish("failed");
     if (error instanceof WorktreeSetupError) {
       setupResults = error.results;
     }

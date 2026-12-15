@@ -2706,6 +2706,7 @@ export const zhCN: TranslationResources = {
     networkScan: {
       searching: "正在扫描…",
       empty: "未找到服务器。",
+      allAdded: "找到的服务器均已添加。",
       cancelled: "扫描已取消。",
       failed: "无法扫描，请重试。",
 

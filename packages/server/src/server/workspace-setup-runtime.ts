@@ -1,3 +1,5 @@
+import { WorktreeSetupStatusTracker } from "./worktree-setup-status.js";
+
 export type WorkspaceSetupOperation = (signal: AbortSignal) => Promise<void>;
 
 interface WorkspaceSetupRun {
@@ -6,6 +8,7 @@ interface WorkspaceSetupRun {
 }
 
 export class WorkspaceSetupRuntime {
+  readonly status = new WorktreeSetupStatusTracker();
   private readonly runs = new Map<string, WorkspaceSetupRun>();
 
   start(workspaceId: string, operation: WorkspaceSetupOperation): void {

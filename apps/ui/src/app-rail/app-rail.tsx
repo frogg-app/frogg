@@ -24,6 +24,7 @@ import {
   Pressable,
   Text,
   View,
+  type FocusEvent,
   type PressableStateCallbackType,
   type StyleProp,
   type ViewStyle,
@@ -34,6 +35,7 @@ import { isWeb } from "@/constants/platform";
 import { useAppSettings, useSettings } from "@/hooks/use-settings";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import type { WorkspacePanelTarget } from "@/keyboard/keyboard-action-dispatcher";
+import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { usePluginsEntryVisible } from "@/plugins/sidebar-entry";
 import { brand } from "@frogg/branding";
 import { BrandLogo } from "@/components/icons/brand-logo";
@@ -59,6 +61,7 @@ import {
   buildSettingsRoute,
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
+import { createRailHoverIntent } from "./hover-intent";
 import {
   isRailPanelTool,
   railGroups,
@@ -99,14 +102,6 @@ const PANEL_TARGETS: Record<RailPanelToolId, WorkspacePanelTarget> = {
   prs: "pull-request",
 };
 
-/** Hover-intent delay before the rail expands; leaving closes at once. */
-const OPEN_DELAY = 140;
-/** The rail's width transition plus a frame of slack. */
-const CLOSE_MS = 240;
-/** After a pick, how long the pointer rests on another item before the rail reopens. */
-const REOPEN_DWELL = 450;
-/** Grace before a pointer leaving the rail closes it, so a brush past the edge never flickers. */
-const CLOSE_DELAY = 160;
 export const RAIL_COLLAPSED_WIDTH = 58;
 const EXPANDED = 212;
 /** Clearance under macOS traffic lights when they sit over the rail. */
@@ -140,7 +135,7 @@ const labelBase = (theme: Theme) => ({
   fontFamily: theme.fontFamily.ui,
   color: theme.colors.foregroundMuted,
   opacity: 0,
-  ...web({ transition: "opacity 160ms ease-out", whiteSpace: "nowrap" }),
+  ...web({ transition: "opacity 70ms ease-out", whiteSpace: "nowrap", textOverflow: "clip" }),
 });
 
 const s = StyleSheet.create((theme) => ({
@@ -161,7 +156,11 @@ const s = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebar,
     borderRightWidth: 1,
     borderRightColor: theme.colors.border,
-    ...web({ transition: `width 200ms ${EASE}, box-shadow 200ms ease-out` }),
+    ...web({
+      transition: `width 130ms ${EASE}, box-shadow 130ms ease-out`,
+      // Widening lays out only the rail, never the page behind it.
+      contain: "layout style",
+    }),
   },
   railClearControls: { paddingTop: 12 + WINDOW_CONTROLS_CLEARANCE },
   railOpen: { width: EXPANDED },
@@ -193,7 +192,7 @@ const s = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     borderRadius: theme.borderRadius.lg,
-    ...web({ transition: "background-color 120ms ease-out" }),
+    ...web({ transition: "background-color 80ms ease-out" }),
   },
   riHover: { backgroundColor: theme.colors.surfaceSidebarHover },
   riFocus: {
@@ -212,7 +211,7 @@ const s = StyleSheet.create((theme) => ({
   labelActive: { color: theme.colors.foreground },
   labelOn: {
     opacity: 1,
-    ...web({ transition: "opacity 200ms ease-out 60ms" }),
+    ...web({ transition: "opacity 110ms ease-out" }),
   },
   pin: { marginTop: 4 },
   brand: {
@@ -270,8 +269,8 @@ function useShownRailGroups(): RailToolMeta[][] {
 
 /**
  * Frogg Next's left rail: a 58px icon column that widens on hover intent or keyboard focus,
- * floating over the content; pinned, it takes its full width in flow. After a pick it folds
- * away until the pointer leaves or rests on another item. Styled with the sidebar's tokens.
+ * floating over the content; pinned, it takes its full width in flow. Styled with the
+ * sidebar's tokens.
  */
 export const AppRail = memo(function AppRail() {
   const { t } = useTranslation();
@@ -356,7 +355,9 @@ export const AppRail = memo(function AppRail() {
           });
         if (onWorkspaceScreen && open()) return;
         // Off the workspace (or its screen not ready): go back to it, then open the panel.
-        router.navigate(buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId) as Href);
+        navigateToHostWorkspaceRoute(
+          buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId),
+        );
         setTimeout(open, 400);
         return;
       }
@@ -369,11 +370,14 @@ export const AppRail = memo(function AppRail() {
           return;
         case "sessions":
           // Back to the last active session; history only when there is none yet.
-          router.push(
-            (workspace
-              ? buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId)
-              : buildSessionsRoute()) as Href,
-          );
+          // Pop to the mounted workspace screen: pushing would stack a hidden copy on every visit.
+          if (workspace) {
+            navigateToHostWorkspaceRoute(
+              buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId),
+            );
+          } else {
+            router.push(buildSessionsRoute() as Href);
+          }
           return;
         case "search":
           router.push("/search" as Href);
@@ -410,55 +414,19 @@ export const AppRail = memo(function AppRail() {
     [dispatcher, hostId, onWorkspaceScreen, openAddProject, openCompanion, projectId, workspace],
   );
 
-  // Hover intent, fold-after-pick and keyboard focus, as Next's rail.
+  // Hover intent and keyboard focus. Unpinning folds the rail until the pointer comes back.
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const [suppressed, setSuppressed] = useState(false);
-  const picked = useRef<RailToolId | null>(null);
-  const inside = useRef(false);
-  // While the rail folds away, items slide under a still pointer; hover there is not intent.
-  const closingUntil = useRef(0);
-  const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dwellTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
-      if (closeTimer.current) clearTimeout(closeTimer.current);
-      if (openTimer.current) clearTimeout(openTimer.current);
       if (blurTimer.current) clearTimeout(blurTimer.current);
-      if (dwellTimer.current) clearTimeout(dwellTimer.current);
     },
     [],
   );
   const open = pinned || ((hover || focus) && !suppressed);
 
-  const onEnter = useCallback(() => {
-    if (closeTimer.current) {
-      // Back inside before the close fired: nothing changed.
-      clearTimeout(closeTimer.current);
-      closeTimer.current = null;
-      if (inside.current) return;
-    }
-    inside.current = true;
-    if (openTimer.current) clearTimeout(openTimer.current);
-    openTimer.current = setTimeout(
-      () => setHover(true),
-      Math.max(OPEN_DELAY, closingUntil.current - Date.now()),
-    );
-  }, []);
-  const onLeave = useCallback(() => {
-    if (openTimer.current) clearTimeout(openTimer.current);
-    if (closeTimer.current) clearTimeout(closeTimer.current);
-    closeTimer.current = setTimeout(() => {
-      closeTimer.current = null;
-      inside.current = false;
-      if (dwellTimer.current) clearTimeout(dwellTimer.current);
-      setHover(false);
-      setSuppressed(false);
-      picked.current = null;
-    }, CLOSE_DELAY);
-  }, []);
   // One hover region: the rail element itself, which grows with the open panel. Native
   // pointerenter/leave don't fire when the pointer crosses between items inside it.
   const railRef = useRef<View>(null);
@@ -466,33 +434,34 @@ export const AppRail = memo(function AppRail() {
     if (!isWeb) return undefined;
     const el = railRef.current as unknown as HTMLElement | null;
     if (!el?.addEventListener) return undefined;
+    const intent = createRailHoverIntent(setHover);
     const enter = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") onEnter();
+      if (event.pointerType === "touch") return;
+      setSuppressed(false);
+      intent.enter();
     };
     const leave = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") onLeave();
+      if (event.pointerType !== "touch") intent.leave();
+    };
+    // A busy page can swallow the enter; any move inside the rail makes up for it.
+    const move = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") intent.enter();
     };
     el.addEventListener("pointerenter", enter);
+    el.addEventListener("pointermove", move);
     el.addEventListener("pointerleave", leave);
     return () => {
+      intent.dispose();
       el.removeEventListener("pointerenter", enter);
+      el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerleave", leave);
     };
-  }, [onEnter, onLeave]);
-  const onItemHover = useCallback((id: RailToolId) => {
-    if (dwellTimer.current) clearTimeout(dwellTimer.current);
-    if (picked.current === null || picked.current === id) return;
-    // Sweeping across items on the way out is not intent; resting on one is.
-    const wait = Math.max(REOPEN_DWELL, closingUntil.current - Date.now());
-    dwellTimer.current = setTimeout(() => {
-      picked.current = null;
-      setSuppressed(false);
-    }, wait);
   }, []);
-  const onItemFocus = useCallback(() => {
+  const onItemFocus = useCallback((event: FocusEvent) => {
     if (blurTimer.current) clearTimeout(blurTimer.current);
-    // Mouse clicks focus too; only keyboard focus (pointer elsewhere) opens the rail.
-    if (inside.current) return;
+    // Clicks focus too, and the browser refocuses the last item when the window comes back;
+    // only keyboard focus opens the rail, or it would stay open with the pointer elsewhere.
+    if (isWeb && !(event.target as unknown as HTMLElement).matches(":focus-visible")) return;
     setSuppressed(false);
     setFocus(true);
   }, []);
@@ -511,10 +480,7 @@ export const AppRail = memo(function AppRail() {
   const togglePin = useCallback(() => {
     const next = !pinned;
     void updateSettings({ railPinned: next });
-    if (!next) {
-      closingUntil.current = Date.now() + CLOSE_MS;
-      setSuppressed(true);
-    }
+    if (!next) setSuppressed(true);
   }, [pinned, updateSettings]);
 
   const items = (g: number) =>
@@ -528,7 +494,6 @@ export const AppRail = memo(function AppRail() {
         kbd={focus}
         disabled={!isEnabled(tool.id)}
         onPick={onPick}
-        onHover={onItemHover}
         onFocus={onItemFocus}
         onBlur={onItemBlur}
       />
@@ -601,7 +566,6 @@ const RailItem = memo(function RailItem({
   kbd,
   disabled,
   onPick,
-  onHover,
   onFocus,
   onBlur,
 }: {
@@ -612,13 +576,11 @@ const RailItem = memo(function RailItem({
   kbd: boolean;
   disabled: boolean;
   onPick: (id: RailToolId) => void;
-  onHover: (id: RailToolId) => void;
-  onFocus: () => void;
+  onFocus: (event: FocusEvent) => void;
   onBlur: () => void;
 }) {
   const Icon = ICONS[id];
   const onPress = useCallback(() => onPick(id), [id, onPick]);
-  const onHoverIn = useCallback(() => onHover(id), [id, onHover]);
   const a11y = useMemo(() => ({ selected: on, disabled }), [disabled, on]);
   const testID = RAIL_TEST_IDS[id] ?? `app-rail-${id}`;
   const renderItem = ({
@@ -647,7 +609,6 @@ const RailItem = memo(function RailItem({
     <View style={s.itemWrap}>
       <Pressable
         onPress={onPress}
-        onHoverIn={onHoverIn}
         onFocus={onFocus}
         onBlur={onBlur}
         disabled={disabled}

@@ -1033,10 +1033,29 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
     await session.handleMessage({
       type: "create_agent_request",
       requestId: "req-create-child",
+      clientMessageId: "msg-create-child",
+      config: { provider: "codex", cwd: child },
+      attachments: [],
+    });
+    // Several mounted copies of one draft can send the same submission.
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-create-child-repeat",
+      clientMessageId: "msg-create-child",
       config: { provider: "codex", cwd: child },
       attachments: [],
     });
 
+    expect(agentManager.listAgents()).toHaveLength(1);
+    expect(
+      emitted.filter((message) => message.type === "status").map((message) => message.payload),
+    ).toContainEqual(
+      expect.objectContaining({
+        status: "agent_created",
+        requestId: "req-create-child-repeat",
+        agentId: agentManager.listAgents()[0]!.id,
+      }),
+    );
     const [createdAgent] = agentManager.listAgents();
     expect(createdAgent?.cwd).toBe(child);
     const createdWorkspace = await workspaceRegistry.get(createdAgent!.workspaceId!);

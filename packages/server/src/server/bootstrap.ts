@@ -1572,6 +1572,7 @@ export async function createFroggDaemon(
     builtInSystemPrompt: buildAgentCliPrompt(brand, {
       cliPathKnown: Boolean(brandEnv(brand, process.env, "CLI")),
     }),
+    resolveWorkspaceSystemPrompt: (cwd) => workspaceSetupRuntime.status.promptFor(cwd),
     onWorkspaceFilesMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceFilesMayHaveChanged(cwd);
     },
@@ -1902,6 +1903,7 @@ export async function createFroggDaemon(
         cacheWorkspaceSetupSnapshot: () => {},
         startWorkspaceSetup: (workspaceId, operation) =>
           workspaceSetupRuntime.start(workspaceId, operation),
+        worktreeSetupStatus: workspaceSetupRuntime.status,
         emit: emitExternalSessionMessage,
         sessionLogger: logger,
         terminalManager,

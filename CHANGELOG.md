@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Agents no longer race worktree setup.** An agent that starts while a new worktree's setup
+  commands are running is told so, and waits for them before installing, building or testing.
+  Before, its own `npm install` could break the one setup was running. A failed setup command
+  now shows the error itself, without the package manager warnings ahead of it.
+
 - **Add project: Local directory.** Add project offers Local directory, Clone repository and
   Import. Local directory and the clone destination share one file-manager style browser: Up,
   clickable breadcrumbs (Ctrl+L to type a path), search, a sidebar of places and existing

@@ -8,7 +8,13 @@ import { en } from "@/localisation/resources/en";
 import { NetworkServersList } from "./network-servers-list";
 import type { DiscoveredServer } from "@/network-scan/types";
 
-const mocks = vi.hoisted(() => ({ hints: vi.fn(), probe: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  hints: vi.fn(),
+  probe: vi.fn(),
+  connect: vi.fn(),
+  openAddHostFlow: vi.fn(),
+  hosts: [] as Array<{ serverId: string; connections: unknown[] }>,
+}));
 vi.mock("@/network-scan/local-addresses", () => ({
   readLocalNetworkHints: mocks.hints,
   readShellProbe: () => undefined,
@@ -33,12 +39,14 @@ vi.mock("@/network-scan/subnets", () => ({
   subnetOf: () => "10.0.0",
   parseIpv4: (ip: string) => ip.split(".").map(Number),
 }));
-vi.mock("./add-host-connection-errors", () => ({
-  formatConnectionFailureMessage: vi.fn(),
+vi.mock("@/utils/test-daemon-connection", () => ({
+  DaemonConnectionTestError: class extends Error {},
 }));
+vi.mock("@/hosts/add-host-flow", () => ({ openAddHostFlow: mocks.openAddHostFlow }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHosts: () => [],
-  useHostMutations: () => ({ probeAndUpsertDirectConnection: vi.fn() }),
+  useHosts: () => mocks.hosts,
+  useHostRuntimeConnectionStatuses: (ids: string[]) => new Map(ids.map((id) => [id, "online"])),
+  useHostMutations: () => ({ probeAndUpsertDirectConnection: mocks.connect }),
 }));
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: { create: () => ({}) },
@@ -85,6 +93,9 @@ afterEach(cleanup);
 beforeEach(() => {
   mocks.hints.mockReset().mockResolvedValue({ localAddresses: ["10.0.0.3/24"] });
   mocks.probe.mockReset();
+  mocks.connect.mockReset();
+  mocks.openAddHostFlow.mockReset();
+  mocks.hosts = [];
 });
 
 describe("NetworkServersList", () => {
@@ -132,5 +143,25 @@ describe("NetworkServersList", () => {
     await waitFor(() => expect(screen.getByText("No servers found.")).toBeTruthy());
     expect(screen.queryByText("Unable to scan. Try again.")).toBeNull();
     expect(container.querySelector('[data-testid="network-scan-diagnostics"]')).toBeNull();
+  });
+
+  it("leaves out a server that is already in the host list", async () => {
+    mocks.hosts = [{ serverId: "srv", connections: [] }];
+    mocks.probe.mockResolvedValueOnce(found).mockResolvedValue(null);
+    renderList();
+    await screen.findByText("Every server found is already added.");
+    expect(screen.queryByText("dev")).toBeNull();
+  });
+
+  it("offers the pairing link when the server wants a credential", async () => {
+    mocks.probe.mockResolvedValueOnce(found).mockResolvedValue(null);
+    mocks.connect.mockRejectedValue(new Error("Password required"));
+    const { container } = renderList();
+    await screen.findByText("dev");
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pairing link" }));
+    expect(mocks.openAddHostFlow).toHaveBeenCalledWith("pair-link");
+    expect(container.textContent).toContain("Needs pairing");
+    expect(container.textContent).not.toContain("Password required");
   });
 });

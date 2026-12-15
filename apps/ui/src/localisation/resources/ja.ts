@@ -2808,6 +2808,7 @@ export const ja: TranslationResources = {
     networkScan: {
       searching: "検索中…",
       empty: "サーバーが見つかりません。",
+      allAdded: "見つかったサーバーはすべて追加済みです。",
       cancelled: "検索をキャンセルしました。",
       failed: "検索できません。再試行してください。",
 
