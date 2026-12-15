@@ -10,8 +10,8 @@ pub use image::{
     MAX_IMAGE_BYTES,
 };
 pub use parse::{
-    base64, column_widths, data_url, linkify, parse, plain_text, resolve_image, safe_href, Align,
-    Block, ImageSource, Inline, Item, Node,
+    app_href, base64, column_widths, data_url, linkify, parse, plain_text, resolve_image,
+    safe_href, Align, Block, ImageSource, Inline, Item, Node,
 };
 
 use crate::code::CodeFence;
@@ -21,6 +21,7 @@ use leptos::prelude::*;
 struct Ctx {
     on_link: Option<Callback<String>>,
     image_src: Option<Callback<String, Option<String>>>,
+    text_view: Option<Callback<String, AnyView>>,
 }
 
 /// Rendered markdown.
@@ -34,8 +35,15 @@ pub fn Markdown(
     #[prop(into)] text: Signal<String>,
     #[prop(optional, into)] on_link: Option<Callback<String>>,
     #[prop(optional, into)] image_src: Option<Callback<String, Option<String>>>,
+    /// Renders plain text runs (not code) itself, e.g. to turn references into chips.
+    #[prop(optional, into)]
+    text_view: Option<Callback<String, AnyView>>,
 ) -> impl IntoView {
-    let ctx = Ctx { on_link, image_src };
+    let ctx = Ctx {
+        on_link,
+        image_src,
+        text_view,
+    };
     let blocks = Memo::new(move |_| text.with(|t| parse(t)));
     view! {
         <div class="fr-md">
@@ -161,13 +169,19 @@ fn inlines_view(inlines: &[Inline], ctx: Ctx) -> AnyView {
 
 fn inline_view(inline: &Inline, ctx: Ctx) -> AnyView {
     match inline {
-        Inline::Text(t) => t.clone().into_any(),
+        Inline::Text(t) => match ctx.text_view {
+            Some(f) => f.run(t.clone()),
+            None => t.clone().into_any(),
+        },
         Inline::Code(t) => view! { <code>{t.clone()}</code> }.into_any(),
         Inline::Strong(c) => view! { <strong>{inlines_view(c, ctx)}</strong> }.into_any(),
         Inline::Em(c) => view! { <em>{inlines_view(c, ctx)}</em> }.into_any(),
         Inline::Strike(c) => view! { <del>{inlines_view(c, ctx)}</del> }.into_any(),
         Inline::Break => view! { <br /> }.into_any(),
-        Inline::Link { href, children } => match safe_href(href) {
+        Inline::Link { href, children } => match safe_href(href).or_else(|| {
+            // App links (`frogg://…`) only when the host handles links itself.
+            ctx.on_link.and(app_href(href))
+        }) {
             None => inlines_view(children, ctx),
             Some(href) => {
                 let target = href.to_string();

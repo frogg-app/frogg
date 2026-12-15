@@ -114,6 +114,9 @@ fn hrefs_and_images() {
     assert_eq!(safe_href("https://a"), Some("https://a"));
     assert_eq!(safe_href("javascript:alert(1)"), None);
     assert_eq!(safe_href("/etc/passwd"), None);
+    assert_eq!(safe_href("frogg://h/s/agent/a"), None);
+    assert_eq!(app_href("frogg://h/s/agent/a"), Some("frogg://h/s/agent/a"));
+    assert_eq!(app_href("javascript:x"), None);
     assert_eq!(
         resolve_image("https://x/y.png", None),
         Some(ImageSource::Uri("https://x/y.png".into()))

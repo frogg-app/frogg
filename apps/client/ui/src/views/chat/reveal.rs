@@ -460,7 +460,7 @@ pub fn RevealReply(
             class:idle=move || caret() && idle.get()
             node_ref=body
         >
-            <Markdown text=shown on_link=on_link />
+            <Markdown text=shown on_link=on_link text_view=super::mentions::markdown_text() />
         </div>
     }
 }

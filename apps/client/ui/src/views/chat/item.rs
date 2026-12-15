@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 
+use super::mentions::{markdown_text, AgentText};
 use super::queued::QueuedRows;
 use super::relay::{
     parse_peer_message, parse_relay, resolve_sender, split_images, PeerMessage, Piece, Relay,
@@ -21,6 +22,16 @@ use frogg_render::markdown::HostImage;
 /// choice, pull/merge request links follow "Pull requests open in", the rest open outside.
 pub fn on_link() -> Callback<String> {
     Callback::new(|href: String| match classify_link(&href) {
+        _ if crate::shell::agent_link::parse(&href).is_some() => {
+            if let Some(t) = crate::shell::agent_link::parse(&href) {
+                let known = super::mentions::known_sessions_untracked();
+                let target = match known.into_iter().find(|k| k.id == t.agent_id) {
+                    Some(k) => super::mentions::Target::Local(k),
+                    None => super::mentions::Target::Link(t),
+                };
+                super::mentions::open(&target);
+            }
+        }
         Link::Service(port) => {
             crate::views::panels::hosts::service_url::open_service_url(&href, None, port)
         }
@@ -486,7 +497,7 @@ fn UserBubble(
                         Piece::Text(t) => {
                             let t = if wide { t.trim().to_owned() } else { t };
                             (!t.trim().is_empty())
-                                .then(|| view! { <span class="tl-user-t">{t}</span> })
+                                .then(|| view! { <span class="tl-user-t"><AgentText text=t /></span> })
                                 .into_any()
                         }
                         // Host paths load through the chat's image root, as in replies.
@@ -587,7 +598,7 @@ fn PeerBubble(msg: PeerMessage) -> impl IntoView {
             <div class="tl-msg-row">
                 <span class="tl-avatar" aria-hidden="true">{super::sender::initial(&name)}</span>
                 <div class="tl-user">
-                    <div class="tl-peer-body" class:open=move || expanded.get()>{msg.body.clone()}</div>
+                    <div class="tl-peer-body" class:open=move || expanded.get()><AgentText text=msg.body.clone() /></div>
                     {long.then(|| view! {
                         <button class="tl-peer-more" on:click=move |_| expanded.update(|e| *e = !*e)>
                             {move || if expanded.get() { "less" } else { "more" }}
@@ -630,7 +641,7 @@ fn RelayMessage(relay: Relay) -> impl IntoView {
                 {move || sender.with(Option::is_some).then(|| view! { <Icon ico=Ico::ArrowUpRight size=13.0 class="tl-relay-go" /> })}
             </button>
             <div class="tl-relay-body">
-                <Markdown text=relay.body.clone() on_link=on_link() />
+                <Markdown text=relay.body.clone() on_link=on_link() text_view=markdown_text() />
             </div>
         </div>
     }

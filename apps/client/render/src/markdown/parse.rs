@@ -426,6 +426,13 @@ pub fn safe_href(href: &str) -> Option<&str> {
     (l.starts_with("http:") || l.starts_with("https:") || l.starts_with("mailto:")).then_some(href)
 }
 
+/// A Frogg session link (`frogg://h/…`, `frogg-next://h/…`): followed only through a host's
+/// `on_link`, never by the browser.
+pub fn app_href(href: &str) -> Option<&str> {
+    let l = href.trim_start().to_ascii_lowercase();
+    (l.starts_with("frogg://") || l.starts_with("frogg-next://")).then_some(href)
+}
+
 /// Where an image lives (port of ui-next's `resolveImage`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImageSource {
