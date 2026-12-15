@@ -1256,7 +1256,7 @@ fn ProjectAvatar(name: String, small: bool) -> impl IntoView {
 }
 
 /// A project group's header: a chamfered letter avatar in the project's hue, then its name.
-/// Clicking the header collapses/expands its sessions; + offers the project's own actions.
+/// Clicking the header collapses/expands its sessions; + starts a session in it, ... opens its actions.
 #[component]
 fn ProjectHead(
     name: String,
@@ -1283,12 +1283,26 @@ fn ProjectHead(
             <span class="t-display proj-name">{name}</span>
             {has_id.then(|| view! {
                 <button
-                    class="icon-btn proj-add"
-                    aria-label=move || crate::i18n::t("proj.actions")
-                    title=move || crate::i18n::t("proj.actions")
-                    on:click=move |ev| { ev.stop_propagation(); at.set(Some(menus::below(&ev, true, 240.0))) }
+                    class="icon-btn proj-add proj-new"
+                    aria-label=move || crate::i18n::t("proj.new_session")
+                    title=move || crate::i18n::t("proj.new_session")
+                    on:click=move |ev| {
+                        ev.stop_propagation();
+                        if let Some(p) = pid.get_value().and_then(|id| projects::project(&id)) {
+                            project_home::run(project_home::Act::NewSession, &p);
+                        }
+                    }
                 >
                     <Icon ico=Ico::Plus size=14.0 />
+                </button>
+                <button
+                    class="icon-btn proj-add proj-more"
+                    aria-label=move || crate::i18n::t("proj.actions")
+                    title=move || crate::i18n::t("proj.actions")
+                    aria-haspopup="menu"
+                    on:click=move |ev| { ev.stop_propagation(); at.set(Some(menus::below(&ev, true, 240.0))) }
+                >
+                    <Icon ico=Ico::MoreHorizontal size=14.0 />
                 </button>
                 <menus::PopMenu at=at entries=entries width=240.0 />
             })}
