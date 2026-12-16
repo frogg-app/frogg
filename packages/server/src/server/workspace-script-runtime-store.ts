@@ -1,3 +1,5 @@
+import type { FrontWorkspaceScripts } from "./front-workspace-scripts.js";
+
 export interface ScriptRuntimeEntry {
   workspaceId: string;
   scriptName: string;
@@ -13,6 +15,12 @@ interface RuntimeEntryKey {
 }
 
 export class WorkspaceScriptRuntimeStore {
+  /**
+   * Set when the Rust front owns workspace scripts (`FROGG_RS_NATIVE_WORKSPACES`): this store
+   * then stays empty, and every script operation goes to the front.
+   */
+  front: FrontWorkspaceScripts | null = null;
+
   private readonly entries = new Map<string, ScriptRuntimeEntry>();
   private readonly scriptsByWorkspace = new Map<string, Set<string>>();
 
@@ -66,6 +74,8 @@ export class WorkspaceScriptRuntimeStore {
   }
 
   removeForWorkspace(workspaceId: string): void {
+    // Archive teardown: the front stops the workspace's scripts and frees its ports.
+    this.front?.notify({ op: "stop-workspace", workspaceId });
     for (const entry of this.listForWorkspace(workspaceId)) {
       this.entries.delete(this.toEntryKey(entry));
     }

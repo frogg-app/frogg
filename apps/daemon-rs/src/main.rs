@@ -249,6 +249,24 @@ async fn main() -> anyhow::Result<()> {
             let registry = Arc::new(workspaces::registry::Registry::new(home, node));
             workspaces::registry::install(registry.clone());
             workspaces::registry::spawn(registry);
+            // Scripts run in this front's terminals; it owns their state and routes.
+            if let Some(terminals) = state.terminal_registry.clone() {
+                let node =
+                    channel
+                        .as_ref()
+                        .map(|(secret, upstream)| workspaces::registry::NodeLink {
+                            secret: secret.clone(),
+                            upstream: upstream.clone(),
+                            proxy: http_proxy::HttpProxy::new(),
+                        });
+                let scripts = Arc::new(scripts::service::Scripts::new(
+                    terminals,
+                    node,
+                    Some(config.listen.port()),
+                ));
+                scripts::service::install(scripts.clone());
+                scripts::service::spawn(scripts);
+            }
         }
     }
 
@@ -1185,6 +1203,13 @@ async fn enforce_host_allowlist(
         &state.hostnames,
         state.allow_pairing_hostname,
     );
+    // Native scripts own the service routes: a service host is proxied (or refused) here.
+    if let Some(scripts) = scripts::service::global() {
+        let class = scripts.classify(host.as_deref());
+        if class != scripts::routes::HostClass::Daemon {
+            return serve_service_host(&state, peer, request, class).await;
+        }
+    }
     // Workspace services are `<label>.localhost` (and any public base host) on this port,
     // routed by Host inside Node. Those, and hosts the front would refuse, are Node's to
     // decide when it is up: it applies the same allowlist and owns the service routes.
@@ -1208,6 +1233,37 @@ async fn enforce_host_allowlist(
             .into_response();
     }
     next.run(request).await
+}
+
+/// `createScriptProxyMiddleware`: loopback callers and daemon credentials (any role) reach a
+/// workspace service; everyone else gets 401 before learning whether the host is live.
+async fn serve_service_host(
+    state: &AppState,
+    peer: SocketAddr,
+    request: axum::extract::Request,
+    class: scripts::routes::HostClass,
+) -> Response {
+    let client = state.client(peer, request.headers());
+    let locality = client.locality();
+    if locality != netclass::Locality::Loopback {
+        let token = auth::extract_http_bearer_token(header(request.headers(), "authorization"));
+        let decision = state.auth.current().authorize_throttled(
+            &state.auth_limiter,
+            &client.ip,
+            locality,
+            token.as_deref(),
+        );
+        if !matches!(decision, auth::Decision::Ok(_)) {
+            tracing::warn!(%peer, "Rejected service proxy request without valid daemon credentials");
+            return scripts::proxy::unauthorized();
+        }
+    }
+    match class {
+        scripts::routes::HostClass::Registered { port, .. } => {
+            scripts::proxy::forward(request, port, &client.ip, "http").await
+        }
+        _ => scripts::proxy::not_found(),
+    }
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

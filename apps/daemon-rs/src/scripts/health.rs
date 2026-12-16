@@ -54,6 +54,7 @@ impl Default for HealthTracker {
 }
 
 impl HealthTracker {
+    #[allow(dead_code)]
     pub fn with(grace: Duration, failures_before_unhealthy: u32) -> Self {
         Self {
             grace,

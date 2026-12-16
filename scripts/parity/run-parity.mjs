@@ -151,6 +151,7 @@ export const FLAG_SUITES = {
     "src/server/daemon-e2e/checkout-diff-subscription.e2e.test.ts",
     "src/server/daemon-e2e/checkout-pr-merge.e2e.test.ts",
     "src/server/daemon-e2e/checkout-ship.e2e.test.ts",
+    "src/server/daemon-e2e/workspace-scripts.e2e.test.ts",
     "src/server/workspace-archive-record-scoped.e2e.test.ts",
     "src/server/workspace-create-errors.e2e.test.ts",
     "src/server/workspace-create-worktree-source.e2e.test.ts",

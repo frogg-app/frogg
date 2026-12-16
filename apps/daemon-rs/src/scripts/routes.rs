@@ -117,7 +117,7 @@ pub fn public_hostname(id: &ServiceIdentity, public_base_url: &str) -> Option<St
     Some(format!("{}.{host}", service_label(id)))
 }
 
-fn public_url(hostname: &str, public_base_url: &str) -> Option<String> {
+pub fn public_url(hostname: &str, public_base_url: &str) -> Option<String> {
     let (scheme, _, port) = parse_base(public_base_url)?;
     let port = port.map(|p| format!(":{p}")).unwrap_or_default();
     Some(format!("{scheme}://{hostname}{port}"))

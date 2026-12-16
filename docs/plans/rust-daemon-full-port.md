@@ -223,16 +223,30 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     create, PR status, merge, auto-merge refusal and check details via `tea`; GitHub
     Enterprise and ssh aliases of github.com (every `gh` call carries `GH_HOST` for a GHES
     host); no-remote search/timeline replies; non-GitHub CI listing and job-log refusals.
-- **Scripts status:** the script/service logic is ported but not wired
-  (`apps/daemon-rs/src/scripts/`): port allocator and plan registry, service hostnames and
-  route table, runtime store, health tracking and the managed helper process registry.
-  Node stays the single owner of script lifecycle, because scripts run in terminals clients
-  attach to by id (the terminal registry is still Node's), Node-only paths start them
-  (worktree bootstrap, agent MCP tools, branch-change re-routing) and Node's workspace
-  descriptors embed their state. The script RPCs move together with the terminal registry
-  and workspace descriptors. The TS runtime store is in-memory, so there is no file format
-  to share. The front already forwards `*.localhost` and public service hosts to Node with
-  `Host` intact, upgrades included. Managed helper processes belong to providers (phase 4).
+- **Scripts status:** native under `FROGG_RS_NATIVE_WORKSPACES` with native terminals
+  (`apps/daemon-rs/src/scripts/`; parity suite `workspace-scripts.e2e.test.ts`). The front is
+  the single owner of script state: scripts run in its terminal registry (clients attach by id),
+  and it keeps the runtime store, port plans, proxy route table and health (`service.rs`).
+  - Native: `workspace.script.list/start/stop`, `start_workspace_script_request` (`rpc.rs`); the
+    native agent MCP tools `list/start/stop_workspace_script`; the service proxy for
+    `*.localhost` and public service hosts (`proxy.rs`: loopback or any daemon credential, 401
+    otherwise, 404 for a service-shaped host with no route, upgrades spliced); TCP health probes
+    every 3s; plain scripts are marked stopped from an OSC 633;D the front appends to the command
+    (the Rust terminals have no shell integration), services when their terminal exits.
+  - Node keeps no script state (`front-workspace-scripts.ts`). The front pushes each workspace's
+    payload to `/internal/front/script-status`; Node caches it for the workspace descriptors it
+    still builds (laid over its config-only projection) and broadcasts `script_status_update`.
+    Node-side callers queue operations the front long-polls at `/internal/front/scripts-ops`:
+    Node's agent MCP tools (when `FROGG_RS_NATIVE_MCP` is off), branch changes Node's git
+    observer detects (the front re-routes), and archive teardown (stop the workspace's scripts,
+    free its ports). The front reads the advertised port, public base URL, bind host and global
+    service ports from `/internal/front/scripts-config`.
+  - Rust API for worktree bootstrap: `scripts::service::global()` then
+    `Scripts::launch(workspace_id, script_name)` (terminal id), `Scripts::stop_workspace`, and
+    `Scripts::publish(workspace_id)` after a batch.
+  - Still Node: bootstrap's auto-started scripts while worktree create/bootstrap is Node's (they
+    go through Node's local runtime, not the front). Managed helper processes belong to
+    providers (phase 4).
 
 ### Phase 4: agent lifecycle and providers (XL)
 

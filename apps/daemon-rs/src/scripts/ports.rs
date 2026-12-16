@@ -238,6 +238,7 @@ impl PortPlans {
         release_locked(&mut *self.state.lock().await, workspace_id);
     }
 
+    #[allow(dead_code)]
     pub async fn plan(&self, workspace_id: &str) -> Option<HashMap<String, u16>> {
         self.state.lock().await.plans.get(workspace_id).cloned()
     }

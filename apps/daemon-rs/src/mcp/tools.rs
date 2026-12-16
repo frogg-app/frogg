@@ -171,10 +171,37 @@ pub async fn call(
         "get_agent_status" | "cancel_agent" | "archive_agent" | "set_agent_mode" => {
             agent_tool(services, name, &Args(args)).await?
         }
+        "list_workspace_scripts" | "start_workspace_script" | "stop_workspace_script" => {
+            script_tool(name, &Args(args)).await?
+        }
         _ => return None,
     };
     tracing::debug!(tool = name, "agent MCP tool served natively");
     Some(to_result(outcome))
+}
+
+/// The workspace script tools, when scripts are native (`scripts::service`).
+async fn script_tool(name: &str, args: &Args<'_>) -> Option<Outcome> {
+    let scripts = crate::scripts::service::global()?;
+    let workspace_id = args.required_string("workspaceId")?;
+    if name == "list_workspace_scripts" {
+        return Some(match scripts.payloads_for(workspace_id).await {
+            Ok(list) => Outcome::Ok(json!({ "scripts": list })),
+            Err(e) => Outcome::Err(e),
+        });
+    }
+    let script_name = args
+        .required_string("scriptName")
+        .filter(|s| !s.is_empty())?;
+    let result = if name == "start_workspace_script" {
+        scripts.start(workspace_id, script_name).await
+    } else {
+        scripts.stop(workspace_id, script_name).await
+    };
+    Some(match result {
+        Ok(script) => Outcome::Ok(json!({ "script": script })),
+        Err(e) => Outcome::Err(e),
+    })
 }
 
 /// `resolveScopedCwd`. None: a path form this module does not resolve.

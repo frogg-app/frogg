@@ -275,6 +275,15 @@ impl Registry {
 
     /// `createTerminal`: spawns the PTY and watches for its exit and titles.
     pub fn create(self: &Arc<Self>, spec: Create<'_>) -> anyhow::Result<Info> {
+        self.create_with_env(spec, &[])
+    }
+
+    /// [`Registry::create`] with extra environment on top (a workspace service's ports).
+    pub fn create_with_env(
+        self: &Arc<Self>,
+        spec: Create<'_>,
+        extra_env: &[(String, String)],
+    ) -> anyhow::Result<Info> {
         if !spec.cwd.starts_with('/') && !is_windows_absolute(spec.cwd) {
             anyhow::bail!("cwd must be absolute path");
         }
@@ -284,6 +293,7 @@ impl Registry {
             "FROGG_WORKSPACE_ID".to_string(),
             spec.workspace_id.to_string(),
         ));
+        env.extend(extra_env.iter().cloned());
         let session = PtySession::spawn(Spawn {
             command: &spec.launch.command,
             args: &spec.launch.args,

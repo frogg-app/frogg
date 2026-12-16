@@ -149,6 +149,7 @@ pub fn claims(message: &Value) -> bool {
         || worktrees::claims(message)
         || forge::claims(message)
         || metadata::claims(message)
+        || crate::scripts::rpc::claims(message)
 }
 
 /// Answers a claimed message. None means no reply (unsubscribe has none).
@@ -184,6 +185,9 @@ pub async fn handle(message: &Value, (diffs, push, generator): HandleCtx) -> Opt
     }
     if forge::claims(message) {
         return forge::handle(message, &git::Ctx::load(), &forge::gh_bin()).await;
+    }
+    if crate::scripts::rpc::claims(message) {
+        return crate::scripts::rpc::handle(message).await;
     }
     None
 }

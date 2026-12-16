@@ -26,6 +26,7 @@ import {
 } from "../../script-status-projection.js";
 import { deriveProjectServiceSlug, deriveProjectSlug } from "../../workspace-git-metadata.js";
 import type { FroggServicePortAllocation } from "@frogg/protocol/frogg-config-schema";
+import { mergeFrontScriptPayloads } from "../../front-workspace-scripts.js";
 
 type WorkspaceScriptsPayload = WorkspaceDescriptorPayload["scripts"];
 
@@ -113,7 +114,7 @@ export function createWorkspaceScriptsService(deps: {
     if (!serviceProxy || !scriptRuntimeStore) {
       return [];
     }
-    return buildWorkspaceScriptPayloads({
+    const local = buildWorkspaceScriptPayloads({
       workspaceId: workspace.workspaceId,
       workspaceDirectory: workspace.cwd,
       froggConfig: readFroggConfigForProjection(workspace.cwd, logger),
@@ -124,6 +125,8 @@ export function createWorkspaceScriptsService(deps: {
       gitMetadata: resolveGitMetadata(workspace, project),
       resolveHealth: resolveScriptHealth ?? undefined,
     });
+    const front = scriptRuntimeStore.front;
+    return front ? mergeFrontScriptPayloads(local, front.cached(workspace.workspaceId)) : local;
   }
 
   async function emitStatusUpdate(workspaceId: string, _workspaceDirectory: string): Promise<void> {
@@ -160,6 +163,15 @@ export function createWorkspaceScriptsService(deps: {
   }
 
   async function list(workspaceId: string): Promise<WorkspaceScriptPayload[]> {
+    const front = scriptRuntimeStore?.front;
+    if (front) {
+      return (
+        await front.call<{ scripts: WorkspaceScriptPayload[] }>({
+          op: "list",
+          workspaceId,
+        })
+      ).scripts;
+    }
     requireAvailable();
     const workspace = await getWorkspace(workspaceId);
     const project = await projectRegistry.get(workspace.projectId);
@@ -167,6 +179,15 @@ export function createWorkspaceScriptsService(deps: {
   }
 
   async function launchProcess(input: { workspaceId: string; scriptName: string }) {
+    const front = scriptRuntimeStore?.front;
+    if (front) {
+      const result = await front.call<{ terminalId: string | null }>({
+        op: "start",
+        ...input,
+      });
+      const workspace = await getWorkspace(input.workspaceId);
+      return { workspace, project: null, terminalId: result.terminalId ?? "" };
+    }
     const available = requireAvailable();
     const workspace = await getWorkspace(input.workspaceId);
     const project = await projectRegistry.get(workspace.projectId);
@@ -196,6 +217,15 @@ export function createWorkspaceScriptsService(deps: {
     workspaceId: string;
     scriptName: string;
   }): Promise<WorkspaceScriptPayload> {
+    const front = scriptRuntimeStore?.front;
+    if (front) {
+      return (
+        await front.call<{ script: WorkspaceScriptPayload }>({
+          op: "start",
+          ...input,
+        })
+      ).script;
+    }
     const { workspace, project } = await launchProcess(input);
     const script = buildSnapshot(workspace, project).find(
       (entry) => entry.scriptName === input.scriptName,
@@ -211,6 +241,15 @@ export function createWorkspaceScriptsService(deps: {
     workspaceId: string;
     scriptName: string;
   }): Promise<WorkspaceScriptPayload> {
+    const front = scriptRuntimeStore?.front;
+    if (front) {
+      return (
+        await front.call<{ script: WorkspaceScriptPayload }>({
+          op: "stop",
+          ...input,
+        })
+      ).script;
+    }
     const available = requireAvailable();
     const workspace = await getWorkspace(input.workspaceId);
     const project = await projectRegistry.get(workspace.projectId);
@@ -252,7 +291,11 @@ export function createWorkspaceScriptsService(deps: {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to start workspace script";
       logger.error(
-        { err: error, workspaceId: request.workspaceId, scriptName: request.scriptName },
+        {
+          err: error,
+          workspaceId: request.workspaceId,
+          scriptName: request.scriptName,
+        },
         "Failed to start workspace script",
       );
       emit({

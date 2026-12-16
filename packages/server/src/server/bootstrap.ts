@@ -173,7 +173,13 @@ import { createPluginSpeechBridge } from "./plugins/speech-bridge.js";
 import { createPluginAgentBridge } from "./plugins/agent-bridge.js";
 import { createPluginTodosBridge, createPluginWorkspacesBridge } from "./plugins/host-bridges.js";
 import { PLUGIN_HOST_FEATURES } from "./plugins/host-features.js";
-import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
+import {
+  wrapSessionMessage,
+  type SessionOutboundMessage,
+  type WorkspaceScriptPayload,
+} from "./messages.js";
+import { createFrontWorkspaceScriptsForEnv } from "./front-workspace-scripts.js";
+import { resolveServiceBindHost } from "./workspace-service-env.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
@@ -1053,6 +1059,9 @@ export async function createFroggDaemon(
     publicBaseUrl: serviceProxyPublicBaseUrl,
   });
   const scriptRuntimeStore = new WorkspaceScriptRuntimeStore();
+  // Behind a front with native workspaces and terminals, the front owns workspace scripts.
+  const frontWorkspaceScripts = createFrontWorkspaceScriptsForEnv(authConfig.frontSecret);
+  scriptRuntimeStore.front = frontWorkspaceScripts;
   const workspaceSetupRuntime = new WorkspaceSetupRuntime();
   let configuredHostnames = config.hostnames ?? config.allowedHosts;
   // `app.pairingBaseUrl` is the current name and `app.baseUrl` the pre-rename
@@ -1100,13 +1109,20 @@ export async function createFroggDaemon(
       serviceProxyPublicBaseUrl,
     }),
   });
-  const handleBranchChange = createBranchChangeRouteHandler({
+  const handleNodeBranchChange = createBranchChangeRouteHandler({
     serviceProxy,
     onRoutesChanged: (workspaceId) => {
       scriptHealthMonitor.invalidateWorkspace(workspaceId);
     },
     logger,
   });
+  const handleBranchChange: typeof handleNodeBranchChange = (workspaceId, oldBranch, newBranch) => {
+    if (frontWorkspaceScripts) {
+      frontWorkspaceScripts.notify({ op: "branch", workspaceId, newBranch });
+      return;
+    }
+    handleNodeBranchChange(workspaceId, oldBranch, newBranch);
+  };
 
   const authorizeServiceProxyRequest = createServiceProxyAuthorizer(authConfig);
 
@@ -1369,6 +1385,73 @@ export async function createFroggDaemon(
         logger.error({ err: error }, "Failed to reload the workspace registry");
         if (!res.headersSent) res.status(500).json({ ok: false });
       });
+  });
+
+  // Workspace scripts the front owns (FROGG_RS_NATIVE_WORKSPACES): the config it projects
+  // with, its payload pushes, and the operations Node-side callers queue for it.
+  app.get(`${FRONT_QUERY_PREFIX}scripts-config`, (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !frontWorkspaceScripts) {
+      res.status(404).end();
+      return;
+    }
+    res.json({
+      daemonPort: publicTcpPort(),
+      publicBaseUrl: serviceProxyPublicBaseUrl,
+      bindHost: resolveServiceBindHost(workspaceServiceBindHost()),
+      servicePorts: loadPersistedConfig(config.froggHome).worktrees?.servicePorts ?? null,
+    });
+  });
+  app.post(`${FRONT_QUERY_PREFIX}script-status`, express.json({ limit: "4mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !frontWorkspaceScripts) {
+      res.status(404).end();
+      return;
+    }
+    const body = req.body as { workspaceId?: unknown; scripts?: unknown };
+    if (typeof body?.workspaceId !== "string" || !Array.isArray(body.scripts)) {
+      res.status(400).json({ error: "Invalid script status" });
+      return;
+    }
+    const scripts = body.scripts as WorkspaceScriptPayload[];
+    frontWorkspaceScripts.setCached(body.workspaceId, scripts);
+    wsServer?.broadcast(
+      wrapSessionMessage({
+        type: "script_status_update",
+        payload: { workspaceId: body.workspaceId, scripts },
+      }),
+    );
+    res.json({ ok: true });
+  });
+  app.get(`${FRONT_QUERY_PREFIX}scripts-ops`, (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !frontWorkspaceScripts) {
+      res.status(404).end();
+      return;
+    }
+    const after = Number(req.query.after);
+    const wait = Number(req.query.wait);
+    const waitMs = Number.isFinite(wait) ? Math.min(Math.max(wait, 0), 5_000) : 5_000;
+    void frontWorkspaceScripts.take(Number.isFinite(after) ? after : 0, waitMs).then((ops) => {
+      if (!res.headersSent) res.json({ ops });
+      return undefined;
+    });
+  });
+  app.post(`${FRONT_QUERY_PREFIX}scripts-ops-ack`, express.json({ limit: "4mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !frontWorkspaceScripts) {
+      res.status(404).end();
+      return;
+    }
+    const body = req.body as {
+      seq?: unknown;
+      result?: unknown;
+      error?: unknown;
+    };
+    if (typeof body?.seq === "number") {
+      frontWorkspaceScripts.ack(
+        body.seq,
+        body.result,
+        typeof body.error === "string" ? body.error : null,
+      );
+    }
+    res.json({ ok: true });
   });
 
   // Connector HTTP the relay tunnels over the control socket, when the front owns the relay
