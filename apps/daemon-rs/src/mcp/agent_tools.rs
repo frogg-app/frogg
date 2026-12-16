@@ -268,8 +268,15 @@ async fn create_agent(
                     detached: false,
                 }
             }
-            // Node creates the workspace for its own process cwd here.
-            (None, None) => return None,
+            // `resolveCanonicalCreateAgentWorkspace`: a workspace for the daemon's own
+            // cwd (the worker shares the front's).
+            (None, None) => Placement {
+                cwd: None,
+                source_cwd: Some(std::env::current_dir().ok()?.display().to_string()),
+                workspace_id: None,
+                worktree: None,
+                detached: false,
+            },
         }
     } else {
         let (relationship, workspace) = if caller.is_none() {
@@ -464,15 +471,6 @@ fn legacy_top_level(
     }
     let relationship = args.get("relationship").cloned();
     let workspace = args.get("workspace").cloned();
-    let legacy_target = [
-        "worktreeName",
-        "branchName",
-        "baseBranch",
-        "refName",
-        "githubPrNumber",
-    ]
-    .iter()
-    .any(|k| args.contains_key(*k));
     match (relationship, workspace) {
         (Some(r), Some(w)) => return Some(Ok((r, w))),
         (None, None) => {}
@@ -488,14 +486,54 @@ fn legacy_top_level(
             "cwd is required for legacy top-level create_agent calls".into(),
         ));
     }
-    // Legacy worktree fields map onto targets this module leaves to Node.
-    if legacy_target {
-        return None;
+    let workspace = match legacy_worktree_target(args)? {
+        Some(target) => {
+            json!({ "kind": "create", "source": { "kind": "worktree", "cwd": cwd, "target": target } })
+        }
+        None => json!({ "kind": "create", "source": { "kind": "directory", "path": cwd } }),
+    };
+    Some(Ok((json!({ "kind": "detached" }), workspace)))
+}
+
+/// `resolveLegacyCreateAgentWorktreeTarget`: the nested target the legacy top-level
+/// worktree fields stand for. Outer None: a value zod rejects.
+fn legacy_worktree_target(args: &Map<String, Value>) -> Option<Option<Value>> {
+    let a = Args(args);
+    let text = |key: &str| -> Option<Option<&str>> { a.string(key) };
+    let (name, branch, base, reference) = (
+        text("worktreeName")?,
+        text("branchName")?,
+        text("baseBranch")?,
+        text("refName")?,
+    );
+    if let Some(number) = args.get("githubPrNumber") {
+        let number = number.as_u64().filter(|n| *n > 0)?;
+        return Some(Some(
+            json!({ "kind": "checkout-pr", "githubPrNumber": number }),
+        ));
     }
-    Some(Ok((
-        json!({ "kind": "detached" }),
-        json!({ "kind": "create", "source": { "kind": "directory", "path": cwd } }),
-    )))
+    if let Some(reference) = reference.filter(|r| !r.is_empty()) {
+        return Some(Some(
+            json!({ "kind": "checkout-branch", "branch": reference }),
+        ));
+    }
+    if [name, branch, base]
+        .iter()
+        .any(|v| v.is_some_and(|s| !s.is_empty()))
+    {
+        let mut target = json!({ "kind": "branch-off" });
+        for (key, value) in [
+            ("worktreeSlug", name),
+            ("branchName", branch),
+            ("baseBranch", base),
+        ] {
+            if let Some(value) = value {
+                target[key] = json!(value);
+            }
+        }
+        return Some(Some(target));
+    }
+    Some(None)
 }
 
 /// `resolveCreateAgentWorkspace`.
@@ -608,12 +646,20 @@ fn worktree_target(target: &Value) -> Option<Value> {
         "branch-off" => {
             only_keys(map, &["kind", "worktreeSlug", "branchName", "baseBranch"])?;
             let (slug, branch) = (non_empty("worktreeSlug")?, non_empty("branchName")?);
-            let name = match (slug, branch) {
-                (Some(s), Some(b)) if s != b => return None,
-                (Some(s), _) | (None, Some(s)) => s,
-                (None, None) => return None,
+            // A slug apart from its branch, or neither, only the front's own
+            // provisioning carries (FROGG_RS_NATIVE_WORKSPACES).
+            let native = crate::workspaces::registry::global().is_some();
+            let mut out = match (slug, branch) {
+                (Some(s), Some(b)) if s != b => {
+                    native.then_some(())?;
+                    json!({ "mode": "branch-off", "newBranch": s, "branchName": b })
+                }
+                (Some(s), _) | (None, Some(s)) => json!({ "mode": "branch-off", "newBranch": s }),
+                (None, None) => {
+                    native.then_some(())?;
+                    json!({ "mode": "branch-off" })
+                }
             };
-            let mut out = json!({ "mode": "branch-off", "newBranch": name });
             if let Some(base) = non_empty("baseBranch")? {
                 out["base"] = json!(base);
             }

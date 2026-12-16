@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{expand_home, ConnRef, Dispatch, Hub};
+use super::{expand_home, ConnRef, Dispatch, EventKind, Hub};
 
 /// `PARENT_AGENT_ID_LABEL` (`@frogg/protocol/agent-labels`).
 pub const PARENT_AGENT_ID_LABEL: &str = "frogg.parent-agent-id";
@@ -166,6 +166,13 @@ impl Hub {
         if self.provider(provider).is_none() {
             return failed(format!("Provider {provider} is not available"));
         }
+        // The front owns workspaces (FROGG_RS_NATIVE_WORKSPACES): provision natively, as
+        // for a client's create, with the worktree setup reported in the agent's timeline
+        // (Node's agent setup continuation for MCP-created worktrees).
+        if crate::workspaces::registry::global().is_some() {
+            message["_mcpAgentSetup"] = json!(true);
+            return self.create_in_workspace(message, String::new()).await;
+        }
         let cwd = message
             .pointer("/config/cwd")
             .and_then(Value::as_str)
@@ -212,6 +219,18 @@ impl Hub {
             }
         }
         self.create(&message, &request_id, None)
+    }
+
+    /// `appendTimelineItemIfAgentKnown`: appends `item` to the agent's timeline and
+    /// streams it. False when the agent is gone.
+    pub fn append_timeline_item(&self, id: &str, item: Value) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(agent) = state.agents.get_mut(id) else {
+            return false;
+        };
+        let frame = self.append_row(agent, id, item, None);
+        self.emit(id, EventKind::Stream, frame);
+        true
     }
 
     /// `sendPromptToAgent` for a tool: sends `text` (stamped as the calling agent's

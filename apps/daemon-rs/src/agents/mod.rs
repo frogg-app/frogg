@@ -2756,6 +2756,15 @@ impl Hub {
         }
         request["_createdWorktree"] = reply.get("createdWorktree").cloned().unwrap_or(Value::Null);
         let created = self.create(&request, &request_id, None);
+        if let (Some(job), Some(id)) = (
+            reply.get("setupJob").filter(|j| j.is_object()),
+            created
+                .pointer("/payload/agentId")
+                .and_then(Value::as_str)
+                .filter(|_| created.pointer("/payload/status") == Some(&json!("agent_created"))),
+        ) {
+            crate::workspaces::create::spawn_agent_setup(self.clone(), id.to_string(), job);
+        }
         if created.pointer("/payload/status") != Some(&json!("agent_created")) {
             if let Some(worktree) = reply.get("createdWorktree").filter(|w| !w.is_null()) {
                 if let Some(registry) = crate::workspaces::registry::global() {

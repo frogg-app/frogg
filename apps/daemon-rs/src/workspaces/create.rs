@@ -622,6 +622,7 @@ pub async fn provision_for_agent(
         first_agent_context["attachments"] = json!(a);
     }
     let prompt_title = prompt_title(Some(&first_agent_context));
+    let agent_setup = message.get("_mcpAgentSetup") == Some(&json!(true));
 
     // createWorktreeForRequest
     let created = match target {
@@ -640,6 +641,8 @@ pub async fn provision_for_agent(
                 Some("branch-off") => {
                     request.action = Some("branch-off".into());
                     request.worktree_slug = text(target, "newBranch");
+                    // An MCP branch-off may name its branch apart from the slug.
+                    request.branch_name = text(target, "branchName");
                     request.ref_name = text(target, "base");
                     request.base_branch = text(target, "base");
                 }
@@ -670,7 +673,10 @@ pub async fn provision_for_agent(
                 .notify_node_created(&[made.workspace.workspace_id.clone()])
                 .await;
             spawn_for_worktree_auto_name(&hub, &registry, &made, &first_agent_context);
-            spawn_setup(registry.clone(), setup_job(&made), None, String::new());
+            // An MCP create reports setup in the new agent's timeline once it exists.
+            if !agent_setup {
+                spawn_setup(registry.clone(), setup_job(&made), None, String::new());
+            }
             Some(made)
         }
     };
@@ -747,10 +753,12 @@ pub async fn provision_for_agent(
                 );
             }
         }
-        Ok(
-            json!({ "cwd": cwd, "workspaceId": workspace_id_out, "labels": labels,
-            "createdWorktree": created.as_ref().map(created_worktree_json) }),
-        )
+        let mut reply = json!({ "cwd": cwd, "workspaceId": workspace_id_out, "labels": labels,
+            "createdWorktree": created.as_ref().map(created_worktree_json) });
+        if let (true, Some(made)) = (agent_setup, &created) {
+            reply["setupJob"] = job_json(&setup_job(made));
+        }
+        Ok(reply)
     }
     .await;
     if result.is_err() {
@@ -760,6 +768,54 @@ pub async fn provision_for_agent(
         }
     }
     result
+}
+
+fn job_json(job: &setup::Job) -> Value {
+    json!({ "workspaceId": job.workspace_id, "repoRoot": job.repo_root,
+        "worktreePath": job.worktree_path, "branchName": job.branch_name,
+        "workspaceCwd": job.workspace_cwd, "shouldBootstrap": job.should_bootstrap })
+}
+
+/// `runAsyncWorktreeBootstrap` for an agent made over MCP (Node's `agent` setup
+/// continuation): the setup commands run, then a `frogg_worktree_setup` tool call
+/// with their results lands in the agent's timeline. `job` is the provision reply's
+/// `setupJob`. Terminal bootstrap (`worktree terminals` in frogg.json) is not run.
+pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &Value) {
+    let s = |k: &str| job.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let job = setup::Job {
+        workspace_id: s("workspaceId"),
+        repo_root: s("repoRoot"),
+        worktree_path: s("worktreePath"),
+        branch_name: s("branchName"),
+        workspace_cwd: s("workspaceCwd"),
+        should_bootstrap: job.get("shouldBootstrap") != Some(&json!(false)),
+    };
+    if !job.should_bootstrap {
+        return;
+    }
+    tokio::spawn(async move {
+        let call_id = uuid::Uuid::new_v4().to_string();
+        let item = match setup::run_setup(&job, &None).await {
+            Ok(results) => json!({
+                "type": "tool_call", "name": "frogg_worktree_setup", "callId": call_id,
+                "status": "completed",
+                "detail": setup::setup_detail(&job.worktree_path, &job.branch_name, &results),
+                "error": null,
+            }),
+            Err((message, _)) => {
+                let detail = setup::snapshot(&job.workspace_id)
+                    .and_then(|s| s.get("detail").cloned())
+                    .unwrap_or_else(|| {
+                        setup::setup_detail(&job.worktree_path, &job.branch_name, &[])
+                    });
+                json!({
+                    "type": "tool_call", "name": "frogg_worktree_setup", "callId": call_id,
+                    "status": "failed", "detail": detail, "error": { "message": message },
+                })
+            }
+        };
+        hub.append_timeline_item(&agent_id, item);
+    });
 }
 
 fn spawn_for_worktree_auto_name(

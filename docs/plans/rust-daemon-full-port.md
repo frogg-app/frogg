@@ -370,6 +370,17 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   credential decides the role. Host-settings relay changes still go through Node's config
   store, which persists them to config.json. Connector HTTP over the control socket needs Node
   (502 without it).
+- **Status (MCP):** native under `FROGG_RS_NATIVE_MCP=1` (`apps/daemon-rs/src/mcp/`):
+  initialize, tools/list, terminal, to-do and browser tools. With `FROGG_RS_NATIVE_AGENTS` also
+  the agent tools (create_agent in every form) and the provider tools (list_providers,
+  list_models, inspect_provider) from the hub's providers (`Hub::provider_snapshot`:
+  availability is the launch binary on PATH, labels from the manifest). inspect_provider stays
+  Node's for providers without native draft features (all real ones; the fakes have them).
+  With `FROGG_RS_NATIVE_WORKSPACES` also the workspace tools (create, list, archive, rename),
+  and MCP-created agents are provisioned by the front, which runs worktree setup and reports it
+  as a `frogg_worktree_setup` tool call in the agent's timeline. Without native workspaces,
+  branch-off with a slug apart from its branch (or neither) still goes to Node. Rust lists
+  `cursor`, which Node's registry lacks. Worktree terminal bootstrap is not run for MCP agents.
 - Voice: dictation stream manager, STT/TTS managers, speech providers, companion, spoken
   alerts. Remote backends are HTTP and port directly. Local models may stay a sidecar.
 - **Parity:** `agent-mcp.e2e`, `mcp-parity.e2e`, `live-relay.real.e2e`, relay crypto
