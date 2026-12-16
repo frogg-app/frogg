@@ -42,6 +42,8 @@ bcrypt = "0.15"
 portable-pty = "0.8"
 vt100 = "0.15"
 libc = "0.2"
+# GitHub Actions workflow files (checkout.ci.list_runs needs).
+yaml-rust2 = { version = "0.10", default-features = false }
 unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]

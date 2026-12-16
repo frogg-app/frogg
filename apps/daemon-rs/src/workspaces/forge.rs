@@ -8,13 +8,14 @@
 //! is decided synchronously in `claims` from the repo's git config file, so any
 //! other forge (GitLab, Gitea, GitHub Enterprise, ssh aliases) stays with Node.
 //!
+//! PR status / merge / auto-merge live in `forge/pr.rs`, CI run listing in `forge/ci.rs`.
+//!
 //! Still served by Node, on purpose:
-//! - `checkout_pr_status_request`, `checkout_pr_merge_request` and
-//!   `checkout.{forge,github}.set_auto_merge.request` read (and gate on) Node's
-//!   polled workspace forge snapshot; serving them here would bypass that cache.
-//! - `checkout.ci.list_runs.request` needs the workflow YAML graph, Jenkins and
-//!   the run cache shared with the CI watcher.
 //! - `checkout_pr_create_request` without both a title and a body (LLM-generated text).
+//! - `checkout.ci.list_runs.request` when frogg.json configures Jenkins (no HTTPS client here).
+
+mod ci;
+mod pr;
 
 use super::git::{self, checkout_error, Ctx};
 use super::{has_str, opt_is, Outcome};
@@ -79,6 +80,21 @@ pub fn claims(message: &Value) -> bool {
         Some("checkout.ci.download_job_log.request") => {
             has_str(message, "jobId") && opt_is(message, "jobName", Value::is_string)
         }
+        Some("checkout_pr_status_request") => true,
+        Some("checkout_pr_merge_request") => matches!(
+            message.get("mergeMethod").and_then(Value::as_str),
+            Some("merge" | "squash" | "rebase")
+        ),
+        Some("checkout.forge.set_auto_merge.request")
+        | Some("checkout.github.set_auto_merge.request") => {
+            message.get("enabled").is_some_and(Value::is_boolean)
+                && opt_is(message, "mergeMethod", |v| {
+                    matches!(v.as_str(), Some("merge" | "squash" | "rebase"))
+                })
+        }
+        Some("checkout.ci.list_runs.request") => ci::claimable(&git::expand_tilde(
+            message["cwd"].as_str().unwrap_or_default(),
+        )),
         Some("forge.search.request") | Some("github_search_request") => {
             has_str(message, "query")
                 && opt_is(message, "limit", |v| {
@@ -362,6 +378,28 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
                 ),
             }
         }
+        "checkout_pr_status_request" => pr::pr_status(gh, &cwd, &reply_cwd, &request_id, ctx).await,
+        "checkout_pr_merge_request" => {
+            let method = message.get("mergeMethod")?.as_str()?;
+            pr::pr_merge(gh, &cwd, &reply_cwd, &request_id, ctx, method).await
+        }
+        "checkout.forge.set_auto_merge.request" | "checkout.github.set_auto_merge.request" => {
+            let enabled = message.get("enabled")?.as_bool()?;
+            let method = message.get("mergeMethod").and_then(Value::as_str);
+            let response = kind.replace(".request", ".response");
+            pr::auto_merge(
+                gh,
+                &cwd,
+                &reply_cwd,
+                &request_id,
+                ctx,
+                &response,
+                enabled,
+                method,
+            )
+            .await
+        }
+        "checkout.ci.list_runs.request" => ci::list_runs(gh, &cwd, &reply_cwd, &request_id).await,
         "pull_request_timeline_request" => Outcome::reply(
             "pull_request_timeline_response",
             timeline(gh, &cwd, &reply_cwd, &request_id, message).await,
@@ -1900,18 +1938,43 @@ mod tests {
             &temp_repo(),
             json!({ "query": "x" })
         )));
-        // Not ported: snapshot-gated and LLM paths.
         for kind in [
             "checkout_pr_status_request",
             "checkout_pr_merge_request",
             "checkout.ci.list_runs.request",
         ] {
-            assert!(!claims(&msg(
+            assert!(claims(&msg(
                 kind,
                 &repo,
                 json!({ "mergeMethod": "squash" })
             )));
         }
+        assert!(!claims(&msg(
+            "checkout_pr_merge_request",
+            &repo,
+            json!({ "mergeMethod": "ff" })
+        )));
+        assert!(claims(&msg(
+            "checkout.forge.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": false })
+        )));
+        assert!(!claims(&msg(
+            "checkout.forge.set_auto_merge.request",
+            &repo,
+            json!({})
+        )));
+        // Jenkins CI stays in Node.
+        std::fs::write(
+            repo.join("frogg.json"),
+            r#"{"ci":{"jenkins":{"url":"https://ci","job":"x"}}}"#,
+        )
+        .unwrap();
+        assert!(!claims(&msg(
+            "checkout.ci.list_runs.request",
+            &repo,
+            json!({})
+        )));
         // Malformed shapes stay unclaimed.
         assert!(!claims(&msg(
             "forge.search.request",
@@ -2376,6 +2439,417 @@ mod tests {
             &json!({ "cwd": repo.to_string_lossy(), "success": false, "details": null,
                 "error": { "code": "UNKNOWN", "message": "Check details request must address a check by checkRunId or workflowRunId" }, "requestId": "r1" })
         );
+    }
+
+    const PR_VIEW: &str = r#"{"number":7,"url":"https://github.com/acme/widgets/pull/7","title":"Add","state":"OPEN","isDraft":false,"baseRefName":"main","headRefName":"feature","headRefOid":"abc","mergedAt":null,"reviewDecision":"APPROVED","mergeable":"MERGEABLE","headRepositoryOwner":{"login":"acme"},"statusCheckRollup":[{"__typename":"StatusContext","context":"ci","state":"SUCCESS","targetUrl":"t"}]}"#;
+
+    fn facts_json(merge_state: &str, auto: bool) -> String {
+        json!({ "data": { "repository": {
+            "autoMergeAllowed": true, "mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": false,
+            "viewerDefaultMergeMethod": "SQUASH",
+            "pullRequest": { "mergeStateStatus": merge_state,
+                "autoMergeRequest": if auto { json!({ "enabledAt": "x", "mergeMethod": "SQUASH", "enabledBy": { "login": "a" } }) } else { Value::Null },
+                "viewerCanEnableAutoMerge": true, "viewerCanDisableAutoMerge": true }
+        } } })
+        .to_string()
+    }
+
+    fn feature_repo() -> PathBuf {
+        let repo = github_repo();
+        sh(&repo, &["checkout", "-q", "-b", "feature"]);
+        repo
+    }
+
+    #[tokio::test]
+    async fn pr_status_reports_the_current_pr_with_facts() {
+        let repo = feature_repo();
+        let facts = facts_json("CLEAN", false);
+        let gh = FakeGh::new(&[
+            ("auth status", 0, "", ""),
+            ("pr view", 0, PR_VIEW, ""),
+            ("graphql", 0, &facts, ""),
+        ]);
+        let out = handle(
+            &msg("checkout_pr_status_request", &repo, json!({})),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.reply["message"]["type"], "checkout_pr_status_response");
+        let p = payload(&out);
+        assert_eq!(p["authState"], "authenticated");
+        assert_eq!(p["githubFeaturesEnabled"], true);
+        assert_eq!(p["forge"], "github");
+        assert_eq!(p["error"], Value::Null);
+        let s = &p["status"];
+        assert_eq!(s["forge"], "github");
+        assert_eq!(s["number"], 7);
+        assert_eq!(s["state"], "open");
+        assert_eq!(s["projectPath"], "acme/widgets");
+        assert_eq!(s["reviewDecision"], "approved");
+        assert_eq!(
+            s["checks"],
+            json!([{ "name": "ci", "status": "success", "url": "t" }])
+        );
+        assert_eq!(s["checksStatus"], "success");
+        assert_eq!(s["forgeSpecific"]["forge"], "github");
+        assert_eq!(s["forgeSpecific"]["mergeStateStatus"], "CLEAN");
+        assert!(s["github"].get("forge").is_none());
+        assert_eq!(s["github"]["repository"]["squashMergeAllowed"], true);
+        assert!(out.refresh.is_empty());
+        let calls = gh.calls();
+        assert_eq!(calls[1][..3], ["pr", "view", "--json"]);
+        assert!(calls[1][3].ends_with(",statusCheckRollup"));
+        assert_eq!(
+            calls[2][4..],
+            ["-F", "owner=acme", "-F", "name=widgets", "-F", "number=7"]
+        );
+    }
+
+    #[tokio::test]
+    async fn pr_status_auth_states() {
+        let repo = feature_repo();
+        let out = handle(
+            &msg("checkout_pr_status_request", &repo, json!({})),
+            &ctx(),
+            "/nonexistent/gh",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            payload(&out),
+            &json!({ "cwd": repo.to_string_lossy(), "status": null, "githubFeaturesEnabled": false, "authState": "cli_missing",
+                "forge": "github", "error": null, "requestId": "r1" })
+        );
+        let gh = FakeGh::new(&[(
+            "auth status",
+            1,
+            "",
+            "You are not logged into any GitHub hosts. Run gh auth login",
+        )]);
+        let out = handle(
+            &msg("checkout_pr_status_request", &repo, json!({})),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(payload(&out)["authState"], "unauthenticated");
+        // No PR from view or list: authenticated, null status.
+        let gh = FakeGh::new(&[
+            ("auth status", 0, "", ""),
+            (
+                "pr view",
+                1,
+                "",
+                "no pull requests found for branch \"feature\"",
+            ),
+            (
+                "repo view",
+                0,
+                r#"{"owner":{"login":"acme"},"name":"widgets","parent":null}"#,
+                "",
+            ),
+            ("pr list", 0, "[]", ""),
+        ]);
+        let out = handle(
+            &msg("checkout_pr_status_request", &repo, json!({})),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(payload(&out)["status"], Value::Null);
+        assert_eq!(payload(&out)["authState"], "authenticated");
+        assert_eq!(
+            gh.calls()[3][..8],
+            ["pr", "list", "--state", "all", "--head", "feature", "--limit", "10"]
+        );
+        // A command failure is an error with features still enabled.
+        let gh = FakeGh::new(&[("auth status", 0, "", ""), ("pr view", 1, "", "HTTP 502")]);
+        let out = handle(
+            &msg("checkout_pr_status_request", &repo, json!({})),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        let p = payload(&out);
+        assert_eq!(p["githubFeaturesEnabled"], true);
+        assert_eq!(p["error"]["code"], "UNKNOWN");
+        assert!(p["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("GitHub CLI command failed: gh pr view --json"));
+    }
+
+    #[tokio::test]
+    async fn pr_merge_checks_fresh_facts_then_merges() {
+        let repo = feature_repo();
+        let facts = facts_json("CLEAN", false);
+        let gh = FakeGh::new(&[
+            ("auth status", 0, "", ""),
+            ("pr view", 0, PR_VIEW, ""),
+            ("graphql", 0, &facts, ""),
+            ("pr merge", 0, "", ""),
+        ]);
+        let out = handle(
+            &msg(
+                "checkout_pr_merge_request",
+                &repo,
+                json!({ "mergeMethod": "squash" }),
+            ),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            payload(&out),
+            &json!({ "cwd": repo.to_string_lossy(), "success": true, "error": null, "requestId": "r1" })
+        );
+        assert_eq!(out.refresh, vec![repo.to_string_lossy().to_string()]);
+        assert_eq!(
+            gh.calls().last().unwrap(),
+            &["pr", "merge", "7", "--squash"]
+        );
+
+        let out = handle(
+            &msg(
+                "checkout_pr_merge_request",
+                &repo,
+                json!({ "mergeMethod": "rebase" }),
+            ),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "Direct merge is not available because rebase is disabled"
+        );
+        assert!(out.refresh.is_empty());
+
+        let blocked = facts_json("BLOCKED", false);
+        let gh = FakeGh::new(&[
+            ("auth status", 0, "", ""),
+            ("pr view", 0, PR_VIEW, ""),
+            ("graphql", 0, &blocked, ""),
+        ]);
+        let out = handle(
+            &msg(
+                "checkout_pr_merge_request",
+                &repo,
+                json!({ "mergeMethod": "squash" }),
+            ),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "GitHub does not report this pull request as ready for direct merge"
+        );
+
+        let out = handle(
+            &msg(
+                "checkout_pr_merge_request",
+                &repo,
+                json!({ "mergeMethod": "squash" }),
+            ),
+            &ctx(),
+            "/nonexistent/gh",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "Unable to determine current change request number for merge"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_merge_enable_and_disable() {
+        let repo = feature_repo();
+        let blocked = facts_json("BLOCKED", false);
+        let gh = FakeGh::new(&[
+            ("auth status", 0, "", ""),
+            ("pr view", 0, PR_VIEW, ""),
+            ("graphql", 0, &blocked, ""),
+            ("pr merge", 0, "", ""),
+        ]);
+        let m = msg(
+            "checkout.forge.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": true, "mergeMethod": "merge" }),
+        );
+        let out = handle(&m, &ctx(), &gh.bin).await.unwrap();
+        assert_eq!(
+            out.reply["message"]["type"],
+            "checkout.forge.set_auto_merge.response"
+        );
+        assert_eq!(
+            payload(&out),
+            &json!({ "cwd": repo.to_string_lossy(), "enabled": true, "success": true, "error": null, "requestId": "r1" })
+        );
+        assert_eq!(out.refresh.len(), 1);
+        assert_eq!(
+            gh.calls().last().unwrap(),
+            &["pr", "merge", "7", "--auto", "--merge"]
+        );
+
+        let m = msg(
+            "checkout.github.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": true }),
+        );
+        let out = handle(&m, &ctx(), &gh.bin).await.unwrap();
+        assert_eq!(
+            out.reply["message"]["type"],
+            "checkout.github.set_auto_merge.response"
+        );
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "mergeMethod is required when enabling auto-merge"
+        );
+
+        let m = msg(
+            "checkout.forge.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": false }),
+        );
+        let out = handle(&m, &ctx(), &gh.bin).await.unwrap();
+        assert_eq!(payload(&out)["enabled"], false);
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "Auto-merge is not enabled for this pull request"
+        );
+
+        let on = facts_json("BLOCKED", true);
+        let gh = FakeGh::new(&[
+            ("auth status", 0, "", ""),
+            ("pr view", 0, PR_VIEW, ""),
+            ("graphql", 0, &on, ""),
+            ("pr merge", 0, "", ""),
+        ]);
+        let out = handle(&m, &ctx(), &gh.bin).await.unwrap();
+        assert_eq!(payload(&out)["success"], true);
+        assert_eq!(
+            gh.calls().last().unwrap(),
+            &["pr", "merge", "7", "--disable-auto"]
+        );
+    }
+
+    #[tokio::test]
+    async fn ci_list_runs_builds_runs_jobs_needs_and_history() {
+        let repo = feature_repo();
+        let runs = json!({ "workflow_runs": [
+            { "id": 100, "name": "CI", "workflow_id": 1, "path": ".github/workflows/ci.yml", "head_sha": "abc", "run_number": 3,
+              "event": "push", "status": "in_progress", "conclusion": null, "html_url": "r3", "head_branch": "feature",
+              "run_started_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:01:00Z" },
+            { "id": 99, "name": "CI", "workflow_id": 1, "path": ".github/workflows/ci.yml", "head_sha": "old", "run_number": 2,
+              "status": "completed", "conclusion": "success", "head_branch": "feature",
+              "run_started_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:30Z" }
+        ]});
+        let jobs = json!({ "jobs": [
+            { "id": 1, "name": "lint", "status": "completed", "conclusion": "success", "runner_name": "r", "runner_group_name": "GitHub Actions", "labels": ["ubuntu"],
+              "steps": [{ "name": "s", "status": "completed", "conclusion": "success" }] },
+            { "id": 2, "name": "Build linux", "status": "in_progress", "steps": [
+                { "name": "a", "status": "completed", "conclusion": "success" }, { "name": "b", "status": "in_progress" } ] }
+        ]});
+        let yaml =
+            "jobs:\n  lint: {}\n  build:\n    name: Build ${{ matrix.os }}\n    needs: lint\n";
+        let content = json!({ "encoding": "base64", "content": b64(yaml) });
+        let gh = FakeGh::new(&[
+            ("actions/runs?per_page=100", 0, &runs.to_string(), ""),
+            ("runs/100/jobs", 0, &jobs.to_string(), ""),
+            ("runs/99/jobs", 0, r#"{"jobs":[]}"#, ""),
+            (
+                "contents/.github/workflows/ci.yml?ref=abc",
+                0,
+                &content.to_string(),
+                "",
+            ),
+        ]);
+        let out = handle(
+            &msg("checkout.ci.list_runs.request", &repo, json!({})),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            out.reply["message"]["type"],
+            "checkout.ci.list_runs.response"
+        );
+        let p = payload(&out);
+        assert_eq!(p["branch"], "feature");
+        assert_eq!(p["providers"], json!(["githubActions"]));
+        assert_eq!(p["providerErrors"], json!([]));
+        assert_eq!(p["error"], Value::Null);
+        let runs = p["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!(run["id"], "githubActions:run:100");
+        assert_eq!(run["status"], "running");
+        assert_eq!(run["completedAt"], Value::Null);
+        assert_eq!(run["progress"], 0.75);
+        assert_eq!(
+            run["history"],
+            json!([{ "number": 2, "status": "success", "durationSec": 30 }])
+        );
+        let jobs = run["jobs"].as_array().unwrap();
+        assert_eq!(
+            jobs[0]["runner"],
+            json!({ "name": "r", "hosted": true, "labels": ["ubuntu"] })
+        );
+        assert_eq!(jobs[0]["progress"], 1);
+        assert_eq!(jobs[1]["progress"], 0.5);
+        assert_eq!(jobs[1]["needs"], json!(["githubActions:job:1"]));
+
+        let gh = FakeGh::new(&[("actions/runs", 1, "", "HTTP 403: rate limit exceeded")]);
+        let out = handle(
+            &msg("checkout.ci.list_runs.request", &repo, json!({})),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        let p = payload(&out);
+        assert_eq!(p["runs"], json!([]));
+        assert_eq!(p["providerErrors"][0]["provider"], "githubActions");
+
+        std::fs::write(repo.join("frogg.json"), r#"{"ci":{"githubActions":false}}"#).unwrap();
+        let out = handle(
+            &msg("checkout.ci.list_runs.request", &repo, json!({})),
+            &ctx(),
+            &gh.bin,
+        )
+        .await
+        .unwrap();
+        assert_eq!(payload(&out)["providers"], json!([]));
+    }
+
+    fn b64(text: &str) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in text.as_bytes().chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |acc, (i, b)| acc | (*b as u32) << (16 - 8 * i));
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
     }
 
     #[test]
