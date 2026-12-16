@@ -1820,6 +1820,10 @@ impl Provider for CodexProvider {
         self.launch.provider_id()
     }
 
+    fn available(&self) -> bool {
+        crate::agents::provider::on_path(&self.launch.command)
+    }
+
     /// `CODEX_APP_SERVER_CAPABILITIES`, less rewind (not ported).
     fn capabilities(&self) -> Value {
         json!({

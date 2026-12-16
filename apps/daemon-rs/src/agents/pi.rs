@@ -3031,6 +3031,13 @@ impl Provider for PiProvider {
         self.flavor.id
     }
 
+    fn available(&self) -> bool {
+        self.flavor
+            .command
+            .first()
+            .is_some_and(|c| super::provider::on_path(c))
+    }
+
     fn capabilities(&self) -> Value {
         json!({
             "supportsStreaming": true,

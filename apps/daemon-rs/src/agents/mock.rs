@@ -24,7 +24,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::provider::{BoxFut, Provider, ProviderEvent, TurnInput};
+use super::provider::{BoxFut, BoxValue, Provider, ProviderEvent, TurnInput};
 
 pub struct MockProvider {
     id: String,
@@ -424,6 +424,38 @@ impl Provider for MockProvider {
             { "id": "auto", "label": "Auto", "description": "Ask/allow based on policy" },
             { "id": "always-ask", "label": "Always Ask", "description": "Always prompt" },
         ])
+    }
+
+    /// `fetchCatalog` of the TS fake client.
+    fn models(&self, _cwd: &str) -> BoxValue {
+        let p = self.id.clone();
+        let models = match p.as_str() {
+            "claude" => json!([
+                { "provider": p, "id": "haiku", "label": "Haiku", "isDefault": true },
+                { "provider": p, "id": "sonnet", "label": "Sonnet", "isDefault": false },
+            ]),
+            "codex" => json!([
+                { "provider": p, "id": "gpt-5.4-mini", "label": "gpt-5.4-mini", "isDefault": true },
+            ]),
+            _ => {
+                json!([{ "provider": p, "id": "test-model", "label": "Test Model", "isDefault": true }])
+            }
+        };
+        Box::pin(async move { Ok(models) })
+    }
+
+    /// The TS fake session's `features`: one toggle read from `featureValues`.
+    fn draft_features(&self, _cwd: &str, config: &Value) -> Option<BoxValue> {
+        let on = config.pointer("/featureValues/test_feature") == Some(&json!(true));
+        Some(Box::pin(async move {
+            Ok(json!([{
+                "type": "toggle",
+                "id": "test_feature",
+                "label": "Test feature",
+                "description": "Deterministic provider feature used by MCP integration tests.",
+                "value": on,
+            }]))
+        }))
     }
 
     fn persistence_metadata(&self, session_id: &str) -> Option<Value> {

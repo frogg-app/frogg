@@ -1205,6 +1205,10 @@ impl Provider for OpenCodeProvider {
         &self.id
     }
 
+    fn available(&self) -> bool {
+        crate::agents::provider::on_path(&self.launch.command)
+    }
+
     /// `OPENCODE_CAPABILITIES`, less what is not ported (rewind, listing,
     /// dynamic modes).
     fn capabilities(&self) -> Value {

@@ -171,6 +171,16 @@ pub trait Provider: Send + Sync {
     fn models(&self, _cwd: &str) -> BoxValue {
         Box::pin(async { Ok(json!([])) })
     }
+    /// `isAvailable`: false when the provider cannot launch here (its binary is not
+    /// installed), so the snapshot reports it `unavailable` without fetching models.
+    fn available(&self) -> bool {
+        true
+    }
+    /// `listDraftFeatures`: the `AgentFeature[]` a draft config would offer, or None
+    /// when this provider does not compute draft features natively yet.
+    fn draft_features(&self, _cwd: &str, _config: &Value) -> Option<BoxValue> {
+        None
+    }
     /// Runs one turn. `cancel` flips to true on interrupt; the provider must then
     /// end with `turn_canceled` promptly.
     fn run_turn(
@@ -179,6 +189,19 @@ pub trait Provider: Send + Sync {
         out: mpsc::Sender<ProviderEvent>,
         cancel: watch::Receiver<bool>,
     ) -> BoxFut;
+}
+
+/// True when `command` names an executable: an existing path, or a file on PATH.
+pub fn on_path(command: &str) -> bool {
+    let command = command.trim();
+    if command.is_empty() {
+        return false;
+    }
+    if command.contains('/') {
+        return std::path::Path::new(command).is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(command).is_file()))
 }
 
 /// True for the events that end a turn.

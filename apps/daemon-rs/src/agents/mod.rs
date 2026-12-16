@@ -2226,6 +2226,68 @@ impl Hub {
         out
     }
 
+    /// `providerSnapshotManager.listProviders({ cwd, wait: true })`: one entry per
+    /// configured provider (`only` narrows to one), shaped like `ProviderSnapshotEntry`:
+    /// `ready` with models and modes, `unavailable` when disabled, not built or not
+    /// installed, `error` when the model fetch failed.
+    pub async fn provider_snapshot(&self, cwd: &str, only: Option<&str>) -> Vec<Value> {
+        let listed: Vec<_> = providers::listing(&self.home)
+            .into_iter()
+            .filter(|l| only.is_none_or(|id| id == l.id))
+            .collect();
+        let entries = listed.into_iter().map(|l| async move {
+            let mut entry = json!({
+                "provider": l.id,
+                "label": l.label,
+                "description": l.description,
+                "enabled": l.enabled,
+                "status": "unavailable",
+            });
+            let provider = self.provider(&l.id).filter(|p| l.enabled && p.available());
+            let Some(provider) = provider else {
+                return entry;
+            };
+            match tokio::time::timeout(Duration::from_secs(20), provider.models(cwd)).await {
+                Ok(Ok(discovered)) => {
+                    entry["status"] = json!("ready");
+                    entry["models"] = json!(providers::effective_models(
+                        self.specs.get(&l.id),
+                        discovered
+                    ));
+                    entry["modes"] = provider.modes();
+                }
+                Ok(Err(error)) => {
+                    entry["status"] = json!("error");
+                    entry["error"] = json!(error);
+                }
+                Err(_) => {
+                    entry["status"] = json!("error");
+                    entry["error"] = json!(format!("Timed out loading {}", l.label));
+                }
+            }
+            entry
+        });
+        futures_util::future::join_all(entries).await
+    }
+
+    /// True when the provider computes draft features natively.
+    pub fn provider_draft_features_supported(&self, provider: &str) -> bool {
+        self.provider(provider)
+            .is_some_and(|p| p.draft_features("", &Value::Null).is_some())
+    }
+
+    /// `agentManager.listDraftFeatures`: None when the provider does not compute draft
+    /// features natively.
+    pub async fn draft_features(
+        &self,
+        provider: &str,
+        cwd: &str,
+        config: &Value,
+    ) -> Option<Result<Value, String>> {
+        let future = self.provider(provider)?.draft_features(cwd, config)?;
+        Some(future.await)
+    }
+
     /// A provider's models (config.json `models` applied), fetched once per cut.
     async fn catalog(
         &self,

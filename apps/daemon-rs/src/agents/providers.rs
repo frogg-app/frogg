@@ -92,6 +92,115 @@ pub fn specs(home: &Path) -> Vec<ProviderSpec> {
     out
 }
 
+/// Labels and descriptions of the built-ins (`AGENT_PROVIDER_DEFINITIONS`). Cursor is
+/// Rust-only.
+const META: &[(&str, &str, &str)] = &[
+    (
+        "claude",
+        "Claude",
+        "Anthropic's multi-tool assistant with MCP support, streaming, and deep reasoning",
+    ),
+    (
+        "codex",
+        "Codex",
+        "OpenAI's Codex workspace agent with sandbox controls and optional network access",
+    ),
+    (
+        "copilot",
+        "Copilot",
+        "GitHub Copilot via Agent Client Protocol with dynamic modes and session support",
+    ),
+    (
+        "cursor",
+        "Cursor",
+        "Cursor's agent via Agent Client Protocol",
+    ),
+    (
+        "opencode",
+        "OpenCode",
+        "Open-source coding assistant with multi-provider model support",
+    ),
+    (
+        "pi",
+        "Pi",
+        "Minimal terminal-based coding agent with multi-provider LLM support",
+    ),
+    (
+        "omp",
+        "Oh My Pi",
+        "Multi-provider coding agent with native approvals, host tools, and subagents",
+    ),
+    ("acp", "ACP", "Custom ACP provider"),
+];
+
+/// One provider as the snapshot lists it, enabled or not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+/// Every configured provider in registry order (built-ins, then derived ids), the
+/// disabled ones included, with the label and description the snapshot shows
+/// (`applyOverrideToDefinition` / `createDerivedDefinition`).
+pub fn listing(home: &Path) -> Vec<Listed> {
+    let config = std::fs::read_to_string(home.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    let overrides = config
+        .pointer("/agents/providers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let meta = |id: &str| META.iter().find(|(m, _, _)| *m == id).copied();
+    let text = |entry: Option<&Value>, key: &str| {
+        entry
+            .and_then(|e| e.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let mut out = Vec::new();
+    for (id, on) in BUILTINS {
+        let entry = overrides.get(*id);
+        let (_, label, description) = meta(id).unwrap_or((id, id, ""));
+        out.push(Listed {
+            id: (*id).into(),
+            label: text(entry, "label").unwrap_or_else(|| label.into()),
+            description: text(entry, "description").unwrap_or_else(|| description.into()),
+            enabled: entry
+                .and_then(|e| e.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(*on),
+        });
+    }
+    for (id, entry) in &overrides {
+        if BUILTINS.iter().any(|(b, _)| b == id) || !valid_id(id) {
+            continue;
+        }
+        let Some(extends) = entry.get("extends").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((_, _, description)) =
+            meta(extends).filter(|_| IMPLEMENTATIONS.contains(&extends))
+        else {
+            continue;
+        };
+        let Some(label) = text(Some(entry), "label") else {
+            continue;
+        };
+        out.push(Listed {
+            id: id.clone(),
+            label,
+            description: text(Some(entry), "description").unwrap_or_else(|| description.into()),
+            enabled: entry.get("enabled") != Some(&Value::Bool(false)),
+        });
+    }
+    out
+}
+
 fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())

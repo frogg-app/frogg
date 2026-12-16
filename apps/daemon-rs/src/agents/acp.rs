@@ -1918,6 +1918,14 @@ impl Provider for AcpProvider {
         &self.inner.cfg.id
     }
 
+    fn available(&self) -> bool {
+        self.inner
+            .cfg
+            .command
+            .first()
+            .is_some_and(|c| super::provider::on_path(c))
+    }
+
     fn capabilities(&self) -> Value {
         self.inner.cfg.capabilities.clone()
     }
