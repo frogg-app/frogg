@@ -156,12 +156,12 @@ async fn matches_the_ts_session_goldens() {
 }
 
 #[test]
-fn binary_streaming_and_malformed_requests_stay_with_node() {
+fn malformed_requests_stay_with_node() {
     let base =
         json!({ "type": "file_explorer_request", "cwd": "/x", "mode": "list", "requestId": "r" });
     assert!(claims(&base));
     for (key, value) in [
-        ("acceptBinary", json!(true)),
+        ("acceptBinary", json!("yes")),
         ("mode", json!("zip")),
         ("maxBytes", json!(0)),
         ("probe", json!("yes")),
@@ -171,9 +171,11 @@ fn binary_streaming_and_malformed_requests_stay_with_node() {
         m[key] = value;
         assert!(!claims(&m), "{key}");
     }
-    let mut m = base.clone();
-    m["acceptBinary"] = json!(false);
-    assert!(claims(&m));
+    for accept in [true, false] {
+        let mut m = base.clone();
+        m["acceptBinary"] = json!(accept);
+        assert!(claims(&m));
+    }
 }
 
 #[test]
@@ -333,4 +335,87 @@ async fn a_configured_worktrees_root_is_readable() {
         DAEMON_HOME_DENIED
     );
     std::fs::remove_dir_all(t).unwrap();
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn file_frames_match_the_ts_encoder() {
+    // Bytes from @frogg/protocol encodeFileTransferFrame for the same inputs.
+    let meta = serde_json::json!({"mime":"text/plain","size":3,"encoding":"utf-8",
+        "modifiedAt":"2026-01-01T00:00:00.000Z","revision":"1:2:3:4"})
+    .to_string();
+    assert_eq!(
+        hex(&encode_file_frame(0x10, "r1", meta.as_bytes())),
+        "10027231006e7b226d696d65223a22746578742f706c61696e222c2273697a65223a332c22656e636f64696e67223a227574662d38222c226d6f6469666965644174223a22323032362d30312d30315430303a30303a30302e3030305a222c227265766973696f6e223a22313a323a333a34227d"
+    );
+    assert_eq!(
+        hex(&encode_file_frame(0x11, "r1", b"abc")),
+        "11027231616263"
+    );
+    assert_eq!(hex(&encode_file_frame(0x12, "r1", &[])), "12027231");
+}
+
+async fn stream(dir: &std::path::Path, path: &str) -> Vec<Emit> {
+    let home = dir.join("daemon-home");
+    let ctx = FilesCtx::for_test(&home);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let message = serde_json::json!({"type":"file_explorer_request","requestId":"rq","cwd": dir.to_string_lossy(),
+        "path": path, "mode":"file","acceptBinary":true});
+    handle_streaming(&message, Role::Operator, &ctx, tx).await;
+    let mut out = Vec::new();
+    while let Some(e) = rx.recv().await {
+        out.push(e);
+    }
+    out
+}
+
+#[tokio::test]
+async fn binary_reads_stream_begin_chunks_and_end() {
+    let dir = std::env::temp_dir().join(format!("frogg-files-stream-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big: Vec<u8> = (0..STREAM_CHUNK_BYTES + 10)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    std::fs::write(dir.join("blob.bin"), &big).unwrap();
+    std::fs::write(dir.join("note.md"), "hi").unwrap();
+
+    let frames = stream(&dir, "blob.bin").await;
+    let frames: Vec<Vec<u8>> = frames
+        .into_iter()
+        .map(|e| match e {
+            Emit::Binary(b) => b,
+            Emit::Text(t) => panic!("unexpected text {t}"),
+        })
+        .collect();
+    assert_eq!(frames.len(), 4, "begin, two chunks, end");
+    assert_eq!(&frames[0][..4], &[0x10, 2, b'r', b'q']);
+    let meta: Value = serde_json::from_slice(&frames[0][6..]).unwrap();
+    assert_eq!(meta["mime"], "application/octet-stream");
+    assert_eq!(meta["encoding"], "binary");
+    assert_eq!(meta["size"], big.len());
+    let body: Vec<u8> = frames[1..3].iter().flat_map(|f| f[4..].to_vec()).collect();
+    assert_eq!(body, big);
+    assert_eq!(frames[3], vec![0x12, 2, b'r', b'q']);
+
+    let frames = stream(&dir, "note.md").await;
+    let Emit::Binary(begin) = &frames[0] else {
+        panic!()
+    };
+    let meta: Value = serde_json::from_slice(&begin[6..]).unwrap();
+    assert_eq!(meta["encoding"], "utf-8");
+    assert_eq!(frames.len(), 3);
+
+    // Errors come back as the JSON reply, as in TS.
+    let frames = stream(&dir, "missing.txt").await;
+    let [Emit::Text(reply)] = &frames[..] else {
+        panic!("expected one reply")
+    };
+    assert!(reply["message"]["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("ENOENT"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

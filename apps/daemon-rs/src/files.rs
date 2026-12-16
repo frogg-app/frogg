@@ -5,8 +5,8 @@
 //! reads is on disk: the tree itself, `config.json` (`worktrees.root`) and the
 //! workspace registry for the viewer boundary.
 //!
-//! `acceptBinary` requests stay with Node: they stream binary file-transfer
-//! frames that this module does not produce yet.
+//! `acceptBinary` file reads stream binary file-transfer frames
+//! (`FileBegin`, 256 KiB `FileChunk`s, `FileEnd`) as `streamExplorerFile` does.
 //!
 //! Paths follow Node's POSIX `path` semantics. Goldens in
 //! `tests/fixtures/files` come from the TS session itself
@@ -84,12 +84,13 @@ pub fn claims(message: &Value) -> bool {
         && is_str("requestId")
         && is_str("cwd")
         && opt("path", Value::is_string)
-        && matches!(message.get("mode").and_then(Value::as_str), Some("list" | "file"))
+        && matches!(
+            message.get("mode").and_then(Value::as_str),
+            Some("list" | "file")
+        )
         && opt("probe", Value::is_boolean)
         && opt("maxBytes", |v| v.as_u64().is_some_and(|n| n > 0))
         && opt("acceptBinary", Value::is_boolean)
-        // Streaming binary frames is still Node's.
-        && message.get("acceptBinary").and_then(Value::as_bool) != Some(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -751,6 +752,166 @@ fn read_file(root: &str, relative_path: &str, max_bytes: Option<u64>) -> Result<
     out.insert("modifiedAt".into(), json!(modified));
     out.insert("revision".into(), json!(revision(&meta)));
     Ok(Value::Object(out))
+}
+
+pub const STREAM_CHUNK_BYTES: usize = 256 * 1024;
+
+/// What a native file request sends the client.
+pub enum Emit {
+    Text(Value),
+    Binary(Vec<u8>),
+}
+
+/// `encodeFileTransferFrame`: `[opcode][idLen][requestId]` then, for FileBegin,
+/// a u16 big-endian metadata length and the metadata JSON; for FileChunk, the bytes.
+pub fn encode_file_frame(opcode: u8, request_id: &str, body: &[u8]) -> Vec<u8> {
+    let id = request_id.as_bytes();
+    let mut out = Vec::with_capacity(4 + id.len() + body.len());
+    out.push(opcode);
+    out.push(id.len() as u8);
+    out.extend_from_slice(id);
+    if opcode == 0x10 {
+        out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+/// Streams one file as file-transfer frames. Errors before or during the
+/// stream come back as Err, which the caller turns into the JSON error reply.
+fn stream_file(
+    root: &str,
+    relative_path: &str,
+    max_bytes: Option<u64>,
+    request_id: &str,
+    send: &dyn Fn(Vec<u8>) -> bool,
+) -> Result<(), FsError> {
+    let id_len = request_id.len();
+    if id_len == 0 || id_len > 0xff {
+        return Err(FsError::msg("File transfer requestId is too long"));
+    }
+    let scoped = resolve_scoped(root, relative_path)?;
+    let mut file = open_for_read(&scoped.resolved)?;
+    let meta = file
+        .metadata()
+        .map_err(|e| io_err(e, "fstat", &scoped.resolved))?;
+    if !meta.is_file() {
+        return Err(FsError::msg("Requested path is not a file"));
+    }
+    if max_bytes.is_some_and(|max| meta.len() > max) {
+        return Err(FsError::msg("File is too large to display"));
+    }
+    let size = meta.len() as usize;
+    let advertised = revision(&meta);
+    let ext = extname(&scoped.resolved).to_lowercase();
+    // The TS stream reads the file twice (sniff, then send); reading it once
+    // into chunks gives the same bytes and the same final revision check.
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut read = 0usize;
+    while read < size {
+        let mut chunk = vec![0u8; STREAM_CHUNK_BYTES.min(size - read)];
+        let n = file
+            .read(&mut chunk)
+            .map_err(|e| io_err(e, "read", &scoped.resolved))?;
+        if n == 0 {
+            return Err(FsError::msg("File changed during transfer"));
+        }
+        chunk.truncate(n);
+        read += n;
+        chunks.push(chunk);
+    }
+    let image = image_mime(&ext);
+    let binary = image.is_some() || {
+        let all = chunks.concat();
+        is_likely_binary(&all) || std::str::from_utf8(&all).is_err()
+    };
+    let mime = match image {
+        Some(mime) => mime,
+        None if binary => "application/octet-stream",
+        None => text_mime(&ext),
+    };
+    let metadata = json!({
+        "mime": mime,
+        "size": size,
+        "encoding": if binary { "binary" } else { "utf-8" },
+        "modifiedAt": iso(meta.modified().unwrap_or(UNIX_EPOCH)),
+        "revision": advertised,
+    })
+    .to_string();
+    if metadata.len() > 0xffff {
+        return Err(FsError::msg("FileBegin metadata is too long"));
+    }
+    if !send(encode_file_frame(0x10, request_id, metadata.as_bytes())) {
+        return Ok(());
+    }
+    for chunk in &chunks {
+        if !send(encode_file_frame(0x11, request_id, chunk)) {
+            return Ok(());
+        }
+    }
+    let final_meta = file
+        .metadata()
+        .map_err(|e| io_err(e, "fstat", &scoped.resolved))?;
+    if revision(&final_meta) != advertised {
+        return Err(FsError::msg("File changed during transfer"));
+    }
+    send(encode_file_frame(0x12, request_id, &[]));
+    Ok(())
+}
+
+/// `handleFileExplorerRequest` for every mode, binary streaming included.
+pub async fn handle_streaming(
+    message: &Value,
+    role: Role,
+    ctx: &FilesCtx,
+    out: tokio::sync::mpsc::Sender<Emit>,
+) {
+    let accept_binary = message.get("acceptBinary").and_then(Value::as_bool) == Some(true);
+    let is_file = message.get("mode").and_then(Value::as_str) == Some("file");
+    let cwd = message
+        .get("cwd")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !(accept_binary && is_file && !cwd.is_empty()) {
+        let reply = handle(message, role, ctx).await;
+        let _ = out.send(Emit::Text(reply)).await;
+        return;
+    }
+    let request_id = message["requestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let path = message
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or(".")
+        .to_string();
+    let max_bytes = message.get("maxBytes").and_then(Value::as_u64);
+    let ctx = ctx.clone();
+    let (c, p, id, tx) = (cwd.clone(), path.clone(), request_id.clone(), out.clone());
+    let result = tokio::task::spawn_blocking(move || -> Result<(), FsError> {
+        if !ctx.is_prompt_image(&c, &p)? {
+            ctx.assert_accessible(&c, &p)?;
+            if role == Role::Viewer {
+                ctx.assert_inside_workspace(&c)?;
+            }
+        }
+        stream_file(&c, &p, max_bytes, &id, &|frame| {
+            tx.blocking_send(Emit::Binary(frame)).is_ok()
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Err(FsError::Message(e.to_string())));
+    if let Err(err) = result {
+        tracing::warn!(cwd, path, error = err.text(), "file explorer stream failed");
+        let reply = json!({ "type": "session", "message": { "type": "file_explorer_response", "payload": {
+            "cwd": cwd, "path": path, "mode": "file", "directory": null, "file": null,
+            "error": err.text(), "requestId": request_id,
+        } } });
+        let _ = out.send(Emit::Text(reply)).await;
+    }
 }
 
 /// `handleFileExplorerRequest`. Returns the full `session` envelope.

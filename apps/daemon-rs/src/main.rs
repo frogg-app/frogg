@@ -848,6 +848,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             Some(out) = native_rx.recv() => {
                 let ok = match out {
                     NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
+                    NativeOut::Binary(bytes) => socket.send(Message::Binary(bytes)).await.is_ok(),
                     // Internal nudge; dropped when there is no Node to tell.
                     NativeOut::Upstream(text) => forward(&text, &mut link).await,
                 };
@@ -1022,6 +1023,8 @@ async fn handle_text(
 enum NativeOut {
     /// A reply for the client.
     Client(String),
+    /// A binary frame for the client (file transfers).
+    Binary(Vec<u8>),
     /// An internal request for Node (its reply is dropped).
     Upstream(String),
 }
@@ -1064,8 +1067,19 @@ fn spawn_native_files(
     let (native, ctx) = (native.clone(), ctx.clone());
     let role = role.unwrap_or(auth::Role::Viewer);
     tokio::spawn(async move {
-        let reply = files::handle(&message, role, &ctx).await;
-        let _ = native.send(NativeOut::Client(reply.to_string())).await;
+        let (tx, mut rx) = mpsc::channel::<files::Emit>(8);
+        let forward = async {
+            while let Some(emit) = rx.recv().await {
+                let out = match emit {
+                    files::Emit::Text(reply) => NativeOut::Client(reply.to_string()),
+                    files::Emit::Binary(frame) => NativeOut::Binary(frame),
+                };
+                if native.send(out).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::join!(files::handle_streaming(&message, role, &ctx, tx), forward);
     });
     Some(true)
 }
