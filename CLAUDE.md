@@ -10,6 +10,8 @@ Everything else lives in [AGENTS.md](AGENTS.md).
 
 ## Two lines: `main` and `frogg-next`
 
+- **New branches start from `origin/frogg-next`** unless the user very explicitly names `main`.
+  This holds until Frogg Next is promoted to stable 2.0.
 - `main`: the supported classic app, from before Frogg Next. Takes downstream fixes. No Frogg
   Next (`apps/ui-next`) and no Rust (`apps/daemon-rs`). CI rejects any history that contains
   `28fff87e`.
