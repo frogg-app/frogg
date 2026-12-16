@@ -23,6 +23,8 @@ import { createInterface } from "node:readline";
 import pino, { type Logger } from "pino";
 
 import type {
+  AgentPromptContentBlock,
+  AgentPromptInput,
   AgentClient,
   AgentPermissionResponse,
   AgentPersistenceHandle,
@@ -30,6 +32,10 @@ import type {
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
+import { buildProviderRegistry } from "./provider-registry.js";
+import { ProviderOverrideSchema, type ProviderOverride } from "./provider-launch-config.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
 import { ProviderAccountStore } from "../provider-accounts/provider-account-store.js";
 import { resolveAgentProviderAccountEnv } from "../provider-accounts/provider-account-env.js";
@@ -41,9 +47,56 @@ interface OpenSession {
   unsubscribe: () => void;
 }
 
+/**
+ * The client for `provider` as the daemon would build it: config.json
+ * `agents.providers` applies, so a custom `extends: "claude"` provider gets its
+ * command, env, models and disallowed tools.
+ */
 function createClient(provider: string, logger: Logger): AgentClient {
-  if (provider === "claude") return new ClaudeAgentClient({ logger });
-  throw new Error(`The provider sidecar does not host ${provider}`);
+  const providerOverrides = readProviderOverrides(process.env.FROGG_HOME);
+  if (provider === "claude" && !providerOverrides?.claude) {
+    return new ClaudeAgentClient({ logger });
+  }
+  const registry = buildProviderRegistry(logger, providerOverrides ? { providerOverrides } : {});
+  const definition = registry[provider];
+  if (!definition) throw new Error(`The provider sidecar does not host ${provider}`);
+  return definition.createClient(logger);
+}
+
+/** `agents.providers` from config.json, the entries that parse (as config.ts reads them). */
+function readProviderOverrides(
+  froggHome: string | undefined,
+): Record<string, ProviderOverride> | undefined {
+  if (!froggHome) return undefined;
+  let providers: unknown;
+  try {
+    const config = JSON.parse(readFileSync(join(froggHome, "config.json"), "utf8")) as {
+      agents?: { providers?: unknown };
+    };
+    providers = config.agents?.providers;
+  } catch {
+    return undefined;
+  }
+  if (!providers || typeof providers !== "object") return undefined;
+  const entries = Object.entries(providers).flatMap(([id, entry]) => {
+    const parsed = ProviderOverrideSchema.safeParse(entry);
+    return parsed.success ? [[id, parsed.data] as const] : [];
+  });
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+/** The prompt as blocks when it carries images. */
+function promptInput(params: Params): AgentPromptInput {
+  const text = String(params.prompt ?? "");
+  const images = Array.isArray(params.images) ? params.images : [];
+  if (images.length === 0) return text;
+  const blocks: AgentPromptContentBlock[] = text ? [{ type: "text", text }] : [];
+  for (const image of images as Array<{ data?: unknown; mimeType?: unknown }>) {
+    if (typeof image.data === "string" && typeof image.mimeType === "string") {
+      blocks.push({ type: "image", data: image.data, mimeType: image.mimeType });
+    }
+  }
+  return blocks;
 }
 
 export interface ProviderSidecarOptions {
@@ -111,7 +164,21 @@ export async function runProviderSidecar(
     },
     "session.turn": async (params) => {
       const session = requireSession(params);
-      return await session.startTurn(params.prompt as string);
+      return await session.startTurn(promptInput(params));
+    },
+    "commands.list": async (params) => {
+      const open = sessions.get(String(params.agentId ?? ""));
+      if (open?.session.listCommands) return { commands: await open.session.listCommands() };
+      const config = params.config as AgentSessionConfig | undefined;
+      if (config && client.listCommands) return { commands: await client.listCommands(config) };
+      return { commands: [] };
+    },
+    "models.list": async (params) => {
+      const cwd = typeof params.cwd === "string" ? params.cwd : undefined;
+      const catalog = await client.fetchCatalog(
+        cwd ? { scope: "workspace", cwd, force: false } : { scope: "global", force: false },
+      );
+      return { models: catalog.models };
     },
     "session.permission": async (params) => {
       await requireSession(params).respondToPermission(

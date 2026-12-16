@@ -211,6 +211,12 @@ async fn main() -> anyhow::Result<()> {
         }),
     });
 
+    // Native agents reach Node over the session channel for what it still owns
+    // (workspace provisioning, the MCP injection settings).
+    if let (Some(hub), Some(live)) = (state.agents.as_ref(), state.live.as_ref()) {
+        hub.set_node(live.clone());
+    }
+
     // Native relay (FROGG_RS_NATIVE_RELAY): this front owns the relay sockets and E2EE; Node
     // keeps relay config and says what to run over the session channel.
     if relay::transport::enabled() {
@@ -1333,6 +1339,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         .map(|(tx, ctx)| (tx, ctx, conn_id.as_str()));
     // Native agents: this connection's subscriptions and the daemon-wide event feed.
     let agent_conn: agents::ConnRef = Arc::default();
+    agent_conn.lock().unwrap().front = conn_id.clone();
     let mut agent_events = state
         .agents
         .as_ref()

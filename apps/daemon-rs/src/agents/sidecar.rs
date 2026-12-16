@@ -17,7 +17,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::provider::{BoxFut, BoxHistory, BoxResult, Provider, ProviderEvent, TurnInput};
+use super::provider::{
+    BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
+};
 use super::rpc::{Incoming, Launch, RpcProcess};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -66,6 +68,14 @@ pub struct SidecarProvider {
 }
 
 impl SidecarProvider {
+    /// A configured Claude (built-in or `extends: "claude"`): the sidecar builds
+    /// it from config.json through the TS provider registry.
+    pub fn from_spec(launch: SidecarLaunch, spec: &super::provider::ProviderSpec) -> Self {
+        let mut provider = Self::claude(launch);
+        provider.id = spec.id.clone();
+        provider
+    }
+
     pub fn claude(launch: SidecarLaunch) -> Self {
         Self {
             id: "claude".into(),
@@ -196,6 +206,64 @@ impl Provider for SidecarProvider {
         })
     }
 
+    fn close(&self, agent_id: &str) -> BoxResult {
+        let (slot, agent) = (self.process_handle(), agent_id.to_string());
+        self.handles.lock().unwrap().remove(agent_id);
+        self.routes.lock().unwrap().remove(agent_id);
+        Box::pin(async move {
+            // Nothing to close when the sidecar is not running.
+            let process = slot.lock().await.clone();
+            if let Some(process) = process {
+                process
+                    .request(
+                        "session.close",
+                        json!({ "agentId": agent }),
+                        Some(RPC_TIMEOUT),
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+    fn list_commands(&self, agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
+        let (slot, launch, id, routes) = (
+            self.process_handle(),
+            self.launch.clone(),
+            self.id.clone(),
+            self.routes.clone(),
+        );
+        let mut config = config.as_object().cloned().unwrap_or_default();
+        config.insert("provider".into(), json!(id));
+        config.insert("cwd".into(), json!(cwd));
+        let agent = agent_id.map(str::to_owned);
+        Box::pin(async move {
+            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            let reply = process
+                .request(
+                    "commands.list",
+                    json!({ "agentId": agent, "config": config }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await?;
+            Ok(reply.get("commands").cloned().unwrap_or(json!([])))
+        })
+    }
+    fn models(&self, cwd: &str) -> BoxValue {
+        let (slot, launch, id, routes) = (
+            self.process_handle(),
+            self.launch.clone(),
+            self.id.clone(),
+            self.routes.clone(),
+        );
+        let cwd = cwd.to_string();
+        Box::pin(async move {
+            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            let reply = process
+                .request("models.list", json!({ "cwd": cwd }), Some(RPC_TIMEOUT))
+                .await?;
+            Ok(reply.get("models").cloned().unwrap_or(json!([])))
+        })
+    }
     fn rewind(&self, session_id: &str, message_id: &str, mode: &str) -> BoxResult {
         let agent = self
             .handles
@@ -255,6 +323,10 @@ impl Provider for SidecarProvider {
             config.insert("provider".into(), json!(id));
             config.insert("cwd".into(), json!(input.cwd));
             config.remove("providerAccountId");
+            match &input.mcp_servers {
+                Some(servers) => config.insert("mcpServers".into(), servers.clone()),
+                None => config.remove("mcpServers"),
+            };
             let account = input.provider_account_id.clone().map(|a| json!(a));
             let opened = process
                 .request(
@@ -275,7 +347,10 @@ impl Provider for SidecarProvider {
                     process
                         .request(
                             "session.turn",
-                            json!({ "agentId": agent, "prompt": input.prompt }),
+                            json!({ "agentId": agent, "prompt": input.prompt,
+                                    "images": input.images.iter().map(|i| json!({
+                                        "data": i.data, "mimeType": i.mime_type,
+                                    })).collect::<Vec<_>>() }),
                             Some(RPC_TIMEOUT),
                         )
                         .await
@@ -406,6 +481,7 @@ mod tests {
             provider_account_id: None,
             persistence: None,
             config: json!({}),
+            ..Default::default()
         }
     }
 

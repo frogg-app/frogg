@@ -501,6 +501,17 @@ pub struct CodexProvider {
 }
 
 impl CodexProvider {
+    /// A configured Codex: `command` replaces the binary, `app-server` follows.
+    pub fn from_spec(spec: &crate::agents::provider::ProviderSpec) -> Self {
+        let mut launch = CodexLaunch::from_env();
+        if let Some(command) = &spec.command {
+            launch.command = command[0].clone();
+            launch.args = command[1..].to_vec();
+            launch.args.push("app-server".into());
+        }
+        Self::new(launch)
+    }
+
     pub fn new(launch: CodexLaunch) -> Self {
         Self {
             launch,

@@ -116,11 +116,23 @@ impl AcpConfig {
     }
 }
 
-/// The registered ACP providers. Kimi, Kiro and Trae are custom `extends: "acp"`
-/// providers in TS (their command comes from config.json), so they are built
-/// with [`AcpConfig::generic`] by whoever reads that config.
-pub fn builtin() -> Vec<AcpConfig> {
-    vec![AcpConfig::copilot(), AcpConfig::cursor()]
+impl AcpConfig {
+    /// A configured ACP provider: Copilot or Cursor (overridden), or a custom
+    /// `extends: "acp"` agent with its own command.
+    pub fn from_spec(spec: &super::provider::ProviderSpec) -> Self {
+        let mut cfg = match spec.extends.as_str() {
+            "copilot" => Self::copilot(),
+            "cursor" => Self::cursor(),
+            _ => Self::generic(&spec.id, Vec::new()),
+        };
+        cfg.id = spec.id.clone();
+        if let Some(command) = &spec.command {
+            cfg.command = command.clone();
+        }
+        cfg.env
+            .extend(spec.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        cfg
+    }
 }
 
 pub struct AcpProvider {

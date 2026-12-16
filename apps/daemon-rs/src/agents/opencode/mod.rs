@@ -345,6 +345,16 @@ pub struct OpenCodeProvider {
 }
 
 impl OpenCodeProvider {
+    /// A configured OpenCode: `command` replaces the binary.
+    pub fn from_spec(spec: &crate::agents::provider::ProviderSpec) -> Self {
+        let mut launch = OpenCodeLaunch::from_env();
+        if let Some(command) = &spec.command {
+            launch.command = command[0].clone();
+            launch.args = command[1..].to_vec();
+        }
+        Self::new(launch)
+    }
+
     pub fn new(launch: OpenCodeLaunch) -> Self {
         Self {
             launch,

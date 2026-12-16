@@ -4155,6 +4155,100 @@ export class Session {
     }
   }
 
+  /**
+   * The Rust front's native agent create (FROGG_RS_NATIVE_AGENTS) hands the
+   * workspace side to Node, which owns workspaces: the requested worktree, the
+   * caller's or the explicit workspace, or a directory workspace for the cwd.
+   * Returns where the agent goes and the worktree made for it, if any.
+   */
+  public async provisionFrontAgentWorkspace(
+    msg: CreateAgentRequestMessage,
+    caller: { id: string; cwd: string; workspaceId?: string | null } | null,
+  ): Promise<{
+    cwd: string;
+    workspaceId: string;
+    labels: Record<string, string>;
+    createdWorktree: CreateFroggWorktreeWorkflowResult | null;
+  }> {
+    const { config, worktreeName, git, worktree, initialPrompt, attachments } = msg;
+    const requestedCwd = resolve(config.cwd);
+    const needsRequestedDirectory =
+      Boolean(worktreeName || git || worktree) || (!msg.workspaceId && !caller);
+    if (needsRequestedDirectory && !(await this.filesystem.isDirectory(requestedCwd))) {
+      throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
+    }
+    const trimmedPrompt = initialPrompt?.trim();
+    const firstAgentContext: FirstAgentContext = {
+      ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    };
+    const workspacePromptTitle = resolveFirstAgentPromptTitle(firstAgentContext);
+    const createdWorktree = await this.createAgentLifecycleDispatch.createWorktreeForRequest({
+      cwd: config.cwd,
+      target: worktree,
+      firstAgentContext,
+      hasLegacyGitOptions: Boolean(git),
+    });
+    try {
+      const intent = await resolveCreateAgentIntent({
+        explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? msg.workspaceId,
+        caller: caller
+          ? { id: caller.id, cwd: caller.cwd, workspaceId: caller.workspaceId ?? undefined }
+          : null,
+        labels: msg.labels,
+        resolveWorkspace: async (workspaceId) => {
+          if (createdWorktree?.workspace.workspaceId === workspaceId) {
+            return { workspaceId, cwd: createdWorktree.workspace.cwd };
+          }
+          const workspace = await this.workspaceRegistry.get(workspaceId);
+          if (!workspace || workspace.archivedAt) {
+            throw new Error(`Workspace ${workspaceId} not found`);
+          }
+          return { workspaceId, cwd: workspace.cwd };
+        },
+        createWorkspace: async () => ({
+          workspaceId: await this.workspaceProvisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+            createdWorktree: null,
+            cwd: config.cwd,
+            initialTitle: workspacePromptTitle,
+          }),
+          cwd: config.cwd,
+        }),
+      });
+      if (!(await this.filesystem.isDirectory(resolve(intent.cwd)))) {
+        throw new Error(`Working directory does not exist or is not a directory: ${intent.cwd}`);
+      }
+      if (!createdWorktree && !msg.workspaceId && !caller && trimmedPrompt) {
+        this.workspaceAutoName.scheduleForDirectory(
+          { workspaceId: intent.workspaceId, cwd: intent.cwd, firstAgentContext },
+          { currentSelection: this.getFocusedAgentSelectionForCwd(intent.cwd) },
+        );
+      }
+      return {
+        cwd: intent.cwd,
+        workspaceId: intent.workspaceId,
+        labels: intent.labels,
+        createdWorktree,
+      };
+    } catch (error) {
+      await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
+        createdWorktree,
+        createdAgentId: null,
+      });
+      throw error;
+    }
+  }
+
+  /** Archives a worktree made for a native auto-archive agent once its turn ended. */
+  public async archiveFrontAgentWorktree(
+    createdWorktree: CreateFroggWorktreeWorkflowResult,
+  ): Promise<void> {
+    await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
+      createdWorktree,
+      createdAgentId: null,
+    });
+  }
+
   private async resolveSessionCreateAgentIntent(input: {
     request: CreateAgentRequestMessage;
     createdWorktree: CreateFroggWorktreeWorkflowResult | null;

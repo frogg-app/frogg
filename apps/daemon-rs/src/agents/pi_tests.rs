@@ -36,6 +36,7 @@ fn input(agent: &str, prompt: &str) -> TurnInput {
         provider_account_id: None,
         persistence: None,
         config: json!({}),
+        ..Default::default()
     }
 }
 

@@ -376,3 +376,238 @@ async fn account_transfer_and_unsupported_rewind() {
     assert_eq!(rewound["payload"]["ok"], false);
     std::fs::remove_dir_all(home).ok();
 }
+
+/// A provider that records what the manager hands it.
+#[derive(Default)]
+struct Probe {
+    inputs: Mutex<Vec<TurnInput>>,
+    closed: Mutex<Vec<String>>,
+}
+
+impl Provider for Probe {
+    fn id(&self) -> &str {
+        "probe"
+    }
+    fn close(&self, agent_id: &str) -> provider::BoxResult {
+        self.closed.lock().unwrap().push(agent_id.to_string());
+        Box::pin(async { Ok(()) })
+    }
+    fn list_commands(
+        &self,
+        agent_id: Option<&str>,
+        cwd: &str,
+        _config: Value,
+    ) -> provider::BoxValue {
+        let reply = json!([{ "name": "review", "description": format!("{agent_id:?} {cwd}"), "argumentHint": "" }]);
+        Box::pin(async move { Ok(reply) })
+    }
+    fn models(&self, _cwd: &str) -> provider::BoxValue {
+        Box::pin(async {
+            Ok(json!([
+                { "id": "big", "label": "Big" },
+                { "id": "probe-haiku-1", "label": "Haiku",
+                  "thinkingOptions": [{ "id": "low" }], "defaultThinkingOptionId": "low" },
+            ]))
+        })
+    }
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        self.inputs.lock().unwrap().push(input);
+        Box::pin(async move {
+            let item = json!({ "type": "assistant_message", "text": "{\"summary\":\"S\"}" });
+            let _ = out
+                .send(ProviderEvent::Stream(
+                    json!({ "type": "timeline", "item": item }),
+                ))
+                .await;
+            let _ = out
+                .send(ProviderEvent::Stream(json!({ "type": "turn_completed" })))
+                .await;
+        })
+    }
+}
+
+async fn probe_agent(hub: &Arc<Hub>, cwd: &str, extra: Value) -> String {
+    let mut request = json!({ "type": "create_agent_request", "requestId": "c",
+        "config": { "provider": "probe", "cwd": cwd, "model": "big" } });
+    if let Value::Object(extra) = extra {
+        for (k, v) in extra {
+            request[k] = v;
+        }
+    }
+    let reply = call(hub, &conn(), request).await;
+    assert_eq!(reply["payload"]["status"], "agent_created", "{reply}");
+    reply["payload"]["agentId"].as_str().unwrap().to_string()
+}
+
+async fn run(hub: &Arc<Hub>, id: &str, message: Value) {
+    let mut send = json!({ "type": "send_agent_message_request", "requestId": "s", "agentId": id });
+    for (k, v) in message.as_object().unwrap() {
+        send[k] = v.clone();
+    }
+    let sent = call(hub, &conn(), send).await;
+    assert_eq!(sent["payload"]["accepted"], true, "{sent}");
+    let done = call(
+        hub,
+        &conn(),
+        json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id, "timeoutMs": 5000 }),
+    )
+    .await;
+    assert_eq!(done["payload"]["status"], "idle", "{done}");
+}
+
+#[tokio::test]
+async fn images_and_mcp_servers_reach_the_provider() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    hub.set_mcp("http://127.0.0.1:1/mcp/agents", "secret");
+    let stale = json!({ "type": "http", "url": "http://old:2/mcp/agents" });
+    let id = probe_agent(
+        &hub,
+        home.to_str().unwrap(),
+        json!({ "config": { "provider": "probe", "cwd": home.to_str().unwrap(),
+            "mcpServers": { "frogg": stale, "mine": { "type": "stdio", "command": "x" } } } }),
+    )
+    .await;
+    // A 1x1 PNG.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==";
+    run(
+        &hub,
+        &id,
+        json!({ "text": "look", "images": [{ "data": png, "mimeType": "image/png" }] }),
+    )
+    .await;
+    let input = probe.inputs.lock().unwrap()[0].clone();
+    assert_eq!(input.images.len(), 1);
+    let path = input.images[0].path.clone().unwrap();
+    assert!(path.starts_with(home.join("prompt-images").to_str().unwrap()));
+    assert!(std::path::Path::new(&path).is_file());
+    let servers = input.mcp_servers.unwrap();
+    assert_eq!(servers["mine"]["command"], "x");
+    assert_eq!(servers["frogg"]["url"], "http://127.0.0.1:1/mcp/agents");
+    let bearer = servers["frogg"]["headers"]["Authorization"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        bearer,
+        format!("Bearer {}", crate::mcp::derive_agent_token("secret", &id))
+    );
+    let rows = &hub.state.lock().unwrap().agents[&id].timeline.rows;
+    assert_eq!(rows[0].item["images"][0]["path"], json!(path));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn commands_list_and_delete_closes_the_provider_session() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let cwd = home.to_str().unwrap();
+    let id = probe_agent(&hub, cwd, json!({})).await;
+    let listed = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_commands_request", "requestId": "l", "agentId": id }),
+    )
+    .await;
+    assert_eq!(listed["type"], "list_commands_response");
+    assert_eq!(listed["payload"]["commands"][0]["name"], "review");
+    let draft = call(
+        &hub,
+        &conn(),
+        json!({ "type": "list_commands_request", "requestId": "l2", "agentId": "draft",
+                "draftConfig": { "provider": "probe", "cwd": cwd } }),
+    )
+    .await;
+    assert_eq!(draft["payload"]["error"], Value::Null, "{draft}");
+    assert_eq!(
+        draft["payload"]["commands"][0]["description"],
+        format!("None {cwd}")
+    );
+    call(
+        &hub,
+        &conn(),
+        json!({ "type": "delete_agent_request", "requestId": "d", "agentId": id }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*probe.closed.lock().unwrap(), vec![id]);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn clean_cut_uses_the_cheapest_model_and_cuts_children() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let cwd = home.to_str().unwrap();
+    let parent = probe_agent(&hub, cwd, json!({})).await;
+    let child = probe_agent(
+        &hub,
+        cwd,
+        json!({ "labels": { "frogg.parent-agent-id": parent } }),
+    )
+    .await;
+    let idle_child = probe_agent(
+        &hub,
+        cwd,
+        json!({ "labels": { "frogg.parent-agent-id": parent } }),
+    )
+    .await;
+    run(&hub, &parent, json!({ "text": "one" })).await;
+    run(&hub, &child, json!({ "text": "two" })).await;
+    let cut = call(
+        &hub,
+        &conn(),
+        json!({ "type": "agent.clean_cut.request", "requestId": "k", "agentId": parent }),
+    )
+    .await;
+    assert_eq!(cut["payload"]["accepted"], true, "{cut}");
+    let subagents = cut["payload"]["subagents"].as_array().unwrap();
+    assert_eq!(subagents.len(), 2, "{cut}");
+    assert_eq!(subagents[0]["agentId"], json!(child));
+    assert_eq!(subagents[0]["status"], "cut");
+    assert_eq!(subagents[1]["agentId"], json!(idle_child));
+    assert_eq!(subagents[1]["status"], "skipped");
+    assert_eq!(subagents[1]["reason"], "nothing to summarise");
+    // The summary turns ran on the cheap model with its thinking option.
+    let inputs = probe.inputs.lock().unwrap();
+    let summaries: Vec<&TurnInput> = inputs
+        .iter()
+        .filter(|i| i.agent_id.starts_with("internal-"))
+        .collect();
+    assert_eq!(summaries.len(), 2);
+    assert!(summaries
+        .iter()
+        .all(|i| i.model.as_deref() == Some("probe-haiku-1")));
+    assert!(summaries
+        .iter()
+        .all(|i| i.thinking_option_id.as_deref() == Some("low")));
+    drop(inputs);
+    let state = hub.state.lock().unwrap();
+    let marker = &state.agents[&parent].timeline.rows.last().unwrap().item["cleanCut"];
+    assert_eq!(marker["summary"], "S");
+    assert_eq!(marker["summaryModel"], "probe-haiku-1");
+    drop(state);
+    // Internal summary sessions are released.
+    assert_eq!(probe.closed.lock().unwrap().len(), 2);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn auto_archive_after_the_first_turn() {
+    let home = temp_home();
+    let probe = Arc::new(Probe::default());
+    let hub = Hub::load_with(&home, vec![probe.clone()]);
+    let id = probe_agent(&hub, home.to_str().unwrap(), json!({ "autoArchive": true })).await;
+    run(&hub, &id, json!({ "text": "go" })).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let state = hub.state.lock().unwrap();
+    assert!(state.agents[&id].record["archivedAt"].is_string());
+    std::fs::remove_dir_all(home).ok();
+}

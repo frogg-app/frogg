@@ -35,7 +35,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::store::{self, atomic, timeline};
-use provider::{Provider, ProviderEvent, TurnInput};
+use provider::{ImageInput, Provider, ProviderEvent, TurnInput};
 
 /// `FROGG_RS_NATIVE_AGENTS=1`: Rust owns agent lifecycle and state.
 pub fn enabled() -> bool {
@@ -72,6 +72,7 @@ pub const CLAIMED: &[&str] = &[
     "agent.clean_cut.request",
     "agent.cancel_auto_resume.request",
     "agent.provider_account.transfer.request",
+    "list_commands_request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -102,6 +103,8 @@ pub enum EventKind {
 /// Per-connection agent subscription state.
 #[derive(Debug, Default)]
 pub struct Conn {
+    /// This connection's id on the session channel (`FRONT_CONN_HEADER`).
+    pub front: String,
     pub subscribed: bool,
     pub selective: bool,
     pub viewed: HashSet<String>,
@@ -153,7 +156,7 @@ struct Agent {
     /// The current turn's cancel signal, made when the turn is admitted so an
     /// interrupt that lands before the provider starts is not lost.
     cancel_rx: Option<watch::Receiver<bool>>,
-    queue: VecDeque<String>,
+    queue: VecDeque<Queued>,
     waiters: Vec<oneshot::Sender<()>>,
     /// Assistant text of the last finished turn (`wait_for_finish.lastMessage`).
     last_message: Option<String>,
@@ -163,6 +166,15 @@ struct Agent {
     /// A resume prompt queued for after a usage limit resets.
     auto_resume: Option<AutoResume>,
     resume_attempts: u32,
+    /// `autoArchive`: archive after the first turn ends, with the worktree made
+    /// for the agent (archived by Node, which owns workspaces).
+    auto_archive: Option<Option<Value>>,
+}
+
+/// A prompt waiting for its turn.
+struct Queued {
+    text: String,
+    images: Vec<provider::ImageInput>,
 }
 
 struct AutoResume {
@@ -198,9 +210,17 @@ struct State {
 pub struct Hub {
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Event>>,
+    home: PathBuf,
     agents_dir: PathBuf,
     providers: HashMap<String, Arc<dyn Provider>>,
+    /// The configured providers (`agents.providers` applied), for model lists.
+    specs: HashMap<String, provider::ProviderSpec>,
     generation: String,
+    /// The worker's session channel, for what Node still owns (workspaces, MCP config).
+    node: std::sync::OnceLock<Arc<crate::live::LiveCtx>>,
+    /// The daemon MCP server to inject into agents: its URL and the run secret
+    /// agents' bearers derive from. None when off.
+    mcp: Mutex<Option<(String, String)>>,
 }
 
 fn now() -> String {
@@ -218,6 +238,11 @@ fn err_text(e: impl std::fmt::Display) -> String {
 impl Hub {
     /// Loads every stored agent as closed, the way Node lists agents it has not resumed.
     pub fn load(home: &std::path::Path) -> Arc<Self> {
+        Self::load_with(home, Vec::new())
+    }
+
+    /// [`Self::load`] with extra providers (tests).
+    fn load_with(home: &std::path::Path, extra: Vec<Arc<dyn Provider>>) -> Arc<Self> {
         let layout = store::Layout::new(home);
         let index = store::agents::AgentIndex::scan(&layout.agents_dir());
         let mut agents = BTreeMap::new();
@@ -227,7 +252,11 @@ impl Hub {
         }
         let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
         providers.insert("mock".into(), Arc::new(mock::MockProvider::new("mock")));
-        for provider in providers::native() {
+        let specs = providers::specs(home);
+        for provider in providers::build(&specs) {
+            providers.insert(provider.id().to_string(), provider);
+        }
+        for provider in extra {
             providers.insert(provider.id().to_string(), provider);
         }
         if flag("FROGG_RS_FAKE_PROVIDERS") {
@@ -243,10 +272,114 @@ impl Hub {
                 sync_seq: 0,
             }),
             events,
+            home: home.to_path_buf(),
             agents_dir: layout.agents_dir(),
             providers,
+            specs: specs.into_iter().map(|s| (s.id.clone(), s)).collect(),
             generation: uuid::Uuid::new_v4().to_string(),
+            node: std::sync::OnceLock::new(),
+            mcp: Mutex::new(None),
         })
+    }
+
+    /// Connects the hub to the worker's session channel and keeps the MCP
+    /// injection settings current (`/internal/front/mcp`).
+    pub fn set_node(self: &Arc<Self>, node: Arc<crate::live::LiveCtx>) {
+        if self.node.set(node.clone()).is_err() {
+            return;
+        }
+        let hub = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(hub) = hub.upgrade() else { return };
+                let url = node.upstream.borrow().clone();
+                if let Some(url) = url {
+                    let header = (crate::http_proxy::FRONT_SECRET_HEADER, node.secret.as_str());
+                    if let Some(info) = node
+                        .proxy
+                        .get_json(&url, "/internal/front/mcp", header)
+                        .await
+                    {
+                        *hub.mcp.lock().unwrap() = mcp_injection(&info);
+                    }
+                }
+                drop(hub);
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            }
+        });
+    }
+
+    #[cfg(test)]
+    fn set_mcp(&self, url: &str, token: &str) {
+        *self.mcp.lock().unwrap() = Some((url.into(), token.into()));
+    }
+
+    /// `withRuntimeFroggMcpServer`: the agent's stored MCP servers without any
+    /// stale internal `frogg` entry, plus the daemon's own with this agent's bearer.
+    fn mcp_servers(&self, agent_id: &str, config: Option<&Value>) -> Option<Value> {
+        let mut servers = config
+            .and_then(|c| c.get("mcpServers"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if servers
+            .get(FROGG_MCP_SERVER)
+            .is_some_and(is_internal_frogg_mcp)
+        {
+            servers.remove(FROGG_MCP_SERVER);
+        }
+        if let Some((url, token)) = self.mcp.lock().unwrap().clone() {
+            if !servers.contains_key(FROGG_MCP_SERVER) {
+                let bearer = crate::mcp::derive_agent_token(&token, agent_id);
+                servers.insert(
+                    FROGG_MCP_SERVER.into(),
+                    json!({ "type": "http", "url": url,
+                            "headers": { "Authorization": format!("Bearer {bearer}") } }),
+                );
+            }
+        }
+        (!servers.is_empty()).then_some(Value::Object(servers))
+    }
+
+    /// `savePromptImages`: writes a prompt's images under
+    /// `$FROGG_HOME/prompt-images`, content-addressed, so the timeline can show them.
+    fn save_images(&self, images: Option<&Value>) -> Vec<ImageInput> {
+        use base64::Engine;
+        use sha2::Digest;
+        let root = self.home.join("prompt-images");
+        let mut out = Vec::new();
+        for image in images.and_then(Value::as_array).into_iter().flatten() {
+            let (Some(data), Some(mime)) = (
+                image.get("data").and_then(Value::as_str),
+                image.get("mimeType").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let ext = match mime {
+                "image/png" => Some("png"),
+                "image/jpeg" => Some("jpg"),
+                "image/gif" => Some("gif"),
+                "image/webp" => Some("webp"),
+                _ => None,
+            };
+            let path = ext.and_then(|ext| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .ok()?;
+                let hash = sha2::Sha256::digest(&bytes);
+                let hex: String = hash.iter().take(16).map(|b| format!("{b:02x}")).collect();
+                let path = root.join(format!("{hex}.{ext}"));
+                std::fs::create_dir_all(&root).ok()?;
+                std::fs::write(&path, bytes).ok()?;
+                Some(path.to_string_lossy().into_owned())
+            });
+            out.push(ImageInput {
+                data: data.to_string(),
+                mime_type: mime.to_string(),
+                path,
+            });
+        }
+        out
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Event>> {
@@ -607,6 +740,21 @@ impl Hub {
                     hub.handle_now(&message, &conn)
                 }));
             }
+        }
+        if kind == "create_agent_request" && self.node.get().is_some() {
+            let hub = self.clone();
+            let message = message.clone();
+            let front = conn.lock().unwrap().front.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.create_in_workspace(message, front).await)]
+            }));
+        }
+        if kind == "list_commands_request" {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                vec![session_frame(hub.list_commands(&message).await)]
+            }));
         }
         if kind == "agent.rewind.request" || kind == "agent.clean_cut.request" {
             let hub = self.clone();
@@ -1020,6 +1168,14 @@ impl Hub {
             },
         );
         let mut agent = Agent::fresh(record);
+        if message.get("autoArchive") == Some(&Value::Bool(true)) {
+            agent.auto_archive = Some(
+                message
+                    .get("_createdWorktree")
+                    .cloned()
+                    .filter(|w| !w.is_null()),
+            );
+        }
         if resume.is_some() {
             self.hydrate(&mut agent);
         }
@@ -1039,6 +1195,9 @@ impl Hub {
         {
             let client_message_id = message.get("clientMessageId").cloned();
             let mut send = json!({ "text": prompt });
+            if let Some(images) = message.get("images") {
+                send["images"] = images.clone();
+            }
             if let Some(mid) = client_message_id {
                 send["messageId"] = mid;
             }
@@ -1230,9 +1389,21 @@ impl Hub {
         agent.record.insert("lastUserMessageAt".into(), json!(at));
         agent.record.insert("lastActivityAt".into(), json!(at));
         agent.record.insert("updatedAt".into(), json!(at));
+        let images = self.save_images(message.get("images"));
         let mut item = json!({ "type": "user_message", "text": text });
         if let Some(mid) = message.get("messageId").and_then(Value::as_str) {
             item["messageId"] = json!(mid);
+        }
+        let saved: Vec<Value> = images
+            .iter()
+            .filter_map(|i| {
+                i.path
+                    .as_ref()
+                    .map(|p| json!({ "path": p, "mimeType": i.mime_type }))
+            })
+            .collect();
+        if !saved.is_empty() {
+            item["images"] = Value::Array(saved);
         }
         // The first prompt after a clean cut carries the summary to the provider.
         let summary = pending_clean_cut_summary(&agent.timeline.rows);
@@ -1243,9 +1414,12 @@ impl Hub {
         for pending in agent.permissions.drain(..) {
             drop(pending.reply);
         }
-        agent.queue.push_back(match summary {
-            Some(summary) => prepend_clean_cut_summary(&text, &summary),
-            None => text,
+        agent.queue.push_back(Queued {
+            text: match summary {
+                Some(summary) => prepend_clean_cut_summary(&text, &summary),
+                None => text,
+            },
+            images,
         });
         let running = agent.status == "running";
         if running {
@@ -1324,7 +1498,11 @@ impl Hub {
                 let Some(agent) = state.agents.get_mut(&id) else {
                     return;
                 };
-                let Some(prompt) = agent.queue.pop_front() else {
+                let Some(Queued {
+                    text: prompt,
+                    images,
+                }) = agent.queue.pop_front()
+                else {
                     // Canceled before the provider started: settle the turn.
                     let admitted = agent.status == "running";
                     drop(state);
@@ -1373,6 +1551,8 @@ impl Hub {
                         .filter(|p| p.is_object())
                         .cloned(),
                     config: agent.record.get("config").cloned().unwrap_or(json!({})),
+                    images,
+                    mcp_servers: self.mcp_servers(&id, agent.record.get("config")),
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
                 self.publish(&mut state, &id);
@@ -1739,16 +1919,207 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let respond = |agent_id: &str, error: Option<String>| {
-            let mut payload = json!({
-                "requestId": request_id, "agentId": agent_id,
-                "accepted": error.is_none(), "error": error,
-            });
-            if payload["accepted"] == json!(true) {
-                // Child-agent cuts need the agent relationship graph (not yet native).
-                payload["subagents"] = json!([]);
+        let (id, result) = self.cut(&key, message).await;
+        let mut payload = json!({
+            "requestId": request_id, "agentId": id,
+            "accepted": result.is_ok(), "error": result.as_ref().err(),
+        });
+        if result.is_ok() && message.get("includeSubagents") != Some(&Value::Bool(false)) {
+            payload["subagents"] = Value::Array(self.cut_subagents(&id).await);
+        }
+        json!({ "type": "agent.clean_cut.response", "payload": payload })
+    }
+
+    /// `runCleanCutForSubagents`: every descendant, breadth first, oldest first
+    /// per parent, cut onto its own provider; running ones are skipped.
+    async fn cut_subagents(self: &Arc<Self>, root: &str) -> Vec<Value> {
+        let mut results = Vec::new();
+        let mut visited: HashSet<String> = HashSet::from([root.to_string()]);
+        let mut queue = VecDeque::from([root.to_string()]);
+        while let Some(parent) = queue.pop_front() {
+            let children: Vec<(String, Value)> = {
+                let state = self.state.lock().unwrap();
+                let mut kids: Vec<&Agent> = state
+                    .agents
+                    .values()
+                    .filter(|a| {
+                        a.record
+                            .get("labels")
+                            .and_then(|l| l.get(PARENT_AGENT_ID_LABEL))
+                            .and_then(Value::as_str)
+                            == Some(parent.as_str())
+                            && a.record.get("archivedAt").is_none_or(Value::is_null)
+                            && a.record.get("internal") != Some(&Value::Bool(true))
+                    })
+                    .collect();
+                kids.sort_by(|a, b| a.str("createdAt").cmp(&b.str("createdAt")));
+                kids.iter()
+                    .filter_map(|a| {
+                        Some((
+                            a.str("id")?.to_string(),
+                            a.record.get("title").cloned().unwrap_or(Value::Null),
+                        ))
+                    })
+                    .collect()
+            };
+            for (child, title) in children {
+                if !visited.insert(child.clone()) {
+                    continue;
+                }
+                queue.push_back(child.clone());
+                let mut result =
+                    json!({ "agentId": child, "parentAgentId": parent, "title": title });
+                let running = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .agents
+                    .get(&child)
+                    .is_some_and(|a| a.status == "running");
+                if running {
+                    result["status"] = json!("skipped");
+                    result["reason"] = json!("running");
+                } else {
+                    match self.cut(&child, &json!({})).await.1 {
+                        Ok(()) => result["status"] = json!("cut"),
+                        Err(e) if e == NOTHING_TO_SUMMARISE => {
+                            result["status"] = json!("skipped");
+                            result["reason"] = json!("nothing to summarise");
+                        }
+                        Err(e) => {
+                            result["status"] = json!("failed");
+                            result["reason"] = json!(e);
+                        }
+                    }
+                }
+                results.push(result);
             }
-            json!({ "type": "agent.clean_cut.response", "payload": payload })
+        }
+        results
+    }
+
+    /// Loads a stored agent's history when its provider does that asynchronously.
+    async fn ensure_history(&self, id: &str) {
+        let pending = self.pending_async_history(&json!({ "agentId": id }));
+        if let Some((id, provider, persistence)) = pending {
+            let items = provider.load_history(persistence).await;
+            if let Some(agent) = self.state.lock().unwrap().agents.get_mut(&id) {
+                if !agent.hydrated {
+                    Self::fill_history(agent, items);
+                }
+            }
+        }
+        if let Some(agent) = self.state.lock().unwrap().agents.get_mut(id) {
+            self.hydrate(agent);
+        }
+    }
+
+    /// `resolveCleanCutSummaryCandidates`: the configured summary models (for the
+    /// destination provider, then global) when offered, the cheapest known models
+    /// on the destination provider, then the destination model itself.
+    async fn summary_candidates(
+        &self,
+        cwd: &str,
+        provider: &str,
+        model: Option<String>,
+    ) -> Vec<(String, Option<String>, Option<String>)> {
+        let settings = std::fs::read_to_string(self.home.join("config.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|c| c.pointer("/daemon/cleanCut").cloned())
+            .unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        let mut catalogs: HashMap<String, Vec<Value>> = HashMap::new();
+        let configured = [
+            settings
+                .get("providers")
+                .and_then(|p| p.get(provider))
+                .and_then(|p| p.get("summaryModel")),
+            settings.get("summaryModel"),
+        ];
+        for wanted in configured.into_iter().flatten() {
+            let (Some(p), Some(m)) = (
+                wanted.get("provider").and_then(Value::as_str),
+                wanted.get("model").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let models = self.catalog(&mut catalogs, cwd, p).await;
+            match models
+                .iter()
+                .find(|d| d.get("id").and_then(Value::as_str) == Some(m))
+            {
+                Some(def) => out.push((
+                    p.to_string(),
+                    Some(m.to_string()),
+                    thinking_for(def, wanted.get("thinkingOptionId").and_then(Value::as_str)),
+                )),
+                None => tracing::warn!(
+                    summary_provider = p,
+                    summary_model = m,
+                    "configured clean cut summary model is unavailable; trying the next candidate"
+                ),
+            }
+        }
+        let models = self.catalog(&mut catalogs, cwd, provider).await;
+        for (needle, thinking) in CHEAP_SUMMARY_MODELS {
+            let found = models.iter().find(|d| {
+                ["id", "label"].iter().any(|k| {
+                    d.get(*k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v.to_lowercase().contains(needle))
+                })
+            });
+            if let Some(def) = found {
+                out.push((
+                    provider.to_string(),
+                    def.get("id").and_then(Value::as_str).map(str::to_owned),
+                    thinking_for(def, *thinking),
+                ));
+            }
+        }
+        out.push((provider.to_string(), model, None));
+        let mut seen = HashSet::new();
+        out.retain(|(p, m, _)| seen.insert(format!("{p}\0{}", m.as_deref().unwrap_or(""))));
+        out
+    }
+
+    /// A provider's models (config.json `models` applied), fetched once per cut.
+    async fn catalog(
+        &self,
+        cache: &mut HashMap<String, Vec<Value>>,
+        cwd: &str,
+        provider: &str,
+    ) -> Vec<Value> {
+        if let Some(models) = cache.get(provider) {
+            return models.clone();
+        }
+        let discovered = match self.provider(provider) {
+            Some(p) => tokio::time::timeout(Duration::from_secs(20), p.models(cwd))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(json!([])),
+            None => {
+                cache.insert(provider.to_string(), Vec::new());
+                return Vec::new();
+            }
+        };
+        let models = providers::effective_models(self.specs.get(provider), discovered);
+        cache.insert(provider.to_string(), models.clone());
+        models
+    }
+
+    /// One clean cut: (resolved id, outcome). An empty `message` keeps the
+    /// agent's provider, account and model.
+    async fn cut(self: &Arc<Self>, key: &str, message: &Value) -> (String, Result<(), String>) {
+        let key = key.to_string();
+        let resolved = Self::resolve(&self.state.lock().unwrap(), &key);
+        if let Ok(id) = resolved {
+            self.ensure_history(&id).await;
+        }
+        let respond = |agent_id: &str, error: Option<String>| {
+            (agent_id.to_string(), error.map_or(Ok(()), Err))
         };
         let target = |field: &str| message.get(field).cloned();
         let plan = (|| {
@@ -1792,7 +2163,7 @@ impl Hub {
                 || message.get("providerAccountId").is_some()
                 || message.get("model").is_some();
             if transcript.is_none() && (previous.is_none() || !moves) {
-                return Err("There is no conversation to summarise yet.".to_string());
+                return Err(NOTHING_TO_SUMMARISE.to_string());
             }
             Ok((
                 id,
@@ -1807,14 +2178,56 @@ impl Hub {
             Ok(plan) => plan,
             Err(e) => return respond(&key, Some(e)),
         };
+        let account = message
+            .get("providerAccountId")
+            .map(|v| v.as_str().map(str::to_owned));
+        let mut summary_model = None;
         let (summary, reused) = match transcript {
             Some(transcript) => {
                 let prompt = clean_cut_prompt(&transcript, &cwd);
-                let provider = self.provider(&provider_id).unwrap();
-                match one_shot(provider, &cwd, model.clone(), prompt).await {
-                    Ok(text) => (summary_from_reply(&text), false),
-                    Err(e) => {
-                        return respond(&id, Some(format!("The summary could not be written: {e}")))
+                let candidates = self
+                    .summary_candidates(&cwd, &provider_id, model.clone())
+                    .await;
+                let mut last_error = String::new();
+                let mut written = None;
+                for (candidate, candidate_model, thinking) in candidates {
+                    let Some(provider) = self.provider(&candidate) else {
+                        continue;
+                    };
+                    // Another provider's summary model runs on its default account.
+                    let account = if candidate == provider_id {
+                        account.clone()
+                    } else {
+                        None
+                    };
+                    match one_shot(
+                        provider,
+                        &cwd,
+                        candidate_model.clone(),
+                        thinking,
+                        account,
+                        prompt.clone(),
+                    )
+                    .await
+                    {
+                        Ok(text) => {
+                            summary_model = candidate_model;
+                            written = Some(summary_from_reply(&text));
+                            break;
+                        }
+                        Err(e) => {
+                            tracing::warn!(agent = %id, provider = %candidate, error = %e, "clean cut summary candidate failed");
+                            last_error = e;
+                        }
+                    }
+                }
+                match written {
+                    Some(summary) => (summary, false),
+                    None => {
+                        return respond(
+                            &id,
+                            Some(format!("The summary could not be written: {last_error}")),
+                        )
                     }
                 }
             }
@@ -1889,7 +2302,7 @@ impl Hub {
         if let Some(model) = agent.config_str("model") {
             marker["model"] = json!(model);
         }
-        if let Some(model) = &model {
+        if let Some(model) = &summary_model {
             marker["summaryModel"] = json!(model);
         }
         if reused {
@@ -1996,8 +2409,117 @@ impl Hub {
         if !queued {
             self.note_usage_limit(id, agent, kind, terminal.as_ref());
         }
+        let auto_archive = if queued {
+            None
+        } else {
+            agent.auto_archive.take()
+        };
         self.persist(agent);
         self.publish(&mut state, id);
+        drop(state);
+        if let Some(worktree) = auto_archive {
+            let hub = self.clone();
+            let id = id.to_string();
+            tokio::spawn(async move { hub.auto_archive(&id, worktree).await });
+        }
+    }
+
+    /// `registerAgentAutoArchive`: the agent's turn ended; archive it, and the
+    /// worktree made for it.
+    async fn auto_archive(self: &Arc<Self>, id: &str, worktree: Option<Value>) {
+        if let Err(error) = self.archive(id) {
+            tracing::warn!(agent = %id, %error, "auto-archive failed");
+        }
+        if let Some(worktree) = worktree {
+            let body = json!({ "op": "archive-worktree", "createdWorktree": worktree });
+            if self
+                .node_post("/internal/front/agent-workspace", &body)
+                .await
+                .is_none()
+            {
+                tracing::warn!(agent = %id, "auto-archive of the agent's worktree failed");
+            }
+        }
+    }
+
+    async fn node_post(&self, path: &str, body: &Value) -> Option<(u16, Value)> {
+        let node = self.node.get()?;
+        let url = node.upstream.borrow().clone()?;
+        node.proxy
+            .post_json_timeout(
+                &url,
+                path,
+                (crate::http_proxy::FRONT_SECRET_HEADER, &node.secret),
+                body,
+                Duration::from_secs(600),
+            )
+            .await
+    }
+
+    /// `create_agent_request` with the workspace side done by Node: the worktree
+    /// asked for, the caller's or given workspace, or a directory workspace.
+    async fn create_in_workspace(self: &Arc<Self>, message: Value, front: String) -> Value {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let failed = |error: String, code: Option<Value>| {
+            json!({ "type": "status", "payload": {
+                "status": "agent_create_failed", "requestId": request_id, "error": error,
+                "errorCode": code.unwrap_or(Value::Null),
+            }})
+        };
+        let provider_id = message
+            .pointer("/config/provider")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if self.provider(provider_id).is_none() {
+            return failed(format!("Provider {provider_id} is not available"), None);
+        }
+        let caller = match message.get("callerAgentId").and_then(Value::as_str) {
+            None => Value::Null,
+            Some(caller) => {
+                let state = self.state.lock().unwrap();
+                match state.agents.get(caller) {
+                    Some(agent) => json!({ "id": caller, "cwd": agent.str("cwd"),
+                                           "workspaceId": agent.record.get("workspaceId") }),
+                    None => return failed(format!("Caller agent {caller} not found"), None),
+                }
+            }
+        };
+        let body =
+            json!({ "op": "provision", "conn": front, "message": message, "caller": caller });
+        let Some((status, reply)) = self
+            .node_post("/internal/front/agent-workspace", &body)
+            .await
+        else {
+            return failed("The workspace service is unavailable".into(), None);
+        };
+        if status != 200 {
+            let error = reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Failed to create agent");
+            return failed(error.to_string(), reply.get("code").cloned());
+        }
+        let mut request = message.clone();
+        request["config"]["cwd"] = reply.get("cwd").cloned().unwrap_or(Value::Null);
+        request["workspaceId"] = reply.get("workspaceId").cloned().unwrap_or(Value::Null);
+        if let Some(labels) = reply.get("labels") {
+            request["labels"] = labels.clone();
+        }
+        request["_createdWorktree"] = reply.get("createdWorktree").cloned().unwrap_or(Value::Null);
+        let created = self.create(&request, &request_id, None);
+        if created.pointer("/payload/status") != Some(&json!("agent_created")) {
+            if let Some(worktree) = reply.get("createdWorktree").filter(|w| !w.is_null()) {
+                let body = json!({ "op": "archive-worktree", "createdWorktree": worktree });
+                let _ = self
+                    .node_post("/internal/front/agent-workspace", &body)
+                    .await;
+            }
+        }
+        created
     }
 
     fn cancel(&self, key: &str) -> Result<(String, Value), String> {
@@ -2082,6 +2604,7 @@ impl Hub {
         if let Some(cancel) = &agent.cancel {
             let _ = cancel.send(true);
         }
+        self.release(&agent);
         self.remove_files(&agent);
         state.sync_seq += 1;
         self.emit(
@@ -2102,9 +2625,88 @@ impl Hub {
             }
             agent.queue.clear();
             agent.record.insert("archivedAt".into(), json!(at));
+            self.release(agent);
             Ok(())
         })?;
         Ok((id, at))
+    }
+
+    /// Stops what the agent's provider holds for it (process, session).
+    fn release(&self, agent: &Agent) {
+        let (Some(provider), Some(id)) = (
+            self.provider(agent.str("provider").unwrap_or("")),
+            agent.str("id").map(str::to_owned),
+        ) else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        tokio::spawn(async move {
+            if let Err(error) = provider.close(&id).await {
+                tracing::debug!(agent = %id, %error, "provider close failed");
+            }
+        });
+    }
+
+    /// `list_commands_request`: an agent's slash commands, or a draft config's.
+    async fn list_commands(self: &Arc<Self>, message: &Value) -> Value {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let reply = |agent_id: &str, commands: Value, error: Option<String>| {
+            json!({ "type": "list_commands_response", "payload": {
+                "agentId": agent_id, "commands": commands, "error": error, "requestId": request_id,
+            }})
+        };
+        let target = {
+            let state = self.state.lock().unwrap();
+            match Self::resolve(&state, key) {
+                Ok(id) => {
+                    let agent = &state.agents[&id];
+                    let mut config = agent.record.get("config").cloned().unwrap_or(json!({}));
+                    if let (Some(obj), Some(p)) =
+                        (config.as_object_mut(), agent.record.get("persistence"))
+                    {
+                        obj.insert("persistence".into(), p.clone());
+                    }
+                    agent.str("provider").map(|p| {
+                        (
+                            Some(id.clone()),
+                            p.to_string(),
+                            agent.str("cwd").unwrap_or("").to_string(),
+                            config,
+                        )
+                    })
+                }
+                Err(_) => message.get("draftConfig").and_then(|draft| {
+                    let provider = draft.get("provider")?.as_str()?.to_string();
+                    let cwd = expand_home(draft.get("cwd").and_then(Value::as_str).unwrap_or(""))
+                        .to_string_lossy()
+                        .into_owned();
+                    Some((None, provider, cwd, draft.clone()))
+                }),
+            }
+        };
+        let Some((agent_id, provider_id, cwd, config)) = target else {
+            return reply(key, json!([]), Some(format!("Agent not found: {key}")));
+        };
+        let Some(provider) = self.provider(&provider_id) else {
+            return reply(
+                key,
+                json!([]),
+                Some(format!("Provider {provider_id} is not available")),
+            );
+        };
+        match provider
+            .list_commands(agent_id.as_deref(), &cwd, config)
+            .await
+        {
+            Ok(commands) => reply(key, commands, None),
+            Err(e) => reply(key, json!([]), Some(e)),
+        }
     }
 }
 
@@ -2129,6 +2731,7 @@ impl Agent {
             hydrated: false,
             auto_resume: None,
             resume_attempts: 0,
+            auto_archive: None,
         }
     }
 
@@ -2146,6 +2749,8 @@ async fn one_shot(
     provider: Arc<dyn Provider>,
     cwd: &str,
     model: Option<String>,
+    thinking: Option<String>,
+    account: Option<Option<String>>,
     prompt: String,
 ) -> Result<String, String> {
     let input = TurnInput {
@@ -2155,12 +2760,14 @@ async fn one_shot(
         session_id: uuid::Uuid::new_v4().to_string(),
         model,
         mode_id: None,
-        thinking_option_id: None,
+        thinking_option_id: thinking,
         provider_options: None,
-        provider_account_id: None,
+        provider_account_id: account,
         persistence: None,
         config: json!({}),
+        ..Default::default()
     };
+    let agent_id = input.agent_id.clone();
     let (tx, mut rx) = mpsc::channel(64);
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     let task = tokio::spawn(provider.run_turn(input, tx, cancel_rx));
@@ -2203,6 +2810,7 @@ async fn one_shot(
         .await
         .unwrap_or_else(|_| Err("The summariser did not finish in time.".into()));
     task.abort();
+    let _ = provider.close(&agent_id).await;
     result
 }
 
@@ -2394,3 +3002,58 @@ fn action_response(
 
 #[cfg(test)]
 mod tests;
+
+const FROGG_MCP_SERVER: &str = "frogg";
+
+/// An injected `frogg` server from an earlier run (`isInternalFroggMcpServer`).
+fn is_internal_frogg_mcp(server: &Value) -> bool {
+    matches!(
+        server.get("type").and_then(Value::as_str),
+        Some("http" | "sse")
+    ) && server
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(|u| u.split_once("://"))
+        .map(|(_, rest)| rest.find('/').map(|i| &rest[i..]).unwrap_or(""))
+        .map(|path| path.split(['?', '#']).next().unwrap_or("") == "/mcp/agents")
+        .unwrap_or(false)
+}
+
+/// `/internal/front/mcp` -> what to inject: on, with an inject URL and the token.
+fn mcp_injection(info: &Value) -> Option<(String, String)> {
+    if info.get("enabled") == Some(&Value::Bool(false)) {
+        return None;
+    }
+    let url = info.get("injectUrl").and_then(Value::as_str)?;
+    let token = info.get("capabilityToken").and_then(Value::as_str)?;
+    Some((url.to_string(), token.to_string()))
+}
+
+const PARENT_AGENT_ID_LABEL: &str = "frogg.parent-agent-id";
+const NOTHING_TO_SUMMARISE: &str = "There is no conversation to summarise yet.";
+
+/// `DEFAULT_STRUCTURED_GENERATION_PROVIDERS`: cheap models by name, with the
+/// thinking option to prefer.
+const CHEAP_SUMMARY_MODELS: &[(&str, Option<&str>)] = &[
+    ("haiku", None),
+    ("gpt-5.4-mini", Some("low")),
+    ("minimax-m3", None),
+    ("nemotron-3-super", None),
+];
+
+/// `withThinking`: the preferred option when the model offers it, else its default.
+fn thinking_for(model: &Value, preferred: Option<&str>) -> Option<String> {
+    let offered = |id: &str| {
+        model
+            .get("thinkingOptions")
+            .and_then(Value::as_array)
+            .is_some_and(|o| {
+                o.iter()
+                    .any(|t| t.get("id").and_then(Value::as_str) == Some(id))
+            })
+    };
+    preferred
+        .filter(|p| offered(p))
+        .or_else(|| model.get("defaultThinkingOptionId").and_then(Value::as_str))
+        .map(str::to_owned)
+}

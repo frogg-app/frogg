@@ -305,6 +305,7 @@ mod fake_agent {
             provider_account_id: None,
             persistence: None,
             config: serde_json::Value::Null,
+            ..Default::default()
         }
     }
 

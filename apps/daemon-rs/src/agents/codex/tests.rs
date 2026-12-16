@@ -33,6 +33,7 @@ fn input(agent: &str, session: &str, prompt: &str, mode: Option<&str>) -> TurnIn
         provider_account_id: None,
         persistence: None,
         config: serde_json::Value::Null,
+        ..Default::default()
     }
 }
 

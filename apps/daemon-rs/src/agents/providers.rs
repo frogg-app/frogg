@@ -1,30 +1,227 @@
-//! The real providers, registered when `FROGG_RS_NATIVE_AGENTS` is on. One line
-//! each, so provider ports land without touching the manager. The test fakes
-//! (`FROGG_RS_FAKE_PROVIDERS`) replace these ids when set.
+//! The real providers, registered when `FROGG_RS_NATIVE_AGENTS` is on: the
+//! built-ins plus `config.json` `agents.providers` (custom-providers.mdx), which
+//! override a built-in by id or derive a new id from an implementation
+//! (`extends`). The test fakes (`FROGG_RS_FAKE_PROVIDERS`) replace claude, codex
+//! and opencode when set.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
-use super::acp;
-use super::provider::Provider;
+use serde_json::Value;
 
-#[allow(clippy::vec_init_then_push)]
-pub fn native() -> Vec<Arc<dyn Provider>> {
-    #[allow(unused_mut)]
-    let mut out: Vec<Arc<dyn Provider>> = Vec::new();
-    for cfg in acp::builtin() {
-        out.push(Arc::new(acp::AcpProvider::new(cfg)));
+use super::provider::{Provider, ProviderSpec};
+
+/// Built-in ids, their implementation, and whether they are on without config
+/// (`enabledByDefault` in provider-manifest.ts). Cursor is an ACP agent Rust
+/// ships as a built-in.
+const BUILTINS: &[(&str, bool)] = &[
+    ("claude", true),
+    ("codex", true),
+    ("copilot", true),
+    ("cursor", true),
+    ("opencode", true),
+    ("pi", true),
+    ("omp", false),
+];
+
+const IMPLEMENTATIONS: &[&str] = &[
+    "claude", "codex", "copilot", "cursor", "opencode", "pi", "omp", "acp",
+];
+
+/// The configured providers, in registration order: built-ins (with any
+/// override applied), then derived ids. Disabled ones and invalid entries are
+/// left out, as `buildProviderRegistry` drops them.
+pub fn specs(home: &Path) -> Vec<ProviderSpec> {
+    let config = std::fs::read_to_string(home.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    let overrides = config
+        .pointer("/agents/providers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (id, on) in BUILTINS {
+        let entry = overrides.get(*id);
+        let enabled = entry
+            .and_then(|e| e.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(*on);
+        if !enabled {
+            continue;
+        }
+        let mut spec = ProviderSpec {
+            id: (*id).into(),
+            extends: (*id).into(),
+            ..Default::default()
+        };
+        if let Some(entry) = entry {
+            apply(&mut spec, entry);
+        }
+        out.push(spec);
     }
-    out.push(Arc::new(super::codex::CodexProvider::new(
-        super::codex::CodexLaunch::from_env(),
-    )));
-    for flavor in [super::pi::PiFlavor::pi(), super::pi::PiFlavor::omp()] {
-        out.push(Arc::new(super::pi::PiProvider::new(flavor)));
-    }
-    out.push(Arc::new(super::opencode::OpenCodeProvider::new(
-        super::opencode::OpenCodeLaunch::from_env(),
-    )));
-    if let Some(launch) = super::sidecar::launch() {
-        out.push(Arc::new(super::sidecar::SidecarProvider::claude(launch)));
+    for (id, entry) in &overrides {
+        if BUILTINS.iter().any(|(b, _)| b == id) || !valid_id(id) {
+            continue;
+        }
+        let Some(extends) = entry.get("extends").and_then(Value::as_str) else {
+            tracing::warn!(provider = %id, "custom provider without extends skipped");
+            continue;
+        };
+        if !IMPLEMENTATIONS.contains(&extends) {
+            tracing::warn!(provider = %id, %extends, "custom provider extends an unknown provider");
+            continue;
+        }
+        if entry.get("enabled") == Some(&Value::Bool(false)) {
+            continue;
+        }
+        let mut spec = ProviderSpec {
+            id: id.clone(),
+            extends: extends.into(),
+            ..Default::default()
+        };
+        apply(&mut spec, entry);
+        if extends == "acp" && spec.command.is_none() {
+            tracing::warn!(provider = %id, "ACP provider without a command skipped");
+            continue;
+        }
+        out.push(spec);
     }
     out
+}
+
+fn valid_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn apply(spec: &mut ProviderSpec, entry: &Value) {
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    spec.label = entry
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    spec.description = entry
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    spec.command = entry
+        .get("command")
+        .map(strings)
+        .filter(|c: &Vec<String>| !c.is_empty());
+    spec.env = entry
+        .get("env")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    spec.params = entry.get("params").cloned().unwrap_or(Value::Null);
+    spec.models = entry.get("models").and_then(Value::as_array).cloned();
+    spec.additional_models = entry
+        .get("additionalModels")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    spec.disallowed_tools = entry
+        .get("disallowedTools")
+        .map(strings)
+        .unwrap_or_default();
+}
+
+/// One provider per spec, built by its implementation.
+pub fn build(specs: &[ProviderSpec]) -> Vec<Arc<dyn Provider>> {
+    let mut out: Vec<Arc<dyn Provider>> = Vec::new();
+    for spec in specs {
+        match spec.extends.as_str() {
+            "copilot" | "cursor" | "acp" => {
+                out.push(Arc::new(super::acp::AcpProvider::new(
+                    super::acp::AcpConfig::from_spec(spec),
+                )));
+            }
+            "codex" => out.push(Arc::new(super::codex::CodexProvider::from_spec(spec))),
+            "pi" | "omp" => out.push(Arc::new(super::pi::PiProvider::from_spec(spec))),
+            "opencode" => out.push(Arc::new(super::opencode::OpenCodeProvider::from_spec(spec))),
+            "claude" => {
+                if let Some(launch) = super::sidecar::launch() {
+                    out.push(Arc::new(super::sidecar::SidecarProvider::from_spec(
+                        launch, spec,
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The models a spec pins (`models`), else `discovered` plus `additionalModels`.
+pub fn effective_models(spec: Option<&ProviderSpec>, discovered: Value) -> Vec<Value> {
+    let Some(spec) = spec else {
+        return discovered.as_array().cloned().unwrap_or_default();
+    };
+    let mut models = spec
+        .models
+        .clone()
+        .unwrap_or_else(|| discovered.as_array().cloned().unwrap_or_default());
+    for extra in &spec.additional_models {
+        if !models.iter().any(|m| m.get("id") == extra.get("id")) {
+            models.push(extra.clone());
+        }
+    }
+    models
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_overrides_and_derives_providers() {
+        let home = std::env::temp_dir().join(format!("frogg-specs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.as_path().join("config.json"),
+            serde_json::json!({ "agents": { "providers": {
+                "copilot": { "enabled": false },
+                "omp": { "enabled": true },
+                "codex": { "command": ["/opt/codex"], "env": { "A": "1" } },
+                "gemini": { "extends": "acp", "label": "Gemini", "command": ["gemini", "--acp"] },
+                "zai": { "extends": "claude", "label": "Z", "models": [{ "id": "glm", "label": "GLM" }] },
+                "nocmd": { "extends": "acp", "label": "x" },
+                "Bad": { "extends": "acp", "command": ["x"] },
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let specs = specs(home.as_path());
+        let ids: Vec<&str> = specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["claude", "codex", "cursor", "opencode", "pi", "omp", "gemini", "zai"]
+        );
+        let codex = &specs[1];
+        assert_eq!(
+            codex.command.as_deref(),
+            Some(&["/opt/codex".to_string()][..])
+        );
+        assert_eq!(codex.env.get("A").map(String::as_str), Some("1"));
+        let zai = specs.iter().find(|s| s.id == "zai").unwrap();
+        assert_eq!(zai.extends, "claude");
+        let models = effective_models(Some(zai), serde_json::json!([{ "id": "other" }]));
+        assert_eq!(models.len(), 1);
+    }
 }

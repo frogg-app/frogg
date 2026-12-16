@@ -1126,6 +1126,19 @@ export class VoiceAssistantWebSocketServer {
     return connection.session.answerCaptured(message, ws);
   }
 
+  /**
+   * The session that serves a native agent's workspace work for the front: the
+   * named front socket's, else any (workspace provisioning does not depend on
+   * which client asked).
+   */
+  public frontWorkspaceSession(conn: string | undefined): Session | null {
+    const ws = conn ? this.frontConnections.get(conn) : undefined;
+    const named = ws ? this.sessions.get(ws) : undefined;
+    if (named) return named.session;
+    const first = this.sessions.values().next();
+    return first.done ? null : first.value.session;
+  }
+
   /** Drops a token Expo rejected (DeviceNotRegistered), reported by the Rust front. */
   public revokePushToken(token: string): void {
     this.pushNotifications.revoke(token);

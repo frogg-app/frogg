@@ -305,6 +305,7 @@ import type {
   MutableStorageAlertsConfig,
 } from "@frogg/protocol/messages";
 import { DEFAULT_STORAGE_ALERTS, SessionInboundMessageSchema } from "@frogg/protocol/messages";
+import { toWorktreeWireError } from "./worktree-errors.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 
@@ -1413,6 +1414,53 @@ export async function createFroggDaemon(
     frontMcpRpc(req, res, next);
   });
 
+  // Native agents (FROGG_RS_NATIVE_AGENTS) create agents in Rust; Node still owns
+  // workspaces, so the front asks here for the worktree or workspace a new agent
+  // goes in, and for an auto-archived agent's worktree to be archived.
+  app.post(`${FRONT_QUERY_PREFIX}agent-workspace`, express.json({ limit: "4mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    const body = req.body as {
+      op?: unknown;
+      conn?: unknown;
+      message?: unknown;
+      caller?: { id: string; cwd: string; workspaceId?: string | null } | null;
+      createdWorktree?: unknown;
+    };
+    const session = wsServer?.frontWorkspaceSession(
+      typeof body.conn === "string" ? body.conn : undefined,
+    );
+    if (!session) {
+      res.status(409).json({ error: "No session" });
+      return;
+    }
+    void (async () => {
+      if (body.op === "archive-worktree") {
+        await session.archiveFrontAgentWorktree(
+          body.createdWorktree as Parameters<typeof session.archiveFrontAgentWorktree>[0],
+        );
+        res.json({ ok: true });
+        return;
+      }
+      const parsed = SessionInboundMessageSchema.safeParse(body.message);
+      if (!parsed.success || parsed.data.type !== "create_agent_request") {
+        res.status(400).json({ error: "Invalid create_agent_request" });
+        return;
+      }
+      try {
+        res.json(await session.provisionFrontAgentWorkspace(parsed.data, body.caller ?? null));
+      } catch (error) {
+        const wire = toWorktreeWireError(error);
+        res.status(422).json({ error: wire.message, code: wire.code });
+      }
+    })().catch((error: unknown) => {
+      logger.warn({ err: error }, "Front agent workspace request failed");
+      if (!res.headersSent) res.status(500).end();
+    });
+  });
+
   // Runs one session read in the session of a socket the front dialled, so the
   // front can answer it itself (front-channel.ts, `answerFrontRequest`).
   app.post(`${FRONT_QUERY_PREFIX}session-request`, express.json({ limit: "1mb" }), (req, res) => {
@@ -2451,7 +2499,12 @@ export async function createFroggDaemon(
     // The Rust front's native `/mcp/agents` (FROGG_RS_NATIVE_MCP): what it needs to
     // authenticate callers, and the tool methods it hands back to Node.
     frontMcpInfo = (_req, res) => {
-      res.json({ enabled: mcpEnabled, capabilityToken: agentMcpAuthToken });
+      // `injectUrl`: what native agents get as their `frogg` MCP server (null when off).
+      res.json({
+        enabled: mcpEnabled,
+        capabilityToken: agentMcpAuthToken,
+        injectUrl: agentMcpBaseUrl,
+      });
     };
     frontMcpRpc = (req, res) => {
       const body = req.body as { callerAgentId?: unknown; message?: unknown };

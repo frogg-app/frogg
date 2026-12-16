@@ -8,6 +8,7 @@
 //! `turn_failed` or `turn_canceled`). Permission prompts are sent with a reply
 //! channel; the turn blocks on it until a client answers or the turn is canceled.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -17,11 +18,46 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub type BoxHistory = Pin<Box<dyn Future<Output = Vec<Value>> + Send>>;
 pub type BoxResult = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+pub type BoxValue = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+
+/// An image block of a prompt (`AgentPromptContentBlock` of type image): the
+/// base64 bytes as the client sent them, and the copy the manager saved under
+/// `$FROGG_HOME/prompt-images` for the timeline.
+#[derive(Debug, Clone, Default)]
+pub struct ImageInput {
+    pub data: String,
+    pub mime_type: String,
+    pub path: Option<String>,
+}
+
+/// A provider as configured: a built-in, or a `config.json` `agents.providers`
+/// entry (custom-providers.mdx) that overrides one or derives a new id from an
+/// implementation (`extends`).
+#[derive(Debug, Clone, Default)]
+pub struct ProviderSpec {
+    /// The provider id agents carry.
+    pub id: String,
+    /// The implementation: claude, codex, copilot, cursor, opencode, pi, omp, acp.
+    pub extends: String,
+    pub label: Option<String>,
+    pub description: Option<String>,
+    /// Replaces the default launch argv.
+    pub command: Option<Vec<String>>,
+    /// Merged over the base provider's environment.
+    pub env: BTreeMap<String, String>,
+    /// Provider-specific options.
+    pub params: Value,
+    /// Replaces the discovered model list.
+    pub models: Option<Vec<Value>>,
+    /// Added to the discovered model list.
+    pub additional_models: Vec<Value>,
+    pub disallowed_tools: Vec<String>,
+}
 
 /// What a provider needs to run one turn.
 // Fields the mock ignores; the real providers read them.
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TurnInput {
     pub agent_id: String,
     pub cwd: String,
@@ -42,6 +78,12 @@ pub struct TurnInput {
     /// The agent's stored `config` (`AgentSessionConfig` fields: modeId, model,
     /// thinkingOptionId, featureValues, providerOptions, systemPrompt, mcpServers...).
     pub config: Value,
+    /// Image blocks sent with the prompt.
+    pub images: Vec<ImageInput>,
+    /// The MCP servers for this agent (`McpServerConfig` map): the stored
+    /// `config.mcpServers` plus the daemon's own `frogg` server when injection
+    /// is on, with this agent's bearer. None when there are none.
+    pub mcp_servers: Option<Value>,
 }
 
 pub enum ProviderEvent {
@@ -111,6 +153,23 @@ pub trait Provider: Send + Sync {
     /// `message_id` (`supportsRewind*` capabilities). Unsupported by default.
     fn rewind(&self, _session_id: &str, _message_id: &str, _mode: &str) -> BoxResult {
         Box::pin(async { Err("This provider cannot rewind.".to_string()) })
+    }
+    /// Releases what the provider holds for an agent (its process, session or
+    /// server-side state). Called when the agent is deleted or archived, and
+    /// after internal one-shot turns. Idempotent.
+    fn close(&self, _agent_id: &str) -> BoxResult {
+        Box::pin(async { Ok(()) })
+    }
+    /// `AgentSlashCommand[]` for an agent (`agent_id` set; its stored config and
+    /// `persistence` in `config`) or a draft config (`listCommands` /
+    /// `listDraftCommands` in TS). Running one is sending its text as a prompt.
+    fn list_commands(&self, _agent_id: Option<&str>, _cwd: &str, _config: Value) -> BoxValue {
+        Box::pin(async { Ok(json!([])) })
+    }
+    /// `AgentModelDefinition[]` the provider offers, for choosing the clean-cut
+    /// summary model. Empty when unknown; config.json `models` replace it.
+    fn models(&self, _cwd: &str) -> BoxValue {
+        Box::pin(async { Ok(json!([])) })
     }
     /// Runs one turn. `cancel` flips to true on interrupt; the provider must then
     /// end with `turn_canceled` promptly.

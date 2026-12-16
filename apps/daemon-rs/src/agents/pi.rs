@@ -1008,6 +1008,26 @@ fn launch_argv(flavor: &PiFlavor, input: &TurnInput, session_file: Option<&str>)
 }
 
 impl PiProvider {
+    /// A configured Pi or OMP: its id, label and command.
+    pub fn from_spec(spec: &super::provider::ProviderSpec) -> Self {
+        let mut flavor = if spec.extends == "omp" {
+            PiFlavor::omp()
+        } else {
+            PiFlavor::pi()
+        };
+        if spec.id != flavor.id {
+            // Configured once at startup; the strings live for the daemon.
+            flavor.id = Box::leak(spec.id.clone().into_boxed_str());
+            if let Some(label) = &spec.label {
+                flavor.label = Box::leak(label.clone().into_boxed_str());
+            }
+        }
+        if let Some(command) = &spec.command {
+            flavor.command = command.clone();
+        }
+        Self::new(flavor)
+    }
+
     pub fn new(flavor: PiFlavor) -> Self {
         Self {
             flavor,
