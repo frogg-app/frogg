@@ -9,9 +9,14 @@
 //! The front parses and validates the body, throttles per client and decides
 //! whether a claimant is local; the worker's `/internal/front/device-access`
 //! runs the store step (offers, codes and requests live only in its memory,
-//! and it mints into `principals.json`). `/api/auth/login`, `/api/setup/offer`
-//! (QR rendering, offer endpoints) and `/api/identity/proof` (the daemon key,
-//! phase 5) stay on the worker.
+//! and it mints into `principals.json`).
+//!
+//! - `POST /api/auth/login`              the front checks the password and throttles;
+//!                                       the worker mints the owner device
+//! - `POST /api/setup/offer`             the front gates and renders the QR; the
+//!                                       worker issues the offer into its store
+//!
+//! `/api/identity/proof` (the daemon key, phase 5) stays on the worker.
 
 use axum::{
     http::StatusCode,
@@ -272,6 +277,100 @@ pub async fn request(
     })
 }
 
+/// `PasswordLoginRequestSchema`: password 1..=1024 characters, optional device name.
+pub fn parse_login(body: &Map<String, Value>) -> Option<(String, Option<String>)> {
+    if body.contains_key("__array") {
+        return None;
+    }
+    let password = match body.get("password") {
+        Some(Value::String(p)) if (1..=1024).contains(&p.chars().count()) => p.clone(),
+        _ => return None,
+    };
+    let name = device_name_or_invalid(body, "deviceName").ok()?;
+    Some((password, name))
+}
+
+/// `createPasswordLoginHandler`. `password_hash` is the daemon password, if any.
+/// None: the worker could not be reached.
+pub async fn login(
+    ctx: &LiveCtx,
+    limiter: &AuthFailureLimiter,
+    key: &str,
+    password_hash: Option<String>,
+    body: Result<Map<String, Value>, ()>,
+) -> Option<Response> {
+    let Some((password, name)) = body.ok().as_ref().and_then(parse_login) else {
+        return Some(error(400, "Invalid login request"));
+    };
+    if limiter.is_blocked(key) {
+        return Some(error(429, "Too many failed attempts"));
+    }
+    let Some(hash) = password_hash else {
+        return Some(error(409, "This daemon has no password configured"));
+    };
+    let ok = tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash).unwrap_or(false))
+        .await
+        .unwrap_or(false);
+    if !ok {
+        limiter.record_failure(key);
+        return Some(error(401, "Unauthorized"));
+    }
+    let (outcome, result) = op(ctx, json!({ "op": "login", "deviceName": name })).await?;
+    if outcome != "ok" {
+        return None;
+    }
+    limiter.record_success(key);
+    Some((StatusCode::CREATED, Json(result)).into_response())
+}
+
+/// `OfferRequestSchema`: `{ qr?: "svg" | "terminal" }`; anything else renders no QR.
+pub fn parse_offer_qr(body: &Result<Map<String, Value>, ()>) -> Option<&'static str> {
+    match body.as_ref().ok()?.get("qr")?.as_str()? {
+        "svg" => Some("svg"),
+        "terminal" => Some("terminal"),
+        _ => None,
+    }
+}
+
+/// `createSetupOfferHandler`, after its credential gate. None: the worker could
+/// not be reached.
+pub async fn offer(
+    ctx: &LiveCtx,
+    request_host: Option<&str>,
+    use_tls: bool,
+    claimed: bool,
+    qr_mode: Option<&'static str>,
+) -> Option<Response> {
+    let mut body = json!({ "op": "issue_offer", "useTls": use_tls });
+    if let Some(host) = request_host {
+        body["requestHost"] = json!(host);
+    }
+    let (outcome, result) = op(ctx, body).await?;
+    if outcome != "ok" {
+        let message = result
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Could not issue an offer");
+        return Some(error(409, message));
+    }
+    let url = result.get("url")?.as_str()?.to_string();
+    let qr = match qr_mode {
+        Some("svg") => crate::pairing_qr::svg(&url),
+        Some("terminal") => crate::pairing_qr::terminal(&url),
+        _ => None,
+    };
+    Some(no_store(
+        Json(json!({
+            "url": url,
+            "expiresAt": result.get("expiresAt").cloned().unwrap_or(Value::Null),
+            "endpoints": result.get("endpoints").cloned().unwrap_or(Value::Null),
+            "claimed": claimed,
+            "qr": qr,
+        }))
+        .into_response(),
+    ))
+}
+
 /// `createPairingRequestPollHandler`.
 pub async fn poll(ctx: &LiveCtx, poll_id: &str) -> Option<Response> {
     let (_, result) = op(ctx, json!({ "op": "poll", "pollId": poll_id })).await?;
@@ -321,6 +420,43 @@ mod tests {
         }
         // No ways at all still parses; the handler answers "exactly one".
         assert!(parse_claim(&Map::new()).is_some());
+    }
+
+    #[test]
+    fn login_bodies_follow_the_schema() {
+        assert_eq!(
+            parse_login(&obj(
+                json!({ "password": "pw", "deviceName": " Mac ", "x": 1 })
+            )),
+            Some(("pw".into(), Some("Mac".into())))
+        );
+        assert_eq!(
+            parse_login(&obj(json!({ "password": "pw" }))),
+            Some(("pw".into(), None))
+        );
+        for bad in [
+            json!({}),
+            json!({ "password": "" }),
+            json!({ "password": "x".repeat(1025) }),
+            json!({ "password": 1 }),
+            json!({ "password": "pw", "deviceName": "  " }),
+        ] {
+            assert!(parse_login(&obj(bad.clone())).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn offer_qr_mode_is_svg_terminal_or_none() {
+        assert_eq!(
+            parse_offer_qr(&Ok(obj(json!({ "qr": "svg" })))),
+            Some("svg")
+        );
+        assert_eq!(
+            parse_offer_qr(&Ok(obj(json!({ "qr": "terminal" })))),
+            Some("terminal")
+        );
+        assert_eq!(parse_offer_qr(&Ok(obj(json!({ "qr": "png" })))), None);
+        assert_eq!(parse_offer_qr(&Err(())), None);
     }
 
     #[test]

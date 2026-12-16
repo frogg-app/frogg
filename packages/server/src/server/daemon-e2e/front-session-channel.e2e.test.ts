@@ -189,3 +189,71 @@ describe("claim and pairing requests", () => {
     expect(await unknown.json()).toEqual({ status: "expired" });
   });
 });
+
+// `/api/setup/offer` and `/api/auth/login`. Behind the front: gated, checked and
+// rendered by the front, issued and minted by Node over the channel.
+describe("offers and password login", () => {
+  // bcrypt of "correct-password".
+  const PASSWORD_HASH = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
+  let locked: TestFroggDaemon;
+  const api = (route: string) => `http://127.0.0.1:${locked.port}${route}`;
+  const post = (route: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(api(route), {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+
+  beforeAll(async () => {
+    locked = await createTestFroggDaemon({ auth: { password: PASSWORD_HASH } });
+  }, 60_000);
+  afterAll(async () => {
+    await locked?.close();
+  });
+
+  test("logs in with the password, mints an owner device, and throttles failures", async () => {
+    expect((await post("/api/auth/login", {})).status).toBe(400);
+    expect((await post("/api/auth/login", { password: "" })).status).toBe(400);
+    const wrong = await post("/api/auth/login", { password: "nope" });
+    expect(wrong.status).toBe(401);
+    expect(await wrong.json()).toEqual({ error: "Unauthorized" });
+    const ok = await post("/api/auth/login", { password: "correct-password", deviceName: " Mac " });
+    expect(ok.status).toBe(201);
+    const minted = (await ok.json()) as { role: string; deviceName: string; credential: string };
+    expect(minted).toMatchObject({ role: "owner", deviceName: "Mac" });
+
+    // An owner credential mints offers, with a QR on request.
+    const offer = await post(
+      "/api/setup/offer",
+      { qr: "svg" },
+      { authorization: `Bearer ${minted.credential}` },
+    );
+    expect(offer.status).toBe(200);
+    expect(offer.headers.get("cache-control")).toBe("no-store");
+    const body = (await offer.json()) as {
+      url: string;
+      endpoints: string[];
+      claimed: boolean;
+      qr: string;
+    };
+    expect(body.claimed).toBe(true);
+    expect(body.endpoints[0]).toBe(`127.0.0.1:${locked.port}`);
+    expect(parseAnyConnectionOfferFromUrl(body.url)).toBeTruthy();
+    expect(body.qr).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 \d+ \d+"/);
+    const terminal = (await (
+      await post(
+        "/api/setup/offer",
+        { qr: "terminal" },
+        { authorization: "Bearer correct-password" },
+      )
+    ).json()) as { qr: string };
+    expect(terminal.qr).toContain("\u001b[47m\u001b[30m");
+    const plain = (await (
+      await post("/api/setup/offer", {}, { authorization: "Bearer correct-password" })
+    ).json()) as { qr: unknown };
+    expect(plain.qr).toBeNull();
+    // Claimed (a password counts): no credential, no offer.
+    expect((await post("/api/setup/offer", {})).status).toBe(401);
+    expect((await post("/api/setup/offer", {}, { authorization: "Bearer nope" })).status).toBe(401);
+  });
+});

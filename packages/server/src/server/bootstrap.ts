@@ -1504,7 +1504,9 @@ export async function createFroggDaemon(
     logger,
   };
   mountDeviceAccessRoutes(app, deviceAccessDeps);
-  frontDeviceAccess = createFrontDeviceAccessHandler(deviceAccessDeps);
+  frontDeviceAccess = createFrontDeviceAccessHandler(deviceAccessDeps, {
+    offerSource: claimOfferSource,
+  });
   mountSetupRoutes(app, {
     claimStore,
     offerSource: claimOfferSource,

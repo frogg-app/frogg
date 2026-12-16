@@ -107,7 +107,7 @@ impl TrustedProxies {
         ))
     }
 
-    fn trusts(&self, address: &str) -> bool {
+    pub fn trusts(&self, address: &str) -> bool {
         match self {
             TrustedProxies::All => true,
             TrustedProxies::List(entries) => entries.iter().any(|entry| {

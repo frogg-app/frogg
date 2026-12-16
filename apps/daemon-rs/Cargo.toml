@@ -11,6 +11,7 @@ name = "frogg-daemond"
 path = "src/main.rs"
 
 [dependencies]
+qrcodegen = "1.8"
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

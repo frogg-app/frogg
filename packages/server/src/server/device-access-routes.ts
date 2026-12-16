@@ -27,6 +27,7 @@ import {
   type PairedVia,
 } from "./claim-store.js";
 import type { ClaimOfferStore } from "./claim-offer-store.js";
+import { buildDirectClaimOffer, type ClaimOfferSource } from "./claim-offer.js";
 import type { PairingCodeStore } from "./pairing-code-store.js";
 import type { PairingRequestStore } from "./pairing-request-store.js";
 
@@ -341,8 +342,14 @@ export function createPasswordLoginHandler(deps: DeviceAccessDependencies): Requ
  * - `open` {deviceName, localClaimant}: claim an unclaimed daemon in claim mode
  * - `request` {deviceName, remoteAddress}: ask an owner for access
  * - `poll` {pollId}: the state of such a request; mints on approval
+ * - `login` {deviceName}: the front checked the daemon password; mint an owner device
+ * - `issue_offer` {requestHost, useTls}: a fresh direct claim offer (the front checked
+ *   that the caller may mint one)
  */
-export function createFrontDeviceAccessHandler(deps: DeviceAccessDependencies): RequestHandler {
+export function createFrontDeviceAccessHandler(
+  deps: DeviceAccessDependencies,
+  extra: { offerSource?: ClaimOfferSource } = {},
+): RequestHandler {
   return (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const name = (): string =>
@@ -433,6 +440,35 @@ export function createFrontDeviceAccessHandler(deps: DeviceAccessDependencies): 
           return;
         }
         res.json({ outcome: "ok", result: state });
+        return;
+      }
+      case "login": {
+        res.json({
+          outcome: "ok",
+          result: mint(deps, { deviceName: name(), role: "owner", via: "password" }),
+        });
+        return;
+      }
+      case "issue_offer": {
+        if (!extra.offerSource) {
+          res.status(400).json({ error: "Unknown op" });
+          return;
+        }
+        try {
+          const built = buildDirectClaimOffer(extra.offerSource, {
+            ...(typeof body.requestHost === "string" ? { requestHost: body.requestHost } : {}),
+            useTls: body.useTls === true,
+          });
+          res.json({
+            outcome: "ok",
+            result: { url: built.url, expiresAt: built.expiresAt, endpoints: built.endpoints },
+          });
+        } catch (error) {
+          res.json({
+            outcome: "error",
+            result: { error: error instanceof Error ? error.message : String(error) },
+          });
+        }
         return;
       }
       default:

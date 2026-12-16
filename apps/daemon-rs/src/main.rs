@@ -30,6 +30,7 @@ mod live;
 mod local_token;
 mod mcp;
 mod netclass;
+mod pairing_qr;
 mod pidlock;
 mod proxy;
 mod pty;
@@ -744,6 +745,82 @@ async fn setup_request(
     }
 }
 
+async fn auth_login(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    if !device_access_native(&state, &request) {
+        return web_ui_handler(state, peer, request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, device_access::BODY_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let content_type = header(&parts.headers, "content-type").map(str::to_owned);
+    let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
+    let client = state.client(peer.0, &parts.headers);
+    let key = netclass::throttle_key(&client.ip);
+    let live = state.live.clone().expect("checked above");
+    let hash = state.auth.current().password_hash.clone();
+    match device_access::login(&live, &state.auth_limiter, &key, hash, parsed).await {
+        Some(response) => response,
+        None => forward_read_request(state, peer, parts, bytes).await,
+    }
+}
+
+/// `POST /api/setup/offer`. Once claimed, minting an offer needs an owner
+/// credential (`hasRealCredential(..., "owner")`); before that it is how the
+/// first device pairs.
+async fn setup_offer(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    if !device_access_native(&state, &request) {
+        return web_ui_handler(state, peer, request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, device_access::BODY_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let client = state.client(peer.0, &parts.headers);
+    let auth_config = state.auth.current();
+    if auth_config.is_claimed() {
+        let token = auth::extract_http_bearer_token(header(&parts.headers, "authorization"));
+        let owner = token.as_deref().is_some_and(|token| {
+            auth_config.authorize_throttled(
+                &state.auth_limiter,
+                &client.ip,
+                client.locality(),
+                Some(token),
+            ) == auth::Decision::Ok(auth::Role::Owner)
+        });
+        if !owner {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Unauthorized" })),
+            )
+                .into_response();
+        }
+    }
+    let content_type = header(&parts.headers, "content-type").map(str::to_owned);
+    let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
+    let qr = device_access::parse_offer_qr(&parsed);
+    // express `req.protocol`: X-Forwarded-Proto only from a trusted proxy peer.
+    let use_tls = auth_config.trusted_proxies.trusts(&peer.0.ip().to_string())
+        && header(&parts.headers, "x-forwarded-proto")
+            .and_then(|v| v.split(',').next())
+            .is_some_and(|p| p.trim() == "https");
+    let host = header(&parts.headers, "host").map(str::to_owned);
+    let claimed = http_native::daemon_claimed(&auth_config);
+    let live = state.live.clone().expect("checked above");
+    match device_access::offer(&live, host.as_deref(), use_tls, claimed, qr).await {
+        Some(response) => response,
+        None => forward_read_request(state, peer, parts, bytes).await,
+    }
+}
+
 async fn setup_request_poll(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
@@ -922,6 +999,8 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/setup/claim", axum::routing::post(setup_claim))
         .route("/api/setup/request", axum::routing::post(setup_request))
         .route("/api/setup/request/:poll_id", get(setup_request_poll))
+        .route("/api/setup/offer", axum::routing::post(setup_offer))
+        .route("/api/auth/login", axum::routing::post(auth_login))
         .route("/api/files/download", get(files_download))
         .route("/ws", get(ws_upgrade))
         .route("/mcp/agents", axum::routing::any(agent_mcp))
