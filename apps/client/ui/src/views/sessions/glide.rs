@@ -105,14 +105,48 @@ fn leave(list: &HtmlElement, was: &Spot) {
     );
 }
 
-/// When new rows start easing in. Rows below that make room (a project header under a
-/// session whose subagents just appeared) start a whole glide above their place, right over the
-/// new rows' spots, so the entrance waits until those glides are mostly done (the ease covers
-/// ~90% of the distance by 60% of its time); with nothing making room it starts promptly.
-fn entrance_delay(glides: impl Iterator<Item = f64>) -> usize {
-    let room = glides.fold(0.0_f64, |m, d| m.max(-d));
-    if room > 1.0 {
-        GLIDE_MS as usize * 3 / 5
+/// One coordinate of the glide's `cubic-bezier(.2,.7,.2,1)` at curve parameter `s`.
+fn bezier(p1: f64, p2: f64, s: f64) -> f64 {
+    let u = 1.0 - s;
+    3.0 * u * u * s * p1 + 3.0 * u * s * s * p2 + s * s * s
+}
+
+/// Milliseconds into a glide until it has covered `progress` (0..=1) of its distance.
+fn glide_time(progress: f64) -> f64 {
+    if progress <= 0.0 {
+        return 0.0;
+    }
+    if progress >= 1.0 {
+        return f64::from(GLIDE_MS);
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if bezier(0.7, 1.0, mid) < progress {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bezier(0.2, 0.2, hi) * f64::from(GLIDE_MS)
+}
+
+/// When a new row spanning `top..bottom` may start easing in. Rows below it that make room (a
+/// project header under a session whose subagents just appeared) start their glide above their
+/// place, right over the new row's slot; the row stays hidden until every one of them has
+/// cleared its bottom edge, so it never paints over a sibling still moving. `glides` holds
+/// each moving element's settled top and its starting offset (negative = drawn above).
+fn entrance_delay(top: f64, bottom: f64, glides: impl Iterator<Item = (f64, f64)>) -> usize {
+    let wait = glides
+        .filter(|&(at, d)| d < -1.0 && at >= top)
+        .map(|(at, d)| {
+            // Drawn at `at + d * (1 - p)`: clear once that reaches `bottom`.
+            let gap = (at - bottom).max(0.0);
+            glide_time(1.0 - gap / -d)
+        })
+        .fold(0.0_f64, f64::max);
+    if wait > 0.0 {
+        wait.ceil() as usize
     } else {
         130
     }
@@ -158,12 +192,12 @@ pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, m
             continue;
         };
         match old.get(&k) {
-            None => fresh.push(el.clone()),
+            None => fresh.push((el.clone(), top, top + f64::from(el.offset_height()))),
             Some(was) if (was.top - top).abs() > 1.0 => {
                 // From where it is drawn now, so a change mid-glide carries on smoothly.
                 let d = was.top + in_flight(&el) - top;
                 if d.abs() < 1200.0 {
-                    glides.push((el.clone(), d));
+                    glides.push((el.clone(), top, d));
                 }
             }
             Some(_) => {}
@@ -181,16 +215,16 @@ pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, m
     }
     if motion {
         let first = old.is_empty();
-        let base = entrance_delay(glides.iter().map(|(_, d)| *d));
-        for (i, el) in fresh.iter().enumerate() {
+        for (i, (el, top, bottom)) in fresh.iter().enumerate() {
             // New rows settle under their parent (a short drop, never from above it) once the
-            // rows making room are mostly out of the way; several arrive staggered.
+            // rows making room have cleared their slot; several arrive staggered.
             let (frames, delay) = if first {
                 (r#"[{"opacity":0},{"opacity":1}]"#, 0)
             } else {
                 (
                     r#"[{"opacity":0,"transform":"translateY(-2px)"},{"opacity":1,"transform":"none"}]"#,
-                    base + 55 * i.min(8),
+                    entrance_delay(*top, *bottom, glides.iter().map(|(_, at, d)| (*at, *d)))
+                        + 55 * i.min(8),
                 )
             };
             let _ = animate(
@@ -201,7 +235,7 @@ pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, m
                 ),
             );
         }
-        for (el, d) in glides {
+        for (el, _, d) in glides {
             let _ = animate(
                 &el,
                 &format!(r#"[{{"transform":"translateY({d}px)"}},{{"transform":"none"}}]"#),
@@ -225,18 +259,29 @@ pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, m
 
 #[cfg(test)]
 mod tests {
-    use super::{entrance_delay, translate_y, GLIDE_MS};
+    use super::{entrance_delay, glide_time, translate_y, GLIDE_MS};
 
     #[test]
-    fn new_rows_wait_for_rows_making_room() {
-        assert_eq!(entrance_delay([].into_iter()), 130);
-        // Rows moving up (one left) never hold an entrance back.
-        assert_eq!(entrance_delay([40.0].into_iter()), 130);
-        // A header pushed down by new rows starts above its place: wait until it has cleared.
+    fn new_rows_wait_until_their_slot_is_clear() {
+        // Nothing moving, or rows above / moving up: a prompt entrance.
+        assert_eq!(entrance_delay(100.0, 140.0, [].into_iter()), 130);
         assert_eq!(
-            entrance_delay([-96.0, 12.0].into_iter()),
-            GLIDE_MS as usize * 3 / 5
+            entrance_delay(100.0, 140.0, [(140.0, 40.0)].into_iter()),
+            130
         );
+        assert_eq!(
+            entrance_delay(100.0, 140.0, [(20.0, -40.0)].into_iter()),
+            130
+        );
+        // A header right below, pushed down 80px: hidden for the whole glide.
+        assert_eq!(
+            entrance_delay(100.0, 140.0, [(140.0, -80.0)].into_iter()),
+            GLIDE_MS as usize
+        );
+        // Further below, it may start once the header has crossed its bottom edge.
+        let d = entrance_delay(100.0, 140.0, [(180.0, -80.0)].into_iter());
+        assert!(d > 0 && d < GLIDE_MS as usize, "{d}");
+        assert!(glide_time(0.5) < glide_time(0.9));
     }
 
     #[test]
