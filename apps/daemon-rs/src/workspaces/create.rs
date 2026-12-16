@@ -572,6 +572,227 @@ async fn workspace_create(
     }
 }
 
+/// `create_agent_request`'s workspace side for native agents, ported from
+/// `Session.provisionFrontAgentWorkspace` and `CreateAgentLifecycleDispatch.createWorktreeForRequest`:
+/// the worktree asked for, the given or caller's workspace, or a directory workspace.
+/// Ok is what Node's `/internal/front/agent-workspace` answered: `{ cwd, workspaceId,
+/// labels, createdWorktree }`. Err is (message, wire code).
+pub async fn provision_for_agent(
+    message: &Value,
+    caller: &Value,
+    hub: Arc<crate::agents::Hub>,
+) -> Result<Value, (String, Option<String>)> {
+    let registry = super::registry::global()
+        .ok_or_else(|| ("The workspace service is unavailable".to_string(), None))?;
+    let ctx = Ctx::load();
+    let plain = |m: String| (m, None);
+    let config_cwd = message
+        .pointer("/config/cwd")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let requested = provision::resolve(&config_cwd);
+    let workspace_id = text(message, "workspaceId");
+    let target = message.get("worktree").filter(|w| !w.is_null());
+    let has_git = message.get("git").is_some_and(|g| !g.is_null());
+    let caller = Some(caller).filter(|c| !c.is_null());
+    let needs_dir = message.get("worktreeName").is_some_and(|w| !w.is_null())
+        || has_git
+        || target.is_some()
+        || (workspace_id.is_none() && caller.is_none());
+    if needs_dir && !Path::new(&requested).is_dir() {
+        return Err(plain(format!(
+            "Working directory does not exist or is not a directory: {requested}"
+        )));
+    }
+    let prompt = message
+        .get("initialPrompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let mut first_agent_context = json!({});
+    if let Some(p) = prompt {
+        first_agent_context["prompt"] = json!(p);
+    }
+    if let Some(a) = message
+        .get("attachments")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        first_agent_context["attachments"] = json!(a);
+    }
+    let prompt_title = prompt_title(Some(&first_agent_context));
+
+    // createWorktreeForRequest
+    let created = match target {
+        None => None,
+        Some(_) if has_git => {
+            return Err(plain(
+                "create_agent_request worktree cannot be combined with git options".into(),
+            ))
+        }
+        Some(target) => {
+            let mut request = worktree_create::Request {
+                cwd: config_cwd.clone(),
+                ..Default::default()
+            };
+            match target.get("mode").and_then(Value::as_str) {
+                Some("branch-off") => {
+                    request.action = Some("branch-off".into());
+                    request.worktree_slug = text(target, "newBranch");
+                    request.ref_name = text(target, "base");
+                    request.base_branch = text(target, "base");
+                }
+                Some("checkout-branch") => {
+                    request.action = Some("checkout".into());
+                    request.ref_name = text(target, "branch");
+                }
+                Some("checkout-pr") => {
+                    request.action = Some("checkout".into());
+                    request.github_pr_number = target.get("prNumber").and_then(Value::as_u64);
+                }
+                _ => {
+                    return Err(plain(
+                        "Unsupported create_agent_request worktree target".into(),
+                    ))
+                }
+            }
+            let input = WorktreeInput {
+                request,
+                project_id: None,
+                title: None,
+                first_agent_context: Some(first_agent_context.clone()),
+            };
+            let made = create_worktree_workspace(&input, &registry, &ctx)
+                .await
+                .map_err(|e| (e.message().to_string(), Some(e.wire_code().to_string())))?;
+            registry
+                .notify_node_created(&[made.workspace.workspace_id.clone()])
+                .await;
+            spawn_for_worktree_auto_name(&hub, &registry, &made, &first_agent_context);
+            spawn_setup(registry.clone(), setup_job(&made), None, String::new());
+            Some(made)
+        }
+    };
+
+    // resolveCreateAgentIntent
+    let explicit = created
+        .as_ref()
+        .map(|c| c.workspace.workspace_id.clone())
+        .or(workspace_id.clone());
+    let placement = if let Some(id) = explicit {
+        match &created {
+            Some(c) if c.workspace.workspace_id == id => Ok((id, c.workspace.cwd.clone())),
+            _ => provision::active_workspace(&registry, &id)
+                .map(|w| (id.clone(), w.cwd))
+                .ok_or_else(|| plain(format!("Workspace {id} not found"))),
+        }
+    } else if let Some(caller) = caller {
+        let id = caller.get("id").and_then(Value::as_str).unwrap_or("");
+        match caller.get("workspaceId").and_then(Value::as_str) {
+            Some(ws) => Ok((
+                ws.to_string(),
+                caller
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            )),
+            None => Err(plain(format!("Caller agent {id} has no workspace"))),
+        }
+    } else {
+        match provision::create_for_directory(
+            &registry,
+            &ctx,
+            &config_cwd,
+            prompt_title.clone(),
+            None,
+            true,
+        )
+        .await
+        {
+            Ok((w, reused)) => {
+                if !reused {
+                    registry
+                        .notify_node_created(&[w.workspace_id.clone()])
+                        .await;
+                }
+                Ok((w.workspace_id, config_cwd.clone()))
+            }
+            Err(e) => Err((e.message, e.code.map(str::to_string))),
+        }
+    };
+    let result = async {
+        let (workspace_id_out, cwd) = placement?;
+        if !Path::new(&provision::resolve(&cwd)).is_dir() {
+            return Err(plain(format!(
+                "Working directory does not exist or is not a directory: {cwd}"
+            )));
+        }
+        let mut labels = message
+            .get("labels")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(id) = caller.and_then(|c| c.get("id")).and_then(Value::as_str) {
+            labels.insert("frogg.parent-agent-id".into(), json!(id));
+        }
+        if created.is_none() && workspace_id.is_none() && caller.is_none() && prompt.is_some() {
+            if let Some(w) = provision::active_workspace(&registry, &workspace_id_out) {
+                super::auto_name::spawn_for_directory(
+                    hub.clone(),
+                    registry.clone(),
+                    w,
+                    first_agent_context.clone(),
+                );
+            }
+        }
+        Ok(
+            json!({ "cwd": cwd, "workspaceId": workspace_id_out, "labels": labels,
+            "createdWorktree": created.as_ref().map(created_worktree_json) }),
+        )
+    }
+    .await;
+    if result.is_err() {
+        if let Some(made) = &created {
+            worktree_create::rollback(&made.created.repo_root, &made.created.worktree_path).await;
+            archive_record(&registry, &made.workspace.workspace_id).await;
+        }
+    }
+    result
+}
+
+fn spawn_for_worktree_auto_name(
+    hub: &Arc<crate::agents::Hub>,
+    registry: &Arc<Registry>,
+    made: &CreatedWorktree,
+    first_agent_context: &Value,
+) {
+    super::auto_name::spawn_for_worktree(
+        hub.clone(),
+        registry.clone(),
+        made.workspace.clone(),
+        first_agent_context.clone(),
+    );
+}
+
+/// `CreateFroggWorktreeWorkflowResult` as Node's auto-archive cleanup reads it.
+fn created_worktree_json(made: &CreatedWorktree) -> Value {
+    let kind = match made.created.source {
+        Source::BranchOff { .. } => "branch-off",
+        Source::CheckoutBranch { .. } => "checkout-branch",
+        Source::ChangeRequest { .. } => "checkout-github-pr",
+    };
+    json!({
+        "worktree": { "branchName": made.created.branch_name,
+            "worktreePath": made.created.worktree_path },
+        "workspace": serde_json::to_value(&made.workspace).unwrap_or(Value::Null),
+        "repoRoot": made.created.repo_root,
+        "intent": { "kind": kind },
+        "created": true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

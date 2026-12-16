@@ -2645,13 +2645,24 @@ impl Hub {
                 }
             }
         };
-        let body =
-            json!({ "op": "provision", "conn": front, "message": message, "caller": caller });
-        let Some((status, reply)) = self
-            .node_post("/internal/front/agent-workspace", &body)
-            .await
-        else {
-            return failed("The workspace service is unavailable".into(), None);
+        // The front owns workspaces (FROGG_RS_NATIVE_WORKSPACES): provision here.
+        let (status, reply) = if crate::workspaces::registry::global().is_some() {
+            match crate::workspaces::create::provision_for_agent(&message, &caller, self.clone())
+                .await
+            {
+                Ok(reply) => (200, reply),
+                Err((error, code)) => (422, json!({ "error": error, "code": code })),
+            }
+        } else {
+            let body =
+                json!({ "op": "provision", "conn": front, "message": message, "caller": caller });
+            let Some(reply) = self
+                .node_post("/internal/front/agent-workspace", &body)
+                .await
+            else {
+                return failed("The workspace service is unavailable".into(), None);
+            };
+            reply
         };
         if status != 200 {
             let error = reply
