@@ -239,35 +239,31 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   `mode-switch-propagation`, `models`, `orchestration`) against mock providers in CI. The
   `*.real.e2e` provider suites run on a scheduled job with real credentials. Restart
   cross-over test: create agents under Node, restart under Rust, resume, and the reverse.
-- **Progress:** `apps/daemon-rs/src/agents/` owns agent lifecycle under
-  `FROGG_RS_NATIVE_AGENTS=1`. Rust is then the single writer: it answers create, send, fetch
-  (agents, agent, timeline), wait-for-finish, cancel, delete, archive, timeline subscription,
-  permission responses, mode/model/thinking switches, update and clear-attention, and writes
-  every agent record; Node's `AgentStorage` skips its disk writes under the same flag. Ported:
-  run state, the response loop, timeline append with projected assistant/reasoning/tool
-  coalescing, interrupt and the continuation queue, permissions, restore-as-closed on restart,
-  resume by handle with history rehydration, rewind (provider capability), clean cut with a
-  summary turn, usage-limit auto-resume and provider-account transfer.
-  Providers: `mock`, plus the test fakes under `FROGG_RS_FAKE_PROVIDERS=1`, which
-  `run-parity.mjs` sets for the `rust:agents` mode. Codex app-server (`agents/codex/`, binary
-  `FROGG_CODEX_BIN` or `codex`): threads, turns, timeline mapping, approvals, interrupt, history
-  via `thread/read`, per-agent `CODEX_HOME` accounts, plan mode with its approval card (the
-  implementation turn runs inside the same manager turn), sub-agent child-thread routing
-  (`provider_subagent` events, curated log), `localImage` prompts, MCP servers and tool policy
-  in the Codex `config`, `/compact`, skills and `prompts:*`, `model/list` models, `close` and
-  config.json specs (id, `env` with the `OPENAI_BASE_URL` model provider, `command`); not yet
-  goals, fast mode, terminal interactions, the legacy `codex/event/*` channel or rewind. Pi and OMP (`agents/pi.rs`, `PI_COMMAND` /
-  `OMP_COMMAND`): one RPC process per agent, timeline mapping, extension UI dialogs and OMP tool
-  approvals as permissions, abort, session-file resume and history; not yet slash commands, steer,
-  compaction commands, rewind, MCP config, the Frogg extension or usage polling. ACP
-  (`agents/acp.rs`): Copilot, Cursor and generic ACP agents. OpenCode (`agents/opencode/`,
-  `FROGG_OPENCODE_BIN`): one `opencode serve` per provider, SSE mapping, permissions, abort,
-  history. Claude: the Node sidecar `agent/provider-sidecar.js` (next to the worker, or
-  `FROGG_RS_PROVIDER_SIDECAR`) hosts the TS Agent SDK client over JSON-RPC stdio. Not yet:
-  custom providers from config.json, per-agent MCP servers, image prompts, slash commands,
-  provider process cleanup on agent delete, clean-cut of child agents, cheapest-model summary
-  selection, workspace creation for new agents. None of the real providers has run against
-  real credentials.
+- **Progress (done):** `apps/daemon-rs/src/agents/` owns agent lifecycle under
+  `FROGG_RS_NATIVE_AGENTS=1`. Rust is the single writer: it answers create, resume, send, fetch
+  (agents, agent, history, timeline), wait-for-finish, cancel, delete, archive, timeline
+  subscription, permission responses, mode/model/thinking switches, update, clear-attention,
+  rewind, clean cut, auto-resume cancel, account transfer, `list_commands_request` and the
+  provider-subagent list/timeline requests, and writes every agent record; Node's
+  `AgentStorage` skips its disk writes under the same flag. Ported: run state, the response
+  loop, timeline append with projected coalescing, interrupt and the continuation queue,
+  permissions, restore-as-closed, resume with history rehydration, rewind, clean cut (summary
+  model chosen like Node: configured, cheapest known, destination; subagents cut breadth
+  first), usage-limit auto-resume, provider accounts, prompt images (saved under
+  `prompt-images`), per-agent MCP servers with the daemon's `frogg` server and a per-agent
+  bearer (settings from `/internal/front/mcp`), provider close on delete/archive, the
+  `ProviderSubagentStore`, `autoArchive`, and config.json `agents.providers` (overrides and
+  derived ids). New agents get their workspace or worktree from Node, which owns workspaces
+  (`/internal/front/agent-workspace`).
+  Providers (trait in `agents/provider.rs`): Codex app-server (`codex/`), ACP (Copilot,
+  Cursor, custom `extends: "acp"`), OpenCode (`opencode/`), Pi and OMP (`pi.rs`), and Claude
+  through the Node sidecar `agent/provider-sidecar.js`, which ships next to the worker in the
+  daemon bundle and builds its client through the TS provider registry. Each takes images,
+  MCP servers, slash commands, models, close and its config spec. Known differences: Codex
+  plan approval runs the implementation inside the same manager turn; steering a running
+  turn interrupts and queues (no steer hook); OMP subagent history replay, OpenCode child
+  recovery across turns and Codex goals/fast mode/rewind are not ported. None of the real
+  providers has run against real credentials; that check is left for a live run.
 
 ### Phase 5: MCP, relay, push, voice (L)
 
