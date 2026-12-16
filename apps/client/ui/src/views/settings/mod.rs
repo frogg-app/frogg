@@ -562,22 +562,117 @@ fn ProjectPicker() -> impl IntoView {
     }
 }
 
+/// The section the settings view shows now (the first device section on desktop when none is picked).
+fn current_section() -> Option<&'static Section> {
+    let app = crate::state::get();
+    app.ui
+        .settings_page
+        .get()
+        .map(|id| resolve(&id).0)
+        .or((!app.viewport.phone()).then_some(&SECTIONS[0]))
+}
+
+thread_local! {
+    /// The phone's tab while no section is open (the list screen).
+    /// Owned by its own root, so no unmounting view disposes it.
+    static PHONE_TAB: RwSignal<Zone> = {
+        let root = Owner::new_root(None);
+        let sig = root.with(|| RwSignal::new(Zone::Device));
+        std::mem::forget(root);
+        sig
+    };
+}
+
+fn phone_tab() -> RwSignal<Zone> {
+    PHONE_TAB.with(|t| *t)
+}
+
+/// The active top tab: the zone of the open section, else the phone's picked tab.
+fn current_zone() -> Zone {
+    current_section().map_or_else(|| phone_tab().get(), |s| s.zone)
+}
+
+fn zone_key(z: Zone) -> &'static str {
+    match z {
+        Zone::Device => "device",
+        Zone::Host => "host",
+        Zone::Project => "project",
+        Zone::About => "about",
+    }
+}
+
+/// The first listed section of a tab.
+fn first_section(z: Zone) -> &'static Section {
+    if z == Zone::About {
+        return &ABOUT;
+    }
+    SECTIONS
+        .iter()
+        .find(|s| s.zone == z && !section_pages(s).is_empty())
+        .unwrap_or(&SECTIONS[0])
+}
+
+/// Switch tab: on the phone list screen just the list; otherwise open the tab's first section.
+fn open_tab(z: Zone) {
+    let app = crate::state::get();
+    if app.viewport.phone() && app.ui.settings_page.get_untracked().is_none() {
+        phone_tab().set(z);
+    } else if current_zone() != z {
+        app.ui.open_settings(Some(first_section(z).id.to_owned()));
+    }
+}
+
+/// The top tabs: This device · Host · Project as a segmented row, the active scope's picker beside
+/// it, and About at the right end. On a phone the same row is a full-width segmented control.
+#[component]
+pub fn SettingsTabs() -> impl IntoView {
+    let app = crate::state::get();
+    let value = Signal::derive(move || zone_key(current_zone()).to_owned());
+    let options = vec![
+        ("device".to_owned(), "This device".to_owned()),
+        ("host".to_owned(), "Host".to_owned()),
+        ("project".to_owned(), "Project".to_owned()),
+    ];
+    let on_change = Callback::new(move |v: String| {
+        open_tab(match v.as_str() {
+            "host" => Zone::Host,
+            "project" => Zone::Project,
+            _ => Zone::Device,
+        })
+    });
+    let about_on = move || current_zone() == Zone::About;
+    view! {
+        <div class="set-tabs" class:phone=move || app.viewport.phone()>
+            <crate::components::Seg options=options value=value on_change=on_change class="set-tabs-seg" />
+            {move || match current_zone() {
+                Zone::Host => view! { <div class="set-tabs-pick"><HostPicker /></div> }.into_any(),
+                Zone::Project => view! { <div class="set-tabs-pick"><ProjectPicker /></div> }.into_any(),
+                _ => ().into_any(),
+            }}
+            <span class="grow"></span>
+            <button
+                class="set-tabs-about"
+                class:on=about_on
+                aria-label="About & help"
+                on:click=move |_| open_tab(Zone::About)
+            >
+                <Icon ico=Ico::Activity size=13.0 />
+                <span>"About"</span>
+            </button>
+        </div>
+    }
+}
+
 #[component]
 pub fn SettingsNav() -> impl IntoView {
     let app = crate::state::get();
-    let current = move || {
-        app.ui
-            .settings_page
-            .get()
-            .map(|id| resolve(&id).0.id)
-            .or((!app.viewport.phone()).then_some(SECTIONS[0].id))
-    };
-    let item = move |s: &'static Section, extra: &'static str| {
+    let current = move || current_section().map(|s| s.id);
+    let item = move |s: &'static Section| {
         let id = s.id;
         let on = Signal::derive(move || current() == Some(id));
         view! {
             <button
-                class=format!("set-nav-item {extra}")
+                class="set-nav-item"
                 class:on=move || on.get()
                 on:click=move |_| app.ui.open_settings(Some(id.to_owned()))
             >
@@ -586,12 +681,29 @@ pub fn SettingsNav() -> impl IntoView {
             </button>
         }
     };
-    let group = move |zone: Zone| {
+    let list = move || {
+        let z = current_zone();
+        if z == Zone::About {
+            return item(&ABOUT).into_any();
+        }
         SECTIONS
             .iter()
-            .filter(move |s| s.zone == zone && !section_pages(s).is_empty())
-            .map(move |s| item(s, ""))
+            .filter(move |s| s.zone == z && !section_pages(s).is_empty())
+            .map(item)
             .collect_view()
+            .into_any()
+    };
+    // Coming back from a section on the phone lands on that section's tab.
+    Effect::new(move |_| {
+        if let Some(s) = app.ui.settings_page.get().map(|id| resolve(&id).0) {
+            phone_tab().set(s.zone);
+        }
+    });
+    let head = move || match current_zone() {
+        Zone::Device => "This device",
+        Zone::Host => "On this host",
+        Zone::Project => "In this project",
+        Zone::About => "About & help",
     };
     view! {
         <div class="panel set-nav">
@@ -599,25 +711,10 @@ pub fn SettingsNav() -> impl IntoView {
                 <Icon ico=Ico::Settings size=15.0 class="cyan2" />
                 <span class="t-display set-nav-title">"Settings"</span>
             </div>
-            {move || app.viewport.phone().then(|| view! { <SettingsSearch /> })}
+            {move || app.viewport.phone().then(|| view! { <SettingsTabs /> <SettingsSearch /> })}
             <div class="panel-scroll set-nav-list">
-                <div class="set-zone">
-                    <div class="set-nav-group t-label set-zone-head">
-                        <Icon ico=Ico::Laptop size=12.0 />
-                        "This device"
-                    </div>
-                    {group(Zone::Device)}
-                </div>
-                <div class="set-zone set-zone-host">
-                    <HostPicker />
-                    {group(Zone::Host)}
-                </div>
-                <div class="set-zone">
-                    <ProjectPicker />
-                    {group(Zone::Project)}
-                </div>
-                <div class="set-nav-div" role="separator"></div>
-                {item(&ABOUT, "set-nav-about")}
+                <div class="set-nav-group t-label">{head}</div>
+                {list}
             </div>
         </div>
     }
@@ -694,6 +791,7 @@ pub fn SettingsPage(
     let phone = on_back.is_some();
     view! {
         <div class="detail set-page">
+            {(!phone).then(|| view! { <SettingsTabs /> })}
             <div class="set-head">
                 {on_back.map(|b| view! {
                     <button class="icon-btn" aria-label="Back" on:click=move |_| b.run(())>
