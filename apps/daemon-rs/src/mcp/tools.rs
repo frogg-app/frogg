@@ -16,6 +16,8 @@ use crate::terminals::Registry;
 mod agent_tools;
 #[path = "provider_tools.rs"]
 mod provider_tools;
+#[path = "workspace_tools.rs"]
+mod workspace_tools;
 
 /// The native services a call may use; None when that area is still Node's.
 #[derive(Clone, Default)]
@@ -189,6 +191,9 @@ pub async fn call(
         | "respond_to_permission" => agent_tools::call(services, caller, name, args).await?,
         "list_providers" | "list_models" | "inspect_provider" => {
             provider_tools::call(services, node, caller, name, args).await?
+        }
+        "create_workspace" | "list_workspaces" | "archive_workspace" | "rename_workspace" => {
+            workspace_tools::call(services, node, caller, name, args).await?
         }
         "list_workspace_scripts" | "start_workspace_script" | "stop_workspace_script" => {
             script_tool(name, &Args(args)).await?

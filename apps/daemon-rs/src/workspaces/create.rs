@@ -301,7 +301,7 @@ async fn archive_record(registry: &Registry, workspace_id: &str) {
     }
 }
 
-fn setup_job(made: &CreatedWorktree) -> setup::Job {
+pub fn setup_job(made: &CreatedWorktree) -> setup::Job {
     setup::Job {
         workspace_id: made.workspace.workspace_id.clone(),
         repo_root: made.created.repo_root.clone(),
