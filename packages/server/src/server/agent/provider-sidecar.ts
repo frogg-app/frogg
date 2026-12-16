@@ -46,6 +46,8 @@ type Params = Record<string, unknown>;
 interface OpenSession {
   session: AgentSession;
   unsubscribe: () => void;
+  /** The running turn, for steering into it. */
+  turnId?: string;
 }
 
 /**
@@ -170,7 +172,18 @@ export async function runProviderSidecar(
     },
     "session.turn": async (params) => {
       const session = requireSession(params);
-      return await session.startTurn(promptInput(params));
+      const started = await session.startTurn(promptInput(params));
+      const open = sessions.get(String(params.agentId));
+      if (open) open.turnId = started.turnId;
+      return started;
+    },
+    "session.steer": async (params) => {
+      const open = sessions.get(String(params.agentId));
+      if (!open?.session.steerActiveTurn || !open.turnId) return { status: "unavailable" };
+      return await open.session.steerActiveTurn(promptInput(params), {
+        expectedTurnId: open.turnId,
+        clearPendingPermissions: true,
+      });
     },
     "commands.list": async (params) => {
       const open = sessions.get(String(params.agentId ?? ""));

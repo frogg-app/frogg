@@ -206,19 +206,19 @@ describe("setAgentMode", () => {
       subscribe: { subscriptionId: "agent-operations-mode" },
     });
 
-    // Create a Codex agent with default mode ("auto")
+    // Create a Codex agent in "auto". The test providers resolve no default
+    // mode of their own, so the starting mode is set explicitly.
     const agent = await ctx.client.createAgent({
       provider: "codex",
       model: CODEX_TEST_MODEL,
       thinkingOptionId: CODEX_TEST_THINKING_OPTION_ID,
+      modeId: "auto",
       cwd,
       title: "Mode Switch Test Agent",
     });
 
     expect(agent.id).toBeTruthy();
     expect(agent.status).toBe("idle");
-
-    // Verify initial mode is "auto" (the default)
     expect(agent.currentModeId).toBe("auto");
 
     // Clear message queue before mode switch

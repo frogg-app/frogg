@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub type BoxHistory = Pin<Box<dyn Future<Output = Vec<Value>> + Send>>;
 pub type BoxResult = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+pub type BoxSteer = Pin<Box<dyn Future<Output = Result<bool, String>> + Send>>;
 pub type BoxValue = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 
 /// An image block of a prompt (`AgentPromptContentBlock` of type image): the
@@ -153,6 +154,17 @@ pub trait Provider: Send + Sync {
     /// `message_id` (`supportsRewind*` capabilities). Unsupported by default.
     fn rewind(&self, _session_id: &str, _message_id: &str, _mode: &str) -> BoxResult {
         Box::pin(async { Err("This provider cannot rewind.".to_string()) })
+    }
+    /// True when [`Provider::steer`] can deliver a prompt into a running turn.
+    fn supports_steer(&self) -> bool {
+        false
+    }
+    /// `steerActiveTurn`: adds `prompt` to the agent's running turn without
+    /// interrupting it. Ok(true) when accepted; Ok(false) when the turn cannot
+    /// take it now (the manager then interrupts and queues the prompt). Pending
+    /// permissions of the turn are denied first.
+    fn steer(&self, _agent_id: &str, _prompt: String, _images: Vec<ImageInput>) -> BoxSteer {
+        Box::pin(async { Ok(false) })
     }
     /// Releases what the provider holds for an agent (its process, session or
     /// server-side state). Called when the agent is deleted or archived, and

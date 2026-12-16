@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::provider::{
-    BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
+    BoxFut, BoxHistory, BoxResult, BoxSteer, BoxValue, ImageInput, Provider, ProviderEvent,
+    TurnInput,
 };
 use super::rpc::{Incoming, Launch, RpcProcess};
 
@@ -206,6 +207,28 @@ impl Provider for SidecarProvider {
         })
     }
 
+    fn supports_steer(&self) -> bool {
+        true
+    }
+    fn steer(&self, agent_id: &str, prompt: String, images: Vec<ImageInput>) -> BoxSteer {
+        let (slot, agent) = (self.process_handle(), agent_id.to_string());
+        Box::pin(async move {
+            let process = slot.lock().await.clone();
+            let Some(process) = process else {
+                return Ok(false);
+            };
+            let reply = process
+                .request(
+                    "session.steer",
+                    json!({ "agentId": agent, "prompt": prompt,
+                            "images": images.iter().map(|i| json!({
+                                "data": i.data, "mimeType": i.mime_type })).collect::<Vec<_>>() }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await?;
+            Ok(reply.get("status").and_then(Value::as_str) == Some("accepted"))
+        })
+    }
     fn close(&self, agent_id: &str) -> BoxResult {
         let (slot, agent) = (self.process_handle(), agent_id.to_string());
         self.handles.lock().unwrap().remove(agent_id);

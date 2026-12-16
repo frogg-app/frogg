@@ -532,6 +532,20 @@ impl Hub {
                 s.insert(key.into(), v);
             }
         }
+        // `getRuntimeInfo` of a live session: what it runs with now.
+        if !s.contains_key("runtimeInfo") && agent.status != "closed" {
+            s.insert(
+                "runtimeInfo".into(),
+                json!({
+                    "provider": agent.str("provider"),
+                    "sessionId": agent.record.get("persistence")
+                        .and_then(|p| p.get("sessionId")).cloned().unwrap_or(Value::Null),
+                    "model": config.get("model").cloned().unwrap_or(Value::Null),
+                    "thinkingOptionId": config.get("thinkingOptionId").cloned().unwrap_or(Value::Null),
+                    "modeId": config.get("modeId").cloned().unwrap_or(Value::Null),
+                }),
+            );
+        }
         if let Some(v) = get("lastUsageAt") {
             s.insert("lastUsageAt".into(), v);
         }
@@ -1543,6 +1557,25 @@ impl Hub {
             images,
         });
         let running = agent.status == "running";
+        // Steer by default, as Node does: an interrupt cancels the turn and its
+        // background subagents. A provider that cannot steer is interrupted.
+        let steer = running
+            && interrupt
+            && message.get("activeTurnBehavior").and_then(Value::as_str) != Some("interrupt")
+            && agent.cancel.is_some()
+            && self
+                .provider(agent.str("provider").unwrap_or(""))
+                .is_some_and(|p| p.supports_steer());
+        if steer {
+            let queued = agent.queue.pop_back().expect("just queued");
+            self.persist(agent);
+            self.publish(&mut state, &id);
+            drop(state);
+            let hub = self.clone();
+            let steered = id.clone();
+            tokio::spawn(async move { hub.steer(&steered, queued).await });
+            return Ok(id);
+        }
         if running && interrupt {
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
@@ -1559,6 +1592,50 @@ impl Hub {
             tokio::spawn(async move { hub.response_loop(id).await });
         }
         Ok(id)
+    }
+
+    /// Delivers a prompt into the running turn; when the provider cannot take it,
+    /// falls back to interrupt-and-queue (or a new turn if the old one ended).
+    async fn steer(self: &Arc<Self>, id: &str, queued: Queued) {
+        let provider = {
+            let state = self.state.lock().unwrap();
+            state
+                .agents
+                .get(id)
+                .and_then(|a| self.provider(a.str("provider").unwrap_or("")))
+        };
+        let Some(provider) = provider else { return };
+        let accepted = provider
+            .steer(id, queued.text.clone(), queued.images.clone())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(agent = %id, %error, "steer not delivered");
+                false
+            });
+        if accepted {
+            return;
+        }
+        let start = {
+            let mut state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get_mut(id) else {
+                return;
+            };
+            agent.queue.push_back(queued);
+            if agent.status == "running" {
+                if let Some(cancel) = &agent.cancel {
+                    let _ = cancel.send(true);
+                }
+                false
+            } else {
+                Self::begin_turn(agent);
+                self.persist(agent);
+                self.publish(&mut state, id);
+                true
+            }
+        };
+        if start {
+            self.clone().response_loop(id.to_string()).await;
+        }
     }
 
     fn begin_turn(agent: &mut Agent) {

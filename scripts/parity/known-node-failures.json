@@ -1,5 +1,4 @@
 [
-  "src/server/daemon-e2e/agent-operations.e2e.test.ts > setAgentMode > switches agent mode and persists across messages",
   "src/server/daemon-e2e/checkout-diff-subscription.e2e.test.ts > keeps the socket usable after rejecting an oversized structured diff",
   "src/server/daemon-e2e/checkout-ship.e2e.test.ts > daemon checkout ship loop > runs the full checkout ship loop via checkout RPCs",
   "src/server/daemon-e2e/git-operations.e2e.test.ts > archiving a worktree shuts down its terminals but leaves the worktree on disk",

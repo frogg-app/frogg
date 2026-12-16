@@ -705,3 +705,104 @@ async fn idle_sweep_archives_only_old_idle_agents() {
         "archived agents are skipped"
     );
 }
+
+/// Holds its turn open until a prompt is steered in, then answers with it.
+#[derive(Default)]
+struct Steerable {
+    steered: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
+    turns: Mutex<u32>,
+}
+
+impl Provider for Steerable {
+    fn id(&self) -> &str {
+        "steerable"
+    }
+    fn supports_steer(&self) -> bool {
+        true
+    }
+    fn steer(
+        &self,
+        _agent: &str,
+        prompt: String,
+        _images: Vec<provider::ImageInput>,
+    ) -> provider::BoxSteer {
+        let slot = self.steered.clone();
+        Box::pin(async move {
+            match slot.lock().await.take() {
+                Some(tx) => Ok(tx.send(prompt).is_ok()),
+                None => Ok(false),
+            }
+        })
+    }
+    fn run_turn(
+        &self,
+        _input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> provider::BoxFut {
+        *self.turns.lock().unwrap() += 1;
+        let (tx, rx) = oneshot::channel();
+        let slot = self.steered.clone();
+        Box::pin(async move {
+            *slot.lock().await = Some(tx);
+            tokio::select! {
+                Ok(text) = rx => {
+                    let item = json!({ "type": "assistant_message", "text": text });
+                    let _ = out.send(ProviderEvent::Stream(json!({ "type": "timeline", "item": item }))).await;
+                    let _ = out.send(ProviderEvent::Stream(json!({ "type": "turn_completed" }))).await;
+                }
+                _ = async { cancel.wait_for(|c| *c).await.map(|_| ()) } => {
+                    let _ = out.send(ProviderEvent::Stream(json!({ "type": "turn_canceled", "reason": "interrupted" }))).await;
+                }
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_message_mid_turn_steers_instead_of_interrupting() {
+    let home = temp_home();
+    let provider = Arc::new(Steerable::default());
+    let hub = Hub::load_with(&home, vec![provider.clone()]);
+    let reply = call(
+        &hub,
+        &conn(),
+        json!({ "type": "create_agent_request", "requestId": "c",
+                "config": { "provider": "steerable", "cwd": home.to_str().unwrap() } }),
+    )
+    .await;
+    let id = reply["payload"]["agentId"].as_str().unwrap().to_string();
+    let send = |text: &str| {
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+                                    "agentId": id, "text": text })
+    };
+    call(&hub, &conn(), send("first")).await;
+    for _ in 0..50 {
+        if provider.steered.lock().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    call(&hub, &conn(), send("also this")).await;
+    let done = call(
+        &hub,
+        &conn(),
+        json!({ "type": "wait_for_finish_request", "requestId": "w", "agentId": id, "timeoutMs": 5000 }),
+    )
+    .await;
+    assert_eq!(done["payload"]["status"], "idle", "{done}");
+    assert_eq!(done["payload"]["lastMessage"], "also this");
+    assert_eq!(
+        *provider.turns.lock().unwrap(),
+        1,
+        "one turn, not interrupted"
+    );
+    let rows = &hub.state.lock().unwrap().agents[&id].timeline.rows;
+    let users: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.item["type"] == "user_message")
+        .map(|r| r.item["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(users, ["first", "also this"]);
+    std::fs::remove_dir_all(home).ok();
+}
