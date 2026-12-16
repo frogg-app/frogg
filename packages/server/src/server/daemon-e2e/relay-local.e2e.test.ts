@@ -1,10 +1,12 @@
 // Relay transport against an in-process fake relay (never a hosted one). The same wire
 // contract holds whether Node runs the relay transport or the Rust front does
 // (`FROGG_RS_NATIVE_RELAY=1`, parity mode `rust:relay`).
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 
 import {
@@ -14,6 +16,7 @@ import {
   type Transport,
 } from "@frogg/relay/e2ee";
 import { createTestFroggDaemon, type TestFroggDaemon } from "../test-utils/frogg-daemon.js";
+import { RUST_FRONT_ENV, startRustFront, type RustFront } from "../test-utils/rust-front.js";
 
 interface FakeRelay {
   port: number;
@@ -219,3 +222,77 @@ describe("relay transport against a local fake relay", () => {
     expect(typeof frame.status).toBe("number");
   }, 60_000);
 });
+
+// FROGG_RS_NATIVE_RELAY: the front resolves relay config from config.json and serves relay
+// sessions with no Node daemon at all; the hello's credential decides who gets in.
+const standaloneFront = process.env[RUST_FRONT_ENV];
+describe.skipIf(!standaloneFront || process.env.FROGG_RS_NATIVE_RELAY !== "1")(
+  "native relay without Node",
+  () => {
+    // bcrypt of "correct-password".
+    const PASSWORD_HASH = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
+    let relay: FakeRelay;
+    let front: RustFront;
+    let home: string;
+    let root: string;
+
+    beforeAll(async () => {
+      relay = await startFakeRelay();
+      root = await mkdtemp(path.join(os.tmpdir(), "frogg-relay-standalone-"));
+      home = path.join(root, ".frogg");
+      await mkdir(home, { recursive: true });
+      front = await startRustFront({
+        binary: standaloneFront!,
+        upstreamPort: 0,
+        upstreamUrl: null,
+        froggHome: home,
+        passwordHash: PASSWORD_HASH,
+        relay: { enabled: true, endpoint: `127.0.0.1:${relay.port}`, useTls: false },
+      });
+    }, 60_000);
+
+    afterAll(async () => {
+      await front?.close();
+      await relay?.close();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    async function session(connectionId: string, token: string) {
+      const control = await relay.control;
+      control.send(JSON.stringify({ type: "connected", connectionId }));
+      const dataWs = await relay.data(connectionId);
+      const replies: Array<{ type?: string }> = [];
+      const closed = nextClose(dataWs, 30_000);
+      const channel = await createClientChannel(asTransport(dataWs), daemonPublicKey(home), {
+        onmessage: (data) => {
+          if (typeof data === "string") replies.push(JSON.parse(data));
+        },
+      });
+      await channel.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: `relay-standalone-${connectionId}`,
+          clientType: "cli",
+          protocolVersion: 1,
+          auth: { token },
+        }),
+      );
+      await channel.send(JSON.stringify({ type: "ping" }));
+      return { replies, closed };
+    }
+
+    test("serves an authenticated session natively", async () => {
+      const { replies } = await session("standalone-1", "correct-password");
+      const deadline = Date.now() + 20_000;
+      while (!replies.some((r) => r.type === "pong")) {
+        if (Date.now() > deadline) throw new Error(`no pong; got ${JSON.stringify(replies)}`);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }, 60_000);
+
+    test("refuses a wrong credential with 4401", async () => {
+      const { closed } = await session("standalone-2", "wrong-password");
+      expect(await closed).toEqual({ code: 4401, reason: "Incorrect password" });
+    }, 60_000);
+  },
+);

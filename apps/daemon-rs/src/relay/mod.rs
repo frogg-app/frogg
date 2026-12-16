@@ -7,5 +7,6 @@
 //! daemon (responder) side of the `e2ee_hello`/`e2ee_ready` handshake as a sans-IO state machine.
 
 pub mod channel;
+pub mod config;
 pub mod crypto;
 pub mod transport;

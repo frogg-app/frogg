@@ -281,6 +281,21 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   Use `dist-handshake-parity.test.ts` as the template for a TS-to-Rust handshake vector
   test.
 - Push service and attention policy.
+- **Status (push):** native under `FROGG_RS_NATIVE_PUSH=1` (`apps/daemon-rs/src/push/`): the
+  token store (`push-tokens.json`, same format and 48 h lease), `register_push_token`,
+  `push.unregister.request`, heartbeat presence, the attention policy and notification text
+  (shared vectors in `tests/fixtures/push/`), Expo delivery and revocation. Native agents
+  raise attention from the hub, and the front sends the in-app notice. While Node runs agents
+  and terminals, its outbox (`/internal/front/push`) carries undecided attention events and
+  storage alerts; that path goes when Node no longer raises attention. Spoken alerts and the
+  plugin `onAttention` hook stay in Node, so native-agent notices carry no audio.
+- **Status (relay):** native under `FROGG_RS_NATIVE_RELAY=1` (`apps/daemon-rs/src/relay/`):
+  the front resolves relay config itself (launch flags, `FROGG_RELAY_*`, `daemon.relay.*` in
+  config.json, re-read every 2 s), owns `daemon-keypair.json`, and runs with or without Node.
+  Decrypted sessions dial Node when it is up, else the front's own `/ws`, where the hello's
+  credential decides the role. Host-settings relay changes still go through Node's config
+  store, which persists them to config.json. Connector HTTP over the control socket needs Node
+  (502 without it).
 - Voice: dictation stream manager, STT/TTS managers, speech providers, companion, spoken
   alerts. Remote backends are HTTP and port directly. Local models may stay a sidecar.
 - **Parity:** `agent-mcp.e2e`, `mcp-parity.e2e`, `live-relay.real.e2e`, relay crypto

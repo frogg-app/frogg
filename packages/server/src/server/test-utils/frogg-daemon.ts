@@ -142,6 +142,15 @@ export async function createTestFroggDaemon(
             passwordHash: options.auth?.password,
             trustLan: options.trustLan,
             trustedProxies: options.trustedProxies,
+            ...(options.relayEnabled
+              ? {
+                  relay: {
+                    enabled: true,
+                    endpoint: options.relayEndpoint ?? "relay.example.test:443",
+                    ...(options.relayUseTls !== undefined ? { useTls: options.relayUseTls } : {}),
+                  },
+                }
+              : {}),
             ...(frontPort !== null ? { port: frontPort } : {}),
           })
         : null;

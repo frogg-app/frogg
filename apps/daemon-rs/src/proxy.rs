@@ -106,6 +106,9 @@ pub enum SendOutcome {
     Disconnected,
 }
 
+/// Marks a relay session the front dialled into itself; it can only withdraw trust.
+pub const RELAY_SESSION_HEADER: &str = "x-frogg-relay-session";
+
 impl Upstream {
     /// Dials the Node daemon.
     ///
@@ -168,6 +171,31 @@ impl Upstream {
             stream,
             tap: Tap::from_env(),
         })
+    }
+
+    /// Dials this front's own `/ws` for a relay session it decrypted while Node is away
+    /// (`FROGG_RS_NATIVE_RELAY`). [`RELAY_SESSION_HEADER`] makes the front admit it as a remote
+    /// client: the hello's credential decides its role, never loopback trust.
+    pub async fn connect_relay_loopback(url: &str, bearer: Option<&str>) -> Result<Self> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url
+            .into_client_request()
+            .with_context(|| format!("building relay loopback request for {url}"))?;
+        let headers = request.headers_mut();
+        headers.insert(RELAY_SESSION_HEADER, "1".parse()?);
+        if let Some(token) = bearer {
+            headers.insert(
+                "sec-websocket-protocol",
+                format!("frogg.bearer.{token}").parse()?,
+            );
+        }
+        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        config.max_message_size = None;
+        config.max_frame_size = None;
+        let stream = dial_bounded(request, config)
+            .await
+            .with_context(|| format!("dialing the front at {url}"))?;
+        Ok(Self { stream, tap: None })
     }
 
     /// Dials the Node daemon for a relay session this front decrypted (`FROGG_RS_NATIVE_RELAY`).

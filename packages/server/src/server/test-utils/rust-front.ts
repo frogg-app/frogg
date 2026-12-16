@@ -102,6 +102,10 @@ export async function startRustFront(input: {
   trustedProxies?: true | string[];
   /** Picked up front so the daemon can advertise it as its public listen address. */
   port?: number;
+  /** `daemon.relay`, which a native relay (FROGG_RS_NATIVE_RELAY) reads from config.json. */
+  relay?: { enabled: boolean; endpoint: string; useTls?: boolean };
+  /** Overrides FROGG_RS_UPSTREAM; null runs the front with no Node behind it. */
+  upstreamUrl?: string | null;
 }): Promise<RustFront> {
   const port = input.port ?? (await freePort());
   // A real front and worker share these through config.json; the test daemon takes
@@ -110,6 +114,7 @@ export async function startRustFront(input: {
   if (input.passwordHash) daemon.auth = { password: input.passwordHash };
   if (input.trustLan !== undefined) daemon.trustLan = input.trustLan;
   if (input.trustedProxies !== undefined) daemon.trustedProxies = input.trustedProxies;
+  if (input.relay) daemon.relay = input.relay;
   const configPath = path.join(input.froggHome, "config.json");
   if (Object.keys(daemon).length > 0) {
     const existing = existsSync(configPath)
@@ -125,7 +130,9 @@ export async function startRustFront(input: {
       HOME: process.env.HOME,
       FROGG_HOME: input.froggHome,
       FROGG_LISTEN: `127.0.0.1:${port}`,
-      FROGG_RS_UPSTREAM: `ws://127.0.0.1:${input.upstreamPort}/ws`,
+      ...(input.upstreamUrl === null
+        ? {}
+        : { FROGG_RS_UPSTREAM: input.upstreamUrl ?? `ws://127.0.0.1:${input.upstreamPort}/ws` }),
       RUST_LOG: process.env.RUST_LOG ?? "error",
       // A test that fails before closing its daemon must not leave the front running.
       FROGG_RS_EXIT_WITH_PARENT: "1",

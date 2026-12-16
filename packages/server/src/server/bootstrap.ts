@@ -180,7 +180,6 @@ import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { buildRelayConnectorUrl, createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { startRelayTransport, type RelayHttpRequestFrame } from "./relay-transport.js";
-import { createNativeRelayDesire } from "./native-relay-desire.js";
 import { createNativePushOutbox } from "./push/native-push-outbox.js";
 import {
   createRegistryWriteOutbox,
@@ -960,7 +959,6 @@ export async function createFroggDaemon(
     logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
   });
   let relayRuntime: RelayRuntime | null = null;
-  const nativeRelay = createNativeRelayDesire();
   // FROGG_RS_NATIVE_PUSH: the front owns tokens and decides; Node queues its attention here.
   const nativePush =
     process.env.FROGG_RS_NATIVE_PUSH === "1" && authConfig.frontSecret
@@ -1316,20 +1314,6 @@ export async function createFroggDaemon(
       frontDeviceAccess(req, res, next);
     },
   );
-
-  // The relay the front should run (FROGG_RS_NATIVE_RELAY). Long-polled: `?after=<version>`
-  // holds the reply until the desire changes or a few seconds pass.
-  app.get(`${FRONT_QUERY_PREFIX}relay`, (req, res) => {
-    if (!isFrontQuery(authConfig, req)) {
-      res.status(404).end();
-      return;
-    }
-    const after = Number(req.query.after);
-    void nativeRelay.wait(Number.isFinite(after) ? after : -1, 5_000).then((snapshot) => {
-      if (!res.headersSent) res.json(snapshot);
-      return undefined;
-    });
-  });
 
   // Pushes for the front to decide and deliver (FROGG_RS_NATIVE_PUSH), long-polled.
   app.get(`${FRONT_QUERY_PREFIX}push`, (req, res) => {
@@ -3195,24 +3179,13 @@ export async function createFroggDaemon(
                   });
                 },
               }).catch((err) => logger.error({ err }, "Interrupted-turn resume failed"));
-            // Under FROGG_RS_NATIVE_RELAY the Rust front owns the relay sockets. The relay
-            // runtime keeps config authority here; the front reads what to run from
-            // `/internal/front/relay`.
+            // Under FROGG_RS_NATIVE_RELAY the Rust front resolves relay config (config.json,
+            // FROGG_RELAY_*, launch flags) and runs the relay itself, with or without this
+            // worker. The runtime here keeps the connector URL and host settings, which persist
+            // to config.json for the front to pick up; it opens no sockets.
             const nativeRelayTransport: typeof startRelayTransport | undefined =
               process.env.FROGG_RS_NATIVE_RELAY === "1" && authConfig.frontSecret
-                ? (options) => {
-                    const desired = {
-                      endpoint: options.relayEndpoint,
-                      useTls: options.relayUseTls,
-                      serverId: options.serverId,
-                    };
-                    nativeRelay.set(desired);
-                    return {
-                      stop: async () => {
-                        if (nativeRelay.get() === desired) nativeRelay.set(null);
-                      },
-                    };
-                  }
+                ? () => ({ stop: async () => undefined })
                 : undefined;
             relayRuntime = createRelayRuntime({
               config: {

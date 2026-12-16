@@ -1,12 +1,14 @@
 //! Relay transport, ported from `packages/server/src/server/relay-transport.ts`, behind
 //! `FROGG_RS_NATIVE_RELAY=1`.
 //!
-//! Node keeps config authority (its relay runtime, `daemon.relay.*`, the connector URL) and
-//! publishes the transport it wants at `/internal/front/relay`, which this front long-polls.
-//! The front then owns the sockets: one control socket to the relay, one data socket per
-//! client connection, the E2EE handshake on each, and a decrypted session dialled into Node
-//! as an external relay socket. Connector HTTP the relay tunnels over the control socket is
-//! answered by Node at `/internal/front/relay-http`.
+//! The front resolves what to run itself (`config.rs`: launch flags, `FROGG_RELAY_*`,
+//! `daemon.relay.*` in config.json, re-read as host settings change it) and owns the keypair,
+//! so the relay runs with or without Node. It owns the sockets: one control socket to the
+//! relay, one data socket per client connection, and the E2EE handshake on each. A decrypted
+//! session is dialled into Node as an external relay socket when Node is up; otherwise into
+//! this front's own `/ws`, where native handlers serve it and the hello's credential decides
+//! its role. Connector HTTP the relay tunnels over the control socket is answered by Node at
+//! `/internal/front/relay-http` (502 while Node is away).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,11 +50,58 @@ pub struct RelayConfig {
 }
 
 pub struct RelayCtx {
-    pub secret: String,
-    pub upstream: UpstreamUrl,
+    /// The session channel to Node (secret, worker URL); None for a front without one.
+    pub node: Option<(String, UpstreamUrl)>,
     pub proxy: HttpProxy,
     pub home: std::path::PathBuf,
+    pub server_id: String,
 }
+
+impl RelayCtx {
+    /// Node's address and the channel secret, while a worker is up.
+    fn node(&self) -> Option<(String, &str)> {
+        let (secret, upstream) = self.node.as_ref()?;
+        let url = upstream.borrow().clone()?;
+        Some((url, secret.as_str()))
+    }
+}
+
+static FRONT_ADDR: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+
+/// This front's listening address, for relay sessions served without Node.
+pub fn set_front_addr(addr: std::net::SocketAddr) {
+    let _ = FRONT_ADDR.set(addr);
+}
+
+fn front_ws_url() -> Option<String> {
+    let addr = *FRONT_ADDR.get()?;
+    let ip = match addr.ip() {
+        ip if ip.is_unspecified() && ip.is_ipv4() => "127.0.0.1".to_string(),
+        ip if ip.is_unspecified() => "[::1]".to_string(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        ip => ip.to_string(),
+    };
+    Some(format!("ws://{ip}:{}/ws", addr.port()))
+}
+
+/// The credential a relay client's `hello` carries (`auth.token`).
+fn hello_token(frame: &proxy::Frame) -> Option<String> {
+    let proxy::Frame::Text(text) = frame else {
+        return None;
+    };
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("hello") {
+        return None;
+    }
+    value
+        .pointer("/auth/token")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// How often config.json and the environment are re-read for relay changes.
+const CONFIG_POLL: Duration = Duration::from_secs(2);
 
 /// `form-urlencoded` the way `URLSearchParams` writes it.
 fn form_encode(value: &str) -> String {
@@ -192,60 +241,28 @@ fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-/// Follows Node's desired relay and runs at most one transport at a time.
+/// Follows the resolved relay config and runs at most one transport at a time.
 pub fn spawn(ctx: Arc<RelayCtx>) {
     tokio::spawn(async move {
-        let mut version: i64 = -1;
         let mut current: Option<(RelayConfig, tokio::task::JoinHandle<()>)> = None;
         loop {
-            let Some(url) = ctx.upstream.borrow().clone() else {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            };
-            let snapshot = ctx
-                .proxy
-                .get_json(
-                    &url,
-                    &format!("/internal/front/relay?after={version}"),
-                    (FRONT_SECRET_HEADER, &ctx.secret),
-                )
-                .await;
-            let Some(snapshot) = snapshot else {
-                // A slow or failed poll alone keeps the running transport; a worker that went
-                // away (or restarted elsewhere) takes its relay with it.
-                if ctx.upstream.borrow().as_deref() != Some(url.as_str()) {
-                    if let Some((_, task)) = current.take() {
-                        task.abort();
-                    }
-                    version = -1;
+            let desired = super::config::current(&ctx.home, &ctx.server_id);
+            if current.as_ref().map(|(c, _)| c) != desired.as_ref() {
+                if let Some((_, task)) = current.take() {
+                    task.abort();
+                    tracing::info!("native relay transport stopped");
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
-            };
-            version = snapshot
-                .get("version")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1);
-            let desired = snapshot.get("relay").and_then(|r| {
-                Some(RelayConfig {
-                    endpoint: r.get("endpoint")?.as_str()?.to_owned(),
-                    use_tls: r.get("useTls")?.as_bool()?,
-                    server_id: r.get("serverId")?.as_str()?.to_owned(),
-                })
-            });
-            if current.as_ref().map(|(c, _)| c) == desired.as_ref() {
-                continue;
+                if let Some(cfg) = desired {
+                    if super::config::load_or_create_key_pair(&ctx.home).is_none() {
+                        tracing::warn!("daemon keypair unavailable; relay not started");
+                    } else {
+                        tracing::info!(endpoint = %cfg.endpoint, "native relay transport starting");
+                        let task = tokio::spawn(run_transport(ctx.clone(), cfg.clone()));
+                        current = Some((cfg, task));
+                    }
+                }
             }
-            if let Some((_, task)) = current.take() {
-                task.abort();
-            }
-            if let Some(cfg) = desired {
-                tracing::info!(endpoint = %cfg.endpoint, "native relay transport starting");
-                let task = tokio::spawn(run_transport(ctx.clone(), cfg.clone()));
-                current = Some((cfg, task));
-            } else {
-                tracing::info!("native relay transport stopped");
-            }
+            tokio::time::sleep(CONFIG_POLL).await;
         }
     });
 }
@@ -382,7 +399,7 @@ async fn run_control(
 async fn forward_http(ctx: &RelayCtx, request: Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let failed = |status: u16| json!({ "type": "http_response", "id": id, "status": status, "headers": {}, "bodyBase64": null });
-    let Some(url) = ctx.upstream.borrow().clone() else {
+    let Some((url, secret)) = ctx.node() else {
         return failed(502);
     };
     match ctx
@@ -390,7 +407,7 @@ async fn forward_http(ctx: &RelayCtx, request: Value) -> Value {
         .post_json(
             &url,
             "/internal/front/relay-http",
-            (FRONT_SECRET_HEADER, &ctx.secret),
+            (FRONT_SECRET_HEADER, secret),
             &request,
         )
         .await
@@ -426,6 +443,18 @@ fn ensure_data_socket(
     sockets.insert(id, handle);
 }
 
+/// Why the upstream went away, when it said (an auth refusal's 4401 must reach the client).
+async fn upstream_close(up: &mut proxy::Upstream) -> (u16, String) {
+    let fallback = (1011, "Upstream closed".to_string());
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), up.recv()).await {
+            Ok(proxy::Received::Closed(Some(close))) => return close,
+            Ok(proxy::Received::Frame(_)) => continue,
+            _ => return fallback,
+        }
+    }
+}
+
 fn to_ws(frame: Frame) -> Message {
     match frame {
         Frame::Text(t) => Message::Text(t),
@@ -447,7 +476,7 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
         .map_err(|_| anyhow::anyhow!("relay_data_open_timeout_terminating"))??;
     tracing::info!(connection_id, "relay_data_connected");
     let (mut sink, mut stream) = ws.split();
-    let Some(key_pair) = load_key_pair(&ctx.home) else {
+    let Some(key_pair) = super::config::load_or_create_key_pair(&ctx.home) else {
         let _ = sink
             .send(close_msg(1011, "E2EE handshake failed".into()))
             .await;
@@ -482,11 +511,17 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
                             return Ok(());
                         }
                         Action::Open => {
-                            let Some(url) = ctx.upstream.borrow().clone() else {
+                            // Node, when it is up; else this front, once the hello says who.
+                            if let Some((url, secret)) = ctx.node() {
+                                match proxy::Upstream::connect_relay(&url, secret, &conn, connection_id).await {
+                                    Ok(up) => upstream = Some(up),
+                                    Err(err) => tracing::info!(%err, "Node unreachable; serving the relay session here"),
+                                }
+                            }
+                            if upstream.is_none() && front_ws_url().is_none() {
                                 let _ = sink.send(close_msg(1011, "E2EE handshake failed".into())).await;
                                 return Ok(());
-                            };
-                            upstream = Some(proxy::Upstream::connect_relay(&url, &ctx.secret, &conn, connection_id).await?);
+                            }
                             if let Some(up) = upstream.as_mut() {
                                 for f in pending.drain(..) {
                                     if matches!(up.send(f).await, proxy::SendOutcome::Disconnected) {
@@ -497,9 +532,24 @@ async fn run_data(ctx: &RelayCtx, url: &str, connection_id: &str) -> anyhow::Res
                         }
                         Action::Deliver(f) => {
                             let f = match f { Frame::Text(t) => proxy::Frame::Text(t), Frame::Binary(b) => proxy::Frame::Binary(b) };
+                            if upstream.is_none() && channel.is_open() {
+                                if let Some(url) = front_ws_url() {
+                                    let token = hello_token(&f);
+                                    upstream = Some(proxy::Upstream::connect_relay_loopback(&url, token.as_deref()).await?);
+                                    pending.insert(0, f);
+                                    let up = upstream.as_mut().expect("just connected");
+                                    for f in pending.drain(..) {
+                                        if matches!(up.send(f).await, proxy::SendOutcome::Disconnected) {
+                                            return Ok(());
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
                             match upstream.as_mut() {
                                 Some(up) => if matches!(up.send(f).await, proxy::SendOutcome::Disconnected) {
-                                    let _ = sink.send(close_msg(1011, "Upstream closed".into())).await;
+                                    let (code, reason) = upstream_close(up).await;
+                                    let _ = sink.send(close_msg(code, reason)).await;
                                     return Ok(());
                                 },
                                 None => pending.push(f),

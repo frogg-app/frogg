@@ -241,15 +241,15 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Native relay (FROGG_RS_NATIVE_RELAY): this front owns the relay sockets and E2EE; Node
-    // keeps relay config and says what to run over the session channel.
+    // Native relay (FROGG_RS_NATIVE_RELAY): this front resolves relay config, owns the keypair,
+    // sockets and E2EE, and runs with or without Node behind it.
     if relay::transport::enabled() {
-        if let (Some((secret, upstream)), Some(home)) = (channel.as_ref(), home.as_ref()) {
+        if let Some(home) = home.as_ref() {
             relay::transport::spawn(Arc::new(relay::transport::RelayCtx {
-                secret: secret.clone(),
-                upstream: upstream.clone(),
+                node: channel.clone(),
                 proxy: http_proxy::HttpProxy::new(),
                 home: home.clone(),
+                server_id: state.server_id.clone(),
             }));
         }
     }
@@ -274,6 +274,7 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let bound = listener.local_addr()?;
+    relay::transport::set_front_addr(bound);
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis() as u64,
         host = %bound.ip(),
@@ -1197,7 +1198,17 @@ async fn ws_upgrade(
 
     let protocol_header = header(&headers, "sec-websocket-protocol").map(str::to_owned);
     let token = auth::extract_ws_bearer_token(protocol_header.as_deref());
-    let addr = state.client(peer, &headers);
+    let mut addr = state.client(peer, &headers);
+    // A relay session this front decrypted and dialled into itself (Node away): a remote
+    // client whose hello credential decides, refused here rather than passed to Node.
+    let relay_session = headers.contains_key(proxy::RELAY_SESSION_HEADER);
+    if relay_session {
+        addr = netclass::ClientAddr {
+            ip: "192.0.2.1".into(),
+            forwarded: true,
+            peer_trusted: false,
+        };
+    }
     // Refusals follow Node: the upgrade completes and the socket closes with 4401 and a
     // reason clients show ("Password required", "Pairing required"). Behind a Node daemon the
     // front does not refuse at all; the connection becomes passthrough-only (nothing served
@@ -1211,7 +1222,11 @@ async fn ws_upgrade(
     ) {
         auth::Decision::Ok(role) => Some(role),
         // A throttled client is refused here, so Node never runs the password check.
-        decision if state.expects_upstream && decision != auth::Decision::RateLimited => {
+        decision
+            if state.expects_upstream
+                && !relay_session
+                && decision != auth::Decision::RateLimited =>
+        {
             tracing::debug!(?decision, %peer, "unauthorized here; Node decides");
             None
         }
