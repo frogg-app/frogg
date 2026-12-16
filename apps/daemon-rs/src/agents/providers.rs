@@ -4,10 +4,14 @@
 
 use std::sync::Arc;
 
+use super::acp;
 use super::provider::Provider;
 
 pub fn native() -> Vec<Arc<dyn Provider>> {
     #[allow(unused_mut)]
     let mut out: Vec<Arc<dyn Provider>> = Vec::new();
+    for cfg in acp::builtin() {
+        out.push(Arc::new(acp::AcpProvider::new(cfg)));
+    }
     out
 }

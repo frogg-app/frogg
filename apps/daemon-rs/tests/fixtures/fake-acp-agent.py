@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""A scripted ACP agent for the Rust ACP provider tests. No model behind it.
+
+Prompts:
+- contains "permission": asks session/request_permission, then reports the
+  chosen option ("chose <optionId>" or "chose cancelled").
+- contains "wait": streams one chunk, then waits for session/cancel and answers
+  stopReason "cancelled".
+- contains "terminal": runs `echo term-ok` through terminal/create, waits for exit
+  and reports the output.
+- anything else: a reasoning chunk, two assistant chunks, a tool call with an
+  update, a plan, then end_turn with usage.
+Supports session/load for ids it created in this process, plus session/set_mode.
+"""
+import json
+import sys
+
+sessions = set()
+next_id = [1000]
+queued = []
+
+
+def send(msg):
+    msg["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def update(sid, upd):
+    send({"method": "session/update", "params": {"sessionId": sid, "update": upd}})
+
+
+def read():
+    if queued:
+        return queued.pop(0)
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    return json.loads(line)
+
+
+def call(method, params):
+    """Sends a request to the client and waits for its response."""
+    next_id[0] += 1
+    rid = next_id[0]
+    send({"id": rid, "method": method, "params": params})
+    while True:
+        msg = read()
+        if msg.get("id") == rid and "method" not in msg:
+            return msg
+        queued.append(msg)
+
+
+def wait_for_cancel():
+    while True:
+        msg = read()
+        if msg.get("method") == "session/cancel":
+            return
+        queued.append(msg)
+
+
+def prompt(rid, params):
+    sid = params["sessionId"]
+    text = "".join(b.get("text", "") for b in params.get("prompt", []))
+    if "permission" in text:
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t-perm", "title": "Edit file",
+                     "kind": "edit", "status": "pending",
+                     "locations": [{"path": "/tmp/x.txt"}]})
+        resp = call("session/request_permission", {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "t-perm", "title": "Edit file", "kind": "edit", "status": "pending"},
+            "options": [
+                {"optionId": "allow-once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
+            ],
+        })
+        outcome = resp.get("result", {}).get("outcome", {})
+        chosen = outcome.get("optionId", outcome.get("outcome"))
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-perm",
+                     "content": {"type": "text", "text": "chose " + str(chosen)}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
+    if "wait" in text:
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t-wait", "title": "sleep",
+                     "kind": "execute", "status": "in_progress", "rawInput": {"command": "sleep 100"}})
+        wait_for_cancel()
+        send({"id": rid, "result": {"stopReason": "cancelled"}})
+        return
+    if "terminal" in text:
+        created = call("terminal/create", {"sessionId": sid, "command": "echo term-ok"})
+        tid = created["result"]["terminalId"]
+        call("terminal/wait_for_exit", {"sessionId": sid, "terminalId": tid})
+        out = call("terminal/output", {"sessionId": sid, "terminalId": tid})
+        call("terminal/release", {"sessionId": sid, "terminalId": tid})
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-term",
+                     "content": {"type": "text", "text": out["result"]["output"].strip()}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
+    update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}})
+    update(sid, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}})
+    update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                 "content": {"type": "text", "text": "Hello"}})
+    update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                 "content": {"type": "text", "text": " world"}})
+    update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read file",
+                 "kind": "read", "status": "in_progress", "locations": [{"path": "/tmp/a.txt"}]})
+    update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+                 "content": [{"type": "content", "content": {"type": "text", "text": "file body"}}]})
+    update(sid, {"sessionUpdate": "plan", "entries": [
+        {"content": "step one", "status": "completed", "priority": "high"},
+        {"content": "step two", "status": "pending", "priority": "low"},
+    ]})
+    update(sid, {"sessionUpdate": "session_info_update", "title": "Fake title"})
+    send({"id": rid, "result": {"stopReason": "end_turn",
+                                "usage": {"inputTokens": 11, "outputTokens": 7, "totalTokens": 18,
+                                          "cachedReadTokens": 5}}})
+
+
+def session_state():
+    return {
+        "modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
+    }
+
+
+def main():
+    while True:
+        msg = read()
+        method = msg.get("method")
+        rid = msg.get("id")
+        params = msg.get("params") or {}
+        if method == "initialize":
+            send({"id": rid, "result": {"protocolVersion": 1,
+                                        "agentCapabilities": {"loadSession": True}}})
+        elif method == "session/new":
+            sid = "acp-%d" % (len(sessions) + 1)
+            sessions.add(sid)
+            send({"id": rid, "result": dict(sessionId=sid, **session_state())})
+        elif method == "session/load":
+            if params.get("sessionId") in sessions:
+                send({"id": rid, "result": session_state()})
+            else:
+                send({"id": rid, "error": {"code": -32002, "message": "Resource not found"}})
+        elif method == "session/set_mode":
+            sys.stderr.write("set_mode %s\n" % params.get("modeId"))
+            send({"id": rid, "result": {}})
+        elif method == "session/prompt":
+            prompt(rid, params)
+        elif method == "session/cancel":
+            pass
+        elif rid is not None and method:
+            send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
+
+
+main()

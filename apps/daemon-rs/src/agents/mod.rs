@@ -14,6 +14,7 @@
 //! switches, rename/labels, attention, archive, delete, and restore from disk on
 //! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
 
+pub mod acp;
 pub mod mock;
 pub mod projection;
 pub mod provider;
@@ -1355,7 +1356,16 @@ impl Hub {
                 let frame = self.append_row(agent, id, item, Some(turn_id.to_string()));
                 self.emit(id, EventKind::Stream, frame);
             }
-            "thread_started" => {}
+            // A provider that owns its conversation ids (ACP `session/new`)
+            // reports the id; later turns and restarts resume it.
+            "thread_started" => {
+                if let Some(session) = event.get("sessionId").and_then(Value::as_str) {
+                    if let Some(Value::Object(persistence)) = agent.record.get_mut("persistence") {
+                        persistence.insert("sessionId".into(), json!(session));
+                        persistence.insert("nativeHandle".into(), json!(session));
+                    }
+                }
+            }
             _ => {
                 if kind == "turn_completed" {
                     if let Some(usage) = event.get("usage") {
