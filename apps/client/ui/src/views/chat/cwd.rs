@@ -1,5 +1,5 @@
 //! Shell calls that open with `cd <dir> &&` show the real command; the directory moves to a small
-//! line above the call (grouped across a run of calls) or a dim subtitle under a lone call.
+//! line above the call, repeated only when the directory changes within a run of calls.
 
 use std::collections::HashMap;
 
@@ -93,10 +93,8 @@ pub fn shorten(dir: &str, workspace: Option<&str>) -> (String, String) {
 /// Where a call's directory shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CwdShow {
-    /// A line above the row (first call in a new directory within a run).
+    /// A line above the row (the first call in a new directory within a run, or a lone call).
     Above(String),
-    /// A dim subtitle in the row (a lone call).
-    Sub(String),
 }
 
 /// A shell call's cd directory, if it has one.
@@ -124,19 +122,13 @@ pub fn place(rows: &[(bool, Option<String>)]) -> Vec<Option<CwdShow>> {
         while i < rows.len() && rows[i].0 {
             i += 1;
         }
-        let with: Vec<usize> = (start..i).filter(|&k| rows[k].1.is_some()).collect();
-        if with.len() == 1 {
-            let k = with[0];
-            out[k] = rows[k].1.clone().map(CwdShow::Sub);
-        } else {
-            let mut prev: Option<&String> = None;
-            for k in with {
-                let c = rows[k].1.as_ref();
-                if c != prev {
-                    out[k] = c.cloned().map(CwdShow::Above);
-                }
-                prev = c;
+        let mut prev: Option<&String> = None;
+        for k in (start..i).filter(|&k| rows[k].1.is_some()) {
+            let c = rows[k].1.as_ref();
+            if c != prev {
+                out[k] = c.cloned().map(CwdShow::Above);
             }
+            prev = c;
         }
     }
     out
@@ -238,7 +230,7 @@ mod tests {
         let b = Some("/b".to_owned());
         let rows = vec![
             (false, None),
-            (true, a.clone()), // lone in its run
+            (true, a.clone()), // lone in its run: still a line above
             (false, None),
             (true, a.clone()),
             (true, None),
@@ -247,7 +239,7 @@ mod tests {
             (true, a.clone()),
         ];
         let p = place(&rows);
-        assert_eq!(p[1], Some(CwdShow::Sub("/a".into())));
+        assert_eq!(p[1], Some(CwdShow::Above("/a".into())));
         assert_eq!(p[3], Some(CwdShow::Above("/a".into())));
         assert_eq!(p[4], None);
         assert_eq!(p[5], None);
