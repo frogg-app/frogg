@@ -19,6 +19,7 @@ pub mod projection;
 pub mod provider;
 pub mod providers;
 pub mod rpc;
+pub mod usage_limit;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -62,6 +63,10 @@ pub const CLAIMED: &[&str] = &[
     "set_agent_thinking_request",
     "update_agent_request",
     "clear_agent_attention",
+    "agent.rewind.request",
+    "agent.clean_cut.request",
+    "agent.cancel_auto_resume.request",
+    "agent.provider_account.transfer.request",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -150,6 +155,16 @@ struct Agent {
     turn_text: String,
     /// Provider history loaded into the timeline (restored and resumed agents).
     hydrated: bool,
+    /// A resume prompt queued for after a usage limit resets.
+    auto_resume: Option<AutoResume>,
+    resume_attempts: u32,
+}
+
+struct AutoResume {
+    resume_at: i64,
+    resets_at: Option<i64>,
+    detected_at: i64,
+    timer: tokio::task::JoinHandle<()>,
 }
 
 impl Agent {
@@ -338,6 +353,17 @@ impl Hub {
         }
         if provider.is_none() {
             s.insert("providerUnavailable".into(), json!(true));
+        }
+        if let Some(pending) = &agent.auto_resume {
+            let iso = crate::workspaces::worktrees::iso_millis;
+            s.insert(
+                "autoResume".into(),
+                json!({
+                    "resumeAt": iso(pending.resume_at),
+                    "resetsAt": pending.resets_at.map(iso),
+                    "detectedAt": iso(pending.detected_at),
+                }),
+            );
         }
         if let Some(account) = config.get("providerAccountId") {
             s.insert("providerAccountId".into(), account.clone());
@@ -545,6 +571,19 @@ impl Hub {
                 }
             };
         }
+        let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "agent.rewind.request" || kind == "agent.clean_cut.request" {
+            let hub = self.clone();
+            let message = message.clone();
+            return Dispatch::Later(Box::pin(async move {
+                let reply = if message["type"] == "agent.rewind.request" {
+                    hub.rewind(&message).await
+                } else {
+                    hub.clean_cut(&message).await
+                };
+                vec![session_frame(reply)]
+            }));
+        }
         frames(self.handle_now(message, conn))
     }
 
@@ -617,6 +656,44 @@ impl Hub {
                     "requestId": request_id, "agentId": agent_id,
                     "accepted": error.is_none(), "error": error,
                 }}))
+            }
+            "agent.cancel_auto_resume.request" => {
+                let result = self.mutate_with(&agent_key, false, |agent| {
+                    if let Some(pending) = agent.auto_resume.take() {
+                        pending.timer.abort();
+                    }
+                    Ok(())
+                });
+                reply(action_response(
+                    "agent.cancel_auto_resume.response",
+                    &request_id,
+                    &agent_key,
+                    result,
+                ))
+            }
+            "agent.provider_account.transfer.request" => {
+                let account = message
+                    .get("providerAccountId")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let result = self.mutate(&agent_key, |agent| {
+                    if agent.status == "running" {
+                        return Err(
+                            "Wait for the agent to finish its turn before moving it.".into()
+                        );
+                    }
+                    let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                    if let Some(config) = config.as_object_mut() {
+                        config.insert("providerAccountId".into(), account.clone());
+                    }
+                    Ok(())
+                });
+                reply(action_response(
+                    "agent.provider_account.transfer.response",
+                    &request_id,
+                    &agent_key,
+                    result,
+                ))
             }
             "cancel_agent_request" => {
                 let (agent_id, snapshot, error) = match self.cancel(&agent_key) {
@@ -1091,6 +1168,8 @@ impl Hub {
         if let Some(mid) = message.get("messageId").and_then(Value::as_str) {
             item["messageId"] = json!(mid);
         }
+        // The first prompt after a clean cut carries the summary to the provider.
+        let summary = pending_clean_cut_summary(&agent.timeline.rows);
         let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
         let event = self.append_row(agent, &id, item, row_turn);
         self.emit(&id, EventKind::Stream, event);
@@ -1098,7 +1177,10 @@ impl Hub {
         for pending in agent.permissions.drain(..) {
             drop(pending.reply);
         }
-        agent.queue.push_back(text);
+        agent.queue.push_back(match summary {
+            Some(summary) => prepend_clean_cut_summary(&text, &summary),
+            None => text,
+        });
         let running = agent.status == "running";
         if running {
             if let Some(cancel) = &agent.cancel {
@@ -1127,6 +1209,9 @@ impl Hub {
             .record
             .insert("requiresAttention".into(), json!(false));
         agent.turn_text.clear();
+        if let Some(pending) = agent.auto_resume.take() {
+            pending.timer.abort();
+        }
         Self::arm_cancel(agent);
     }
 
@@ -1209,6 +1294,11 @@ impl Hub {
                         .get("config")
                         .and_then(|c| c.get("providerOptions"))
                         .cloned(),
+                    provider_account_id: agent
+                        .record
+                        .get("config")
+                        .and_then(|c| c.get("providerAccountId"))
+                        .map(|v| v.as_str().map(str::to_owned)),
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
                 self.publish(&mut state, &id);
@@ -1369,6 +1459,361 @@ impl Hub {
         Ok(())
     }
 
+    /// Queues a resume prompt when a turn ended on a provider usage limit
+    /// (`usage-limit-auto-resume.ts`).
+    fn note_usage_limit(
+        self: &Arc<Self>,
+        id: &str,
+        agent: &mut Agent,
+        kind: &str,
+        terminal: Option<&Value>,
+    ) {
+        let now = usage_limit::now_ms();
+        let signal = match kind {
+            "turn_failed" => terminal.and_then(|t| {
+                ["error", "diagnostic"].iter().find_map(|key| {
+                    t.get(*key)
+                        .and_then(Value::as_str)
+                        .and_then(|text| usage_limit::detect(text, now))
+                })
+            }),
+            "turn_completed" => agent
+                .last_message
+                .as_deref()
+                .filter(|m| m.len() <= usage_limit::MAX_NOTICE_CHARS)
+                .and_then(|m| usage_limit::detect(m, now)),
+            _ => None,
+        };
+        let Some(resets_at) = signal else {
+            if kind == "turn_completed" {
+                agent.resume_attempts = 0;
+            }
+            return;
+        };
+        if !self.auto_resume_enabled() || agent.record.get("internal") == Some(&json!(true)) {
+            return;
+        }
+        if resets_at.is_none() {
+            if let Some(pending) = &agent.auto_resume {
+                if pending.resets_at.is_some_and(|r| r > now) {
+                    return;
+                }
+            }
+        }
+        agent.resume_attempts += 1;
+        if agent.resume_attempts > usage_limit::MAX_ATTEMPTS {
+            tracing::warn!(
+                agent = id,
+                "usage limit persisted across auto-resumes; giving up"
+            );
+            agent.resume_attempts = 0;
+            return;
+        }
+        let resume_at = usage_limit::resume_at(resets_at, now);
+        if let Some(previous) = agent.auto_resume.take() {
+            previous.timer.abort();
+        }
+        let hub = self.clone();
+        let agent_id = id.to_string();
+        let delay = Duration::from_millis((resume_at - now).max(0) as u64);
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            hub.fire_auto_resume(&agent_id);
+        });
+        agent.auto_resume = Some(AutoResume {
+            resume_at,
+            resets_at,
+            detected_at: now,
+            timer,
+        });
+        tracing::info!(agent = id, resume_at, "queued resume after usage limit");
+    }
+
+    fn fire_auto_resume(self: &Arc<Self>, id: &str) {
+        {
+            let mut state = self.state.lock().unwrap();
+            let Some(agent) = state.agents.get_mut(id) else {
+                return;
+            };
+            agent.auto_resume = None;
+            let running = agent.status == "running";
+            self.publish(&mut state, id);
+            if running || !self.auto_resume_enabled() {
+                return;
+            }
+        }
+        if let Err(error) = self.send(id, &json!({ "text": usage_limit::RESUME_PROMPT })) {
+            tracing::warn!(agent = id, %error, "auto-resume prompt failed");
+        }
+    }
+
+    /// `daemon.autoResumeOnUsageLimit` in config.json; on unless set to false.
+    fn auto_resume_enabled(&self) -> bool {
+        let config = self.agents_dir.with_file_name("config.json");
+        std::fs::read_to_string(config)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|v| v.pointer("/daemon/autoResumeOnUsageLimit").cloned())
+            != Some(Value::Bool(false))
+    }
+
+    /// `agent.rewind.request`: the provider rewinds, and the timeline is reloaded
+    /// from its history under a new epoch unless only files were rewound.
+    async fn rewind(self: &Arc<Self>, message: &Value) -> Value {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let message_id = message
+            .get("messageId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let mode = message
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("conversation");
+        let response = |agent_id: &str, error: Option<String>| {
+            json!({ "type": "agent.rewind.response", "payload": {
+                "requestId": request_id, "agentId": agent_id, "ok": error.is_none(), "error": error,
+            }})
+        };
+        let prepared = (|| {
+            let mut state = self.state.lock().unwrap();
+            let id = Self::resolve(&state, key)?;
+            let agent = state.agents.get_mut(&id).unwrap();
+            agent.queue.clear();
+            if let Some(cancel) = &agent.cancel {
+                let _ = cancel.send(true);
+            }
+            let provider = self
+                .provider(agent.str("provider").unwrap_or(""))
+                .ok_or_else(|| "Provider is not available".to_string())?;
+            let session = agent
+                .record
+                .get("persistence")
+                .and_then(|p| p.get("sessionId"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Ok::<_, String>((id, provider, session))
+        })();
+        let (id, provider, session) = match prepared {
+            Ok(v) => v,
+            Err(e) => return response(key, Some(e)),
+        };
+        // Let an interrupted turn settle first.
+        for _ in 0..100 {
+            let running = self
+                .state
+                .lock()
+                .unwrap()
+                .agents
+                .get(&id)
+                .is_some_and(|a| a.status == "running");
+            if !running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if let Err(error) = provider.rewind(&session, message_id, mode).await {
+            return response(&id, Some(error));
+        }
+        let mut state = self.state.lock().unwrap();
+        if let Some(agent) = state.agents.get_mut(&id) {
+            if mode != "files" {
+                agent.timeline = timeline::Timeline {
+                    epoch: uuid::Uuid::new_v4().to_string(),
+                    rows: Vec::new(),
+                    next_seq: 1,
+                };
+                agent.hydrated = false;
+                self.hydrate(agent);
+                let epoch = agent.timeline.epoch.clone();
+                self.emit(
+                    &id,
+                    EventKind::All,
+                    json!({ "type": "agent.timeline.replacement", "payload": { "agentId": id, "epoch": epoch }}),
+                );
+            }
+            self.persist(agent);
+        }
+        self.publish(&mut state, &id);
+        response(&id, None)
+    }
+
+    /// `agent.clean_cut.request` (`clean-cut.ts`): summarise the conversation since
+    /// the last cut on the destination provider, start a fresh provider session,
+    /// and record the summary as a `compaction` marker that the next prompt carries.
+    async fn clean_cut(self: &Arc<Self>, message: &Value) -> Value {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let key = message
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let respond = |agent_id: &str, error: Option<String>| {
+            let mut payload = json!({
+                "requestId": request_id, "agentId": agent_id,
+                "accepted": error.is_none(), "error": error,
+            });
+            if payload["accepted"] == json!(true) {
+                // Child-agent cuts need the agent relationship graph (not yet native).
+                payload["subagents"] = json!([]);
+            }
+            json!({ "type": "agent.clean_cut.response", "payload": payload })
+        };
+        let target = |field: &str| message.get(field).cloned();
+        let plan = (|| {
+            let state = self.state.lock().unwrap();
+            let id = Self::resolve(&state, &key)?;
+            let agent = &state.agents[&id];
+            if agent.status == "running" {
+                return Err(
+                    "Wait for the agent to finish its turn before making a clean cut.".to_string(),
+                );
+            }
+            let rows = &agent.timeline.rows;
+            let start = rows
+                .iter()
+                .rposition(|r| r.item.get("cleanCut").is_some())
+                .unwrap_or(0);
+            let selected = &rows[start..];
+            let previous = selected
+                .first()
+                .and_then(|r| r.item.get("cleanCut"))
+                .cloned();
+            let has_new = selected
+                .iter()
+                .any(|r| r.item.get("type").and_then(Value::as_str) == Some("user_message"));
+            let provider = target("provider")
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| agent.str("provider").unwrap_or("").to_string());
+            let model = match target("model") {
+                Some(Value::String(m)) => Some(m),
+                Some(_) => None,
+                None if provider == agent.str("provider").unwrap_or("") => {
+                    agent.config_str("model").map(str::to_owned)
+                }
+                None => None,
+            };
+            if self.provider(&provider).is_none() {
+                return Err(format!("Provider {provider} is not available"));
+            }
+            let transcript = has_new.then(|| clean_cut_transcript(selected));
+            let moves = message.get("provider").is_some()
+                || message.get("providerAccountId").is_some()
+                || message.get("model").is_some();
+            if transcript.is_none() && (previous.is_none() || !moves) {
+                return Err("There is no conversation to summarise yet.".to_string());
+            }
+            Ok((
+                id,
+                agent.str("cwd").unwrap_or("").to_string(),
+                provider,
+                model,
+                transcript,
+                previous,
+            ))
+        })();
+        let (id, cwd, provider_id, model, transcript, previous) = match plan {
+            Ok(plan) => plan,
+            Err(e) => return respond(&key, Some(e)),
+        };
+        let (summary, reused) = match transcript {
+            Some(transcript) => {
+                let prompt = clean_cut_prompt(&transcript, &cwd);
+                let provider = self.provider(&provider_id).unwrap();
+                match one_shot(provider, &cwd, model.clone(), prompt).await {
+                    Ok(text) => (summary_from_reply(&text), false),
+                    Err(e) => {
+                        return respond(&id, Some(format!("The summary could not be written: {e}")))
+                    }
+                }
+            }
+            None => (
+                previous
+                    .as_ref()
+                    .and_then(|p| p.get("summary"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                true,
+            ),
+        };
+        let mut state = self.state.lock().unwrap();
+        let Some(agent) = state.agents.get_mut(&id) else {
+            return respond(&id, Some(format!("Agent {id} not found")));
+        };
+        let previous_session = agent
+            .record
+            .get("persistence")
+            .and_then(|p| p.get("sessionId"))
+            .cloned();
+        let previous_provider = agent.str("provider").unwrap_or("").to_string();
+        let previous_model = agent.config_str("model").map(str::to_owned);
+        let config = agent.record.entry("config").or_insert_with(|| json!({}));
+        if let Some(config) = config.as_object_mut() {
+            for (field, key) in [
+                ("providerAccountId", "providerAccountId"),
+                ("model", "model"),
+                ("thinkingOptionId", "thinkingOptionId"),
+            ] {
+                match message.get(key) {
+                    Some(Value::Null) if field != "providerAccountId" => {
+                        config.remove(field);
+                    }
+                    Some(v) => {
+                        config.insert(field.into(), v.clone());
+                    }
+                    None if provider_id != previous_provider && field != "thinkingOptionId" => {
+                        config.remove(field);
+                    }
+                    None => {}
+                }
+            }
+        }
+        agent.record.insert("provider".into(), json!(provider_id));
+        let session_id = uuid::Uuid::new_v4().to_string();
+        agent.record.insert(
+            "persistence".into(),
+            json!({ "provider": provider_id, "sessionId": session_id,
+                    "metadata": { "conversationId": session_id, "cwd": cwd } }),
+        );
+        let mut marker = json!({
+            "summary": summary,
+            "previousProvider": previous_provider,
+            "provider": provider_id,
+            "reason": "manual",
+        });
+        if let Some(session) = previous_session {
+            marker["previousSessionId"] = session;
+        }
+        if let Some(model) = previous_model {
+            marker["previousModel"] = json!(model);
+        }
+        if let Some(model) = agent.config_str("model") {
+            marker["model"] = json!(model);
+        }
+        if let Some(model) = &model {
+            marker["summaryModel"] = json!(model);
+        }
+        if reused {
+            marker["reusedSummary"] = json!(true);
+        }
+        let item = json!({ "type": "compaction", "status": "completed", "trigger": "manual", "cleanCut": marker });
+        let frame = self.append_row(agent, &id, item, None);
+        self.emit(&id, EventKind::Stream, frame);
+        agent.record.insert("updatedAt".into(), json!(now()));
+        self.persist(agent);
+        self.publish(&mut state, &id);
+        respond(&id, None)
+    }
+
     /// Merges what the provider reports about its conversation into the handle.
     fn refresh_persistence(&self, agent: &mut Agent) {
         let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
@@ -1395,7 +1840,7 @@ impl Hub {
     }
 
     /// Ends a turn: run state, attention, persistence, waiters.
-    fn finish(&self, id: &str, _turn_id: &str, terminal: Option<Value>) {
+    fn finish(self: &Arc<Self>, id: &str, _turn_id: &str, terminal: Option<Value>) {
         let mut state = self.state.lock().unwrap();
         let Some(agent) = state.agents.get_mut(id) else {
             return;
@@ -1450,6 +1895,9 @@ impl Hub {
             for waiter in agent.waiters.drain(..) {
                 let _ = waiter.send(());
             }
+        }
+        if !queued {
+            self.note_usage_limit(id, agent, kind, terminal.as_ref());
         }
         self.persist(agent);
         self.publish(&mut state, id);
@@ -1582,6 +2030,8 @@ impl Agent {
             last_message: None,
             turn_text: String::new(),
             hydrated: false,
+            auto_resume: None,
+            resume_attempts: 0,
         }
     }
 
@@ -1591,6 +2041,224 @@ impl Agent {
         agent.status = "closed";
         agent
     }
+}
+
+/// Runs one hidden turn on a fresh session and returns the assistant's reply.
+/// Tools are denied on the spot; the attempt is abandoned after 150 s.
+async fn one_shot(
+    provider: Arc<dyn Provider>,
+    cwd: &str,
+    model: Option<String>,
+    prompt: String,
+) -> Result<String, String> {
+    let input = TurnInput {
+        agent_id: format!("internal-{}", uuid::Uuid::new_v4()),
+        cwd: cwd.to_string(),
+        prompt,
+        session_id: uuid::Uuid::new_v4().to_string(),
+        model,
+        mode_id: None,
+        provider_options: None,
+        provider_account_id: None,
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let task = tokio::spawn(provider.run_turn(input, tx, cancel_rx));
+    let collect = async {
+        let mut text = String::new();
+        let mut failure = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                ProviderEvent::Permission { reply, .. } => {
+                    let _ = reply.send(json!({ "behavior": "deny",
+                        "message": "Tools are unavailable. Answer from the transcript alone." }));
+                }
+                ProviderEvent::Stream(event) => match event.get("type").and_then(Value::as_str) {
+                    Some("timeline")
+                        if event.pointer("/item/type") == Some(&json!("assistant_message")) =>
+                    {
+                        text.push_str(
+                            event
+                                .pointer("/item/text")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
+                        );
+                    }
+                    Some("turn_failed") => {
+                        failure = event
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                    }
+                    _ => {}
+                },
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(text),
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(150), collect)
+        .await
+        .unwrap_or_else(|_| Err("The summariser did not finish in time.".into()));
+    task.abort();
+    result
+}
+
+/// The chat side of a conversation for a clean-cut summary: user and assistant
+/// messages, tool names with short arguments, todos, errors and earlier cuts.
+fn clean_cut_transcript(rows: &[timeline::Row]) -> String {
+    const HEAD: usize = 20_000;
+    const TAIL: usize = 280_000;
+    let mut lines = Vec::new();
+    for row in rows {
+        let item = &row.item;
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        match item.get("type").and_then(Value::as_str).unwrap_or("") {
+            "user_message" => lines.push(format!("User: {}", text("text"))),
+            "assistant_message" => match lines.last_mut() {
+                Some(last) if last.starts_with("Assistant: ") => {
+                    last.push_str(item.get("text").and_then(Value::as_str).unwrap_or(""))
+                }
+                _ => lines.push(format!(
+                    "Assistant: {}",
+                    item.get("text").and_then(Value::as_str).unwrap_or("")
+                )),
+            },
+            "tool_call" => {
+                let mut args = item
+                    .pointer("/detail/input")
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                if args.len() > 200 {
+                    let mut cut = 200;
+                    while !args.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    args.truncate(cut);
+                    args.push('…');
+                }
+                lines.push(format!("Tool: {} {args}", text("name")));
+            }
+            "todo" => lines.push(format!(
+                "Todo: {}",
+                item.get("items").map(Value::to_string).unwrap_or_default()
+            )),
+            "error" => lines.push(format!("Error: {}", text("message"))),
+            "compaction" => {
+                if let Some(summary) = item.pointer("/cleanCut/summary").and_then(Value::as_str) {
+                    lines.push(format!("Earlier summary: {summary}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let transcript = lines.join("\n");
+    if transcript.len() <= HEAD + TAIL {
+        return transcript;
+    }
+    let mut head = HEAD;
+    while !transcript.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = transcript.len() - TAIL;
+    while !transcript.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{}\n[... middle of the conversation omitted ...]\n{}",
+        &transcript[..head],
+        &transcript[tail..]
+    )
+}
+
+fn clean_cut_prompt(transcript: &str, cwd: &str) -> String {
+    [
+        "You are writing a handover note so a fresh coding agent can continue a session without its history.",
+        "Do not use any tools: you have no access to the workspace. Answer from the transcript alone,",
+        "in a single reply.",
+        "",
+        &format!("Workspace: {cwd}"),
+        "",
+        "The transcript below shows user messages, assistant messages and the tool calls the agent made",
+        "(names and short arguments only; tool output is omitted). The workspace files already contain",
+        "the agent's changes, so describe them by file and purpose rather than repeating code.",
+        "",
+        "Write a concise summary (aim for under 600 words) in Markdown with these sections:",
+        "- Goal: what the user is trying to achieve overall.",
+        "- User decisions and constraints: every explicit instruction, preference or rejected approach,",
+        "  quoting the user where the wording matters.",
+        "- Done so far: what was changed, which files, and what was verified (tests, builds).",
+        "- In progress: what was happening when the conversation ended, including open problems.",
+        "- Next steps: what the agent should do next, if known.",
+        "",
+        "Reply with JSON only: {\"summary\": \"<the Markdown summary>\"}.",
+        "",
+        "<transcript>",
+        transcript,
+        "</transcript>",
+    ]
+    .join("\n")
+}
+
+/// `{"summary": ...}` when the model followed the format, else the whole reply.
+fn summary_from_reply(reply: &str) -> String {
+    let trimmed = reply
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    serde_json::from_str::<Value>(trimmed)
+        .ok()
+        .and_then(|v| v.get("summary").and_then(Value::as_str).map(str::to_owned))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| reply.trim().to_string())
+}
+
+/// The summary of the latest clean cut when no prompt has followed it yet.
+fn pending_clean_cut_summary(rows: &[timeline::Row]) -> Option<String> {
+    for row in rows.iter().rev() {
+        match row.item.get("type").and_then(Value::as_str) {
+            Some("user_message") => return None,
+            Some("compaction") => {
+                if let Some(summary) = row
+                    .item
+                    .pointer("/cleanCut/summary")
+                    .and_then(Value::as_str)
+                {
+                    return Some(summary.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn prepend_clean_cut_summary(prompt: &str, summary: &str) -> String {
+    [
+        "<clean_cut_summary>",
+        "This conversation continues earlier work in this workspace. The earlier conversation was ended",
+        "to save tokens (a clean cut) and is not available to you; this is a summary of it. The workspace",
+        "files already reflect that work, so read them rather than assuming their contents.",
+        "",
+        summary.trim(),
+        "</clean_cut_summary>",
+        "",
+        "The user's message follows.",
+        "",
+        "",
+    ]
+    .join("\n")
+        + prompt
 }
 
 fn expand_home(cwd: &str) -> PathBuf {

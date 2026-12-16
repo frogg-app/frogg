@@ -9,6 +9,7 @@
 //!
 //! Prompt hooks:
 //! - "emit a turn failure": the turn fails.
+//! - "emit a usage limit": the turn fails on a usage limit (auto-resume).
 //! - "request permission": asks a tool permission and reports the answer.
 //! - "wait for interrupt": streams nothing until canceled (30 s cap).
 //! - "sleep N" (`mock` only): a shell tool call of up to a second.
@@ -466,13 +467,13 @@ impl Provider for MockProvider {
                 // Memory survives restarts through the session history.
                 let mut markers = markers.lock().unwrap();
                 if !markers.contains_key(&input.session_id) {
-                    let earlier = history.iter().filter_map(|item| {
+                    let mut earlier = history.iter().filter_map(|item| {
                         (item.get("type").and_then(Value::as_str) == Some("user_message"))
                             .then(|| item.get("text").and_then(Value::as_str))
                             .flatten()
                             .and_then(remembered_marker)
                     });
-                    if let Some(marker) = earlier.last() {
+                    if let Some(marker) = earlier.next_back() {
                         markers.insert(input.session_id.clone(), marker);
                     }
                 }
@@ -488,6 +489,12 @@ impl Provider for MockProvider {
             send(json!({ "type": "thread_started", "provider": provider, "sessionId": input.session_id })).await;
             send(json!({ "type": "turn_started", "provider": provider })).await;
 
+            if lower.contains("emit a usage limit") {
+                send(json!({ "type": "turn_failed", "provider": provider,
+                             "error": "You've hit your usage limit. Try again in 2 hours." }))
+                .await;
+                return;
+            }
             if lower.contains("emit a turn failure") {
                 send(json!({ "type": "turn_failed", "provider": provider, "error": "Requested fake provider failure" })).await;
                 return;

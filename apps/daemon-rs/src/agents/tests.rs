@@ -258,3 +258,121 @@ fn selective_delivery_follows_hello() {
     conn.viewed.insert("a".into());
     assert!(conn.accepts(&event));
 }
+
+#[tokio::test]
+async fn clean_cut_summarises_and_primes_next_prompt() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, home.to_str().unwrap()).await;
+    call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+        "agentId": id, "text": "Respond with exactly: ONE" }),
+    )
+    .await;
+    call(
+        &hub,
+        &c,
+        json!({ "type": "wait_for_finish_request", "requestId": "w",
+        "agentId": id, "timeoutMs": 5000 }),
+    )
+    .await;
+    let before = hub.state.lock().unwrap().agents[&id].record["persistence"]["sessionId"].clone();
+    let cut = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.clean_cut.request", "requestId": "k",
+        "agentId": id }),
+    )
+    .await;
+    assert_eq!(cut["payload"]["accepted"], true, "{cut}");
+    let state = hub.state.lock().unwrap();
+    let agent = &state.agents[&id];
+    assert_ne!(agent.record["persistence"]["sessionId"], before);
+    let last = agent.timeline.rows.last().unwrap();
+    assert_eq!(last.item["type"], "compaction");
+    assert!(last.item["cleanCut"]["summary"].as_str().is_some());
+    assert!(pending_clean_cut_summary(&agent.timeline.rows).is_some());
+    drop(state);
+    // A second cut with nothing new and no move is refused.
+    let again = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.clean_cut.request", "requestId": "k2",
+        "agentId": id }),
+    )
+    .await;
+    assert_eq!(again["payload"]["accepted"], false);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn usage_limit_queues_auto_resume_and_cancel_clears_it() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, home.to_str().unwrap()).await;
+    call(
+        &hub,
+        &c,
+        json!({ "type": "send_agent_message_request", "requestId": "s",
+        "agentId": id, "text": "emit a usage limit" }),
+    )
+    .await;
+    let done = call(
+        &hub,
+        &c,
+        json!({ "type": "wait_for_finish_request", "requestId": "w",
+        "agentId": id, "timeoutMs": 5000 }),
+    )
+    .await;
+    assert_eq!(done["payload"]["status"], "error");
+    assert!(
+        done["payload"]["final"]["autoResume"]["resumeAt"].is_string(),
+        "{done}"
+    );
+    let cancel = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.cancel_auto_resume.request",
+        "requestId": "x", "agentId": id }),
+    )
+    .await;
+    assert_eq!(cancel["payload"]["accepted"], true);
+    assert!(hub.state.lock().unwrap().agents[&id].auto_resume.is_none());
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn account_transfer_and_unsupported_rewind() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let c = conn();
+    let id = create(&hub, home.to_str().unwrap()).await;
+    let moved = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.provider_account.transfer.request",
+        "requestId": "a", "agentId": id, "providerAccountId": "work" }),
+    )
+    .await;
+    assert_eq!(moved["payload"]["accepted"], true);
+    let f = call(
+        &hub,
+        &c,
+        json!({ "type": "fetch_agent_request", "requestId": "f", "agentId": id }),
+    )
+    .await;
+    assert_eq!(f["payload"]["agent"]["providerAccountId"], "work");
+    let rewound = call(
+        &hub,
+        &c,
+        json!({ "type": "agent.rewind.request", "requestId": "r",
+        "agentId": id, "messageId": "m", "mode": "conversation" }),
+    )
+    .await;
+    assert_eq!(rewound["payload"]["ok"], false);
+    std::fs::remove_dir_all(home).ok();
+}

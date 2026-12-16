@@ -53,6 +53,12 @@ libc = "0.2"
 # GitHub Actions workflow files (checkout.ci.list_runs needs).
 yaml-rust2 = { version = "0.10", default-features = false }
 unicode-normalization = "0.1"
+# Usage-limit notices (agents/usage_limit.rs).
+regex = { version = "1", default-features = false, features = [
+  "std",
+  "unicode-perl",
+  "unicode-case",
+] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }

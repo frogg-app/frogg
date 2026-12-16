@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub type BoxResult = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 /// What a provider needs to run one turn.
 // Fields the mock ignores; the real providers read them.
@@ -30,6 +31,9 @@ pub struct TurnInput {
     pub mode_id: Option<String>,
     /// `config.providerOptions` (e.g. `approval_policy`).
     pub provider_options: Option<Value>,
+    /// The sign-in account: None is the provider's daemon-wide active account,
+    /// `Some(None)` its primary config dir, `Some(Some(id))` that account.
+    pub provider_account_id: Option<Option<String>>,
 }
 
 pub enum ProviderEvent {
@@ -73,6 +77,11 @@ pub trait Provider: Send + Sync {
     /// (`describePersistence` in TS).
     fn persistence_metadata(&self, _session_id: &str) -> Option<Value> {
         None
+    }
+    /// Rewinds the conversation, files or both to just before the user message
+    /// `message_id` (`supportsRewind*` capabilities). Unsupported by default.
+    fn rewind(&self, _session_id: &str, _message_id: &str, _mode: &str) -> BoxResult {
+        Box::pin(async { Err("This provider cannot rewind.".to_string()) })
     }
     /// Runs one turn. `cancel` flips to true on interrupt; the provider must then
     /// end with `turn_canceled` promptly.

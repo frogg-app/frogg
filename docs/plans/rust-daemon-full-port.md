@@ -223,11 +223,12 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   permission responses, mode/model/thinking switches, update and clear-attention, and writes
   every agent record; Node's `AgentStorage` skips its disk writes under the same flag. Ported:
   run state, the response loop, timeline append with projected assistant/reasoning/tool
-  coalescing, interrupt and the continuation queue, permissions, restore-as-closed on restart.
+  coalescing, interrupt and the continuation queue, permissions, restore-as-closed on restart,
+  resume by handle with history rehydration, rewind (provider capability), clean cut with a
+  summary turn, usage-limit auto-resume and provider-account transfer.
   Providers: `mock`, plus the test fakes under `FROGG_RS_FAKE_PROVIDERS=1`, which
-  `run-parity.mjs` sets for the `rust:agents` mode. Not yet: real providers, rewind, clean-cut,
-  usage-limit resume, provider accounts, git placement for agents, workspace creation for new
-  agents.
+  `run-parity.mjs` sets for the `rust:agents` mode. Not yet: real providers, clean-cut of child
+  agents, cheapest-model summary selection, workspace creation for new agents.
 
 ### Phase 5: MCP, relay, push, voice (L)
 
