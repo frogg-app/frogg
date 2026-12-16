@@ -6,11 +6,13 @@
 //! internal `checkout_refresh_request` for each touched cwd (`Outcome::refresh`),
 //! which does what `notifyGitMutation` + `scheduleDiffRefresh` do in TS.
 
+pub mod branches;
 pub mod checkout;
 pub mod diff;
 pub mod forge;
 pub mod git;
 pub mod stash;
+pub mod worktrees;
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -100,6 +102,8 @@ pub fn claims(message: &Value) -> bool {
     stash::claims(message)
         || checkout::claims(message)
         || diff::claims(message)
+        || branches::claims(message)
+        || worktrees::claims(message)
         || forge::claims(message)
 }
 
@@ -108,6 +112,12 @@ pub async fn handle(
     message: &Value,
     (diffs, push): (diff::Subscriptions, mpsc::Sender<Value>),
 ) -> Option<Outcome> {
+    if branches::claims(message) {
+        return branches::handle(message).await;
+    }
+    if worktrees::claims(message) {
+        return worktrees::handle(message, &git::Ctx::load()).await;
+    }
     if diff::claims(message) {
         return diff::handle(message, &git::Ctx::load(), &diffs, push).await;
     }
