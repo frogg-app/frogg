@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use crate::config::{http_origin, plugin_settings_path, PluginConfig, Settings};
+use crate::config::{http_origin, plugin_settings_path, PluginConfig, ProjectConfig, Settings};
 use crate::ctx::Ctx;
 use crate::state::Store;
 
@@ -144,6 +144,7 @@ pub fn router(app: App) -> Router {
         .route("/api/dispatch", post(kick))
         .route("/api/daemon/test", post(daemon_test))
         .route("/api/pair", post(pair))
+        .route("/api/discord/channels", get(discord_channels))
         .with_state(app)
 }
 
@@ -220,12 +221,14 @@ pub fn view(app: &App) -> Value {
             "daemonUrl": cfg.daemon.url,
             "deviceName": cfg.daemon.device_name,
             "agent": cfg.agent,
+            "projects": cfg.projects,
         },
         "effective": {
             "botToken": if s.token.is_some() { "set" } else { "missing" },
             "channelId": s.channel_id,
             "allowedUserIds": s.allowed,
             "repo": s.repo,
+            "projects": s.projects,
             "daemonUrl": s.daemon_url,
             "credential": credential_source(&cfg, &s),
             "serverId": s.server_id,
@@ -290,6 +293,7 @@ pub fn apply_config(cfg: &mut PluginConfig, p: &Value) -> Result<(), String> {
                 }
             }
             "repo" => cfg.repo = opt_str(v).ok_or("repo: string")?,
+            "projects" => cfg.projects = parse_projects(v)?,
             "daemonUrl" => cfg.daemon.url = opt_str(v).ok_or("daemonUrl: string")?,
             "deviceName" => cfg.daemon.device_name = opt_str(v).ok_or("deviceName: string")?,
             "agent" => {
@@ -311,6 +315,105 @@ pub fn apply_config(cfg: &mut PluginConfig, p: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `projects`: `null` (or `[]`) drops them, falling back to the legacy channel; else an array of
+/// `{ name, repo?, channelIds, rules? }`. Every project needs a name and a channel, and a channel
+/// belongs to one project only.
+fn parse_projects(v: &Value) -> Result<Option<Vec<ProjectConfig>>, String> {
+    let arr = match v {
+        Value::Null => return Ok(None),
+        Value::Array(a) => a,
+        _ => return Err("projects: array".into()),
+    };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (i, p) in arr.iter().enumerate() {
+        let name = p["name"].as_str().map(str::trim).unwrap_or_default();
+        if name.is_empty() {
+            return Err(format!("projects[{i}]: name required"));
+        }
+        let channel_ids = crate::config::parse_ids(p.get("channelIds"));
+        if channel_ids.is_empty() {
+            return Err(format!("project {name}: at least one channel"));
+        }
+        for c in &channel_ids {
+            if !seen.insert(c.clone()) {
+                return Err(format!("channel {c} is in more than one project"));
+            }
+        }
+        let text = |k: &str| match p.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => opt_str(v).ok_or(format!("project {name}: {k}: string")),
+        };
+        out.push(ProjectConfig {
+            name: name.to_owned(),
+            repo: text("repo")?,
+            channel_ids,
+            rules: match p.get("rules") {
+                Some(Value::String(r)) if !r.trim().is_empty() => Some(r.trim_end().to_owned()),
+                None | Some(Value::Null) | Some(Value::String(_)) => None,
+                _ => return Err(format!("project {name}: rules: string")),
+            },
+        });
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// The guilds the bot is in and their text and forum channels, for the channel pickers.
+pub async fn list_channels(app: &App) -> Result<Value, String> {
+    let ctx = app.ctx();
+    ctx.settings.token()?;
+    let guilds = ctx.discord.get("/users/@me/guilds").await?;
+    let mut out = Vec::new();
+    for g in guilds.as_array().into_iter().flatten() {
+        let id = g["id"].as_str().unwrap_or_default();
+        let chans = ctx
+            .discord
+            .get(&format!("/guilds/{id}/channels"))
+            .await
+            .unwrap_or(Value::Null);
+        let cats: std::collections::HashMap<&str, &str> = chans
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["type"] == 4)
+            .filter_map(|c| Some((c["id"].as_str()?, c["name"].as_str()?)))
+            .collect();
+        let mut list: Vec<&Value> = chans
+            .as_array()
+            .into_iter()
+            .flatten()
+            // Text, announcement and forum channels.
+            .filter(|c| matches!(c["type"].as_u64(), Some(0 | 5 | 15)))
+            .collect();
+        list.sort_by_key(|c| c["position"].as_i64().unwrap_or(0));
+        out.push(json!({
+            "id": id,
+            "name": g["name"],
+            "icon": g["icon"],
+            "channels": list.iter().map(|c| json!({
+                "id": c["id"],
+                "name": c["name"],
+                "type": c["type"],
+                "category": c["parent_id"].as_str().and_then(|p| cats.get(p)),
+            })).collect::<Vec<_>>(),
+        }));
+    }
+    Ok(json!({ "guilds": out }))
+}
+
+async fn discord_channels(
+    AxState(app): AxState<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<KeyQuery>,
+) -> Response {
+    guard!(app, peer, headers, q);
+    match list_channels(&app).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 async fn set_config(

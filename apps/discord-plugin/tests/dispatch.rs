@@ -449,3 +449,30 @@ async fn replies_to_a_live_owner_are_not_capped() {
     assert_eq!(e.d().my_reacts(&root, &reply), vec!["👀"]);
     assert!(e.state().get("queued").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_rules_lead_a_new_agents_prompt() {
+    let mut e = env().await;
+    e.settings.projects = vec![
+        frogg_discord::config::ProjectConfig {
+            name: "frogg".into(),
+            repo: Some("/repo/frogg".into()),
+            channel_ids: vec![CHANNEL.into()],
+            rules: Some("Every report gets a GitHub issue; dedupe first.".into()),
+        },
+        frogg_discord::config::ProjectConfig {
+            name: "other".into(),
+            repo: None,
+            channel_ids: vec!["999".into()],
+            rules: Some("not these".into()),
+        },
+    ];
+    e.d().say(CHANNEL, PAZ, "crash on launch");
+    e.ctx(None).ctx.dispatch(false).await.unwrap();
+    let c = &e.dm().of_type("create_agent_request")[0];
+    let prompt = c["initialPrompt"].as_str().unwrap();
+    assert!(prompt.starts_with("Project rules"));
+    assert!(prompt.contains("Every report gets a GitHub issue; dedupe first."));
+    assert!(!prompt.contains("not these"));
+    assert!(prompt.contains("Act as the discord-triage agent"));
+}
