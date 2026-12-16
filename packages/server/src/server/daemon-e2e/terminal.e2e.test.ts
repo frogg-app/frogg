@@ -133,6 +133,17 @@ async function waitForTerminalOutput(
   });
 }
 
+/** The terminal's size as the daemon reports it: a (re)subscribe sends a fresh snapshot. */
+async function readTerminalSizeOverWire(
+  client: DaemonClient,
+  terminalId: string,
+): Promise<{ rows: number; cols: number }> {
+  const snapshot = waitForTerminalSnapshot(client, terminalId, () => true, 3000);
+  await client.subscribeTerminal(terminalId);
+  const state = await snapshot;
+  return { rows: state.rows, cols: state.cols };
+}
+
 async function connectClient(port: number, clientId: string): Promise<DaemonClient> {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${port}/ws`,
@@ -1257,11 +1268,12 @@ test("resize updates server dimensions without sending a live snapshot", async (
     cols: 40,
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 300));
-
-  const state = ctx.daemon.daemon.terminalManager?.getTerminal(terminalId)?.getState();
-  expect(state?.rows).toBe(10);
-  expect(state?.cols).toBe(40);
+  await expect
+    .poll(() => readTerminalSizeOverWire(ctx.client, terminalId))
+    .toEqual({
+      rows: 10,
+      cols: 40,
+    });
 
   rmSync(cwd, { recursive: true, force: true });
 }, 30000);
@@ -1275,10 +1287,13 @@ test("the latest resize from any attached client owns the PTY size", async () =>
     `terminal-mobile-resize-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
 
-  const readSize = () => {
-    const state = ctx.daemon.daemon.terminalManager?.getTerminal(terminalId)?.getState();
-    return state ? { rows: state.rows, cols: state.cols } : null;
-  };
+  // A third connection reads the size from a fresh snapshot, so neither
+  // resizing client's own stream is disturbed.
+  const observer = await connectClient(
+    ctx.daemon.port,
+    `terminal-size-observer-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  const readSize = () => readTerminalSizeOverWire(observer, terminalId);
   const expectSize = async (size: { rows: number; cols: number }) => {
     await expect.poll(readSize, { timeout: 5_000 }).toEqual(size);
   };
@@ -1307,7 +1322,7 @@ test("the latest resize from any attached client owns the PTY size", async () =>
       data: "printf 'passive-client-output\\n'\r",
     });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(readSize()).toEqual({ rows: 42, cols: 54 });
+    expect(await readSize()).toEqual({ rows: 42, cols: 54 });
 
     ctx.client.sendTerminalInput(terminalId, {
       type: "resize",
@@ -1323,6 +1338,7 @@ test("the latest resize from any attached client owns the PTY size", async () =>
     });
     await expectSize({ rows: 42, cols: 54 });
   } finally {
+    await observer.close();
     await mobileClient.close();
     rmSync(cwd, { recursive: true, force: true });
   }

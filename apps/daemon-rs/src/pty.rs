@@ -5,11 +5,13 @@
 //! terminal stream frames, and keeps a headless screen so a late subscriber can
 //! be sent a snapshot instead of replaying the whole scrollback.
 
+use crate::term_state::{self, Events, InputModes, Parser, StateOptions};
 use anyhow::{Context, Result};
 use portable_pty::{CommandBuilder, NativePtySystem, PtyPair, PtySize, PtySystem};
+use serde_json::Value;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::{broadcast, watch};
 
 pub struct Spawn<'a> {
     pub command: &'a str,
@@ -17,18 +19,35 @@ pub struct Spawn<'a> {
     pub cwd: Option<&'a str>,
     pub rows: u16,
     pub cols: u16,
+    pub env: &'a [(String, String)],
+}
+
+/// The headless screen and everything derived from the same output stream,
+/// under one lock so a snapshot and a subscription line up exactly.
+pub struct Screen {
+    pub parser: Parser,
+    pub modes: InputModes,
 }
 
 pub struct PtySession {
     pair: Mutex<PtyPair>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    screen: Arc<Mutex<vt100::Parser>>,
-    output: broadcast::Sender<Vec<u8>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    screen: Arc<Mutex<Screen>>,
+    output: broadcast::Sender<Arc<Vec<u8>>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// Window titles the program sets (OSC 0/2), undebounced.
+    titles: watch::Receiver<Option<String>>,
 }
 
 /// How much scrollback the headless screen keeps. Matches the Node default.
 const SCROLLBACK_LINES: usize = 1000;
+
+/// Broadcast depth in chunks (up to 8 KiB each) before a slow subscriber lags.
+const OUTPUT_BACKLOG: usize = 4096;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 impl PtySession {
     pub fn spawn(spawn: Spawn<'_>) -> Result<Arc<Self>> {
@@ -50,6 +69,9 @@ impl PtySession {
         }
         // Without TERM, curses programs refuse to draw.
         command.env("TERM", "xterm-256color");
+        for (k, v) in spawn.env {
+            command.env(k, v);
+        }
 
         let child = pair
             .slave
@@ -59,17 +81,29 @@ impl PtySession {
             .master
             .try_clone_reader()
             .context("cloning the pty reader")?;
-        let writer = pair.master.take_writer().context("taking the pty writer")?;
+        let writer = Arc::new(Mutex::new(
+            pair.master.take_writer().context("taking the pty writer")?,
+        ));
 
-        let (output, _) = broadcast::channel(1024);
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK_LINES)));
+        let (output, _) = broadcast::channel(OUTPUT_BACKLOG);
+        let screen = Arc::new(Mutex::new(Screen {
+            parser: vt100::Parser::new_with_callbacks(
+                rows,
+                cols,
+                SCROLLBACK_LINES,
+                Events::default(),
+            ),
+            modes: InputModes::default(),
+        }));
+        let (title_tx, titles) = watch::channel(None);
 
         let session = Arc::new(Self {
             pair: Mutex::new(pair),
-            writer: Mutex::new(writer),
+            writer: writer.clone(),
             screen: screen.clone(),
             output: output.clone(),
             child: Mutex::new(child),
+            titles,
         });
 
         // The pty read side is blocking, so it gets a dedicated thread rather
@@ -82,12 +116,25 @@ impl PtySession {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let chunk = &buffer[..n];
-                        if let Ok(mut screen) = screen.lock() {
-                            screen.process(chunk);
+                        let mut screen = lock(&screen);
+                        let replies = screen.modes.feed(chunk);
+                        screen.parser.process(chunk);
+                        let title = screen.parser.callbacks_mut().take_title();
+                        // Sent under the lock: a subscriber that snapshots under
+                        // the same lock sees each chunk exactly once.
+                        // Err just means nobody is subscribed right now.
+                        let _ = output.send(Arc::new(chunk.to_vec()));
+                        drop(screen);
+                        if let Some(title) = title {
+                            let _ = title_tx.send(Some(title));
                         }
-                        // Err just means nobody is subscribed right now; the
-                        // screen still advanced, so a later snapshot is correct.
-                        let _ = output.send(chunk.to_vec());
+                        if !replies.is_empty() {
+                            let mut w = lock(&writer);
+                            for reply in replies {
+                                let _ = w.write_all(&reply);
+                            }
+                            let _ = w.flush();
+                        }
                     }
                 }
             }
@@ -96,15 +143,28 @@ impl PtySession {
         Ok(session)
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Vec<u8>> {
+    #[cfg(test)]
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Vec<u8>>> {
         self.output.subscribe()
     }
 
+    /// Runs `f` on the screen and subscribes to output in one step: the
+    /// receiver gets exactly the output after what `f` saw.
+    pub fn with_screen_subscribed<R>(
+        &self,
+        f: impl FnOnce(&mut Screen) -> R,
+    ) -> (R, broadcast::Receiver<Arc<Vec<u8>>>) {
+        let mut screen = lock(&self.screen);
+        let rx = self.output.subscribe();
+        (f(&mut screen), rx)
+    }
+
+    pub fn titles(&self) -> watch::Receiver<Option<String>> {
+        self.titles.clone()
+    }
+
     pub fn write_input(&self, bytes: &[u8]) -> Result<()> {
-        let mut writer = self
-            .writer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("pty writer poisoned"))?;
+        let mut writer = lock(&self.writer);
         writer.write_all(bytes)?;
         writer.flush()?;
         Ok(())
@@ -112,10 +172,7 @@ impl PtySession {
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
         let (rows, cols) = (rows.max(1), cols.max(1));
-        let pair = self
-            .pair
-            .lock()
-            .map_err(|_| anyhow::anyhow!("pty pair poisoned"))?;
+        let pair = lock(&self.pair);
         pair.master
             .resize(PtySize {
                 rows,
@@ -124,41 +181,45 @@ impl PtySession {
                 pixel_height: 0,
             })
             .context("resizing the pty")?;
-        if let Ok(mut screen) = self.screen.lock() {
-            screen.set_size(rows, cols);
+        let mut screen = lock(&self.screen);
+        let parser = &mut screen.parser;
+        let (old_rows, _) = parser.screen().size();
+        let (cursor_row, cursor_col) = parser.screen().cursor_position();
+        // xterm keeps the cursor line on screen when it shrinks by pushing the
+        // top rows into scrollback; vt100 would drop the bottom rows instead.
+        if rows < old_rows && cursor_row >= rows && !parser.screen().alternate_screen() {
+            let push = cursor_row + 1 - rows;
+            let mut seq = format!("\x1b[{old_rows};1H");
+            seq.push_str(&"\n".repeat(usize::from(push)));
+            seq.push_str(&format!(
+                "\x1b[{};{}H",
+                cursor_row - push + 1,
+                cursor_col + 1
+            ));
+            parser.process(seq.as_bytes());
+            // Nothing a program printed: the title is unchanged.
+            parser.callbacks_mut().take_title();
         }
+        parser.screen_mut().set_size(rows, cols);
         Ok(())
     }
 
-    /// The visible screen as bytes, with the escape sequences needed to
-    /// reproduce its formatting — what a reconnecting client replays.
-    pub fn snapshot(&self) -> Vec<u8> {
-        match self.screen.lock() {
-            Ok(screen) => screen.screen().contents_formatted(),
-            Err(_) => Vec::new(),
-        }
+    /// `getState` as `TerminalState` JSON.
+    pub fn state(&self, title: Option<&str>, options: StateOptions) -> Value {
+        term_state::state(&mut lock(&self.screen).parser, title, options)
     }
 
-    /// Plain text of the visible screen, without formatting. Used by tests and
-    /// by terminal-activity reporting once that is ported.
+    /// Plain text of the visible screen, without formatting.
     #[allow(dead_code)]
     pub fn visible_text(&self) -> String {
-        match self.screen.lock() {
-            Ok(screen) => screen.screen().contents(),
-            Err(_) => String::new(),
-        }
+        lock(&self.screen).parser.screen().contents()
     }
 
-    #[allow(dead_code)]
     pub fn size(&self) -> (u16, u16) {
-        match self.screen.lock() {
-            Ok(screen) => screen.screen().size(),
-            Err(_) => (0, 0),
-        }
+        lock(&self.screen).parser.screen().size()
     }
 
     /// None while the child is still running.
-    #[allow(dead_code)]
     pub fn exit_status(&self) -> Option<u32> {
         let mut child = self.child.lock().ok()?;
         match child.try_wait() {
@@ -197,6 +258,7 @@ mod tests {
             cwd: Some("/tmp"),
             rows: 24,
             cols: 80,
+            env: &[],
         })
         .unwrap()
     }
@@ -218,7 +280,7 @@ mod tests {
         // Subscribing races the first write, so fall back to the screen, which
         // is what a real late subscriber would be sent as a snapshot.
         let streamed = match rx.blocking_recv() {
-            Ok(chunk) => String::from_utf8_lossy(&chunk).contains("STREAMED"),
+            Ok(chunk) => String::from_utf8_lossy(&chunk[..]).contains("STREAMED"),
             Err(_) => false,
         };
         assert!(streamed || wait_for(&session, "STREAMED"));
@@ -249,17 +311,25 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_carries_formatting_for_replay() {
-        // Bold red text; the snapshot must contain escape sequences, not just glyphs.
-        let session = sh("printf '\\033[1;31mRED\\033[0m\\n'");
+    fn state_carries_cells_with_their_formatting() {
+        let session = sh("printf '\\033[1;31mRED\\033[0m\\n'; sleep 5");
         assert!(wait_for(&session, "RED"));
-        let snapshot = session.snapshot();
-        assert!(!snapshot.is_empty());
-        assert!(
-            snapshot.contains(&0x1b),
-            "snapshot should carry escape sequences"
-        );
-        assert!(String::from_utf8_lossy(&snapshot).contains("RED"));
+        let state = session.state(None, StateOptions::default());
+        assert_eq!(state["grid"][0][0]["char"], "R");
+        assert_eq!(state["grid"][0][0]["bold"], true);
+        assert_eq!(state["grid"][0][0]["fgMode"], 1);
+        session.kill();
+    }
+
+    #[test]
+    fn shrinking_keeps_the_cursor_line_like_xterm() {
+        let session = sh("i=1; while [ $i -le 30 ]; do echo L$i; i=$((i+1)); done; sleep 5");
+        assert!(wait_for(&session, "L30"));
+        session.resize(5, 80).unwrap();
+        let lines = crate::term_state::plain_lines(&session.state(None, StateOptions::default()));
+        let grid: Vec<&String> = lines.iter().rev().take(5).collect();
+        assert!(grid.iter().any(|l| l.as_str() == "L30"), "{lines:?}");
+        session.kill();
     }
 
     #[test]

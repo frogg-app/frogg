@@ -13,6 +13,7 @@
 
 use crate::frames::{self, TerminalOpcode};
 use crate::pty::{PtySession, Spawn};
+use crate::term_state::StateOptions;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,8 @@ use tokio::sync::{broadcast, mpsc};
 struct ResizePayload {
     rows: u16,
     cols: u16,
+    #[serde(default)]
+    intent: Option<String>,
 }
 
 /// What a terminal runs: the program and its argv.
@@ -170,6 +173,10 @@ impl Info {
 struct Entry {
     info: Info,
     session: Arc<PtySession>,
+    /// A rename fixes the title; program titles no longer replace it.
+    manual_title: bool,
+    /// The connection whose resizes win (`terminal-size-ownership.ts`).
+    size_owner: Option<u64>,
 }
 
 /// What the registry tells every connection.
@@ -186,8 +193,28 @@ pub struct Create<'a> {
     pub workspace_id: &'a str,
     pub name: Option<&'a str>,
     pub launch: &'a Launch,
+    /// The client named the command, so it titles the terminal until the
+    /// program sets its own (`humanizeProcessTitle`).
+    pub explicit_command: bool,
     pub rows: u16,
     pub cols: u16,
+}
+
+/// `resize` intent: a claim takes ownership, an update only applies for the owner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SizeIntent {
+    Claim,
+    Update,
+}
+
+impl SizeIntent {
+    fn parse(value: Option<&Value>) -> Self {
+        match value.and_then(Value::as_str) {
+            Some("update") => Self::Update,
+            // COMPAT(terminalSizeOwnership): no intent means claim.
+            _ => Self::Claim,
+        }
+    }
 }
 
 /// Every native terminal in the daemon.
@@ -196,9 +223,14 @@ pub struct Registry {
     changes: broadcast::Sender<Change>,
     /// `$FROGG_HOME`, for the live workspace registry (owner resolution).
     home: Option<PathBuf>,
+    archive_sweep: std::sync::Once,
 }
 
 const EXIT_POLL: Duration = Duration::from_millis(200);
+/// `TERMINAL_TITLE_DEBOUNCE_MS`.
+const TITLE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How often terminals of archived workspaces are looked for.
+const ARCHIVE_SWEEP: Duration = Duration::from_secs(1);
 
 impl Registry {
     pub fn new(home: Option<PathBuf>) -> Arc<Self> {
@@ -207,6 +239,7 @@ impl Registry {
             entries: Mutex::new(Vec::new()),
             changes,
             home,
+            archive_sweep: std::sync::Once::new(),
         })
     }
 
@@ -233,7 +266,14 @@ impl Registry {
             .map(|e| e.session.clone())
     }
 
-    /// `createTerminal`: spawns the PTY and watches for its exit.
+    pub fn title(&self, id: &str) -> Option<String> {
+        self.lock()
+            .iter()
+            .find(|e| e.info.id == id)
+            .and_then(|e| e.info.title.clone())
+    }
+
+    /// `createTerminal`: spawns the PTY and watches for its exit and titles.
     pub fn create(self: &Arc<Self>, spec: Create<'_>) -> anyhow::Result<Info> {
         if !spec.cwd.starts_with('/') && !is_windows_absolute(spec.cwd) {
             anyhow::bail!("cwd must be absolute path");
@@ -244,7 +284,18 @@ impl Registry {
             cwd: Some(spec.cwd),
             rows: spec.rows,
             cols: spec.cols,
+            env: &[(
+                "FROGG_WORKSPACE_ID".to_string(),
+                spec.workspace_id.to_string(),
+            )],
         })?;
+        let initial_title = spec.explicit_command.then(|| {
+            let process = std::iter::once(spec.launch.command.as_str())
+                .chain(spec.launch.args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            crate::term_state::humanize_process_title(&process)
+        });
         let info = {
             let mut entries = self.lock();
             let same_cwd = entries.iter().filter(|e| e.info.cwd == spec.cwd).count();
@@ -256,16 +307,19 @@ impl Registry {
                     .unwrap_or_else(|| format!("Terminal {}", same_cwd + 1)),
                 cwd: spec.cwd.to_string(),
                 workspace_id: spec.workspace_id.to_string(),
-                title: None,
+                title: initial_title.flatten(),
             };
             entries.push(Entry {
                 info: info.clone(),
                 session: session.clone(),
+                manual_title: false,
+                size_owner: None,
             });
             info
         };
         let registry = Arc::downgrade(self);
         let id = info.id.clone();
+        let exit_session = session.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(EXIT_POLL).await;
@@ -275,16 +329,103 @@ impl Registry {
                 if !registry.contains(&id) {
                     return;
                 }
-                if session.exit_status().is_some() {
+                if exit_session.exit_status().is_some() {
                     registry.remove(&id);
                     return;
                 }
             }
         });
+        self.watch_titles(&info.id, session.titles());
+        self.start_archive_sweep();
         self.notify(Change::Listed {
             cwd: info.cwd.clone(),
         });
         Ok(info)
+    }
+
+    /// Program titles (OSC 0/2), debounced, become the terminal's title.
+    fn watch_titles(
+        self: &Arc<Self>,
+        id: &str,
+        mut titles: tokio::sync::watch::Receiver<Option<String>>,
+    ) {
+        let registry = Arc::downgrade(self);
+        let id = id.to_string();
+        tokio::spawn(async move {
+            while titles.changed().await.is_ok() {
+                // Settle: each new title restarts the wait.
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(TITLE_DEBOUNCE) => break,
+                        changed = titles.changed() => if changed.is_err() { return },
+                    }
+                }
+                let raw = titles.borrow_and_update().clone();
+                let Some(registry) = registry.upgrade() else {
+                    return;
+                };
+                let next = raw.filter(|t| !t.trim().is_empty());
+                let cwd = {
+                    let mut entries = registry.lock();
+                    let Some(entry) = entries.iter_mut().find(|e| e.info.id == id) else {
+                        return;
+                    };
+                    if entry.manual_title || entry.info.title == next {
+                        continue;
+                    }
+                    entry.info.title = next;
+                    entry.info.cwd.clone()
+                };
+                registry.notify(Change::Listed { cwd });
+            }
+        });
+    }
+
+    /// Archiving a workspace in Node kills its terminals there
+    /// (`killTerminalsForWorkspace`); ours are found from the registry file.
+    fn start_archive_sweep(self: &Arc<Self>) {
+        if self.home.is_none() {
+            return;
+        }
+        let registry = Arc::downgrade(self);
+        self.archive_sweep.call_once(|| {
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(ARCHIVE_SWEEP).await;
+                    let Some(registry) = registry.upgrade() else {
+                        return;
+                    };
+                    registry.kill_archived();
+                }
+            });
+        });
+    }
+
+    fn kill_archived(&self) {
+        let Some(home) = &self.home else {
+            return;
+        };
+        let ids: Vec<String> = {
+            let entries = self.lock();
+            if entries.is_empty() {
+                return;
+            }
+            let archived: HashSet<String> = crate::store::registry::load_workspaces(
+                &crate::store::Layout::new(home).workspaces_file(),
+            )
+            .into_iter()
+            .filter(|w| w.archived_at.is_some())
+            .map(|w| w.workspace_id)
+            .collect();
+            entries
+                .iter()
+                .filter(|e| archived.contains(&e.info.workspace_id))
+                .map(|e| e.info.id.clone())
+                .collect()
+        };
+        for id in ids {
+            self.kill(&id);
+        }
     }
 
     fn remove(&self, id: &str) -> Option<Entry> {
@@ -316,6 +457,7 @@ impl Registry {
         let cwd = {
             let mut entries = self.lock();
             let entry = entries.iter_mut().find(|e| e.info.id == id)?;
+            entry.manual_title = true;
             entry.info.title = Some(title.to_string());
             entry.info.cwd.clone()
         };
@@ -323,7 +465,38 @@ impl Registry {
         Some(())
     }
 
-    /// The screen text as lines, sliced like `capture_terminal_request`.
+    /// `applyTerminalSize`: a claim takes the size over; an update from a
+    /// connection that does not own it is ignored.
+    pub fn apply_size(
+        &self,
+        id: &str,
+        owner: u64,
+        rows: u16,
+        cols: u16,
+        intent: SizeIntent,
+    ) -> bool {
+        let session = {
+            let mut entries = self.lock();
+            let Some(entry) = entries.iter_mut().find(|e| e.info.id == id) else {
+                return false;
+            };
+            if intent == SizeIntent::Update && entry.size_owner != Some(owner) {
+                return false;
+            }
+            if intent == SizeIntent::Claim {
+                entry.size_owner = Some(owner);
+            }
+            entry.session.clone()
+        };
+        if session.size() != (rows.max(1), cols.max(1)) {
+            if let Err(err) = session.resize(rows, cols) {
+                tracing::warn!(error = %err, "terminal resize failed");
+            }
+        }
+        true
+    }
+
+    /// `captureTerminalLines`: scrollback and screen as plain lines, sliced.
     pub fn capture(
         &self,
         id: &str,
@@ -331,11 +504,7 @@ impl Registry {
         end: Option<i64>,
     ) -> Option<(Vec<String>, usize)> {
         let session = self.session(id)?;
-        let all: Vec<String> = session
-            .visible_text()
-            .lines()
-            .map(|l| l.trim_end().to_string())
-            .collect();
+        let all = crate::term_state::plain_lines(&session.state(None, StateOptions::default()));
         Some((slice_lines(&all, start, end), all.len()))
     }
 
@@ -425,15 +594,22 @@ fn owner_root(cwd: &str, roots: &[String]) -> Option<String> {
     owner.cloned()
 }
 
+/// `resolveCaptureLineIndex` + slice: indices clamp into range, negatives
+/// count from the end, start past end is empty.
 fn slice_lines(lines: &[String], start: Option<i64>, end: Option<i64>) -> Vec<String> {
     let len = lines.len() as i64;
-    let index = |i: i64| if i < 0 { (len + i).max(0) } else { i.min(len) };
-    let from = start.map(index).unwrap_or(0);
-    let to = end.map(|e| (index(e) + 1).min(len)).unwrap_or(len);
-    if from >= to {
+    if len == 0 {
         return Vec::new();
     }
-    lines[from as usize..to as usize].to_vec()
+    let index = |value: Option<i64>, default: i64| match value {
+        None => default,
+        Some(i) => (if i < 0 { len + i } else { i }).clamp(0, len - 1),
+    };
+    let (from, to) = (index(start, 0), index(end, len - 1));
+    if from > to {
+        return Vec::new();
+    }
+    lines[from as usize..=to as usize].to_vec()
 }
 
 // ---------------------------------------------------------------------------
@@ -462,9 +638,51 @@ struct Stream {
     pump: tokio::task::JoinHandle<()>,
 }
 
+/// `subscribe_terminal_request.restore`.
+#[derive(Debug, Clone, PartialEq)]
+enum Restore {
+    /// Stream only what comes next.
+    Live,
+    /// The screen plus a bounded scrollback, as ANSI.
+    Visible(usize),
+    /// The screen plus all scrollback, as ANSI.
+    Full,
+}
+
+/// `DEFAULT_VISIBLE_RESTORE_SCROLLBACK_LINES` / `MAX_VISIBLE_RESTORE_SCROLLBACK_LINES`.
+const DEFAULT_VISIBLE_SCROLLBACK: usize = 200;
+const MAX_VISIBLE_SCROLLBACK: usize = 500;
+/// `MAX_TERMINAL_OUTPUT_FRAME_BYTES`: output since the last snapshot past
+/// which a backed-up client is caught up with a snapshot instead.
+const MAX_OUTPUT_SINCE_SNAPSHOT: usize = 256 * 1024;
+/// Free outbound slots at or under which the client counts as backed up.
+const BACKED_UP_FREE_SLOTS: usize = 32;
+
+impl Restore {
+    fn parse(value: Option<&Value>) -> Option<Self> {
+        let value = value?;
+        Some(match value.get("mode").and_then(Value::as_str)? {
+            "live" => Self::Live,
+            "visible-snapshot" => Self::Visible(
+                value
+                    .get("scrollbackLines")
+                    .and_then(Value::as_f64)
+                    .map_or(DEFAULT_VISIBLE_SCROLLBACK, |n| {
+                        (n.max(0.0) as usize).min(MAX_VISIBLE_SCROLLBACK)
+                    }),
+            ),
+            _ => Self::Full,
+        })
+    }
+}
+
+static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct Attachments {
     registry: Arc<Registry>,
     out: mpsc::Sender<Out>,
+    /// Identifies this connection as a terminal size owner.
+    connection: u64,
     streams: HashMap<u8, Stream>,
     by_id: HashMap<String, u8>,
     /// Slots Node assigned on this connection; ours never collide with them.
@@ -485,11 +703,153 @@ fn session_message(kind: &str, payload: Value) -> Value {
     json!({ "type": "session", "message": { "type": kind, "payload": payload } })
 }
 
+/// The frame a (re)subscriber is caught up with, if any (`trySendSnapshot`).
+fn catch_up_frame(
+    screen: &mut crate::pty::Screen,
+    slot: u8,
+    restore: Option<&Restore>,
+    title: Option<&str>,
+) -> Option<Vec<u8>> {
+    fn state(
+        screen: &mut crate::pty::Screen,
+        title: Option<&str>,
+        scrollback_lines: Option<usize>,
+    ) -> Value {
+        crate::term_state::state(
+            &mut screen.parser,
+            title,
+            StateOptions {
+                scrollback_lines,
+                include_wrap_flags: false,
+            },
+        )
+    }
+    match restore {
+        None => {
+            let state = state(screen, title, None);
+            Some(frames::encode_terminal(
+                TerminalOpcode::Snapshot,
+                slot,
+                state.to_string().as_bytes(),
+            ))
+        }
+        Some(Restore::Live) => None,
+        Some(Restore::Visible(n)) => {
+            let state = state(screen, title, Some(*n));
+            Some(restore_frame(screen, slot, state))
+        }
+        Some(Restore::Full) => {
+            let state = state(screen, title, None);
+            Some(restore_frame(screen, slot, state))
+        }
+    }
+}
+
+fn restore_frame(screen: &crate::pty::Screen, slot: u8, state: Value) -> Vec<u8> {
+    let mut ansi = String::new();
+    // A full-screen program goes back on the client's alternate buffer.
+    if screen.parser.screen().alternate_screen() {
+        ansi.push_str("\x1b[?1049h\x1b[H");
+    }
+    ansi.push_str(&crate::term_state::render_ansi(&state));
+    frames::encode_terminal(TerminalOpcode::Restore, slot, ansi.as_bytes())
+}
+
+/// One stream's pump: catch-up frame, input-mode preamble, then output. A
+/// client that is both far behind and backed up gets a fresh snapshot
+/// instead of the backlog (the controller's output-overflow path).
+type CatchUp = ((Option<Vec<u8>>, String), broadcast::Receiver<Arc<Vec<u8>>>);
+
+/// The catch-up frame and preamble for the screen as it is now, plus the
+/// output that follows it.
+fn catch_up(
+    registry: &Registry,
+    id: &str,
+    session: &PtySession,
+    slot: u8,
+    restore: Option<&Restore>,
+) -> CatchUp {
+    let title = registry.title(id);
+    session.with_screen_subscribed(|screen| {
+        (
+            catch_up_frame(screen, slot, restore, title.as_deref()),
+            screen.modes.preamble(),
+        )
+    })
+}
+
+async fn pump(
+    registry: Arc<Registry>,
+    id: String,
+    session: Arc<PtySession>,
+    slot: u8,
+    mut restore: Option<Restore>,
+    out: mpsc::Sender<Out>,
+    first: CatchUp,
+) {
+    let mut next = Some(first);
+    loop {
+        let ((catch_up, preamble), mut rx) = match next.take() {
+            Some(first) => first,
+            None => catch_up(&registry, &id, &session, slot, restore.as_ref()),
+        };
+        if let Some(frame) = catch_up {
+            if out.send(Out::Frame(frame)).await.is_err() {
+                return;
+            }
+        }
+        if !preamble.is_empty() {
+            let frame = frames::encode_terminal(TerminalOpcode::Output, slot, preamble.as_bytes());
+            if out.send(Out::Frame(frame)).await.is_err() {
+                return;
+            }
+        }
+        let mut since_snapshot = 0usize;
+        let overflowed = loop {
+            match rx.recv().await {
+                Ok(chunk) => {
+                    since_snapshot += chunk.len();
+                    if since_snapshot > MAX_OUTPUT_SINCE_SNAPSHOT
+                        && out.capacity() <= BACKED_UP_FREE_SLOTS
+                    {
+                        break true;
+                    }
+                    let frame = frames::encode_terminal(TerminalOpcode::Output, slot, &chunk);
+                    if out.send(Out::Frame(frame)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::debug!(slot, dropped = n, "terminal output lagged; resnapshotting");
+                    break true;
+                }
+                Err(_) => return,
+            }
+        };
+        if !overflowed {
+            return;
+        }
+        drop(rx);
+        // `resolveRestoreAfterOutputOverflow`: a live stream catches up on the visible screen.
+        if restore == Some(Restore::Live) {
+            restore = Some(Restore::Visible(DEFAULT_VISIBLE_SCROLLBACK));
+        }
+        // Wait for the client to drain before snapshotting what it missed.
+        while out.capacity() <= BACKED_UP_FREE_SLOTS {
+            if out.is_closed() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
 impl Attachments {
     pub fn new(registry: Arc<Registry>, out: mpsc::Sender<Out>) -> Self {
         Self {
             registry,
             out,
+            connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             streams: HashMap::new(),
             by_id: HashMap::new(),
             node_slots: HashSet::new(),
@@ -510,40 +870,33 @@ impl Attachments {
             .find(|s| !self.streams.contains_key(s) && !self.node_slots.contains(s))
     }
 
-    /// `bindActiveStream` + the snapshot a fresh subscriber is sent.
-    fn attach(&mut self, id: &str, session: Arc<PtySession>) -> Option<u8> {
-        if let Some(&slot) = self.by_id.get(id) {
-            let _ = self.out.try_send(Out::Frame(frames::encode_terminal(
-                TerminalOpcode::Snapshot,
-                slot,
-                &session.snapshot(),
-            )));
-            return Some(slot);
-        }
-        let slot = self.free_slot()?;
-        // Subscribe before snapshotting so no output falls between them.
-        let mut rx = session.subscribe();
-        let snapshot = frames::encode_terminal(TerminalOpcode::Snapshot, slot, &session.snapshot());
-        let out = self.out.clone();
-        let pump = tokio::spawn(async move {
-            if out.send(Out::Frame(snapshot)).await.is_err() {
-                return;
-            }
-            loop {
-                match rx.recv().await {
-                    Ok(chunk) => {
-                        let frame = frames::encode_terminal(TerminalOpcode::Output, slot, &chunk);
-                        if out.send(Out::Frame(frame)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(slot, dropped = n, "terminal output lagged");
-                    }
-                    Err(_) => break,
+    /// `bindActiveStream`: a resubscribe keeps its slot and is caught up again.
+    fn attach(
+        &mut self,
+        id: &str,
+        session: Arc<PtySession>,
+        restore: Option<Restore>,
+    ) -> Option<u8> {
+        let slot = match self.by_id.get(id) {
+            Some(&slot) => {
+                if let Some(stream) = self.streams.remove(&slot) {
+                    stream.pump.abort();
                 }
+                slot
             }
-        });
+            None => self.free_slot()?,
+        };
+        // Taken now, so the snapshot is the screen at subscribe time.
+        let first = catch_up(&self.registry, id, &session, slot, restore.as_ref());
+        let pump = tokio::spawn(pump(
+            self.registry.clone(),
+            id.to_string(),
+            session,
+            slot,
+            restore,
+            self.out.clone(),
+            first,
+        ));
         self.streams.insert(
             slot,
             Stream {
@@ -632,13 +985,24 @@ impl Attachments {
                 let Some(session) = self.registry.session(&terminal_id) else {
                     return Action::Forward;
                 };
-                if let Some(size) = message.pointer("/restore/size") {
-                    let dim = |k: &str| size.get(k).and_then(Value::as_u64).map(|v| v as u16);
+                let restore_value = message.get("restore");
+                if let Some(size) = restore_value.and_then(|r| r.get("size")) {
+                    let dim = |k: &str| size.get(k).and_then(Value::as_f64).map(|v| v as u16);
                     if let (Some(rows), Some(cols)) = (dim("rows"), dim("cols")) {
-                        let _ = session.resize(rows, cols);
+                        self.registry.apply_size(
+                            &terminal_id,
+                            self.connection,
+                            rows,
+                            cols,
+                            SizeIntent::Claim,
+                        );
                     }
                 }
-                let payload = match self.attach(&terminal_id, session) {
+                let payload = match self.attach(
+                    &terminal_id,
+                    session,
+                    Restore::parse(restore_value),
+                ) {
                     Some(slot) => {
                         json!({ "terminalId": terminal_id, "slot": slot, "error": null, "requestId": request_id })
                     }
@@ -655,29 +1019,34 @@ impl Attachments {
             "terminal_input" if ours() => {
                 if let Some(session) = self.registry.session(&terminal_id) {
                     let inner = message.get("message");
-                    match inner.and_then(|m| m.get("type")).and_then(Value::as_str) {
+                    let field = |k: &str| inner.and_then(|m| m.get(k));
+                    match field("type").and_then(Value::as_str) {
                         Some("input") => {
-                            if let Some(data) =
-                                inner.and_then(|m| m.get("data")).and_then(Value::as_str)
-                            {
+                            if let Some(data) = field("data").and_then(Value::as_str) {
                                 let _ = session.write_input(data.as_bytes());
                             }
                         }
                         Some("resize") => {
-                            let dim =
-                                |k: &str| inner.and_then(|m| m.get(k)).and_then(Value::as_f64);
+                            let dim = |k: &str| field(k).and_then(Value::as_f64);
                             if let (Some(rows), Some(cols)) = (dim("rows"), dim("cols")) {
-                                let _ = session.resize(rows as u16, cols as u16);
+                                self.registry.apply_size(
+                                    &terminal_id,
+                                    self.connection,
+                                    rows as u16,
+                                    cols as u16,
+                                    SizeIntent::parse(field("intent")),
+                                );
                             }
                         }
-                        // Mouse reporting is not ported; the terminal ignores it.
+                        // `terminal.ts` ignores mouse events; so do we.
                         _ => {}
                     }
                 }
                 Action::Done
             }
+            // The exit reaches every attached connection, this one included,
+            // through the registry's `Exited` change.
             "kill_terminal_request" if ours() => {
-                self.detach(&terminal_id);
                 self.registry.kill(&terminal_id);
                 Action::Reply(session_message(
                     "kill_terminal_response",
@@ -762,6 +1131,7 @@ impl Attachments {
             workspace_id: &workspace_id,
             name: str_field("name"),
             launch: &launch,
+            explicit_command: str_field("command").is_some_and(|c| !c.is_empty()),
             rows: dim("rows", 24),
             cols: dim("cols", 80),
         }) {
@@ -794,18 +1164,15 @@ impl Attachments {
             }
             TerminalOpcode::Resize => match serde_json::from_slice::<ResizePayload>(payload) {
                 Ok(size) => {
-                    if let Err(err) = session.resize(size.rows, size.cols) {
-                        tracing::warn!(slot, error = %err, "terminal resize failed");
-                    }
+                    let id = stream.id.clone();
+                    let intent = SizeIntent::parse(size.intent.map(Value::String).as_ref());
+                    self.registry
+                        .apply_size(&id, self.connection, size.rows, size.cols, intent);
                 }
                 Err(err) => tracing::warn!(slot, error = %err, "undecodable resize payload"),
             },
-            TerminalOpcode::Snapshot | TerminalOpcode::Restore => {
-                let frame =
-                    frames::encode_terminal(TerminalOpcode::Snapshot, slot, &session.snapshot());
-                let _ = self.out.try_send(Out::Frame(frame));
-            }
-            TerminalOpcode::Output => {}
+            // `handleBinaryFrame` only acts on input and resize.
+            _ => {}
         }
         true
     }
@@ -1020,6 +1387,7 @@ mod tests {
                 workspace_id: "w1",
                 name: None,
                 launch: &shell(),
+                explicit_command: false,
                 rows: 24,
                 cols: 80,
             })
@@ -1063,6 +1431,7 @@ mod tests {
                 workspace_id: "w",
                 name: None,
                 launch: &shell(),
+                explicit_command: false,
                 rows: 24,
                 cols: 80
             })

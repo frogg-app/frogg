@@ -39,6 +39,7 @@ mod session;
 mod store;
 mod suggestions;
 mod supervisor;
+mod term_state;
 mod terminals;
 mod web_ui;
 #[cfg(windows)]
