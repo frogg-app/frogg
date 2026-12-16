@@ -207,13 +207,22 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     agent; archive marks workspaces archiving in session descriptors, writes archive bundles,
     kills terminals and archives agents. Those depend on Node's descriptor, terminal and
     workspace-script state, which moves with the scripts slice.
-  - Commits and PRs without a message/title: the text comes from an LLM agent (phase 4).
-  - Non-GitHub PR status/merge/auto-merge (built from Node's workspace snapshot), Gitea check
-    details, GitHub Enterprise, self-hosted Gitea/Forgejo, and hosts not yet probed.
+  - Commits and PRs without a message/title when `FROGG_RS_NATIVE_AGENTS` is off. With it
+    on, `workspaces/git_metadata.rs` writes the text through the native agent manager
+    (`agents/structured.rs`: `agents.metadataGeneration.providers`, then the cheap default
+    models, two schema retries, the TS fallback text) and the request takes the native
+    commit/PR path. Differences: each retry is a fresh one-shot turn, and the focused
+    agent's model is not a candidate (the front does not track client focus).
+  - `github_search_request` on a non-GitHub or unresolved checkout (Node runs its GitHub
+    service there whatever the forge); it is native on GitHub checkouts.
+  - Hosts whose forge probe has not landed yet (the first request for a new host).
   - Now native too (rustls HTTPS client): Jenkins CI listing; GitLab (gitlab.com and probed
-    self-hosted) search, timeline, check details and MR create via `glab`; Gitea and Codeberg
-    search, timeline and PR create via `tea`; no-remote search/timeline replies; non-GitHub
-    CI listing and job-log refusals.
+    self-hosted) search, timeline, check details, MR create, MR status, merge and
+    auto-merge via `glab`; Gitea, Codeberg and probed self-hosted Gitea/Forgejo (told apart
+    by the authenticated `tea api -i /api/forgejo/v1/version` probe) search, timeline, PR
+    create, PR status, merge, auto-merge refusal and check details via `tea`; GitHub
+    Enterprise and ssh aliases of github.com (every `gh` call carries `GH_HOST` for a GHES
+    host); no-remote search/timeline replies; non-GitHub CI listing and job-log refusals.
 - **Scripts status:** the script/service logic is ported but not wired
   (`apps/daemon-rs/src/scripts/`): port allocator and plan registry, service hostnames and
   route table, runtime store, health tracking and the managed helper process registry.

@@ -12,6 +12,7 @@ pub mod commits;
 pub mod diff;
 pub mod forge;
 pub mod git;
+pub mod git_metadata;
 pub mod https;
 pub mod metadata;
 pub mod registry;
@@ -20,6 +21,7 @@ pub mod stash;
 pub mod worktrees;
 
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// The Rust client's pure-Rust highlighter; it emits `@frogg/highlight`'s roles.
@@ -33,19 +35,46 @@ pub struct Session {
     diffs: diff::Subscriptions,
     /// Unsolicited envelopes for this client (`checkout_diff_update`).
     push: mpsc::Sender<Value>,
+    /// The native agent manager (`FROGG_RS_NATIVE_AGENTS`), which writes commit
+    /// messages and PR text the client left blank. None: Node writes them.
+    generator: Option<Arc<crate::agents::Hub>>,
 }
+
+/// What a handler task needs, owned so the task can be `'static`.
+pub type HandleCtx = (
+    diff::Subscriptions,
+    mpsc::Sender<Value>,
+    Option<Arc<crate::agents::Hub>>,
+);
 
 impl Session {
     pub fn new(push: mpsc::Sender<Value>) -> Self {
         Self {
             diffs: diff::Subscriptions::default(),
             push,
+            generator: None,
         }
     }
 
-    /// What a handler task needs, owned so the task can be `'static`.
-    pub fn handle_ctx(&self) -> (diff::Subscriptions, mpsc::Sender<Value>) {
-        (self.diffs.clone(), self.push.clone())
+    pub fn with_generator(mut self, generator: Option<Arc<crate::agents::Hub>>) -> Self {
+        self.generator = generator;
+        self
+    }
+
+    pub fn handle_ctx(&self) -> HandleCtx {
+        (
+            self.diffs.clone(),
+            self.push.clone(),
+            self.generator.clone(),
+        )
+    }
+
+    /// `claims`, plus commits/PRs without text when the native agent manager can write it.
+    pub fn claims(&self, message: &Value) -> bool {
+        claims(message)
+            || (self.generator.is_some()
+                && git_metadata::needs_text(message)
+                && claims(&git_metadata::with_placeholder(message)))
     }
 }
 
@@ -123,10 +152,14 @@ pub fn claims(message: &Value) -> bool {
 }
 
 /// Answers a claimed message. None means no reply (unsubscribe has none).
-pub async fn handle(
-    message: &Value,
-    (diffs, push): (diff::Subscriptions, mpsc::Sender<Value>),
-) -> Option<Outcome> {
+pub async fn handle(message: &Value, (diffs, push, generator): HandleCtx) -> Option<Outcome> {
+    if let Some(hub) = generator.filter(|_| git_metadata::needs_text(message)) {
+        let filled = match git_metadata::fill(message, &git::Ctx::load(), &hub).await {
+            Ok(filled) => filled,
+            Err(reply) => return Some(reply),
+        };
+        return Box::pin(handle(&filled, (diffs, push, None))).await;
+    }
     if commits::claims(message) {
         return commits::handle(message, &git::Ctx::load()).await;
     }

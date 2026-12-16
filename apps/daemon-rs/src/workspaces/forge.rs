@@ -12,7 +12,10 @@
 //! PR status / merge / auto-merge live in `forge/pr.rs`, CI run listing in `forge/ci.rs`.
 //!
 //! Still served by Node, on purpose:
-//! - `checkout_pr_create_request` without both a title and a body (LLM-generated text).
+//! - `checkout_pr_create_request` without both a title and a body, unless native agents
+//!   are on (`git_metadata.rs` then writes the text first).
+//! - `github_search_request` on a non-GitHub or unresolved checkout (Node runs its
+//!   GitHub service there whatever the cwd's forge).
 //! - Non-GitHub RPCs outside the `supports` lists in `gitlab.rs` / `gitea.rs`.
 
 mod ci;
@@ -65,7 +68,7 @@ pub fn claims(message: &Value) -> bool {
     }
     let shape_ok = match message.get("type").and_then(Value::as_str) {
         Some("checkout_pr_create_request") => {
-            // Missing title or body means TS asks an LLM for it: leave to Node.
+            // Missing title or body: an LLM writes it (`git_metadata.rs`, native agents only).
             let non_empty = |k: &str| {
                 message
                     .get(k)

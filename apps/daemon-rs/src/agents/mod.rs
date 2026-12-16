@@ -24,6 +24,7 @@ pub mod provider;
 pub mod providers;
 pub mod rpc;
 pub mod sidecar;
+pub mod structured;
 pub mod usage_limit;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

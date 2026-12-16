@@ -1339,7 +1339,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
         });
-        workspaces::Session::new(push_tx)
+        workspaces::Session::new(push_tx).with_generator(state.agents.clone())
     });
     let workspace_native = workspace_tx.zip(workspace_session.as_ref());
     // Native voice (FROGG_RS_NATIVE_VOICE): dictation, and voice mode with native agents.
@@ -1844,7 +1844,7 @@ fn spawn_native_workspace(
     ws: &workspaces::Session,
 ) -> Option<bool> {
     let message: serde_json::Value = serde_json::from_str(raw).ok()?;
-    if !workspaces::claims(&message) {
+    if !ws.claims(&message) {
         return None;
     }
     let native = native.clone();

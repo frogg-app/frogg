@@ -2,8 +2,9 @@
 //! branch. Ported from `checkout-session.ts`, `git-mutation-service.ts` and the
 //! matching functions in `utils/checkout-git.ts`.
 //!
-//! `checkout_commit_request` without a message asks Node's LLM metadata generator
-//! for one, so it is not claimed and stays in Node.
+//! `checkout_commit_request` without a message is claimed only with native agents
+//! on: `git_metadata.rs` writes the message, then this path commits. Otherwise Node's
+//! LLM metadata generator answers it.
 
 use super::git::{self, checkout_error, Coded, Ctx, GitFailure, READ, WRITE};
 use super::stash::mutation_payload;

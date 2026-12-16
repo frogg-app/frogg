@@ -477,6 +477,64 @@ async fn checkout_diff(
     compare: &Compare,
     ctx: &Ctx,
 ) -> anyhow::Result<Option<Vec<Value>>> {
+    checkout_diff_with_text(cwd, compare, ctx, &mut DiffText::default()).await
+}
+
+/// `getCheckoutDiff`'s `diff` text: capped at the total budget, with
+/// `# path: ... omitted` comments for placeholder files.
+#[derive(Default)]
+pub struct DiffText {
+    pub text: String,
+}
+
+impl DiffText {
+    fn append(&mut self, text: &str) {
+        if text.is_empty() || self.text.len() >= TOTAL_DIFF_MAX_BYTES {
+            return;
+        }
+        let remaining = TOTAL_DIFF_MAX_BYTES - self.text.len();
+        if text.len() <= remaining {
+            self.text.push_str(text);
+            return;
+        }
+        let mut cut = remaining;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        self.text.push_str(&text[..cut]);
+    }
+    fn placeholder(&mut self, path: &str, status: &str) {
+        let what = if status == "binary" {
+            "binary diff omitted"
+        } else {
+            "diff too large omitted"
+        };
+        self.append(&format!("# {path}: {what}\n"));
+    }
+}
+
+/// `getCheckoutDiff(cwd, { ...compare, includeStructured: true })`: the files
+/// and the unified text; `(vec![], "")` when the diff is too large.
+pub async fn diff_with_text(
+    cwd: &str,
+    compare: &Compare,
+    ctx: &Ctx,
+) -> anyhow::Result<(Vec<Value>, String)> {
+    let mut text = DiffText::default();
+    Ok(
+        match checkout_diff_with_text(cwd, compare, ctx, &mut text).await? {
+            Some(files) => (files, text.text),
+            None => (Vec::new(), String::new()),
+        },
+    )
+}
+
+async fn checkout_diff_with_text(
+    cwd: &str,
+    compare: &Compare,
+    ctx: &Ctx,
+    out: &mut DiffText,
+) -> anyhow::Result<Option<Vec<Value>>> {
     git::require_git_repo(cwd).await?;
     let Some(mut refs) = resolve_refs(cwd, compare, ctx).await? else {
         return Ok(Some(Vec::new()));
@@ -542,6 +600,7 @@ async fn checkout_diff(
             tracked_text.push_str(&text);
         }
     }
+    out.append(&tracked_text);
 
     // `appendStructuredTrackedDiffs`
     let mut structured = Structured {
@@ -557,6 +616,7 @@ async fn checkout_diff(
             if !structured.push(placeholder(c, status, *stat)) {
                 return Ok(None);
             }
+            out.placeholder(&c.path, status);
             continue;
         }
         let stat = stats.get(&c.path).copied().flatten();
@@ -604,6 +664,7 @@ async fn checkout_diff(
         }
         let abs = Path::new(cwd).join(&c.path);
         let inspected = inspect_untracked(&abs);
+        let mut ok_text = None;
         let file = match inspected {
             Some(Untracked::Binary) => placeholder(
                 c,
@@ -647,6 +708,7 @@ async fn checkout_diff(
                     )
                 } else {
                     total_bytes += out.stdout.len();
+                    ok_text = Some(out.stdout.clone());
                     let parsed = parse_diff(&out.stdout).into_iter().next();
                     let mut f = match parsed {
                         Some(p) => {
@@ -667,8 +729,13 @@ async fn checkout_diff(
                 }
             }
         };
+        let status = file["status"].as_str().unwrap_or("ok").to_string();
         if !structured.push(file) {
             return Ok(None);
+        }
+        match ok_text {
+            Some(text) => out.append(&text),
+            None => out.placeholder(&c.path, &status),
         }
     }
     Ok(Some(structured.files))
