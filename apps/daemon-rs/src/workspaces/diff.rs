@@ -1,0 +1,1121 @@
+//! Checkout diff subscriptions: `subscribe_checkout_diff_request` and
+//! `unsubscribe_checkout_diff_request`, ported from `checkout-diff-manager.ts`,
+//! `getCheckoutDiff` (`utils/checkout-git.ts`) and `utils/diff-highlighter.ts`.
+//!
+//! Change detection differs from TS: instead of fs watchers, each subscription
+//! polls a cheap fingerprint (HEAD, `git status`, and the size and mtime of every
+//! changed path) and recomputes the diff only when it moves. Updates are sent only
+//! when the payload changes, like the TS fingerprint check.
+//!
+//! Highlighting uses the pure-Rust lexer shared with the Rust client
+//! (`apps/client/render/src/highlight`), which emits `@frogg/highlight`'s roles.
+//! Token boundaries can differ from Lezer's; the styles are the same set.
+
+use super::git::{self, checkout_error, Ctx, Opts, READ};
+use super::highlight;
+use super::Outcome;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+
+const PER_FILE_DIFF_MAX_BYTES: usize = 1024 * 1024;
+const TOTAL_DIFF_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// `CHECKOUT_DIFF_MAX_STRUCTURED_BYTES`: the relay's 32 MiB frame, less base64 and
+/// E2EE overhead (`maxBase64EncryptedPlaintextByteLength`), less 1 MiB headroom.
+const MAX_STRUCTURED_BYTES: usize = (32 * 1024 * 1024 / 4) * 3 - 40 - 1024 * 1024;
+const TRACKED_DIFF_BATCH_SIZE: usize = 8;
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const MAX_HIGHLIGHT_LINE_CHARS: usize = 10_000;
+const UNTRACKED_BINARY_SNIFF_BYTES: usize = 16 * 1024;
+pub const POLL_INTERVAL: Duration = Duration::from_millis(750);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compare {
+    pub base: bool,
+    pub base_ref: Option<String>,
+    pub ignore_whitespace: bool,
+}
+
+impl Compare {
+    /// `normalizeCompare`; None when the shape is not the schema's.
+    pub fn parse(v: &Value) -> Option<Self> {
+        let mode = v.get("mode")?.as_str()?;
+        let ignore = match v.get("ignoreWhitespace") {
+            None => false,
+            Some(b) => b.as_bool()?,
+        };
+        let base_ref = match v.get("baseRef") {
+            None => None,
+            Some(r) => Some(r.as_str()?.trim().to_string()).filter(|r| !r.is_empty()),
+        };
+        match mode {
+            "uncommitted" => Some(Self {
+                base: false,
+                base_ref: None,
+                ignore_whitespace: ignore,
+            }),
+            "base" => Some(Self {
+                base: true,
+                base_ref,
+                ignore_whitespace: ignore,
+            }),
+            _ => None,
+        }
+    }
+}
+
+pub fn claims(message: &Value) -> bool {
+    match message.get("type").and_then(Value::as_str) {
+        Some("subscribe_checkout_diff_request") => {
+            super::has_str(message, "requestId")
+                && super::has_str(message, "cwd")
+                && super::has_str(message, "subscriptionId")
+                && message.get("compare").and_then(Compare::parse).is_some()
+        }
+        Some("unsubscribe_checkout_diff_request") => super::has_str(message, "subscriptionId"),
+        _ => false,
+    }
+}
+
+/// A connection's live diff subscriptions. Dropping it stops them all.
+#[derive(Default, Clone)]
+pub struct Subscriptions {
+    tasks: Arc<Mutex<HashMap<String, AbortHandle>>>,
+}
+
+impl Subscriptions {
+    fn replace(&self, id: &str, handle: Option<AbortHandle>) {
+        let mut tasks = self.tasks.lock().unwrap();
+        if let Some(old) = tasks.remove(id) {
+            old.abort();
+        }
+        if let Some(handle) = handle {
+            tasks.insert(id.to_string(), handle);
+        }
+    }
+
+    pub fn close_all(&self) {
+        for (_, h) in self.tasks.lock().unwrap().drain() {
+            h.abort();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.tasks.lock().unwrap().len()
+    }
+}
+
+/// Handles a claimed message. `push` carries later `checkout_diff_update` envelopes.
+pub async fn handle(
+    message: &Value,
+    ctx: &Ctx,
+    subs: &Subscriptions,
+    push: mpsc::Sender<Value>,
+) -> Option<Outcome> {
+    let id = message.get("subscriptionId")?.as_str()?.to_string();
+    if message.get("type")?.as_str()? == "unsubscribe_checkout_diff_request" {
+        subs.replace(&id, None);
+        return None;
+    }
+    let request_id = message.get("requestId")?.as_str()?.to_string();
+    let cwd = git::expand_tilde(message.get("cwd")?.as_str()?);
+    let compare = Compare::parse(message.get("compare")?)?;
+    // TS unsubscribes an existing subscription with the same id first.
+    subs.replace(&id, None);
+
+    // Both modes diff at the repo root (`requestWorkingTreeWatch` / snapshot repoRoot).
+    let diff_cwd = git::worktree_root(&cwd)
+        .await
+        .unwrap_or_else(|| cwd.clone());
+    let initial = snapshot(&cwd, &diff_cwd, &compare, ctx).await;
+    let mut fingerprint = change_fingerprint(&diff_cwd, &compare, ctx).await;
+    let mut last = initial.clone();
+
+    let (task_id, task_cwd, task_ctx) = (id.clone(), cwd.clone(), ctx.clone());
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(POLL_INTERVAL).await;
+            let next_fp = change_fingerprint(&diff_cwd, &compare, &task_ctx).await;
+            if next_fp == fingerprint {
+                continue;
+            }
+            fingerprint = next_fp;
+            let next = snapshot(&task_cwd, &diff_cwd, &compare, &task_ctx).await;
+            if next == last {
+                continue;
+            }
+            last = next.clone();
+            let mut payload = next;
+            payload["subscriptionId"] = json!(task_id);
+            let update = super::envelope("checkout_diff_update", payload);
+            if push.send(update).await.is_err() {
+                return;
+            }
+        }
+    });
+    subs.replace(&id, Some(task.abort_handle()));
+
+    let mut payload = initial;
+    payload["subscriptionId"] = json!(id);
+    payload["requestId"] = json!(request_id);
+    Some(Outcome::reply("subscribe_checkout_diff_response", payload))
+}
+
+/// What must move for the diff to have changed.
+async fn change_fingerprint(diff_cwd: &str, compare: &Compare, ctx: &Ctx) -> String {
+    let mut fp = String::new();
+    if let Ok(o) = git::run(diff_cwd, &["rev-parse", "HEAD"], READ).await {
+        fp.push_str(o.stdout.trim());
+    }
+    if compare.base {
+        // The base side can move without HEAD moving (fetch, merge into base).
+        let (stored, resolved) = git::base_ref_for_cwd(diff_cwd, ctx).await;
+        if let Ok(Some(base)) =
+            git::operation_base_ref(stored, resolved, compare.base_ref.as_deref())
+        {
+            fp.push('|');
+            fp.push_str(&base);
+            for r in [
+                format!("refs/heads/{}", git::branch_name_from_ref(&base)),
+                format!("refs/remotes/origin/{}", git::branch_name_from_ref(&base)),
+            ] {
+                if let Some(sha) =
+                    git::read_trimmed(diff_cwd, &["rev-parse", "--verify", "--quiet", &r]).await
+                {
+                    fp.push('|');
+                    fp.push_str(&sha);
+                }
+            }
+        }
+    }
+    let Ok(status) = git::run(
+        diff_cwd,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        READ,
+    )
+    .await
+    else {
+        return fp;
+    };
+    fp.push('\n');
+    fp.push_str(&status.stdout);
+    for entry in status.stdout.split('\0') {
+        let Some(path) = entry.get(3..) else { continue };
+        if let Ok(meta) = std::fs::metadata(Path::new(diff_cwd).join(path)) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            fp.push_str(&format!("\0{}:{mtime}", meta.len()));
+        }
+    }
+    fp
+}
+
+/// `computeCheckoutDiffSnapshot`: the payload without subscriptionId/requestId.
+pub async fn snapshot(cwd: &str, diff_cwd: &str, compare: &Compare, ctx: &Ctx) -> Value {
+    match checkout_diff(diff_cwd, compare, ctx).await {
+        Ok(None) => json!({
+            "cwd": cwd, "files": [], "diffTooLarge": true,
+            "error": { "code": "UNKNOWN", "message": "Diff too large to display" },
+        }),
+        Ok(Some(mut files)) => {
+            files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+            json!({ "cwd": cwd, "files": files, "error": null })
+        }
+        Err(err) => json!({ "cwd": cwd, "files": [], "error": checkout_error(&err) }),
+    }
+}
+
+struct Refs {
+    base: String,
+    target: Option<String>,
+    include_untracked: bool,
+}
+
+impl Refs {
+    fn args(&self) -> Vec<&str> {
+        std::iter::once(self.base.as_str())
+            .chain(self.target.as_deref())
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Change {
+    path: String,
+    old_path: Option<String>,
+    status: String,
+    is_new: bool,
+    is_deleted: bool,
+    untracked: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Stat {
+    additions: u64,
+    deletions: u64,
+    binary: bool,
+}
+
+fn diff_args<'a>(ignore_ws: bool, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["diff"];
+    if ignore_ws {
+        args.push("-w");
+    }
+    args.extend_from_slice(extra);
+    args
+}
+
+/// `resolveCheckoutDiffRefs`.
+async fn resolve_refs(cwd: &str, compare: &Compare, ctx: &Ctx) -> anyhow::Result<Option<Refs>> {
+    if !compare.base {
+        return Ok(Some(Refs {
+            base: "HEAD".into(),
+            target: None,
+            include_untracked: true,
+        }));
+    }
+    let (stored, resolved) = git::base_ref_for_cwd(cwd, ctx).await;
+    let Some(base) = git::operation_base_ref(stored, resolved, compare.base_ref.as_deref())? else {
+        return Ok(None);
+    };
+    let best = git::best_comparison_base_ref(cwd, &base).await?;
+    let merge_args = ["merge-tree", "--write-tree", best.as_str(), "HEAD"];
+    if let Ok(o) = git::run(cwd, &merge_args, READ).await {
+        if let Some(tree) = o
+            .stdout
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            return Ok(Some(Refs {
+                base: best,
+                target: Some(tree.into()),
+                include_untracked: false,
+            }));
+        }
+    }
+    let merge_base = git::read_trimmed(cwd, &["merge-base", &best, "HEAD"]).await;
+    Ok(Some(Refs {
+        base: merge_base.unwrap_or(best),
+        target: Some("HEAD".into()),
+        include_untracked: false,
+    }))
+}
+
+/// `listCheckoutFileChanges`.
+async fn list_changes(cwd: &str, refs: &Refs, ignore_ws: bool) -> anyhow::Result<Vec<Change>> {
+    let mut extra = vec!["--name-status"];
+    extra.extend(refs.args());
+    let out = git::run(cwd, &diff_args(ignore_ws, &extra), READ).await?;
+    let mut changes = Vec::new();
+    for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let status = parts[0].trim();
+        if status.is_empty() {
+            continue;
+        }
+        if status.starts_with('R') || status.starts_with('C') {
+            if let Some(new) = parts.get(2).filter(|p| !p.is_empty()) {
+                changes.push(Change {
+                    path: new.to_string(),
+                    old_path: parts
+                        .get(1)
+                        .filter(|p| !p.is_empty())
+                        .map(|p| p.to_string()),
+                    status: status.into(),
+                    is_new: false,
+                    is_deleted: false,
+                    untracked: false,
+                });
+            }
+            continue;
+        }
+        let Some(path) = parts.get(1).filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        changes.push(Change {
+            path: path.to_string(),
+            old_path: None,
+            status: status.into(),
+            is_new: status.starts_with('A'),
+            is_deleted: status.starts_with('D'),
+            untracked: false,
+        });
+    }
+    if refs.include_untracked {
+        let out = git::run(cwd, &["ls-files", "--others", "--exclude-standard"], READ).await?;
+        for file in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            changes.push(Change {
+                path: file.into(),
+                old_path: None,
+                status: "U".into(),
+                is_new: true,
+                is_deleted: false,
+                untracked: true,
+            });
+        }
+    }
+    // Dedupe by path, preferring tracked over untracked; keep first-seen order.
+    let mut by_path: Vec<Change> = Vec::new();
+    for c in changes {
+        match by_path.iter_mut().find(|e| e.path == c.path) {
+            None => by_path.push(c),
+            Some(e) if e.untracked && !c.untracked => *e = c,
+            Some(_) => {}
+        }
+    }
+    Ok(by_path)
+}
+
+/// `normalizeNumstatPath`.
+fn normalize_numstat_path(field: &str) -> String {
+    if let (Some(open), Some(close)) = (field.find('{'), field.rfind('}')) {
+        if let Some(arrow) = field[open..close].find(" => ") {
+            let renamed = &field[open + arrow + 4..close];
+            return format!("{}{}{}", &field[..open], renamed, &field[close + 1..]);
+        }
+    }
+    match field.split_once(" => ") {
+        Some((_, new)) => new.into(),
+        None => field.into(),
+    }
+}
+
+async fn numstat(
+    cwd: &str,
+    refs: &Refs,
+    ignore_ws: bool,
+) -> anyhow::Result<HashMap<String, Option<Stat>>> {
+    let mut extra = vec!["--numstat"];
+    extra.extend(refs.args());
+    let out = git::run(cwd, &diff_args(ignore_ws, &extra), READ).await?;
+    let mut stats = HashMap::new();
+    for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let path = normalize_numstat_path(&parts[2..].join("\t"));
+        if path.is_empty() {
+            continue;
+        }
+        if parts[0] == "-" || parts[1] == "-" {
+            stats.insert(
+                path,
+                Some(Stat {
+                    additions: 0,
+                    deletions: 0,
+                    binary: true,
+                }),
+            );
+            continue;
+        }
+        let stat = match (parts[0].parse(), parts[1].parse()) {
+            (Ok(additions), Ok(deletions)) => Some(Stat {
+                additions,
+                deletions,
+                binary: false,
+            }),
+            _ => None,
+        };
+        stats.insert(path, stat);
+    }
+    Ok(stats)
+}
+
+struct Structured {
+    files: Vec<Value>,
+    bytes: usize,
+}
+
+impl Structured {
+    /// `appendStructuredFile`: false once the payload would exceed the relay limit.
+    fn push(&mut self, file: Value) -> bool {
+        let sep = usize::from(!self.files.is_empty());
+        let next = self.bytes + sep + file.to_string().len();
+        if next > MAX_STRUCTURED_BYTES {
+            return false;
+        }
+        self.files.push(file);
+        self.bytes = next;
+        true
+    }
+}
+
+fn placeholder(change: &Change, status: &str, stat: Option<Stat>) -> Value {
+    let mut f = file_head(change);
+    f.insert("additions".into(), json!(stat.map_or(0, |s| s.additions)));
+    f.insert("deletions".into(), json!(stat.map_or(0, |s| s.deletions)));
+    f.insert("hunks".into(), json!([]));
+    f.insert("status".into(), json!(status));
+    Value::Object(f)
+}
+
+fn file_head(change: &Change) -> Map<String, Value> {
+    let mut f = Map::new();
+    f.insert("path".into(), json!(change.path));
+    if let Some(old) = &change.old_path {
+        f.insert("oldPath".into(), json!(old));
+    }
+    f.insert("isNew".into(), json!(change.is_new));
+    f.insert("isDeleted".into(), json!(change.is_deleted));
+    f
+}
+
+/// `getCheckoutDiff` with `includeStructured: true`. Ok(None) means too large.
+async fn checkout_diff(
+    cwd: &str,
+    compare: &Compare,
+    ctx: &Ctx,
+) -> anyhow::Result<Option<Vec<Value>>> {
+    git::require_git_repo(cwd).await?;
+    let Some(mut refs) = resolve_refs(cwd, compare, ctx).await? else {
+        return Ok(Some(Vec::new()));
+    };
+    let ignore_ws = compare.ignore_whitespace;
+    let mut changes = match list_changes(cwd, &refs, ignore_ws).await {
+        Ok(c) => c,
+        Err(err) => {
+            let msg = err.to_string();
+            if !(msg.contains("--name-status HEAD") && msg.contains("ambiguous argument 'HEAD'")) {
+                return Err(err);
+            }
+            refs.base = EMPTY_TREE.into();
+            list_changes(cwd, &refs, ignore_ws).await?
+        }
+    };
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    let (tracked, untracked): (Vec<_>, Vec<_>) = changes.into_iter().partition(|c| !c.untracked);
+
+    // `processTrackedChanges`
+    let stats = if tracked.is_empty() {
+        HashMap::new()
+    } else {
+        numstat(cwd, &refs, ignore_ws).await?
+    };
+    let mut placeholders: HashMap<String, (&str, Option<Stat>)> = HashMap::new();
+    let mut diff_paths = Vec::new();
+    for c in &tracked {
+        match stats.get(&c.path).copied().flatten() {
+            Some(s) if s.binary => {
+                placeholders.insert(c.path.clone(), ("binary", Some(s)));
+            }
+            _ => diff_paths.push(c.path.clone()),
+        }
+    }
+    let mut tracked_text = String::new();
+    let mut total_bytes = 0usize;
+    for batch in diff_paths.chunks(TRACKED_DIFF_BATCH_SIZE) {
+        let results = futures_util::future::join_all(batch.iter().map(|path| {
+            let mut extra = refs.args();
+            extra.push("--");
+            extra.push(path.as_str());
+            let args = diff_args(ignore_ws, &extra)
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            async move {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                git::run(cwd, &refs, READ).await
+            }
+        }))
+        .await;
+        for (path, result) in batch.iter().zip(results) {
+            let text = result?.stdout;
+            let stat = stats.get(path).copied().flatten();
+            if text.len() > PER_FILE_DIFF_MAX_BYTES
+                || total_bytes + text.len() > TOTAL_DIFF_MAX_BYTES
+            {
+                placeholders.insert(path.clone(), ("too_large", stat));
+                continue;
+            }
+            total_bytes += text.len();
+            tracked_text.push_str(&text);
+        }
+    }
+
+    // `appendStructuredTrackedDiffs`
+    let mut structured = Structured {
+        files: Vec::new(),
+        bytes: 2,
+    };
+    let parsed: HashMap<String, Value> = parse_diff(&tracked_text)
+        .into_iter()
+        .map(|f| (f["path"].as_str().unwrap_or_default().to_string(), f))
+        .collect();
+    for c in &tracked {
+        if let Some((status, stat)) = placeholders.get(&c.path) {
+            if !structured.push(placeholder(c, status, *stat)) {
+                return Ok(None);
+            }
+            continue;
+        }
+        let stat = stats.get(&c.path).copied().flatten();
+        if let Some(file) = parsed.get(&c.path) {
+            let old_content = if c.is_new {
+                None
+            } else {
+                show_at(cwd, &refs.base, c.old_path.as_deref().unwrap_or(&c.path)).await
+            };
+            let new_content = match &refs.target {
+                Some(t) => show_at(cwd, t, &c.path).await,
+                // Working tree: TS reads the file (falls back to reconstruction).
+                None => std::fs::read_to_string(Path::new(cwd).join(&c.path)).ok(),
+            };
+            let mut f =
+                highlight_file(file.clone(), old_content.as_deref(), new_content.as_deref());
+            let obj = f.as_object_mut().unwrap();
+            obj.extend(file_head(c));
+            obj.insert("status".into(), json!("ok"));
+            if !structured.push(reorder(f)) {
+                return Ok(None);
+            }
+            continue;
+        }
+        let whitespace_only = ignore_ws
+            && c.status.starts_with('M')
+            && stat.map_or(true, |s| !s.binary && s.additions == 0 && s.deletions == 0);
+        if whitespace_only {
+            continue;
+        }
+        let mut f = file_head(c);
+        f.insert("additions".into(), json!(stat.map_or(0, |s| s.additions)));
+        f.insert("deletions".into(), json!(stat.map_or(0, |s| s.deletions)));
+        f.insert("hunks".into(), json!([]));
+        f.insert("status".into(), json!("ok"));
+        if !structured.push(Value::Object(f)) {
+            return Ok(None);
+        }
+    }
+
+    // `processUntrackedChange`
+    for c in &untracked {
+        if total_bytes >= TOTAL_DIFF_MAX_BYTES {
+            break;
+        }
+        let abs = Path::new(cwd).join(&c.path);
+        let inspected = inspect_untracked(&abs);
+        let file = match inspected {
+            Some(Untracked::Binary) => placeholder(
+                c,
+                "binary",
+                Some(Stat {
+                    additions: 0,
+                    deletions: 0,
+                    binary: true,
+                }),
+            ),
+            Some(Untracked::TooLarge) => placeholder(
+                c,
+                "too_large",
+                Some(Stat {
+                    additions: 0,
+                    deletions: 0,
+                    binary: false,
+                }),
+            ),
+            _ => {
+                let mut extra = vec!["--no-index", "/dev/null", "--"];
+                extra.push(c.path.as_str());
+                let out = git::run(
+                    cwd,
+                    &diff_args(ignore_ws, &extra),
+                    Opts {
+                        accept: &[0, 1],
+                        ..READ
+                    },
+                )
+                .await?;
+                if out.stdout.len() > PER_FILE_DIFF_MAX_BYTES {
+                    placeholder(
+                        c,
+                        "too_large",
+                        Some(Stat {
+                            additions: 0,
+                            deletions: 0,
+                            binary: false,
+                        }),
+                    )
+                } else {
+                    total_bytes += out.stdout.len();
+                    let parsed = parse_diff(&out.stdout).into_iter().next();
+                    let mut f = match parsed {
+                        Some(p) => {
+                            let content = std::fs::read_to_string(&abs).ok();
+                            highlight_file(p, None, content.as_deref())
+                        }
+                        None => {
+                            json!({ "path": c.path, "isNew": c.is_new, "isDeleted": c.is_deleted,
+                                        "additions": 0, "deletions": 0, "hunks": [] })
+                        }
+                    };
+                    let obj = f.as_object_mut().unwrap();
+                    obj.insert("path".into(), json!(c.path));
+                    obj.insert("isNew".into(), json!(c.is_new));
+                    obj.insert("isDeleted".into(), json!(c.is_deleted));
+                    obj.insert("status".into(), json!("ok"));
+                    reorder(f)
+                }
+            }
+        };
+        if !structured.push(file) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(structured.files))
+}
+
+/// Field order as TS's object spread produces it, so byte sizes and fingerprints agree.
+fn reorder(file: Value) -> Value {
+    let Value::Object(mut m) = file else {
+        return file;
+    };
+    let mut out = Map::new();
+    for k in [
+        "path",
+        "oldPath",
+        "isNew",
+        "isDeleted",
+        "additions",
+        "deletions",
+        "hunks",
+        "status",
+    ] {
+        if let Some(v) = m.remove(k) {
+            out.insert(k.into(), v);
+        }
+    }
+    out.extend(m);
+    Value::Object(out)
+}
+
+async fn show_at(cwd: &str, rev: &str, path: &str) -> Option<String> {
+    git::run(cwd, &["show", &format!("{rev}:{path}")], READ)
+        .await
+        .ok()
+        .map(|o| o.stdout)
+}
+
+enum Untracked {
+    Binary,
+    TooLarge,
+    Text,
+}
+
+/// `inspectUntrackedFile`; None when not a regular file or unreadable (TS falls through to git).
+fn inspect_untracked(path: &Path) -> Option<Untracked> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut buf = vec![0u8; UNTRACKED_BINARY_SNIFF_BYTES];
+    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    if n > 0 {
+        let bytes = &buf[..n];
+        if bytes.contains(&0) {
+            return Some(Untracked::Binary);
+        }
+        let suspicious = bytes
+            .iter()
+            .filter(|&&b| b < 7 || (b > 14 && b < 32) || b == 127)
+            .count();
+        if suspicious as f64 / n as f64 > 0.3 {
+            return Some(Untracked::Binary);
+        }
+    }
+    if meta.len() as usize > PER_FILE_DIFF_MAX_BYTES {
+        return Some(Untracked::TooLarge);
+    }
+    Some(Untracked::Text)
+}
+
+// ---------------------------------------------------------------------------
+// `diff-highlighter.ts`
+// ---------------------------------------------------------------------------
+
+fn strip_tab_suffix(s: &str) -> &str {
+    s.split('\t').next().unwrap_or(s).trim_end()
+}
+
+fn path_from_header(lines: &[&str]) -> String {
+    let first = lines.first().copied().unwrap_or("");
+    // /^a\/(.+) b\/(.+)$/ — greedy first group, so split at the last " b/".
+    if let Some(rest) = first.strip_prefix("a/") {
+        if let Some(at) = rest.rfind(" b/") {
+            let new = &rest[at + 3..];
+            if !rest[..at].is_empty() && !new.is_empty() {
+                return new.into();
+            }
+        }
+    }
+    let meta = |prefix: &str| {
+        lines
+            .iter()
+            .find_map(|l| l.strip_prefix(prefix))
+            .map(strip_tab_suffix)
+            .filter(|p| *p != "/dev/null")
+            .map(str::to_string)
+    };
+    if let Some(p) = meta("+++ ").or_else(|| meta("--- ")) {
+        return p;
+    }
+    let parts: Vec<&str> = first.split_whitespace().collect();
+    if parts.len() == 2 && first.trim() == first {
+        let (old, new) = (parts[0], parts[1]);
+        let path = if new == "/dev/null" { old } else { new };
+        return if old.starts_with("a/") && new.starts_with("b/") {
+            path[2..].into()
+        } else {
+            path.into()
+        };
+    }
+    "unknown".into()
+}
+
+fn is_metadata_line(l: &str) -> bool {
+    l.starts_with("index ")
+        || l.starts_with("--- ")
+        || l.starts_with("+++ ")
+        || l.starts_with("new file mode")
+        || l.starts_with("deleted file mode")
+}
+
+/// `/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/`
+fn parse_hunk_header(line: &str) -> Option<Value> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (old, rest) = rest.split_once(" +")?;
+    let (new, _) = rest.split_once(" @@")?;
+    let nums = |s: &str| -> Option<(u64, u64)> {
+        let (a, b) = match s.split_once(',') {
+            Some((a, b)) => (a, Some(b)),
+            None => (s, None),
+        };
+        let all_digits = |x: &str| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit());
+        if !all_digits(a) || b.is_some_and(|b| !all_digits(b)) {
+            return None;
+        }
+        Some((a.parse().ok()?, b.map_or(Some(1), |b| b.parse().ok())?))
+    };
+    let (os, oc) = nums(old)?;
+    let (ns, nc) = nums(new)?;
+    // /^(@@ .+? @@)/
+    let header = line[3..].find(" @@").map_or(line, |i| &line[..3 + i + 3]);
+    Some(
+        json!({ "oldStart": os, "oldCount": oc, "newStart": ns, "newCount": nc,
+                 "lines": [{ "type": "header", "content": header }] }),
+    )
+}
+
+/// `parseDiff`.
+pub fn parse_diff(text: &str) -> Vec<Value> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    // Split on /^diff --git /m.
+    let mut sections = Vec::new();
+    let mut start = 0;
+    let mut search = 0;
+    while let Some(i) = text[search..].find("diff --git ") {
+        let at = search + i;
+        if at == 0 || text.as_bytes()[at - 1] == b'\n' {
+            if at > start {
+                sections.push(&text[start..at]);
+            }
+            start = at + "diff --git ".len();
+        }
+        search = at + 1;
+    }
+    if start < text.len() {
+        sections.push(&text[start..]);
+    }
+    sections
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(|section| {
+            let lines: Vec<&str> = section.split('\n').collect();
+            let is_new = section.contains("new file mode") || section.contains("--- /dev/null");
+            let is_deleted =
+                section.contains("deleted file mode") || section.contains("+++ /dev/null");
+            let path = path_from_header(&lines);
+            let mut hunks: Vec<Value> = Vec::new();
+            let (mut additions, mut deletions) = (0u64, 0u64);
+            for line in lines.iter().skip(1) {
+                if is_metadata_line(line) {
+                    continue;
+                }
+                if let Some(h) = parse_hunk_header(line) {
+                    hunks.push(h);
+                    continue;
+                }
+                let Some(cur) = hunks.last_mut() else {
+                    continue;
+                };
+                let entry = if let Some(c) = line.strip_prefix('+') {
+                    additions += 1;
+                    json!({ "type": "add", "content": c })
+                } else if let Some(c) = line.strip_prefix('-') {
+                    deletions += 1;
+                    json!({ "type": "remove", "content": c })
+                } else if let Some(c) = line.strip_prefix(' ') {
+                    json!({ "type": "context", "content": c })
+                } else if !line.is_empty() && !line.starts_with('\\') {
+                    json!({ "type": "context", "content": line })
+                } else {
+                    continue;
+                };
+                cur["lines"].as_array_mut().unwrap().push(entry);
+            }
+            json!({ "path": path, "isNew": is_new, "isDeleted": is_deleted,
+                    "additions": additions, "deletions": deletions, "hunks": hunks })
+        })
+        .collect()
+}
+
+fn tokens_json(line: &[highlight::Token]) -> Value {
+    Value::Array(
+        line.iter()
+            .map(|t| json!({ "text": t.text, "style": t.role.map(highlight::Role::name) }))
+            .collect(),
+    )
+}
+
+fn reconstruct(hunks: &[Value], old_side: bool) -> BTreeMap<u64, String> {
+    let mut map = BTreeMap::new();
+    for h in hunks {
+        let mut n = h[if old_side { "oldStart" } else { "newStart" }]
+            .as_u64()
+            .unwrap_or(1);
+        for l in h["lines"].as_array().into_iter().flatten() {
+            let ty = l["type"].as_str().unwrap_or("");
+            if ty == "context" || ty == if old_side { "remove" } else { "add" } {
+                map.insert(n, l["content"].as_str().unwrap_or("").to_string());
+                n += 1;
+            }
+        }
+    }
+    map
+}
+
+fn lookup_from_reconstruction(map: &BTreeMap<u64, String>, path: &str) -> HashMap<u64, Value> {
+    let Some((&min, _)) = map.iter().next() else {
+        return HashMap::new();
+    };
+    let max = *map.keys().last().unwrap();
+    let content = (min..=max)
+        .map(|i| map.get(&i).cloned().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    highlight::highlight(&content, path)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let n = min + i as u64;
+            map.contains_key(&n).then(|| (n, tokens_json(line)))
+        })
+        .collect()
+}
+
+fn lookup_full(content: &str, path: &str) -> Option<HashMap<u64, Value>> {
+    if content
+        .split('\n')
+        .any(|l| l.encode_utf16().count() > MAX_HIGHLIGHT_LINE_CHARS)
+    {
+        return None;
+    }
+    Some(
+        highlight::highlight(content, path)
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (i as u64 + 1, tokens_json(l)))
+            .collect(),
+    )
+}
+
+/// `highlightDiffWithFileContent` (content already loaded by the caller).
+fn highlight_file(mut file: Value, old_content: Option<&str>, new_content: Option<&str>) -> Value {
+    let path = file["path"].as_str().unwrap_or("").to_string();
+    if highlight::Lang::detect(&path).is_none() {
+        return file;
+    }
+    let oversized = file["hunks"].as_array().into_iter().flatten().any(|h| {
+        h["lines"].as_array().into_iter().flatten().any(|l| {
+            l["content"]
+                .as_str()
+                .is_some_and(|c| c.encode_utf16().count() > MAX_HIGHLIGHT_LINE_CHARS)
+        })
+    });
+    if oversized {
+        return file;
+    }
+    let hunks = file["hunks"].as_array().cloned().unwrap_or_default();
+    let mut new_tokens = lookup_from_reconstruction(&reconstruct(&hunks, false), &path);
+    let mut old_tokens = lookup_from_reconstruction(&reconstruct(&hunks, true), &path);
+    if let Some(full) = old_content.and_then(|c| lookup_full(c, &path)) {
+        old_tokens = full;
+    }
+    if let Some(full) = new_content.and_then(|c| lookup_full(c, &path)) {
+        new_tokens = full;
+    }
+    for h in file["hunks"].as_array_mut().into_iter().flatten() {
+        let mut old_n = h["oldStart"].as_u64().unwrap_or(1);
+        let mut new_n = h["newStart"].as_u64().unwrap_or(1);
+        for l in h["lines"].as_array_mut().into_iter().flatten() {
+            let tokens = match l["type"].as_str() {
+                Some("add") => {
+                    new_n += 1;
+                    new_tokens.get(&(new_n - 1))
+                }
+                Some("remove") => {
+                    old_n += 1;
+                    old_tokens.get(&(old_n - 1))
+                }
+                Some("context") => {
+                    old_n += 1;
+                    new_n += 1;
+                    new_tokens.get(&(new_n - 1))
+                }
+                _ => None,
+            };
+            if let Some(t) = tokens {
+                l["tokens"] = t.clone();
+            }
+        }
+    }
+    file
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testutil::*;
+    use super::*;
+
+    fn ctx() -> Ctx {
+        Ctx::for_home(temp_dir())
+    }
+
+    #[test]
+    fn parses_unified_diffs_like_typescript() {
+        let text = "diff --git a/src/x.rs b/src/x.rs\nindex 1..2 100644\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1,2 +1,3 @@ fn main\n fn a() {}\n-let x = 1;\n+let x = 2;\n+let y = 3;\n\\ No newline at end of file\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hi\n";
+        let files = parse_diff(text);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["path"], "src/x.rs");
+        assert_eq!(files[0]["additions"], 2);
+        assert_eq!(files[0]["deletions"], 1);
+        let hunk = &files[0]["hunks"][0];
+        assert_eq!(
+            hunk["lines"][0],
+            json!({"type":"header","content":"@@ -1,2 +1,3 @@"})
+        );
+        assert_eq!(hunk["oldCount"], 2);
+        assert_eq!(hunk["lines"].as_array().unwrap().len(), 5);
+        assert_eq!(files[1]["isNew"], true);
+        assert_eq!(files[1]["hunks"][0]["oldStart"], 0);
+        assert_eq!(files[1]["hunks"][0]["newCount"], 1);
+    }
+
+    #[test]
+    fn numstat_rename_paths() {
+        assert_eq!(normalize_numstat_path("src/{a => b}/x.rs"), "src/b/x.rs");
+        assert_eq!(normalize_numstat_path("old.rs => new.rs"), "new.rs");
+        assert_eq!(normalize_numstat_path("plain.rs"), "plain.rs");
+    }
+
+    #[tokio::test]
+    async fn uncommitted_diff_has_tracked_untracked_and_binary_files() {
+        let repo = temp_repo();
+        let cwd = repo.to_str().unwrap();
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(repo.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+        let compare = Compare::parse(&json!({"mode":"uncommitted"})).unwrap();
+        let snap = snapshot(cwd, cwd, &compare, &ctx()).await;
+        assert_eq!(snap["error"], Value::Null, "{snap}");
+        let files = snap["files"].as_array().unwrap();
+        let paths: Vec<_> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["a.txt", "blob.bin", "main.rs"]);
+        assert_eq!(files[0]["status"], "ok");
+        assert_eq!(files[0]["additions"], 2);
+        assert_eq!(files[0]["deletions"], 1);
+        assert_eq!(files[1]["status"], "binary");
+        assert_eq!(files[2]["isNew"], true);
+        let line = &files[2]["hunks"][0]["lines"][1];
+        assert_eq!(line["content"], "fn main() {}");
+        assert_eq!(line["tokens"][0], json!({"text":"fn","style":"keyword"}));
+    }
+
+    #[tokio::test]
+    async fn base_diff_shows_branch_work_only() {
+        let repo = temp_repo();
+        let cwd = repo.to_str().unwrap();
+        sh(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(repo.join("f.txt"), "f\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "f"]);
+        std::fs::write(repo.join("dirty.txt"), "not committed\n").unwrap();
+        let compare = Compare::parse(&json!({"mode":"base","baseRef":"main"})).unwrap();
+        let snap = snapshot(cwd, cwd, &compare, &ctx()).await;
+        let files = snap["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{snap}");
+        assert_eq!(files[0]["path"], "f.txt");
+    }
+
+    #[tokio::test]
+    async fn subscription_pushes_updates_and_stops_on_unsubscribe() {
+        let repo = temp_repo();
+        let cwd = repo.to_str().unwrap();
+        let subs = Subscriptions::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let msg = json!({"type":"subscribe_checkout_diff_request","subscriptionId":"s1","cwd":cwd,
+                         "compare":{"mode":"uncommitted"},"requestId":"r"});
+        assert!(claims(&msg));
+        let out = handle(&msg, &ctx(), &subs, tx.clone()).await.unwrap();
+        assert_eq!(
+            out.reply["message"]["type"],
+            "subscribe_checkout_diff_response"
+        );
+        assert_eq!(payload(&out)["files"], json!([]));
+        assert_eq!(payload(&out)["subscriptionId"], "s1");
+        assert_eq!(subs.len(), 1);
+
+        std::fs::write(repo.join("a.txt"), "edited\n").unwrap();
+        let update = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(update["message"]["type"], "checkout_diff_update");
+        assert_eq!(update["message"]["payload"]["subscriptionId"], "s1");
+        assert_eq!(update["message"]["payload"]["files"][0]["path"], "a.txt");
+
+        // Editing the same dirty file again is still seen (mtime/size in the fingerprint).
+        std::fs::write(repo.join("a.txt"), "edited twice, longer\n").unwrap();
+        let update = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            update["message"]["payload"]["files"][0]["hunks"][0]["lines"][2]["content"],
+            "edited twice, longer"
+        );
+
+        let unsub = json!({"type":"unsubscribe_checkout_diff_request","subscriptionId":"s1"});
+        assert!(claims(&unsub));
+        assert!(handle(&unsub, &ctx(), &subs, tx).await.is_none());
+        assert_eq!(subs.len(), 0);
+        std::fs::write(repo.join("a.txt"), "after unsubscribe\n").unwrap();
+        let after = tokio::time::timeout(POLL_INTERVAL * 3, rx.recv()).await;
+        assert!(
+            !matches!(after, Ok(Some(_))),
+            "no updates after unsubscribe: {after:?}"
+        );
+    }
+}

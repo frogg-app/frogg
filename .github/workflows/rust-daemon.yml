@@ -18,6 +18,8 @@ on:
     branches: [frogg-next, rust-rebuild]
     paths:
       - apps/daemon-rs/**
+      # Compiled into the daemon via #[path] (workspaces/mod.rs).
+      - apps/client/render/src/highlight/**
       - crates/**
       - packages/protocol/**
       - packages/server/**
@@ -28,6 +30,8 @@ on:
     branches-ignore: [frogg-next]
     paths:
       - apps/daemon-rs/**
+      # Compiled into the daemon via #[path] (workspaces/mod.rs).
+      - apps/client/render/src/highlight/**
       - crates/**
       - packages/protocol/**
       - packages/branding/native/**

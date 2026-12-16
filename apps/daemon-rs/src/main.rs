@@ -786,6 +786,20 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let native_tx = ((state.native_workspaces || state.files.is_some()) && client.role.is_some())
         .then_some(native_tx);
     let workspace_tx = native_tx.as_ref().filter(|_| state.native_workspaces);
+    // Unsolicited native frames (diff updates) join the same outbound queue.
+    let workspace_session = workspace_tx.map(|tx| {
+        let (push_tx, mut push_rx) = mpsc::channel::<serde_json::Value>(64);
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            while let Some(frame) = push_rx.recv().await {
+                if tx.send(NativeOut::Client(frame.to_string())).await.is_err() {
+                    break;
+                }
+            }
+        });
+        workspaces::Session::new(push_tx)
+    });
+    let workspace_native = workspace_tx.zip(workspace_session.as_ref());
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
 
     // Dial in the background, so ping and other native types are answered while the Node
@@ -902,7 +916,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_tx, files_native, &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         keep
                     }
@@ -957,7 +971,7 @@ async fn handle_text(
     socket: &mut WebSocket,
     upstream: &mut Link,
     terminals: Option<&mut terminals::Terminals>,
-    native: Option<&mpsc::Sender<NativeOut>>,
+    native: Option<(&mpsc::Sender<NativeOut>, &workspaces::Session)>,
     files_native: Option<(&mpsc::Sender<NativeOut>, &Arc<files::FilesCtx>)>,
     session: &mut session::SessionState,
 ) -> bool {
@@ -991,8 +1005,8 @@ async fn handle_text(
                 }
             }
             // Ported workspace RPCs run as tasks so git never stalls this connection.
-            if let (Some(native), Some(raw)) = (native, peeked.message) {
-                if let Some(reply) = spawn_native_workspace(raw.get(), native) {
+            if let (Some((native, ws)), Some(raw)) = (native, peeked.message) {
+                if let Some(reply) = spawn_native_workspace(raw.get(), native, ws) {
                     return reply;
                 }
             }
@@ -1031,14 +1045,19 @@ enum NativeOut {
 
 /// Claims a ported workspace RPC and answers it on `native` from a task.
 /// None when the message is not ours (or malformed), so it goes upstream.
-fn spawn_native_workspace(raw: &str, native: &mpsc::Sender<NativeOut>) -> Option<bool> {
+fn spawn_native_workspace(
+    raw: &str,
+    native: &mpsc::Sender<NativeOut>,
+    ws: &workspaces::Session,
+) -> Option<bool> {
     let message: serde_json::Value = serde_json::from_str(raw).ok()?;
     if !workspaces::claims(&message) {
         return None;
     }
     let native = native.clone();
+    let ws = ws.handle_ctx();
     tokio::spawn(async move {
-        let Some(outcome) = workspaces::handle(&message).await else {
+        let Some(outcome) = workspaces::handle(&message, ws).await else {
             return;
         };
         let _ = native

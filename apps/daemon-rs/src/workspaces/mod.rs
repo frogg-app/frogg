@@ -2,17 +2,51 @@
 //! `FROGG_RS_NATIVE_WORKSPACES`. Each submodule ports one TS area and shells out
 //! to `git`/`gh` the way the TS daemon does.
 //!
-//! Node still owns the workspace git cache, diff subscriptions it serves and
-//! `workspace_update` fan-out. After a native mutation the caller sends Node an
+//! Node still owns the workspace git cache and `workspace_update` fan-out. After a native mutation the caller sends Node an
 //! internal `checkout_refresh_request` for each touched cwd (`Outcome::refresh`),
 //! which does what `notifyGitMutation` + `scheduleDiffRefresh` do in TS.
 
 pub mod checkout;
+pub mod diff;
 pub mod forge;
 pub mod git;
 pub mod stash;
 
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+/// The Rust client's pure-Rust highlighter; it emits `@frogg/highlight`'s roles.
+#[path = "../../../client/render/src/highlight/mod.rs"]
+#[allow(dead_code)]
+mod highlight;
+
+/// Per-connection state for the native workspace handlers. Dropping it (the
+/// connection closed) stops the connection's diff subscriptions.
+pub struct Session {
+    diffs: diff::Subscriptions,
+    /// Unsolicited envelopes for this client (`checkout_diff_update`).
+    push: mpsc::Sender<Value>,
+}
+
+impl Session {
+    pub fn new(push: mpsc::Sender<Value>) -> Self {
+        Self {
+            diffs: diff::Subscriptions::default(),
+            push,
+        }
+    }
+
+    /// What a handler task needs, owned so the task can be `'static`.
+    pub fn handle_ctx(&self) -> (diff::Subscriptions, mpsc::Sender<Value>) {
+        (self.diffs.clone(), self.push.clone())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.diffs.close_all();
+    }
+}
 
 /// Prefix of the requestIds the front uses for its own upstream requests; replies
 /// carrying it are dropped instead of relayed to the client.
@@ -63,10 +97,20 @@ pub fn is_internal_reply(text: &str) -> bool {
 /// Whether this module answers the request. Malformed or unsupported requests
 /// are not claimed, so Node answers them.
 pub fn claims(message: &Value) -> bool {
-    stash::claims(message) || checkout::claims(message) || forge::claims(message)
+    stash::claims(message)
+        || checkout::claims(message)
+        || diff::claims(message)
+        || forge::claims(message)
 }
 
-pub async fn handle(message: &Value) -> Option<Outcome> {
+/// Answers a claimed message. None means no reply (unsubscribe has none).
+pub async fn handle(
+    message: &Value,
+    (diffs, push): (diff::Subscriptions, mpsc::Sender<Value>),
+) -> Option<Outcome> {
+    if diff::claims(message) {
+        return diff::handle(message, &git::Ctx::load(), &diffs, push).await;
+    }
     if stash::claims(message) {
         return stash::handle(message).await;
     }
