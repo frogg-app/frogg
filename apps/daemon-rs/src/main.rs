@@ -1372,15 +1372,28 @@ async fn handle_text(
                 if raw.get().contains("agent") {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if agents::claims(&message) {
-                            let (tx, hub, conn) = (tx.clone(), hub.clone(), conn.clone());
-                            tokio::spawn(async move {
-                                for frame in hub.handle(&message, &conn).await {
-                                    if tx.send(NativeOut::Client(frame.to_string())).await.is_err()
-                                    {
-                                        break;
+                            // Applied here, in arrival order; only waits finish later.
+                            match hub.dispatch(&message, conn) {
+                                agents::Dispatch::Now(frames) => {
+                                    for frame in frames {
+                                        let text = Message::Text(frame.to_string());
+                                        if socket.send(text).await.is_err() {
+                                            return false;
+                                        }
                                     }
                                 }
-                            });
+                                agents::Dispatch::Later(future) => {
+                                    let tx = tx.clone();
+                                    tokio::spawn(async move {
+                                        for frame in future.await {
+                                            let text = NativeOut::Client(frame.to_string());
+                                            if tx.send(text).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    });
+                                }
+                            }
                             return true;
                         }
                     }

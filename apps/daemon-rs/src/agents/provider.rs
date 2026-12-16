@@ -28,6 +28,8 @@ pub struct TurnInput {
     pub session_id: String,
     pub model: Option<String>,
     pub mode_id: Option<String>,
+    /// `config.providerOptions` (e.g. `approval_policy`).
+    pub provider_options: Option<Value>,
 }
 
 pub enum ProviderEvent {
@@ -66,6 +68,11 @@ pub trait Provider: Send + Sync {
     /// agent after a restart or resume (`streamHistory` in TS).
     fn history(&self, _session_id: &str) -> Vec<Value> {
         Vec::new()
+    }
+    /// Extra `persistence.metadata` for a conversation, merged after each turn
+    /// (`describePersistence` in TS).
+    fn persistence_metadata(&self, _session_id: &str) -> Option<Value> {
+        None
     }
     /// Runs one turn. `cancel` flips to true on interrupt; the provider must then
     /// end with `turn_canceled` promptly.

@@ -1,7 +1,11 @@
 [
+  "src/server/daemon-e2e/agent-operations.e2e.test.ts > setAgentMode > switches agent mode and persists across messages",
   "src/server/daemon-e2e/checkout-diff-subscription.e2e.test.ts > keeps the socket usable after rejecting an oversized structured diff",
   "src/server/daemon-e2e/checkout-ship.e2e.test.ts > daemon checkout ship loop > runs the full checkout ship loop via checkout RPCs",
   "src/server/daemon-e2e/git-operations.e2e.test.ts > archiving a worktree shuts down its terminals but leaves the worktree on disk",
+  "src/server/daemon-e2e/permissions-claude.e2e.test.ts > daemon E2E - permission flow: Claude > denies permission and prevents execution",
+  "src/server/daemon-e2e/permissions-codex.e2e.test.ts > permission flow: Codex > approves permission and executes command",
+  "src/server/daemon-e2e/permissions-codex.e2e.test.ts > permission flow: Codex > denies permission and prevents execution",
   "src/server/workspace-archive-record-scoped.e2e.test.ts > archiving one of two workspaces sharing a cwd spares the sibling and the directory",
   "src/server/workspace-same-cwd-isolation.e2e.test.ts > create_agent_request with workspaceId does not retitle an existing workspace",
   "src/server/workspace-same-cwd-isolation.e2e.test.ts > creating another same-cwd local workspace keeps running status on the owning workspace only"

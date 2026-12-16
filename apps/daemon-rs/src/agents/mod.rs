@@ -46,6 +46,7 @@ pub const CLAIMED: &[&str] = &[
     "resume_agent_request",
     "send_agent_message_request",
     "fetch_agents_request",
+    "fetch_agent_history_request",
     "fetch_agent_request",
     "fetch_agent_timeline_request",
     "cancel_agent_request",
@@ -58,7 +59,7 @@ pub const CLAIMED: &[&str] = &[
     "set_agent_model_request",
     "set_agent_thinking_request",
     "update_agent_request",
-    "clear_agent_attention_request",
+    "clear_agent_attention",
 ];
 
 pub fn claims(message: &Value) -> bool {
@@ -118,6 +119,12 @@ impl Conn {
 
 pub type ConnRef = Arc<Mutex<Conn>>;
 
+/// How a claimed request is answered.
+pub enum Dispatch {
+    Now(Vec<Value>),
+    Later(std::pin::Pin<Box<dyn std::future::Future<Output = Vec<Value>> + Send>>),
+}
+
 struct PendingPermission {
     request: Value,
     reply: oneshot::Sender<Value>,
@@ -153,6 +160,12 @@ impl Agent {
             .and_then(|c| c.get(key))
             .and_then(Value::as_str)
     }
+}
+
+/// Workspace and project records for placement.
+struct Registry {
+    projects: Vec<store::registry::ProjectRecord>,
+    workspaces: Vec<store::registry::WorkspaceRecord>,
 }
 
 struct State {
@@ -327,22 +340,66 @@ impl Hub {
         Value::Object(s)
     }
 
-    /// `ProjectPlacementPayload`. Rust does not own the workspace registry yet
-    /// (phase 3), so placement is by directory.
-    fn placement(agent: &Agent) -> Value {
+    /// The workspace and project registries (Node-owned until phase 3), read fresh.
+    fn registry(&self) -> Registry {
+        let layout = store::Layout::new(self.agents_dir.parent().unwrap_or(&self.agents_dir));
+        Registry {
+            projects: store::registry::load_projects(&layout.projects_file()),
+            workspaces: store::registry::load_workspaces(&layout.workspaces_file()),
+        }
+    }
+
+    /// `ProjectPlacementPayload`. An agent in a workspace takes that workspace's
+    /// project; None when the workspace or its project record is gone (Node then
+    /// leaves the agent out of directory listings). An agent with no workspace is
+    /// placed by its directory.
+    fn placement(agent: &Agent, registry: &Registry) -> Option<Value> {
         let cwd = agent.str("cwd").unwrap_or("");
+        if let Some(workspace_id) = agent.str("workspaceId") {
+            let workspace = registry
+                .workspaces
+                .iter()
+                .find(|w| w.workspace_id == workspace_id)?;
+            let project = registry
+                .projects
+                .iter()
+                .find(|p| p.project_id == workspace.project_id)?;
+            let is_git = !matches!(workspace.kind, store::registry::WorkspaceKind::Directory)
+                && matches!(project.kind, store::registry::ProjectKind::Git);
+            let checkout = if !is_git {
+                json!({ "cwd": workspace.cwd, "isGit": false, "currentBranch": null, "remoteUrl": null,
+                        "worktreeRoot": null, "isFroggOwnedWorktree": false, "mainRepoRoot": null })
+            } else if workspace.is_frogg_owned_worktree {
+                json!({ "cwd": workspace.cwd, "isGit": true, "currentBranch": workspace.branch,
+                        "remoteUrl": null,
+                        "worktreeRoot": workspace.worktree_root.clone().unwrap_or_else(|| workspace.cwd.clone()),
+                        "isFroggOwnedWorktree": true,
+                        "mainRepoRoot": workspace.main_repo_root.clone().unwrap_or_else(|| project.root_path.clone()) })
+            } else {
+                json!({ "cwd": workspace.cwd, "isGit": true, "currentBranch": workspace.branch,
+                        "remoteUrl": null,
+                        "worktreeRoot": workspace.worktree_root.clone().unwrap_or_else(|| workspace.cwd.clone()),
+                        "isFroggOwnedWorktree": false, "mainRepoRoot": workspace.main_repo_root })
+            };
+            return Some(json!({
+                "projectKey": project.project_id,
+                "projectName": project.custom_name.clone().unwrap_or_else(|| project.display_name.clone()),
+                "workspaceName": workspace.title.clone().unwrap_or_else(|| workspace.display_name.clone()),
+                "checkout": checkout,
+            }));
+        }
         let name = std::path::Path::new(cwd)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| cwd.to_string());
-        json!({
+        Some(json!({
             "projectKey": cwd,
             "projectName": name,
             "checkout": {
                 "cwd": cwd, "isGit": false, "currentBranch": null, "remoteUrl": null,
                 "worktreeRoot": null, "isFroggOwnedWorktree": false, "mainRepoRoot": null,
             },
-        })
+        }))
     }
 
     fn publish(&self, state: &mut State, agent_id: &str) {
@@ -350,7 +407,7 @@ impl Hub {
             return;
         };
         let snapshot = self.snapshot(agent);
-        let project = Self::placement(agent);
+        let project = Self::placement(agent, &self.registry()).unwrap_or(Value::Null);
         state.sync_seq += 1;
         self.emit(
             agent_id,
@@ -449,8 +506,44 @@ impl Hub {
 
     // ---- requests -----------------------------------------------------------
 
-    /// Answers one claimed request. Returns the frames for this client.
+    /// Answers one claimed request; see [`Self::dispatch`].
+    #[cfg(test)]
     pub async fn handle(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Vec<Value> {
+        match self.dispatch(message, conn) {
+            Dispatch::Now(frames) => frames,
+            Dispatch::Later(future) => future.await,
+        }
+    }
+
+    /// Applies one claimed request in arrival order, on the connection loop, so a
+    /// permission answer is in effect before the next request reads state. Only
+    /// waits (wait-for-finish) finish later.
+    pub fn dispatch(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Dispatch {
+        let frames = |frames: Vec<Value>| Dispatch::Now(frames);
+        if message.get("type").and_then(Value::as_str) == Some("wait_for_finish_request") {
+            let request_id = message
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let timeout = message.get("timeoutMs").and_then(Value::as_u64);
+            return match self.wait_register(key, &request_id) {
+                Err(reply) => frames(vec![session_frame(reply)]),
+                Ok((id, rx)) => {
+                    let hub = self.clone();
+                    Dispatch::Later(Box::pin(async move {
+                        vec![session_frame(
+                            hub.wait_complete(&id, &request_id, rx, timeout).await,
+                        )]
+                    }))
+                }
+            };
+        }
+        frames(self.handle_now(message, conn))
+    }
+
+    fn handle_now(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Vec<Value> {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         let request_id = message
             .get("requestId")
@@ -492,15 +585,17 @@ impl Hub {
                 if message.get("subscribe").is_some() {
                     conn.lock().unwrap().subscribed = true;
                 }
-                reply(self.fetch_agents(message, &request_id))
+                reply(self.fetch_agents(message, &request_id, false))
             }
+            "fetch_agent_history_request" => reply(self.fetch_agents(message, &request_id, true)),
             "fetch_agent_request" => {
                 let state = self.state.lock().unwrap();
                 let out = match Self::resolve(&state, &agent_key) {
                     Ok(id) => {
                         let agent = &state.agents[&id];
                         json!({ "requestId": request_id, "agent": self.snapshot(agent),
-                                "project": Self::placement(agent), "error": null })
+                                "project": Self::placement(agent, &self.registry()),
+                                "error": null })
                     }
                     Err(e) => json!({ "requestId": request_id, "agent": null, "error": e }),
                 };
@@ -529,10 +624,6 @@ impl Hub {
                 reply(json!({ "type": "cancel_agent_response", "payload": {
                     "requestId": request_id, "agentId": agent_id, "agent": snapshot, "error": error,
                 }}))
-            }
-            "wait_for_finish_request" => {
-                let timeout = message.get("timeoutMs").and_then(Value::as_u64);
-                reply(self.wait_for_finish(&agent_key, &request_id, timeout).await)
             }
             "delete_agent_request" => match self.delete(&agent_key) {
                 Ok(id) => reply(json!({ "type": "agent_deleted", "payload": {
@@ -619,7 +710,7 @@ impl Hub {
                     result,
                 ))
             }
-            "clear_agent_attention_request" => {
+            "clear_agent_attention" => {
                 let ids: Vec<String> = match message.get("agentId") {
                     Some(Value::Array(a)) => a
                         .iter()
@@ -630,7 +721,7 @@ impl Hub {
                 };
                 let mut agents = Vec::new();
                 for id in &ids {
-                    if let Ok(resolved) = self.mutate(id, |agent| {
+                    if let Ok(resolved) = self.mutate_with(id, false, |agent| {
                         agent
                             .record
                             .insert("requiresAttention".into(), json!(false));
@@ -666,11 +757,23 @@ impl Hub {
         key: &str,
         change: impl FnOnce(&mut Agent) -> Result<(), String>,
     ) -> Result<String, String> {
+        self.mutate_with(key, true, change)
+    }
+
+    /// As [`Self::mutate`]; `bump` false keeps `updatedAt` (attention is not activity).
+    fn mutate_with(
+        &self,
+        key: &str,
+        bump: bool,
+        change: impl FnOnce(&mut Agent) -> Result<(), String>,
+    ) -> Result<String, String> {
         let mut state = self.state.lock().unwrap();
         let id = Self::resolve(&state, key)?;
         let agent = state.agents.get_mut(&id).unwrap();
         change(agent)?;
-        agent.record.insert("updatedAt".into(), json!(now()));
+        if bump {
+            agent.record.insert("updatedAt".into(), json!(now()));
+        }
         self.persist(agent);
         self.publish(&mut state, &id);
         Ok(id)
@@ -701,9 +804,9 @@ impl Hub {
             ));
         }
         let cwd = cwd_path.to_string_lossy().into_owned();
-        let Some(provider) = self.provider(provider_id) else {
+        if self.provider(provider_id).is_none() {
             return failed(format!("Provider {provider_id} is not available"));
-        };
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let at = now();
         let mut stored_config = Map::new();
@@ -720,11 +823,6 @@ impl Hub {
         ] {
             if let Some(v) = config.get(key) {
                 stored_config.insert(key.into(), v.clone());
-            }
-        }
-        if !stored_config.contains_key("modeId") {
-            if let Some(first) = provider.modes().get(0).and_then(|m| m.get("id")).cloned() {
-                stored_config.insert("modeId".into(), first);
             }
         }
         let session_id = resume
@@ -809,13 +907,21 @@ impl Hub {
         }})
     }
 
-    fn fetch_agents(&self, message: &Value, request_id: &str) -> Value {
+    /// `fetch_agents_request`, and with `history` set `fetch_agent_history_request`
+    /// (archived included by default, optional title `search`).
+    fn fetch_agents(&self, message: &Value, request_id: &str, history: bool) -> Value {
+        let registry = self.registry();
         let state = self.state.lock().unwrap();
         let filter = message.get("filter");
         let include_archived = filter
             .and_then(|f| f.get("includeArchived"))
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(history);
+        let search = message
+            .get("search")
+            .and_then(Value::as_str)
+            .map(|q| q.trim().to_lowercase())
+            .filter(|q| !q.is_empty());
         let statuses: Option<Vec<&str>> = filter
             .and_then(|f| f.get("statuses"))
             .and_then(Value::as_array)
@@ -847,6 +953,14 @@ impl Hub {
                         == want
                 })
             })
+            .filter(|a| {
+                search.as_ref().map_or(true, |q| {
+                    a.str("title")
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(q.as_str())
+                })
+            })
             .collect();
         list.sort_by(|a, b| b.str("updatedAt").cmp(&a.str("updatedAt")));
         let limit = message
@@ -859,13 +973,22 @@ impl Hub {
         }
         let entries: Vec<Value> = list
             .iter()
-            .map(|a| json!({ "agent": self.snapshot(a), "project": Self::placement(a) }))
+            .filter_map(|a| {
+                let project = Self::placement(a, &registry)?;
+                Some(json!({ "agent": self.snapshot(a), "project": project }))
+            })
             .collect();
+        let page_info = json!({ "nextCursor": null, "prevCursor": null, "hasMore": has_more });
+        if history {
+            return json!({ "type": "fetch_agent_history_response", "payload": {
+                "requestId": request_id, "entries": entries, "pageInfo": page_info,
+            }});
+        }
         let mut payload = json!({
             "requestId": request_id,
             "subscriptionId": message.pointer("/subscribe/subscriptionId").cloned().unwrap_or(Value::Null),
             "entries": entries,
-            "pageInfo": { "nextCursor": null, "prevCursor": null, "hasMore": has_more },
+            "pageInfo": page_info,
         });
         if message.get("sync").is_some() {
             payload["sync"] = json!({
@@ -1076,6 +1199,11 @@ impl Hub {
                         .into(),
                     model: agent.config_str("model").map(str::to_owned),
                     mode_id: agent.config_str("modeId").map(str::to_owned),
+                    provider_options: agent
+                        .record
+                        .get("config")
+                        .and_then(|c| c.get("providerOptions"))
+                        .cloned(),
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
                 self.publish(&mut state, &id);
@@ -1166,6 +1294,10 @@ impl Hub {
             request: request.clone(),
             reply,
         });
+        // wait_for_finish returns `permission` while a prompt is open.
+        for waiter in agent.waiters.drain(..) {
+            let _ = waiter.send(());
+        }
         let at = now();
         agent.record.insert("requiresAttention".into(), json!(true));
         agent
@@ -1232,6 +1364,31 @@ impl Hub {
         Ok(())
     }
 
+    /// Merges what the provider reports about its conversation into the handle.
+    fn refresh_persistence(&self, agent: &mut Agent) {
+        let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
+            return;
+        };
+        let Some(persistence) = agent
+            .record
+            .get_mut("persistence")
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        let session = persistence
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if let Some(Value::Object(extra)) = provider.persistence_metadata(&session) {
+            let metadata = persistence.entry("metadata").or_insert_with(|| json!({}));
+            if let Some(metadata) = metadata.as_object_mut() {
+                metadata.extend(extra);
+            }
+        }
+    }
+
     /// Ends a turn: run state, attention, persistence, waiters.
     fn finish(&self, id: &str, _turn_id: &str, terminal: Option<Value>) {
         let mut state = self.state.lock().unwrap();
@@ -1247,6 +1404,7 @@ impl Hub {
             drop(pending.reply);
         }
         agent.cancel = None;
+        self.refresh_persistence(agent);
         agent.last_message = Some(std::mem::take(&mut agent.turn_text)).filter(|t| !t.is_empty());
         let queued = !agent.queue.is_empty();
         let at = now();
@@ -1307,42 +1465,53 @@ impl Hub {
         Ok((id, snapshot))
     }
 
-    async fn wait_for_finish(&self, key: &str, request_id: &str, timeout_ms: Option<u64>) -> Value {
-        let response =
-            |status: &str, final_: Value, error: Option<String>, last: Option<String>| {
-                json!({ "type": "wait_for_finish_response", "payload": {
-                    "requestId": request_id, "status": status, "final": final_,
-                    "error": error, "lastMessage": last,
-                }})
-            };
-        let rx = {
-            let mut state = self.state.lock().unwrap();
-            let id = match Self::resolve(&state, key) {
-                Ok(id) => id,
-                Err(e) => return response("error", Value::Null, Some(e), None),
-            };
-            let agent = state.agents.get_mut(&id).unwrap();
-            let (tx, rx) = oneshot::channel();
-            if agent.status == "running" && agent.permissions.is_empty() {
-                agent.waiters.push(tx);
-            } else {
-                let _ = tx.send(());
-            }
-            (id, rx)
-        };
-        let (id, rx) = rx;
+    fn wait_response(
+        request_id: &str,
+        status: &str,
+        final_: Value,
+        error: Option<String>,
+        last: Option<String>,
+    ) -> Value {
+        json!({ "type": "wait_for_finish_response", "payload": {
+            "requestId": request_id, "status": status, "final": final_,
+            "error": error, "lastMessage": last,
+        }})
+    }
+
+    /// Registers a wait in order with the other requests; resolved at once when
+    /// the agent is not running or is waiting on a permission.
+    fn wait_register(
+        &self,
+        key: &str,
+        request_id: &str,
+    ) -> Result<(String, oneshot::Receiver<()>), Value> {
+        let mut state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key)
+            .map_err(|e| Self::wait_response(request_id, "error", Value::Null, Some(e), None))?;
+        let agent = state.agents.get_mut(&id).unwrap();
+        let (tx, rx) = oneshot::channel();
+        if agent.status == "running" && agent.permissions.is_empty() {
+            agent.waiters.push(tx);
+        } else {
+            let _ = tx.send(());
+        }
+        Ok((id, rx))
+    }
+
+    async fn wait_complete(
+        &self,
+        id: &str,
+        request_id: &str,
+        rx: oneshot::Receiver<()>,
+        timeout_ms: Option<u64>,
+    ) -> Value {
         let wait = Duration::from_millis(timeout_ms.unwrap_or(600_000));
         let timed_out = tokio::time::timeout(wait, rx).await.is_err();
         let state = self.state.lock().unwrap();
-        let Some(agent) = state.agents.get(&id) else {
-            return response(
-                "error",
-                Value::Null,
-                Some(format!("Agent {id} not found")),
-                None,
-            );
+        let Some(agent) = state.agents.get(id) else {
+            let error = Some(format!("Agent {id} not found"));
+            return Self::wait_response(request_id, "error", Value::Null, error, None);
         };
-        let snapshot = self.snapshot(agent);
         let status = if timed_out {
             "timeout"
         } else if !agent.permissions.is_empty() {
@@ -1352,7 +1521,8 @@ impl Hub {
         } else {
             "idle"
         };
-        response(status, snapshot, None, agent.last_message.clone())
+        let last = agent.last_message.clone();
+        Self::wait_response(request_id, status, self.snapshot(agent), None, last)
     }
 
     fn delete(&self, key: &str) -> Result<String, String> {

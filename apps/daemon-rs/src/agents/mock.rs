@@ -10,7 +10,11 @@
 //! Prompt hooks:
 //! - "emit a turn failure": the turn fails.
 //! - "request permission": asks a tool permission and reports the answer.
-//! - "wait for interrupt" / "slow": streams nothing until canceled (30 s cap).
+//! - "wait for interrupt": streams nothing until canceled (30 s cap).
+//! - "sleep N" (`mock` only): a shell tool call of up to a second.
+//!
+//! Under the fake ids, tool calls, permission prompts per mode and file side
+//! effects follow the TS fake's tool table.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -139,9 +143,291 @@ fn sleep_secs(lower: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// A tool call the prompt asks for (`buildToolCallForPrompt` in the TS fake).
+#[derive(Debug, Clone)]
+struct Tool {
+    name: &'static str,
+    input: Value,
+    output: Option<Value>,
+}
+
+fn tool(name: &'static str, command_or_path: (&str, &str), output: Option<Value>) -> Tool {
+    Tool {
+        name,
+        input: json!({ command_or_path.0: command_or_path.1 }),
+        output,
+    }
+}
+
+/// `create a file named "x" with the content "y"` (double or single quotes).
+fn create_file_match(prompt: &str) -> Option<(String, String)> {
+    let lower = prompt.to_lowercase();
+    let at = lower.find("create a file named")?;
+    let rest = prompt[at + "create a file named".len()..].trim_start();
+    let name = rest.strip_prefix('"')?;
+    let close = name.find('"')?;
+    let file = name[..close].to_string();
+    let after = name[close + 1..].trim_start();
+    let after_lower = after.to_lowercase();
+    let content = after_lower
+        .starts_with("with the content")
+        .then(|| after["with the content".len()..].trim_start())?;
+    let quote = content.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let body = &content[1..];
+    let end = body.find(quote)?;
+    Some((file, body[..end].to_string()))
+}
+
+fn build_tool(provider: &str, prompt: &str) -> Option<Tool> {
+    let text = prompt.to_lowercase();
+    if let Some((file, content)) = create_file_match(prompt) {
+        let command = format!("printf \"%s\" \"{content}\" > {file}");
+        let name = if provider == "codex" { "shell" } else { "Bash" };
+        return Some(tool(
+            name,
+            ("command", &command),
+            Some(json!({ "ok": true })),
+        ));
+    }
+    match provider {
+        "claude" => {
+            if text.contains("read") && text.contains("/etc/hosts") {
+                return Some(tool("Read", ("path", "/etc/hosts"), None));
+            }
+            for file in ["permission.txt", "mcp-smoke.txt"] {
+                if text.contains(&format!("rm -f {file}")) {
+                    let cmd = format!("rm -f {file}");
+                    return Some(tool("Bash", ("command", &cmd), Some(json!({ "ok": true }))));
+                }
+            }
+            if text.contains("echo hello") {
+                return Some(tool(
+                    "Bash",
+                    ("command", "echo hello"),
+                    Some(json!({ "stdout": "hello\n" })),
+                ));
+            }
+            if text.contains("edit") && text.contains(".txt") {
+                return Some(tool(
+                    "Edit",
+                    ("file", "test.txt"),
+                    Some(json!({ "applied": true })),
+                ));
+            }
+            None
+        }
+        "codex" => {
+            if text.contains("echo hello") {
+                return Some(tool(
+                    "shell",
+                    ("command", "echo hello"),
+                    Some(json!({ "stdout": "hello\n" })),
+                ));
+            }
+            if text.contains("read") && text.contains("/etc/hosts") {
+                return Some(tool("read_file", ("path", "/etc/hosts"), None));
+            }
+            if text.contains("read") && text.contains("tool-create.txt") {
+                return Some(tool("read_file", ("path", "tool-create.txt"), None));
+            }
+            if text.contains("edit") && text.contains(".txt") {
+                let output = if text.contains("tool-create.txt") {
+                    json!({ "applied": true, "file": "tool-create.txt" })
+                } else {
+                    json!({ "applied": true })
+                };
+                return Some(Tool {
+                    name: "apply_patch",
+                    input: json!({ "patch": "*** Begin Patch\n*** End Patch\n" }),
+                    output: Some(output),
+                });
+            }
+            if let Some(file) = printf_ok_target(&text) {
+                let cmd = format!("printf \"ok\" > {file}");
+                return Some(tool(
+                    "shell",
+                    ("command", &cmd),
+                    Some(json!({ "ok": true })),
+                ));
+            }
+            if text.contains("sleep") {
+                return Some(tool("shell", ("command", "sleep 30"), None));
+            }
+            None
+        }
+        "opencode" if text.contains("reason") => Some(tool(
+            "shell",
+            ("command", "echo reasoning"),
+            Some(json!({ "stdout": "reasoning\n" })),
+        )),
+        _ => None,
+    }
+}
+
+/// `printf "ok" > file` or `printf ok > file`.
+fn printf_ok_target(text: &str) -> Option<String> {
+    let at = text.find("printf")?;
+    let rest = text[at + 6..].trim_start();
+    let rest = rest
+        .strip_prefix("\"ok\"")
+        .or_else(|| rest.strip_prefix("ok"))?
+        .trim_start();
+    let rest = rest.strip_prefix('>')?.trim_start();
+    let file: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '`')
+        .collect();
+    (!file.is_empty()).then_some(file)
+}
+
+fn is_external_tool(name: &str) -> bool {
+    name.starts_with("mcp__") || name.contains("__")
+}
+
+/// `needsPermissionForTool` / `isAskMode` from the TS fake.
+fn needs_permission(mode: &str, policy: &str, tool: &Tool) -> bool {
+    let mode = mode.to_lowercase();
+    let policy = policy.to_lowercase();
+    if policy == "never" || mode.contains("bypass") || mode.contains("full") {
+        return false;
+    }
+    if is_external_tool(tool.name) {
+        return true;
+    }
+    if mode.contains("auto") {
+        return match tool.name {
+            "Edit" | "apply_patch" => true,
+            "Bash" | "shell" => {
+                let cmd = tool
+                    .input
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                cmd.contains('>')
+                    || cmd.contains("rm ")
+                    || cmd.contains("mv ")
+                    || cmd.contains("cp ")
+            }
+            _ => false,
+        };
+    }
+    if mode.is_empty() && policy.is_empty() {
+        return true;
+    }
+    ["read-only", "default", "plan", "ask"]
+        .iter()
+        .any(|m| mode.contains(m))
+        || policy == "on-request"
+}
+
+fn resolve(cwd: &str, file: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(file);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new(cwd).join(file)
+    }
+}
+
+/// File effects of a completed tool (`applyToolSideEffects`); sleeps are handled by the turn.
+fn apply_side_effects(tool: &Tool, prompt: &str, cwd: &str) {
+    let lower = prompt.to_lowercase();
+    match tool.name {
+        "Bash" | "shell" => {
+            if let Some((file, content)) = create_file_match(prompt) {
+                let _ = std::fs::write(resolve(cwd, &file), content);
+                return;
+            }
+            let cmd = tool
+                .input
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some(file) = cmd.strip_prefix("rm -f ") {
+                let _ = std::fs::remove_file(resolve(cwd, file.trim()));
+            } else if let Some(file) = printf_ok_target(&cmd.to_lowercase()) {
+                let _ = std::fs::write(resolve(cwd, &file), "ok");
+            }
+        }
+        "Edit" | "apply_patch" => {
+            let file = lower
+                .find("edit the file ")
+                .map(|at| {
+                    prompt[at + "edit the file ".len()..]
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .filter(|f| !f.is_empty())
+                .or_else(|| {
+                    lower
+                        .contains("tool-create.txt")
+                        .then(|| "tool-create.txt".into())
+                });
+            if let Some(file) = file {
+                let path = resolve(cwd, &file);
+                if let Ok(before) = std::fs::read_to_string(&path) {
+                    let mut after = before.replace("hello", "goodbye");
+                    if lower.contains("alpha") && lower.contains("beta") {
+                        after = after.replace("alpha", "beta");
+                    }
+                    let _ = std::fs::write(path, after);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn tool_output(tool: &Tool, cwd: &str) -> Value {
+    if let Some(output) = &tool.output {
+        return output.clone();
+    }
+    if matches!(tool.name, "Read" | "read_file") {
+        let path = tool
+            .input
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("/etc/hosts");
+        let content = std::fs::read_to_string(resolve(cwd, path)).unwrap_or_default();
+        return json!({ "path": path, "content": content });
+    }
+    json!({ "ok": true })
+}
+
 impl Provider for MockProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+
+    fn capabilities(&self) -> Value {
+        json!({
+            "supportsStreaming": true,
+            "supportsSessionPersistence": true,
+            "supportsDynamicModes": true,
+            "supportsMcpServers": false,
+            "supportsReasoningStream": true,
+            "supportsToolInvocations": true,
+            "supportsRewindConversation": false,
+            "supportsRewindFiles": false,
+            "supportsRewindBoth": false,
+        })
+    }
+
+    fn modes(&self) -> Value {
+        json!([
+            { "id": "bypassPermissions", "label": "Bypass", "description": "No permissions" },
+            { "id": "default", "label": "Default", "description": "Ask for permissions" },
+            { "id": "full-access", "label": "Full access", "description": "No prompts" },
+            { "id": "auto", "label": "Auto", "description": "Ask/allow based on policy" },
+            { "id": "always-ask", "label": "Always Ask", "description": "Always prompt" },
+        ])
+    }
+
+    fn persistence_metadata(&self, session_id: &str) -> Option<Value> {
+        let marker = self.markers.lock().unwrap().get(session_id).cloned()?;
+        Some(json!({ "marker": marker }))
     }
 
     fn history(&self, session_id: &str) -> Vec<Value> {
@@ -152,13 +438,6 @@ impl Provider for MockProvider {
             .collect()
     }
 
-    fn modes(&self) -> Value {
-        json!([
-            { "id": "default", "label": "Default" },
-            { "id": "plan", "label": "Plan" },
-        ])
-    }
-
     fn run_turn(
         &self,
         input: TurnInput,
@@ -167,6 +446,7 @@ impl Provider for MockProvider {
     ) -> BoxFut {
         let provider = self.id.clone();
         let markers = self.markers.clone();
+        let history = self.history(&input.session_id);
         Box::pin(async move {
             let session = input.session_id.clone();
             let history_provider = provider.clone();
@@ -182,11 +462,23 @@ impl Provider for MockProvider {
             let canceled = |reason: &str| json!({ "type": "turn_canceled", "provider": provider, "reason": reason });
             let prompt = input.prompt.clone();
             let lower = prompt.to_lowercase();
-            if let Some(marker) = remembered_marker(&prompt) {
-                markers
-                    .lock()
-                    .unwrap()
-                    .insert(input.session_id.clone(), marker);
+            {
+                // Memory survives restarts through the session history.
+                let mut markers = markers.lock().unwrap();
+                if !markers.contains_key(&input.session_id) {
+                    let earlier = history.iter().filter_map(|item| {
+                        (item.get("type").and_then(Value::as_str) == Some("user_message"))
+                            .then(|| item.get("text").and_then(Value::as_str))
+                            .flatten()
+                            .and_then(remembered_marker)
+                    });
+                    if let Some(marker) = earlier.last() {
+                        markers.insert(input.session_id.clone(), marker);
+                    }
+                }
+                if let Some(marker) = remembered_marker(&prompt) {
+                    markers.insert(input.session_id.clone(), marker);
+                }
             }
             record_history(
                 &provider,
@@ -201,7 +493,7 @@ impl Provider for MockProvider {
                 return;
             }
 
-            if lower.contains("wait for interrupt") || lower.contains("slow") {
+            if lower.contains("wait for interrupt") {
                 let wait = tokio::time::sleep(Duration::from_secs(30));
                 tokio::pin!(wait);
                 tokio::select! {
@@ -213,65 +505,103 @@ impl Provider for MockProvider {
                 }
             }
 
-            if let Some(secs) = sleep_secs(&lower) {
-                let call_id = format!("mock-call-{}", uuid::Uuid::new_v4());
-                let command = format!("sleep {secs}");
-                let tool = |status: &str| {
+            // `mock` keeps the generic hooks; the fakes follow the TS tool table.
+            let tool = if provider == "mock" {
+                if lower.contains("request permission") {
+                    Some(tool(
+                        "Bash",
+                        ("command", "echo mock"),
+                        Some(json!({ "stdout": "mock\n" })),
+                    ))
+                } else {
+                    sleep_secs(&lower)
+                        .map(|secs| tool("shell", ("command", &format!("sleep {secs}")), None))
+                }
+            } else {
+                build_tool(&provider, &prompt)
+            };
+            if let Some(tool) = tool {
+                let call_id = uuid::Uuid::new_v4().to_string();
+                let item = |status: &str, output: Value| {
                     json!({ "type": "timeline", "provider": provider, "item": {
-                        "type": "tool_call", "callId": call_id, "name": "shell", "status": status,
-                        "detail": { "type": "unknown", "input": { "command": command },
-                                    "output": if status == "running" { Value::Null } else { json!({ "ok": true }) } },
+                        "type": "tool_call", "name": tool.name, "callId": call_id, "status": status,
+                        "detail": { "type": "unknown", "input": tool.input, "output": output },
                         "error": null,
                     }})
                 };
-                send(tool("running")).await;
-                let wait = tokio::time::sleep(Duration::from_millis(secs.min(1) * 1000));
-                tokio::pin!(wait);
-                tokio::select! {
-                    _ = &mut wait => {}
-                    _ = until_canceled(&mut cancel) => {
-                        send(canceled("interrupted")).await;
+                send(item("running", Value::Null)).await;
+                let mode = input.mode_id.clone().unwrap_or_default();
+                let policy = input
+                    .provider_options
+                    .as_ref()
+                    .and_then(|o| o.get("approval_policy"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let asks = if provider == "mock" {
+                    lower.contains("request permission")
+                } else {
+                    needs_permission(&mode, &policy, &tool)
+                };
+                if asks {
+                    let (tx, rx) = oneshot::channel();
+                    let request = json!({
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "provider": provider,
+                        "name": tool.name,
+                        "kind": "tool",
+                        "title": "Permission required",
+                        "description": "Test permission request",
+                        "input": tool.input,
+                    });
+                    if out
+                        .send(ProviderEvent::Permission { request, reply: tx })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let answer = tokio::select! {
+                        answer = rx => answer.ok(),
+                        _ = until_canceled(&mut cancel) => None,
+                    };
+                    let answer =
+                        answer.unwrap_or_else(|| json!({ "behavior": "deny", "interrupt": true }));
+                    if answer.get("behavior").and_then(Value::as_str) != Some("allow") {
+                        if answer.get("interrupt").and_then(Value::as_bool) == Some(true) {
+                            send(canceled("permission denied")).await;
+                        } else {
+                            send(json!({ "type": "turn_completed", "provider": provider,
+                                         "usage": { "inputTokens": 1, "outputTokens": 0 } }))
+                            .await;
+                        }
                         return;
                     }
                 }
-                send(tool("completed")).await;
-            }
-
-            if lower.contains("request permission") {
-                let call_id = format!("mock-call-{}", uuid::Uuid::new_v4());
-                let (tx, rx) = oneshot::channel();
-                let request = json!({
-                    "id": format!("perm-{}", uuid::Uuid::new_v4()),
-                    "provider": provider,
-                    "name": "Bash",
-                    "kind": "tool",
-                    "title": "Run echo mock",
-                    "input": { "command": "echo mock" },
-                });
-                if out
-                    .send(ProviderEvent::Permission { request, reply: tx })
-                    .await
-                    .is_err()
-                {
-                    return;
+                let cmd = tool
+                    .input
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if cmd.contains("sleep") {
+                    let secs = sleep_secs(cmd).unwrap_or(1);
+                    let ms = if provider == "mock" {
+                        secs.min(1) * 1000
+                    } else {
+                        250
+                    };
+                    let wait = tokio::time::sleep(Duration::from_millis(ms));
+                    tokio::pin!(wait);
+                    tokio::select! {
+                        _ = &mut wait => {}
+                        _ = until_canceled(&mut cancel) => {
+                            send(canceled("interrupted")).await;
+                            return;
+                        }
+                    }
                 }
-                let answer = tokio::select! {
-                    answer = rx => answer.ok(),
-                    _ = until_canceled(&mut cancel) => None,
-                };
-                let Some(answer) = answer else {
-                    send(canceled("interrupted")).await;
-                    return;
-                };
-                let allowed = answer.get("behavior").and_then(Value::as_str) == Some("allow");
-                send(json!({ "type": "timeline", "provider": provider, "item": {
-                    "type": "tool_call", "callId": call_id, "name": "Bash",
-                    "status": if allowed { "completed" } else { "failed" },
-                    "detail": { "type": "shell", "command": "echo mock",
-                                "output": if allowed { "mock\n" } else { "" } },
-                    "error": if allowed { Value::Null } else { json!({ "message": "Permission denied" }) },
-                } }))
-                .await;
+                apply_side_effects(&tool, &prompt, &input.cwd);
+                send(item("completed", tool_output(&tool, &input.cwd))).await;
             }
 
             let marker = markers.lock().unwrap().get(&input.session_id).cloned();
@@ -315,5 +645,17 @@ mod tests {
             Some("abc")
         );
         assert_eq!(split_chars("héllo world", 2), ("h", "éllo world"));
+        assert_eq!(
+            create_file_match("Create a file named \"a.txt\" with the content 'hi'"),
+            Some(("a.txt".into(), "hi".into()))
+        );
+        assert_eq!(
+            printf_ok_target("run printf \"ok\" > out.txt now").as_deref(),
+            Some("out.txt")
+        );
+        let shell = tool("shell", ("command", "sleep 30"), None);
+        assert!(!needs_permission("auto", "", &shell));
+        assert!(needs_permission("", "", &shell));
+        assert!(!needs_permission("full-access", "", &shell));
     }
 }

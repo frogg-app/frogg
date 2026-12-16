@@ -93,6 +93,16 @@ export const NATIVE_FLAGS = ["terminals", "workspaces", "agents"];
  * reference. (worktree-core.posix is an in-process unit test; it rides along as a Node check.)
  */
 export const FLAG_SUITES = {
+  agents: [
+    "src/server/daemon-e2e/agent-operations.e2e.test.ts",
+    "src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts",
+    "src/server/daemon-e2e/agent-refresh-rehydrates-timeline.e2e.test.ts",
+    "src/server/daemon-e2e/daemon-restart-resume.e2e.test.ts",
+    "src/server/daemon-e2e/mode-switch-propagation.e2e.test.ts",
+    "src/server/daemon-e2e/orchestration.e2e.test.ts",
+    "src/server/daemon-e2e/permissions-claude.e2e.test.ts",
+    "src/server/daemon-e2e/permissions-codex.e2e.test.ts",
+  ],
   workspaces: [
     "src/server/daemon-e2e/git-operations.e2e.test.ts",
     "src/server/daemon-e2e/checkout-diff-subscription.e2e.test.ts",
@@ -126,6 +136,17 @@ export const IN_PROCESS_ONLY = {
     "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect catches up committed rows without replaying a provisional seed",
     "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect with no new committed rows resumes from future live provisional updates only",
     "src/server/daemon-e2e/wait-for-idle.e2e.test.ts > waitForFinish resolves first idle edge even if a new run starts immediately after",
+  ],
+};
+
+/**
+ * Tests that need a provider not yet native under the flag (real provider code, e.g. Claude's
+ * on-disk session reader). Not judged in that mode until the provider lands; drop entries as
+ * they port.
+ */
+export const PENDING_PORT = {
+  agents: [
+    "src/server/daemon-e2e/agent-refresh-rehydrates-timeline.e2e.test.ts > daemon E2E - refresh rehydrates timeline from on-disk session > refresh picks up entries appended externally and advances the epoch",
   ],
 };
 
@@ -237,7 +258,8 @@ function main() {
       : [];
     const reference =
       mode !== "node" && nodeMap ? { kind: "run", map: nodeMap } : { kind: "known", names: known };
-    const skip = new Set(IN_PROCESS_ONLY[mode.split(":")[1]] ?? []);
+    const flagName = mode.split(":")[1];
+    const skip = new Set([...(IN_PROCESS_ONLY[flagName] ?? []), ...(PENDING_PORT[flagName] ?? [])]);
     for (const name of skip) map.delete(name);
     const bad =
       map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);
