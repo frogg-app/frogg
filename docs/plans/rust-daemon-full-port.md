@@ -201,7 +201,7 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     (`FROGG_WORKTREE_PATH`/`PORT`, source checkout, branch) from `<gitdir>/frogg/worktree.json`
     (`workspaces/runtime_env.rs`), Node's `registerCwdEnv`.
   - Native too: projects (`workspaces/projects.rs`: `open_project_request`, `project.add`,
-    `project.rename`, `project.remove`, and `project.list` without `sync`, with
+    `project.rename`, `project.remove`, and `project.list`, with
     `findOrCreateProjectForDirectory`/`findOrCreateWorkspaceForDirectory` ported); archive
     (`workspaces/archive.rs`, `archive_disk.rs`, `archive_bundle.rs`:
     `frogg_worktree_archive_request`, `archive_workspace_request`, a native agent's
@@ -212,6 +212,13 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     changes, polled every two seconds instead of `fs.watch`). Node's reconciliation only
     forwards project updates (`startObserving`) and drops a workspace's script runtime when a
     reload shows it archived.
+  - Project descriptors are built in the front (`icons.rs`: the icon search and revision of
+    `project-icon.ts`/`readProjectIconSnapshot`). `project.list` with `sync` answers from the
+    front's project sequence (`project_sync.rs`), which also stamps every `project.update`
+    Node publishes on its way to a client that synced. The archive policy (`archive_policy.rs`:
+    the one-time ghost migration, auto-shelve ten minutes after start and every six hours)
+    runs in the front; Node skips it under the flag. Unarchiving through `open_project`
+    re-reads the PR's merge state (native `checkout_pr_status`).
   - Node runtime state these use is reached over `/internal/front/workspace-runtime`
     (`Session.answerFrontWorkspaceRuntime`): descriptors (built in the requester's session),
     the "archiving" marker on every session, setup stop, Node terminals, Node-owned agents
@@ -251,10 +258,14 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   - The `worktree.terminals` bootstrap and setup timeline items of Node agents
     (`runAsyncWorktreeBootstrap`, phase 4); native agents use the workspace setup path, as
     Node's front provisioning did.
-  - `project.list` with `sync` (per-session directory sync
-    state that sequences `project.update`). The archive policy timers (auto-shelve, the
-    one-time ghost migration). Differences: unarchiving an auto-archived workspace through
-    `open_project` keeps its recorded change-request URL (Node re-reads the PR's merge state).
+  - Workspace descriptors (`describe` op). Each is an overlay of Node-only live state: agent
+    status, `statusEnteredAt` and `activityAt` from the agent manager (Node owns agents unless
+    `FROGG_RS_NATIVE_AGENTS`), the per-session "archiving" marker, script runtime payloads,
+    and the git/forge runtime from `workspaceGitService`'s polled snapshot cache (PR state,
+    ahead/behind, the forge probe). The front has readers for the git facts but not that
+    cache's polling and PR lookups, and `fetch_workspaces`/`workspace_update` (with their own
+    directory sync) are Node's, so a front-built descriptor would disagree with the ones Node
+    pushes. It moves with `fetch_workspaces` once agents and scripts are native.
   - Commits and PRs without a message/title when `FROGG_RS_NATIVE_AGENTS` is off. With it
     on, `workspaces/git_metadata.rs` writes the text through the native agent manager
     (`agents/structured.rs`: `agents.metadataGeneration.providers`, then the cheap default
