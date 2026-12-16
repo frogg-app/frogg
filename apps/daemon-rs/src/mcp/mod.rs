@@ -9,7 +9,9 @@
 //! each tool are native; the caller identity always comes from the credential, never the
 //! URL.
 
+mod activity;
 mod catalog;
+mod todo;
 mod tools;
 
 pub use tools::Services;

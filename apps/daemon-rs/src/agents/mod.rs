@@ -16,7 +16,7 @@
 
 pub mod acp;
 pub mod codex;
-mod mcp_support;
+pub mod mcp_support;
 pub mod mock;
 pub mod opencode;
 pub mod pi;

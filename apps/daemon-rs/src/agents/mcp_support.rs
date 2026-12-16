@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{ConnRef, Dispatch, Hub};
+use super::{expand_home, ConnRef, Dispatch, Hub};
 
 /// `PARENT_AGENT_ID_LABEL` (`@frogg/protocol/agent-labels`).
 pub const PARENT_AGENT_ID_LABEL: &str = "frogg.parent-agent-id";
@@ -72,6 +72,10 @@ pub fn finish_notification_body(
     sections.join("\n\n")
 }
 
+fn worktree_free(message: &Value) -> bool {
+    message.get("worktree").is_none_or(Value::is_null)
+}
+
 impl Hub {
     /// Answers one client request the way a connection would.
     pub async fn request(self: &Arc<Self>, request: Value) -> Option<Value> {
@@ -97,6 +101,17 @@ impl Hub {
         state.agents.values().map(|a| self.snapshot(a)).collect()
     }
 
+    /// The daemon home the hub was loaded from (FROGG_HOME).
+    pub fn home(&self) -> &std::path::Path {
+        &self.home
+    }
+
+    /// `isAgentRunning` (bootstrap.ts): the hub holds the agent and it is not closed.
+    pub fn agent_running(&self, id: &str) -> bool {
+        self.agent_snapshot(id)
+            .is_some_and(|s| s.get("status").and_then(Value::as_str) != Some("closed"))
+    }
+
     pub fn has_provider(&self, id: &str) -> bool {
         self.provider(id).is_some()
     }
@@ -117,22 +132,24 @@ impl Hub {
             .cloned()
     }
 
-    /// `create_agent_request` for the agent MCP: with the worker connected the
-    /// workspace side (worktree, caller workspace, parent label) is Node's, as for a
-    /// client; without it the agent is made in the given place.
+    /// `create_agent_request` for the agent MCP. The caller has set labels (parent
+    /// label included) and the place: `worktree` (session form) to branch from
+    /// `config.cwd`, an existing `workspaceId`, or else a directory workspace for
+    /// `config.cwd`; `_mcpCwd` overrides the cwd inside an existing workspace. With
+    /// the worker connected Node makes or resolves the workspace (`mcp-host` ops); no
+    /// client session is needed, unlike `create_in_workspace`.
     pub async fn create_for_mcp(self: &Arc<Self>, message: Value) -> Value {
-        if self.node.get().is_some() {
-            return self.create_in_workspace(message, String::new()).await;
-        }
         let request_id = message
             .get("requestId")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let failed = |error: String| {
+            json!({ "type": "status", "payload": {
+                "status": "agent_create_failed", "requestId": request_id, "error": error,
+            }})
+        };
         let mut message = message;
-        if let Some(cwd) = message.get("_mcpCwd").cloned() {
-            message["config"]["cwd"] = cwd;
-        }
         if let Some(caller) = message.get("callerAgentId").and_then(Value::as_str) {
             let mut labels = message
                 .get("labels")
@@ -141,6 +158,58 @@ impl Hub {
                 .unwrap_or_else(|| json!({}));
             labels[PARENT_AGENT_ID_LABEL] = json!(caller);
             message["labels"] = labels;
+        }
+        let provider = message
+            .pointer("/config/provider")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if self.provider(provider).is_none() {
+            return failed(format!("Provider {provider} is not available"));
+        }
+        let cwd = message
+            .pointer("/config/cwd")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if self.node.get().is_some() {
+            let worktree = message.get("worktree").filter(|w| w.is_object()).cloned();
+            let body = match (
+                &worktree,
+                message.get("workspaceId").and_then(Value::as_str),
+            ) {
+                (Some(target), _) => json!({
+                    "op": "create-worktree", "cwd": cwd, "target": target,
+                    "prompt": message.get("initialPrompt"),
+                }),
+                (None, Some(id)) => json!({ "op": "workspace", "workspaceId": id }),
+                (None, None) => {
+                    if !expand_home(&cwd).is_dir() {
+                        return failed(format!(
+                            "Working directory does not exist or is not a directory: {cwd}"
+                        ));
+                    }
+                    json!({ "op": "ensure-workspace", "cwd": cwd })
+                }
+            };
+            let reply = match self.node_post("/internal/front/mcp-host", &body).await {
+                Some((200, reply)) => reply,
+                _ => return failed("The workspace service is unavailable".into()),
+            };
+            if let Some(error) = reply.get("error").and_then(Value::as_str) {
+                return failed(error.to_string());
+            }
+            let Some(id) = reply.get("workspaceId").and_then(Value::as_str) else {
+                return failed("The workspace service is unavailable".into());
+            };
+            message["workspaceId"] = json!(id);
+            if let Some(dir) = reply.get("cwd").filter(|c| c.is_string()) {
+                message["config"]["cwd"] = dir.clone();
+            }
+        }
+        if worktree_free(&message) {
+            if let Some(cwd) = message.get("_mcpCwd").cloned() {
+                message["config"]["cwd"] = cwd;
+            }
         }
         self.create(&message, &request_id, None)
     }
@@ -254,6 +323,12 @@ impl Hub {
             None | Some("closed") => return,
             Some("error") => {
                 hub.send_finish_notice(&child, &caller, "errored", None, require_parent);
+                return;
+            }
+            // Callers arm this right after the prompt began its turn, so an idle agent
+            // has already finished it (fast providers).
+            Some("idle") => {
+                hub.send_finish_notice(&child, &caller, "finished", None, require_parent);
                 return;
             }
             _ => {}

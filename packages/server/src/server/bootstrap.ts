@@ -317,7 +317,12 @@ import type {
   MutableCleanCutConfig,
   MutableStorageAlertsConfig,
 } from "@frogg/protocol/messages";
-import { DEFAULT_STORAGE_ALERTS, SessionInboundMessageSchema } from "@frogg/protocol/messages";
+import {
+  CreateAgentWorktreeTargetSchema,
+  DEFAULT_STORAGE_ALERTS,
+  SessionInboundMessageSchema,
+  type CreateAgentWorktreeTarget,
+} from "@frogg/protocol/messages";
 import { toWorktreeWireError } from "./worktree-errors.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
@@ -2735,18 +2740,102 @@ export async function createFroggDaemon(
     };
     // What native tool bodies still need from Node: a Node-owned caller agent's
     // placement, and a directory workspace minted for a cwd (`ensureWorkspaceForCreate`).
+    const createFrontMcpWorktree = async (
+      cwd: string,
+      target: CreateAgentWorktreeTarget,
+      prompt: string,
+    ) => {
+      const create = createAgentCommandDependencies.createFroggWorktree;
+      if (!create) throw new Error("Worktree service is not configured");
+      const base = {
+        cwd,
+        firstAgentContext: prompt ? { prompt } : {},
+        runSetup: false,
+        froggHome: config.froggHome,
+        worktreesRoot: config.worktreesRoot,
+      } as const;
+      switch (target.mode) {
+        case "branch-off":
+          return create(
+            {
+              ...base,
+              worktreeSlug: target.newBranch,
+              action: "branch-off",
+              ...(target.base ? { refName: target.base } : {}),
+            },
+            target.base ? { resolveDefaultBranch: async () => target.base! } : undefined,
+          );
+        case "checkout-branch":
+          return create({ ...base, action: "checkout", refName: target.branch });
+        case "checkout-pr":
+          return create({ ...base, action: "checkout", githubPrNumber: target.prNumber });
+      }
+    };
     frontMcpHost = (req, res) => {
       const body = req.body as {
         op?: unknown;
         callerAgentId?: unknown;
         cwd?: unknown;
+        workspaceId?: unknown;
+        target?: unknown;
+        prompt?: unknown;
       };
       void (async () => {
+        // Native create_agent (FROGG_RS_NATIVE_AGENTS): the workspace an agent goes in.
+        if (body.op === "workspace" && typeof body.workspaceId === "string") {
+          const workspace = (await listActiveWorkspacesExternal()).find(
+            (candidate) => candidate.workspaceId === body.workspaceId,
+          );
+          res.json(
+            workspace
+              ? { workspaceId: workspace.workspaceId, cwd: workspace.cwd }
+              : { error: `Workspace ${body.workspaceId} not found` },
+          );
+          return;
+        }
+        if (body.op === "create-worktree" && typeof body.cwd === "string") {
+          const target = CreateAgentWorktreeTargetSchema.safeParse(body.target);
+          if (!target.success) {
+            res.status(400).json({ error: "Invalid worktree target" });
+            return;
+          }
+          try {
+            const created = await createFrontMcpWorktree(
+              body.cwd,
+              target.data,
+              typeof body.prompt === "string" ? body.prompt : "",
+            );
+            res.json({
+              workspaceId: created.workspace.workspaceId,
+              cwd: created.workspace.cwd,
+            });
+          } catch (error) {
+            res.json({ error: error instanceof Error ? error.message : String(error) });
+          }
+          return;
+        }
         if (body.op === "caller" && typeof body.callerAgentId === "string") {
           const agent = agentManager.getAgent(body.callerAgentId);
           res.json({
             caller: agent ? { cwd: agent.cwd, workspaceId: agent.workspaceId ?? null } : null,
           });
+          return;
+        }
+        if (body.op === "todo-changed") {
+          const change = req.body as { projectId?: unknown; item?: unknown };
+          if (
+            typeof change.projectId !== "string" ||
+            !change.item ||
+            typeof change.item !== "object"
+          ) {
+            res.status(400).json({ error: "Invalid to-do change" });
+            return;
+          }
+          projectTodoService.announceExternalUpsert(
+            change.projectId,
+            change.item as Parameters<typeof projectTodoService.announceExternalUpsert>[1],
+          );
+          res.json({ ok: true });
           return;
         }
         if (body.op === "ensure-workspace" && typeof body.cwd === "string") {

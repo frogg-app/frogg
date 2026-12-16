@@ -12,6 +12,9 @@ use serde_json::{json, Map, Value};
 use crate::agents::Hub;
 use crate::terminals::Registry;
 
+#[path = "agent_tools.rs"]
+mod agent_tools;
+
 /// The native services a call may use; None when that area is still Node's.
 #[derive(Clone, Default)]
 pub struct Services {
@@ -41,7 +44,7 @@ fn to_result(outcome: Outcome) -> Value {
 }
 
 /// `formatStructuredContentForModel`.
-fn model_text(structured: &Value) -> String {
+pub(super) fn model_text(structured: &Value) -> String {
     let pretty = serde_json::to_string_pretty(structured).unwrap_or_default();
     let Some(record) = structured.as_object() else {
         return pretty;
@@ -171,13 +174,95 @@ pub async fn call(
         "get_agent_status" | "cancel_agent" | "archive_agent" | "set_agent_mode" => {
             agent_tool(services, name, &Args(args)).await?
         }
+        "create_agent"
+        | "send_agent_prompt"
+        | "list_agents"
+        | "kill_agent"
+        | "update_agent"
+        | "get_agent_activity"
+        | "list_pending_permissions"
+        | "respond_to_permission" => agent_tools::call(services, caller, name, args).await?,
         "list_workspace_scripts" | "start_workspace_script" | "stop_workspace_script" => {
             script_tool(name, &Args(args)).await?
         }
+        n if n.starts_with("todo_") => return todo_tool(services, node, caller, name, args).await,
         _ => return None,
     };
     tracing::debug!(tool = name, "agent MCP tool served natively");
     Some(to_result(outcome))
+}
+
+/// Changes committed natively, waiting to be relayed to Node's to-do listeners.
+static TODO_CHANGES: std::sync::Mutex<Vec<super::todo::TodoChange>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The store for `hub`'s home, built once: its lock serialises every native write.
+fn todo_store(hub: &Arc<Hub>) -> Arc<super::todo::TodoStore> {
+    static STORE: std::sync::OnceLock<Arc<super::todo::TodoStore>> = std::sync::OnceLock::new();
+    let weak = Arc::downgrade(hub);
+    STORE
+        .get_or_init(|| {
+            Arc::new(
+                super::todo::TodoStore::new(hub.home())
+                    .with_agent_running(move |id| {
+                        weak.upgrade().is_some_and(|h| h.agent_running(id))
+                    })
+                    .with_on_change(|change| TODO_CHANGES.lock().unwrap().push(change)),
+            )
+        })
+        .clone()
+}
+
+/// The to-do tools (`todo-tools.ts`), native when the hub holds the caller: claims and
+/// `stale` flags then read the same agents clients see. Each committed change goes to
+/// Node (`todo-changed`) so its session listeners push `project_todo_changed`.
+async fn todo_tool(
+    services: &Services,
+    node: &NodeHost<'_>,
+    caller: Option<&str>,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Option<Value> {
+    let hub = services.agents.as_ref()?;
+    let caller = caller?;
+    let snapshot = hub.agent_snapshot(caller)?;
+    let resolved = match snapshot.get("workspaceId").and_then(Value::as_str) {
+        None => Err(format!("Caller agent {caller} has no current workspace")),
+        Some(workspace_id) => {
+            let record = crate::store::registry::load_workspaces(
+                &hub.home().join("projects").join("workspaces.json"),
+            )
+            .into_iter()
+            .find(|w| w.workspace_id == workspace_id);
+            match record {
+                None => Err(format!("Workspace not found: {workspace_id}")),
+                Some(w) => Ok(super::todo::TodoCaller {
+                    project_id: w.project_id,
+                    agent_id: caller.to_string(),
+                    session_id: snapshot
+                        .pointer("/persistence/sessionId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    workspace_id: workspace_id.to_string(),
+                    branch: w.branch,
+                }),
+            }
+        }
+    };
+    let store = todo_store(hub);
+    let result = super::todo::call(&store, name, args, resolved).await;
+    let changes = std::mem::take(&mut *TODO_CHANGES.lock().unwrap());
+    for change in changes {
+        let body =
+            json!({ "op": "todo-changed", "projectId": change.project_id, "item": change.item });
+        if node.op(body).await.is_none() {
+            tracing::warn!("could not relay a native to-do change to Node");
+        }
+    }
+    if result.is_some() {
+        tracing::debug!(tool = name, "agent MCP tool served natively");
+    }
+    result
 }
 
 /// The workspace script tools, when scripts are native (`scripts::service`).

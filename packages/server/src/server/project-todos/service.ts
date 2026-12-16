@@ -358,6 +358,11 @@ export class ProjectTodoService {
     });
   }
 
+  /** Relays a change the Rust front committed to the same store (`todo-changed`). */
+  announceExternalUpsert(projectId: string, item: ProjectTodoSummary): void {
+    this.notify({ kind: "upsert", projectId, item });
+  }
+
   private notify(change: ProjectTodoChange): void {
     for (const listener of this.listeners) {
       try {
