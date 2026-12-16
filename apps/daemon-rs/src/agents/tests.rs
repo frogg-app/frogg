@@ -680,3 +680,28 @@ async fn provider_subagents_are_stored_listed_and_streamed() {
     assert!(c.accepts(&event));
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn idle_sweep_archives_only_old_idle_agents() {
+    let home = temp_home();
+    let hub = Hub::load(&home);
+    let old = create(&hub, home.to_str().unwrap()).await;
+    let fresh = create(&hub, home.to_str().unwrap()).await;
+    {
+        let mut st = hub.state.lock().unwrap();
+        let a = st.agents.get_mut(&old).unwrap();
+        a.record["lastActivityAt"] = json!("2026-01-01T00:00:00.000Z");
+        a.status = "idle".into();
+    }
+    // 2026-12-16: `old` is far past 7 days; `fresh` was just created.
+    let now = 1_797_416_430_456;
+    assert!(hub.idle_agents(0.0, now).is_empty(), "0 days is off");
+    let ids = hub.idle_agents(7.0, now);
+    assert!(ids.contains(&old));
+    let archived = hub.sweep_idle(7.0, now);
+    assert!(archived.contains(&old));
+    assert!(
+        !hub.idle_agents(7.0, now).contains(&old),
+        "archived agents are skipped"
+    );
+}

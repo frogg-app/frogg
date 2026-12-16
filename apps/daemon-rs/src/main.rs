@@ -319,6 +319,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
         skills::install(home);
     }
+    if let Some(hub) = state.agents.as_ref() {
+        hub.spawn_idle_sweep();
+    }
 
     // Native plugins (FROGG_RS_NATIVE_PLUGINS): installed plugins activate at boot.
     if let Some(host) = state.plugins.as_ref() {

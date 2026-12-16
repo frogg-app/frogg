@@ -923,6 +923,10 @@ async function startWorkspaceReconciliation(input: {
   });
 }
 
+function idleSweepDays(days: number | undefined): number | undefined {
+  return process.env.FROGG_RS_NATIVE_AGENTS === "1" ? undefined : days;
+}
+
 export async function createFroggDaemon(
   config: FroggDaemonConfig,
   rootLogger: Logger,
@@ -2312,7 +2316,8 @@ export async function createFroggDaemon(
   });
 
   const stopAutoArchiveIdleSweep = startAutoArchiveIdleSweep({
-    getDays: () => daemonConfigStore.get().autoArchiveIdleAgentsAfterDays,
+    // The native agents hub (FROGG_RS_NATIVE_AGENTS) runs its own sweep.
+    getDays: () => idleSweepDays(daemonConfigStore.get().autoArchiveIdleAgentsAfterDays),
     listRecords: () => agentStorage.list(),
     isBusy: (agentId) => {
       const agent = agentManager.getAgent(agentId);
