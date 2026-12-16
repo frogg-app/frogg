@@ -19,6 +19,7 @@ mod frames;
 use frogg_protocol as generated;
 mod generated_tests;
 mod hostnames;
+mod http_native;
 mod http_proxy;
 mod http_routes;
 mod local_token;
@@ -506,30 +507,45 @@ async fn identity_preflight() -> Response {
     response
 }
 
-async fn identity(
-    State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-) -> Response {
-    let locality = state.locality(peer);
+async fn identity(State(state): State<Arc<AppState>>) -> Response {
     let auth = state.auth.current();
-    let trusted = netclass::is_client_trusted(locality, auth.trust_lan && !auth.claim_mode);
-    let claimed = auth.is_claimed();
-    discovery_headers(
-        Json(json!({
-            "product": "frogg",
-            "brand": crate::branding::identity(),
-            "serverId": state.server_id,
-            "hostname": state.hostname,
-            "version": DAEMON_VERSION,
-            "listen": state.listen,
-            "pairingRequired": !claimed && !trusted,
-            "lanTrusted": auth.trust_lan && !auth.claim_mode,
-        }))
-        .into_response(),
-    )
+    let body = http_native::identity_body(
+        http_native::IdentityInput {
+            brand: json!(crate::branding::identity()),
+            server_id: &state.server_id,
+            hostname: &state.hostname,
+            version: DAEMON_VERSION,
+            listen: &state.listen,
+            connected_clients: http_native::connected_clients(),
+        },
+        &auth,
+    );
+    discovery_headers(Json(body).into_response())
+}
+
+/// `GET /api/setup/status`: native behind `FROGG_RS_NATIVE_STORE` for the public
+/// shape. A caller with an `Authorization` header may be an owner, who also
+/// gets the security posture Node computes, so that goes upstream.
+async fn setup_status(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    if !store::native_store_enabled() || request.headers().contains_key("authorization") {
+        return web_ui_handler(state, peer, request).await;
+    }
+    let body = http_native::setup_status_body(&state.auth.current());
+    let mut response = Json(body).into_response();
+    response
+        .headers_mut()
+        .insert("Cache-Control", "no-store".parse().unwrap());
+    response
 }
 
 pub(crate) fn hostname() -> String {
+    if let Some(name) = http_native::hostname_override() {
+        return name;
+    }
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
         .map(|h| h.trim().to_string())
@@ -569,6 +585,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/identity", get(identity).options(identity_preflight))
         .route("/api/status", get(status))
+        .route("/api/setup/status", get(setup_status))
         .route("/ws", get(ws_upgrade))
         // Everything else is the SPA. Registered last so it never shadows /api.
         // Any method: daemon paths are proxied whatever their verb, and the
@@ -754,6 +771,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut terminals = (state.native_terminals && client.role.is_some())
         .then(|| terminals::Terminals::new(local_tx));
     let mut session = session::SessionState::new(client.role);
+    let mut presence = http_native::Presence::default();
     // Text replies from native handlers that run off the connection loop (git).
     let (native_tx, mut native_rx) = mpsc::channel::<String>(64);
     let native_tx = (state.native_workspaces && client.role.is_some()).then_some(native_tx);
@@ -863,7 +881,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        handle_text(&text, &mut socket, &mut link, terminals.as_mut(), native_tx.as_ref(), &mut session).await
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), native_tx.as_ref(), &mut session).await;
+                        presence.observe(session.client().map(|c| c.client_id.as_str()));
+                        keep
                     }
                     Message::Binary(bytes) => {
                         handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
@@ -1296,6 +1316,75 @@ mod tests {
     }
 
     /// A stand-in Node daemon that answers every request with the Host it was sent.
+    async fn get_json(
+        app: Router,
+        uri: &str,
+        auth: Option<&str>,
+    ) -> (StatusCode, Option<String>, serde_json::Value) {
+        let mut builder = axum::http::Request::builder()
+            .uri(uri)
+            .header("host", "localhost");
+        if let Some(auth) = auth {
+            builder = builder.header("authorization", auth);
+        }
+        let mut request = builder.body(axum::body::Body::empty()).unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let cache = response
+            .headers()
+            .get("cache-control")
+            .map(|v| v.to_str().unwrap().to_string());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            cache,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn identity_serves_the_ts_shape() {
+        let (status, cache, body) = get_json(
+            build_router(test_state(hostnames::Hostnames::default())),
+            "/api/identity",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(body["product"], "frogg");
+        assert_eq!(body["pairingRequired"], true);
+        assert_eq!(body["credentialRequired"], true);
+        assert!(body["connectedClients"].is_u64());
+    }
+
+    #[tokio::test]
+    async fn setup_status_is_native_only_behind_the_flag_and_without_a_bearer() {
+        let app = || build_router(test_state(hostnames::Hostnames::default()));
+        // Flag off: proxied, and with no Node daemon behind us that is a 404.
+        std::env::remove_var("FROGG_RS_NATIVE_STORE");
+        assert_eq!(
+            get_json(app(), "/api/setup/status", None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        std::env::set_var("FROGG_RS_NATIVE_STORE", "1");
+        let (status, cache, body) = get_json(app(), "/api/setup/status", None).await;
+        // An owner caller goes to Node for the posture fields.
+        let owner = get_json(app(), "/api/setup/status", Some("Bearer x"))
+            .await
+            .0;
+        std::env::remove_var("FROGG_RS_NATIVE_STORE");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(body, json!({"claimed": false, "pairingRequired": true}));
+        assert_eq!(owner, StatusCode::NOT_FOUND);
+    }
+
     async fn host_echo_upstream() -> (String, watch::Sender<Option<String>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
