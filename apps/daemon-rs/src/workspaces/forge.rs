@@ -162,7 +162,7 @@ fn forge_neutral(kind: &str) -> bool {
     )
 }
 
-fn is_repo_segment(s: &str) -> bool {
+pub(super) fn is_repo_segment(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -1749,7 +1749,7 @@ struct SearchResult {
     auth_state: &'static str,
 }
 
-fn normalize_search_kinds(kinds: Option<&Value>) -> Vec<&'static str> {
+pub(super) fn normalize_search_kinds(kinds: Option<&Value>) -> Vec<&'static str> {
     match kinds.and_then(Value::as_array) {
         None => vec!["issue", "change_request"],
         Some(list) => list

@@ -185,7 +185,12 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     runs setup in Node terminals and names branches through an agent; archive removes
     agents. These move with the single-writer switch in phase 4.
   - Commits and PRs without a message/title: the text comes from an LLM agent (phase 4).
-  - Non-GitHub forges, and CI listing with Jenkins (needs an HTTPS client in the crate).
+  - Non-GitHub PR status/merge/auto-merge (built from Node's workspace snapshot), Gitea check
+    details, GitHub Enterprise, self-hosted Gitea/Forgejo, and hosts not yet probed.
+  - Now native too (rustls HTTPS client): Jenkins CI listing; GitLab (gitlab.com and probed
+    self-hosted) search, timeline, check details and MR create via `glab`; Gitea and Codeberg
+    search, timeline and PR create via `tea`; no-remote search/timeline replies; non-GitHub
+    CI listing and job-log refusals.
 - **Scripts status:** the script/service logic is ported but not wired
   (`apps/daemon-rs/src/scripts/`): port allocator and plan registry, service hostnames and
   route table, runtime store, health tracking and the managed helper process registry.

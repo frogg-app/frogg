@@ -246,7 +246,10 @@ fn parse_build(b: &Value) -> Result<Build, ()> {
     })
 }
 
-fn parse_stages(v: &Value) -> Option<Vec<(String, String, String, Option<f64>, Option<f64>)>> {
+/// (id, name, status, startTimeMillis, durationMillis)
+type Stage = (String, String, String, Option<f64>, Option<f64>);
+
+fn parse_stages(v: &Value) -> Option<Vec<Stage>> {
     v.get("stages")?
         .as_array()?
         .iter()

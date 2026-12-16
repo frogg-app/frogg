@@ -50,9 +50,6 @@ impl ForgeId {
             ForgeId::Codeberg => "Codeberg",
         }
     }
-    pub fn is_gitea_family(self) -> bool {
-        matches!(self, ForgeId::Gitea | ForgeId::Codeberg)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
