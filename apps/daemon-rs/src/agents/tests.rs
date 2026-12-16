@@ -698,6 +698,7 @@ async fn idle_sweep_archives_only_old_idle_agents() {
     assert!(hub.idle_agents(0.0, now).is_empty(), "0 days is off");
     let ids = hub.idle_agents(7.0, now);
     assert!(ids.contains(&old));
+    assert!(!ids.contains(&fresh));
     let archived = hub.sweep_idle(7.0, now);
     assert!(archived.contains(&old));
     assert!(

@@ -124,6 +124,7 @@ pub fn install(hub: Arc<crate::agents::Hub>, registry: Arc<super::registry::Regi
                 .map(|w| w.workspace_id)
                 .collect();
             d.mark(ids);
+            super::merge_archive::on_change(&cwds, &d.registry, &d.hub);
         },
     );
     // Passes.

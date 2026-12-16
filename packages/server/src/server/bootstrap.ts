@@ -991,6 +991,19 @@ function registerFrontHubRoutes(
   });
 }
 
+/** With native workspaces and agents the front's snapshot poller archives on merge itself. */
+function setupAutoArchiveOnMergeUnlessNative(
+  options: Parameters<typeof setupAutoArchiveOnMerge>[0],
+): void {
+  if (
+    process.env.FROGG_RS_NATIVE_WORKSPACES === "1" &&
+    process.env.FROGG_RS_NATIVE_AGENTS === "1"
+  ) {
+    return;
+  }
+  setupAutoArchiveOnMerge(options);
+}
+
 function idleSweepDays(days: number | undefined): number | undefined {
   return process.env.FROGG_RS_NATIVE_AGENTS === "1" ? undefined : days;
 }
@@ -2582,7 +2595,7 @@ export async function createFroggDaemon(
     },
   });
 
-  setupAutoArchiveOnMerge({
+  setupAutoArchiveOnMergeUnlessNative({
     froggHome: config.froggHome,
     froggWorktreesBaseRoot: config.worktreesRoot,
     daemonConfigStore,

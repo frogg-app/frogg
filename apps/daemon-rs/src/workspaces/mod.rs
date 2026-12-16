@@ -24,6 +24,7 @@ pub mod git_metadata;
 pub mod git_runtime;
 pub mod https;
 pub mod icons;
+pub mod merge_archive;
 pub mod metadata;
 pub mod placement;
 pub mod project_sync;
