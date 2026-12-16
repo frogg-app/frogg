@@ -3,18 +3,21 @@ import { useFetchQuery } from "@/data/query";
 import { parseChangelog, type ChangelogEntry } from "./parse-changelog";
 
 const repository = brand.distribution.repository;
+/** Branch and file holding the short per-release notes. Move to `frogg-next` once merged there. */
+const CHANGELOG_REF = "feat/next-changelog";
+const CHANGELOG_PATH = "CHANGELOG.next.md";
 
 /**
- * CHANGELOG.md is fetched at runtime from the repository's default branch, so an update
+ * The changelog is fetched at runtime from the repository, so an update
  * prompt shows notes for versions newer than this build. GitHub raw files allow CORS on
  * web and need no token. `null` when the brand does not publish to a GitHub repository.
  */
 export const CHANGELOG_SOURCE_URL = repository
-  ? `https://raw.githubusercontent.com/${repository}/main/CHANGELOG.md`
+  ? `https://raw.githubusercontent.com/${repository}/${CHANGELOG_REF}/${CHANGELOG_PATH}`
   : null;
 /** Human-readable changelog, for "View on web". */
 export const CHANGELOG_WEB_URL = repository
-  ? `https://github.com/${repository}/blob/main/CHANGELOG.md`
+  ? `https://github.com/${repository}/blob/${CHANGELOG_REF}/${CHANGELOG_PATH}`
   : brand.distribution.releaseBase;
 
 async function fetchChangelog(): Promise<ChangelogEntry[]> {

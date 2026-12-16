@@ -74,3 +74,14 @@ describe("parseChangelog soft wraps", () => {
     );
   });
 });
+
+describe("parseChangelog nested bullets", () => {
+  it("keeps an indented sub-point as its own nested item", () => {
+    const [entry] = parseChangelog(
+      ["## 1.6.14-next.53 — 2026-12-12", "", "- Claude connector.", "  - Also from the CLI."].join(
+        "\n",
+      ),
+    );
+    expect(entry?.notes).toBe("- Claude connector.\n  - Also from the CLI.");
+  });
+});
