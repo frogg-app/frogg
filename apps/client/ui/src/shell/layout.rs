@@ -390,6 +390,11 @@ pub fn Shell() -> impl IntoView {
             .into_any()
         } else {
             let tablet = ff.get() == FormFactor::Tablet;
+            let hoisted = Memo::new(move |_| {
+                let f = frame.get();
+                ui.tool.get() == Tool::Settings && f.column && !full.get()
+            });
+            provide_context(views::settings::TabsHoisted(hoisted));
             // The layout decides which parts mount around the shared panels (theme::layouts).
             let parts = move |f: Frame, inner: AnyView| {
                 view! {
@@ -424,12 +429,18 @@ pub fn Shell() -> impl IntoView {
                                 }
                                 .into_any()
                             } else if f.column {
+                                // Settings: its scope tabs span the side column and the page.
                                 view! {
-                                    <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
-                                        {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
+                                    <div class="fill set-frame" class:tabbed=move || hoisted.get()>
+                                        {move || hoisted.get().then(|| view! { <views::settings::SettingsTabs /> })}
+                                        <div class="row fill set-frame-row">
+                                            <div class="side" class:tablet=tablet class:hidden=side_hidden aria-hidden=move || side_hidden().to_string()>
+                                                {parts(f, view! { <div class="side-in">{side}</div> }.into_any())}
+                                            </div>
+                                            <div class="fill main">{detail}</div>
+                                            {f.aside.then(|| view! { <Aside /> })}
+                                        </div>
                                     </div>
-                                    <div class="fill main">{detail}</div>
-                                    {f.aside.then(|| view! { <Aside /> })}
                                 }
                                 .into_any()
                             } else {

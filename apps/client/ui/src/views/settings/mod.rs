@@ -755,6 +755,15 @@ fn ScopeStrip(zone: Zone) -> impl IntoView {
     }
 }
 
+/// Set by the shell when it draws the settings tabs across the whole window (above the side
+/// column and the page), so the page doesn't draw its own copy.
+#[derive(Clone, Copy)]
+pub struct TabsHoisted(pub Memo<bool>);
+
+fn tabs_hoisted() -> bool {
+    use_context::<TabsHoisted>().is_some_and(|h| h.0.get())
+}
+
 #[component]
 pub fn SettingsPage(
     id: String,
@@ -791,7 +800,7 @@ pub fn SettingsPage(
     let phone = on_back.is_some();
     view! {
         <div class="detail set-page">
-            {(!phone).then(|| view! { <SettingsTabs /> })}
+            {move || (!phone && !tabs_hoisted()).then(|| view! { <SettingsTabs /> })}
             <div class="set-head">
                 {on_back.map(|b| view! {
                     <button class="icon-btn" aria-label="Back" on:click=move |_| b.run(())>

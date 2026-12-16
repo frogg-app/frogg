@@ -524,3 +524,18 @@
   order: 2;
   margin-left: auto;
 }
+/* Desktop: the tabs span the whole settings frame, above the side column and the page. */
+.set-frame {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.set-frame-row {
+  min-height: 0;
+}
+.set-frame > .set-tabs {
+  padding: 10px 16px;
+  border-bottom: var(--bw) solid var(--line);
+  background: var(--panel);
+}
