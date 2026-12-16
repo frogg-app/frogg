@@ -1,0 +1,257 @@
+//! Shell calls that open with `cd <dir> &&` show the real command; the directory moves to a small
+//! line above the call (grouped across a run of calls) or a dim subtitle under a lone call.
+
+use std::collections::HashMap;
+
+use leptos::prelude::*;
+use serde_json::Value;
+
+use crate::state::timeline::Row;
+
+/// Splits a leading `cd <dir> &&` / `cd <dir>;` off `cmd`: `(dir, rest)`. Also unwraps a
+/// `Background command "…"` wrapper. `None` when there is no such prefix.
+pub fn split_cd(cmd: &str) -> Option<(String, String)> {
+    let mut c = cmd.trim();
+    if let Some(inner) = c
+        .strip_prefix("Background command \"")
+        .and_then(|x| x.strip_suffix('"'))
+    {
+        c = inner.trim();
+    }
+    let after = c.strip_prefix("cd")?;
+    if !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    let after = after.trim_start();
+    let (dir, tail) = match after.chars().next()? {
+        q @ ('"' | '\'') => {
+            let end = after[1..].find(q)? + 1;
+            (&after[1..end], &after[end + 1..])
+        }
+        _ => {
+            let end = after
+                .find(|ch: char| ch.is_whitespace() || ch == ';' || ch == '&')
+                .unwrap_or(after.len());
+            (&after[..end], &after[end..])
+        }
+    };
+    let tail = tail.trim_start();
+    let rest = tail
+        .strip_prefix("&&")
+        .or_else(|| tail.strip_prefix(';'))?
+        .trim();
+    if dir.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some((dir.to_owned(), rest.to_owned()))
+}
+
+/// `(root, rest)`: the repo / worktree root segment (shown in violet) and the path under it.
+pub fn shorten(dir: &str, workspace: Option<&str>) -> (String, String) {
+    let dir = dir.trim_end_matches('/');
+    let split = |root_end: usize, root_start: usize| {
+        (
+            dir[root_start..root_end].to_owned(),
+            dir[root_end..].to_owned(),
+        )
+    };
+    if let Some(ws) = workspace
+        .map(|w| w.trim_end_matches('/'))
+        .filter(|w| !w.is_empty())
+    {
+        if dir == ws || dir.starts_with(&format!("{ws}/")) {
+            let start = ws.rfind('/').map_or(0, |i| i + 1);
+            return split(ws.len(), start);
+        }
+    }
+    // Heuristic: the last segment that names a worktree.
+    let mut pos = 0;
+    let mut root: Option<(usize, usize)> = None;
+    for seg in dir.split('/') {
+        let end = pos + seg.len();
+        if seg.starts_with("wt-") || seg.ends_with(".git") {
+            root = Some((pos, end));
+        }
+        pos = end + 1;
+    }
+    if let Some((s, e)) = root {
+        return split(e, s);
+    }
+    // ~-relative.
+    for home in ["/home/", "/Users/"] {
+        if let Some(r) = dir.strip_prefix(home) {
+            let tail = r.find('/').map_or("", |i| &r[i..]);
+            return ("~".to_owned(), tail.to_owned());
+        }
+    }
+    if dir == "/root" || dir.starts_with("/root/") {
+        return ("~".to_owned(), dir[5..].to_owned());
+    }
+    (String::new(), dir.to_owned())
+}
+
+/// Where a call's directory shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CwdShow {
+    /// A line above the row (first call in a new directory within a run).
+    Above(String),
+    /// A dim subtitle in the row (a lone call).
+    Sub(String),
+}
+
+/// A shell call's cd directory, if it has one.
+pub fn entry_cwd(item: &Value) -> Option<String> {
+    if item.get("type").and_then(Value::as_str) != Some("tool_call") {
+        return None;
+    }
+    let d = item.get("detail")?;
+    if d.get("type").and_then(Value::as_str) != Some("shell") {
+        return None;
+    }
+    split_cd(d.get("command")?.as_str()?).map(|(dir, _)| dir)
+}
+
+/// Placement per row: `rows` are `(is_tool_call, cwd)` in order.
+pub fn place(rows: &[(bool, Option<String>)]) -> Vec<Option<CwdShow>> {
+    let mut out = vec![None; rows.len()];
+    let mut i = 0;
+    while i < rows.len() {
+        if !rows[i].0 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < rows.len() && rows[i].0 {
+            i += 1;
+        }
+        let with: Vec<usize> = (start..i).filter(|&k| rows[k].1.is_some()).collect();
+        if with.len() == 1 {
+            let k = with[0];
+            out[k] = rows[k].1.clone().map(CwdShow::Sub);
+        } else {
+            let mut prev: Option<&String> = None;
+            for k in with {
+                let c = rows[k].1.as_ref();
+                if c != prev {
+                    out[k] = c.cloned().map(CwdShow::Above);
+                }
+                prev = c;
+            }
+        }
+    }
+    out
+}
+
+/// Per-row directory placement for the visible rows, keyed by row uid.
+#[derive(Clone, Copy)]
+pub struct ToolCwd {
+    pub map: Memo<HashMap<u64, CwdShow>>,
+    pub workspace: Signal<Option<String>>,
+}
+
+pub fn provide(rows: Signal<Vec<Row>>, workspace: Signal<Option<String>>) {
+    let map = Memo::new(move |_| {
+        rows.with(|r| {
+            let info: Vec<(u64, bool, Option<String>)> = r
+                .iter()
+                .map(|x| {
+                    x.entry.with(|e| {
+                        (
+                            x.uid,
+                            e.item.get("type").and_then(Value::as_str) == Some("tool_call"),
+                            entry_cwd(&e.item),
+                        )
+                    })
+                })
+                .collect();
+            let flat: Vec<_> = info.iter().map(|(_, t, c)| (*t, c.clone())).collect();
+            info.iter()
+                .zip(place(&flat))
+                .filter_map(|((uid, _, _), p)| p.map(|p| (*uid, p)))
+                .collect()
+        })
+    });
+    provide_context(ToolCwd { map, workspace });
+}
+
+/// The directory as `root` (violet) + rest (faint).
+#[component]
+pub fn CwdPath(dir: String, workspace: Option<String>) -> impl IntoView {
+    let (root, rest) = shorten(&dir, workspace.as_deref());
+    view! {
+        <span class="cwd-path t-mono" title=dir>
+            <span class="cwd-root">{root}</span>
+            <span class="cwd-rest">{rest}</span>
+        </span>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_cd_prefix() {
+        assert_eq!(
+            split_cd("cd /home/u/wt-x/apps/ui && cargo check"),
+            Some(("/home/u/wt-x/apps/ui".into(), "cargo check".into()))
+        );
+        assert_eq!(
+            split_cd("cd '/a b/c'; ls -la"),
+            Some(("/a b/c".into(), "ls -la".into()))
+        );
+        assert_eq!(
+            split_cd("cd \"/x\"&&git status && git log"),
+            Some(("/x".into(), "git status && git log".into()))
+        );
+        assert_eq!(
+            split_cd("Background command \"cd /r/wt-a && npm test\""),
+            Some(("/r/wt-a".into(), "npm test".into()))
+        );
+        assert_eq!(split_cd("cd /x"), None);
+        assert_eq!(split_cd("cdx /x && y"), None);
+        assert_eq!(split_cd("ls && cd /x && y"), None);
+        assert_eq!(split_cd("cd /x || y"), None);
+    }
+
+    #[test]
+    fn shortens() {
+        let w = "/home/u/.frogg/wt-p3-registry";
+        assert_eq!(
+            shorten("/home/u/.frogg/wt-p3-registry/packages/server/src", Some(w)),
+            ("wt-p3-registry".into(), "/packages/server/src".into())
+        );
+        assert_eq!(
+            shorten("/home/u/x/wt-other/apps/", Some(w)),
+            ("wt-other".into(), "/apps".into())
+        );
+        assert_eq!(
+            shorten("/home/u/projects/foo/src", None),
+            ("~".into(), "/projects/foo/src".into())
+        );
+        assert_eq!(shorten("/tmp/x", None), ("".into(), "/tmp/x".into()));
+    }
+
+    #[test]
+    fn places_by_run() {
+        let a = Some("/a".to_owned());
+        let b = Some("/b".to_owned());
+        let rows = vec![
+            (false, None),
+            (true, a.clone()), // lone in its run
+            (false, None),
+            (true, a.clone()),
+            (true, None),
+            (true, a.clone()),
+            (true, b.clone()),
+            (true, a.clone()),
+        ];
+        let p = place(&rows);
+        assert_eq!(p[1], Some(CwdShow::Sub("/a".into())));
+        assert_eq!(p[3], Some(CwdShow::Above("/a".into())));
+        assert_eq!(p[4], None);
+        assert_eq!(p[5], None);
+        assert_eq!(p[6], Some(CwdShow::Above("/b".into())));
+        assert_eq!(p[7], Some(CwdShow::Above("/a".into())));
+    }
+}

@@ -8,6 +8,7 @@ mod ci_cards;
 pub mod composer;
 mod composer_fit;
 mod composer_size;
+mod cwd;
 mod devserver;
 mod dictation;
 mod discord;
@@ -249,6 +250,10 @@ pub fn Chat(
         let w = window.get();
         rows.with(|r| r[r.len().saturating_sub(w)..].to_vec())
     });
+    cwd::provide(
+        visible,
+        Signal::derive(move || session.with(|s| s.as_ref().map(|s| s.agent.cwd.clone()))),
+    );
     let rows = tl.rows.clone();
     let hidden = move || rows.with(Vec::len).saturating_sub(window.get());
     let rows = tl.rows.clone();
