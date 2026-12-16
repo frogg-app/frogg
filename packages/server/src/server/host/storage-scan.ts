@@ -42,6 +42,13 @@ const DESCRIBE_CONCURRENCY = 6;
 /** Each git-state read runs up to three git processes in sequence; keep the fan-out small. */
 const GIT_CONCURRENCY = 3;
 const GIT_STATE_TTL_MS = 10 * 60 * 1000;
+/**
+ * Ceiling on one worktree's whole git-state read. Each git call has its own timeout, but they
+ * queue behind the daemon-wide git scheduler and a squash check runs several in a row, so one
+ * slow tree could hold the scan (and every preview waiting on it) in the `git` phase for good.
+ * Past this the tree gets an unknown state: dirty, active now, unmerged, so it is never offered.
+ */
+const GIT_STATE_DEADLINE_MS = 90_000;
 const GIT_STATE_CACHE_MAX = 2_000;
 const SIZE_CACHE_MAX = 10_000;
 const MEASURE_CONCURRENCY = 4;
@@ -442,9 +449,12 @@ export class StorageScanner {
     };
     await mapLimit(presentWorktrees, GIT_CONCURRENCY, async (entry) => {
       check();
-      const state = await this.gitState(entry.repoRoot, entry.raw, await basesOf(entry.repoRoot), {
-        refresh,
-      });
+      const state = await withDeadline(
+        (async () =>
+          this.gitState(entry.repoRoot, entry.raw, await basesOf(entry.repoRoot), { refresh }))(),
+        GIT_STATE_DEADLINE_MS,
+        () => ({ lastActivityAt: this.now(), uncommittedCount: -1, mergedInto: null }),
+      ).catch(() => ({ lastActivityAt: this.now(), uncommittedCount: -1, mergedInto: null }));
       check();
       Object.assign(entry.worktree, this.applyGitState(entry.worktree, entry.raw, state));
       completed += 1;
@@ -1195,6 +1205,16 @@ function treeInUse(root: string, nested: string[], referenced: string[]): boolea
       (cwd === root || isPathInsideRoot(root, cwd)) &&
       !nested.some((w) => cwd === w || isPathInsideRoot(w, cwd)),
   );
+}
+
+/** `work`, or `fallback()` once `ms` pass first (the work keeps running, its result dropped). */
+function withDeadline<T>(work: Promise<T>, ms: number, fallback: () => T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback()), ms);
+    timer.unref?.();
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 const SKIP_DIRS = new Set(["node_modules", "target", ".git"]);
