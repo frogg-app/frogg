@@ -52,6 +52,7 @@ import {
   classify,
   family,
   nudgeDue,
+  fallbackDue,
   openRoots,
   permKey,
   permPick,
@@ -1159,10 +1160,27 @@ async function watchChecks() {
       console.error(`watch: ${rootId} quiet ${due} min; nudging ${e.agentId}`);
       await steer(e.agentId, [
         {
-          text: `[status] Post ${rootId} has had no update for ${due} minutes and nothing is running. Post a status update with \`scripts/discord/triage say --item ${rootId} -\`, or finish it with \`triage done --item ${rootId} -\`.`,
+          text: `[status] Your work on post ${rootId} has stopped: nothing is running and there has been no update for ${due} minutes. Reply in the thread now with what finished, what failed, or what you are waiting on (\`scripts/discord/triage done --item ${rootId} -\`, or \`say\` if work resumes). Don't end a turn while a background job still runs; wait for it in your turn.`,
           images: [],
         },
       ]).catch((x) => console.error(`watch nudge ${e.agentId}: ${x.message}`));
+    }
+    for (const [rootId, st] of states) {
+      const e = loadState().ledger[rootId];
+      if (!fallbackDue(e, now, st)) continue;
+      mutate((s) => {
+        s.ledger[rootId] = { ...s.ledger[rootId], stopPostAt: new Date().toISOString() };
+      });
+      const tid = e.threadId ?? rootId;
+      console.error(`watch: ${rootId} still stopped after a wake; posting in ${tid}`);
+      await api(`/channels/${tid}/messages`, {
+        method: "POST",
+        body: {
+          content:
+            "⏸ This has stopped: the agent ended its turn and nothing is running. Reply here to restart it.",
+          allowed_mentions: { parse: [] },
+        },
+      }).catch((x) => console.error(`watch post ${tid}: ${x.message}`));
     }
   } catch (x) {
     console.error(`watch: ${x.message}`);
@@ -1331,6 +1349,8 @@ const WATCH_KEYS = [
   "heldWokeAt",
   "nudge10At",
   "nudge30At",
+  "nudge2At",
+  "stopPostAt",
   "cardState",
   "cardSince",
 ];

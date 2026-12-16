@@ -4,6 +4,7 @@ import {
   classify,
   family,
   nudgeDue,
+  fallbackDue,
   openRoots,
   permPick,
   planPerms,
@@ -70,7 +71,10 @@ test("openRoots: open or held roots and roots of open thread replies, not closed
 
 test("nudges at 10 then 30 minutes of quiet, then stop", () => {
   const t0 = Date.parse("2026-12-16T10:00:00Z");
-  const e = { repliedAt: new Date(t0).toISOString() };
+  const e = {
+    repliedAt: new Date(t0).toISOString(),
+    nudge2At: new Date(t0 + 2 * MIN).toISOString(),
+  };
   assert.equal(nudgeDue(e, t0 + 9 * MIN, "stopped"), null);
   assert.equal(nudgeDue(e, t0 + 10 * MIN, "stopped"), 10);
   assert.equal(nudgeDue(e, t0 + 10 * MIN, "working"), null);
@@ -88,6 +92,7 @@ test("an update after a nudge starts the clock again", () => {
   const e = {
     repliedAt: new Date(t0 + 15 * MIN).toISOString(),
     nudge10At: new Date(t0 + 10 * MIN).toISOString(),
+    nudge2At: new Date(t0 + 17 * MIN).toISOString(),
   };
   assert.equal(nudgeDue(e, t0 + 20 * MIN, "stopped"), null);
   assert.equal(nudgeDue(e, t0 + 25 * MIN, "stopped"), 10);
@@ -155,4 +160,33 @@ test("openRoots: a thread with an open progress card is open even if marked need
     progressCard: { t: "m1" },
   };
   assert.deepEqual(openRoots(state), ["p"]);
+});
+
+test("nudgeDue: a stopped owner is woken after 2 minutes", () => {
+  const at = Date.parse("2026-01-01T00:00:00Z");
+  const e = { repliedAt: new Date(at).toISOString() };
+  assert.equal(nudgeDue(e, at + 3 * 60e3, "stopped"), 2);
+  assert.equal(
+    nudgeDue({ ...e, nudge2At: new Date(at + 3 * 60e3).toISOString() }, at + 4 * 60e3, "stopped"),
+    null,
+  );
+});
+
+test("fallbackDue: posts once, 5 minutes after an unanswered wake", () => {
+  const at = Date.parse("2026-01-01T00:00:00Z");
+  const e = {
+    repliedAt: new Date(at).toISOString(),
+    nudge2At: new Date(at + 2 * 60e3).toISOString(),
+  };
+  assert.equal(fallbackDue(e, at + 5 * 60e3, "stopped"), false);
+  assert.equal(fallbackDue(e, at + 8 * 60e3, "stopped"), true);
+  assert.equal(fallbackDue(e, at + 8 * 60e3, "working"), false);
+  assert.equal(
+    fallbackDue(
+      { ...e, stopPostAt: new Date(at + 8 * 60e3).toISOString() },
+      at + 9 * 60e3,
+      "stopped",
+    ),
+    false,
+  );
 });

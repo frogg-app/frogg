@@ -84,6 +84,7 @@ export function nudgeDue(e, now, state) {
   const fresh = (k) => (Date.parse(e[k] ?? "") || 0) >= last;
   if (idle >= 30 * MIN && idle < 60 * MIN && !fresh("nudge30At")) return 30;
   if (idle >= 10 * MIN && idle < 30 * MIN && !fresh("nudge10At")) return 10;
+  if (idle >= 2 * MIN && idle < 10 * MIN && !fresh("nudge2At")) return 2;
   return null;
 }
 
@@ -107,4 +108,14 @@ export function permPick(components = []) {
     if (inner) return inner;
   }
   return null;
+}
+
+// True when a stopped owner was woken (2-min nudge) and still has not replied 5 minutes later, so the
+// watch posts a plain reply in the thread itself rather than leaving only the card's status icon.
+export function fallbackDue(e, now, state) {
+  if (state !== "stopped") return false;
+  const last = lastUpdate(e);
+  const woke = Date.parse(e.nudge2At ?? "") || 0;
+  const posted = Date.parse(e.stopPostAt ?? "") || 0;
+  return woke >= last && now - woke >= 5 * MIN && posted < woke;
 }
