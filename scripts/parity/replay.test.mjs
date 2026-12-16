@@ -113,3 +113,26 @@ test("rust modes are judged against the node run, node against the known list", 
   assert.deepEqual(regressions(node, { kind: "known", names: new Set(["b"]) }), []);
   assert.deepEqual(regressions(node, { kind: "known", names: new Set() }), ["b"]);
 });
+
+test("mergeBaseline keeps entries for suites the run skipped and replaces the rest", async () => {
+  const { mergeBaseline } = await import("./run-parity.mjs");
+  const node = new Map([
+    ["a.ts > x", "failed"],
+    ["a.ts > y", "passed"],
+  ]);
+  assert.deepEqual(mergeBaseline(["a.ts > y", "b.ts > z"], node), ["a.ts > x", "b.ts > z"]);
+});
+
+test("outcomes counts a file whose hooks failed as a failure", async () => {
+  const { outcomes } = await import("./run-parity.mjs");
+  const map = outcomes({
+    testResults: [
+      {
+        name: "/nowhere/f.ts",
+        status: "failed",
+        assertionResults: [{ title: "t", ancestorTitles: [], status: "skipped" }],
+      },
+    ],
+  });
+  assert.ok([...map.values()].includes("failed"));
+});

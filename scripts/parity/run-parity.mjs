@@ -52,10 +52,23 @@ export function outcomes(report) {
       out.set([rel, ...(t.ancestorTitles ?? []), t.title].join(" > "), status);
     }
     // A file that failed to load has no assertions; count it as one failed entry.
-    if ((file.assertionResults ?? []).length === 0 && file.status === "failed")
-      out.set(rel, "failed");
+    // A file that failed to load, or whose hooks failed so no assertion is marked failed,
+    // counts as one failed entry.
+    const anyFailed = (file.assertionResults ?? []).some((t) => t.status === "failed");
+    if (file.status === "failed" && !anyFailed) out.set(rel, "failed");
   }
   return out;
+}
+
+/**
+ * New baseline: this run's Node failures, plus earlier entries from suite files this run did
+ * not execute (so a conformance-only run does not wipe flag-suite or `--all` entries).
+ */
+export function mergeBaseline(previous, nodeMap) {
+  const ranFiles = new Set([...nodeMap.keys()].map((n) => n.split(" > ")[0]));
+  const kept = previous.filter((n) => !ranFiles.has(n.split(" > ")[0]));
+  const failing = [...nodeMap].filter(([, s]) => s === "failed").map(([n]) => n);
+  return [...new Set([...kept, ...failing])].sort();
 }
 
 /** Tests failing in `mode` that the reference accepts as passing. */
@@ -229,11 +242,8 @@ function main() {
     : [...CONFORMANCE_SUITES, ...opts.modes.flatMap((m) => FLAG_SUITES[m.split(":")[1]] ?? [])];
   const scratch = mkdtempSync(path.join(os.tmpdir(), "frogg-parity-"));
   const results = [];
-  const known = new Set(
-    existsSync(baselineFile) && !opts.writeBaseline
-      ? JSON.parse(readFileSync(baselineFile, "utf8"))
-      : [],
-  );
+  const previous = existsSync(baselineFile) ? JSON.parse(readFileSync(baselineFile, "utf8")) : [];
+  const known = new Set(opts.writeBaseline ? [] : previous);
   let nodeMap = null;
   for (const mode of opts.modes) {
     const protocolLog = path.join(scratch, `${mode.replace(":", "-")}.protocol.log`);
@@ -281,7 +291,8 @@ function main() {
       map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);
     const ok = bad.length === 0 && warnings.length === 0;
     const passed = [...map.values()].filter((s) => s === "passed").length;
-    results.push({ mode, ok, bad, warnings, passed, total: map.size });
+    const failed = [...map.values()].filter((s) => s === "failed").length;
+    results.push({ mode, ok, bad, warnings, passed, failed, total: map.size });
     for (const name of bad) console.log(`  regression: ${name}`);
     if (warnings.length) {
       console.log(`protocol validation: ${warnings.length} warning(s) in ${mode}`);
@@ -289,10 +300,7 @@ function main() {
     }
   }
   if (opts.writeBaseline && nodeMap) {
-    const failing = [...nodeMap]
-      .filter(([, s]) => s === "failed")
-      .map(([n]) => n)
-      .sort();
+    const failing = mergeBaseline(previous, nodeMap);
     writeFileSync(baselineFile, `${JSON.stringify(failing, null, 2)}\n`);
     console.log(
       `wrote ${failing.length} known Node failures to ${path.relative(root, baselineFile)}`,
@@ -304,7 +312,7 @@ function main() {
     console.log(
       `${r.ok ? "PASS" : "FAIL"} ${r.mode}  passed=${r.passed}/${
         r.total
-      }  regressions=${r.bad.length}  protocol-warnings=${r.warnings.length}`,
+      }  failed=${r.failed} skipped=${r.total - r.passed - r.failed}  regressions=${r.bad.length}  protocol-warnings=${r.warnings.length}`,
     );
   }
   process.exit(results.every((r) => r.ok) ? 0 : 1);
