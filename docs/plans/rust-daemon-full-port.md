@@ -229,8 +229,9 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   - Worktree create and setup: `create_frogg_worktree_request`, `workspace.create` (directory,
     chat and worktree sources) and `workspace_setup_status_request` for workspaces the front set
     up (`workspaces/create.rs`, `worktree_create.rs`, `provision.rs`, `setup.rs`). The front runs
-    `git worktree add` (branch-off, checkout-branch, GitHub PR checkout through
-    `gh api graphql`), writes `worktree.json`, seeds frogg.json, writes the project/workspace records,
+    `git worktree add` (branch-off, checkout-branch, change-request checkout: GitHub through
+    `gh api graphql`, GitLab through `glab mr view`, Gitea/Forgejo/Codeberg through `tea`
+    with the fork facts from the pulls API), writes `worktree.json`, seeds frogg.json, writes the project/workspace records,
     rolls back on failure and runs the frogg.json setup commands as child processes with
     streamed `workspace_setup_progress` to the creating connection. Node keeps building
     descriptors: after the write the front posts `registry-changed` (with
@@ -238,7 +239,23 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     `/internal/front/workspace-runtime` (op `describe-created`, `describeFrontCreatedWorkspace`)
     for the descriptor the reply carries; Node also warms git data and syncs its git observer
     there, and the front has it emit the workspace after setup (`emit-workspaces`). Archive
-    stops a running native setup.
+    stops a running native setup. With `FROGG_RS_NATIVE_AGENTS` on too the front builds
+    these descriptors itself (below) and the `describe`/`describe-created` ops go unused.
+  - Workspace directory (`workspaces/directory.rs`, `git_runtime.rs`), with both
+    `FROGG_RS_NATIVE_WORKSPACES` and `FROGG_RS_NATIVE_AGENTS`: workspace descriptors,
+    `fetch_workspaces` (filters, sort, cursors, and the sequenced `sync` read) and
+    `workspace_update` subscriptions are the front's. Status buckets and `statusEnteredAt`
+    come from the native agent manager (root agents, same-workspace descendants, running
+    provider subagents) and, while terminals are Node's, Node's terminal activity (op
+    `terminal-activity`); scripts from the scripts service's published payloads; the archiving
+    marker and the `expectsInitialAgent` running hint live in the front. The git and forge
+    runtime (`gitRuntime`, `githubRuntime`, `diffStat` via the `getCheckoutShortstat` port,
+    `forge`) is a polled snapshot: a 1 s fingerprint of HEAD, index, reflog and refs, a full
+    re-read every 10 s and after native git RPCs, the change request every 20 s while one is
+    open, else every 2 min. Triggers mark workspaces dirty (registry writes and Node's
+    outbox, agent events, script publishes, git changes, archiving); a full pass also runs
+    every 3 s. Differences: no fs watcher, so a worktree edit shows within 10 s rather than
+    about 1 s, and Node terminal activity within 3 s.
   - Native agents' workspaces: with `FROGG_RS_NATIVE_WORKSPACES` on, `create_agent_request`
     provisioning (`worktree` targets, explicit/caller workspace, directory workspace, parent
     label) runs in `create::provision_for_agent` instead of `/internal/front/agent-workspace`
@@ -253,20 +270,13 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     `recovered` runtime op, which also publishes the recovered workspace (Node builds the
     descriptors). The restore keeps the recorded change-request URL, like `open_project`.
     Still in Node (their registry writes go through the front):
-  - Change-request checkout for non-GitHub forges (GitLab/Gitea checkout targets are not
-    ported); those create requests are not claimed. Setup snapshots of Node's own runs stay
+  - Change-request checkout on a remote no forge resolves (not claimed). Setup snapshots of Node's own runs stay
     with Node, so the status request is only claimed for runs the front owns.
   - The `worktree.terminals` bootstrap and setup timeline items of Node agents
     (`runAsyncWorktreeBootstrap`, phase 4); native agents use the workspace setup path, as
     Node's front provisioning did.
-  - Workspace descriptors (`describe` op). Each is an overlay of Node-only live state: agent
-    status, `statusEnteredAt` and `activityAt` from the agent manager (Node owns agents unless
-    `FROGG_RS_NATIVE_AGENTS`), the per-session "archiving" marker, script runtime payloads,
-    and the git/forge runtime from `workspaceGitService`'s polled snapshot cache (PR state,
-    ahead/behind, the forge probe). The front has readers for the git facts but not that
-    cache's polling and PR lookups, and `fetch_workspaces`/`workspace_update` (with their own
-    directory sync) are Node's, so a front-built descriptor would disagree with the ones Node
-    pushes. It moves with `fetch_workspaces` once agents and scripts are native.
+  - Workspace descriptors, `fetch_workspaces` and `workspace_update` when
+    `FROGG_RS_NATIVE_AGENTS` is off: their status comes from Node's agent manager.
   - Commits and PRs without a message/title when `FROGG_RS_NATIVE_AGENTS` is off. With it
     on, `workspaces/git_metadata.rs` writes the text through the native agent manager
     (`agents/structured.rs`: `agents.metadataGeneration.providers`, then the cheap default
