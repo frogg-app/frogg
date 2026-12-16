@@ -155,10 +155,20 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
 - **Parity:** `git-operations`, `checkout-*`, `workspace-*` e2e (including
   `workspace-same-cwd-isolation`, `workspace-create-*`), and `worktree-core.posix` fixtures
   over the wire. Diff the on-disk registry after each run.
-- **Status:** `stash_list/save/pop` are native under `FROGG_RS_NATIVE_WORKSPACES=1`
-  (`apps/daemon-rs/src/workspaces.rs`), run off the connection loop. Rust-side stash
-  mutations do not yet nudge Node's checkout diff refresh; that waits for native diff
-  subscriptions. Registry writes, worktrees and the other checkout RPCs remain in Node.
+- **Status:** native under `FROGG_RS_NATIVE_WORKSPACES=1` (`apps/daemon-rs/src/workspaces/`):
+  stash, checkout status/commit/push/pull/merge/merge-from-base/switch/rename/discard,
+  commits list and commit file diff, branch validation and suggestions, diff subscriptions
+  (polled fingerprint, highlighted with the Rust client's lexer), `frogg_worktree_list`,
+  and GitHub forge RPCs (PR create/status/merge/auto-merge, timeline, checks, CI runs and
+  logs, search). After each native mutation the front sends Node an internal
+  `checkout_refresh_request` and drops its reply, so Node's git cache, forge state and
+  workspace updates stay current. Still in Node:
+  - Worktree create and archive, and registry writes: Node loads the workspace registry once
+    and rewrites the whole file on each mutation, so a Rust write would be lost. Create also
+    runs setup in Node terminals and names branches through an agent; archive removes
+    agents. These move with the single-writer switch in phase 4.
+  - Commits and PRs without a message/title: the text comes from an LLM agent (phase 4).
+  - Non-GitHub forges, and CI listing with Jenkins (needs an HTTPS client in the crate).
 - **Scripts status:** the script/service logic is ported but not wired
   (`apps/daemon-rs/src/scripts/`): port allocator and plan registry, service hostnames and
   route table, runtime store, health tracking and the managed helper process registry.
