@@ -401,3 +401,219 @@
   align-items: center;
   gap: 12px;
 }
+.set-nav-group {
+  padding: 14px 16px 4px;
+  color: var(--muted);
+}
+.set-nav-group:first-child {
+  padding-top: 4px;
+}
+
+/* ---- Scope groups: This device / Host ▾ / Project ▾, never mixed ---- */
+.set-zone + .set-zone {
+  margin-top: 6px;
+}
+.set-zone-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.set-zone-pick {
+  position: relative;
+  padding: 10px 8px 4px;
+}
+.set-zone-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--r-field);
+  color: var(--text);
+  text-align: left;
+  transition: background-color calc(var(--dur-short, 120ms) * var(--motion))
+    var(--ease-std, ease-out);
+}
+.set-zone-btn:hover,
+.set-zone-btn[aria-expanded="true"] {
+  background: var(--wash2);
+}
+.set-zone-k {
+  color: var(--muted);
+}
+.set-zone-v {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--fw-strong) calc(12.5px * var(--text-scale)) var(--font-body);
+}
+.set-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.set-host-menu {
+  padding: 4px 0;
+}
+.set-host-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+}
+.set-host-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.set-host-st {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--faint);
+}
+.set-host-st.st-online {
+  color: var(--mint);
+}
+.set-host-st.st-connecting {
+  color: var(--amber);
+}
+
+/* Host / Project pages: whose settings these are, in the host's colour. */
+.set-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border-radius: var(--r-field);
+  border-left: 3px solid var(--strip);
+  background: color-mix(in srgb, var(--strip) 10%, transparent);
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.set-strip > svg {
+  color: var(--strip);
+}
+.set-strip b {
+  color: var(--text);
+  font-weight: var(--fw-strong);
+}
+
+/* Search results: the scope each hit lives in. */
+.set-scope-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 160px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--muted);
+  background: var(--wash2);
+}
+.set-scope-chip.z-host {
+  color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 12%, transparent);
+}
+.set-scope-chip.z-project {
+  color: var(--cyan2);
+  background: color-mix(in srgb, var(--cyan2) 10%, transparent);
+}
+.set-scope-chip .set-dot {
+  width: 6px;
+  height: 6px;
+}
+
+/* A note right under a stacked page title sits below it, not over it. */
+.set-pg-t + .set-note {
+  margin-top: -6px;
+}
+
+/* ---- Top tabs: This device · Host ▾ · Project ▾ … About ---- */
+.set-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 24px 0;
+}
+.set-tabs-seg {
+  flex: none;
+}
+.set-tabs-seg .seg-opt {
+  padding: 5px 16px;
+}
+.set-tabs-pick .set-zone-pick {
+  padding: 0;
+}
+.set-tabs-pick .set-zone-btn {
+  width: auto;
+  max-width: 260px;
+  border: var(--bw) solid var(--line);
+}
+.set-tabs-about {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--r-field);
+  color: var(--faint);
+  font-size: calc(12.5px * var(--text-scale));
+  transition: color calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
+}
+.set-tabs-about:hover {
+  color: var(--text);
+}
+.set-tabs-about.on {
+  color: var(--cyan2);
+  background: color-mix(in srgb, var(--cyan2) 12%, transparent);
+}
+/* Phone: a full-width segmented control, the picker on its own line under it. */
+.set-tabs.phone {
+  flex-wrap: wrap;
+  padding: 4px 12px 8px;
+  gap: 8px;
+}
+.set-tabs.phone .set-tabs-seg {
+  flex: 1 1 100%;
+  order: 0;
+}
+.set-tabs.phone .grow {
+  display: none;
+}
+.set-tabs.phone .set-tabs-pick {
+  order: 1;
+  flex: 1;
+  min-width: 0;
+}
+.set-tabs.phone .set-tabs-pick .set-zone-btn {
+  width: 100%;
+  max-width: none;
+}
+.set-tabs.phone .set-tabs-about {
+  order: 2;
+  margin-left: auto;
+}
+/* Desktop: the tabs span the whole settings frame, above the side column and the page. */
+.set-frame {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.set-frame-row {
+  min-height: 0;
+}
+.set-frame > .set-tabs {
+  padding: 10px 16px;
+  border-bottom: var(--bw) solid var(--line);
+  background: var(--panel);
+}

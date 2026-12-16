@@ -7,7 +7,7 @@ pub mod pages;
 
 use leptos::prelude::*;
 
-use crate::components::{Brackets, Button, Ico, Icon};
+use crate::components::{Brackets, Button, Floating, Ico, Icon};
 use crate::state::config;
 use crate::state::Conn;
 
@@ -29,11 +29,6 @@ impl Scope {
             Scope::Project => "Project",
             Scope::App => "App",
         }
-    }
-
-    /// Pages that read or change the connected host's config.
-    pub fn is_host(self) -> bool {
-        matches!(self, Scope::Host | Scope::Agents)
     }
 }
 
@@ -59,6 +54,22 @@ const fn page(id: &'static str, label: &'static str, icon: Ico, scope: Scope, bu
 pub const PAGES: &[Page] = &[
     page("appearance", "Appearance", Ico::Eye, Scope::You, true),
     page(
+        "lists",
+        "Lists & navigation",
+        Ico::ListChecks,
+        Scope::You,
+        true,
+    ),
+    page("plan", "Plan usage", Ico::Gauge, Scope::Agents, true),
+    page("connections", "Connections", Ico::Globe, Scope::Host, true),
+    page(
+        "service",
+        "Background service",
+        Ico::Server,
+        Scope::Host,
+        true,
+    ),
+    page(
         "chat",
         "Chat & composer",
         Ico::MessageSquare,
@@ -67,7 +78,7 @@ pub const PAGES: &[Page] = &[
     ),
     page(
         "files",
-        "Files, editor & terminal",
+        "Source control, editor & terminal",
         Ico::FileCode,
         Scope::You,
         true,
@@ -102,7 +113,7 @@ pub const PAGES: &[Page] = &[
         Scope::Agents,
         true,
     ),
-    page("usage", "Usage & limits", Ico::Gauge, Scope::Agents, true),
+    page("usage", "Usage meter", Ico::Gauge, Scope::Agents, true),
     page(
         "context",
         "Context & clean cut",
@@ -117,13 +128,7 @@ pub const PAGES: &[Page] = &[
         Scope::Agents,
         true,
     ),
-    page(
-        "overview",
-        "Overview & connections",
-        Ico::Server,
-        Scope::Host,
-        true,
-    ),
+    page("overview", "Overview", Ico::Server, Scope::Host, true),
     page(
         "devices",
         "Devices & access",
@@ -242,62 +247,98 @@ pub fn available(p: &Page) -> bool {
     visible(p) && !(p.id == "keys" && crate::state::keymap::touch_only())
 }
 
-/// A left-nav section: several old pages stacked on one scrolling page (Chrome-style).
+/// Where a section's settings live: never mixed in one nav group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zone {
+    /// Stored on this client; affects only this screen.
+    Device,
+    /// Stored on the selected host; affects every device paired with it.
+    Host,
+    /// The selected project's frogg.json on the selected host.
+    Project,
+    /// About & help, below the divider.
+    About,
+}
+
+impl Zone {
+    /// The scope chip on search results.
+    pub fn chip(self) -> &'static str {
+        match self {
+            Zone::Device => "Device",
+            Zone::Host => "Host",
+            Zone::Project => "Project",
+            Zone::About => "Help",
+        }
+    }
+}
+
+/// A left-nav section: several pages stacked on one scrolling page (Chrome-style).
 pub struct Section {
     pub id: &'static str,
     pub label: &'static str,
+    pub zone: Zone,
     pub pages: &'static [&'static str],
 }
 
-const fn sec(id: &'static str, label: &'static str, pages: &'static [&'static str]) -> Section {
-    Section { id, label, pages }
+const fn sec(
+    id: &'static str,
+    label: &'static str,
+    zone: Zone,
+    pages: &'static [&'static str],
+) -> Section {
+    Section {
+        id,
+        label,
+        zone,
+        pages,
+    }
 }
 
+use Zone::{Device as D, Host as H, Project as P};
+
 pub const SECTIONS: &[Section] = &[
+    // This device
+    sec("appearance", "Appearance", D, &["appearance"]),
+    sec("chat", "Chat", D, &["chat"]),
+    sec("lists", "Lists & navigation", D, &["lists"]),
+    sec("files", "Source control & terminal", D, &["files"]),
+    sec("notifications", "Notifications", D, &["notify"]),
+    sec("keyboard", "Keyboard", D, &["keys"]),
+    sec("voice", "Voice", D, &["voice"]),
+    sec("usage", "Usage meter", D, &["usage"]),
+    sec("desktop", "Desktop app", D, &["desktop"]),
+    sec("updates", "Updates & privacy", D, &["updates", "privacy"]),
+    // Host
+    sec("host", "Overview", H, &["overview", "resources", "daemon"]),
+    sec("models", "Agents", H, &["providers", "accounts", "plan"]),
     sec(
-        "general",
-        "General",
-        &["appearance", "chat", "files", "keys", "notify", "voice"],
+        "sessions",
+        "Sessions",
+        H,
+        &["modes", "automation", "context", "labels"],
     ),
+    sec("rules", "Tools", H, &["tools", "plugins", "terminals"]),
     sec(
-        "models",
-        "Models & accounts",
-        &["providers", "accounts", "usage"],
+        "access",
+        "Access & network",
+        H,
+        &["devices", "connections", "security", "connector"],
     ),
-    sec("rules", "Agent rules", &["modes", "context", "tools"]),
-    sec(
-        "host",
-        "Host & security",
-        &["overview", "devices", "security", "connector"],
-    ),
-    sec(
-        "automation",
-        "Automation",
-        &["automation", "labels", "terminals"],
-    ),
-    sec(
-        "project",
-        "Project",
-        &["worktrees", "branches", "scripts", "ci", "metadata"],
-    ),
-    sec("plugins", "Plugins", &["plugins"]),
-    sec(
-        "system",
-        "System",
-        &[
-            "resources",
-            "daemon",
-            "updates",
-            "desktop",
-            "privacy",
-            "developer",
-            "design",
-        ],
-    ),
+    sec("service", "Service", H, &["service"]),
+    // Project
+    sec("workspaces", "Worktrees", P, &["worktrees", "branches"]),
+    sec("scripts", "Scripts & services", P, &["scripts"]),
+    sec("project", "CI & branches", P, &["ci"]),
+    sec("metadata", "Generated text", P, &["metadata"]),
 ];
 
-/// Below the divider. Getting started stays stacked here so its prefs remain searchable.
-pub const ABOUT: Section = sec("about-frogg", "About Frogg", &["about", "onboarding"]);
+/// Below the divider: diagnostics, walkthrough and the hidden dev pages.
+pub const ABOUT: Section = sec(
+    "about-frogg",
+    "About & help",
+    Zone::About,
+    &["about", "onboarding", "developer", "design"],
+);
 
 fn all_sections() -> impl Iterator<Item = &'static Section> {
     SECTIONS.iter().chain(std::iter::once(&ABOUT))
@@ -331,6 +372,11 @@ fn host_label() -> Option<String> {
         .active()
         .map(|h| h.name)
         .or_else(|| app.conn.active_link().server_name)
+}
+
+fn host_dot(id: Option<String>) -> String {
+    id.map(|id| format!("background:{}", crate::views::sessions::host_color(&id)))
+        .unwrap_or_default()
 }
 
 /// The wide search bar: every row and page title, with a results dropdown that jumps and scrolls.
@@ -371,6 +417,13 @@ pub fn SettingsSearch() -> impl IntoView {
                         }
                         list.into_iter().map(|h| {
                             let (page, row) = (h.page, h.row);
+                            let sec = resolve(page).0;
+                            let zone = sec.zone;
+                            let scope = match zone {
+                                Zone::Host => host_label().unwrap_or_else(|| "Host".to_owned()),
+                                Zone::Project => pages::project::current_project().map_or_else(|| "Project".to_owned(), |p| p.1),
+                                _ => String::new(),
+                            };
                             view! {
                                 <button
                                     class="set-nav-item set-jump"
@@ -378,11 +431,20 @@ pub fn SettingsSearch() -> impl IntoView {
                                     on:click=move |_| { index::jump(page, row); q.set(String::new()); }
                                 >
                                     <Icon ico=PAGES.iter().find(|p| p.id == page).map_or(Ico::Settings, |p| p.icon) size=14.0 />
-                                    <span class="set-jump-t">
+                                    <span class="set-jump-t grow">
                                         <span class="set-nav-t">{row.unwrap_or(h.page_label)}</span>
                                         <span class="t-mono set-jump-page">
-                                            {format!("{} · {}", resolve(page).0.label, h.page_label)}
+                                            {format!("{} · {}", sec.label, h.page_label)}
                                         </span>
+                                    </span>
+                                    <span class=format!("set-scope-chip t-mono z-{}", zone.chip().to_lowercase())>
+                                        {(zone == Zone::Host).then(|| view! {
+                                            <span class="set-dot" style=host_dot(crate::state::get().hosts.active_id.get_untracked())></span>
+                                        })}
+                                        {match zone {
+                                            Zone::Host | Zone::Project => format!("{} · {scope}", zone.chip()),
+                                            z => z.chip().to_owned(),
+                                        }}
                                     </span>
                                 </button>
                             }
@@ -394,22 +456,223 @@ pub fn SettingsSearch() -> impl IntoView {
     }
 }
 
+/// The Host group header: the selected host, with a menu of every host and "Pair a host…".
+/// Switching keeps the current settings page.
+#[component]
+fn HostPicker() -> impl IntoView {
+    let app = crate::state::get();
+    let open = RwSignal::new(false);
+    let active = Memo::new(move |_| app.hosts.active_id.get());
+    let status = move |id: &str| app.conn.link(id).conn;
+    view! {
+        <div class="set-zone-pick">
+            <button
+                class="set-zone-btn"
+                aria-haspopup="menu"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                <span class="t-label set-zone-k">"Host"</span>
+                <span class="set-dot" style=move || host_dot(active.get())></span>
+                <span class="set-zone-v">{move || host_label().unwrap_or_else(|| "none".to_owned())}</span>
+                <Icon ico=Ico::ChevronDown size=13.0 class="faint" />
+            </button>
+            <Floating open=open on_close=Callback::new(move |_| open.set(false)) min_width=230.0 class="menu">
+                <div class="mlist set-host-menu" role="menu">
+                    {move || app.hosts.hosts.get().into_iter().map(|h| {
+                        let id = h.id.clone();
+                        let on = active.get().as_deref() == Some(&h.id);
+                        let st = status(&h.id);
+                        view! {
+                            <button
+                                class="menu-item mrow set-host-row"
+                                class:on=on
+                                role="menuitemradio"
+                                on:click=move |_| { open.set(false); app.conn.activate(&id); }
+                            >
+                                <span class="set-dot" style=host_dot(Some(h.id.clone()))></span>
+                                <span class="grow set-host-name">{h.name.clone()}</span>
+                                <span class=format!("t-mono set-host-st st-{}", st.id())>{st.id()}</span>
+                                {on.then(|| view! { <Icon ico=Ico::Check size=13.0 class="cyan2" /> })}
+                            </button>
+                        }
+                    }).collect_view()}
+                    <div class="menu-sep" role="separator"></div>
+                    <button class="menu-item mrow set-host-row" role="menuitem" on:click=move |_| {
+                        open.set(false);
+                        crate::state::hostview::open_add_host(true);
+                    }>
+                        <Icon ico=Ico::Plus size=13.0 />
+                        <span class="grow set-host-name">"Pair a host…"</span>
+                    </button>
+                </div>
+            </Floating>
+        </div>
+    }
+}
+
+/// The Project group header: the selected host's Git projects.
+#[component]
+fn ProjectPicker() -> impl IntoView {
+    let open = RwSignal::new(false);
+    let picked = pages::project::picked();
+    let pick = Callback::new(move |id: String| picked.set(Some(id)));
+    let cur = Memo::new(move |_| pages::project::current_project());
+    view! {
+        <div class="set-zone-pick">
+            <button
+                class="set-zone-btn"
+                aria-haspopup="menu"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                <span class="t-label set-zone-k">"Project"</span>
+                <Icon ico=Ico::FolderGit2 size=13.0 class="faint" />
+                <span class="set-zone-v">{move || cur.get().map_or_else(|| "none".to_owned(), |p| p.1)}</span>
+                <Icon ico=Ico::ChevronDown size=13.0 class="faint" />
+            </button>
+            <Floating open=open on_close=Callback::new(move |_| open.set(false)) min_width=230.0 class="menu">
+                <div class="mlist set-host-menu" role="menu">
+                    {move || {
+                        let l = pages::project::git_projects();
+                        if l.is_empty() {
+                            return view! { <span class="t-label set-nav-empty">"No Git projects on this host"</span> }.into_any();
+                        }
+                        let cur_id = cur.get().map(|c| c.0);
+                        l.into_iter().map(|(id, name, root)| {
+                            let on = cur_id.as_deref() == Some(&id);
+                            view! {
+                                <button
+                                    class="menu-item mrow set-host-row"
+                                    class:on=on
+                                    role="menuitemradio"
+                                    title=root
+                                    on:click=move |_| { open.set(false); pick.run(id.clone()); }
+                                >
+                                    <Icon ico=Ico::FolderGit2 size=13.0 />
+                                    <span class="grow set-host-name">{name}</span>
+                                    {on.then(|| view! { <Icon ico=Ico::Check size=13.0 class="cyan2" /> })}
+                                </button>
+                            }
+                        }).collect_view().into_any()
+                    }}
+                </div>
+            </Floating>
+        </div>
+    }
+}
+
+/// The section the settings view shows now (the first device section on desktop when none is picked).
+fn current_section() -> Option<&'static Section> {
+    let app = crate::state::get();
+    app.ui
+        .settings_page
+        .get()
+        .map(|id| resolve(&id).0)
+        .or((!app.viewport.phone()).then_some(&SECTIONS[0]))
+}
+
+thread_local! {
+    /// The phone's tab while no section is open (the list screen).
+    /// Owned by its own root, so no unmounting view disposes it.
+    static PHONE_TAB: RwSignal<Zone> = {
+        let root = Owner::new_root(None);
+        let sig = root.with(|| RwSignal::new(Zone::Device));
+        std::mem::forget(root);
+        sig
+    };
+}
+
+fn phone_tab() -> RwSignal<Zone> {
+    PHONE_TAB.with(|t| *t)
+}
+
+/// The active top tab: the zone of the open section, else the phone's picked tab.
+fn current_zone() -> Zone {
+    current_section().map_or_else(|| phone_tab().get(), |s| s.zone)
+}
+
+fn zone_key(z: Zone) -> &'static str {
+    match z {
+        Zone::Device => "device",
+        Zone::Host => "host",
+        Zone::Project => "project",
+        Zone::About => "about",
+    }
+}
+
+/// The first listed section of a tab.
+fn first_section(z: Zone) -> &'static Section {
+    if z == Zone::About {
+        return &ABOUT;
+    }
+    SECTIONS
+        .iter()
+        .find(|s| s.zone == z && !section_pages(s).is_empty())
+        .unwrap_or(&SECTIONS[0])
+}
+
+/// Switch tab: on the phone list screen just the list; otherwise open the tab's first section.
+fn open_tab(z: Zone) {
+    let app = crate::state::get();
+    if app.viewport.phone() && app.ui.settings_page.get_untracked().is_none() {
+        phone_tab().set(z);
+    } else if current_zone() != z {
+        app.ui.open_settings(Some(first_section(z).id.to_owned()));
+    }
+}
+
+/// The top tabs: This device · Host · Project as a segmented row, the active scope's picker beside
+/// it, and About at the right end. On a phone the same row is a full-width segmented control.
+#[component]
+pub fn SettingsTabs() -> impl IntoView {
+    let app = crate::state::get();
+    let value = Signal::derive(move || zone_key(current_zone()).to_owned());
+    let options = vec![
+        ("device".to_owned(), "This device".to_owned()),
+        ("host".to_owned(), "Host".to_owned()),
+        ("project".to_owned(), "Project".to_owned()),
+    ];
+    let on_change = Callback::new(move |v: String| {
+        open_tab(match v.as_str() {
+            "host" => Zone::Host,
+            "project" => Zone::Project,
+            _ => Zone::Device,
+        })
+    });
+    let about_on = move || current_zone() == Zone::About;
+    view! {
+        <div class="set-tabs" class:phone=move || app.viewport.phone()>
+            <crate::components::Seg options=options value=value on_change=on_change class="set-tabs-seg" />
+            {move || match current_zone() {
+                Zone::Host => view! { <div class="set-tabs-pick"><HostPicker /></div> }.into_any(),
+                Zone::Project => view! { <div class="set-tabs-pick"><ProjectPicker /></div> }.into_any(),
+                _ => ().into_any(),
+            }}
+            <span class="grow"></span>
+            <button
+                class="set-tabs-about"
+                class:on=about_on
+                aria-label="About & help"
+                on:click=move |_| open_tab(Zone::About)
+            >
+                <Icon ico=Ico::Activity size=13.0 />
+                <span>"About"</span>
+            </button>
+        </div>
+    }
+}
+
 #[component]
 pub fn SettingsNav() -> impl IntoView {
     let app = crate::state::get();
-    let current = move || {
-        app.ui
-            .settings_page
-            .get()
-            .map(|id| resolve(&id).0.id)
-            .or((!app.viewport.phone()).then_some(SECTIONS[0].id))
-    };
-    let item = move |s: &'static Section, extra: &'static str| {
+    let current = move || current_section().map(|s| s.id);
+    let item = move |s: &'static Section| {
         let id = s.id;
         let on = Signal::derive(move || current() == Some(id));
         view! {
             <button
-                class=format!("set-nav-item {extra}")
+                class="set-nav-item"
                 class:on=move || on.get()
                 on:click=move |_| app.ui.open_settings(Some(id.to_owned()))
             >
@@ -418,24 +681,87 @@ pub fn SettingsNav() -> impl IntoView {
             </button>
         }
     };
+    let list = move || {
+        let z = current_zone();
+        if z == Zone::About {
+            return item(&ABOUT).into_any();
+        }
+        SECTIONS
+            .iter()
+            .filter(move |s| s.zone == z && !section_pages(s).is_empty())
+            .map(item)
+            .collect_view()
+            .into_any()
+    };
+    // Coming back from a section on the phone lands on that section's tab.
+    Effect::new(move |_| {
+        if let Some(s) = app.ui.settings_page.get().map(|id| resolve(&id).0) {
+            phone_tab().set(s.zone);
+        }
+    });
+    let head = move || match current_zone() {
+        Zone::Device => "This device",
+        Zone::Host => "On this host",
+        Zone::Project => "In this project",
+        Zone::About => "About & help",
+    };
     view! {
         <div class="panel set-nav">
             <div class="set-nav-head">
                 <Icon ico=Ico::Settings size=15.0 class="cyan2" />
                 <span class="t-display set-nav-title">"Settings"</span>
             </div>
-            {move || app.viewport.phone().then(|| view! { <SettingsSearch /> })}
+            {move || app.viewport.phone().then(|| view! { <SettingsTabs /> <SettingsSearch /> })}
             <div class="panel-scroll set-nav-list">
-                {SECTIONS
-                    .iter()
-                    .filter(|s| !section_pages(s).is_empty())
-                    .map(|s| item(s, ""))
-                    .collect_view()}
-                <div class="set-nav-div" role="separator"></div>
-                {item(&ABOUT, "set-nav-about")}
+                <div class="set-nav-group t-label">{head}</div>
+                {list}
             </div>
         </div>
     }
+}
+
+/// The scope strip on Host and Project pages: whose settings these are, in the host's colour.
+#[component]
+fn ScopeStrip(zone: Zone) -> impl IntoView {
+    let app = crate::state::get();
+    let color = move || {
+        app.hosts
+            .active_id
+            .get()
+            .map(|id| crate::views::sessions::host_color(&id))
+            .unwrap_or_else(|| "var(--violet)".to_owned())
+    };
+    let host = move || host_label().unwrap_or_else(|| "no host".to_owned());
+    view! {
+        <div class="set-strip" style=move || format!("--strip:{}", color())>
+            {match zone {
+                Zone::Host => view! {
+                    <Icon ico=Ico::Server size=14.0 />
+                    <span class="grow">
+                        "Settings on " <b>{host}</b>
+                        " — applies to every device paired with this host"
+                    </span>
+                }.into_any(),
+                _ => view! {
+                    <Icon ico=Ico::FolderGit2 size=14.0 />
+                    <span class="grow">
+                        "Settings for " <b>{move || pages::project::current_project().map_or_else(|| "no project".to_owned(), |p| p.1)}</b>
+                        " on " <b>{host}</b>
+                        " — saved in its frogg.json, shared by everyone who works on it"
+                    </span>
+                }.into_any(),
+            }}
+        </div>
+    }
+}
+
+/// Set by the shell when it draws the settings tabs across the whole window (above the side
+/// column and the page), so the page doesn't draw its own copy.
+#[derive(Clone, Copy)]
+pub struct TabsHoisted(pub Memo<bool>);
+
+fn tabs_hoisted() -> bool {
+    use_context::<TabsHoisted>().is_some_and(|h| h.0.get())
 }
 
 #[component]
@@ -470,10 +796,11 @@ pub fn SettingsPage(
             index::reveal_focus();
         }
     });
-    let any_host = pages.iter().any(|p| p.scope.is_host());
+    let zone = section.zone;
     let phone = on_back.is_some();
     view! {
         <div class="detail set-page">
+            {move || (!phone && !tabs_hoisted()).then(|| view! { <SettingsTabs /> })}
             <div class="set-head">
                 {on_back.map(|b| view! {
                     <button class="icon-btn" aria-label="Back" on:click=move |_| b.run(())>
@@ -486,15 +813,11 @@ pub fn SettingsPage(
                     view! { <SettingsSearch /> }.into_any()
                 }}
                 {move || cfg.saving.get().then(|| view! { <span class="t-mono set-saving">"saving…"</span> })}
-                {(any_host && !phone).then(|| view! {
-                    <span class="set-badge t-mono">
-                        {move || host_label().map(|h| format!("{h} · config.json")).unwrap_or_else(|| "no host connected".to_owned())}
-                    </span>
-                })}
             </div>
             <div class="set-scroll">
                 <div class="set-body m-enter">
-                    {move || cfg.error.get().map(|e| view! {
+                    {matches!(zone, Zone::Host | Zone::Project).then(|| view! { <ScopeStrip zone=zone /> })}
+                    {move || (zone == Zone::Host).then(|| cfg.error.get()).flatten().map(|e| view! {
                         <div class="set-errbox" role="alert">
                             <Icon ico=Ico::AlertTriangle size=15.0 class="coral" />
                             <div class="grow">
@@ -532,13 +855,15 @@ mod section_tests {
 
     #[test]
     fn old_ids_resolve_to_section_and_anchor() {
-        assert_eq!(resolve("files").0.id, "general");
-        assert_eq!(resolve("files").1, Some("files"));
-        assert_eq!(resolve("security").0.id, "host");
+        assert_eq!(resolve("files").0.id, "files");
+        assert_eq!(resolve("files").1, None);
+        assert_eq!(resolve("security").0.id, "access");
         assert_eq!(resolve("about").0.id, "about-frogg");
         assert_eq!(resolve("models").0.id, "models");
+        assert_eq!(resolve("models").0.zone, Zone::Host);
+        assert_eq!(resolve("worktrees").0.zone, Zone::Project);
         assert_eq!(resolve("models").1, None);
-        assert_eq!(resolve("nope").0.id, "general");
+        assert_eq!(resolve("nope").0.id, "appearance");
     }
 }
 
