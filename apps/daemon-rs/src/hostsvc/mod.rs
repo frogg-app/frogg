@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod server_info;
 pub mod tailscale;
 pub mod usage_stats;
 
@@ -25,6 +26,7 @@ pub async fn post_json(
     use hyper_util::client::legacy::Client;
     use hyper_util::rt::TokioExecutor;
     let uri: hyper::Uri = url.parse().map_err(|_| format!("Invalid URL: {url}"))?;
+    #[allow(deprecated)]
     let tls = hyper_rustls::HttpsConnectorBuilder::new()
         .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
         .map_err(|e| e.to_string())?

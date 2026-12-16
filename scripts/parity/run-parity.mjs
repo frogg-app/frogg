@@ -110,6 +110,7 @@ export const NATIVE_FLAGS = [
   "push",
   "voice",
   "plugins",
+  "server_info",
 ];
 
 /**

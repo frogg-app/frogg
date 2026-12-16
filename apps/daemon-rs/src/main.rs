@@ -1487,6 +1487,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         });
     }
     let plugins_native = native_tx.as_ref().zip(state.plugins.as_ref());
+    // Native server_info host facts (FROGG_RS_NATIVE_SERVER_INFO).
+    let host_facts = hostsvc::server_info::facts();
+    let mut facts_rx = host_facts.as_ref().map(|f| f.subscribe());
+    let mut last_server_info: Option<String> = None;
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
     // This connection's id on the session channel (`FRONT_CONN_HEADER`).
     let conn_id = uuid::Uuid::new_v4().to_string();
@@ -1639,6 +1643,15 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
+            // A host fact changed (Tailscale): re-send this connection's server_info.
+            Ok(()) = async { facts_rx.as_mut().unwrap().recv().await }, if facts_rx.is_some() && last_server_info.is_some() => {
+                let patched = host_facts.as_ref().zip(last_server_info.as_deref()).and_then(|(f, t)| f.patch(t));
+                if let Some(patched) = patched {
+                    if socket.send(Message::Text(patched)).await.is_err() {
+                        break;
+                    }
+                }
+            }
             // Replies from the Node daemon, relayed verbatim. When the upstream
             // closes, drop the client too so it reconnects rather than talking
             // into a void.
@@ -1668,7 +1681,14 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     // Node's terminal lists get ours merged in.
                     proxy::Frame::Text(text) => match terminals.as_mut().and_then(|t| t.merge_from_node(&text)) {
                         Some(merged) => Message::Text(merged),
-                        None => Message::Text(text),
+                        // server_info gets the host facts this front owns stamped on.
+                        None => match host_facts.as_ref().and_then(|f| f.patch(&text)) {
+                            Some(patched) => {
+                                last_server_info = Some(text);
+                                Message::Text(patched)
+                            }
+                            None => Message::Text(text),
+                        },
                     },
                     proxy::Frame::Binary(bytes) => Message::Binary(bytes),
                 };

@@ -2147,7 +2147,10 @@ export async function createFroggDaemon(
 
   // A changed node (a re-login, a new key expiry) reaches connected apps through server_info.
   const tailscaleMonitor = createTailscaleMonitor();
-  tailscaleMonitor.start(() => wsServer?.broadcastServerInfoChanged());
+  // FROGG_RS_NATIVE_SERVER_INFO: the front owns the Tailscale node and stamps it on server_info.
+  if (process.env.FROGG_RS_NATIVE_SERVER_INFO !== "1") {
+    tailscaleMonitor.start(() => wsServer?.broadcastServerInfoChanged());
+  }
   daemonConfigStore.onFieldChange("usageStats", (value) => {
     if (process.env.FROGG_RS_NATIVE_HOST !== "1") usageStats.setEnabled(value === true);
   });
