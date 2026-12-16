@@ -16,6 +16,10 @@ pub fn source_url() -> String {
     format!("https://raw.githubusercontent.com/{REPO}/{REF}/{PATH}")
 }
 
+/// Version history lists this many versions, then links to the full changelog.
+pub const HISTORY_LIMIT: usize = 10;
+
+/// The full changelog. A GitHub blob for now; frogg-app/frogg#229 tracks a changelog web page.
 pub fn web_url() -> String {
     format!("https://github.com/{REPO}/blob/{REF}/{PATH}")
 }
@@ -339,12 +343,21 @@ pub fn VersionHistory(on_back: Callback<()>) -> impl IntoView {
         <Section title="Version history">
             {move || match loaded.get() {
                 Some(Ok(es)) if !es.is_empty() => {
-                    let has_current = es.iter().any(|e| e.version.as_deref() == Some(normalize(mine)));
-                    es.into_iter().enumerate().map(|(i, e)| {
+                    let has_current = es.iter().take(HISTORY_LIMIT).any(|e| e.version.as_deref() == Some(normalize(mine)));
+                    let more = es.len() > HISTORY_LIMIT;
+                    let rows = es.into_iter().take(HISTORY_LIMIT).enumerate().map(|(i, e)| {
                         let current = e.version.as_deref() == Some(normalize(mine));
                         let expanded = if has_current { current } else { i == 0 };
                         view! { <VersionRow entry=e current=current expanded=expanded /> }
-                    }).collect_view().into_any()
+                    }).collect_view();
+                    view! {
+                        {rows}
+                        {more.then(|| view! {
+                            <Row label="Full changelog" hint="Every earlier version">
+                                <Button label="Open" on_press=Callback::new(|_| native::open_external(&web_url())) />
+                            </Row>
+                        })}
+                    }.into_any()
                 }
                 other => view! { <Block>{status_view(&other, "Loading version history…", "Couldn't load the version history")}</Block> }.into_any(),
             }}
