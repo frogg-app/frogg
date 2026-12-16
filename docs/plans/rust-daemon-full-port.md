@@ -1,0 +1,216 @@
+# Rust daemon: full port of the TypeScript daemon
+
+Goal: `apps/daemon-rs` reaches feature parity with the TypeScript daemon in `packages/server`
+so Node is no longer needed to run a Frogg Next daemon. This continues phases 3–6 of
+[rust-rebuild.md](rust-rebuild.md); CI requirements stay in
+[rust-switch-ci-contract.md](rust-switch-ci-contract.md). Frogg Next line only (`frogg-next`);
+nothing here lands on `main` or `stable`.
+
+## Where things stand
+
+- **TS daemon:** `packages/server/src` is roughly 204k lines of non-test TypeScript. The core
+  is `server/websocket-server.ts` (3.7k lines, connection and auth), `server/session.ts`
+  (8.4k lines, per-connection RPC dispatch, plus 22 sub-handlers in `server/session/`) and
+  `server/agent/agent-manager.ts` (5.7k lines, agent lifecycle).
+- **Protocol:** `packages/protocol/src/messages.ts` defines the wire. There are about 83
+  distinct `*_request` types, plus push events (agent updates, timeline, terminal and
+  checkout streams) and binary frames (`packages/protocol/src/binary-frames`). Rust types are
+  generated into `crates/frogg-protocol`. `apps/daemon-rs/src/generated_tests.rs` checks them,
+  and `FROGG_RS_VALIDATE_PROTOCOL` turns on runtime validation.
+- **Rust daemon:** `apps/daemon-rs/src` is about 5.9k lines. It is the default front on Frogg
+  Next (`FROGG_RS_FRONT=0` opts out). It terminates HTTP and WebSocket, supervises the Node
+  worker (`supervisor.rs`, `pidlock.rs`, `sdnotify.rs`, `winproc.rs`), and forwards every
+  frame it does not answer itself to Node (`proxy.rs`, `http_proxy.rs`). It answers `ping`
+  and, when `FROGG_RS_NATIVE_TERMINALS` is set, `create_terminal`/`subscribe_terminal`
+  natively (`main.rs` around lines 890–990, `terminals.rs`, `pty.rs`).
+
+## Inventory and Rust status
+
+Status: **done** means Rust serves it without Node, **partial** means some of it is in Rust
+or it is still proxied but has a Rust building block, and **missing** means it is Node only.
+
+### Transport, auth, process lifecycle
+
+| Area                                         | TS source                                                                               | Rust                                                             | Status                                            |
+| -------------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------- |
+| HTTP/WS listener, origin and Host allowlist  | `websocket-server.ts`, `listen-target.ts`, `hostnames.ts`                               | `main.rs`, `hostnames.rs`, `netclass.rs`                         | done                                              |
+| Password/bearer auth, rate limit             | `auth.ts`, `auth-rate-limit.ts`, `local-token.ts`                                       | `auth.rs`, `local_token.rs`                                      | partial: no rate limiter in Rust                  |
+| Device roles and per-op authorization        | `authorization/*` (`roles.ts`, `operation-permissions.ts`, `admission.ts`)              | `auth.rs` `Role`, `http_routes.rs` `required_role`               | partial: HTTP only; per-RPC table is in Node      |
+| Pairing, claim, setup routes                 | `pairing-*.ts`, `claim-*.ts`, `setup-routes.ts`, `device-access-*.ts`, `bootstrap-auth` | `http_routes.rs` lists the routes; handlers proxied              | missing                                           |
+| Identity, keypair, server id                 | `identity-route.ts`, `daemon-keypair.ts`, `server-id.ts`                                | proxied                                                          | missing                                           |
+| Web UI static serving                        | `web-ui-server.ts`                                                                      | `web_ui.rs`                                                      | done                                              |
+| Daemon config file and live reload           | `daemon-config-store.ts`, `persisted-config.ts`, `config.ts`                            | `daemon_config.rs`, `config.rs` (reads auth, origins, hostnames) | partial: `get/set_daemon_config` RPCs are proxied |
+| Supervisor, PID lock, restart/shutdown       | `daemon-worker.ts`, `pid-lock.ts`, `supervisor-channel.ts`                              | `supervisor.rs`, `pidlock.rs`, `sdnotify.rs`                     | done (Rust supervises Node)                       |
+| Ping/pong, liveness                          | `websocket-server.ts`                                                                   | `main.rs`                                                        | done                                              |
+| Hello/session handshake, client capabilities | `session.ts`, `protocol/client-capabilities.ts`                                         | proxied                                                          | missing (blocks every native RPC, see phase 1)    |
+
+### Session RPCs (from `messages.ts`)
+
+| Group                   | Requests                                                                                                                                                                      | TS handler                                                                         | Status                                                                                                            |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Terminals               | `create/kill/list/capture/subscribe/unsubscribe_terminal(s)`                                                                                                                  | `terminal/`, `session.ts`                                                          | partial: create and subscribe native behind a flag; list, kill and capture proxied                                |
+| Agents: read            | `fetch_agents`, `fetch_agent`, `fetch_agent_timeline`, `fetch_agent_history`, `wait_for_finish`                                                                               | `session/agent-lifecycle`, `agent/agent-projections.ts`, `agent-timeline-store.ts` | missing                                                                                                           |
+| Agents: write           | `create/resume/refresh/import/update/archive/delete/cancel_agent`, `send_agent_message`, `abort`, `agent_permission`, `set_agent_mode/model/thinking/feature`                 | `session/agent-config`, `agent/agent-manager.ts`, `agent/create-agent/`            | missing                                                                                                           |
+| Providers               | `list_available_providers`, `list_provider_models/modes/features`, `get/refresh_providers_snapshot`, `provider_diagnostic`, `fetch_recent_provider_sessions`, `list_commands` | `session/provider`, `agent/provider-registry.ts`, `provider-snapshot-manager.ts`   | missing                                                                                                           |
+| Workspaces and projects | `fetch_workspaces`, `open_project`, `archive_workspace`, `workspace_setup_status`, `start_workspace_script`, `read/write_project_config`, `project_icon`, `close_items`       | `workspace-registry*.ts`, `session/workspace-*`, `workspace-archive-service.ts`    | missing                                                                                                           |
+| Worktrees               | `create_frogg_worktree`, `frogg_worktree_list/archive`, `validate_branch`, `branch_suggestions`                                                                               | `worktree-core.ts`, `worktree-bootstrap.ts`, `frogg-worktree-service.ts`           | missing                                                                                                           |
+| Checkout/git            | `checkout_status/commit/push/pull/merge/merge_from_base/switch_branch`, `stash_*`, `subscribe/unsubscribe_checkout_diff`                                                      | `checkout/`, `checkout-diff-manager.ts`, `workspace-git-service.ts`                | missing                                                                                                           |
+| Forge                   | `checkout_pr_create/merge/status`, `pull_request_timeline`, `github_search`, `forge_change`                                                                                   | `checkout/`, `session/ci-runs`                                                     | missing                                                                                                           |
+| Files                   | `file_explorer`, `file_download_token`, `directory_suggestions`, uploads                                                                                                      | `file-explorer/`, `file-download/`, `file-upload/`                                 | partial: `/api/files/download` route exists in `http_routes.rs`, handler proxied; text search native in `search/` |
+| Editors                 | `list_available_editors`, `open_in_editor`                                                                                                                                    | `session/files`                                                                    | missing                                                                                                           |
+| Daemon control          | `restart_server`, `shutdown_server`, `get/set_daemon_config`                                                                                                                  | `session/daemon`                                                                   | partial: supervisor handles the `frogg:shutdown` path; RPCs proxied                                               |
+
+### Subsystems with no Rust code yet
+
+| Area                                         | TS source                                                                                                                                                                                                                                                   | Notes                                                                                                                   |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Agent lifecycle and run state                | `agent/agent-manager.ts`, `agent-run-state.ts`, `agent-response-loop.ts`, `continuation-queue`, `interrupted-turns.ts`, `usage-limit-auto-resume.ts`, `clean-cut.ts`, `rewind/`                                                                             | Largest behavioural surface                                                                                             |
+| Timeline store and streaming                 | `agent-timeline-store.ts`, `agent-stream-coalescer.ts`, `timeline-projection.ts`, `selective-timeline-delivery`                                                                                                                                             | Hot path for the client                                                                                                 |
+| Providers                                    | `agent/providers/`: Claude (`claude/`, JS Agent SDK), Codex app-server (`codex-app-server-agent.ts`), OpenCode (`opencode-agent.ts`, server manager), ACP family (`generic-acp-agent.ts`, Cursor, Copilot, Kimi, Kiro, Trae), `pi/`, `omp/`, mock providers | Codex, ACP and OpenCode are JSON-RPC/HTTP over child processes and port directly; Claude needs a sidecar or stream-json |
+| Provider accounts                            | `provider-accounts/`, `agent/provider-launch-config.ts`                                                                                                                                                                                                     | Env precedence rules have dedicated tests                                                                               |
+| Persistence                                  | `agent/agent-storage.ts`, `workspace-registry.ts`, `workspace-script-runtime-store.ts`, `atomic-file.ts`, `migrations/`, `persistence-hooks.ts`                                                                                                             | JSON files under `FROGG_HOME`; Rust must read and write the same layout                                                 |
+| Permissions                                  | `agent/permission-response.ts`, `voice-permission-policy.ts`, `access-policy.ts`, `security-posture.ts`                                                                                                                                                     | Tied to each provider's approval protocol                                                                               |
+| MCP                                          | `agent/mcp-server.ts`, `mcp-shared.ts`, `runtime-mcp-config.ts`, `connector/connector-mcp-server.ts`, `browser-tools/`                                                                                                                                      | Frogg's own MCP server given to agents, plus connector MCP                                                              |
+| Relay                                        | `relay-runtime.ts`, `relay-transport.ts`, `websocket/encrypted-relay-socket.ts`, `packages/relay` (E2EE)                                                                                                                                                    | Crypto must match `packages/relay/src/e2ee.ts` byte for byte                                                            |
+| Voice and speech                             | `speech/`, `dictation/`, `companion/`, `notifications/` (TTS), `agent/stt-manager.ts`, `tts-manager.ts`                                                                                                                                                     | Local/remote STT/TTS backends, turn detection                                                                           |
+| Plugins                                      | `plugins/` (`runtime.ts`, `runtime-v2.ts`, `plugin-service.ts`, `signing.ts`, `tar.ts`)                                                                                                                                                                     | Plugins are JS; the runtime needs a JS host (see risks)                                                                 |
+| Push and notifications                       | `push/`, `agent-attention-policy.ts`                                                                                                                                                                                                                        |                                                                                                                         |
+| Hub / remote executions                      | `hub/`                                                                                                                                                                                                                                                      | Daemon-to-daemon relationships                                                                                          |
+| Managed processes, scripts, ports            | `managed-processes/`, `workspace-service-port-*.ts`, `script-proxy.ts`, `service-proxy.ts`, `script-health-monitor.ts`                                                                                                                                      | Rust already proxies HTTP (`http_proxy.rs`)                                                                             |
+| Auto-archive, usage stats, tailscale, skills | `auto-archive-*`, `usage-stats/`, `tailscale/`, `skills/`                                                                                                                                                                                                   | Small, port late                                                                                                        |
+
+### CLI-facing surface
+
+`apps/cli/src/commands` (`agent`, `daemon`, `hub`, `permissions`, `plugins`, `project`,
+`provider`, `script`, `terminal`, `trigger`, `workspace`, `worktree`, `onboard`) talks to the
+daemon over the same WebSocket RPCs, so the CLI moves with the RPC groups above. The Rust binary's
+own CLI (`apps/daemon-rs/src/cli.rs`) only handles `--supervise`, `--node`, `--worker` and
+`--version`. `daemon start/status/stop` work through the front (rust-rebuild.md, phase 2
+results). Pair-page CLI (`pair-page-cli.ts`) and onboarding stay in Node until phase 2.
+
+## Phases
+
+Each phase ships on `-next.N` behind a per-area env flag (`FROGG_RS_NATIVE_<AREA>=1`). The
+flag flips to default-on once its parity suite passes, and is removed one release after
+that. Until a phase is default-on, the Node worker keeps handling that area through `proxy.rs`.
+
+### Phase 0: parity harness (S)
+
+- Build a wire-level conformance runner. It drives the existing `daemon-e2e/*.e2e.test.ts`
+  suites against a daemon URL rather than the in-process server, using the client in
+  `packages/client`. Run the same suite against Node only, and against Rust with each
+  `FROGG_RS_NATIVE_*` flag on.
+- Add record/replay: a proxy tap in `proxy.rs` writes request/response/event triples for each
+  session to JSONL, and a replayer diffs Rust answers against them, ignoring ids and timestamps.
+- Make `FROGG_RS_VALIDATE_PROTOCOL` mandatory in CI so every native frame is
+  schema-validated against `frogg-protocol`.
+- **Exit:** the harness runs in `rust-daemon.yml` on Linux, with the Node-only baseline green.
+
+### Phase 1: session layer in Rust (M)
+
+- Port hello/session state, client capabilities, and the per-RPC authorization table
+  (`authorization/operation-permissions.ts`). Mirror the TS exhaustiveness test as a Rust test
+  over the generated request enum.
+- Decision (open in rust-rebuild.md): Rust owns the session and forwards un-ported RPCs to
+  Node over an internal channel carrying the session context. That replaces today's raw
+  frame proxy.
+- Default-on native terminals (list/kill/capture too) and the auth rate limiter.
+- **Parity:** `session.lifecycle-boundary`, `websocket-server.*` origin, liveness and
+  relay-reconnect tests run over the wire. `authorization/index.test.ts` gets a Rust twin.
+
+### Phase 2: persistence and read paths (M)
+
+- A Rust store crate that reads and writes the `FROGG_HOME` layout: agent records, timelines,
+  workspace registry, script runtime store and daemon config. Writes are atomic, matching
+  `atomic-file.ts`. Port `migrations/` as idempotent startup steps.
+- Native: `fetch_agents/agent/agent_timeline/agent_history`, `fetch_workspaces`,
+  `file_explorer`, `directory_suggestions`, `file_download_token` and `/api/files/download`,
+  `get_daemon_config`, identity, pairing, claim and setup routes.
+- Node stays the only writer for agent state. Rust reads it and watches for changes, so there
+  is no split-brain while lifecycle remains in Node.
+- **Parity:** replay recorded sessions. Run `agent-timeline-store.test.ts` and
+  `timeline-projection.test.ts` fixtures as golden files against the Rust store. Run
+  `pairing-*`, `claim-*` and `device-access-routes` tests over HTTP.
+
+### Phase 3: workspaces, worktrees, git, scripts (L)
+
+- Workspace registry writes, reconciliation, worktree create/bootstrap/archive, checkout
+  RPCs, diff subscriptions, stash, forge/PR (shell out to `git`/`gh` like TS does), managed
+  processes, script runtime, port allocator, and service/script proxy.
+- **Parity:** `git-operations`, `checkout-*`, `workspace-*` e2e (including
+  `workspace-same-cwd-isolation`, `workspace-create-*`), and `worktree-core.posix` fixtures
+  over the wire. Diff the on-disk registry after each run.
+
+### Phase 4: agent lifecycle and providers (XL)
+
+- Port `agent-manager`, run state, response loop, continuation queue, interrupted turns,
+  usage-limit resume, rewind, clean-cut, timeline append/coalescing, permissions and
+  provider accounts. Rust becomes the single writer for agent state (switch the store owner
+  from phase 2 at once, never per agent).
+- Providers, in order: mock (for tests), Codex app-server, ACP family, OpenCode, Pi/OMP,
+  then Claude. Claude starts as a small Node sidecar wrapping the Agent SDK, as decided in
+  rust-rebuild.md. A direct stream-json driver is a later, separately measured swap.
+- **Parity:** `daemon-e2e` agent suites (`agent-basics`, `agent-operations`,
+  `agent-rpc-durability`, `daemon-restart-resume`, `permissions-claude/codex`,
+  `mode-switch-propagation`, `models`, `orchestration`) against mock providers in CI. The
+  `*.real.e2e` provider suites run on a scheduled job with real credentials. Restart
+  cross-over test: create agents under Node, restart under Rust, resume, and the reverse.
+
+### Phase 5: MCP, relay, push, voice (L)
+
+- Frogg MCP server (`agent/mcp-server.ts`), connector MCP, and the browser-tools broker.
+- Relay: port `relay-transport`/`relay-runtime` and the E2EE in `packages/relay/src/e2ee.ts`.
+  Use `dist-handshake-parity.test.ts` as the template for a TS-to-Rust handshake vector
+  test.
+- Push service and attention policy.
+- Voice: dictation stream manager, STT/TTS managers, speech providers, companion, spoken
+  alerts. Remote backends are HTTP and port directly. Local models may stay a sidecar.
+- **Parity:** `agent-mcp.e2e`, `mcp-parity.e2e`, `live-relay.real.e2e`, relay crypto
+  vectors, `voice-roundtrip.e2e` and `voice-local-agent.e2e` over the wire.
+
+### Phase 6: plugins, hub, remaining surface (M)
+
+- Plugins: keep a JS plugin host process (`plugins/runtime-v2.ts`) spawned by Rust over a
+  stdio RPC. Port signing, tar extraction, settings and state stores in Rust.
+- Hub executions and relationships, auto-archive, usage stats, tailscale, skills, onboarding
+  and pair-page CLI.
+- **Exit:** with `FROGG_RS_FRONT=1` and no `--worker`, the full conformance suite passes, and
+  the only Node processes are the Claude sidecar and the plugin host.
+
+## Cutover and rollback
+
+1. **Shadow (per phase):** the flag is on in dev and dogfood daemons, off by default.
+   Recorded-session diffs are reviewed before default-on.
+2. **Default-on (per phase):** ships in a `-next.N`. `FROGG_RS_NATIVE_<AREA>=0` returns that
+   area to Node with no data migration, because the on-disk format is shared and unchanged.
+3. **Node optional:** after phase 6, the daemon bundle still ships the Node worker for one
+   release, started only if `FROGG_RS_LEGACY_WORKER=1`.
+4. **Node removed:** the bundle drops the worker and `packages/server` stops being a
+   daemon dependency. That needs an explicit owner decision, and a rollback means installing
+   the previous `-next.N`.
+
+- Any schema change to the on-disk state carries a version field and a down-migration until
+  step 4, so a rollback to an older Node worker can read the files.
+- The one-daemon rule holds throughout: same port, home and service unit, and never two
+  writers.
+- Promotion to `main`/`stable` is out of scope. It follows the 2.0 promotion and needs an
+  explicit instruction.
+
+## Risks
+
+- **Split-brain writes:** two processes mutating agent or workspace state. Mitigation:
+  single-writer ownership per store, switched whole per phase (phase 2 read-only, phase 4
+  owner switch).
+- **Behavioural parity:** about 204k lines of TS encode edge cases. Wire-level tests are the
+  contract. Unit tests that cannot run over the wire get Rust twins or golden fixtures.
+- **Claude SDK and plugins are JavaScript:** a Node sidecar and plugin host stay in the
+  process tree, so the memory win is partial. Watch the OOM history (no `MemoryMax` on the
+  unit) and give sidecars their own OOM scores (`child-oom-score.ts`).
+- **Protocol drift:** two implementations of `messages.ts`. Mitigation: generated types, a
+  drift check on every protocol change, and runtime validation in CI.
+- **Relay crypto:** any byte mismatch breaks paired mobile clients silently. Mitigation:
+  shared test vectors before default-on.
+- **Windows/macOS:** PTY, process-tree kill, named pipes and file locking differ. Every
+  phase's parity suite must run on all three OS runners before default-on, not just Linux.
+- **Scope creep:** the phases are large. Keep each phase's flag small enough to flip
+  independently, and do not start phase 4 until phases 1–3 are default-on.
