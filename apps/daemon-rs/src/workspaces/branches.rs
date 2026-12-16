@@ -1,5 +1,5 @@
-//! Branch RPCs and discard: `validate_branch_request`, `branch_suggestions_request`
-//! and `checkout.discard_changes.request`. Ported from `checkout-session.ts`,
+//! Branch RPCs and discard: `validate_branch_request`, `branch_suggestions_request`,
+//! `checkout.rename_branch.request` and `checkout.discard_changes.request`. Ported from `checkout-session.ts`,
 //! `resolveBranchCheckout`, `listBranchSuggestions` and `discardChanges`.
 
 use super::git::{self, Opts, READ};
@@ -23,6 +23,7 @@ pub fn claims(message: &Value) -> bool {
                     l.as_u64().is_some_and(|n| (1..=200).contains(&n))
                 })
         }
+        Some("checkout.rename_branch.request") => has_str(message, "branch"),
         Some("checkout.discard_changes.request") => message
             .get("paths")
             .and_then(Value::as_array)
@@ -77,6 +78,22 @@ pub async fn handle(message: &Value) -> Option<Outcome> {
                 ),
             }
         }
+        "checkout.rename_branch.request" => {
+            let branch = message.get("branch")?.as_str()?;
+            match rename(&reply_cwd, branch).await {
+                Ok(current) => Outcome::reply(
+                    "checkout.rename_branch.response",
+                    json!({ "cwd": reply_cwd, "success": true, "currentBranch": current,
+                            "error": null, "requestId": request_id }),
+                )
+                .refreshing(reply_cwd.clone()),
+                Err(err) => Outcome::reply(
+                    "checkout.rename_branch.response",
+                    json!({ "cwd": reply_cwd, "success": false, "currentBranch": null,
+                            "error": super::git::checkout_error(&err), "requestId": request_id }),
+                ),
+            }
+        }
         "checkout.discard_changes.request" => {
             let paths: Vec<String> = message
                 .get("paths")?
@@ -98,6 +115,102 @@ pub async fn handle(message: &Value) -> Option<Outcome> {
         }
         _ => return None,
     })
+}
+
+/// `validateBranchSlug` (packages/protocol/src/branch-slug.ts).
+pub fn validate_slug(slug: &str) -> Result<(), &'static str> {
+    if slug.is_empty() {
+        return Err("Branch name cannot be empty");
+    }
+    if slug.chars().count() > 100 {
+        return Err("Branch name too long (max 100 characters)");
+    }
+    if !slug
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '/')
+    {
+        return Err("Branch name must contain only lowercase letters, numbers, hyphens, and forward slashes");
+    }
+    if slug.starts_with('-') || slug.ends_with('-') {
+        return Err("Branch name cannot start or end with a hyphen");
+    }
+    if slug.contains("--") {
+        return Err("Branch name cannot have consecutive hyphens");
+    }
+    Ok(())
+}
+
+/// `renameCurrentBranch` + `rebindFroggWorktreeChangeRequestHint`. Returns the new branch.
+/// Node's registry picks the branch up from the refresh this triggers, as it does
+/// from `handleWorkspaceGitBranchSnapshot` in TS.
+pub async fn rename(cwd: &str, new_name: &str) -> anyhow::Result<Option<String>> {
+    validate_slug(new_name).map_err(|e| anyhow::anyhow!(e))?;
+    let root = git::worktree_root(cwd)
+        .await
+        .ok_or_else(|| git::not_git_repo(cwd))?;
+    let previous = git::current_branch(cwd).await;
+    let Some(previous) = previous.filter(|b| b != "HEAD") else {
+        anyhow::bail!("Cannot rename branch in detached HEAD state");
+    };
+    git::run(cwd, &["branch", "-m", new_name], git::WRITE).await?;
+    let current = git::current_branch(cwd).await;
+    if let Some(current) = &current {
+        rebind_change_request_hint(std::path::Path::new(&root), &previous, current)?;
+    }
+    Ok(current)
+}
+
+fn rebind_change_request_hint(
+    root: &std::path::Path,
+    previous: &str,
+    current: &str,
+) -> anyhow::Result<bool> {
+    let Some(mut metadata) = git::read_worktree_metadata(root) else {
+        return Ok(false);
+    };
+    let Some(target) = metadata
+        .get("changeRequestLookupTarget")
+        .cloned()
+        .filter(Value::is_object)
+    else {
+        return Ok(false);
+    };
+    let s = |k: &str| target.get(k).and_then(Value::as_str);
+    let matches = match s("localBranchName") {
+        Some(local) => local == previous,
+        // COMPAT(change-request-local-branch): pre-v0.2.5 metadata.
+        None => {
+            let head = s("headRef").unwrap_or("");
+            match s("headRepositoryOwner") {
+                Some(owner) => {
+                    let lower = owner.trim().to_lowercase();
+                    let legacy = (!lower.is_empty()
+                        && lower
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+                    .then(|| format!("{lower}/{head}"));
+                    previous == format!("{owner}/{head}") || legacy.as_deref() == Some(previous)
+                }
+                None => previous == head,
+            }
+        }
+    };
+    if !matches {
+        return Ok(false);
+    }
+    let mut next = target.clone();
+    if s("headRef") == Some(previous)
+        && s("headRepositoryOwner").is_none()
+        && target.get("changeRequestNumber").is_none()
+    {
+        next["headRef"] = json!(current);
+    }
+    next["localBranchName"] = json!(current);
+    metadata["changeRequestLookupTarget"] = next;
+    let path = git::worktree_metadata_path(root);
+    let text = format!("{}\n", crate::store::atomic::to_json_pretty(&metadata));
+    crate::store::atomic::write_file_atomic(&path, text.as_bytes())?;
+    Ok(true)
 }
 
 pub enum Resolution {
@@ -417,6 +530,33 @@ mod tests {
         assert_eq!(by_name("local-only")["hasRemote"], false);
         let p = call(json!({"type":"branch_suggestions_request","cwd":cwd,"query":"origin/feat","requestId":"r"})).await;
         assert_eq!(payload(&p)["branches"], json!(["feature/x"]));
+    }
+
+    #[tokio::test]
+    async fn rename_validates_renames_and_rebinds_the_pr_hint() {
+        let repo = temp_repo();
+        let cwd = repo.to_str().unwrap();
+        sh(&repo, &["checkout", "-qb", "old-name"]);
+        let meta_path = repo.join(".git/frogg/worktree.json");
+        std::fs::create_dir_all(meta_path.parent().unwrap()).unwrap();
+        std::fs::write(&meta_path, r#"{"version":1,"baseRefName":"main","changeRequestLookupTarget":{"headRef":"old-name"}}"#).unwrap();
+
+        let r = |b: &str| json!({"type":"checkout.rename_branch.request","cwd":cwd,"branch":b,"requestId":"r"});
+        let out = call(r("Bad Name")).await;
+        assert_eq!(payload(&out)["success"], false);
+        assert_eq!(payload(&out)["error"]["message"], "Branch name must contain only lowercase letters, numbers, hyphens, and forward slashes");
+
+        let out = call(r("new-name")).await;
+        assert_eq!(payload(&out)["success"], true, "{out:?}");
+        assert_eq!(payload(&out)["currentBranch"], "new-name");
+        assert_eq!(out.refresh, vec![cwd.to_string()]);
+        let meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        assert_eq!(
+            meta["changeRequestLookupTarget"],
+            json!({"headRef":"new-name","localBranchName":"new-name"})
+        );
+        assert_eq!(meta["baseRefName"], "main");
     }
 
     #[tokio::test]
