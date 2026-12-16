@@ -153,6 +153,8 @@ pub mod model {
         pub tool_call_id: Option<String>,
         /// A session or terminal id the row can open.
         pub open_id: Option<String>,
+        /// A subagent's type or name ("general-purpose"), when its label is the task.
+        pub kind_label: Option<String>,
     }
 
     impl Item {
@@ -171,6 +173,7 @@ pub mod model {
                 nested_under: None,
                 tool_call_id: None,
                 open_id: None,
+                kind_label: None,
             }
         }
 
@@ -333,10 +336,13 @@ pub mod model {
             "failed" => Status::Failed,
             _ => Status::Idle,
         };
+        // The daemon titles a subagent by its type ("general-purpose") and carries the Task's
+        // `description` separately: the task names the row, the type goes in its subtitle.
         let title = a.title.clone().filter(|t| !t.trim().is_empty());
-        let label = title
+        let desc = a.description.clone().filter(|d| !d.trim().is_empty());
+        let label = desc
             .clone()
-            .or_else(|| a.description.clone())
+            .or_else(|| title.clone())
             .unwrap_or_else(|| "Subagent".into());
         let mut it = Item::new(
             format!("sub:{}", a.id),
@@ -349,10 +355,11 @@ pub mod model {
         it.ended_at = (status != Status::Running)
             .then(|| iso_ms(&a.updated_at))
             .flatten();
-        it.detail = match (&title, &a.description) {
-            (Some(t), Some(d)) if d != t => Some(d.clone()),
+        it.kind_label = match (&title, &desc) {
+            (Some(t), Some(d)) if d != t => Some(t.clone()),
             _ => None,
         };
+        it.detail = it.kind_label.clone();
         it.activity = a.subtitle.clone().filter(|s| !s.is_empty());
         it.nested_under = a.parent_subagent_id.as_ref().map(|p| format!("sub:{p}"));
         it.tool_call_id = a.tool_call_id.clone();
@@ -1674,7 +1681,13 @@ mod tests {
         let a = from_subagent("p", &sub("a", "completed"));
         assert_eq!(a.id, "sub:a");
         assert_eq!(a.status, Status::Done);
-        assert_eq!(a.detail.as_deref(), Some("desc"));
+        assert_eq!(a.label, "desc", "the task names the row");
+        assert_eq!(
+            a.kind_label.as_deref(),
+            Some("t-a"),
+            "the type moves to the subtitle"
+        );
+        assert_eq!(a.detail.as_deref(), Some("t-a"));
         assert_eq!(a.subagent_id(), Some("a"));
         assert_eq!(
             time_text(&a, 0.0),

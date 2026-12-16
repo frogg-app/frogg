@@ -24,6 +24,15 @@ pub fn provider_label(id: &str) -> String {
     }
 }
 
+/// "▸ N running", plus "+M agents" while provider subagents run under those sessions.
+fn running_text(b: &crate::state::agents::Buckets) -> String {
+    match b.subagents {
+        0 => format!("▸ {} running", b.working),
+        1 => format!("▸ {} running · +1 agent", b.working),
+        n => format!("▸ {} running · +{n} agents", b.working),
+    }
+}
+
 #[component]
 pub fn StatusBar() -> impl IntoView {
     let app = crate::state::get();
@@ -64,7 +73,7 @@ pub fn StatusBar() -> impl IntoView {
             }}
             // Needs/running/⌘K live in the desktop title strip; `.sb-dup` hides them there.
             <div class="sb-seg sb-dup">
-                <span class="sb-t">{move || format!("▸ {} running", buckets.get().working)}</span>
+                <span class="sb-t">{move || running_text(&buckets.get())}</span>
             </div>
             {move || {
                 agent

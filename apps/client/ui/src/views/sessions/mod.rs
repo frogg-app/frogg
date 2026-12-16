@@ -295,14 +295,21 @@ fn row_bucket(a: &crate::state::Agent) -> Bucket {
     }
 }
 
-/// "N of M agents running" while any of a session's subagents still run.
+/// "N agents running" while any of a session's subagents still run; "N of M" once some have
+/// settled. While every listed subagent is running the list may still be arriving (Claude
+/// announces background subagents one by one), so a total would read "2 of 2" then "3 of 3".
 fn agents_running(session: &str) -> Option<String> {
     agents_caption(&list::subwork::subagent_states(session))
 }
 
 fn agents_caption(states: &[String]) -> Option<String> {
     let n = states.iter().filter(|s| *s == "running").count();
-    (n > 0).then(|| format!("{n} of {} agents running", states.len()))
+    let total = states.len();
+    (n > 0).then(|| match (n, total) {
+        (1, 1) => "1 agent running".to_owned(),
+        (n, t) if n == t => format!("{n} agents running"),
+        (n, t) => format!("{n} of {t} agents running"),
+    })
 }
 
 /// Where a row is ordered and grouped.
@@ -1839,7 +1846,7 @@ fn SubRow(parent: String, sub: Signal<SubItem>) -> impl IntoView {
                 </span>
             </div>
             <div class="srow2-meta">
-                <span class="t-mono srow2-branch">"subagent"</span>
+                <span class="t-mono srow2-branch">{move || sub.with(|s| s.kind_label.clone()).unwrap_or_else(|| "subagent".into())}</span>
                 {move || sub.with(|s| s.activity.clone().or_else(|| s.detail.clone())).map(|a| view! {
                     <span class="srow2-proj srow2-sub-act">{a}</span>
                 })}
@@ -2011,6 +2018,14 @@ mod tests {
         assert_eq!(
             agents_caption(&v(&["running", "completed", "running"])).as_deref(),
             Some("2 of 3 agents running")
+        );
+        assert_eq!(
+            agents_caption(&v(&["running", "running"])).as_deref(),
+            Some("2 agents running")
+        );
+        assert_eq!(
+            agents_caption(&v(&["running"])).as_deref(),
+            Some("1 agent running")
         );
     }
 

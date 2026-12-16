@@ -167,6 +167,8 @@ pub struct Buckets {
     pub review: usize,
     pub working: usize,
     pub idle: usize,
+    /// Provider subagents still running under this host's sessions.
+    pub subagents: usize,
 }
 
 impl Agents {
@@ -214,7 +216,14 @@ impl Agents {
         };
         self.by_host.with(|m| {
             for s in m.get(host_id).into_iter().flat_map(|s| s.values()) {
-                match bucket_of(&s.agent) {
+                let subs = crate::state::sessions::subwork::running_subagents(&s.agent.id);
+                b.subagents += subs;
+                // Same rule as the session list: an idle session with running subagents is Working.
+                let bucket = match bucket_of(&s.agent) {
+                    Bucket::Idle if subs > 0 => Bucket::Working,
+                    x => x,
+                };
+                match bucket {
                     Bucket::Needs => b.needs += 1,
                     Bucket::Failed => b.failed += 1,
                     Bucket::Review => b.review += 1,

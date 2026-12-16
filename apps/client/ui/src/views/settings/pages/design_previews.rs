@@ -148,6 +148,7 @@ fn sample(
         nested_under: None,
         tool_call_id: None,
         open_id: None,
+        kind_label: None,
     }
 }
 

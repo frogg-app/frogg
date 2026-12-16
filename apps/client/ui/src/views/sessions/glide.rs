@@ -105,6 +105,19 @@ fn leave(list: &HtmlElement, was: &Spot) {
     );
 }
 
+/// When new rows start easing in. Rows below that make room (a project header under a
+/// session whose subagents just appeared) start a whole glide above their place, right over the
+/// new rows' spots, so the entrance waits until those glides are mostly done (the ease covers
+/// ~90% of the distance by 60% of its time); with nothing making room it starts promptly.
+fn entrance_delay(glides: impl Iterator<Item = f64>) -> usize {
+    let room = glides.fold(0.0_f64, |m, d| m.max(-d));
+    if room > 1.0 {
+        GLIDE_MS as usize * 3 / 5
+    } else {
+        130
+    }
+}
+
 /// Measures the list and plays what changed since the last measure. `motion` off only records.
 pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, motion: bool) {
     let Some(list) = list.try_get_untracked().flatten() else {
@@ -168,6 +181,7 @@ pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, m
     }
     if motion {
         let first = old.is_empty();
+        let base = entrance_delay(glides.iter().map(|(_, d)| *d));
         for (i, el) in fresh.iter().enumerate() {
             // New rows settle under their parent (a short drop, never from above it) once the
             // rows making room are mostly out of the way; several arrive staggered.
@@ -176,7 +190,7 @@ pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, m
             } else {
                 (
                     r#"[{"opacity":0,"transform":"translateY(-2px)"},{"opacity":1,"transform":"none"}]"#,
-                    130 + 55 * i.min(8),
+                    base + 55 * i.min(8),
                 )
             };
             let _ = animate(
@@ -211,7 +225,19 @@ pub fn play(list: NodeRef<html::Div>, spots: StoredValue<Spots, LocalStorage>, m
 
 #[cfg(test)]
 mod tests {
-    use super::translate_y;
+    use super::{entrance_delay, translate_y, GLIDE_MS};
+
+    #[test]
+    fn new_rows_wait_for_rows_making_room() {
+        assert_eq!(entrance_delay([].into_iter()), 130);
+        // Rows moving up (one left) never hold an entrance back.
+        assert_eq!(entrance_delay([40.0].into_iter()), 130);
+        // A header pushed down by new rows starts above its place: wait until it has cleared.
+        assert_eq!(
+            entrance_delay([-96.0, 12.0].into_iter()),
+            GLIDE_MS as usize * 3 / 5
+        );
+    }
 
     #[test]
     fn reads_the_offset_of_a_running_glide() {
