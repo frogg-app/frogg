@@ -4269,7 +4269,13 @@ export class Session {
           (await this.describeFrontCreatedWorkspace({
             workspaceId,
             ...(body.worktree
-              ? { worktree: body.worktree as { branchName: string; worktreePath: string; repoRoot: string } }
+              ? {
+                  worktree: body.worktree as {
+                    branchName: string;
+                    worktreePath: string;
+                    repoRoot: string;
+                  },
+                }
               : {}),
             ...(body.autoName
               ? {
