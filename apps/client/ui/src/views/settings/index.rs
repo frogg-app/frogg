@@ -157,6 +157,7 @@ pub const ENTRIES: &[Entry] = &[
     e("worktrees", "Setup commands", "Run in the new worktree", "install bootstrap"),
     e("worktrees", "Teardown commands", "", "cleanup"),
     e("worktrees", "Port range", "Inclusive TCP ports for services", "ports"),
+    e("branches", "Branches", "Merged, stale and upstream-gone branches and worktrees to clean up", "branch prune cleanup merged stale"),
     e("scripts", "Port allocation", "Service scripts receive $FROGG_PORT", "ports services"),
     e("ci", "GitHub Actions", "Read through gh for GitHub repositories", "ci gh"),
     e("ci", "Jenkins URL", "Blank disables Jenkins", "ci"),

@@ -324,7 +324,8 @@ impl Branches {
         let changed = cwd != self.target.get_untracked();
         self.target.set(cwd);
         self.open.set(true);
-        app.ui.set_tool(super::Tool::Scm);
+        app.ui.set_tool(super::Tool::Settings);
+        app.ui.open_settings(Some("branches".into()));
         if changed || self.report.with_untracked(Option::is_none) {
             self.load(Some(changed));
         }
@@ -598,6 +599,11 @@ fn prompt(app: AppState, p: &Value) {
 
 /// Listens for `project.branches.prompt` on the active host. Call once from the app root.
 pub fn install(app: AppState) {
+    // `?mock=branches` lands on Settings › Branches.
+    if mock_mode() {
+        app.ui.set_tool(super::Tool::Settings);
+        app.ui.open_settings(Some("branches".into()));
+    }
     let sub = StoredValue::new_local(None::<(DaemonClient, u64)>);
     Effect::new(move |_| {
         if let Some((c, id)) = sub.try_update_value(Option::take).flatten() {

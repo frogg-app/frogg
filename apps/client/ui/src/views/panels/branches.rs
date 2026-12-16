@@ -6,7 +6,7 @@
 use leptos::prelude::*;
 
 use super::util::plural;
-use crate::components::{Button, ButtonKind, Checkbox, Ico, Icon, Switch};
+use crate::components::{Button, ButtonKind, Checkbox, Ico, Switch};
 use crate::shell::panel_head::PanelHead;
 use crate::state::branches::{cwd, group, selectable, store, GroupId, Item};
 use crate::state::checkout::base_name;
@@ -32,6 +32,19 @@ enum Step {
     None,
     Confirm,
     Remote,
+}
+
+/// Settings › Project › Branches. Hidden behind a note on hosts without branch hygiene.
+#[component]
+pub fn BranchesSettings() -> impl IntoView {
+    view! {
+        <Show
+            when=crate::state::branches::available
+            fallback=|| view! { <span class="set-muted">"This host can’t clean up branches. Update its daemon first."</span> }
+        >
+            <BranchesView />
+        </Show>
+    }
 }
 
 #[component]
@@ -72,9 +85,6 @@ pub fn BranchesView() -> impl IntoView {
                     disabled=Signal::derive(move || b.busy() || project.get().is_none())
                     on_press=Callback::new(move |_| b.load(Some(true)))
                 />
-                <button class="icon-btn" aria-label="Back to source control" title="Back to source control" on:click=move |_| b.open.set(false)>
-                    <Icon ico=Ico::X size=14.0 class="faint" />
-                </button>
             </PanelHead>
             <div class="panel-scroll br-body">
                 {move || project.get().is_none().then(|| view! { <div class="pn-note">"open a project to see its branches"</div> })}

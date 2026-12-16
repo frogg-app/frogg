@@ -169,6 +169,7 @@ pub const PAGES: &[Page] = &[
         true,
     ),
     page("worktrees", "Worktrees", Ico::Wrench, Scope::Project, true),
+    page("branches", "Branches", Ico::GitBranch, Scope::Project, true),
     page(
         "scripts",
         "Scripts & services",
@@ -277,7 +278,7 @@ pub const SECTIONS: &[Section] = &[
     sec(
         "project",
         "Project",
-        &["worktrees", "scripts", "ci", "metadata"],
+        &["worktrees", "branches", "scripts", "ci", "metadata"],
     ),
     sec("plugins", "Plugins", &["plugins"]),
     sec(

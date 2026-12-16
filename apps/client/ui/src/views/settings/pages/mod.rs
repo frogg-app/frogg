@@ -62,6 +62,7 @@ pub fn body(page: &Page) -> AnyView {
         "terminals" => host_page(|| view! { <terminals::TerminalProfiles /> }.into_any()),
         "resources" => host_page(|| view! { <resources::ResourcesStorage /> }.into_any()),
         "worktrees" => view! { <worktrees::Worktrees /> }.into_any(),
+        "branches" => view! { <crate::views::panels::branches::BranchesSettings /> }.into_any(),
         "scripts" => view! { <scripts::Scripts /> }.into_any(),
         "ci" => view! { <ci::Ci /> }.into_any(),
         "metadata" => view! { <metadata::Metadata /> }.into_any(),

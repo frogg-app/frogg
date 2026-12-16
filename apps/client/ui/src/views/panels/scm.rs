@@ -41,23 +41,8 @@ fn dirty_count() -> usize {
     }
 }
 
-/// The checkout, or the project's Branches cleanup view when opened (hosts with branch
-/// hygiene only).
 #[component]
 pub fn ScmPanel() -> impl IntoView {
-    let b = state::branches::store();
-    view! {
-        <Show
-            when=move || b.open.get() && state::branches::available()
-            fallback=|| view! { <CheckoutPanel /> }
-        >
-            <super::branches::BranchesView />
-        </Show>
-    }
-}
-
-#[component]
-fn CheckoutPanel() -> impl IntoView {
     let app = state::get();
     let s = store();
     let cwd = use_watch();
@@ -83,11 +68,6 @@ fn CheckoutPanel() -> impl IntoView {
     view! {
         <div class="panel pn">
             <PanelHead title="Source control">
-                {move || state::branches::available().then(|| view! {
-                    <button class="icon-btn" aria-label="Branches" title="Clean up branches" on:click=move |_| state::branches::store().show(app, None)>
-                        <Icon ico=Ico::GitBranch size=14.0 class="faint" />
-                    </button>
-                })}
                 {move || git().is_some().then(|| view! { <QuickSettings /> })}
                 <button class="icon-btn" aria-label="Refresh" on:click=move |_| s.refresh()>
                     <Icon ico=Ico::RefreshCw size=14.0 class="faint" />
