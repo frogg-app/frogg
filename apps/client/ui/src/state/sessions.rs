@@ -644,20 +644,17 @@ pub mod subwork {
                 });
             }
         });
-        // List each newly running session's subagents once.
+        // List every session's subagents (idle parents can still have running ones), again
+        // whenever its status changes; pushes keep them current in between.
         Effect::new(move |_| {
             let Some(c) = app.conn.client() else { return };
             if !c.has_feature("providerSubagents") {
                 return;
             }
-            // "All" lists every session's subagents (once each), not just running ones.
-            let all = super::get().prefs.with(|p| p.subagents == "all");
             for s in app.sessions() {
-                if s.agent.status != "running" && !all {
-                    continue;
-                }
                 let id = s.agent.id.clone();
-                let fresh = LISTED.with(|l| l.borrow_mut().1.insert(id.clone()));
+                let key = list_key(&id, &s.agent.status);
+                let fresh = LISTED.with(|l| l.borrow_mut().1.insert(key));
                 if !fresh {
                     continue;
                 }
@@ -681,6 +678,12 @@ pub mod subwork {
                 });
             }
         });
+    }
+
+    /// The `LISTED` key for a session's subagent listing: one fetch per session per status, so
+    /// a status change (e.g. running -> idle with background subagents) refetches.
+    fn list_key(id: &str, status: &str) -> String {
+        format!("sub:{id}:{status}")
     }
 
     fn is_running(v: &Value) -> bool {
@@ -776,5 +779,19 @@ pub mod subwork {
                 .sum::<usize>()
         });
         subs + sc
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn list_key_refetches_on_status_change_only() {
+            assert_eq!(list_key("a", "idle"), list_key("a", "idle"));
+            assert_ne!(list_key("a", "running"), list_key("a", "idle"));
+            assert_ne!(list_key("a", "idle"), list_key("b", "idle"));
+            // Never collides with the workspace-script keys sharing the set.
+            assert!(!list_key("x", "idle").starts_with("ws:"));
+        }
     }
 }
