@@ -1,29 +1,21 @@
-//! Native workspace/checkout RPCs (phase 3 of the full port), opt-in via
-//! `FROGG_RS_NATIVE_WORKSPACES`. Shells out to `git` exactly like
-//! `server/session/checkout/checkout-session.ts` and `utils/run-git-command.ts`.
-//!
-//! First slice: the stash RPCs. All three are served here when the flag is on,
-//! so Node's stash-list cache never sees a Rust-side mutation it would miss.
+//! Stash RPCs, ported from `checkout-session.ts` (`handleStash*Request`) and
+//! `parseWorkspaceGitStashList`.
 
+use super::git::{self, checkout_error};
+use super::{has_str, opt_is, Outcome};
 use serde_json::{json, Value};
-use std::time::Duration;
-use tokio::process::Command;
 
 const FROGG_STASH_PREFIX: &str = "frogg-auto-stash:";
-const MUTATION_TIMEOUT: Duration = Duration::from_millis(120_000);
-const READ_TIMEOUT: Duration = Duration::from_millis(30_000);
 
 /// Whether this module answers the request. Malformed requests are not claimed,
 /// so Node answers them with its schema error.
 pub fn claims(message: &Value) -> bool {
-    let str_field = |k: &str| message.get(k).map_or(false, Value::is_string);
-    let opt = |k: &str, check: fn(&Value) -> bool| message.get(k).map_or(true, check);
-    if !str_field("requestId") || !str_field("cwd") {
+    if !has_str(message, "requestId") || !has_str(message, "cwd") {
         return false;
     }
     match message.get("type").and_then(Value::as_str) {
-        Some("stash_list_request") => opt("froggOnly", Value::is_boolean),
-        Some("stash_save_request") => opt("branch", Value::is_string),
+        Some("stash_list_request") => opt_is(message, "froggOnly", Value::is_boolean),
+        Some("stash_save_request") => opt_is(message, "branch", Value::is_string),
         Some("stash_pop_request") => message.get("stashIndex").map_or(false, Value::is_u64),
         _ => false,
     }
@@ -31,20 +23,23 @@ pub fn claims(message: &Value) -> bool {
 
 /// Answers a claimed request with a full `session` envelope. None when the request
 /// is malformed; the caller then forwards it so Node returns its schema error.
-pub async fn handle(message: &Value) -> Option<Value> {
+pub async fn handle(message: &Value) -> Option<Outcome> {
     let kind = message.get("type")?.as_str()?;
     let request_id = message.get("requestId")?.as_str()?.to_string();
-    let cwd = message.get("cwd")?.as_str()?.to_string();
+    // Replies echo the cwd as sent; git runs in the expanded path.
+    let reply_cwd = message.get("cwd")?.as_str()?.to_string();
+    let cwd = git::expand_tilde(&reply_cwd);
+    let mut mutated = false;
     let payload = match kind {
         "stash_list_request" => {
             let frogg_only = message.get("froggOnly").and_then(Value::as_bool) != Some(false);
             match stash_list(&cwd, frogg_only).await {
-                Ok(entries) => {
-                    json!({ "cwd": cwd, "entries": entries, "error": null, "requestId": request_id })
-                }
-                Err(err) => {
-                    json!({ "cwd": cwd, "entries": [], "error": unknown(&err), "requestId": request_id })
-                }
+                Ok(entries) => json!({
+                    "cwd": reply_cwd, "entries": entries, "error": null, "requestId": request_id
+                }),
+                Err(err) => json!({
+                    "cwd": reply_cwd, "entries": [], "error": checkout_error(&err), "requestId": request_id
+                }),
             }
         }
         "stash_save_request" => {
@@ -58,50 +53,41 @@ pub async fn handle(message: &Value) -> Option<Value> {
             } else {
                 format!("{FROGG_STASH_PREFIX} {label}")
             };
-            let result = run_git(
-                &cwd,
-                &["stash", "push", "--include-untracked", "-m", &msg],
-                &[],
-                MUTATION_TIMEOUT,
-            )
-            .await;
-            mutation_payload(&cwd, &request_id, result)
+            let args = ["stash", "push", "--include-untracked", "-m", &msg];
+            let result = git::run(&cwd, &args, git::WRITE).await;
+            mutated = result.is_ok();
+            mutation_payload(&reply_cwd, &request_id, result)
         }
         "stash_pop_request" => {
             let index = message.get("stashIndex")?.as_u64()?;
             let target = format!("stash@{{{index}}}");
-            let result = run_git(&cwd, &["stash", "pop", &target], &[], MUTATION_TIMEOUT).await;
-            mutation_payload(&cwd, &request_id, result)
+            let result = git::run(&cwd, &["stash", "pop", &target], git::WRITE).await;
+            // A conflicting pop still changes the tree.
+            mutated = true;
+            mutation_payload(&reply_cwd, &request_id, result)
         }
         _ => return None,
     };
-    let response_type = kind.replace("_request", "_response");
-    Some(json!({ "type": "session", "message": { "type": response_type, "payload": payload } }))
+    let outcome = Outcome::reply(&kind.replace("_request", "_response"), payload);
+    Some(if mutated {
+        outcome.refreshing(reply_cwd)
+    } else {
+        outcome
+    })
 }
 
-fn mutation_payload(cwd: &str, request_id: &str, result: anyhow::Result<String>) -> Value {
+pub(crate) fn mutation_payload<T>(cwd: &str, request_id: &str, result: anyhow::Result<T>) -> Value {
     match result {
         Ok(_) => json!({ "cwd": cwd, "success": true, "error": null, "requestId": request_id }),
-        Err(err) => {
-            json!({ "cwd": cwd, "success": false, "error": unknown(&err), "requestId": request_id })
-        }
+        Err(err) => json!({
+            "cwd": cwd, "success": false, "error": checkout_error(&err), "requestId": request_id
+        }),
     }
 }
 
-/// `toCheckoutError` for a plain `Error`.
-fn unknown(err: &anyhow::Error) -> Value {
-    json!({ "code": "UNKNOWN", "message": err.to_string() })
-}
-
 async fn stash_list(cwd: &str, frogg_only: bool) -> anyhow::Result<Vec<Value>> {
-    let stdout = run_git(
-        cwd,
-        &["stash", "list", "--format=%gd%x00%s"],
-        &[("GIT_OPTIONAL_LOCKS", "0")],
-        READ_TIMEOUT,
-    )
-    .await?;
-    Ok(parse_stash_list(&stdout, frogg_only))
+    let out = git::run(cwd, &["stash", "list", "--format=%gd%x00%s"], git::READ).await?;
+    Ok(parse_stash_list(&out.stdout, frogg_only))
 }
 
 /// Port of `parseWorkspaceGitStashList`.
@@ -134,51 +120,6 @@ pub fn parse_stash_list(stdout: &str, frogg_only: bool) -> Vec<Value> {
         }));
     }
     entries
-}
-
-/// Runs git, returning stdout. Failure text matches `runGitCommand`'s error.
-pub async fn run_git(
-    cwd: &str,
-    args: &[&str],
-    env: &[(&str, &str)],
-    timeout: Duration,
-) -> anyhow::Result<String> {
-    let command = std::iter::once("git")
-        .chain(args.iter().copied())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let output = match tokio::time::timeout(timeout, cmd.output()).await {
-        Err(_) => anyhow::bail!(
-            "Git command timed out after {}ms: {command}",
-            timeout.as_millis()
-        ),
-        Ok(result) => result?,
-    };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stderr = stderr.trim();
-        let code = output
-            .status
-            .code()
-            .map_or("null".to_string(), |c| c.to_string());
-        anyhow::bail!(
-            "Git command failed: {command} (exit code: {code}, signal: none)\n{}",
-            if stderr.is_empty() {
-                "(no stderr)"
-            } else {
-                stderr
-            }
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -222,8 +163,8 @@ mod tests {
         dir
     }
 
-    fn payload(reply: &Value) -> &Value {
-        &reply["message"]["payload"]
+    fn payload(outcome: &Outcome) -> &Value {
+        &outcome.reply["message"]["payload"]
     }
 
     #[test]
@@ -256,8 +197,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(save["message"]["type"], "stash_save_response");
-        assert_eq!(payload(&save)["success"], true, "{save}");
+        assert_eq!(save.reply["message"]["type"], "stash_save_response");
+        assert_eq!(save.refresh, vec![cwd.to_string()]);
+        assert_eq!(payload(&save)["success"], true, "{save:?}");
         assert!(
             !repo.join("new.txt").exists(),
             "untracked files are stashed"
@@ -275,7 +217,7 @@ mod tests {
             handle(&json!({"type":"stash_pop_request","cwd":cwd,"stashIndex":0,"requestId":"r3"}))
                 .await
                 .unwrap();
-        assert_eq!(payload(&pop)["success"], true, "{pop}");
+        assert_eq!(payload(&pop)["success"], true, "{pop:?}");
         assert_eq!(
             std::fs::read_to_string(repo.join("a.txt")).unwrap(),
             "changed"

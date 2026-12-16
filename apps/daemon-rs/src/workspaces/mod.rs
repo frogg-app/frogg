@@ -1,0 +1,164 @@
+//! Native workspace/checkout RPCs (phase 3 of the full port), opt-in via
+//! `FROGG_RS_NATIVE_WORKSPACES`. Each submodule ports one TS area and shells out
+//! to `git`/`gh` the way the TS daemon does.
+//!
+//! Node still owns the workspace git cache, diff subscriptions it serves and
+//! `workspace_update` fan-out. After a native mutation the caller sends Node an
+//! internal `checkout_refresh_request` for each touched cwd (`Outcome::refresh`),
+//! which does what `notifyGitMutation` + `scheduleDiffRefresh` do in TS.
+
+pub mod checkout;
+pub mod git;
+pub mod stash;
+
+use serde_json::{json, Value};
+
+/// Prefix of the requestIds the front uses for its own upstream requests; replies
+/// carrying it are dropped instead of relayed to the client.
+pub const INTERNAL_REQUEST_PREFIX: &str = "rs-native:";
+
+#[derive(Debug)]
+pub struct Outcome {
+    /// The full `session` envelope for the client.
+    pub reply: Value,
+    /// Cwds whose git state changed; Node must refresh them.
+    pub refresh: Vec<String>,
+}
+
+impl Outcome {
+    pub fn reply(kind: &str, payload: Value) -> Self {
+        Self {
+            reply: envelope(kind, payload),
+            refresh: Vec::new(),
+        }
+    }
+    pub fn refreshing(mut self, cwd: impl Into<String>) -> Self {
+        self.refresh.push(cwd.into());
+        self
+    }
+}
+
+pub fn envelope(kind: &str, payload: Value) -> Value {
+    json!({ "type": "session", "message": { "type": kind, "payload": payload } })
+}
+
+/// The internal upstream frame that makes Node refresh `cwd` after a native mutation.
+pub fn refresh_frame(cwd: &str) -> String {
+    json!({ "type": "session", "message": {
+        "type": "checkout_refresh_request",
+        "cwd": cwd,
+        "requestId": format!("{INTERNAL_REQUEST_PREFIX}{}", uuid::Uuid::new_v4()),
+    }})
+    .to_string()
+}
+
+/// True for an upstream frame answering one of our internal requests.
+pub fn is_internal_reply(text: &str) -> bool {
+    // Node serialises with JSON.stringify (no spaces), so a substring check is
+    // exact enough and avoids parsing every upstream frame.
+    text.contains(&format!("\"requestId\":\"{INTERNAL_REQUEST_PREFIX}"))
+}
+
+/// Whether this module answers the request. Malformed or unsupported requests
+/// are not claimed, so Node answers them.
+pub fn claims(message: &Value) -> bool {
+    stash::claims(message) || checkout::claims(message)
+}
+
+pub async fn handle(message: &Value) -> Option<Outcome> {
+    if stash::claims(message) {
+        return stash::handle(message).await;
+    }
+    if checkout::claims(message) {
+        return checkout::handle(message, &git::Ctx::load()).await;
+    }
+    None
+}
+
+/// Shared shape checks for `claims`.
+pub(crate) fn has_str(message: &Value, key: &str) -> bool {
+    message.get(key).is_some_and(Value::is_string)
+}
+pub(crate) fn opt_is(message: &Value, key: &str, check: fn(&Value) -> bool) -> bool {
+    message.get(key).map_or(true, check)
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::Outcome;
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+
+    pub fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("frogg-p3-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    pub fn sh_out(cwd: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    pub fn sh(cwd: &Path, args: &[&str]) {
+        sh_out(cwd, args);
+    }
+
+    pub fn configure(repo: &Path) {
+        sh(repo, &["config", "user.name", "t"]);
+        sh(repo, &["config", "user.email", "t@t"]);
+    }
+
+    /// A repo on `main` with one commit of `a.txt`.
+    pub fn temp_repo() -> PathBuf {
+        let dir = temp_dir().join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        configure(&dir);
+        std::fs::write(dir.join("a.txt"), "one").unwrap();
+        sh(&dir, &["add", "."]);
+        sh(&dir, &["commit", "-qm", "init"]);
+        dir
+    }
+
+    pub fn head_branch(repo: &Path) -> String {
+        sh_out(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+    }
+
+    pub fn payload(outcome: &Outcome) -> &Value {
+        &outcome.reply["message"]["payload"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_frames_round_trip_as_internal() {
+        let frame: Value = serde_json::from_str(&refresh_frame("/repo")).unwrap();
+        assert_eq!(frame["message"]["type"], "checkout_refresh_request");
+        assert_eq!(frame["message"]["cwd"], "/repo");
+        let request_id = frame["message"]["requestId"].as_str().unwrap();
+        // Node's reply, as JSON.stringify writes it.
+        let reply = json!({"type":"session","message":{"type":"checkout.refresh.response",
+            "payload":{"cwd":"/repo","success":true,"error":null,"requestId":request_id}}});
+        assert!(is_internal_reply(&reply.to_string()));
+        let client = json!({"type":"session","message":{"type":"checkout.refresh.response",
+            "payload":{"requestId":"client-1"}}});
+        assert!(!is_internal_reply(&client.to_string()));
+    }
+}

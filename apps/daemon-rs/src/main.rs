@@ -773,7 +773,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut session = session::SessionState::new(client.role);
     let mut presence = http_native::Presence::default();
     // Text replies from native handlers that run off the connection loop (git).
-    let (native_tx, mut native_rx) = mpsc::channel::<String>(64);
+    let (native_tx, mut native_rx) = mpsc::channel::<NativeOut>(64);
     let native_tx = (state.native_workspaces && client.role.is_some()).then_some(native_tx);
 
     // Dial in the background, so ping and other native types are answered while the Node
@@ -833,8 +833,13 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     Err(_) => link = Link::Absent,
                 }
             }
-            Some(text) = native_rx.recv() => {
-                if socket.send(Message::Text(text)).await.is_err() {
+            Some(out) = native_rx.recv() => {
+                let ok = match out {
+                    NativeOut::Client(text) => socket.send(Message::Text(text)).await.is_ok(),
+                    // Internal nudge; dropped when there is no Node to tell.
+                    NativeOut::Upstream(text) => forward(&text, &mut link).await,
+                };
+                if !ok {
                     break;
                 }
             }
@@ -849,6 +854,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             // into a void.
             received = recv_upstream(&mut link), if matches!(link, Link::Up(_)) => {
                 let frame = match received {
+                    // Node answering one of our internal requests: not the client's.
+                    proxy::Received::Frame(proxy::Frame::Text(text))
+                        if state.native_workspaces && workspaces::is_internal_reply(&text) => continue,
                     proxy::Received::Frame(frame) => frame,
                     proxy::Received::Closed(close) => {
                         // Pass Node's close code and reason on: an auth refusal (4401) or a
@@ -936,7 +944,7 @@ async fn handle_text(
     socket: &mut WebSocket,
     upstream: &mut Link,
     terminals: Option<&mut terminals::Terminals>,
-    native: Option<&mpsc::Sender<String>>,
+    native: Option<&mpsc::Sender<NativeOut>>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -989,17 +997,33 @@ async fn handle_text(
     }
 }
 
+/// Output of a native handler task.
+enum NativeOut {
+    /// A reply for the client.
+    Client(String),
+    /// An internal request for Node (its reply is dropped).
+    Upstream(String),
+}
+
 /// Claims a ported workspace RPC and answers it on `native` from a task.
 /// None when the message is not ours (or malformed), so it goes upstream.
-fn spawn_native_workspace(raw: &str, native: &mpsc::Sender<String>) -> Option<bool> {
+fn spawn_native_workspace(raw: &str, native: &mpsc::Sender<NativeOut>) -> Option<bool> {
     let message: serde_json::Value = serde_json::from_str(raw).ok()?;
     if !workspaces::claims(&message) {
         return None;
     }
     let native = native.clone();
     tokio::spawn(async move {
-        if let Some(reply) = workspaces::handle(&message).await {
-            let _ = native.send(reply.to_string()).await;
+        let Some(outcome) = workspaces::handle(&message).await else {
+            return;
+        };
+        let _ = native
+            .send(NativeOut::Client(outcome.reply.to_string()))
+            .await;
+        for cwd in outcome.refresh {
+            let _ = native
+                .send(NativeOut::Upstream(workspaces::refresh_frame(&cwd)))
+                .await;
         }
     });
     Some(true)
