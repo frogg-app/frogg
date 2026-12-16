@@ -467,7 +467,7 @@ fn HostPicker() -> impl IntoView {
     view! {
         <div class="set-zone-pick">
             <button
-                class="set-zone-btn"
+                class="select chip set-zone-btn"
                 aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|o| *o = !*o)
@@ -521,7 +521,7 @@ fn ProjectPicker() -> impl IntoView {
     view! {
         <div class="set-zone-pick">
             <button
-                class="set-zone-btn"
+                class="select chip set-zone-btn"
                 aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|o| *o = !*o)
@@ -632,15 +632,16 @@ pub fn SettingsTabs() -> impl IntoView {
         ("device".to_owned(), "This device".to_owned()),
         ("host".to_owned(), "Host".to_owned()),
         ("project".to_owned(), "Project".to_owned()),
+        ("about".to_owned(), "About".to_owned()),
     ];
     let on_change = Callback::new(move |v: String| {
         open_tab(match v.as_str() {
             "host" => Zone::Host,
             "project" => Zone::Project,
+            "about" => Zone::About,
             _ => Zone::Device,
         })
     });
-    let about_on = move || current_zone() == Zone::About;
     view! {
         <div class="set-tabs" class:phone=move || app.viewport.phone()>
             <crate::components::Seg options=options value=value on_change=on_change class="set-tabs-seg" />
@@ -649,16 +650,6 @@ pub fn SettingsTabs() -> impl IntoView {
                 Zone::Project => view! { <div class="set-tabs-pick"><ProjectPicker /></div> }.into_any(),
                 _ => ().into_any(),
             }}
-            <span class="grow"></span>
-            <button
-                class="set-tabs-about"
-                class:on=about_on
-                aria-label="About & help"
-                on:click=move |_| open_tab(Zone::About)
-            >
-                <Icon ico=Ico::Activity size=13.0 />
-                <span>"About"</span>
-            </button>
         </div>
     }
 }
