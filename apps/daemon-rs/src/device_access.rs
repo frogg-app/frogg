@@ -371,6 +371,14 @@ pub async fn offer(
     ))
 }
 
+/// Whether a claim offer token is live in the worker's store, without consuming it.
+/// False when the worker is not there: it holds every offer.
+pub async fn offer_live(ctx: &LiveCtx, token: &str) -> bool {
+    op(ctx, json!({ "op": "offer_live", "token": token }))
+        .await
+        .is_some_and(|(outcome, result)| outcome == "ok" && result["live"] == true)
+}
+
 /// `createPairingRequestPollHandler`.
 pub async fn poll(ctx: &LiveCtx, poll_id: &str) -> Option<Response> {
     let (_, result) = op(ctx, json!({ "op": "poll", "pollId": poll_id })).await?;

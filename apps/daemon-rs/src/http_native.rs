@@ -6,9 +6,10 @@
 //! `Authorization` header (owner callers get security posture, which Node owns).
 //!
 //! `/api/setup/claim` and `/api/setup/request[/:pollId]` are served over the
-//! session channel (`device_access.rs`). Still proxied: `/api/setup/offer`, the
-//! pairing-code pages, `/api/auth/login` (mints a device), and
-//! `/api/identity/proof` (relay E2EE, phase 5).
+//! session channel (`device_access.rs`), and the pairing-code pages by the front
+//! (`pair_page.rs`). Still proxied: `/api/auth/login` (mints a device) and
+//! `/api/identity/proof` (relay E2EE, phase 5); `/api/setup/offer` is gated and
+//! rendered here but the worker issues the offer into its store.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};

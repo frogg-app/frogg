@@ -33,6 +33,7 @@ mod live;
 mod local_token;
 mod mcp;
 mod netclass;
+mod pair_page;
 mod pairing_qr;
 mod pidlock;
 mod plugins;
@@ -90,6 +91,8 @@ struct AppState {
     hostnames: hostnames::Hostnames,
     allow_pairing_hostname: bool,
     hostname: String,
+    /// `$FROGG_HOME`, for config the front re-reads per request (the pairing base URL).
+    home: Option<std::path::PathBuf>,
     listen: String,
     web_ui_dist: Option<std::path::PathBuf>,
     /// Every native terminal in the daemon; None when native terminals are off.
@@ -142,6 +145,10 @@ async fn main() -> anyhow::Result<()> {
     // Before any thread or child can see NOTIFY_SOCKET.
     let notifier = sdnotify::Notifier::from_env();
     let cli = cli::Cli::parse(std::env::args().skip(1))?;
+    if cli.pair_page {
+        // The stateless pairing-page service: no home, no config, no worker.
+        return pair_page::run_standalone().await;
+    }
     let home = daemon_config::resolve_home();
     let persisted = daemon_config::load(home.as_deref());
     let config = config::Config::from_env(persisted.listen.as_deref())?;
@@ -195,6 +202,7 @@ async fn main() -> anyhow::Result<()> {
         hostnames: persisted.hostnames,
         allow_pairing_hostname: persisted.allow_pairing_hostname,
         hostname: hostname(),
+        home: home.clone(),
         listen: config.listen.to_string(),
         http_proxy: http_proxy::HttpProxy::new(),
         auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
@@ -759,7 +767,9 @@ async fn setup_status(
     peer: ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
 ) -> Response {
-    if !store::native_store_enabled() {
+    // A front without a worker answers too, whatever the flag: there is no Node to ask.
+    let workerless = !state.expects_upstream && state.upstream.borrow().is_none();
+    if !store::native_store_enabled() && !workerless {
         return web_ui_handler(state, peer, request).await;
     }
     let authorization = header(request.headers(), "authorization").map(str::to_owned);
@@ -779,6 +789,11 @@ async fn setup_status(
         });
         if owner {
             let Some(live) = state.live.as_ref() else {
+                if workerless {
+                    // No worker to compute the posture: the public shape, which the CLI
+                    // takes as "read config.json instead".
+                    return Json(body).into_response();
+                }
                 // No channel to the worker: it answers the owner shape itself.
                 return web_ui_handler(state, peer, request).await;
             };
@@ -1161,6 +1176,46 @@ async fn agent_mcp(
     }
 }
 
+/// `GET /code/:code` (`pairing-code-route.ts`).
+async fn pairing_code_page(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(code): axum::extract::Path<String>,
+) -> Response {
+    serve_pairing_code(&state, Some(code)).await
+}
+
+/// `GET /pair?code=…`, the older form of the same page.
+async fn pairing_query_page(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    serve_pairing_code(&state, query.get("code").cloned()).await
+}
+
+async fn serve_pairing_code(state: &AppState, code: Option<String>) -> Response {
+    let code = code
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let resolved = if code.is_empty() {
+        None
+    } else {
+        let pending = pair_page::resolve(&code, &state.server_id, pair_page::now_ms());
+        // The claim-offer store is the worker's; without one no offer of ours is live.
+        let live = match (&pending, state.live.as_ref()) {
+            (pair_page::Pending::OwnToken { token, .. }, Some(live)) => {
+                device_access::offer_live(live, token).await
+            }
+            _ => false,
+        };
+        pair_page::finish(pending, live)
+    };
+    let base = pair_page::daemon_pairing_base_url(state.home.as_deref());
+    let (status, html) = pair_page::render(&code, resolved, &base);
+    pair_page::html_response(status, html)
+}
+
 fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         // Unauthenticated by design, matching the Node daemon: health for probes,
@@ -1199,6 +1254,10 @@ fn build_router(state: Arc<AppState>) -> Router {
                     native_cors,
                 )),
         )
+        // The pairing landing page (pair_page.rs), so the pairing hostname can be
+        // reverse-proxied to this daemon. Public: the code is the secret.
+        .route("/code/:code", get(pairing_code_page))
+        .route("/pair", get(pairing_query_page))
         .route("/api/files/download", get(files_download))
         .route("/ws", get(ws_upgrade))
         .route("/mcp/agents", axum::routing::any(agent_mcp))
@@ -2341,6 +2400,7 @@ mod tests {
             hostnames,
             allow_pairing_hostname: true,
             hostname: "test-host".into(),
+            home: None,
             listen: "127.0.0.1:0".into(),
             web_ui_dist: None,
             terminal_registry: None,
@@ -2372,6 +2432,72 @@ mod tests {
             .await
             .unwrap()
             .status()
+    }
+
+    async fn get_page(uri: &str) -> (StatusCode, HeaderMap, String) {
+        let request = axum::http::Request::builder()
+            .uri(uri)
+            .header("host", "127.0.0.1:9999")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = build_router(test_state(hostnames::Hostnames::default()))
+            .into_make_service_with_connect_info::<SocketAddr>()
+            .oneshot(SocketAddr::from(([127, 0, 0, 1], 40000)))
+            .await
+            .unwrap()
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, headers, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    /// `/code/:code` and `/pair?code=` are served by the front itself, with no worker:
+    /// another daemon's offer gets the hand-off page; this daemon's own offer is not
+    /// live (the worker holds the store), so it renders expired like an unknown code.
+    #[tokio::test]
+    async fn serves_the_pairing_page_without_a_worker() {
+        use base64::Engine;
+        let code = |server: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                json!({"v":3,"serverId":server,"hostname":"h","daemonPublicKeyB64":"k",
+                    "direct":{"endpoints":["a:1"]},"claim":{"token":"t","expiresAt":"2099-01-01T00:00:00.000Z"}})
+                .to_string(),
+            )
+        };
+        for uri in [
+            format!("/code/{}", code("other")),
+            format!("/pair?code={}", code("other")),
+        ] {
+            let (status, headers, body) = get_page(&uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(headers["cache-control"], "no-store");
+            assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+            assert!(body.contains("Pair with") && !body.contains("id=\"pair-here\""));
+        }
+        for uri in [
+            format!("/code/{}", code("test")),
+            "/code/x".into(),
+            "/pair".into(),
+        ] {
+            let (status, _, body) = get_page(&uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(body, pair_page::render_expired());
+        }
+    }
+
+    /// `/api/setup/status` from a front without a worker: the public shape, not a 404.
+    #[tokio::test]
+    async fn a_workerless_front_answers_setup_status() {
+        let (status, _, body) = get_page("/api/setup/status").await;
+        assert_eq!(status, StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["claimed"], false);
+        assert_eq!(body["pairingRequired"], true);
     }
 
     /// A workspace service host reaches Node (which owns the route table) with its
@@ -2525,11 +2651,15 @@ mod tests {
     #[tokio::test]
     async fn setup_status_is_native_behind_the_flag() {
         let app = || build_router(test_state(hostnames::Hostnames::default()));
-        // Flag off: proxied, and with no Node daemon behind us that is a 404.
+        // Flag off: proxied to the worker (a supervised one still starting: 503).
         std::env::remove_var("FROGG_RS_NATIVE_STORE");
+        let mut supervised = test_state(hostnames::Hostnames::default());
+        Arc::get_mut(&mut supervised).unwrap().expects_upstream = true;
         assert_eq!(
-            get_json(app(), "/api/setup/status", None).await.0,
-            StatusCode::NOT_FOUND
+            get_json(build_router(supervised), "/api/setup/status", None)
+                .await
+                .0,
+            StatusCode::SERVICE_UNAVAILABLE
         );
         std::env::set_var("FROGG_RS_NATIVE_STORE", "1");
         let (status, cache, body) = get_json(app(), "/api/setup/status", None).await;

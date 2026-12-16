@@ -86,7 +86,8 @@ or it is still proxied but has a Rust building block, and **missing** means it i
 daemon over the same WebSocket RPCs, so the CLI moves with the RPC groups above. The Rust binary's
 own CLI (`apps/daemon-rs/src/cli.rs`) only handles `--supervise`, `--node`, `--worker` and
 `--version`. `daemon start/status/stop` work through the front (rust-rebuild.md, phase 2
-results). Pair-page CLI (`pair-page-cli.ts`) and onboarding stay in Node until phase 2.
+results). The pair page is native (`frogg-daemond --pair-page`, `pair_page.rs`); onboarding is a
+Node CLI client whose pairing step still needs `server_info` and the claim-offer store from the worker.
 
 ## Phases
 

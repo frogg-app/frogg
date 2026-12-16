@@ -283,7 +283,11 @@ export function createPairingRequestPollHandler(deps: DeviceAccessDependencies):
     if (state.status === "approved") {
       res.json({
         status: "approved",
-        result: mint(deps, { deviceName: state.name, role: state.role, via: "approval" }),
+        result: mint(deps, {
+          deviceName: state.name,
+          role: state.role,
+          via: "approval",
+        }),
       });
       return;
     }
@@ -331,6 +335,35 @@ export function createPasswordLoginHandler(deps: DeviceAccessDependencies): Requ
   };
 }
 
+function issueOffer(
+  source: ClaimOfferSource,
+  body: Record<string, unknown>,
+): { outcome: "ok" | "error"; result: Record<string, unknown> } {
+  try {
+    const built = buildDirectClaimOffer(source, {
+      ...(typeof body.requestHost === "string" ? { requestHost: body.requestHost } : {}),
+      useTls: body.useTls === true,
+    });
+    return {
+      outcome: "ok",
+      result: {
+        url: built.url,
+        expiresAt: built.expiresAt,
+        endpoints: built.endpoints,
+      },
+    };
+  } catch (error) {
+    return {
+      outcome: "error",
+      result: { error: error instanceof Error ? error.message : String(error) },
+    };
+  }
+}
+
+function isOfferLive(deps: DeviceAccessDependencies, token: unknown): boolean {
+  return typeof token === "string" && deps.offers.isLive(token);
+}
+
 /**
  * The device-access stores for the Rust front (front-channel.ts). The front
  * serves the claim and pairing-request routes itself: it parses the body,
@@ -345,6 +378,8 @@ export function createPasswordLoginHandler(deps: DeviceAccessDependencies): Requ
  * - `login` {deviceName}: the front checked the daemon password; mint an owner device
  * - `issue_offer` {requestHost, useTls}: a fresh direct claim offer (the front checked
  *   that the caller may mint one)
+ * - `offer_live` {token}: whether a claim offer token is still live, without consuming
+ *   it (the front's `/code/:code` page offers "Pair this browser" only then)
  */
 export function createFrontDeviceAccessHandler(
   deps: DeviceAccessDependencies,
@@ -364,7 +399,11 @@ export function createFrontDeviceAccessHandler(
         }
         res.json({
           outcome: "ok",
-          result: mint(deps, { deviceName: name(), role: "owner", via: "claim" }),
+          result: mint(deps, {
+            deviceName: name(),
+            role: "owner",
+            via: "claim",
+          }),
         });
         return;
       }
@@ -377,7 +416,11 @@ export function createFrontDeviceAccessHandler(
         }
         res.json({
           outcome: "ok",
-          result: mint(deps, { deviceName: name(), role: redeemed.role, via: "code" }),
+          result: mint(deps, {
+            deviceName: name(),
+            role: redeemed.role,
+            via: "code",
+          }),
         });
         return;
       }
@@ -396,7 +439,11 @@ export function createFrontDeviceAccessHandler(
         }
         res.json({
           outcome: "ok",
-          result: mint(deps, { deviceName: name(), role: "owner", via: "claim" }),
+          result: mint(deps, {
+            deviceName: name(),
+            role: "owner",
+            via: "claim",
+          }),
         });
         return;
       }
@@ -434,7 +481,11 @@ export function createFrontDeviceAccessHandler(
             outcome: "ok",
             result: {
               status: "approved",
-              result: mint(deps, { deviceName: state.name, role: state.role, via: "approval" }),
+              result: mint(deps, {
+                deviceName: state.name,
+                role: state.role,
+                via: "approval",
+              }),
             },
           });
           return;
@@ -445,7 +496,18 @@ export function createFrontDeviceAccessHandler(
       case "login": {
         res.json({
           outcome: "ok",
-          result: mint(deps, { deviceName: name(), role: "owner", via: "password" }),
+          result: mint(deps, {
+            deviceName: name(),
+            role: "owner",
+            via: "password",
+          }),
+        });
+        return;
+      }
+      case "offer_live": {
+        res.json({
+          outcome: "ok",
+          result: { live: isOfferLive(deps, body.token) },
         });
         return;
       }
@@ -454,21 +516,7 @@ export function createFrontDeviceAccessHandler(
           res.status(400).json({ error: "Unknown op" });
           return;
         }
-        try {
-          const built = buildDirectClaimOffer(extra.offerSource, {
-            ...(typeof body.requestHost === "string" ? { requestHost: body.requestHost } : {}),
-            useTls: body.useTls === true,
-          });
-          res.json({
-            outcome: "ok",
-            result: { url: built.url, expiresAt: built.expiresAt, endpoints: built.endpoints },
-          });
-        } catch (error) {
-          res.json({
-            outcome: "error",
-            result: { error: error instanceof Error ? error.message : String(error) },
-          });
-        }
+        res.json(issueOffer(extra.offerSource, body));
         return;
       }
       default:

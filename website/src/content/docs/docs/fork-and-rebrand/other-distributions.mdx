@@ -145,7 +145,7 @@ in the URL, and it only hands the code to your app. Without `services.pairingUrl
 links use your URL scheme (`acme://pair#offer=...`) and still work on devices with the
 app installed.
 
-Two ways to host it:
+Three ways to host it:
 
 - **Container**: set `distribution.pairingImage`, then
   `FROGG_BRAND_DIR=brands/acme scripts/release/build-pair-page-docker.sh --push`. It
@@ -158,6 +158,12 @@ Two ways to host it:
   node packages/server/scripts/build-pair-worker.mjs
   npx wrangler deploy --config .generated/branding/deploy/pair-worker.json
   ```
+
+- **Rust binary** (Frogg Next): `frogg-daemond --pair-page` serves the same routes and
+  headers with no Node runtime. It reads `FROGG_PAIR_HOST` (default `0.0.0.0`),
+  `FROGG_PAIR_PORT` (default `8787`), `FROGG_PAIRING_BASE_URL` (default your
+  `services.pairingUrl`) and `FROGG_PAIR_ROOT_REDIRECT` (where `/` redirects; default
+  `links.website`), using your brand's env prefix.
 
 Keep the pairing service off the machines that run your daemons; it has no reason to
 reach them.

@@ -1,0 +1,58 @@
+[
+  {
+    "name": "own-live",
+    "code": "eyJ2IjozLCJwcm9kdWN0IjoiZnJvZ2ciLCJzZXJ2ZXJJZCI6InNydi1nb2xkZW4iLCJob3N0bmFtZSI6ImJveCA8Jj4gXCJxXCIiLCJkYWVtb25QdWJsaWNLZXlCNjQiOiJjSFZpYkdsaiIsImRpcmVjdCI6eyJlbmRwb2ludHMiOlsiMTkyLjE2OC4xLjIwOjk5OTkiXX0sImNsYWltIjp7InRva2VuIjoibGl2ZS10b2tlbiIsImV4cGlyZXNBdCI6IjIwOTktMDEtMDFUMDA6MDA6MDAuMDAwWiJ9fQ",
+    "liveTokens": ["live-token"],
+    "pairingBaseUrl": "https://pair.frogg.app/",
+    "serverId": "srv-golden",
+    "status": 200
+  },
+  {
+    "name": "own-unknown-token",
+    "code": "eyJ2IjozLCJwcm9kdWN0IjoiZnJvZ2ciLCJzZXJ2ZXJJZCI6InNydi1nb2xkZW4iLCJob3N0bmFtZSI6ImJveCIsImRhZW1vblB1YmxpY0tleUI2NCI6ImNIVmliR2xqIiwiZGlyZWN0Ijp7ImVuZHBvaW50cyI6WyIxOTIuMTY4LjEuMjA6OTk5OSJdfSwiY2xhaW0iOnsidG9rZW4iOiJnb25lIiwiZXhwaXJlc0F0IjoiMjA5OS0wMS0wMVQwMDowMDowMC4wMDBaIn19",
+    "liveTokens": [],
+    "pairingBaseUrl": "https://pair.frogg.app",
+    "serverId": "srv-golden",
+    "status": 404
+  },
+  {
+    "name": "foreign",
+    "code": "eyJ2IjozLCJwcm9kdWN0IjoiZnJvZ2ciLCJzZXJ2ZXJJZCI6InNydi1vdGhlciIsImhvc3RuYW1lIjoiZWxzZXdoZXJlIiwiZGFlbW9uUHVibGljS2V5QjY0IjoiY0hWaWJHbGoiLCJkaXJlY3QiOnsiZW5kcG9pbnRzIjpbIjE5Mi4xNjguMS4yMDo5OTk5Il19LCJjbGFpbSI6eyJ0b2tlbiI6InQiLCJleHBpcmVzQXQiOiIyMDk5LTAxLTAxVDAwOjAwOjAwLjAwMFoifX0",
+    "liveTokens": [],
+    "pairingBaseUrl": "https://pair.frogg.app",
+    "serverId": "srv-golden",
+    "status": 200
+  },
+  {
+    "name": "foreign-deep-link",
+    "code": "eyJ2IjozLCJwcm9kdWN0IjoiZnJvZ2ciLCJzZXJ2ZXJJZCI6InNydi1vdGhlciIsImRhZW1vblB1YmxpY0tleUI2NCI6ImNIVmliR2xqIiwiZGlyZWN0Ijp7ImVuZHBvaW50cyI6WyIxOTIuMTY4LjEuMjA6OTk5OSJdfSwiY2xhaW0iOnsidG9rZW4iOiJ0IiwiZXhwaXJlc0F0IjoiMjA5OS0wMS0wMVQwMDowMDowMC4wMDBaIn19",
+    "liveTokens": [],
+    "pairingBaseUrl": "",
+    "serverId": "srv-golden",
+    "status": 200
+  },
+  {
+    "name": "relay-v2",
+    "code": "eyJ2IjoyLCJzZXJ2ZXJJZCI6InNydi1yZWxheSIsImRhZW1vblB1YmxpY0tleUI2NCI6ImNIVmliR2xqIiwicmVsYXkiOnsiZW5kcG9pbnQiOiJyZWxheS5mcm9nZy5hcHA6NDQzIiwidXNlVGxzIjp0cnVlfX0",
+    "liveTokens": [],
+    "pairingBaseUrl": "https://pair.example.test/code",
+    "serverId": "srv-golden",
+    "status": 200
+  },
+  {
+    "name": "expired",
+    "code": "eyJ2IjozLCJwcm9kdWN0IjoiZnJvZ2ciLCJzZXJ2ZXJJZCI6InNydi1vdGhlciIsImhvc3RuYW1lIjoiaCIsImRhZW1vblB1YmxpY0tleUI2NCI6ImNIVmliR2xqIiwiZGlyZWN0Ijp7ImVuZHBvaW50cyI6WyIxOTIuMTY4LjEuMjA6OTk5OSJdfSwiY2xhaW0iOnsidG9rZW4iOiJ0IiwiZXhwaXJlc0F0IjoiMjAwMS0wMS0wMVQwMDowMDowMC4wMDBaIn19",
+    "liveTokens": [],
+    "pairingBaseUrl": "https://pair.frogg.app",
+    "serverId": "srv-golden",
+    "status": 404
+  },
+  {
+    "name": "malformed",
+    "code": "not-an-offer",
+    "liveTokens": [],
+    "pairingBaseUrl": "https://pair.frogg.app",
+    "serverId": "srv-golden",
+    "status": 404
+  }
+]

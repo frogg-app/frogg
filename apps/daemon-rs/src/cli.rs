@@ -8,11 +8,16 @@
 //!
 //! Inside a daemon bundle `--node` and `--worker` default to the bundled runtime and worker,
 //! so a service unit can run `<bundle>/bin/frogg-daemond --supervise` with no Node CLI around it.
+//!
+//! `--pair-page` runs the standalone pairing-page service instead (`pair_page.rs`, the port
+//! of `pair-page-cli.ts`), configured by `<PREFIX>_PAIR_HOST`, `<PREFIX>_PAIR_PORT`,
+//! `<PREFIX>_PAIRING_BASE_URL` and `<PREFIX>_PAIR_ROOT_REDIRECT`.
 
 use std::path::PathBuf;
 
 pub struct Cli {
     pub supervise: Option<SuperviseArgs>,
+    pub pair_page: bool,
 }
 
 pub struct SuperviseArgs {
@@ -26,6 +31,7 @@ impl Cli {
     pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter();
         let mut supervise = false;
+        let mut pair_page = false;
         let mut node = None;
         let mut node_args = Vec::new();
         let mut worker = None;
@@ -37,6 +43,7 @@ impl Cli {
             };
             match arg.as_str() {
                 "--supervise" => supervise = true,
+                "--pair-page" => pair_page = true,
                 "--node" => node = Some(PathBuf::from(value("--node")?)),
                 "--node-arg" => node_args.push(value("--node-arg")?),
                 "--worker" => worker = Some(PathBuf::from(value("--worker")?)),
@@ -51,11 +58,17 @@ impl Cli {
                 other => anyhow::bail!("unknown argument {other:?}"),
             }
         }
+        if pair_page && supervise {
+            anyhow::bail!("--pair-page and --supervise are separate modes");
+        }
         if !supervise {
             if node.is_some() || worker.is_some() || !worker_args.is_empty() {
                 anyhow::bail!("--node, --worker and worker arguments need --supervise");
             }
-            return Ok(Self { supervise: None });
+            return Ok(Self {
+                supervise: None,
+                pair_page,
+            });
         }
         // A bare `--supervise` (how a service unit starts a daemon bundle) takes the bundled
         // Node runtime and worker next to this binary.
@@ -82,6 +95,7 @@ impl Cli {
                 })?,
                 worker_args,
             }),
+            pair_page: false,
         })
     }
 }
@@ -158,6 +172,23 @@ mod tests {
         assert_eq!(spec.node_args, ["--disable-warning=DEP0040"]);
         assert_eq!(spec.worker, PathBuf::from("/w.js"));
         assert_eq!(spec.worker_args, ["--no-relay", "--web-ui"]);
+    }
+
+    #[test]
+    fn pair_page_is_its_own_mode() {
+        let cli = parse(&["--pair-page"]).unwrap();
+        assert!(cli.pair_page && cli.supervise.is_none());
+        assert!(!parse(&[]).unwrap().pair_page);
+        assert!(parse(&[
+            "--pair-page",
+            "--supervise",
+            "--node",
+            "/n",
+            "--worker",
+            "/w"
+        ])
+        .is_err());
+        assert!(parse(&["--pair-page", "--worker", "/w"]).is_err());
     }
 
     #[test]
