@@ -143,6 +143,7 @@ export const FLAG_SUITES = {
     "src/server/daemon-e2e/orchestration.e2e.test.ts",
     "src/server/daemon-e2e/permissions-claude.e2e.test.ts",
     "src/server/daemon-e2e/permissions-codex.e2e.test.ts",
+    "src/server/daemon-e2e/skills.e2e.test.ts",
   ],
   // An in-process fake relay (never a hosted one). Crypto byte parity is checked separately by
   // packages/relay/src/rust-e2ee-vectors.test.ts and the daemon-rs relay unit tests.

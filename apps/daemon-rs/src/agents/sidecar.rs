@@ -332,7 +332,7 @@ impl Provider for SidecarProvider {
                 .request(
                     "session.open",
                     json!({ "agentId": agent, "config": config, "handle": input.persistence,
-                            "accountId": account }),
+                            "accountId": account, "skills": crate::skills::launch_policy() }),
                     Some(RPC_TIMEOUT),
                 )
                 .await;

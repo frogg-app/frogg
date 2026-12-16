@@ -1999,7 +1999,7 @@ export async function createFroggDaemon(
     },
     logger,
   });
-  await skillCatalog.initialize();
+  await initializeSkillsUnlessNative(skillCatalog);
 
   const agentManager = new AgentManager({
     resolveSkillLaunchPolicy: () => skillCatalog.launchPolicy(),
@@ -3567,4 +3567,13 @@ async function closeAllAgents(logger: Logger, agentManager: AgentManager): Promi
 function startPluginsUnlessNative(service: PluginService, logger: Logger): void {
   if (process.env.FROGG_RS_NATIVE_PLUGINS === "1") return;
   void service.start().catch((err) => logger.error({ err }, "Plugin system failed to start"));
+}
+
+/**
+ * FROGG_RS_NATIVE_AGENTS: the front renders the skills and owns skills.json (skills/mod.rs);
+ * rendering here too would race its writes into the same directory.
+ */
+async function initializeSkillsUnlessNative(catalog: SkillCatalog): Promise<void> {
+  if (process.env.FROGG_RS_NATIVE_AGENTS === "1") return;
+  await catalog.initialize();
 }

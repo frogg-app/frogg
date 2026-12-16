@@ -42,6 +42,7 @@ mod scripts;
 mod sdnotify;
 mod search;
 mod session;
+mod skills;
 mod store;
 mod suggestions;
 mod supervisor;
@@ -312,6 +313,11 @@ async fn main() -> anyhow::Result<()> {
             branding::COLLECTOR_URL,
         ))
         .spawn();
+    }
+
+    // Skills follow launches: native agents render them and apply the owner's choices.
+    if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
+        skills::install(home);
     }
 
     // Native plugins (FROGG_RS_NATIVE_PLUGINS): installed plugins activate at boot.
@@ -1866,6 +1872,18 @@ async fn handle_text(
                 }
                 if let Some(reply) = spawn_native_download_token(raw.get(), tx, ctx, role) {
                     return reply;
+                }
+            }
+            // Skills RPCs, when native agents own launches (and so the catalog).
+            if let (Some(catalog), Some(raw)) = (skills::global(), peeked.message) {
+                if raw.get().contains("daemon.skills.") {
+                    if let Some(reply) = serde_json::from_str::<serde_json::Value>(raw.get())
+                        .ok()
+                        .and_then(|m| catalog.handle(&m))
+                    {
+                        let frame = json!({ "type": "session", "message": reply });
+                        return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                    }
                 }
             }
             // Native plugins: every plugins.* request goes to the plugin host, off this loop

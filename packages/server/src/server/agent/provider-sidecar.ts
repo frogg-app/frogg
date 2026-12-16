@@ -8,7 +8,7 @@
  * `apps/daemon-rs/src/agents/sidecar.rs`.
  *
  * Requests (all keyed by `agentId`):
- *   session.open    { agentId, config, handle?, accountId? } -> { persistence }
+ *   session.open    { agentId, config, handle?, accountId?, skills? } -> { persistence }
  *   session.turn    { agentId, prompt }                       -> { turnId }
  *   session.permission { agentId, requestId, response }      -> {}
  *   session.interrupt  { agentId }                            -> {}
@@ -19,6 +19,7 @@
  * Notifications from the sidecar:
  *   session.event   { agentId, event }   every AgentStreamEvent of the session
  */
+import type { SkillLaunchPolicy } from "../skills/catalog.js";
 import { createInterface } from "node:readline";
 import pino, { type Logger } from "pino";
 
@@ -151,7 +152,12 @@ export async function runProviderSidecar(
         return { persistence: existing.session.describePersistence() };
       }
       const config = params.config as AgentSessionConfig;
-      const launch = { agentId, env: accountEnv(params.accountId) };
+      // The front's skill launch policy (skills/mod.rs), applied like Node's own launches.
+      const launch = {
+        agentId,
+        env: accountEnv(params.accountId),
+        ...(params.skills ? { skills: params.skills as SkillLaunchPolicy } : {}),
+      };
       const handle = params.handle as AgentPersistenceHandle | null | undefined;
       const session = handle
         ? await client.resumeSession(handle, config, launch)

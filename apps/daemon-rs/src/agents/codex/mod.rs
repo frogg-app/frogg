@@ -938,9 +938,15 @@ async fn connect(
     env: Vec<(String, String)>,
 ) -> Result<Session, String> {
     let dir = PathBuf::from(cwd);
+    let skills = crate::skills::launch_policy();
+    let mut args = launch.args.clone();
+    if let Some(config) = skills.as_ref().and_then(disabled_skills_config) {
+        args.push("-c".into());
+        args.push(config);
+    }
     let launch = Launch {
         command: launch.command.clone(),
-        args: launch.args.clone(),
+        args,
         cwd: if dir.is_dir() {
             dir
         } else {
@@ -966,6 +972,20 @@ async fn connect(
         return Err(format!("Codex app-server initialize failed: {e}"));
     }
     rpc.notify("initialized", json!({})).await?;
+    // `registerBuiltInSkills`: the daemon's skills as an extra root; older Codex builds lack it.
+    if let Some(root) = skills
+        .as_ref()
+        .and_then(|s| s.get("codexRoot"))
+        .and_then(Value::as_str)
+    {
+        let _ = rpc
+            .request(
+                "skills/extraRoots/set",
+                json!({ "extraRoots": [root] }),
+                Some(REQUEST_TIMEOUT),
+            )
+            .await;
+    }
     // `loadCollaborationModes`: plan mode needs Codex's plan mode.
     let modes = match rpc
         .request("collaborationMode/list", json!({}), Some(REQUEST_TIMEOUT))
@@ -1950,3 +1970,37 @@ impl Provider for CodexProvider {
 
 #[cfg(test)]
 mod tests;
+
+/// `buildCodexDisabledSkillsConfig`: `skills.config=[{name="x",enabled=false}]`, or None.
+pub fn disabled_skills_config(policy: &Value) -> Option<String> {
+    let names = policy.get("codexDisabled")?.as_array()?;
+    if names.is_empty() {
+        return None;
+    }
+    let entries: Vec<String> = names
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|n| {
+            format!(
+                "{{name={},enabled=false}}",
+                serde_json::to_string(n).unwrap()
+            )
+        })
+        .collect();
+    Some(format!("skills.config=[{}]", entries.join(",")))
+}
+
+#[cfg(test)]
+mod skills_tests {
+    #[test]
+    fn disabled_skills_config_matches_node() {
+        let p = serde_json::json!({ "codexDisabled": ["frogg-delegate", "frogg-x"] });
+        assert_eq!(
+            super::disabled_skills_config(&p).unwrap(),
+            r#"skills.config=[{name="frogg-delegate",enabled=false},{name="frogg-x",enabled=false}]"#
+        );
+        assert!(
+            super::disabled_skills_config(&serde_json::json!({ "codexDisabled": [] })).is_none()
+        );
+    }
+}
