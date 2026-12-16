@@ -14,6 +14,7 @@ fn launch() -> OpenCodeLaunch {
             env!("CARGO_MANIFEST_DIR")
         )],
         home: std::env::temp_dir().join("frogg-rs-opencode-test"),
+        env: Vec::new(),
     }
 }
 
@@ -251,6 +252,7 @@ async fn missing_binary_fails_the_turn() {
         command: "/nonexistent/opencode".into(),
         args: Vec::new(),
         home: std::env::temp_dir(),
+        env: Vec::new(),
     });
     let events = turn(&provider, input("m1", "", "hello"), None, None).await;
     assert_eq!(last(&events)["type"], "turn_failed");
@@ -343,4 +345,203 @@ fn tool_details_and_titles() {
         mapper::permission_reply(&json!({ "behavior": "allow", "selectedActionId": "allow_once" })),
         "once"
     );
+}
+
+fn texts(events: &[Value]) -> String {
+    items(events)
+        .iter()
+        .filter(|i| i["type"] == "assistant_message")
+        .map(|i| i["text"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn images_go_as_file_parts() {
+    let provider = OpenCodeProvider::new(launch());
+    let mut turn_input = input("f1", "", "files");
+    turn_input.images = vec![crate::agents::provider::ImageInput {
+        data: "AAAA".into(),
+        mime_type: "image/png".into(),
+        path: None,
+    }];
+    let events = turn(&provider, turn_input, None, None).await;
+    assert_eq!(texts(&events), "files text,file:image/png");
+    assert_eq!(
+        file_part(2, "image/png", "data:image/jpeg;base64,BBBB"),
+        json!({ "type": "file", "mime": "image/jpeg", "filename": "attachment-2.jpg",
+                "url": "data:image/jpeg;base64,BBBB" })
+    );
+}
+
+#[tokio::test]
+async fn registers_mcp_servers_once() {
+    let provider = OpenCodeProvider::new(launch());
+    let mut turn_input = input("mcp1", "", "mcp");
+    turn_input.mcp_servers = Some(json!({
+        "frogg": { "type": "http", "url": "http://127.0.0.1:1/mcp", "headers": { "Authorization": "Bearer t" } },
+        "local": { "type": "stdio", "command": "srv", "args": ["-v"] },
+    }));
+    let events = turn(&provider, turn_input.clone(), None, None).await;
+    assert_eq!(texts(&events), "mcp frogg,local");
+    assert_eq!(
+        mcp_config(
+            &json!({ "type": "stdio", "command": "srv", "args": ["-v"], "env": { "A": "1" } })
+        ),
+        json!({ "type": "local", "command": ["srv", "-v"], "environment": { "A": "1" }, "enabled": true })
+    );
+    let server = provider.server.lock().await.clone().unwrap();
+    assert!(server.mcp_agents.lock().unwrap().contains("mcp1"));
+}
+
+#[tokio::test]
+async fn lists_and_runs_slash_commands() {
+    let provider = OpenCodeProvider::new(launch());
+    // A draft without a model lists nothing.
+    assert_eq!(
+        provider
+            .list_commands(None, "/tmp", json!({}))
+            .await
+            .unwrap(),
+        json!([])
+    );
+    let commands = provider
+        .list_commands(
+            Some("c1"),
+            &std::env::temp_dir().to_string_lossy(),
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let names: Vec<&str> = commands
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["compact", "summarize", "init", "tidy"]);
+    assert_eq!(commands[2]["argumentHint"], "$ARGUMENTS");
+    assert_eq!(commands[3]["kind"], "skill");
+
+    let events = turn(&provider, input("c1", "", "/init  now please"), None, None).await;
+    assert_eq!(texts(&events), "command init now please");
+    assert_eq!(last(&events)["type"], "turn_completed");
+
+    // An unknown command is a plain prompt.
+    let events = turn(&provider, input("c1", "", "/nope"), None, None).await;
+    assert_eq!(texts(&events), "ok");
+
+    // /compact summarizes; the summary text is not shown.
+    let events = turn(&provider, input("c1", "", "/compact"), None, None).await;
+    assert_eq!(texts(&events), "");
+    assert!(items(&events)
+        .iter()
+        .any(|i| i["type"] == "compaction" && i["status"] == "completed"));
+    assert_eq!(last(&events)["type"], "turn_completed");
+    assert_eq!(parse_slash_command("/a/b"), None);
+    assert_eq!(parse_slash_command(" /x "), Some(("x".into(), "".into())));
+}
+
+#[tokio::test]
+async fn models_and_modes_come_from_the_server() {
+    let provider = OpenCodeProvider::new(launch());
+    assert_eq!(provider.modes()[0]["id"], "build");
+    let models = provider.models("").await.unwrap();
+    assert_eq!(
+        models,
+        json!([{
+            "provider": "opencode",
+            "id": "anthropic/claude-test",
+            "label": "Claude Test",
+            "description": "Anthropic - claude",
+            "metadata": {
+                "providerId": "anthropic", "providerName": "Anthropic", "modelId": "claude-test",
+                "family": "claude", "contextWindowMaxTokens": 200000.0,
+                "limit": { "context": 200000, "output": 8000 },
+            },
+            "thinkingOptions": [
+                { "id": "default", "label": "Default", "isDefault": true },
+                { "id": "high", "label": "high" },
+                { "id": "max", "label": "max" },
+            ],
+            "defaultThinkingOptionId": "default",
+        }])
+    );
+    let ids: Vec<Value> = provider
+        .modes()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!("build"), json!("plan"), json!("review")]);
+    assert_eq!(provider.modes()[2]["description"], "Reviews code");
+    assert!(server_models("opencode", &json!({ "all": [], "connected": [] })).is_err());
+}
+
+#[tokio::test]
+async fn spec_id_and_env_reach_events_and_server() {
+    let log = std::env::temp_dir().join(format!("fake-opencode-spec-{}.log", uuid::Uuid::new_v4()));
+    let spec = crate::agents::provider::ProviderSpec {
+        id: "oc-work".into(),
+        extends: "opencode".into(),
+        command: Some(vec![launch().command, launch().args[0].clone()]),
+        env: [(
+            "FAKE_OPENCODE_LOG".to_string(),
+            log.to_string_lossy().into_owned(),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let provider = OpenCodeProvider::from_spec(&spec);
+    assert_eq!(provider.id(), "oc-work");
+    let events = turn(&provider, input("s1", "", "hello"), None, None).await;
+    assert!(
+        events.iter().all(|e| e["provider"] == "oc-work"),
+        "{events:#?}"
+    );
+    assert!(std::fs::read_to_string(&log)
+        .unwrap()
+        .contains("prompt_async"));
+    let _ = std::fs::remove_file(&log);
+}
+
+#[tokio::test]
+async fn task_tools_link_their_child_session() {
+    let provider = OpenCodeProvider::new(launch());
+    let events = turn(&provider, input("t1", "", "task"), None, None).await;
+    let tasks: Vec<Value> = items(&events)
+        .into_iter()
+        .filter(|i| i["callId"] == "call_task")
+        .collect();
+    assert_eq!(tasks.len(), 3, "{tasks:#?}");
+    assert_eq!(tasks[0]["detail"]["type"], "sub_agent");
+    assert_eq!(tasks[0]["detail"]["subAgentType"], "general");
+    assert!(tasks[0]["detail"].get("childSessionId").is_none());
+    let child = tasks[1]["detail"]["childSessionId"].as_str().unwrap();
+    assert!(child.starts_with("ses_"));
+    assert_eq!(tasks[2]["status"], "completed");
+    assert_eq!(tasks[2]["detail"]["childSessionId"], child);
+    assert_eq!(tasks[2]["detail"]["log"], "found it");
+}
+
+#[tokio::test]
+async fn close_releases_sessions_and_stops_the_server() {
+    let provider = OpenCodeProvider::new(launch());
+    turn(&provider, input("x1", "", "hello"), None, None).await;
+    turn(&provider, input("internal-x2", "", "hello"), None, None).await;
+    let server = provider.server.lock().await.clone().unwrap();
+    let internal = provider.sessions.lock().unwrap()["internal-x2"].clone();
+    provider.close("internal-x2").await.unwrap();
+    let (status, _) = server
+        .http
+        .call("GET", &format!("/session/{internal}"), None, None)
+        .await
+        .unwrap();
+    assert_eq!(status, 404, "internal sessions are deleted");
+    assert!(server.alive().await, "x1 still holds the server");
+    provider.close("x1").await.unwrap();
+    assert!(provider.server.lock().await.is_none());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!server.alive().await);
+    provider.close("x1").await.unwrap();
 }

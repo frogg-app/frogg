@@ -10,18 +10,26 @@
 //! and question prompts become [`ProviderEvent::Permission`]; cancel posts
 //! `session/{id}/abort`.
 //!
+//! Images go as `file` parts (data URLs). The agent's MCP servers are added
+//! through `POST /mcp` before its first prompt on a server. A `/name args`
+//! prompt naming a listed command runs through `session/{id}/command`
+//! (`/compact` and `/summarize` through `session/{id}/summarize`). Models come
+//! from `GET /provider`, modes from `GET /agent`. Closing an agent aborts its
+//! session (deleting it for internal one-shot agents) and stops the shared
+//! server once no agent holds it, as the TS server manager does.
+//!
 //! Binary: `FROGG_OPENCODE_BIN` when set, else `opencode` on PATH.
 //!
-//! Not ported yet: sub-agent (child session) presentation, MCP server
-//! injection, slash commands, the Frogg bridge plugin, steering, dynamic mode
-//! and model listing from the server, image attachments, rewind, importable
-//! sessions, and server generations rotated per runtime env.
+//! Not ported yet: the `provider_subagent` descriptor store (child sessions
+//! only link to their `task` tool call), the Frogg bridge plugin, steering,
+//! rewind, importable sessions, and server generations rotated per runtime env.
 
 pub mod mapper;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,7 +43,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::provider::{BoxFut, BoxHistory, Provider, ProviderEvent, TurnInput};
+use super::provider::{
+    BoxFut, BoxHistory, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput,
+};
 use mapper::{Action, Translator};
 
 pub const PROVIDER: &str = "opencode";
@@ -47,6 +57,10 @@ const ABORT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a canceled turn waits for OpenCode's own terminal event.
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const AUTO_ACCEPT: &str = "auto_accept";
+/// `MCP_ALREADY_PRESENT_ERROR_TOKENS`.
+const MCP_ALREADY_PRESENT: [&str; 3] = ["already", "exists", "connected"];
+/// `OPENCODE_DEFAULT_VARIANT_ID`.
+const DEFAULT_VARIANT: &str = "default";
 
 #[derive(Debug, Clone)]
 pub struct OpenCodeLaunch {
@@ -54,6 +68,8 @@ pub struct OpenCodeLaunch {
     pub args: Vec<String>,
     /// The server's cwd: a neutral directory so OpenCode does not index $HOME.
     pub home: PathBuf,
+    /// Merged over the daemon's environment (`agents.providers.<id>.env`).
+    pub env: Vec<(String, String)>,
 }
 
 impl OpenCodeLaunch {
@@ -70,6 +86,7 @@ impl OpenCodeLaunch {
             command,
             args: Vec::new(),
             home,
+            env: Vec::new(),
         }
     }
 }
@@ -227,6 +244,8 @@ impl Http {
 struct Server {
     http: Http,
     child: tokio::sync::Mutex<Child>,
+    /// Agents whose MCP servers this server has registered.
+    mcp_agents: Mutex<HashSet<String>>,
 }
 
 impl Server {
@@ -255,6 +274,7 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
     let mut child = Command::new(&launch.command)
         .args(&args)
         .current_dir(&launch.home)
+        .envs(launch.env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -317,6 +337,7 @@ async fn start_server(launch: &OpenCodeLaunch) -> Result<Server, String> {
     Ok(Server {
         http: Http::new(format!("http://127.0.0.1:{port}")),
         child: tokio::sync::Mutex::new(child),
+        mcp_agents: Mutex::default(),
     })
 }
 
@@ -338,30 +359,381 @@ async fn ensure_server(slot: &ServerSlot, launch: &OpenCodeLaunch) -> Result<Arc
 // Provider
 
 pub struct OpenCodeProvider {
+    id: String,
     launch: OpenCodeLaunch,
     server: ServerSlot,
     /// Agent id to its OpenCode session id.
     sessions: Arc<Mutex<HashMap<String, String>>>,
+    /// `AgentMode[]` the server reported (`GET /agent`).
+    modes: Arc<Mutex<Option<Value>>>,
+    /// Turns under way; the server is not stopped while any runs.
+    active: Arc<AtomicUsize>,
 }
 
 impl OpenCodeProvider {
-    /// A configured OpenCode: `command` replaces the binary.
+    /// A configured OpenCode: `id` names its events, `command` replaces the
+    /// binary and `env` is merged into the server's environment.
     pub fn from_spec(spec: &crate::agents::provider::ProviderSpec) -> Self {
         let mut launch = OpenCodeLaunch::from_env();
-        if let Some(command) = &spec.command {
+        if let Some(command) = spec.command.as_ref().filter(|c| !c.is_empty()) {
             launch.command = command[0].clone();
             launch.args = command[1..].to_vec();
         }
-        Self::new(launch)
+        launch
+            .env
+            .extend(spec.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let mut provider = Self::new(launch);
+        if !spec.id.is_empty() {
+            provider.id = spec.id.clone();
+        }
+        provider
     }
 
     pub fn new(launch: OpenCodeLaunch) -> Self {
         Self {
+            id: PROVIDER.into(),
             launch,
             server: Arc::new(tokio::sync::Mutex::new(None)),
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            modes: Arc::default(),
+            active: Arc::default(),
         }
     }
+}
+
+/// The server, starting it when needed, with the mode list fetched once.
+async fn server_with_modes(
+    slot: &ServerSlot,
+    launch: &OpenCodeLaunch,
+    modes: &Mutex<Option<Value>>,
+) -> Result<Arc<Server>, String> {
+    let server = ensure_server(slot, launch).await?;
+    if modes.lock().unwrap().is_none() {
+        if let Ok(agents) = server.http.ok("GET", "/agent", None, None).await {
+            *modes.lock().unwrap() = Some(server_modes(&agents));
+        }
+    }
+    Ok(server)
+}
+
+/// `DEFAULT_MODES`.
+fn default_modes() -> Value {
+    json!([
+        { "id": "build", "label": "Build", "description": "The default agent with all tools enabled." },
+        { "id": "plan", "label": "Plan", "description": "Read-only agent for analysis and planning." },
+    ])
+}
+
+/// `fetchModesFromClient`: selectable primary agents, built-ins first.
+pub fn server_modes(agents: &Value) -> Value {
+    let defaults = default_modes();
+    let defaults = defaults.as_array().unwrap();
+    let mut modes: Vec<Value> = agents
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| {
+            matches!(
+                a.get("mode").and_then(Value::as_str),
+                Some("primary" | "all")
+            ) && a.get("hidden").and_then(Value::as_bool) != Some(true)
+        })
+        .filter_map(|a| {
+            let name = a.get("name").and_then(Value::as_str)?;
+            if name == "full-access" {
+                return None;
+            }
+            let mut label = name.to_string();
+            if let Some(first) = label.get(..1) {
+                label = format!("{}{}", first.to_uppercase(), &name[1..]);
+            }
+            let description = a
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(|d| json!(d))
+                .or_else(|| {
+                    defaults
+                        .iter()
+                        .find(|m| m["id"] == name)
+                        .map(|m| m["description"].clone())
+                });
+            let mut mode = json!({ "id": name, "label": label, "icon": "Bot" });
+            if let Some(d) = description {
+                mode["description"] = d;
+            }
+            Some(mode)
+        })
+        .collect();
+    let rank = |m: &Value| {
+        defaults
+            .iter()
+            .position(|d| d["id"] == m["id"])
+            .unwrap_or(usize::MAX)
+    };
+    modes.sort_by(|a, b| {
+        rank(a).cmp(&rank(b)).then_with(|| {
+            a["label"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["label"].as_str().unwrap_or(""))
+        })
+    });
+    Value::Array(modes)
+}
+
+/// `fetchModelsFromClient`: the models of every connected (or API) provider.
+pub fn server_models(provider_id: &str, providers: &Value) -> Result<Value, String> {
+    let connected: HashSet<&str> = providers
+        .get("connected")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let all = providers
+        .get("all")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let accessible: Vec<&Value> = all
+        .iter()
+        .filter(|p| {
+            p.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| connected.contains(id))
+                || p.get("source").and_then(Value::as_str) == Some("api")
+        })
+        .collect();
+    if accessible.is_empty() {
+        return Err(
+            "OpenCode has no connected providers. Please authenticate with at least one \
+            provider (e.g., openai, anthropic), set appropriate environment variables (e.g., \
+            OPENAI_API_KEY), or log in to OpenCode Go via the console."
+                .into(),
+        );
+    }
+    let mut out = Vec::new();
+    for provider in accessible {
+        let pid = provider.get("id").and_then(Value::as_str).unwrap_or("");
+        let pname = provider.get("name").and_then(Value::as_str).unwrap_or(pid);
+        let Some(models) = provider.get("models").and_then(Value::as_object) else {
+            continue;
+        };
+        for (model_id, model) in models {
+            let family = model.get("family").and_then(Value::as_str);
+            let variants: Vec<&String> = model
+                .get("variants")
+                .and_then(Value::as_object)
+                .map(|v| v.keys().collect())
+                .unwrap_or_default();
+            let mut metadata = json!({
+                "providerId": pid,
+                "providerName": pname,
+                "modelId": model_id,
+                "family": family,
+                "releaseDate": model.get("release_date"),
+                "supportsAttachments": model.get("attachment"),
+                "supportsReasoning": model.get("reasoning"),
+                "supportsToolCall": model.get("tool_call"),
+                "cost": model.get("cost"),
+            });
+            if let Some(context) = model
+                .pointer("/limit/context")
+                .and_then(Value::as_f64)
+                .filter(|n| *n > 0.0)
+            {
+                metadata["contextWindowMaxTokens"] = json!(context);
+            }
+            if let Some(limit) = model.get("limit").filter(|l| l.is_object()) {
+                metadata["limit"] = limit.clone();
+            }
+            if let Some(m) = metadata.as_object_mut() {
+                m.retain(|_, v| !v.is_null());
+            }
+            let mut definition = json!({
+                "provider": provider_id,
+                "id": format!("{pid}/{model_id}"),
+                "label": model.get("name").and_then(Value::as_str).unwrap_or(model_id),
+                "description": format!("{pname} - {}", family.unwrap_or("")).trim().to_string(),
+                "metadata": metadata,
+            });
+            if !variants.is_empty() {
+                let mut options =
+                    vec![json!({ "id": DEFAULT_VARIANT, "label": "Default", "isDefault": true })];
+                options.extend(variants.iter().map(|v| json!({ "id": v, "label": v })));
+                definition["thinkingOptions"] = json!(options);
+                definition["defaultThinkingOptionId"] = json!(DEFAULT_VARIANT);
+            }
+            out.push(definition);
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+/// `OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS` plus the server's commands
+/// (`listOpenCodeCommandsFromSdk`).
+pub fn merge_commands(listed: Option<&Value>) -> Value {
+    let mut commands: Vec<Value> = ["compact", "summarize"]
+        .iter()
+        .map(|name| {
+            json!({ "name": name, "description": "Compact the current session",
+                    "argumentHint": "", "kind": "command" })
+        })
+        .collect();
+    for cmd in listed.and_then(Value::as_array).into_iter().flatten() {
+        let Some(name) = cmd.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let hints: Vec<&str> = cmd
+            .get("hints")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let entry = json!({
+            "name": name,
+            "description": cmd.get("description").and_then(Value::as_str).unwrap_or(""),
+            "argumentHint": hints.join(" "),
+            "kind": if cmd.get("source").and_then(Value::as_str) == Some("skill") { "skill" } else { "command" },
+        });
+        match commands.iter_mut().find(|c| c["name"] == name) {
+            Some(existing) => *existing = entry,
+            None => commands.push(entry),
+        }
+    }
+    Value::Array(commands)
+}
+
+async fn list_server_commands(http: &Http, directory: &str) -> Value {
+    let listed = http.ok("GET", "/command", Some(directory), None).await.ok();
+    merge_commands(listed.as_ref())
+}
+
+/// `parseSlashCommandInput`: `/name args` to the name and trimmed arguments.
+pub fn parse_slash_command(text: &str) -> Option<(String, String)> {
+    let rest = text.trim().strip_prefix('/')?;
+    let (name, args) = match rest.find(char::is_whitespace) {
+        Some(at) => (&rest[..at], rest[at..].trim()),
+        None => (rest, ""),
+    };
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    Some((name.to_string(), args.to_string()))
+}
+
+/// `toOpenCodeMcpConfig`.
+pub fn mcp_config(config: &Value) -> Value {
+    let enabled = json!(true);
+    if config.get("type").and_then(Value::as_str) == Some("stdio") {
+        let mut command = vec![config.get("command").cloned().unwrap_or(Value::Null)];
+        command.extend(
+            config
+                .get("args")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let mut out = json!({ "type": "local", "command": command, "enabled": enabled });
+        if let Some(env) = config.get("env").filter(|e| e.is_object()) {
+            out["environment"] = env.clone();
+        }
+        return out;
+    }
+    let mut out = json!({ "type": "remote", "url": config.get("url"), "enabled": enabled });
+    if let Some(headers) = config.get("headers").filter(|h| h.is_object()) {
+        out["headers"] = headers.clone();
+    }
+    out
+}
+
+/// `ensureMcpServersConfigured`: registers the agent's MCP servers once per
+/// server. A server OpenCode already has is fine.
+async fn register_mcp(server: &Server, input: &TurnInput) -> Result<(), String> {
+    let Some(servers) = input
+        .mcp_servers
+        .as_ref()
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+    else {
+        return Ok(());
+    };
+    if server.mcp_agents.lock().unwrap().contains(&input.agent_id) {
+        return Ok(());
+    }
+    for (name, config) in servers {
+        let body = json!({ "name": name, "config": mcp_config(config) });
+        let (status, value) = server
+            .http
+            .call("POST", "/mcp", Some(&input.cwd), Some(body))
+            .await?;
+        let error = if (200..300).contains(&status) {
+            value
+                .get(name)
+                .filter(|e| e.get("status").and_then(Value::as_str) == Some("failed"))
+                .map(|e| {
+                    e.get("error")
+                        .map(mapper::error_message)
+                        .unwrap_or_else(|| format!("OpenCode reported MCP server '{name}' failed"))
+                })
+        } else {
+            Some(mapper::error_message(&value))
+        };
+        if let Some(error) = error {
+            let lower = error.to_lowercase();
+            if !MCP_ALREADY_PRESENT.iter().any(|t| lower.contains(t)) {
+                return Err(format!(
+                    "Failed to add OpenCode MCP server '{name}': {error}"
+                ));
+            }
+        }
+    }
+    server
+        .mcp_agents
+        .lock()
+        .unwrap()
+        .insert(input.agent_id.clone());
+    Ok(())
+}
+
+/// `toOpenCodeDataUrl` and `getOpenCodeAttachmentExtension`.
+fn file_part(ordinal: usize, mime_type: &str, data: &str) -> Value {
+    let (mime, url) = match data
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,"))
+    {
+        Some((mime, _)) if !mime.is_empty() && !mime.contains(',') => {
+            (mime.to_string(), data.to_string())
+        }
+        _ => (
+            mime_type.to_string(),
+            format!("data:{mime_type};base64,{data}"),
+        ),
+    };
+    let ext = match mime.as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        _ => "bin",
+    };
+    json!({ "type": "file", "mime": mime, "filename": format!("attachment-{ordinal}.{ext}"), "url": url })
+}
+
+/// Replaces the built-in provider id in an event or request.
+fn stamp(mut value: Value, id: &str) -> Value {
+    if id != PROVIDER {
+        if let Some(obj) = value.as_object_mut() {
+            if obj.contains_key("provider") {
+                obj.insert("provider".into(), json!(id));
+            }
+        }
+    }
+    value
 }
 
 /// `parseModel`: `provider/model`, else an `opencode` model.
@@ -382,10 +754,15 @@ fn runtime_agent(mode: Option<&str>) -> Option<String> {
 
 fn prompt_body(input: &TurnInput) -> Value {
     let mut body = Map::new();
-    body.insert(
-        "parts".into(),
-        json!([{ "type": "text", "text": input.prompt }]),
-    );
+    // `buildOpenCodePromptParts`: the text, then each image as a file part.
+    let mut parts = Vec::new();
+    if !input.prompt.is_empty() || input.images.is_empty() {
+        parts.push(json!({ "type": "text", "text": input.prompt }));
+    }
+    for (i, image) in input.images.iter().enumerate() {
+        parts.push(file_part(i + 1, &image.mime_type, &image.data));
+    }
+    body.insert("parts".into(), Value::Array(parts));
     if let Some(m) = input.model.as_deref().filter(|m| !m.trim().is_empty()) {
         body.insert("model".into(), parse_model(m));
     }
@@ -524,6 +901,25 @@ fn spawn_permission(
     });
 }
 
+/// Posts a command endpoint in the background; its error (not a timeout,
+/// which only means the command is still running) is sent on `failed`.
+fn spawn_dispatch(
+    http: Http,
+    path: String,
+    directory: String,
+    body: Value,
+    failed: mpsc::Sender<String>,
+) {
+    tokio::spawn(async move {
+        match http.ok("POST", &path, Some(&directory), Some(body)).await {
+            Err(error) if !error.ends_with("timed out") => {
+                let _ = failed.send(error).await;
+            }
+            _ => {}
+        }
+    });
+}
+
 async fn until_canceled(cancel: &mut watch::Receiver<bool>) {
     let _ = cancel.wait_for(|c| *c).await.map(|_| ());
 }
@@ -532,13 +928,79 @@ fn canceled() -> Value {
     json!({ "type": "turn_canceled", "provider": PROVIDER, "reason": "interrupted" })
 }
 
-async fn run(
+/// Everything a turn needs from its provider.
+#[derive(Clone)]
+struct TurnCtx {
+    id: String,
     launch: OpenCodeLaunch,
     slot: ServerSlot,
     sessions: Arc<Mutex<HashMap<String, String>>>,
+    modes: Arc<Mutex<Option<Value>>>,
+}
+
+/// How a turn's prompt is sent.
+enum Dispatch {
+    Prompt,
+    Command(String, String),
+    Summarize,
+}
+
+async fn run(
+    ctx: TurnCtx,
     input: TurnInput,
     out: mpsc::Sender<ProviderEvent>,
     mut cancel: watch::Receiver<bool>,
+) {
+    let TurnCtx {
+        id: provider_id,
+        launch,
+        slot,
+        sessions,
+        modes,
+    } = ctx;
+    // Stamps this provider's id on what leaves the turn. The forwarder
+    // outlives the turn for permission tasks still answering; the turn waits
+    // only until its terminal event is through.
+    let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let mut done = Some(done_tx);
+        while let Some(event) = rx.recv().await {
+            let (event, terminal) = match event {
+                ProviderEvent::Stream(e) => {
+                    let terminal = super::provider::is_terminal(&e);
+                    (ProviderEvent::Stream(stamp(e, &provider_id)), terminal)
+                }
+                ProviderEvent::Permission { request, reply } => (
+                    ProviderEvent::Permission {
+                        request: stamp(request, &provider_id),
+                        reply,
+                    },
+                    false,
+                ),
+            };
+            if out.send(event).await.is_err() {
+                break;
+            }
+            if terminal {
+                if let Some(d) = done.take() {
+                    let _ = d.send(());
+                }
+            }
+        }
+    });
+    run_inner(&launch, &slot, &sessions, &modes, input, tx, &mut cancel).await;
+    let _ = done_rx.await;
+}
+
+async fn run_inner(
+    launch: &OpenCodeLaunch,
+    slot: &ServerSlot,
+    sessions: &Mutex<HashMap<String, String>>,
+    modes: &Mutex<Option<Value>>,
+    input: TurnInput,
+    out: mpsc::Sender<ProviderEvent>,
+    cancel: &mut watch::Receiver<bool>,
 ) {
     let fail = |message: String| {
         let out = out.clone();
@@ -550,12 +1012,12 @@ async fn run(
                 .await;
         }
     };
-    let server = match ensure_server(&slot, &launch).await {
+    let server = match server_with_modes(slot, launch, modes).await {
         Ok(s) => s,
         Err(e) => return fail(e).await,
     };
     let http = server.http.clone();
-    let session = match ensure_session(&http, &sessions, &input).await {
+    let session = match ensure_session(&http, sessions, &input).await {
         Ok(s) => s,
         Err(e) => return fail(e).await,
     };
@@ -587,29 +1049,96 @@ async fn run(
         return fail("OpenCode event stream did not connect".into()).await;
     }
 
-    let directory = input.cwd.clone();
-    let session_path = format!("/session/{}", encode(&session));
-    if let Err(e) = http
-        .ok(
-            "POST",
-            &format!("{session_path}/prompt_async"),
-            Some(&directory),
-            Some(prompt_body(&input)),
-        )
-        .await
-    {
+    if let Err(e) = register_mcp(&server, &input).await {
         return fail(e).await;
     }
 
-    let auto = auto_accept(&input);
+    let directory = input.cwd.clone();
+    let session_path = format!("/session/{}", encode(&session));
+    // `resolveSlashCommandInvocation`: a text-only `/name` naming a listed command.
+    let mut dispatch = Dispatch::Prompt;
+    if input.images.is_empty() {
+        if let Some((name, args)) = parse_slash_command(&input.prompt) {
+            let listed = list_server_commands(&http, &directory).await;
+            if listed
+                .as_array()
+                .is_some_and(|l| l.iter().any(|c| c["name"] == name.as_str()))
+            {
+                dispatch = if name == "compact" || name == "summarize" {
+                    Dispatch::Summarize
+                } else {
+                    Dispatch::Command(name, args)
+                };
+            }
+        }
+    }
     let mut translator = Translator::new(&session);
+    // Command endpoints answer when the work ends, so they run beside the
+    // event loop; a failure they report ends the turn.
+    let (dispatch_tx, mut dispatch_rx) = mpsc::channel::<String>(1);
+    let model = input.model.as_deref().filter(|m| !m.trim().is_empty());
+    match dispatch {
+        Dispatch::Prompt => {
+            if let Err(e) = http
+                .ok(
+                    "POST",
+                    &format!("{session_path}/prompt_async"),
+                    Some(&directory),
+                    Some(prompt_body(&input)),
+                )
+                .await
+            {
+                return fail(e).await;
+            }
+        }
+        Dispatch::Summarize => {
+            translator.suppress_assistant = true;
+            let mut body = json!({});
+            if let Some(m) = model {
+                let parsed = parse_model(m);
+                body["providerID"] = parsed["providerID"].clone();
+                body["modelID"] = parsed["modelID"].clone();
+            }
+            spawn_dispatch(
+                http.clone(),
+                format!("{session_path}/summarize"),
+                directory.clone(),
+                body,
+                dispatch_tx,
+            );
+        }
+        Dispatch::Command(name, args) => {
+            let full = prompt_body(&input);
+            let mut body = json!({ "command": name, "arguments": args });
+            if let Some(m) = model {
+                body["model"] = json!(m);
+            }
+            for key in ["agent", "variant"] {
+                if let Some(v) = full.get(key) {
+                    body[key] = v.clone();
+                }
+            }
+            spawn_dispatch(
+                http.clone(),
+                format!("{session_path}/command"),
+                directory.clone(),
+                body,
+                dispatch_tx,
+            );
+        }
+    }
+
+    let auto = auto_accept(&input);
     let mut interrupted = false;
     let grace = tokio::time::sleep(Duration::from_secs(365 * 24 * 3600));
     tokio::pin!(grace);
     loop {
         let record = tokio::select! {
             r = events.recv() => r,
-            _ = until_canceled(&mut cancel), if !interrupted => {
+            Some(error) = dispatch_rx.recv(), if !interrupted => {
+                return fail(error).await;
+            }
+            _ = until_canceled(cancel), if !interrupted => {
                 interrupted = true;
                 grace.as_mut().reset(tokio::time::Instant::now() + CANCEL_GRACE);
                 let abort_path = format!("{session_path}/abort");
@@ -672,17 +1201,17 @@ async fn run(
 
 impl Provider for OpenCodeProvider {
     fn id(&self) -> &str {
-        PROVIDER
+        &self.id
     }
 
-    /// `OPENCODE_CAPABILITIES`, less what is not ported (MCP, rewind, listing,
+    /// `OPENCODE_CAPABILITIES`, less what is not ported (rewind, listing,
     /// dynamic modes).
     fn capabilities(&self) -> Value {
         json!({
             "supportsStreaming": true,
             "supportsSessionPersistence": true,
             "supportsDynamicModes": false,
-            "supportsMcpServers": false,
+            "supportsMcpServers": true,
             "supportsReasoningStream": true,
             "supportsToolInvocations": true,
             "supportsRewindConversation": false,
@@ -691,12 +1220,90 @@ impl Provider for OpenCodeProvider {
         })
     }
 
-    /// OpenCode's built-in primary agents.
+    /// The server's primary agents once it has reported them, else
+    /// OpenCode's built-in ones.
     fn modes(&self) -> Value {
-        json!([
-            { "id": "build", "label": "Build", "description": "The default agent with all tools enabled." },
-            { "id": "plan", "label": "Plan", "description": "Read-only agent for analysis and planning." },
-        ])
+        self.modes
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(default_modes)
+    }
+
+    fn models(&self, cwd: &str) -> BoxValue {
+        let (slot, launch, modes, id) = (
+            self.server.clone(),
+            self.launch.clone(),
+            self.modes.clone(),
+            self.id.clone(),
+        );
+        let directory = if cwd.is_empty() {
+            launch.home.to_string_lossy().into_owned()
+        } else {
+            cwd.to_string()
+        };
+        Box::pin(async move {
+            let server = server_with_modes(&slot, &launch, &modes).await?;
+            let providers = server
+                .http
+                .ok("GET", "/provider", Some(&directory), None)
+                .await
+                .map_err(|e| format!("Failed to fetch OpenCode providers: {e}"))?;
+            server_models(&id, &providers)
+        })
+    }
+
+    fn list_commands(&self, agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
+        // `listDraftCommands`: a draft without a model lists nothing.
+        let has_model = config
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|m| !m.is_empty());
+        if agent_id.is_none() && !has_model {
+            return Box::pin(async { Ok(json!([])) });
+        }
+        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
+        let cwd = cwd.to_string();
+        Box::pin(async move {
+            let server = server_with_modes(&slot, &launch, &modes).await?;
+            Ok(list_server_commands(&server.http, &cwd).await)
+        })
+    }
+
+    /// Aborts the agent's session (deleting an internal one-shot agent's),
+    /// then stops the server once no agent or turn holds it.
+    fn close(&self, agent_id: &str) -> BoxResult {
+        let (slot, sessions, active) = (
+            self.server.clone(),
+            self.sessions.clone(),
+            self.active.clone(),
+        );
+        let agent_id = agent_id.to_string();
+        Box::pin(async move {
+            let session = sessions.lock().unwrap().remove(&agent_id);
+            let server = slot.lock().await.clone();
+            if let (Some(session), Some(server)) = (session, server.as_ref()) {
+                server.mcp_agents.lock().unwrap().remove(&agent_id);
+                if server.alive().await {
+                    let path = format!("/session/{}", encode(&session));
+                    let abort_path = format!("{path}/abort");
+                    let abort = server.http.call("POST", &abort_path, None, None);
+                    let _ = tokio::time::timeout(ABORT_TIMEOUT, abort).await;
+                    if agent_id.starts_with("internal-") {
+                        let _ = server.http.call("DELETE", &path, None, None).await;
+                    }
+                }
+            }
+            if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
+                let mut guard = slot.lock().await;
+                if sessions.lock().unwrap().is_empty() && active.load(Ordering::SeqCst) == 0 {
+                    if let Some(server) = guard.take() {
+                        let _ = server.child.lock().await.kill().await;
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     fn async_history(&self) -> bool {
@@ -704,7 +1311,7 @@ impl Provider for OpenCodeProvider {
     }
 
     fn load_history(&self, persistence: Value) -> BoxHistory {
-        let (slot, launch) = (self.server.clone(), self.launch.clone());
+        let (slot, launch, modes) = (self.server.clone(), self.launch.clone(), self.modes.clone());
         Box::pin(async move {
             let Some(session) = persistence
                 .get("sessionId")
@@ -718,7 +1325,7 @@ impl Provider for OpenCodeProvider {
                 .pointer("/metadata/cwd")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let Ok(server) = ensure_server(&slot, &launch).await else {
+            let Ok(server) = server_with_modes(&slot, &launch, &modes).await else {
                 return Vec::new();
             };
             server
@@ -741,17 +1348,18 @@ impl Provider for OpenCodeProvider {
         out: mpsc::Sender<ProviderEvent>,
         cancel: watch::Receiver<bool>,
     ) -> BoxFut {
-        let (launch, slot, sessions) = (
-            self.launch.clone(),
-            self.server.clone(),
-            self.sessions.clone(),
-        );
+        let ctx = TurnCtx {
+            id: self.id.clone(),
+            launch: self.launch.clone(),
+            slot: self.server.clone(),
+            sessions: self.sessions.clone(),
+            modes: self.modes.clone(),
+        };
+        let active = self.active.clone();
+        active.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            let agent = input.agent_id.clone();
-            run(launch, slot, sessions.clone(), input, out, cancel).await;
-            if agent.starts_with("internal-") {
-                sessions.lock().unwrap().remove(&agent);
-            }
+            run(ctx, input, out, cancel).await;
+            active.fetch_sub(1, Ordering::SeqCst);
         })
     }
 }

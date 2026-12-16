@@ -4,7 +4,9 @@
 //! `providers/opencode/`.
 //!
 //! Live user messages are not emitted: the Rust manager records the prompt row
-//! itself. Sub-agent (child session) presentation is not ported.
+//! itself. A `task` tool call becomes a `sub_agent` item linked to its child
+//! session; the `provider_subagent` descriptor store is not ported (the Rust
+//! manager has none yet).
 
 use std::collections::{HashMap, HashSet};
 
@@ -143,6 +145,81 @@ pub fn tool_detail(name: &str, input: &Value, output: &Value) -> Value {
     derived.unwrap_or_else(|| json!({ "type": "unknown", "input": input, "output": output }))
 }
 
+/// `normalizeSubAgentText`.
+fn sub_text(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// `extractOpenCodeTaskSessionId`.
+fn task_session_id(value: &Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        let lower = text.to_ascii_lowercase();
+        let at = lower.find("task_id:")?;
+        let rest = text[at + "task_id:".len()..].trim_start();
+        let id: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        return (id.starts_with("ses_") && id.len() > 4).then_some(id);
+    }
+    if !value.is_object() {
+        return None;
+    }
+    ["task_id", "taskId", "sessionID", "sessionId"]
+        .iter()
+        .find_map(|k| sub_text(value.get(*k)))
+        .or_else(|| {
+            ["output", "text", "content", "result"]
+                .iter()
+                .find_map(|k| value.get(*k).and_then(task_session_id))
+        })
+}
+
+/// `deriveOpencodeTaskDetail`: a `task` tool as a `sub_agent` detail.
+pub fn task_detail(
+    input: &Value,
+    output: &Value,
+    error: &Value,
+    metadata: &Value,
+) -> Option<Value> {
+    if !input.is_object() {
+        return None;
+    }
+    let agent_type =
+        sub_text(input.get("subagent_type")).or_else(|| sub_text(input.get("subAgentType")));
+    let description = sub_text(input.get("description"));
+    if agent_type.is_none() && description.is_none() {
+        return None;
+    }
+    let entry = |v: &Value| -> Option<String> {
+        match v {
+            Value::Null => None,
+            Value::String(t) if t.is_empty() => None,
+            Value::String(t) => Some(t.clone()),
+            other => Some(serde_json::to_string_pretty(other).unwrap_or_default()),
+        }
+    };
+    let log: Vec<String> = [entry(output), entry(error)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let child = sub_text(metadata.get("sessionId")).or_else(|| task_session_id(output));
+    let mut detail = json!({ "type": "sub_agent", "log": log.join("\n"), "actions": [] });
+    if let Some(t) = agent_type {
+        detail["subAgentType"] = json!(t);
+    }
+    if let Some(d) = description {
+        detail["description"] = json!(d);
+    }
+    if let Some(c) = child {
+        detail["childSessionId"] = json!(c);
+    }
+    Some(detail)
+}
+
 /// A `tool` part to a `tool_call` item (`mapOpencodeToolCall`).
 pub fn tool_call(part: &Value) -> Option<Value> {
     let name = ne(part, "tool")?.trim().to_string();
@@ -155,7 +232,13 @@ pub fn tool_call(part: &Value) -> Option<Value> {
     let output = state.get("output").cloned().unwrap_or(Value::Null);
     let error = state.get("error").cloned().unwrap_or(Value::Null);
     let status = normalize_status(s(&state, "status"), &error, &output);
-    let detail = tool_detail(&name, &input, &output);
+    let metadata = state.get("metadata").cloned().unwrap_or(Value::Null);
+    let detail = if name.to_lowercase() == "task" {
+        task_detail(&input, &output, &error, &metadata)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| tool_detail(&name, &input, &output));
     let mut item = json!({
         "type": "tool_call", "callId": call_id, "name": name, "status": status,
         "detail": detail, "error": Value::Null,
@@ -451,6 +534,10 @@ pub struct Translator {
     structured_messages: HashSet<String>,
     usage: Map<String, Value>,
     session_cost: Option<f64>,
+    /// `suppressAssistantMessagesUntilIdle`: set while `/compact` runs.
+    pub suppress_assistant: bool,
+    /// Sub-agent `task` calls by call id, with the child session linked to each.
+    tasks: HashMap<String, (Value, Option<String>)>,
 }
 
 impl Translator {
@@ -465,6 +552,8 @@ impl Translator {
             structured_messages: HashSet::new(),
             usage: Map::new(),
             session_cost: None,
+            suppress_assistant: false,
+            tasks: HashMap::new(),
         }
     }
 
@@ -472,6 +561,7 @@ impl Translator {
         self.part_types.clear();
         self.compaction_messages.clear();
         self.compaction_parts.clear();
+        self.suppress_assistant = false;
     }
 
     fn mine(&self, v: &Value) -> bool {
@@ -503,6 +593,12 @@ impl Translator {
                         let total = self.session_cost.map_or(cost, |c| c.max(cost));
                         self.session_cost = Some(total);
                         self.usage.insert("totalCostUsd".into(), json!(total));
+                    }
+                } else if first_ne(&info, &["parentID", "parentId"]).as_deref()
+                    == Some(self.session_id.as_str())
+                {
+                    if let Some(child) = ne(&info, "id") {
+                        self.link_child(child, &mut out);
                     }
                 }
             }
@@ -641,6 +737,9 @@ impl Translator {
                         closed: true,
                     },
                 );
+                if kind == "text" && self.suppress_assistant {
+                    return;
+                }
                 if !suffix.is_empty() {
                     let item = if kind == "text" {
                         json!({ "type": "assistant_message", "text": suffix, "messageId": message })
@@ -652,6 +751,7 @@ impl Translator {
             }
             "tool" => {
                 if let Some(item) = tool_call(part) {
+                    let item = self.register_task(item);
                     out.push(Action::Stream(timeline(item)));
                 }
             }
@@ -746,7 +846,10 @@ impl Translator {
             }
             return;
         }
-        if field != "text" || self.message_roles.get(&message).map(String::as_str) == Some("user") {
+        if field != "text"
+            || self.suppress_assistant
+            || self.message_roles.get(&message).map(String::as_str) == Some("user")
+        {
             return;
         }
         let target = if message.is_empty() {
@@ -761,6 +864,48 @@ impl Translator {
             out.push(Action::Stream(timeline(
                 json!({ "type": "assistant_message", "text": delta, "messageId": target }),
             )));
+        }
+    }
+
+    /// `registerOpenCodeSubAgentToolCall`: remembers a `task` call and fills in
+    /// the child session linked to it.
+    fn register_task(&mut self, mut item: Value) -> Value {
+        if item["detail"]["type"] != "sub_agent" {
+            return item;
+        }
+        let call = s(&item, "callId").unwrap_or("").to_string();
+        let linked = self.tasks.get(&call).and_then(|(_, c)| c.clone());
+        let child = sub_text(item["detail"].get("childSessionId")).or(linked);
+        if let Some(c) = &child {
+            item["detail"]["childSessionId"] = json!(c);
+        }
+        self.tasks.insert(call, (item.clone(), child));
+        item
+    }
+
+    /// `appendOpenCodeSubAgentChildSessionLinked`: a child session of this one
+    /// belongs to the only running `task` call not linked yet.
+    fn link_child(&mut self, child: &str, out: &mut Vec<Action>) {
+        if self
+            .tasks
+            .values()
+            .any(|(_, c)| c.as_deref() == Some(child))
+        {
+            return;
+        }
+        let waiting: Vec<String> = self
+            .tasks
+            .iter()
+            .filter(|(_, (item, c))| c.is_none() && item["status"] == "running")
+            .map(|(k, _)| k.clone())
+            .collect();
+        let [call] = waiting.as_slice() else {
+            return;
+        };
+        if let Some((item, linked)) = self.tasks.get_mut(call) {
+            *linked = Some(child.to_string());
+            item["detail"]["childSessionId"] = json!(child);
+            out.push(Action::Stream(timeline(item.clone())));
         }
     }
 

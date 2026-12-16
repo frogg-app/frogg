@@ -18,6 +18,7 @@
 //! `fs/read_text_file`, `fs/write_text_file` and `terminal/*` are served too.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
-use super::provider::{BoxFut, Provider, ProviderEvent, TurnInput};
+use super::provider::{BoxFut, BoxResult, BoxValue, Provider, ProviderEvent, TurnInput};
 use super::rpc::{Incoming, Launch, RpcProcess};
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -39,6 +40,14 @@ const COPILOT_AUTOPILOT_MODE_ID: &str =
     "https://agentclientprotocol.com/protocol/session-modes#autopilot";
 const COPILOT_ALLOW_ALL_MODE_ID: &str = "allow-all";
 const COPILOT_ALLOW_ALL_CONFIG_ID: &str = "allow_all";
+/// `ACP_AUTO_ACCEPT_FEATURE_ID`.
+const AUTO_ACCEPT_FEATURE_ID: &str = "auto_accept";
+/// Kiro publishes its slash commands and skills through this extension notification.
+const KIRO_COMMANDS_METHOD: &str = "_kiro.dev/commands/available";
+/// How long Cursor and Kiro may take to publish their first command batch.
+const INITIAL_COMMANDS_WAIT: Duration = Duration::from_secs(10);
+/// How long `session/close` may take when an agent is closed.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `DEFAULT_ACP_CAPABILITIES`.
 pub fn default_capabilities() -> Value {
@@ -69,6 +78,20 @@ pub struct AcpConfig {
     pub client_meta: Option<Value>,
     /// Copilot's Allow All mode, written through the `allow_all` config option.
     pub copilot: bool,
+    /// `clientCapabilities` sent on `initialize` (fs and terminal).
+    pub client_capabilities: Value,
+    /// `waitForInitialCommands`: how long listing commands waits for the first
+    /// batch the agent publishes after `session/new` (Cursor, Kiro).
+    pub wait_for_commands: Option<Duration>,
+    /// Kiro's `_kiro.dev/commands/available` extension carries the commands.
+    pub kiro_commands: bool,
+}
+
+fn default_client_capabilities() -> Value {
+    json!({
+        "fs": { "readTextFile": false, "writeTextFile": false },
+        "terminal": true,
+    })
 }
 
 impl AcpConfig {
@@ -82,6 +105,9 @@ impl AcpConfig {
             capabilities: default_capabilities(),
             client_meta: None,
             copilot: false,
+            client_capabilities: default_client_capabilities(),
+            wait_for_commands: None,
+            kiro_commands: false,
         }
     }
 
@@ -104,6 +130,9 @@ impl AcpConfig {
             capabilities: caps,
             client_meta: None,
             copilot: true,
+            client_capabilities: default_client_capabilities(),
+            wait_for_commands: None,
+            kiro_commands: false,
         }
     }
 
@@ -111,6 +140,7 @@ impl AcpConfig {
     pub fn cursor() -> Self {
         Self {
             client_meta: Some(json!({ "parameterizedModelPicker": true })),
+            wait_for_commands: Some(INITIAL_COMMANDS_WAIT),
             ..Self::generic("cursor", vec!["cursor-agent".into(), "acp".into()])
         }
     }
@@ -119,10 +149,15 @@ impl AcpConfig {
 impl AcpConfig {
     /// A configured ACP provider: Copilot or Cursor (overridden), or a custom
     /// `extends: "acp"` agent with its own command.
+    ///
+    /// As in `provider-registry.ts`, Cursor and Kiro are picked by provider id
+    /// (`cursor` also by `extends`), and the generic ACP `params`
+    /// (`GenericACPProviderParamsSchema`: `supportsMcpServers`,
+    /// `clientCapabilities.fs/terminal`) apply to every non-Copilot ACP agent.
     pub fn from_spec(spec: &super::provider::ProviderSpec) -> Self {
         let mut cfg = match spec.extends.as_str() {
             "copilot" => Self::copilot(),
-            "cursor" => Self::cursor(),
+            _ if spec.extends == "cursor" || spec.id == "cursor" => Self::cursor(),
             _ => Self::generic(&spec.id, Vec::new()),
         };
         cfg.id = spec.id.clone();
@@ -131,8 +166,213 @@ impl AcpConfig {
         }
         cfg.env
             .extend(spec.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if spec.id == "kiro" && !cfg.copilot {
+            cfg.kiro_commands = true;
+            cfg.wait_for_commands = Some(INITIAL_COMMANDS_WAIT);
+        }
+        if !cfg.copilot {
+            cfg.apply_params(&spec.params);
+        }
         cfg
     }
+
+    /// Applies generic ACP provider `params`.
+    pub fn apply_params(&mut self, params: &Value) {
+        if let Some(mcp) = params.get("supportsMcpServers").and_then(Value::as_bool) {
+            self.capabilities["supportsMcpServers"] = json!(mcp);
+        }
+        let Some(caps) = params.get("clientCapabilities").filter(|c| c.is_object()) else {
+            return;
+        };
+        if let Some(fs) = caps.get("fs") {
+            for key in ["readTextFile", "writeTextFile"] {
+                if let Some(on) = fs.get(key).and_then(Value::as_bool) {
+                    self.client_capabilities["fs"][key] = json!(on);
+                }
+            }
+        }
+        if let Some(on) = caps.get("terminal").and_then(Value::as_bool) {
+            self.client_capabilities["terminal"] = json!(on);
+        }
+    }
+}
+
+/// `normalizeMcpServers`: a `McpServerConfig` map as ACP `McpServer[]`.
+pub fn acp_mcp_servers(servers: Option<&Value>) -> Vec<Value> {
+    let Some(map) = servers.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let pairs = |value: Option<&Value>| -> Vec<Value> {
+        value
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(name, value)| json!({ "name": name, "value": value }))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    map.iter()
+        .map(|(name, config)| match str_at(config, "type") {
+            Some("stdio") => json!({
+                "name": name,
+                "command": config.get("command"),
+                "args": config.get("args").filter(|a| a.is_array()).cloned().unwrap_or(json!([])),
+                "env": pairs(config.get("env")),
+            }),
+            Some("http") => json!({
+                "type": "http",
+                "name": name,
+                "url": config.get("url"),
+                "headers": pairs(config.get("headers")),
+            }),
+            _ => json!({
+                "type": "sse",
+                "name": name,
+                "url": config.get("url"),
+                "headers": pairs(config.get("headers")),
+            }),
+        })
+        .collect()
+}
+
+/// `toACPContentBlocks`: the prompt text, then its images.
+pub fn prompt_blocks(input: &TurnInput) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if !input.prompt.is_empty() || input.images.is_empty() {
+        blocks.push(json!({ "type": "text", "text": input.prompt }));
+    }
+    for image in &input.images {
+        blocks.push(json!({ "type": "image", "data": image.data, "mimeType": image.mime_type }));
+    }
+    blocks
+}
+
+/// `AgentSlashCommand[]` from an `available_commands_update`.
+fn map_available_commands(update: &Value) -> Vec<Value> {
+    update
+        .get("availableCommands")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(json!({
+                "name": str_at(c, "name")?,
+                "description": str_at(c, "description").unwrap_or(""),
+                "argumentHint": "",
+                "kind": "command",
+            }))
+        })
+        .collect()
+}
+
+/// `mapKiroAvailableCommands`: `commands` (names with a leading slash) then
+/// `prompts` (skills when their `serverName` starts with `skill:`).
+pub fn kiro_commands(params: &Value) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for key in ["commands", "prompts"] {
+        for entry in params
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if !entry.is_object() {
+                continue;
+            }
+            let name = str_at(entry, "name")
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('/');
+            if name.is_empty() || !seen.insert(name.to_string()) {
+                continue;
+            }
+            let hint = entry
+                .get("meta")
+                .and_then(|m| str_at(m, "hint"))
+                .unwrap_or("");
+            let skill = str_at(entry, "serverName").is_some_and(|s| s.starts_with("skill:"));
+            out.push(json!({
+                "name": name,
+                "description": str_at(entry, "description").unwrap_or(""),
+                "argumentHint": hint,
+                "kind": if skill { "skill" } else { "command" },
+            }));
+        }
+    }
+    out
+}
+
+/// `deriveSelectorOptions`.
+fn selector_options(options: &[Value], category: &str) -> Vec<Value> {
+    let Some(option) = find_select_option(options, category) else {
+        return Vec::new();
+    };
+    let current = str_at(option, "currentValue");
+    flatten_select_options(option)
+        .iter()
+        .map(|c| {
+            let mut out = strip_nulls(json!({
+                "id": c.get("value"),
+                "label": c.get("name"),
+                "description": c.get("description"),
+                "isDefault": str_at(c, "value").is_some() && str_at(c, "value") == current,
+            }));
+            if let Some(group) = c.get("group").filter(|g| !g.is_null()) {
+                out["metadata"] = json!({ "group": group });
+            }
+            out
+        })
+        .collect()
+}
+
+/// `deriveModelDefinitionsFromACP`: the session's `models`, else the `model`
+/// config option, each with the `thought_level` choices.
+pub fn derive_models(provider: &str, models: Option<&Value>, config_options: &[Value]) -> Value {
+    let thinking = selector_options(config_options, "thought_level");
+    let default_thinking = thinking
+        .iter()
+        .find(|o| o["isDefault"] == true)
+        .and_then(|o| o.get("id").cloned());
+    let decorate = |mut model: Value| {
+        if !thinking.is_empty() {
+            model["thinkingOptions"] = json!(thinking);
+        }
+        if let Some(id) = &default_thinking {
+            model["defaultThinkingOptionId"] = id.clone();
+        }
+        model
+    };
+    let listed = models
+        .and_then(|m| m.get("availableModels"))
+        .and_then(Value::as_array)
+        .filter(|l| !l.is_empty());
+    if let Some(list) = listed {
+        let current = models.and_then(|m| str_at(m, "currentModelId"));
+        return Value::Array(
+            list.iter()
+                .map(|m| {
+                    decorate(strip_nulls(json!({
+                        "provider": provider,
+                        "id": m.get("modelId"),
+                        "label": m.get("name"),
+                        "description": m.get("description"),
+                        "isDefault": str_at(m, "modelId").is_some() && str_at(m, "modelId") == current,
+                    })))
+                })
+                .collect(),
+        );
+    }
+    Value::Array(
+        selector_options(config_options, "model")
+            .into_iter()
+            .map(|mut o| {
+                o["provider"] = json!(provider);
+                decorate(o)
+            })
+            .collect(),
+    )
 }
 
 pub struct AcpProvider {
@@ -166,6 +406,46 @@ struct Session {
     cwd: String,
     state: Mutex<Translator>,
     terminals: Terminals,
+    /// `agentCapabilities` from `initialize`.
+    caps: Value,
+    /// The agent's `featureValues.auto_accept`, refreshed each turn.
+    auto_accept: AtomicBool,
+}
+
+impl Session {
+    /// `close`: `session/close` when the agent supports it, then its terminals
+    /// and process.
+    async fn shutdown(&self) {
+        let closable = self
+            .caps
+            .get("sessionCapabilities")
+            .and_then(|s| s.get("close"))
+            .is_some_and(|c| !c.is_null() && c != &json!(false));
+        if closable {
+            let _ = self
+                .rpc
+                .request(
+                    "session/close",
+                    json!({ "sessionId": self.acp_id }),
+                    Some(CLOSE_TIMEOUT),
+                )
+                .await;
+        }
+        let entries: Vec<_> = self.terminals.0.lock().unwrap().drain().collect();
+        for (_, entry) in entries {
+            entry.kill().await;
+        }
+        self.rpc.kill().await;
+    }
+}
+
+/// `isACPAutoAcceptEnabled`.
+fn auto_accept_enabled(config: &Value) -> bool {
+    config
+        .get("featureValues")
+        .and_then(|f| f.get(AUTO_ACCEPT_FEATURE_ID))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +468,10 @@ pub struct Translator {
     pub title: Option<String>,
     /// Modes came from the session's `modes` state (switch with `session/set_mode`).
     pub modes_from_state: bool,
+    /// Last `AgentSlashCommand[]` the agent published.
+    pub commands: Vec<Value>,
+    /// The first command batch arrived (even an empty one).
+    pub commands_ready: bool,
     copilot: bool,
 }
 
@@ -313,7 +597,12 @@ impl Translator {
                 }
                 Vec::new()
             }
-            // `usage_update`, `available_commands_update`, `user_message_chunk`.
+            "available_commands_update" => {
+                self.commands = map_available_commands(update);
+                self.commands_ready = true;
+                Vec::new()
+            }
+            // `usage_update`, `user_message_chunk`.
             _ => Vec::new(),
         }
     }
@@ -864,7 +1153,13 @@ fn flatten_select_options(option: &Value) -> Vec<Value> {
         if choice.get("value").is_some() {
             out.push(choice.clone());
         } else if let Some(group) = choice.get("options").and_then(Value::as_array) {
-            out.extend(group.iter().cloned());
+            out.extend(group.iter().map(|c| {
+                let mut c = c.clone();
+                if let (Some(obj), Some(id)) = (c.as_object_mut(), choice.get("group")) {
+                    obj.insert("group".into(), id.clone());
+                }
+                c
+            }));
         }
     }
     out
@@ -1209,10 +1504,7 @@ async fn serve_client_request(
 
 impl Inner {
     fn client_capabilities(&self) -> Value {
-        let mut caps = json!({
-            "fs": { "readTextFile": false, "writeTextFile": false },
-            "terminal": true,
-        });
+        let mut caps = self.cfg.client_capabilities.clone();
         if let Some(meta) = &self.cfg.client_meta {
             caps["_meta"] = meta.clone();
         }
@@ -1222,6 +1514,27 @@ impl Inner {
     /// Spawns the agent, initializes it and opens (or reopens) the session.
     /// Returns the session and whether its id is new to the manager.
     async fn open_session(&self, input: &TurnInput) -> Result<(Arc<Session>, bool), String> {
+        let mcp = if self.cfg.capabilities["supportsMcpServers"] == true {
+            acp_mcp_servers(input.mcp_servers.as_ref())
+        } else {
+            Vec::new()
+        };
+        let (session, fresh, _) = self.new_session(&input.cwd, mcp, &input.session_id).await?;
+        session
+            .auto_accept
+            .store(auto_accept_enabled(&input.config), Ordering::Relaxed);
+        Ok((session, fresh))
+    }
+
+    /// Spawns and initializes the agent, then reopens `resume_id` (when the
+    /// agent can) or opens a new session. Returns the session, whether its id
+    /// differs from `resume_id`, and the session response.
+    async fn new_session(
+        &self,
+        cwd: &str,
+        mcp: Vec<Value>,
+        resume_id: &str,
+    ) -> Result<(Arc<Session>, bool, Value), String> {
         let (command, args) = self
             .cfg
             .command
@@ -1230,7 +1543,7 @@ impl Inner {
         let launch = Launch {
             command: command.clone(),
             args: args.to_vec(),
-            cwd: input.cwd.clone().into(),
+            cwd: cwd.into(),
             env: self.cfg.env.clone(),
             tagged: true,
         };
@@ -1265,7 +1578,8 @@ impl Inner {
             .unwrap_or(Value::Null);
         let mut incoming = incoming;
         let mut translator = Translator::new(&self.cfg.id, self.cfg.copilot);
-        let base = json!({ "cwd": input.cwd, "mcpServers": [] });
+        // cwd and mcpServers must be present even when empty (see TS).
+        let base = json!({ "cwd": cwd, "mcpServers": mcp });
 
         // A stored id from an earlier ACP session: reopen it.
         let mut reopened = None;
@@ -1274,9 +1588,9 @@ impl Inner {
             .get("sessionCapabilities")
             .and_then(|s| s.get("resume"))
             .is_some_and(|r| !r.is_null() && r != &json!(false));
-        if (can_load || can_resume) && !input.session_id.is_empty() {
+        if (can_load || can_resume) && !resume_id.is_empty() {
             let mut params = base.clone();
-            params["sessionId"] = json!(input.session_id);
+            params["sessionId"] = json!(resume_id);
             let method = if can_load {
                 "session/load"
             } else {
@@ -1291,7 +1605,7 @@ impl Inner {
             }
         }
         let (acp_id, response, fresh) = match reopened {
-            Some(response) => (input.session_id.clone(), response, false),
+            Some(response) => (resume_id.to_string(), response, false),
             None => {
                 let response = match rpc.request("session/new", base, Some(INIT_TIMEOUT)).await {
                     Ok(r) => r,
@@ -1312,11 +1626,110 @@ impl Inner {
             rpc,
             incoming: tokio::sync::Mutex::new(incoming),
             acp_id: acp_id.clone(),
-            cwd: input.cwd.clone(),
+            cwd: cwd.to_string(),
             state: Mutex::new(translator),
             terminals: Terminals::default(),
+            caps,
+            auto_accept: AtomicBool::new(false),
         });
-        Ok((session, fresh || acp_id != input.session_id))
+        // Updates sent with the response (commands, modes) are queued already.
+        self.drain_idle(&session).await;
+        Ok((session, fresh || acp_id != resume_id, response))
+    }
+
+    /// Handles what the agent sent outside a turn: updates are applied to the
+    /// session state (their timeline events dropped), client requests are
+    /// served and permission requests declined. No-op while a turn reads.
+    async fn drain_idle(&self, session: &Session) {
+        let Ok(mut incoming) = session.incoming.try_lock() else {
+            return;
+        };
+        while let Ok(message) = incoming.try_recv() {
+            self.idle_message(session, message).await;
+        }
+    }
+
+    async fn idle_message(&self, session: &Session, message: Incoming) {
+        match message {
+            Incoming::Notification { method, params } => {
+                let terminals = session.terminals.clone();
+                let lookup = move |id: &str| terminals.lookup(id);
+                self.on_notification(session, &method, &params, &lookup);
+            }
+            Incoming::Request { id, method, params } => {
+                let (out, _) = mpsc::channel(1);
+                self.on_request(session, &out, id, &method, params).await;
+            }
+            Incoming::Exit { .. } => {}
+        }
+    }
+
+    /// The commands a session published; waits for the first batch when the
+    /// agent publishes it late (`listCommands`).
+    async fn session_commands(&self, session: &Session) -> Value {
+        if let Ok(mut incoming) = session.incoming.try_lock() {
+            while let Ok(message) = incoming.try_recv() {
+                self.idle_message(session, message).await;
+            }
+            if let Some(wait) = self.cfg.wait_for_commands {
+                let deadline = tokio::time::Instant::now() + wait;
+                while !session.state.lock().unwrap().commands_ready {
+                    match tokio::time::timeout_at(deadline, incoming.recv()).await {
+                        Ok(Some(Incoming::Exit { .. })) | Ok(None) | Err(_) => break,
+                        Ok(Some(message)) => self.idle_message(session, message).await,
+                    }
+                }
+            }
+        }
+        json!(session.state.lock().unwrap().commands)
+    }
+
+    /// A throwaway session for catalog and draft queries (`PROBE_ENV` session).
+    async fn probe(&self, cwd: &str) -> Result<(Arc<Session>, Value), String> {
+        let (session, _, response) = self.new_session(cwd, Vec::new(), "").await?;
+        Ok((session, response))
+    }
+
+    async fn list_commands(
+        self: Arc<Self>,
+        agent_id: Option<String>,
+        cwd: String,
+        config: Value,
+    ) -> Result<Value, String> {
+        let live = agent_id
+            .as_ref()
+            .and_then(|id| self.sessions.lock().unwrap().get(id).cloned());
+        if let Some(session) = live {
+            return Ok(self.session_commands(&session).await);
+        }
+        // `listDraftCommands`: a draft without a model lists nothing.
+        let has_model = config
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|m| !m.is_empty());
+        if agent_id.is_none() && !has_model {
+            return Ok(json!([]));
+        }
+        let (session, _) = self.probe(&cwd).await?;
+        let commands = self.session_commands(&session).await;
+        session.shutdown().await;
+        Ok(commands)
+    }
+
+    /// `fetchCatalog`: the models a fresh session offers.
+    async fn models(self: Arc<Self>, cwd: String) -> Result<Value, String> {
+        let (session, response) = self.probe(&cwd).await?;
+        let options = session.state.lock().unwrap().config_options.clone();
+        let models = derive_models(&self.cfg.id, response.get("models"), &options);
+        session.shutdown().await;
+        Ok(models)
+    }
+
+    async fn close(&self, agent_id: &str) {
+        let session = self.sessions.lock().unwrap().remove(agent_id);
+        if let Some(session) = session {
+            session.shutdown().await;
+        }
     }
 
     /// Applies the configured mode and model before a prompt
@@ -1518,6 +1931,27 @@ impl Provider for AcpProvider {
         Some(json!({ "title": title }))
     }
 
+    fn close(&self, agent_id: &str) -> BoxResult {
+        let inner = self.inner.clone();
+        let agent_id = agent_id.to_string();
+        Box::pin(async move {
+            inner.close(&agent_id).await;
+            Ok(())
+        })
+    }
+
+    fn list_commands(&self, agent_id: Option<&str>, cwd: &str, config: Value) -> BoxValue {
+        Box::pin(self.inner.clone().list_commands(
+            agent_id.map(str::to_owned),
+            cwd.to_string(),
+            config,
+        ))
+    }
+
+    fn models(&self, cwd: &str) -> BoxValue {
+        Box::pin(self.inner.clone().models(cwd.to_string()))
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -1558,6 +1992,9 @@ impl Inner {
                 }
             },
         };
+        session
+            .auto_accept
+            .store(auto_accept_enabled(&input.config), Ordering::Relaxed);
         let acp_id = session.acp_id.clone();
         if announce {
             send(json!({ "type": "thread_started", "provider": provider, "sessionId": acp_id }))
@@ -1581,7 +2018,7 @@ impl Inner {
             "session/prompt",
             json!({
                 "sessionId": acp_id,
-                "prompt": [{ "type": "text", "text": input.prompt }],
+                "prompt": prompt_blocks(&input),
             }),
             None,
         );
@@ -1706,6 +2143,22 @@ impl Inner {
         params: &Value,
         lookup: TerminalLookup,
     ) -> Vec<Value> {
+        if self.cfg.kiro_commands && method == KIRO_COMMANDS_METHOD {
+            // `applyResolvedCommands`: an empty batch settles without replacing.
+            let ours = match str_at(params, "sessionId") {
+                Some(id) => id == session.acp_id,
+                None => true,
+            };
+            if ours {
+                let commands = kiro_commands(params);
+                let mut state = session.state.lock().unwrap();
+                if !commands.is_empty() {
+                    state.commands = commands;
+                }
+                state.commands_ready = true;
+            }
+            return Vec::new();
+        }
         if method != "session/update" || str_at(params, "sessionId") != Some(&session.acp_id) {
             return Vec::new();
         }
@@ -1739,6 +2192,13 @@ impl Inner {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            if session.auto_accept.load(Ordering::Relaxed) && !is_chooser(&options) {
+                let allow = permission_outcome(&options, &json!({ "behavior": "allow" }));
+                if allow["outcome"]["outcome"] == "selected" {
+                    let _ = rpc.respond(id, allow).await;
+                    return;
+                }
+            }
             let snapshot = session
                 .state
                 .lock()

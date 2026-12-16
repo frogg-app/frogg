@@ -10,10 +10,18 @@ Prompts:
   and reports the output.
 - anything else: a reasoning chunk, two assistant chunks, a tool call with an
   update, a plan, then end_turn with usage.
+- contains "echo": reports the prompt block types and the session's MCP
+  server names ("blocks text,image mcp frogg").
 Supports session/load for ids it created in this process, plus session/set_mode.
+After session/new it publishes available_commands_update (or, with
+FAKE_ACP_KIRO=1, the `_kiro.dev/commands/available` extension). Sessions
+advertise models and a thought_level config option; session/close is supported.
 """
 import json
+import os
 import sys
+
+mcp_by_session = {}
 
 sessions = set()
 next_id = [1000]
@@ -80,6 +88,13 @@ def prompt(rid, params):
                      "content": {"type": "text", "text": "chose " + str(chosen)}})
         send({"id": rid, "result": {"stopReason": "end_turn"}})
         return
+    if "echo" in text:
+        kinds = ",".join(b.get("type", "") for b in params.get("prompt", []))
+        names = ",".join(s.get("name", "") for s in mcp_by_session.get(sid, []))
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m-echo",
+                     "content": {"type": "text", "text": "blocks %s mcp %s" % (kinds, names)}})
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if "wait" in text:
         update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t-wait", "title": "sleep",
                      "kind": "execute", "status": "in_progress", "rawInput": {"command": "sleep 100"}})
@@ -120,7 +135,27 @@ def session_state():
     return {
         "modes": {"currentModeId": "default", "availableModes": [
             {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
+        "models": {"currentModelId": "fast", "availableModels": [
+            {"modelId": "fast", "name": "Fast"},
+            {"modelId": "smart", "name": "Smart", "description": "Slower"}]},
+        "configOptions": [{"id": "effort", "type": "select", "category": "thought_level",
+                           "name": "Effort", "currentValue": "low",
+                           "options": [{"value": "low", "name": "Low"},
+                                       {"value": "high", "name": "High"}]}],
     }
+
+
+def publish_commands(sid):
+    if os.environ.get("FAKE_ACP_KIRO") == "1":
+        send({"method": "_kiro.dev/commands/available", "params": {
+            "sessionId": sid,
+            "commands": [{"name": "/agent", "description": "Switch agent",
+                          "meta": {"hint": "<name>"}}],
+            "prompts": [{"name": "review", "description": "Review code",
+                         "serverName": "skill:review"}]}})
+    else:
+        update(sid, {"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "compact", "description": "Compact the conversation"}]})
 
 
 def main():
@@ -131,11 +166,14 @@ def main():
         params = msg.get("params") or {}
         if method == "initialize":
             send({"id": rid, "result": {"protocolVersion": 1,
-                                        "agentCapabilities": {"loadSession": True}}})
+                                        "agentCapabilities": {"loadSession": True,
+                                                              "sessionCapabilities": {"close": {}}}}})
         elif method == "session/new":
             sid = "acp-%d" % (len(sessions) + 1)
             sessions.add(sid)
+            mcp_by_session[sid] = params.get("mcpServers", [])
             send({"id": rid, "result": dict(sessionId=sid, **session_state())})
+            publish_commands(sid)
         elif method == "session/load":
             if params.get("sessionId") in sessions:
                 send({"id": rid, "result": session_state()})
@@ -146,6 +184,9 @@ def main():
             send({"id": rid, "result": {}})
         elif method == "session/prompt":
             prompt(rid, params)
+        elif method == "session/close":
+            send({"id": rid, "result": {}})
+            sys.exit(0)
         elif method == "session/cancel":
             pass
         elif rid is not None and method:

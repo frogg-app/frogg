@@ -274,6 +274,133 @@ fn chooser_permission_requests() {
     );
 }
 
+#[test]
+fn from_spec_applies_params_and_vendor_quirks() {
+    use super::super::provider::ProviderSpec;
+    let spec = ProviderSpec {
+        id: "gemini".into(),
+        extends: "acp".into(),
+        command: Some(vec!["gemini".into(), "--acp".into()]),
+        params: json!({ "supportsMcpServers": false,
+                        "clientCapabilities": { "fs": { "readTextFile": true }, "terminal": false } }),
+        ..Default::default()
+    };
+    let cfg = AcpConfig::from_spec(&spec);
+    assert_eq!(cfg.capabilities["supportsMcpServers"], false);
+    assert_eq!(
+        cfg.client_capabilities,
+        json!({ "fs": { "readTextFile": true, "writeTextFile": false }, "terminal": false })
+    );
+    assert!(cfg.wait_for_commands.is_none() && !cfg.kiro_commands);
+    let kiro = AcpConfig::from_spec(&ProviderSpec {
+        id: "kiro".into(),
+        extends: "acp".into(),
+        ..Default::default()
+    });
+    assert!(kiro.kiro_commands && kiro.wait_for_commands.is_some());
+    let cursor = AcpConfig::from_spec(&ProviderSpec {
+        id: "cursor".into(),
+        extends: "acp".into(),
+        ..Default::default()
+    });
+    assert!(cursor.client_meta.is_some() && cursor.wait_for_commands.is_some());
+    // Copilot takes no generic params.
+    let copilot = AcpConfig::from_spec(&ProviderSpec {
+        id: "copilot".into(),
+        extends: "copilot".into(),
+        params: json!({ "supportsMcpServers": false }),
+        ..Default::default()
+    });
+    assert_eq!(copilot.capabilities["supportsMcpServers"], true);
+}
+
+#[test]
+fn normalizes_mcp_servers() {
+    let servers = json!({
+        "local": { "type": "stdio", "command": "srv", "env": { "A": "1" } },
+        "web": { "type": "http", "url": "http://x/mcp", "headers": { "Authorization": "Bearer t" } },
+        "events": { "type": "sse", "url": "http://y/sse" },
+    });
+    let mut out = acp_mcp_servers(Some(&servers));
+    out.sort_by_key(|s| s["name"].as_str().unwrap().to_string());
+    assert_eq!(
+        out,
+        vec![
+            json!({ "type": "sse", "name": "events", "url": "http://y/sse", "headers": [] }),
+            json!({ "name": "local", "command": "srv", "args": [], "env": [{ "name": "A", "value": "1" }] }),
+            json!({ "type": "http", "name": "web", "url": "http://x/mcp",
+                    "headers": [{ "name": "Authorization", "value": "Bearer t" }] }),
+        ]
+    );
+    assert!(acp_mcp_servers(None).is_empty());
+}
+
+#[test]
+fn maps_kiro_and_standard_commands() {
+    let commands = kiro_commands(&json!({
+        "commands": [{ "name": "/agent", "description": "Switch", "meta": { "hint": "<name>" } },
+                     { "name": "/agent" }, "junk", { "name": "  " }],
+        "prompts": [{ "name": "review", "serverName": "skill:review" }, { "name": "notes", "serverName": "mcp" }],
+    }));
+    assert_eq!(
+        commands,
+        vec![
+            json!({ "name": "agent", "description": "Switch", "argumentHint": "<name>", "kind": "command" }),
+            json!({ "name": "review", "description": "", "argumentHint": "", "kind": "skill" }),
+            json!({ "name": "notes", "description": "", "argumentHint": "", "kind": "command" }),
+        ]
+    );
+    let mut t = Translator::new("acp", false);
+    t.translate(
+        &json!({ "sessionUpdate": "available_commands_update",
+                 "availableCommands": [{ "name": "compact", "description": "Compact" }] }),
+        &no_terminals,
+    );
+    assert!(t.commands_ready);
+    assert_eq!(
+        t.commands,
+        vec![
+            json!({ "name": "compact", "description": "Compact", "argumentHint": "", "kind": "command" })
+        ]
+    );
+}
+
+#[test]
+fn derives_models_from_config_options() {
+    let options = vec![json!({
+        "id": "model", "type": "select", "category": "model", "currentValue": "b",
+        "options": [{ "value": "a", "name": "A" },
+                    { "group": "pro", "name": "Pro", "options": [{ "value": "b", "name": "B" }] }],
+    })];
+    assert_eq!(
+        derive_models("cursor", None, &options),
+        json!([
+            { "provider": "cursor", "id": "a", "label": "A", "isDefault": false },
+            { "provider": "cursor", "id": "b", "label": "B", "isDefault": true, "metadata": { "group": "pro" } },
+        ])
+    );
+}
+
+#[test]
+fn prompt_blocks_carry_images() {
+    let input = TurnInput {
+        prompt: "look".into(),
+        images: vec![super::super::provider::ImageInput {
+            data: "AAAA".into(),
+            mime_type: "image/png".into(),
+            path: None,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        prompt_blocks(&input),
+        vec![
+            json!({ "type": "text", "text": "look" }),
+            json!({ "type": "image", "data": "AAAA", "mimeType": "image/png" }),
+        ]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Integration: the provider against the scripted fake agent.
 
@@ -281,15 +408,35 @@ fn chooser_permission_requests() {
 mod fake_agent {
     use super::*;
 
-    fn provider() -> AcpProvider {
+    fn script_command() -> Vec<String> {
         let script = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/fake-acp-agent.py"
         );
-        AcpProvider::new(AcpConfig::generic(
-            "fake-acp",
-            vec!["python3".into(), "-I".into(), script.into()],
-        ))
+        vec!["python3".into(), "-I".into(), script.into()]
+    }
+
+    fn fake_config() -> AcpConfig {
+        AcpConfig {
+            wait_for_commands: Some(Duration::from_secs(5)),
+            ..AcpConfig::generic("fake-acp", script_command())
+        }
+    }
+
+    fn provider() -> AcpProvider {
+        AcpProvider::new(fake_config())
+    }
+
+    fn cwd() -> String {
+        std::env::temp_dir().to_string_lossy().into()
+    }
+
+    fn texts(events: &[Value]) -> Vec<Value> {
+        items(events)
+            .into_iter()
+            .filter(|i| i["type"] == "assistant_message")
+            .map(|i| i["text"].clone())
+            .collect()
     }
 
     fn input(agent: &str, session: &str, prompt: &str) -> TurnInput {
@@ -466,5 +613,133 @@ mod fake_agent {
         let events = turn(&provider, input("a5", "x", "hi"), None, false).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["type"], "turn_failed");
+    }
+
+    #[tokio::test]
+    async fn sends_images_and_mcp_servers() {
+        let provider = provider();
+        let mut turn_input = input("m1", "x", "echo");
+        turn_input.images = vec![super::super::super::provider::ImageInput {
+            data: "AAAA".into(),
+            mime_type: "image/png".into(),
+            path: None,
+        }];
+        turn_input.mcp_servers = Some(json!({
+            "frogg": { "type": "http", "url": "http://127.0.0.1:1/mcp", "headers": { "Authorization": "Bearer t" } },
+        }));
+        let events = turn(&provider, turn_input.clone(), None, false).await;
+        assert_eq!(texts(&events), vec![json!("blocks text,image mcp frogg")]);
+
+        // `params.supportsMcpServers: false` sends none.
+        let mut cfg = fake_config();
+        cfg.apply_params(&json!({ "supportsMcpServers": false }));
+        let provider = AcpProvider::new(cfg);
+        let events = turn(&provider, turn_input, None, false).await;
+        assert_eq!(texts(&events), vec![json!("blocks text,image mcp ")]);
+    }
+
+    #[tokio::test]
+    async fn lists_commands_for_agents_and_drafts() {
+        let provider = provider();
+        let compact = json!([{ "name": "compact", "description": "Compact the conversation",
+                               "argumentHint": "", "kind": "command" }]);
+        // A draft without a model lists nothing; with one, a probe session.
+        let none = provider
+            .list_commands(None, &cwd(), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(none, json!([]));
+        let draft = provider
+            .list_commands(None, &cwd(), json!({ "model": "fast" }))
+            .await
+            .unwrap();
+        assert_eq!(draft, compact);
+        // A live agent session.
+        turn(&provider, input("c1", "x", "hi"), None, false).await;
+        let live = provider
+            .list_commands(Some("c1"), &cwd(), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(live, compact);
+    }
+
+    #[tokio::test]
+    async fn lists_kiro_extension_commands() {
+        let spec = super::super::super::provider::ProviderSpec {
+            id: "kiro".into(),
+            extends: "acp".into(),
+            command: Some(script_command()),
+            env: [("FAKE_ACP_KIRO".to_string(), "1".to_string())].into(),
+            ..Default::default()
+        };
+        let provider = AcpProvider::new(AcpConfig::from_spec(&spec));
+        let commands = provider
+            .list_commands(None, &cwd(), json!({ "model": "m" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            commands,
+            json!([
+                { "name": "agent", "description": "Switch agent", "argumentHint": "<name>", "kind": "command" },
+                { "name": "review", "description": "Review code", "argumentHint": "", "kind": "skill" },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_models_from_a_probe_session() {
+        let provider = provider();
+        let models = provider.models(&cwd()).await.unwrap();
+        let thinking = json!([
+            { "id": "low", "label": "Low", "isDefault": true },
+            { "id": "high", "label": "High", "isDefault": false },
+        ]);
+        assert_eq!(
+            models,
+            json!([
+                { "provider": "fake-acp", "id": "fast", "label": "Fast", "isDefault": true,
+                  "thinkingOptions": thinking, "defaultThinkingOptionId": "low" },
+                { "provider": "fake-acp", "id": "smart", "label": "Smart", "description": "Slower",
+                  "isDefault": false, "thinkingOptions": thinking, "defaultThinkingOptionId": "low" },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn close_kills_the_agent_process() {
+        let provider = provider();
+        turn(&provider, input("k1", "x", "hi"), None, false).await;
+        let session = provider
+            .inner
+            .sessions
+            .lock()
+            .unwrap()
+            .get("k1")
+            .cloned()
+            .unwrap();
+        provider.close("k1").await.unwrap();
+        assert!(provider.inner.sessions.lock().unwrap().is_empty());
+        let exited = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut incoming = session.incoming.lock().await;
+            while let Some(message) = incoming.recv().await {
+                if matches!(message, Incoming::Exit { .. }) {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(exited.is_ok(), "agent process still running");
+        // Idempotent.
+        provider.close("k1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_accept_answers_permissions() {
+        let provider = provider();
+        let mut turn_input = input("p1", "x", "permission please");
+        turn_input.config = json!({ "featureValues": { "auto_accept": true } });
+        let events = turn(&provider, turn_input, None, false).await;
+        assert!(!events.iter().any(|e| e["type"] == "permission"));
+        assert_eq!(texts(&events), vec![json!("chose allow-once")]);
     }
 }

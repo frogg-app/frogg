@@ -10,6 +10,14 @@ prompt_async, abort, messages, permission and question replies, and the
   ask        question.asked; the answers come back as assistant text
   fail       session.error with a provider error
   hang       stays busy until /abort, then MessageAbortedError
+  files      replies with the prompt's part types ("files text,file:image/png")
+  mcp        replies with the MCP server names registered so far
+  task       a running `task` tool, a child session of this one, then done
+
+Also: GET /agent, /command and /provider; POST /mcp; POST
+session/{id}/command (replies "command <name> <args>") and
+session/{id}/summarize (a compaction and a summary message); DELETE
+session/{id}.
 
 Every request is appended to $FAKE_OPENCODE_LOG (JSON lines) when set.
 """
@@ -29,6 +37,30 @@ SESSIONS = {}  # id -> list of {info, parts}
 PENDING = {}  # request id -> (session, kind)
 ABORTS = {}  # session -> threading.Event
 COUNTER = [0]
+MCP = {}
+
+AGENTS = [
+    {"name": "build", "mode": "primary"},
+    {"name": "plan", "mode": "primary", "description": "Plans only"},
+    {"name": "review", "mode": "all", "description": "Reviews code"},
+    {"name": "general", "mode": "subagent"},
+    {"name": "secret", "mode": "primary", "hidden": True},
+]
+COMMANDS = [
+    {"name": "init", "description": "Create AGENTS.md", "hints": ["$ARGUMENTS"]},
+    {"name": "tidy", "description": "Tidy up", "source": "skill"},
+]
+PROVIDERS = {
+    "connected": ["anthropic"],
+    "all": [
+        {"id": "anthropic", "name": "Anthropic", "source": "env", "models": {
+            "claude-test": {"name": "Claude Test", "family": "claude",
+                            "limit": {"context": 200000, "output": 8000},
+                            "variants": {"high": {}, "max": {}}}}},
+        {"id": "offline", "name": "Offline", "source": "env", "models": {
+            "nope": {"name": "Nope"}}},
+    ],
+}
 
 
 def next_id(prefix):
@@ -109,15 +141,50 @@ def run_prompt(session, text):
     elif text.startswith("fail"):
         publish("session.error", {"sessionID": session, "error": {
             "name": "ProviderAuthError", "data": {"message": "bad key"}}})
+    elif text.startswith("task"):
+        child = next_id("ses")
+        SESSIONS[child] = []
+        task_input = {"subagent_type": "general", "description": "Look around"}
+        mid = next_id("msg")
+        info = {"id": mid, "sessionID": session, "role": "assistant", "time": {"created": 1}}
+        publish("message.updated", {"info": info})
+        running = {"id": "prt_task", "callID": "call_task", "type": "tool", "tool": "task",
+                   "sessionID": session, "messageID": mid,
+                   "state": {"status": "running", "input": task_input}}
+        publish("message.part.updated", {"part": running})
+        publish("session.created", {"info": {"id": child, "parentID": session,
+                                             "title": "Look around"}})
+        done = dict(running, state={"status": "completed", "input": task_input,
+                                    "output": "found it", "metadata": {"sessionId": child}})
+        publish("message.part.updated", {"part": done})
+        idle(session)
     elif text.startswith("hang"):
         ev = threading.Event()
         ABORTS[session] = ev
         ev.wait(30)
         publish("session.error", {"sessionID": session, "error": {"name": "MessageAbortedError"}})
         publish("session.status", {"sessionID": session, "status": {"type": "idle"}})
+    elif text.startswith("files") or text.startswith("command"):
+        assistant(session, text)
+        idle(session)
+    elif text.startswith("mcp"):
+        assistant(session, "mcp " + ",".join(sorted(MCP)))
+        idle(session)
     else:
         assistant(session, "ok")
         idle(session)
+
+
+def summarize(session):
+    publish("session.status", {"sessionID": session, "status": {"type": "busy"}})
+    mid = next_id("msg")
+    info = {"id": mid, "sessionID": session, "role": "assistant", "time": {"created": 1}}
+    publish("message.updated", {"info": info})
+    pid = next_id("prt")
+    publish("message.part.delta", {"sessionID": session, "messageID": mid, "partID": pid,
+                                    "field": "text", "delta": "secret summary"})
+    publish("session.compacted", {"sessionID": session})
+    idle(session)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,6 +216,15 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if method == "GET" and path == "/global/event":
             return self.stream()
+        if method == "GET" and path == "/agent":
+            return self.reply(200, AGENTS)
+        if method == "GET" and path == "/command":
+            return self.reply(200, COMMANDS)
+        if method == "GET" and path == "/provider":
+            return self.reply(200, PROVIDERS)
+        if method == "POST" and path == "/mcp":
+            MCP[body["name"]] = body["config"]
+            return self.reply(200, {body["name"]: {"status": "connected"}})
         if method == "POST" and path == "/session":
             sid = next_id("ses")
             SESSIONS[sid] = []
@@ -159,10 +235,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"name": "NotFoundError", "data": {"message": "no session"}})
             if method == "GET" and len(parts) == 2:
                 return self.reply(200, {"id": sid})
+            if method == "DELETE" and len(parts) == 2:
+                SESSIONS.pop(sid, None)
+                return self.reply(200, True)
+            if method == "POST" and parts[2:] == ["command"]:
+                text = "command %s %s" % (body.get("command"), body.get("arguments"))
+                threading.Thread(target=run_prompt, args=(sid, text), daemon=True).start()
+                return self.reply(200, {})
+            if method == "POST" and parts[2:] == ["summarize"]:
+                threading.Thread(target=summarize, args=(sid,), daemon=True).start()
+                return self.reply(200, True)
             if method == "GET" and parts[2:] == ["message"]:
                 return self.reply(200, SESSIONS[sid])
             if method == "POST" and parts[2:] == ["prompt_async"]:
                 text = "".join(p.get("text", "") for p in body.get("parts", []))
+                if text.startswith("files"):
+                    text = "files " + ",".join(
+                        p["type"] + (":" + p["mime"] if p.get("mime") else "")
+                        for p in body.get("parts", []))
                 threading.Thread(target=run_prompt, args=(sid, text), daemon=True).start()
                 return self.reply(204)
             if method == "POST" and parts[2:] == ["abort"]:
@@ -224,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.route("POST")
+
+    def do_DELETE(self):
+        self.route("DELETE")
 
 
 def main():
