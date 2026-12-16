@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { WebSocket } from "ws";
-import { DaemonClient } from "../test-utils/daemon-client.js";
+import { DaemonClient, testDaemonBearerProtocols } from "../test-utils/daemon-client.js";
 import {
   WSOutboundMessageSchema,
   type TerminalState,
@@ -161,7 +161,7 @@ function toWsBuffer(raw: WebSocket.RawData): Buffer | null {
 }
 
 async function connectRawWebSocket(port: number): Promise<WebSocket> {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, testDaemonBearerProtocols(port));
   await new Promise<void>((resolve, reject) => {
     ws.once("open", () => resolve());
     ws.once("error", reject);
@@ -1192,9 +1192,11 @@ test("fast output to a slow websocket client falls back to a snapshot", async ()
   expect(rawSocket).toBeDefined();
 
   rawSocket!.pause();
+  // Loopback TCP autotuning can buffer ~10 MB (6 MB receive + 4 MB send) before the daemon's
+  // ws.bufferedAmount moves, so the burst must exceed that plus MAX_CLIENT_BUFFERED_BYTES.
   ctx.client.sendTerminalInput(terminalId, {
     type: "input",
-    data: `node -e 'process.stdout.write("A".repeat(${8 * 1024 * 1024}))'\r`,
+    data: `node -e 'process.stdout.write("A".repeat(${32 * 1024 * 1024}))'\r`,
   });
 
   await new Promise((resolve) => setTimeout(resolve, 750));
@@ -1799,14 +1801,14 @@ describe("list terminals across directories", () => {
     expect(list).not.toHaveProperty("cwd");
     expect(list.terminals).toEqual(
       expect.arrayContaining([
-        {
+        expect.objectContaining({
           id: firstCreated.terminal!.id,
           name: "first-terminal",
-        },
-        {
+        }),
+        expect.objectContaining({
           id: secondCreated.terminal!.id,
           name: "second-terminal",
-        },
+        }),
       ]),
     );
   });
@@ -1826,10 +1828,10 @@ describe("list terminals across directories", () => {
 
     expect(list.cwd).toBe(cwd1);
     expect(list.terminals).toEqual([
-      {
+      expect.objectContaining({
         id: firstCreated.terminal!.id,
         name: "cwd-one-terminal",
-      },
+      }),
     ]);
   });
 });

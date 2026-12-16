@@ -2,6 +2,7 @@ import { WebSocket } from "ws";
 import {
   DaemonClient as SharedDaemonClient,
   type DaemonClientConfig as SharedDaemonClientConfig,
+  type AgentSnapshotPayload,
   type CreateAgentRequestOptions,
   type DaemonEvent,
   type DaemonEventHandler,
@@ -41,12 +42,43 @@ function defaultLocalToken(url: string): string | undefined {
   }
 }
 
+/**
+ * WebSocket subprotocols that authenticate a raw socket to a running test daemon, for tests that
+ * speak the wire protocol without a DaemonClient. The daemon reads the WebSocket bearer from the
+ * `frogg.bearer.<token>` subprotocol, as DaemonClient sends it.
+ */
+export function testDaemonBearerProtocols(port: number): string[] {
+  const token = testDaemonLocalTokens.get(port);
+  return token ? [`frogg.bearer.${token}`] : [];
+}
+
 function nextTestClientId(): string {
   testClientCounter += 1;
   return `clid_test_client_${testClientCounter}`;
 }
 
 export class DaemonClient extends SharedDaemonClient {
+  private readonly registeredProjectCwds = new Set<string>();
+
+  /**
+   * Agents are created in a workspace of a registered project. A real client registers the
+   * project (open/add) before creating agents in it; tests that only name a temp `cwd` get the
+   * same step here, so a fixture directory is a project like one the user added.
+   */
+  override async createAgent(options: CreateAgentOptions): Promise<AgentSnapshotPayload> {
+    if (options.cwd && options.workspaceId === undefined) {
+      await this.ensureProjectRegistered(options.cwd);
+    }
+    return super.createAgent(options);
+  }
+
+  async ensureProjectRegistered(cwd: string): Promise<void> {
+    if (this.registeredProjectCwds.has(cwd)) return;
+    // A missing directory is left for createAgent to reject the way the test expects.
+    const result = await this.addProject(cwd).catch(() => null);
+    if (result?.project) this.registeredProjectCwds.add(cwd);
+  }
+
   constructor(config: DaemonClientConfig) {
     const clientId = config.clientId ?? nextTestClientId();
     const password =
