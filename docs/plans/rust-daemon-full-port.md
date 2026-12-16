@@ -227,7 +227,10 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   resume by handle with history rehydration, rewind (provider capability), clean cut with a
   summary turn, usage-limit auto-resume and provider-account transfer.
   Providers: `mock`, plus the test fakes under `FROGG_RS_FAKE_PROVIDERS=1`, which
-  `run-parity.mjs` sets for the `rust:agents` mode. Not yet: real providers, clean-cut of child
+  `run-parity.mjs` sets for the `rust:agents` mode. Codex app-server (`agents/codex/`, binary
+  `FROGG_CODEX_BIN` or `codex`): threads, turns, timeline mapping, approvals, interrupt, history
+  via `thread/read`, per-agent `CODEX_HOME` accounts; not yet its plan mode, slash commands,
+  sub-agent routing, rewind or model listing. Not yet: the other real providers, clean-cut of child
   agents, cheapest-model summary selection, workspace creation for new agents.
 
 ### Phase 5: MCP, relay, push, voice (L)

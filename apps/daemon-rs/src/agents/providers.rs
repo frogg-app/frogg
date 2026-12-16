@@ -7,11 +7,15 @@ use std::sync::Arc;
 use super::acp;
 use super::provider::Provider;
 
+#[allow(clippy::vec_init_then_push)]
 pub fn native() -> Vec<Arc<dyn Provider>> {
     #[allow(unused_mut)]
     let mut out: Vec<Arc<dyn Provider>> = Vec::new();
     for cfg in acp::builtin() {
         out.push(Arc::new(acp::AcpProvider::new(cfg)));
     }
+    out.push(Arc::new(super::codex::CodexProvider::new(
+        super::codex::CodexLaunch::from_env(),
+    )));
     out
 }

@@ -15,6 +15,7 @@
 //! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
 
 pub mod acp;
+pub mod codex;
 pub mod mock;
 pub mod projection;
 pub mod provider;
@@ -1290,6 +1291,7 @@ impl Hub {
                         .into(),
                     model: agent.config_str("model").map(str::to_owned),
                     mode_id: agent.config_str("modeId").map(str::to_owned),
+                    thinking_option_id: agent.config_str("thinkingOptionId").map(str::to_owned),
                     provider_options: agent
                         .record
                         .get("config")
@@ -2068,6 +2070,7 @@ async fn one_shot(
         session_id: uuid::Uuid::new_v4().to_string(),
         model,
         mode_id: None,
+        thinking_option_id: None,
         provider_options: None,
         provider_account_id: None,
     };

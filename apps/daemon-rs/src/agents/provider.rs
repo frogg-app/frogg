@@ -29,6 +29,8 @@ pub struct TurnInput {
     pub session_id: String,
     pub model: Option<String>,
     pub mode_id: Option<String>,
+    /// `config.thinkingOptionId` (reasoning effort).
+    pub thinking_option_id: Option<String>,
     /// `config.providerOptions` (e.g. `approval_policy`).
     pub provider_options: Option<Value>,
     /// The sign-in account: None is the provider's daemon-wide active account,

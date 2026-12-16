@@ -300,6 +300,7 @@ mod fake_agent {
             session_id: session.into(),
             model: None,
             mode_id: None,
+            thinking_option_id: None,
             provider_options: None,
             provider_account_id: None,
         }
