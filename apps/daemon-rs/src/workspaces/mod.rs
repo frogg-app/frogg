@@ -10,9 +10,11 @@ pub mod archive;
 pub mod archive_bundle;
 pub mod archive_disk;
 pub mod archive_view;
+pub mod auto_name;
 pub mod branches;
 pub mod checkout;
 pub mod commits;
+pub mod create;
 pub mod diff;
 pub mod forge;
 pub mod git;
@@ -21,10 +23,13 @@ pub mod https;
 pub mod metadata;
 pub mod placement;
 pub mod projects;
+pub mod provision;
 pub mod reconcile;
 pub mod registry;
 pub mod runtime_env;
+pub mod setup;
 pub mod stash;
+pub mod worktree_create;
 pub mod worktrees;
 
 use serde_json::{json, Value};
@@ -115,6 +120,8 @@ pub struct Outcome {
     /// The registry files changed; before the reply, Node reloads them and
     /// publishes the workspace updates (`registry::Registry::notify_node`).
     pub publish: bool,
+    /// Envelopes for the client after the reply (causal `workspace_update`s).
+    pub after: Vec<Value>,
 }
 
 impl Outcome {
@@ -123,6 +130,7 @@ impl Outcome {
             reply: envelope(kind, payload),
             refresh: Vec::new(),
             publish: false,
+            after: Vec::new(),
         }
     }
     pub fn publishing(mut self, changed: bool) -> Self {
@@ -167,6 +175,7 @@ pub fn claims(message: &Value) -> bool {
         || worktrees::claims(message)
         || forge::claims(message)
         || metadata::claims(message)
+        || create::claims(message)
         || crate::scripts::rpc::claims(message)
         || archive::claims(message)
         || archive_view::claims(message)
@@ -206,6 +215,14 @@ pub async fn handle(message: &Value, (diffs, push, generator, conn): HandleCtx) 
             Err(reply) => return Some(reply),
         };
         return Box::pin(handle(&filled, (diffs, push, None, conn))).await;
+    }
+    if create::claims(message) {
+        let conn = create::Conn {
+            push: Some(push),
+            id: conn.unwrap_or_default(),
+            hub: generator,
+        };
+        return create::handle(message, conn).await;
     }
     if commits::claims(message) {
         return commits::handle(message, &git::Ctx::load()).await;

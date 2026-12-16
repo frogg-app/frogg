@@ -1,10 +1,8 @@
 //! `frogg_worktree_list_request`, ported from `handleFroggWorktreeListRequest`,
 //! `WorkspaceGitService.listWorktrees`/`resolveRepoRoot` and `listFroggWorktrees`.
 //!
-//! Worktree create and archive are not here: they hand the new workspace to
-//! Node's in-memory registry, run setup in Node terminals, auto-name branches
-//! through an agent and archive agents (phase 4), so a native copy would split
-//! ownership. Both stay in Node until those owners move.
+//! Worktree create lives in `worktree_create.rs` and `create.rs`; archive is
+//! not ported here.
 
 use super::checkout;
 use super::git::{self, checkout_error, Ctx, READ};

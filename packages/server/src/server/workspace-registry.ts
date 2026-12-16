@@ -596,11 +596,18 @@ export class FileBackedWorkspaceRegistry
   }
 
   /** Picks up the front's writes and publishes them as mutations. */
-  async reloadFromDisk(): Promise<void> {
+  async reloadFromDisk(options?: { expectsInitialAgent?: readonly string[] }): Promise<void> {
     const { changed, removed } = await this.reloadChanged();
+    const expecting = new Set(options?.expectsInitialAgent ?? []);
     for (const { previous, next } of changed) {
       const kind = next.archivedAt && !previous?.archivedAt ? "archive" : "upsert";
-      await this.notifyMutation({ kind, workspaceId: next.workspaceId, workspace: next });
+      await this.notifyMutation({
+        kind,
+        workspaceId: next.workspaceId,
+        workspace: next,
+        // A workspace the front created for a first agent shows as running at once.
+        ...(!previous && expecting.has(next.workspaceId) ? { expectsInitialAgent: true } : {}),
+      });
     }
     for (const workspace of removed) {
       await this.notifyMutation({

@@ -1,0 +1,533 @@
+//! Worktree setup, ported from `worktree-session.ts`
+//! (`runWorktreeSetupInBackground`, `handleWorkspaceSetupStatusRequest`),
+//! `workspace-setup-runtime.ts`, `utils/worktree.ts` (`runWorktreeSetupCommands`,
+//! `resolveWorktreeRuntimeEnv`) and the setup detail half of `worktree-bootstrap.ts`.
+//!
+//! Setup commands run as child processes with streamed progress, as in TS (they
+//! never ran in terminals). The `worktree.terminals` bootstrap belongs to Node's
+//! own agent create path (`runAsyncWorktreeBootstrap`), which stays in Node.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{mpsc, watch};
+
+use super::{envelope, git, worktree_create};
+
+/// Where progress for one setup run goes: the creating client's connection.
+pub type Push = Option<mpsc::Sender<Value>>;
+
+const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+const TRUNCATION_MARKER: &str = "\n...<output truncated in the middle>...\n";
+const RUNTIME_CONTROL_ENV: &[&str] = &[
+    "FROGG_NODE_ENV",
+    "FROGG_DESKTOP_MANAGED",
+    "FROGG_SUPERVISED",
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_NO_ATTACH_CONSOLE",
+    "ESBUILD_BINARY_PATH",
+    "BASH_ENV",
+];
+
+// ---------------------------------------------------------------------------
+// Snapshots and runs (`workspaceSetupSnapshots`, `WorkspaceSetupRuntime`)
+
+struct Runs {
+    snapshots: HashMap<String, Value>,
+    cancels: HashMap<String, watch::Sender<bool>>,
+}
+
+fn runs() -> &'static Mutex<Runs> {
+    static R: OnceLock<Mutex<Runs>> = OnceLock::new();
+    R.get_or_init(|| {
+        Mutex::new(Runs {
+            snapshots: HashMap::new(),
+            cancels: HashMap::new(),
+        })
+    })
+}
+
+/// The last setup snapshot for a workspace set up natively.
+pub fn snapshot(workspace_id: &str) -> Option<Value> {
+    runs().lock().unwrap().snapshots.get(workspace_id).cloned()
+}
+
+/// `WorkspaceSetupRuntime.stop`: aborts a running setup.
+pub fn stop(workspace_id: &str) {
+    if let Some(cancel) = runs().lock().unwrap().cancels.remove(workspace_id) {
+        let _ = cancel.send(true);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// frogg.json (`readFroggConfig`)
+
+fn read_config(cwd: &str) -> Result<Option<Value>, String> {
+    let path = Path::new(cwd).join("frogg.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| format!("Failed to parse {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `getWorktreeSetupCommands`.
+pub fn setup_commands(cwd: &str) -> Result<Vec<String>, String> {
+    Ok(read_config(cwd)?
+        .and_then(|c| c.pointer("/worktree/setup").cloned())
+        .and_then(|s| s.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|c| c.as_str().map(str::to_string))
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Runtime env (`resolveWorktreeRuntimeEnv`)
+
+fn free_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind("0.0.0.0:0")?
+        .local_addr()?
+        .port())
+}
+
+/// The worktree's runtime env; allocates and persists its port the first time.
+pub fn runtime_env(
+    worktree_path: &str,
+    branch_name: &str,
+    repo_root: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let root = Path::new(worktree_path);
+    let persisted = git::read_worktree_metadata(root)
+        .and_then(|m| m.pointer("/runtime/worktreePort").and_then(Value::as_u64));
+    let port = match persisted {
+        Some(port) => {
+            std::net::TcpListener::bind(("0.0.0.0", port as u16))
+                .map_err(|_| format!("Persisted worktree port {port} is already in use"))?;
+            port as u16
+        }
+        None => {
+            let port = free_port().map_err(|e| e.to_string())?;
+            worktree_create::write_runtime_port(root, port).map_err(|e| e.to_string())?;
+            port
+        }
+    };
+    Ok(vec![
+        ("FROGG_SOURCE_CHECKOUT_PATH".into(), repo_root.into()),
+        ("FROGG_ROOT_PATH".into(), repo_root.into()),
+        ("FROGG_WORKTREE_PATH".into(), worktree_path.into()),
+        ("FROGG_BRANCH_NAME".into(), branch_name.into()),
+        ("FROGG_WORKTREE_PORT".into(), port.to_string()),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// Command results and the setup detail (`buildWorktreeSetupDetail`)
+
+#[derive(Debug, Clone, Default)]
+pub struct CommandResult {
+    pub command: String,
+    pub cwd: String,
+    /// Interleaved stdout and stderr, middle-truncated.
+    head: String,
+    tail: String,
+    truncated: bool,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+}
+
+fn floor_char(s: &str, mut i: usize) -> usize {
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+fn ceil_char(s: &str, mut i: usize) -> usize {
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+impl CommandResult {
+    fn budgets() -> (usize, usize) {
+        let available = MAX_OUTPUT_BYTES - TRUNCATION_MARKER.len();
+        (available / 2, available - available / 2)
+    }
+
+    /// `appendWorktreeSetupOutputAccumulator`.
+    fn append(&mut self, chunk: &str) {
+        let (head_bytes, tail_bytes) = Self::budgets();
+        if !self.truncated {
+            let combined = format!("{}{chunk}", self.head);
+            if combined.len() <= MAX_OUTPUT_BYTES {
+                self.head = combined;
+                return;
+            }
+            self.head = combined[..floor_char(&combined, head_bytes)].to_string();
+            self.tail = combined[ceil_char(&combined, combined.len() - tail_bytes)..].to_string();
+            self.truncated = true;
+            return;
+        }
+        let combined = format!("{}{chunk}", self.tail);
+        let start = combined.len().saturating_sub(tail_bytes);
+        self.tail = combined[ceil_char(&combined, start)..].to_string();
+    }
+
+    fn rendered(&self) -> String {
+        let text = if self.truncated {
+            format!("{}{TRUNCATION_MARKER}{}", self.head, self.tail)
+        } else {
+            self.head.clone()
+        };
+        process_carriage_returns(&text)
+    }
+
+    fn status(&self) -> &'static str {
+        match self.exit_code {
+            None => "running",
+            Some(0) => "completed",
+            Some(_) => "failed",
+        }
+    }
+}
+
+/// `processCarriageReturns`: a bare `\r` rewinds the line.
+pub fn process_carriage_returns(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut line: Vec<char> = Vec::new();
+    let mut cursor = 0;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\r' if chars.get(i + 1) == Some(&'\n') => {
+                out.extend(line.drain(..));
+                out.push('\n');
+                cursor = 0;
+                i += 1;
+            }
+            '\r' => cursor = 0,
+            '\n' => {
+                out.extend(line.drain(..));
+                out.push('\n');
+                cursor = 0;
+            }
+            c => {
+                if cursor < line.len() {
+                    line[cursor] = c;
+                } else {
+                    line.push(c);
+                }
+                cursor += 1;
+            }
+        }
+        i += 1;
+    }
+    out.extend(line);
+    out
+}
+
+/// `buildWorktreeSetupDetail`.
+pub fn setup_detail(worktree_path: &str, branch_name: &str, results: &[CommandResult]) -> Value {
+    let total = results.len();
+    let mut lines = Vec::new();
+    let mut any_truncated = false;
+    let commands: Vec<Value> = results
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let log = r.rendered();
+            any_truncated |= r.truncated;
+            lines.push(format!("==> [{}/{total}] Running: {}", i + 1, r.command));
+            if !log.is_empty() {
+                lines.push(log.strip_suffix('\n').unwrap_or(&log).to_string());
+            }
+            if let Some(code) = r.exit_code {
+                lines.push(format!(
+                    "<== [{}/{total}] Exit {code} in {:.2}s",
+                    i + 1,
+                    r.duration_ms as f64 / 1000.0
+                ));
+            }
+            let mut c = json!({ "index": i + 1, "command": r.command, "cwd": r.cwd,
+                "log": log, "status": r.status(), "exitCode": r.exit_code });
+            if r.duration_ms > 0 {
+                c["durationMs"] = json!(r.duration_ms);
+            }
+            c
+        })
+        .collect();
+    let mut detail = json!({ "type": "worktree_setup", "worktreePath": worktree_path,
+        "branchName": branch_name, "log": lines.join("\n"), "commands": commands });
+    if any_truncated {
+        detail["truncated"] = json!(true);
+    }
+    detail
+}
+
+/// `execSetupCommandStreamed` with `bash -c` (`buildStringCommandShellInvocation`).
+async fn run_command(
+    command: &str,
+    cwd: &str,
+    env: &[(String, String)],
+    cancel: &mut watch::Receiver<bool>,
+    mut on_output: impl FnMut(&str),
+) -> CommandResult {
+    let started = Instant::now();
+    let mut result = CommandResult {
+        command: command.into(),
+        cwd: cwd.into(),
+        ..Default::default()
+    };
+    let mut cmd = tokio::process::Command::new("bash");
+    cmd.args(["-c", command])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for key in RUNTIME_CONTROL_ENV {
+        cmd.env_remove(key);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            result.stderr = e.to_string();
+            result.append(&e.to_string());
+            result.duration_ms = started.elapsed().as_millis() as u64;
+            return result;
+        }
+    };
+    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (mut ob, mut eb) = ([0u8; 8192], [0u8; 8192]);
+    let (mut out_open, mut err_open) = (true, true);
+    while out_open || err_open {
+        tokio::select! {
+            n = out.read(&mut ob), if out_open => match n {
+                Ok(0) | Err(_) => out_open = false,
+                Ok(n) => {
+                    let text = String::from_utf8_lossy(&ob[..n]).into_owned();
+                    result.append(&text);
+                    on_output(&text);
+                }
+            },
+            n = err.read(&mut eb), if err_open => match n {
+                Ok(0) | Err(_) => err_open = false,
+                Ok(n) => {
+                    let text = String::from_utf8_lossy(&eb[..n]).into_owned();
+                    result.stderr.push_str(&text);
+                    result.append(&text);
+                    on_output(&text);
+                }
+            },
+            _ = cancel.changed() => {
+                let _ = child.kill().await;
+                break;
+            }
+        }
+    }
+    let status = child.wait().await.ok();
+    result.exit_code = status.and_then(|s| s.code());
+    if result.exit_code.is_none() {
+        result.exit_code = Some(1);
+    }
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result
+}
+
+/// One worktree's setup inputs (`runWorktreeSetupInBackground`'s options).
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub workspace_id: String,
+    pub repo_root: String,
+    pub worktree_path: String,
+    pub branch_name: String,
+    pub workspace_cwd: String,
+    pub should_bootstrap: bool,
+}
+
+/// Runs setup commands, emitting `workspace_setup_progress` to `push` and
+/// caching the snapshot. Ok(results) on success; Err((message, started)).
+pub async fn run_setup(job: &Job, push: &Push) -> Result<Vec<CommandResult>, (String, bool)> {
+    let (cancel_tx, mut cancel) = watch::channel(false);
+    runs()
+        .lock()
+        .unwrap()
+        .cancels
+        .insert(job.workspace_id.clone(), cancel_tx);
+    let emit = |status: &str, results: &[CommandResult], error: Option<&str>| {
+        let snapshot = json!({
+            "status": status,
+            "detail": setup_detail(&job.worktree_path, &job.branch_name, results),
+            "error": error,
+        });
+        runs()
+            .lock()
+            .unwrap()
+            .snapshots
+            .insert(job.workspace_id.clone(), snapshot.clone());
+        if let Some(push) = push {
+            let mut payload = snapshot;
+            payload["workspaceId"] = json!(job.workspace_id);
+            let _ = push.try_send(envelope("workspace_setup_progress", payload));
+        }
+    };
+    emit("running", &[], None);
+    let outcome = async {
+        if !job.should_bootstrap {
+            return Ok(Vec::new());
+        }
+        let commands = setup_commands(&job.workspace_cwd).map_err(|e| (e, false))?;
+        if commands.is_empty() {
+            return Ok(Vec::new());
+        }
+        let env = runtime_env(&job.worktree_path, &job.branch_name, &job.repo_root)
+            .map_err(|e| (e, false))?;
+        let mut results: Vec<CommandResult> = Vec::new();
+        for command in &commands {
+            let mut current = CommandResult {
+                command: command.clone(),
+                cwd: job.workspace_cwd.clone(),
+                ..Default::default()
+            };
+            let mut last_emit = Instant::now() - Duration::from_secs(1);
+            let result = run_command(command, &job.workspace_cwd, &env, &mut cancel, |chunk| {
+                current.append(chunk);
+                if last_emit.elapsed() >= Duration::from_millis(100) {
+                    last_emit = Instant::now();
+                    let mut shown = results.clone();
+                    shown.push(current.clone());
+                    emit("running", &shown, None);
+                }
+            })
+            .await;
+            let failed = result.exit_code != Some(0);
+            let stderr = result.stderr.clone();
+            results.push(result);
+            if failed {
+                emit("running", &results, None);
+                return Err((
+                    format!("Worktree setup command failed: {command}\n{stderr}")
+                        .trim()
+                        .to_string(),
+                    true,
+                ));
+            }
+            emit("running", &results, None);
+        }
+        Ok(results)
+    }
+    .await;
+    runs().lock().unwrap().cancels.remove(&job.workspace_id);
+    match &outcome {
+        Ok(results) => emit("completed", results, None),
+        Err((message, _)) => {
+            let partial = runs()
+                .lock()
+                .unwrap()
+                .snapshots
+                .get(&job.workspace_id)
+                .and_then(|s| s.get("detail").cloned());
+            let mut snapshot = json!({ "status": "failed", "error": message,
+                "detail": partial.unwrap_or_else(|| setup_detail(&job.worktree_path, &job.branch_name, &[])) });
+            runs()
+                .lock()
+                .unwrap()
+                .snapshots
+                .insert(job.workspace_id.clone(), snapshot.clone());
+            if let Some(push) = push {
+                snapshot["workspaceId"] = json!(job.workspace_id);
+                let _ = push.try_send(envelope("workspace_setup_progress", snapshot));
+            }
+        }
+    }
+    outcome
+}
+
+/// `workspace_setup_status_request` for a workspace set up natively.
+pub fn status_reply(request_id: &str, workspace_id: &str) -> Value {
+    envelope(
+        "workspace_setup_status_response",
+        json!({ "requestId": request_id, "workspaceId": workspace_id,
+            "snapshot": snapshot(workspace_id) }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testutil::*;
+    use super::*;
+
+    #[test]
+    fn carriage_returns_and_truncation() {
+        assert_eq!(process_carriage_returns("abc\rX\n1\r\n"), "Xbc\n1\n");
+        let mut r = CommandResult::default();
+        r.append(&"a".repeat(MAX_OUTPUT_BYTES));
+        assert!(!r.truncated);
+        r.append("tail-end");
+        assert!(r.truncated && r.rendered().ends_with("tail-end"));
+        assert!(r.rendered().contains("output truncated"));
+    }
+
+    #[tokio::test]
+    async fn setup_runs_commands_and_records_failure() {
+        let repo = temp_repo();
+        let cwd = repo.display().to_string();
+        let ctx = git::Ctx::for_home(temp_dir());
+        let created = worktree_create::create(
+            &worktree_create::Request {
+                cwd: cwd.clone(),
+                worktree_slug: Some("setup-test".into()),
+                ..Default::default()
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+        std::fs::write(
+            Path::new(&created.worktree_path).join("frogg.json"),
+            r#"{"worktree":{"setup":["echo hi $FROGG_BRANCH_NAME > out.txt; echo done","exit 3"]}}"#,
+        )
+        .unwrap();
+        let job = Job {
+            workspace_id: "wks_setup".into(),
+            repo_root: created.repo_root.clone(),
+            worktree_path: created.worktree_path.clone(),
+            branch_name: created.branch_name.clone(),
+            workspace_cwd: created.worktree_path.clone(),
+            should_bootstrap: true,
+        };
+        let (tx, mut rx) = mpsc::channel(256);
+        let err = run_setup(&job, &Some(tx)).await.unwrap_err();
+        assert!(err.0.starts_with("Worktree setup command failed: exit 3"));
+        assert!(err.1);
+        let out =
+            std::fs::read_to_string(Path::new(&created.worktree_path).join("out.txt")).unwrap();
+        assert_eq!(out.trim(), "hi setup-test");
+        let snap = snapshot("wks_setup").unwrap();
+        assert_eq!(snap["status"], "failed");
+        assert_eq!(snap["detail"]["commands"][0]["status"], "completed");
+        assert_eq!(snap["detail"]["commands"][1]["exitCode"], 3);
+        let meta = git::read_worktree_metadata(Path::new(&created.worktree_path)).unwrap();
+        assert!(meta["runtime"]["worktreePort"].as_u64().is_some());
+        let mut last = None;
+        while let Ok(frame) = rx.try_recv() {
+            last = Some(frame);
+        }
+        assert_eq!(last.unwrap()["message"]["payload"]["status"], "failed");
+    }
+}

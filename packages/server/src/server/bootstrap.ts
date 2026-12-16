@@ -1419,8 +1419,12 @@ export async function createFroggDaemon(
     }
     void (async () => {
       // Projects first, so a workspace update never names a project Node has not seen.
+      const body = req.body as { expectsInitialAgent?: unknown } | undefined;
+      const expectsInitialAgent = Array.isArray(body?.expectsInitialAgent)
+        ? body.expectsInitialAgent.filter((id): id is string => typeof id === "string")
+        : [];
       await projectRegistry.reloadFromDisk();
-      await workspaceRegistry?.reloadFromDisk();
+      await workspaceRegistry?.reloadFromDisk({ expectsInitialAgent });
     })()
       .then(() => res.json({ ok: true }))
       .catch((error: unknown) => {
@@ -1670,6 +1674,7 @@ export async function createFroggDaemon(
       if (!res.headersSent) res.status(500).json({ error: String(error) });
     });
   });
+
 
   // Runs one session read in the session of a socket the front dialled, so the
   // front can answer it itself (front-channel.ts, `answerFrontRequest`).

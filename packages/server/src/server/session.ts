@@ -4264,6 +4264,23 @@ export class Session {
         }
         return { projects, workspaces };
       }
+      case "describe-created":
+        return (
+          (await this.describeFrontCreatedWorkspace({
+            workspaceId,
+            ...(body.worktree
+              ? { worktree: body.worktree as { branchName: string; worktreePath: string; repoRoot: string } }
+              : {}),
+            ...(body.autoName
+              ? {
+                  autoName: body.autoName as {
+                    kind: "worktree" | "directory";
+                    firstAgentContext: FirstAgentContext;
+                  },
+                }
+              : {}),
+          })) ?? { workspace: null, subscribed: false }
+        );
       case "emit-workspaces": {
         const ids = strings(body.workspaceIds);
         for (const id of ids) {
@@ -4368,6 +4385,59 @@ export class Session {
       createdWorktree,
       createdAgentId: null,
     });
+  }
+
+  /**
+   * The Rust front created a workspace (FROGG_RS_NATIVE_WORKSPACES) and wrote the registry;
+   * Node still owns descriptors, git observers and, without native agents, auto-naming.
+   * Returns the descriptor the create response carries, as the TS create handlers build it.
+   */
+  public async describeFrontCreatedWorkspace(input: {
+    workspaceId: string;
+    worktree?: { branchName: string; worktreePath: string; repoRoot: string };
+    autoName?: { kind: "worktree" | "directory"; firstAgentContext: FirstAgentContext };
+  }): Promise<{ workspace: WorkspaceDescriptorPayload; subscribed: boolean } | null> {
+    const workspace = await this.workspaceRegistry.get(input.workspaceId);
+    if (!workspace) return null;
+    let descriptor: WorkspaceDescriptorPayload;
+    if (input.worktree) {
+      descriptor = await this.describeCreatedWorktreeWorkspace({
+        workspace,
+        worktree: {
+          branchName: input.worktree.branchName,
+          worktreePath: input.worktree.worktreePath,
+        },
+        repoRoot: input.worktree.repoRoot,
+      } as CreateFroggWorktreeResult);
+      void this.warmWorkspaceGitDataForWorkspace(workspace).catch((error) => {
+        this.sessionLogger.warn(
+          { err: error, workspaceId: workspace.workspaceId },
+          "Failed to warm workspace git data after creating worktree",
+        );
+      });
+    } else {
+      await this.syncWorkspaceGitObserverForWorkspace(workspace);
+      descriptor = await this.describeWorkspaceRecord(workspace);
+      void this.workspaceGitService
+        .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
+        .catch(() => undefined);
+    }
+    if (input.autoName?.kind === "worktree") {
+      this.workspaceAutoName.scheduleForWorktree(
+        { workspace, firstAgentContext: input.autoName.firstAgentContext },
+        { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
+      );
+    } else if (input.autoName?.kind === "directory") {
+      this.workspaceAutoName.scheduleForDirectory(
+        {
+          workspaceId: workspace.workspaceId,
+          cwd: workspace.cwd,
+          firstAgentContext: input.autoName.firstAgentContext,
+        },
+        { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
+      );
+    }
+    return { workspace: descriptor, subscribed: Boolean(this.workspaceUpdatesSubscription) };
   }
 
   private async resolveSessionCreateAgentIntent(input: {

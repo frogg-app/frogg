@@ -179,6 +179,26 @@ impl Registry {
             .await;
     }
 
+    /// [`Registry::notify_node`], naming workspaces created for a first agent so
+    /// Node publishes them as running (`expectsInitialAgent`).
+    pub async fn notify_node_created(&self, expects_initial_agent: &[String]) {
+        let body = json!({ "expectsInitialAgent": expects_initial_agent });
+        let _ = self
+            .node_post("/internal/front/registry-changed", &body)
+            .await;
+    }
+
+    /// Posts `body` to a front-channel endpoint of the worker; its JSON reply.
+    pub async fn node_post(&self, path: &str, body: &Value) -> Option<Value> {
+        let node = self.node.as_ref()?;
+        let url = node.upstream.borrow().clone()?;
+        node.proxy
+            .post_json(&url, path, (FRONT_SECRET_HEADER, &node.secret), body)
+            .await
+            .filter(|(status, _)| *status == 200)
+            .map(|(_, body)| body)
+    }
+
     /// Fetches Node's queued changes (waiting up to `wait` for one) and applies
     /// those not applied yet. False when the worker could not be reached.
     async fn drain(&self, state: &mut State, wait: Duration) -> bool {

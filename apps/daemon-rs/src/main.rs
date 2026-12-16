@@ -2087,6 +2087,9 @@ fn spawn_native_workspace(
         let _ = native
             .send(NativeOut::Client(outcome.reply.to_string()))
             .await;
+        for frame in outcome.after {
+            let _ = native.send(NativeOut::Client(frame.to_string())).await;
+        }
         for cwd in outcome.refresh {
             let _ = native
                 .send(NativeOut::Upstream(workspaces::refresh_frame(&cwd)))

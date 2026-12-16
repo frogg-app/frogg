@@ -218,9 +218,35 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     (archive, records and timelines for the bundle, purge, archived-record removal; native
     agents go through the Rust agent manager, native terminals through `terminals.rs`), the
     git snapshot and forge cache, and the reconciliation fan-out. Node writes nothing there.
+  - Worktree create and setup: `create_frogg_worktree_request`, `workspace.create` (directory,
+    chat and worktree sources) and `workspace_setup_status_request` for workspaces the front set
+    up (`workspaces/create.rs`, `worktree_create.rs`, `provision.rs`, `setup.rs`). The front runs
+    `git worktree add` (branch-off, checkout-branch, GitHub PR checkout through
+    `gh api graphql`), writes `worktree.json`, seeds frogg.json, writes the project/workspace records,
+    rolls back on failure and runs the frogg.json setup commands as child processes with
+    streamed `workspace_setup_progress` to the creating connection. Node keeps building
+    descriptors: after the write the front posts `registry-changed` (with
+    `expectsInitialAgent`, so a first-agent workspace publishes as running) and asks
+    `/internal/front/workspace-runtime` (op `describe-created`, `describeFrontCreatedWorkspace`)
+    for the descriptor the reply carries; Node also warms git data and syncs its git observer
+    there, and the front has it emit the workspace after setup (`emit-workspaces`). Archive
+    stops a running native setup.
+  - Native agents' workspaces: with `FROGG_RS_NATIVE_WORKSPACES` on, `create_agent_request`
+    provisioning (`worktree` targets, explicit/caller workspace, directory workspace, parent
+    label) runs in `create::provision_for_agent` instead of `/internal/front/agent-workspace`
+    (which stays for auto-archive's `archive-worktree` and for agents without the flag).
+  - Branch auto-naming and first-agent titles (`workspaces/auto_name.rs`) go through the
+    native agent manager's structured generation when `FROGG_RS_NATIVE_AGENTS` is on. Without
+    it the front hands the naming to Node's `WorkspaceAutoName` in the describe call.
     Still in Node (their registry writes go through the front):
-  - Worktree create and bootstrap, `workspace.create`, branch auto-naming, scripts (another
-    slice). `workspace.recovery.restore`: recreating a shelved worktree is worktree create, and
+  - Change-request checkout for non-GitHub forges (GitLab/Gitea checkout targets are not
+    ported); those create requests are not claimed. Setup snapshots of Node's own runs
+    (workspace recovery) stay with Node, so the status request is only claimed for runs the
+    front owns.
+  - The `worktree.terminals` bootstrap and setup timeline items of Node agents
+    (`runAsyncWorktreeBootstrap`, phase 4); native agents use the workspace setup path, as
+    Node's front provisioning did.
+  - `workspace.recovery.restore`: recreating a shelved worktree is worktree create, and
     restore starts frogg.json setup. `project.list` with `sync` (per-session directory sync
     state that sequences `project.update`). The archive policy timers (auto-shelve, the
     one-time ghost migration). Differences: unarchiving an auto-archived workspace through
@@ -294,7 +320,8 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   `prompt-images`), per-agent MCP servers with the daemon's `frogg` server and a per-agent
   bearer (settings from `/internal/front/mcp`), provider close on delete/archive, the
   `ProviderSubagentStore`, `autoArchive`, and config.json `agents.providers` (overrides and
-  derived ids). New agents get their workspace or worktree from Node, which owns workspaces
+  derived ids). New agents get their workspace or worktree from the front's workspace
+  provisioning when `FROGG_RS_NATIVE_WORKSPACES` is on (`workspaces/create.rs`), else from Node
   (`/internal/front/agent-workspace`).
   Providers (trait in `agents/provider.rs`): Codex app-server (`codex/`), ACP (Copilot,
   Cursor, custom `extends: "acp"`), OpenCode (`opencode/`), Pi and OMP (`pi.rs`), and Claude

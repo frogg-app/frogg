@@ -1,0 +1,598 @@
+//! `create_frogg_worktree_request`, `workspace.create.request` (directory, chat and
+//! worktree sources) and `workspace_setup_status_request`, ported from
+//! `worktree-session.ts` (`handleCreateFroggWorktreeRequest`,
+//! `createFroggWorktreeWorkflow`), `frogg-worktree-service.ts`
+//! (`createFroggWorktree`) and session.ts's `handleWorkspaceCreate*`.
+//!
+//! The front does the git work, writes the registry and runs setup. Node still
+//! builds workspace descriptors and fans out `workspace_update`s, so after the
+//! registry write the front asks Node for the new workspace's descriptor
+//! (`Registry::runtime`, op `describe-created`), as the TS handler calls
+//! `describeCreatedWorktreeWorkspace` / `describeWorkspaceRecord`.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::git::{self, Ctx};
+use super::provision::{self, ProvisionError};
+use super::registry::Registry;
+use super::setup::{self, Push};
+use super::worktree_create::{self, Source, WireError};
+use super::{envelope, has_str, Outcome};
+use crate::store::registry::WorkspaceRecord;
+
+pub fn claims(message: &Value) -> bool {
+    if super::registry::global().is_none() || !has_str(message, "requestId") {
+        return false;
+    }
+    match message.get("type").and_then(Value::as_str) {
+        Some("create_frogg_worktree_request") => {
+            has_str(message, "cwd")
+                && worktree_create::claimable(message, message.get("cwd").and_then(Value::as_str))
+        }
+        Some("workspace.create.request") => {
+            let Some(source) = message.get("source") else {
+                return false;
+            };
+            match source.get("kind").and_then(Value::as_str) {
+                Some("directory") => has_str(source, "path"),
+                Some("chat") => true,
+                Some("worktree") => {
+                    let cwd = source
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            let id = source.get("projectId")?.as_str()?;
+                            super::registry::global()?
+                                .projects()
+                                .into_iter()
+                                .find(|p| p.project_id == id)
+                                .map(|p| p.root_path)
+                        });
+                    worktree_create::claimable(source, cwd.as_deref())
+                }
+                _ => false,
+            }
+        }
+        // Only workspaces this front set up; Node keeps the snapshots of its own runs.
+        Some("workspace_setup_status_request") => message
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| setup::snapshot(id).is_some()),
+        _ => false,
+    }
+}
+
+/// What the handlers need from the connection.
+pub struct Conn {
+    pub push: Push,
+    /// This connection's id on the session channel.
+    pub id: String,
+    pub hub: Option<Arc<crate::agents::Hub>>,
+}
+
+pub async fn handle(message: &Value, conn: Conn) -> Option<Outcome> {
+    let registry = super::registry::global()?;
+    let request_id = message.get("requestId")?.as_str()?.to_string();
+    let ctx = Ctx::load();
+    match message.get("type")?.as_str()? {
+        "workspace_setup_status_request" => {
+            let workspace_id = message.get("workspaceId")?.as_str()?;
+            Some(Outcome {
+                reply: setup::status_reply(&request_id, workspace_id),
+                refresh: Vec::new(),
+                publish: false,
+                after: Vec::new(),
+            })
+        }
+        "create_frogg_worktree_request" => {
+            Some(create_frogg_worktree(message, &request_id, &registry, &ctx, conn).await)
+        }
+        "workspace.create.request" => {
+            Some(workspace_create(message, &request_id, &registry, &ctx, conn).await)
+        }
+        _ => None,
+    }
+}
+
+fn text(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// `resolveFirstAgentPromptTitle`: the prompt's first content line, at most 60 chars.
+pub fn prompt_title(first_agent_context: Option<&Value>) -> Option<String> {
+    let prompt = first_agent_context?.get("prompt")?.as_str()?.trim();
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clamped: String = normalized.chars().take(60).collect();
+    let clamped = clamped.trim().to_string();
+    (!clamped.is_empty()).then_some(clamped)
+}
+
+/// What a worktree-backed create asks for.
+pub struct WorktreeInput {
+    pub request: worktree_create::Request,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+    pub first_agent_context: Option<Value>,
+}
+
+/// A created worktree workspace (`CreateFroggWorktreeResult`).
+pub struct CreatedWorktree {
+    pub workspace: WorkspaceRecord,
+    pub created: worktree_create::Created,
+}
+
+pub enum CreateError {
+    Wire(WireError),
+    Provision(ProvisionError),
+}
+
+impl CreateError {
+    pub fn message(&self) -> &str {
+        match self {
+            CreateError::Wire(e) => &e.message,
+            CreateError::Provision(e) => &e.message,
+        }
+    }
+    /// `create_frogg_worktree_response.errorCode` (`toWorktreeWireError`).
+    pub fn wire_code(&self) -> &'static str {
+        match self {
+            CreateError::Wire(e) => e.code,
+            CreateError::Provision(_) => "unknown",
+        }
+    }
+    /// `workspace.create.response.errorCode` (only provisioning errors carry one).
+    pub fn provision_code(&self) -> Option<&'static str> {
+        match self {
+            CreateError::Provision(e) => e.code,
+            CreateError::Wire(_) => None,
+        }
+    }
+}
+
+impl From<WireError> for CreateError {
+    fn from(e: WireError) -> Self {
+        Self::Wire(e)
+    }
+}
+impl From<ProvisionError> for CreateError {
+    fn from(e: ProvisionError) -> Self {
+        Self::Provision(e)
+    }
+}
+
+/// `createFroggWorktree`: the worktree, its workspace record, rollback on failure.
+pub async fn create_worktree_workspace(
+    input: &WorktreeInput,
+    registry: &Registry,
+    ctx: &Ctx,
+) -> Result<CreatedWorktree, CreateError> {
+    // planWorkspaceCwdForWorktree
+    let input_cwd = provision::resolve(&git::expand_tilde(&input.request.cwd));
+    let source_root = git::worktree_root(&input_cwd)
+        .await
+        .unwrap_or_else(|| input_cwd.clone());
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).to_path_buf());
+    let relative = real(&input_cwd)
+        .strip_prefix(real(&source_root))
+        .map(Path::to_path_buf)
+        .map_err(|_| {
+            WireError::unknown(format!(
+                "Workspace cwd is outside its source worktree: {input_cwd}"
+            ))
+        })?;
+    let mut request = input.request.clone();
+    request.cwd = input_cwd.clone();
+    let created = worktree_create::create(&request, ctx).await?;
+    let result = async {
+        if matches!(created.source, Source::BranchOff { .. }) {
+            worktree_create::mark_auto_name_pending(
+                Path::new(&created.worktree_path),
+                &created.branch_name,
+            )
+            .map_err(|e| WireError::unknown(e.to_string()))?;
+        }
+        let workspace_cwd = Path::new(&created.worktree_path).join(&relative);
+        let workspace_cwd = provision::resolve(&workspace_cwd.display().to_string());
+        if !Path::new(&workspace_cwd).is_dir() {
+            return Err(CreateError::from(WireError::unknown(format!(
+                "Selected project directory is missing from the worktree: {workspace_cwd}"
+            ))));
+        }
+        worktree_create::seed_config(&input_cwd, &workspace_cwd);
+        let title = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| prompt_title(input.first_agent_context.as_ref()));
+        let workspace = provision::create_for_worktree(
+            registry,
+            ctx,
+            provision::WorktreeWorkspace {
+                source_cwd: &input_cwd,
+                project_id: input.project_id.as_deref(),
+                repo_root: &created.repo_root,
+                cwd: &workspace_cwd,
+                worktree_root: &created.worktree_path,
+                branch: Some(created.branch_name.clone()).filter(|b| !b.is_empty()),
+                base_branch: created.source.base_branch(),
+                title,
+            },
+        )
+        .await?;
+        Ok(workspace)
+    }
+    .await;
+    match result {
+        Ok(workspace) => Ok(CreatedWorktree { workspace, created }),
+        Err(error) => {
+            worktree_create::rollback(&created.repo_root, &created.worktree_path).await;
+            Err(error)
+        }
+    }
+}
+
+/// Node's descriptor for a new workspace, and whether the connection's session
+/// subscribed to workspace updates (else the causal update goes out by hand).
+pub async fn describe(
+    registry: &Registry,
+    conn: &str,
+    workspace: &WorkspaceRecord,
+    worktree: Option<&worktree_create::Created>,
+    auto_name: Option<(&str, &Value)>,
+) -> Option<(Value, bool)> {
+    let mut body =
+        json!({ "op": "describe-created", "conn": conn, "workspaceId": workspace.workspace_id });
+    if let Some(w) = worktree {
+        body["worktree"] = json!({ "branchName": w.branch_name, "worktreePath": w.worktree_path,
+            "repoRoot": w.repo_root });
+    }
+    if let Some((kind, context)) = auto_name {
+        body["autoName"] = json!({ "kind": kind, "firstAgentContext": context });
+    }
+    let reply = registry.runtime(body).await?;
+    let descriptor = reply.get("workspace").cloned().filter(|w| !w.is_null())?;
+    Some((
+        descriptor,
+        reply.get("subscribed").and_then(Value::as_bool) == Some(true),
+    ))
+}
+
+/// The background half of `createFroggWorktreeWorkflow` (workspace continuation):
+/// branch auto-naming and setup, then a workspace update.
+pub fn spawn_setup(registry: Arc<Registry>, job: setup::Job, push: Push, conn: String) {
+    tokio::spawn(async move {
+        if let Err((message, started)) = setup::run_setup(&job, &push).await {
+            tracing::warn!(workspace = %job.workspace_id, %message, "background worktree setup failed");
+            if !started {
+                archive_record(&registry, &job.workspace_id).await;
+            }
+        }
+        let body =
+            json!({ "op": "emit-workspaces", "conn": conn, "workspaceIds": [job.workspace_id] });
+        let _ = registry.runtime(body).await;
+    });
+}
+
+/// `archiveWorkspaceRecord` for a worktree whose setup could not start.
+async fn archive_record(registry: &Registry, workspace_id: &str) {
+    let now = crate::now_iso8601();
+    let changed = registry
+        .mutate_workspaces(|records| {
+            let record = records
+                .iter_mut()
+                .find(|r| r.workspace_id == workspace_id && r.archived_at.is_none())?;
+            record.archived_at = Some(now.clone());
+            record.updated_at = now;
+            Some(())
+        })
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    if changed {
+        registry.notify_node().await;
+    }
+}
+
+fn setup_job(made: &CreatedWorktree) -> setup::Job {
+    setup::Job {
+        workspace_id: made.workspace.workspace_id.clone(),
+        repo_root: made.created.repo_root.clone(),
+        worktree_path: made.created.worktree_path.clone(),
+        branch_name: made.created.branch_name.clone(),
+        workspace_cwd: made.workspace.cwd.clone(),
+        should_bootstrap: true,
+    }
+}
+
+/// Creates the worktree workspace, has Node publish it, and starts setup.
+/// Ok((descriptor, subscribed, created)).
+pub async fn create_and_start(
+    input: &WorktreeInput,
+    registry: &Arc<Registry>,
+    ctx: &Ctx,
+    conn: &Conn,
+) -> Result<(Value, bool, CreatedWorktree), CreateError> {
+    let made = create_worktree_workspace(input, registry, ctx).await?;
+    let expects = if input.first_agent_context.is_some() {
+        vec![made.workspace.workspace_id.clone()]
+    } else {
+        Vec::new()
+    };
+    registry.notify_node_created(&expects).await;
+    let auto_name = match (&input.first_agent_context, &conn.hub) {
+        (Some(context), Some(hub)) => {
+            super::auto_name::spawn_for_worktree(
+                hub.clone(),
+                registry.clone(),
+                made.workspace.clone(),
+                context.clone(),
+            );
+            None
+        }
+        (Some(context), None) => Some(("worktree", context)),
+        _ => None,
+    };
+    let described = describe(
+        registry,
+        &conn.id,
+        &made.workspace,
+        Some(&made.created),
+        auto_name,
+    )
+    .await;
+    spawn_setup(
+        registry.clone(),
+        setup_job(&made),
+        conn.push.clone(),
+        conn.id.clone(),
+    );
+    let (descriptor, subscribed) = described.ok_or_else(|| {
+        CreateError::Wire(WireError::unknown("The workspace service is unavailable"))
+    })?;
+    Ok((descriptor, subscribed, made))
+}
+
+fn worktree_request(source: &Value, cwd: String) -> worktree_create::Request {
+    worktree_create::Request {
+        cwd,
+        worktree_slug: text(source, "worktreeSlug"),
+        branch_name: text(source, "branchName"),
+        ref_name: text(source, "refName"),
+        action: text(source, "action"),
+        checkout_source: source.get("checkoutSource").cloned(),
+        github_pr_number: source.get("githubPrNumber").and_then(Value::as_u64),
+        base_branch: text(source, "baseBranch"),
+    }
+}
+
+/// `normalizeFirstAgentContext` for `create_frogg_worktree_request`.
+fn legacy_first_agent_context(message: &Value) -> Option<Value> {
+    if let Some(c) = message.get("firstAgentContext").filter(|c| !c.is_null()) {
+        return Some(c.clone());
+    }
+    let attachments = message.get("attachments").filter(|a| !a.is_null());
+    let name_context = message.get("nameContext").and_then(Value::as_str);
+    if attachments.is_none() && name_context.is_none() {
+        return None;
+    }
+    let mut c = json!({ "attachments": attachments.cloned().unwrap_or_else(|| json!([])) });
+    if let Some(prompt) = name_context {
+        c["prompt"] = json!(prompt);
+    }
+    Some(c)
+}
+
+async fn create_frogg_worktree(
+    message: &Value,
+    request_id: &str,
+    registry: &Arc<Registry>,
+    ctx: &Ctx,
+    conn: Conn,
+) -> Outcome {
+    let mut request = worktree_request(message, text(message, "cwd").unwrap_or_default());
+    request.branch_name = None;
+    request.base_branch = None;
+    let input = WorktreeInput {
+        request,
+        project_id: text(message, "projectId"),
+        title: None,
+        first_agent_context: legacy_first_agent_context(message),
+    };
+    match create_and_start(&input, registry, ctx, &conn).await {
+        Ok((descriptor, _, _)) => {
+            let mut outcome = Outcome::reply(
+                "create_frogg_worktree_response",
+                json!({ "workspace": descriptor, "error": null, "setupTerminalId": null,
+                    "requestId": request_id }),
+            );
+            outcome.after.push(envelope(
+                "workspace_update",
+                json!({ "kind": "upsert", "workspace": descriptor }),
+            ));
+            outcome
+        }
+        Err(error) => Outcome::reply(
+            "create_frogg_worktree_response",
+            json!({ "workspace": null, "error": error.message(), "errorCode": error.wire_code(),
+                "setupTerminalId": null, "requestId": request_id }),
+        ),
+    }
+}
+
+fn create_response(request_id: &str, descriptor: Value) -> Value {
+    json!({ "requestId": request_id, "workspace": descriptor, "setupTerminalId": null,
+        "error": null })
+}
+
+fn create_failure(request_id: &str, error: &str, code: Option<&str>) -> Outcome {
+    let mut payload = json!({ "requestId": request_id, "workspace": null,
+        "setupTerminalId": null, "error": error });
+    if let Some(code) = code {
+        payload["errorCode"] = json!(code);
+    }
+    Outcome::reply("workspace.create.response", payload)
+}
+
+/// `emitCreatedWorkspaceUpdate` for a session that did not subscribe.
+fn causal_update(descriptor: &Value, running: bool) -> Value {
+    let mut workspace = descriptor.clone();
+    if running {
+        workspace["status"] = json!("running");
+    }
+    envelope(
+        "workspace_update",
+        json!({ "kind": "upsert", "workspace": workspace }),
+    )
+}
+
+async fn workspace_create(
+    message: &Value,
+    request_id: &str,
+    registry: &Arc<Registry>,
+    ctx: &Ctx,
+    conn: Conn,
+) -> Outcome {
+    let source = message.get("source").cloned().unwrap_or(Value::Null);
+    let first_agent_context = message
+        .get("firstAgentContext")
+        .filter(|c| !c.is_null())
+        .cloned();
+    let running = first_agent_context.is_some();
+    let title = text(message, "title")
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .or_else(|| prompt_title(first_agent_context.as_ref()));
+    let kind = source.get("kind").and_then(Value::as_str).unwrap_or("");
+
+    if kind == "worktree" {
+        let cwd = match (text(&source, "cwd"), text(&source, "projectId")) {
+            (Some(cwd), _) => git::expand_tilde(&cwd),
+            (None, Some(id)) => match registry
+                .projects()
+                .into_iter()
+                .find(|p| p.project_id == id && p.archived_at.is_none())
+            {
+                Some(p) => p.root_path,
+                None => {
+                    return create_failure(request_id, &format!("Project not found: {id}"), None)
+                }
+            },
+            (None, None) => {
+                return create_failure(
+                    request_id,
+                    "cwd or projectId is required for a worktree-backed workspace",
+                    Some("source_required"),
+                )
+            }
+        };
+        let input = WorktreeInput {
+            request: worktree_request(&source, cwd),
+            project_id: text(&source, "projectId"),
+            title: text(message, "title"),
+            first_agent_context,
+        };
+        return match create_and_start(&input, registry, ctx, &conn).await {
+            Ok((descriptor, subscribed, _)) => {
+                let mut outcome = Outcome::reply(
+                    "workspace.create.response",
+                    create_response(request_id, descriptor.clone()),
+                );
+                if !subscribed {
+                    outcome.after.push(causal_update(&descriptor, running));
+                }
+                outcome
+            }
+            Err(error) => create_failure(request_id, error.message(), error.provision_code()),
+        };
+    }
+
+    // Directory and chat sources (`handleWorkspaceCreateLocal` / `...Chat`).
+    let created = if kind == "chat" {
+        provision::create_chat(registry, ctx, title)
+            .await
+            .map(|w| (w, false))
+    } else {
+        let cwd = git::expand_tilde(&text(&source, "path").unwrap_or_default());
+        if !Path::new(&cwd).is_dir() {
+            return create_failure(
+                request_id,
+                &format!("Directory not found: {cwd}"),
+                Some("directory_not_found"),
+            );
+        }
+        let project_id = text(&source, "projectId");
+        provision::create_for_directory(registry, ctx, &cwd, title, project_id.as_deref(), running)
+            .await
+    };
+    let (workspace, reused) = match created {
+        Ok(created) => created,
+        Err(error) => return create_failure(request_id, &error.message, error.code),
+    };
+    if !reused {
+        let expects = if running {
+            vec![workspace.workspace_id.clone()]
+        } else {
+            Vec::new()
+        };
+        registry.notify_node_created(&expects).await;
+    }
+    let auto_name = match (&first_agent_context, &conn.hub) {
+        (Some(context), Some(hub)) => {
+            super::auto_name::spawn_for_directory(
+                hub.clone(),
+                registry.clone(),
+                workspace.clone(),
+                context.clone(),
+            );
+            None
+        }
+        (Some(context), None) => Some(("directory", context)),
+        _ => None,
+    };
+    match describe(registry, &conn.id, &workspace, None, auto_name).await {
+        Some((descriptor, subscribed)) => {
+            let mut outcome = Outcome::reply(
+                "workspace.create.response",
+                create_response(request_id, descriptor.clone()),
+            );
+            if !subscribed || reused {
+                outcome.after.push(causal_update(&descriptor, running));
+            }
+            outcome
+        }
+        None => create_failure(request_id, "The workspace service is unavailable", None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_titles_and_legacy_context() {
+        assert_eq!(
+            prompt_title(Some(&json!({ "prompt": "\n  Fix   the\tbug \nmore" }))),
+            Some("Fix the bug".into())
+        );
+        assert_eq!(prompt_title(Some(&json!({ "prompt": "   " }))), None);
+        assert_eq!(prompt_title(None), None);
+        let long = "x".repeat(80);
+        assert_eq!(
+            prompt_title(Some(&json!({ "prompt": long })))
+                .unwrap()
+                .len(),
+            60
+        );
+        let legacy = legacy_first_agent_context(&json!({ "nameContext": "hi" })).unwrap();
+        assert_eq!(legacy, json!({ "attachments": [], "prompt": "hi" }));
+        assert!(legacy_first_agent_context(&json!({})).is_none());
+    }
+}
