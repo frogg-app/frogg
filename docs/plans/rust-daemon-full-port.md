@@ -118,10 +118,11 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   - **Landed:** `terminals.rs` keeps one terminal registry per daemon; terminals outlive
     connections and several clients can stream one. Create, subscribe, unsubscribe, input,
     kill, capture and rename are native for Rust-created terminals, and list and
-    `terminals_changed` merge Node's terminals with Rust's. Opt-in with
-    `FROGG_RS_NATIVE_TERMINALS=1` until `rust:terminals` parity passes: snapshots must be
-    `TerminalState` JSON, titles (OSC 0/2) and kill exits must reach clients, and the two
-    resize tests read Node's terminal manager directly. Node keeps the terminals
+    `terminals_changed` merge Node's terminals with Rust's. Snapshots are `TerminalState`
+    JSON, restore frames, titles, exits, input-mode replay, size ownership, overflow
+    catch-up and scrollback capture match the Node stack, and terminals of archived
+    workspaces are killed. Default on since `rust:terminals` parity passed;
+    `FROGG_RS_NATIVE_TERMINALS=0` hands terminals back to Node. Node keeps the terminals
     it creates (workspace scripts, provider sign-in) and every id it issued.
 - **Session channel (landed):** the front shares a per-daemon secret with the worker
   (`front-channel.ts`; supervised: generated, fixed upstream: `FROGG_RS_CHANNEL_SECRET`).

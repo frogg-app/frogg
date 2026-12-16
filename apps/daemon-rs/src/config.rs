@@ -57,11 +57,10 @@ impl Config {
                 .ok()
                 .filter(|v| !v.is_empty()),
             web_ui_dist: web_ui_dist.filter(|_| web_ui_enabled),
-            // Opt-in until the rust:terminals parity mode passes (snapshot frames are
-            // still ANSI bytes, not the TerminalState JSON clients decode).
+            // Default on; FROGG_RS_NATIVE_TERMINALS=0 hands terminals back to Node.
             native_terminals: std::env::var("FROGG_RS_NATIVE_TERMINALS")
-                .map(|v| v == "1" || v == "true")
-                .unwrap_or(false),
+                .map(|v| !matches!(v.trim(), "0" | "false" | "off" | "no"))
+                .unwrap_or(true),
             native_workspaces: std::env::var("FROGG_RS_NATIVE_WORKSPACES")
                 .map(|v| v == "1" || v == "true")
                 .unwrap_or(false),
