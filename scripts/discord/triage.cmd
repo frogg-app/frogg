@@ -1,8 +1,4 @@
 @echo off
-rem Agent-facing triage command on Windows: runs the frogg-discord plugin. See scripts\discord\triage.
-if defined FROGG_DISCORD_BIN (
-  "%FROGG_DISCORD_BIN%" triage %*
-) else (
-  frogg-discord triage %*
-)
+rem Agent-facing triage command on Windows: acts on your current Discord item. See scripts\discord\triage.
+node "%~dp0discord.mjs" triage %*
 exit /b %ERRORLEVEL%

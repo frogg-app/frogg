@@ -31,7 +31,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
   reply posts straight away.
 - `triage say -`: a one- or two-line interim note (the plan, a finding, a step that landed), posted as one progress card that edits in place and logs each step, on anything
   taking more than a few steps. The status react moves onto it.
-- `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] -`:
+- `triage done [--card done|progress|needs|error] [--plain] [--field "Branch=x"]... [--session "Label=<agentId>"]... [--title "<topic>"] [--image <path>]... -`:
   the final answer. Marked done and every status react in the thread cleared (the card is the outcome). It posts as a `done` card by
   default (`--card error` for a failure, `--plain` only for a one-line ack). Write just the text: the
   first line is the headline, `---` splits sections, ids go in `--field`s. The script does the styling.
@@ -42,7 +42,7 @@ another delivered message. Text goes on stdin (`-`) or as the last argument.
 - `triage hold [note]`: a to-do or agent holds it (in-progress); still close it with `done` or `say`.
 - `triage read`: the thread so far, when you take over a thread you have not seen.
 
-`frogg-discord` (no arguments for usage) keeps the low-level commands (`pull` as a
+`node scripts/discord/discord.mjs` (no arguments for usage) keeps the low-level commands (`pull` as a
 recovery view, `reply`, `react`, `mark`, `close <id>` to archive a thread on request).
 
 ## Reply formatting
@@ -74,7 +74,7 @@ Every reply is read on a phone between other things. Optimise for a glance.
   - Use `code` for identifiers, paths and commands.
   - Use `-#` subtext for asides and caveats.
   - No headings in plain messages.
-- **Show, don't describe.** Attach the screenshot or mockup rather than explaining it. Put a code block
+- **Show, don't describe.** Attach screenshots and mockups with `--image <path>` (up to 10, shown inline in the card; local image paths in card text are attached automatically) rather than explaining them or pasting paths. Put a code block
   only for the exact error line, at most 3 lines.
 - **Plain words.** No jargon the reader must decode, no recaps of their message, no hedging, no
   timelines. Link (`[text](<url>)`) instead of pasting URLs.
