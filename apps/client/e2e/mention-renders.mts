@@ -1,7 +1,7 @@
 // Renders the @agent mention and agent-reference UI of the Rust client against a throwaway dev
 // daemon (mock provider, scratch FROGG_HOME): the composer's mention list, a highlighted mention
 // in the input, agent chips in a sent message, the project right-click menu (Copy workspace ID)
-// and the session row menu (Copy session ID / Copy agent ID). Derived from smoke.mts (same
+// and the session row menu (Copy workspace ID / Copy session ID). Derived from smoke.mts (same
 // daemon/web helpers); never touches the user's daemons.
 //
 //   (cd apps/client/ui && trunk build)
@@ -332,6 +332,11 @@ async function newSession(page: Page, home: string, title: string, prompt: strin
     await page.locator(".dir-row").filter({ hasText: REPO_NAME }).first().click();
     await page.getByRole("button", { name: `Select ${REPO_NAME}` }).click();
     await page.locator(".fb").waitFor({ state: "detached", timeout: STEP_TIMEOUT });
+    // The first session runs in the project folder itself, so the project has a root workspace.
+    await page.getByText("Local", { exact: true }).first().click();
+  } else {
+    // The rest get worktrees: workspaces of their own.
+    await page.getByText("Worktree", { exact: true }).first().click();
   }
   await chip(page, "Agent", "Mock Load Test");
   await chip(page, "Model", "Ten second stream");
@@ -369,14 +374,13 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     await newSession(page, home, "Google Suite", "Sync the calendar.", false);
   });
   await step(page, "chips", async () => {
-    const docs = await agentId(page, "Docs pass");
-    const g = await agentId(page, "Google Suite");
+    const docs = await copied(page, "Docs pass", "Copy session ID");
+    const gw = await copied(page, "Google Suite", "Copy workspace ID");
     await newSession(
       page,
       home,
       "Fix login bug",
-      `Ask @${docs.slice(0, 8)} to update the guide, then hand the calendar to ${g.slice(0, 8)} ` +
-        `(frogg://h/srv_client_smoke/agent/${g}).`,
+      `Ask @${docs} to update the guide, then hand the calendar to the agent in ${gw}.`,
       false,
     );
     await page.locator(".tl-user .agent-chip").first().waitFor({ timeout: STEP_TIMEOUT });
@@ -417,14 +421,14 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
   });
 }
 
-/** An agent id, read through the row menu's Copy agent ID (clipboard). */
-async function agentId(page: Page, title: string): Promise<string> {
+/** A Frogg ID from a session row's menu (written to the clipboard). */
+async function copied(page: Page, title: string, item: string): Promise<string> {
   await (await sessionRow(page, title)).click({ button: "right" });
-  await page.getByText("Copy agent ID", { exact: true }).click();
+  await page.getByText(item, { exact: true }).click();
   await page.waitForTimeout(200);
   const id = await page.evaluate(() => navigator.clipboard.readText());
   await page.keyboard.press("Escape");
-  if (!/^[0-9a-f-]{20,}$/i.test(id)) throw new Error(`agent id for ${title}: ${id}`);
+  if (!/^[sw]_[0-9A-Z]{8}$/.test(id)) throw new Error(`${item} for ${title}: ${id}`);
   return id;
 }
 

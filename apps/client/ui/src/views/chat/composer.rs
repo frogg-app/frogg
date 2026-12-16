@@ -670,7 +670,7 @@ pub fn Composer(
         let Some((at, _)) = mention.get_untracked() else {
             return;
         };
-        let token = known.with_untracked(|all| mentions::mention_token(&k, all));
+        let token = mentions::mention_token(&k);
         let (next, pos) =
             text.with_untracked(|t| mentions::apply_mention(t, at, caret.get_untracked(), &token));
         let u = mentions::utf16_of_byte(&next, pos) as u32;
@@ -925,7 +925,7 @@ pub fn Composer(
                                         <Icon ico=Ico::Bot size=12.0 class="agent-chip-ico" />
                                         <span class="mention-title">{k.title.clone()}</span>
                                     </span>
-                                    <span class="slash-desc t-mono">{format!("{sid} · {}", k.id.chars().take(8).collect::<String>())}</span>
+                                    <span class="slash-desc t-mono">{sid}</span>
                                 </button>
                             }.into_any());
                         }

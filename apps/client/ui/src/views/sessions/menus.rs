@@ -321,6 +321,18 @@ pub fn SessionMenu(at: RwSignal<Option<At>>, agent: RwSignal<Option<String>>) ->
         if let Some(b) = s.branch() {
             out.push(Entry::item("Copy branch", move || copy(b.clone())).icon(Ico::Copy));
         }
+        // Frogg IDs only: the session's s_ and its workspace's w_.
+        if let Some(wid) = s.workspace_id() {
+            let wsid = crate::views::chat::mentions::workspace_short_id(&wid);
+            let w2 = wsid.clone();
+            out.push(
+                Entry::item(crate::i18n::t("proj.copy_workspace_id"), move || {
+                    copy(w2.clone())
+                })
+                .hint(wsid)
+                .icon(Ico::Copy),
+            );
+        }
         let sid = crate::views::chat::mentions::session_id(&id);
         let sid2 = sid.clone();
         out.push(
@@ -328,8 +340,6 @@ pub fn SessionMenu(at: RwSignal<Option<At>>, agent: RwSignal<Option<String>>) ->
                 .hint(sid)
                 .icon(Ico::Copy),
         );
-        let id3 = id.clone();
-        out.push(Entry::item("Copy agent ID", move || copy(id3.clone())).icon(Ico::Copy));
         out.push(Entry::Sep);
         let id4 = id.clone();
         out.push(

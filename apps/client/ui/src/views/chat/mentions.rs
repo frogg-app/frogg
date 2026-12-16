@@ -1,19 +1,23 @@
-//! Agent references in text: `@agent` mentions typed in the composer, and the agent ids,
-//! `s_…` session ids and `frogg://h/<server>/agent/<id>` links that show up in a conversation.
-//! Each one that resolves to a session on the active host renders as a chip that opens it
-//! (classic `apps/ui` `session-links/`); a link to another host opens through
-//! [`crate::shell::agent_link`]. Ambiguous short ids are never guessed.
+//! Agent references in text: `@s_…` mentions typed in the composer, and the Frogg `s_…`
+//! session IDs, `w_…` workspace IDs and `frogg://h/<server>/agent/<id>` links that show up in a
+//! conversation. Each one that resolves on the active host renders as a chip with the session's
+//! title that opens it (classic `apps/ui` `session-links/`); a link to another host opens
+//! through [`crate::shell::agent_link`]. Only Frogg IDs are ever shown or written; provider ids
+//! and raw agent ids are not matched.
 
 use leptos::prelude::*;
 
 use crate::components::{Ico, Icon};
 use crate::shell::agent_link;
+use crate::state::sessions::SessionExt;
 
-/// A session the text can name: its agent id and the title its row shows.
+/// A session the text can name: its agent id (internal, never shown), the title its row shows
+/// and its workspace id.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Known {
     pub id: String,
     pub title: String,
+    pub workspace: Option<String>,
 }
 
 /// What a reference opens.
@@ -103,49 +107,29 @@ fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
-/// The session a written id names: a full agent id, an `s_…` session id, or a 7–8 character
-/// hex prefix of an agent id (`mention`: an `@` token, which also takes any unique id prefix of
-/// four or more characters). None when nothing or more than one session fits.
-pub fn resolve<'a>(token: &str, known: &'a [Known], mention: bool) -> Option<&'a Known> {
-    let t = token.trim();
-    if t.is_empty() {
+/// The session a written Frogg ID names: an `s_…` session ID, or a `w_…` workspace ID (its
+/// newest session; `known` is newest first). Case-insensitive, Crockford look-alikes folded.
+pub fn resolve<'a>(token: &str, known: &'a [Known]) -> Option<&'a Known> {
+    let lower = token.trim().to_ascii_lowercase();
+    let (kind, rest) = lower.split_at_checked(2)?;
+    if rest.len() != 8 || !rest.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
-    let lower = t.to_ascii_lowercase();
-    if let Some(k) = known.iter().find(|k| k.id.to_ascii_lowercase() == lower) {
-        return Some(k);
+    let want = normalize_session(rest);
+    match kind {
+        "s_" => known.iter().find(|k| short_id(&k.id) == want),
+        "w_" => known
+            .iter()
+            .find(|k| k.workspace.as_deref().is_some_and(|w| short_id(w) == want)),
+        _ => None,
     }
-    if let Some(rest) = lower.strip_prefix("s_").filter(|r| r.len() == 8) {
-        let want = normalize_session(rest);
-        return unique(known.iter().filter(|k| short_id(&k.id) == want));
-    }
-    let hex_prefix = (7..=8).contains(&t.len()) && t.chars().all(|c| c.is_ascii_hexdigit());
-    if hex_prefix || (mention && t.len() >= 4 && t.len() < 36) {
-        return unique(
-            known
-                .iter()
-                .filter(|k| k.id.to_ascii_lowercase().starts_with(&lower)),
-        );
-    }
-    None
-}
-
-fn unique<'a>(mut it: impl Iterator<Item = &'a Known>) -> Option<&'a Known> {
-    let first = it.next()?;
-    it.next().is_none().then_some(first)
 }
 
 const LINK_PREFIXES: [&str; 3] = ["frogg://h/", "frogg-next://h/", "https://frogg.app/open/h/"];
 
 /// Cheap check so text with nothing that could be a reference never reads the session list.
 pub fn has_candidate(text: &str) -> bool {
-    text.contains('@')
-        || text.contains("frogg")
-        || text.contains("s_")
-        || text.contains("S_")
-        || text
-            .split(|c: char| !c.is_ascii_hexdigit())
-            .any(|w| w.len() >= 7)
+    text.contains("frogg") || ["s_", "S_", "w_", "W_"].iter().any(|p| text.contains(p))
 }
 
 /// Every reference in `text` that resolves, in order.
@@ -175,13 +159,13 @@ pub fn find_refs(text: &str, known: &[Known]) -> Vec<Ref> {
                 prev = text[..i].chars().last();
                 continue;
             }
-            let (mention, from) = if c == '@' { (true, i + 1) } else { (false, i) };
+            let from = if c == '@' { i + 1 } else { i };
             let word_len = text[from..]
                 .find(|ch: char| !is_word(ch))
                 .unwrap_or(text.len() - from);
             if word_len > 0 {
                 let word = &text[from..from + word_len];
-                if let Some(k) = resolve(word, known, mention) {
+                if let Some(k) = resolve(word, known) {
                     out.push(Ref {
                         start: i,
                         end: from + word_len,
@@ -253,8 +237,9 @@ pub fn active_mention(text: &str, caret: usize) -> Option<(usize, String)> {
     ok_before.then(|| (at, q.to_owned()))
 }
 
-/// Sessions matching an `@query`: titles containing it (word starts first), then id and
-/// session-id prefixes. Keeps the list's order otherwise; at most `limit`.
+/// Sessions matching an `@query`: titles starting with it, then titles with a word starting with
+/// it, then `s_…` prefixes, then titles containing it. Keeps the list's order otherwise; at most
+/// `limit`.
 pub fn match_agents(known: &[Known], q: &str, limit: usize) -> Vec<Known> {
     let q = q.to_lowercase();
     let mut scored: Vec<(u8, usize, &Known)> = known
@@ -272,9 +257,7 @@ pub fn match_agents(known: &[Known], q: &str, limit: usize) -> Vec<Known> {
                 .any(|w| w.starts_with(&q))
             {
                 1
-            } else if k.id.to_lowercase().starts_with(&q)
-                || session_id(&k.id).to_lowercase().starts_with(&q)
-            {
+            } else if session_id(&k.id).to_lowercase().starts_with(&q) {
                 2
             } else if title.contains(&q) {
                 3
@@ -292,22 +275,9 @@ pub fn match_agents(known: &[Known], q: &str, limit: usize) -> Vec<Known> {
         .collect()
 }
 
-/// The token a picked mention writes: an 8-character id prefix (unique among `known`, longer
-/// when it is not) — what the chip and the receiving agent both resolve.
-pub fn mention_token(k: &Known, known: &[Known]) -> String {
-    let id = k.id.to_ascii_lowercase();
-    let mut n = 8.min(id.len());
-    while n < id.len() {
-        let p = &id[..n];
-        let clash = known
-            .iter()
-            .any(|o| o.id != k.id && o.id.to_ascii_lowercase().starts_with(p));
-        if !clash {
-            break;
-        }
-        n += 1;
-    }
-    id[..n].to_owned()
+/// The token a picked mention writes: the session's `s_…` ID.
+pub fn mention_token(k: &Known) -> String {
+    session_id(&k.id)
 }
 
 /// Replaces the `@query` at `at..caret` with the picked mention and a space; returns the new
@@ -345,6 +315,7 @@ pub fn known_sessions() -> Vec<Known> {
         .filter(|s| s.agent.archived_at.is_none())
         .map(|s| Known {
             title: s.agent.title_or_untitled(),
+            workspace: s.workspace_id(),
             id: s.agent.id,
         })
         .collect()
@@ -368,7 +339,7 @@ pub fn open(target: &Target) {
 pub fn AgentChip(raw: String, target: Target) -> impl IntoView {
     let label = match &target {
         Target::Local(k) => k.title.clone(),
-        Target::Link(t) => t.agent_id.chars().take(8).collect(),
+        Target::Link(t) => session_id(&t.agent_id),
     };
     let title = format!("Open {label} ({raw})");
     view! {
@@ -442,95 +413,89 @@ pub fn highlight_view(text: &str, known: &[Known]) -> AnyView {
 mod tests {
     use super::*;
 
-    fn k(id: &str, title: &str) -> Known {
+    const G: &str = "cf989ce1-1111-4222-8333-444455556666";
+
+    fn k(id: &str, title: &str, ws: &str) -> Known {
         Known {
             id: id.into(),
             title: title.into(),
+            workspace: Some(ws.into()),
         }
     }
 
     fn sample() -> Vec<Known> {
         vec![
-            k("cf989ce1-1111-4222-8333-444455556666", "Google Suite"),
-            k("ab12cd34-0000-4000-8000-000000000000", "Fix login bug"),
-            k("ab12ff00-0000-4000-8000-000000000000", "Docs pass"),
+            k(G, "Google Suite", "wks_one"),
+            k(
+                "ab12cd34-0000-4000-8000-000000000000",
+                "Fix login bug",
+                "wks_two",
+            ),
+            k(
+                "ab12ff00-0000-4000-8000-000000000000",
+                "Docs pass",
+                "wks_two",
+            ),
         ]
     }
 
     #[test]
     fn session_ids_match_the_protocol() {
-        // First five bytes of the UUID, Crockford base32.
-        assert_eq!(
-            session_id("cf989ce1-1111-4222-8333-444455556666"),
-            "s_SYC9SR8H"
-        );
-        assert_eq!(
-            workspace_short_id("cf989ce1-1111-4222-8333-444455556666"),
-            "w_SYC9SR8H"
-        );
         // Values from `@frogg/protocol/session-id` (non-UUID ids are hashed).
+        assert_eq!(session_id(G), "s_SYC9SR8H");
+        assert_eq!(workspace_short_id(G), "w_SYC9SR8H");
         assert_eq!(session_id("x"), "s_W5HC91AF");
         assert_eq!(workspace_short_id("wks_one"), "w_KYGV0AA2");
         assert_eq!(session_id("x"), session_id(" x "));
     }
 
     #[test]
-    fn resolves_ids_and_refuses_ambiguity() {
+    fn resolves_only_frogg_ids() {
         let ks = sample();
-        assert_eq!(
-            resolve("cf989ce", &ks, false).unwrap().title,
-            "Google Suite"
-        );
-        assert_eq!(
-            resolve("s_syc9sr8h", &ks, false).unwrap().title,
-            "Google Suite"
-        );
-        assert_eq!(
-            resolve("s_SYC9SR8H", &ks, false).unwrap().title,
-            "Google Suite"
-        );
-        assert_eq!(resolve("ab12", &ks, true), None);
-        assert_eq!(resolve("ab12c", &ks, true).unwrap().title, "Fix login bug");
-        assert_eq!(resolve("ab12c", &ks, false), None);
-        assert_eq!(
-            resolve("CF989CE1-1111-4222-8333-444455556666", &ks, false)
-                .unwrap()
-                .title,
-            "Google Suite"
-        );
-        assert_eq!(resolve("deadbee", &ks, false), None);
+        assert_eq!(resolve("s_syc9sr8h", &ks).unwrap().title, "Google Suite");
+        assert_eq!(resolve("S_SYC9SR8H", &ks).unwrap().title, "Google Suite");
+        assert_eq!(resolve("w_KYGV0AA2", &ks).unwrap().title, "Google Suite");
+        // A workspace names its newest session (the list is newest first).
+        let w2 = workspace_short_id("wks_two");
+        assert_eq!(resolve(&w2, &ks).unwrap().title, "Fix login bug");
+        // Raw agent ids and prefixes are not Frogg IDs.
+        assert_eq!(resolve("cf989ce1", &ks), None);
+        assert_eq!(resolve(G, &ks), None);
+        assert_eq!(resolve("s_SYC9SR8", &ks), None);
     }
 
     #[test]
     fn finds_mentions_ids_and_links() {
         let ks = sample();
-        let t =
-            "ask @cf989ce1 and ab12cd34, see frogg://h/srv/agent/zzz. Not xcf989ce1 or @nobody.";
-        let r = find_refs(t, &ks);
+        let w2 = workspace_short_id("wks_two");
+        let t = format!(
+            "ask @s_SYC9SR8H and {w2}, see frogg://h/srv/agent/zzz. Not cf989ce1, xs_SYC9SR8H or @nobody."
+        );
+        let r = find_refs(&t, &ks);
         assert_eq!(r.len(), 3, "{r:?}");
-        assert_eq!(&t[r[0].start..r[0].end], "@cf989ce1");
-        assert_eq!(&t[r[1].start..r[1].end], "ab12cd34");
+        assert_eq!(&t[r[0].start..r[0].end], "@s_SYC9SR8H");
+        assert_eq!(&t[r[1].start..r[1].end], w2);
         assert_eq!(&t[r[2].start..r[2].end], "frogg://h/srv/agent/zzz");
         assert!(matches!(&r[2].target, Target::Link(l) if l.agent_id == "zzz"));
-        let local = "frogg://h/srv/agent/cf989ce1-1111-4222-8333-444455556666";
+        let local = format!("frogg://h/srv/agent/{G}");
         assert!(
-            matches!(&find_refs(local, &ks)[0].target, Target::Local(k) if k.title == "Google Suite")
+            matches!(&find_refs(&local, &ks)[0].target, Target::Local(k) if k.title == "Google Suite")
         );
     }
 
     #[test]
     fn email_and_paths_are_not_mentions() {
         let ks = sample();
-        assert!(find_refs("mail me@cf989ce1 or /tmp/cf989ce1", &ks).is_empty());
+        assert!(find_refs("mail me@s_SYC9SR8H or /tmp/s_SYC9SR8H", &ks).is_empty());
     }
 
     #[test]
     fn segments_cover_the_text() {
         let ks = sample();
-        let s = segments("hi @cf989ce1!", &ks);
+        let s = segments("hi @s_SYC9SR8H!", &ks);
         assert_eq!(s.len(), 3);
         assert_eq!(s[0], Seg::Text("hi ".into()));
-        assert!(matches!(&s[1], Seg::Ref { raw, .. } if raw == "@cf989ce1"));
+        assert!(matches!(&s[1], Seg::Ref { raw, .. } if raw == "@s_SYC9SR8H"));
         assert_eq!(s[2], Seg::Text("!".into()));
     }
 
@@ -544,27 +509,23 @@ mod tests {
     }
 
     #[test]
-    fn matches_rank_titles_then_ids() {
+    fn matches_titles_and_session_ids_only() {
         let ks = sample();
-        let m = match_agents(&ks, "do", 8);
-        assert_eq!(m[0].title, "Docs pass");
-        let m = match_agents(&ks, "ab12", 8);
-        assert_eq!(m.len(), 2);
-        let m = match_agents(&ks, "bug", 8);
-        assert_eq!(m[0].title, "Fix login bug");
+        assert_eq!(match_agents(&ks, "do", 8)[0].title, "Docs pass");
+        assert_eq!(match_agents(&ks, "bug", 8)[0].title, "Fix login bug");
         assert_eq!(match_agents(&ks, "", 2).len(), 2);
         assert_eq!(match_agents(&ks, "s_syc9", 8)[0].title, "Google Suite");
+        // Raw agent id prefixes do not match.
+        assert!(match_agents(&ks, "ab12", 8).is_empty());
     }
 
     #[test]
-    fn picking_writes_a_unique_token() {
+    fn picking_writes_the_session_id() {
         let ks = sample();
-        assert_eq!(mention_token(&ks[0], &ks), "cf989ce1");
-        let tight = vec![k("ab12cd34aa", "a"), k("ab12cd34bb", "b")];
-        assert_eq!(mention_token(&tight[0], &tight), "ab12cd34a");
+        assert_eq!(mention_token(&ks[0]), "s_SYC9SR8H");
         assert_eq!(
-            apply_mention("hey @goo", 4, 8, "cf989ce1"),
-            ("hey @cf989ce1 ".into(), 14)
+            apply_mention("hey @goo", 4, 8, "s_SYC9SR8H"),
+            ("hey @s_SYC9SR8H ".into(), 16)
         );
         assert_eq!(apply_mention("@g there", 0, 2, "x"), ("@x there".into(), 3));
     }

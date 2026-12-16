@@ -71,6 +71,8 @@ pub struct Workspace {
     pub kind: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: Option<String>,
 }
 
 /// A workspace checkout's uncommitted change size.
@@ -619,29 +621,28 @@ pub fn sessionless<'a>(
 }
 
 /// The active host's project with this id (reactive).
-/// The workspaces a project row's "Copy workspace ID" names: its main checkout (the project
-/// root) when it has one, else each of its workspaces (worktrees), at most `limit`.
-pub fn row_workspaces<'a>(
+/// The workspace a project row stands for: the one whose working directory is the project
+/// root (its main checkout). Worktrees are workspaces of their own; their sessions' rows carry
+/// their IDs. None when the project has no root checkout workspace.
+pub fn root_workspace<'a>(
     p: &Project,
     ws: impl IntoIterator<Item = &'a Workspace>,
-    limit: usize,
-) -> Vec<Workspace> {
-    let mut mine: Vec<&Workspace> = ws
-        .into_iter()
-        .filter(|w| w.project_id.as_deref() == Some(p.project_id.as_str()))
-        .collect();
-    mine.sort_by(|a, b| a.id.cmp(&b.id));
+) -> Option<Workspace> {
     let root = p.project_root_path.trim_end_matches(['/', '\\']);
-    let main = mine.iter().find(|w| {
-        w.directory
-            .as_deref()
-            .is_some_and(|d| d.trim_end_matches(['/', '\\']) == root)
-            || matches!(w.kind.as_deref(), Some("local_checkout" | "directory"))
-    });
-    match main {
-        Some(w) => vec![(*w).clone()],
-        None => mine.into_iter().take(limit).cloned().collect(),
-    }
+    // The daemon can hold several workspaces on one directory (sessions started there); the
+    // project's own is the first created, so every surface names the same one.
+    ws.into_iter()
+        .filter(|w| w.project_id.as_deref() == Some(p.project_id.as_str()))
+        .filter(|w| {
+            w.directory
+                .as_deref()
+                .is_some_and(|d| d.trim_end_matches(['/', '\\']) == root)
+        })
+        .min_by(|a, b| {
+            let key = |w: &Workspace| (w.created_at.is_none(), w.created_at.clone(), w.id.clone());
+            key(a).cmp(&key(b))
+        })
+        .cloned()
 }
 
 pub fn project(id: &str) -> Option<Project> {
@@ -1189,19 +1190,22 @@ mod row_workspace_tests {
     }
 
     #[test]
-    fn root_checkout_wins_else_each_worktree() {
+    fn project_row_is_its_root_checkout_only() {
         let a = ws("wks_b", "/r/repo", "local_checkout");
         let b = ws("wks_a", "/w/x", "worktree");
         let other: Workspace =
             serde_json::from_value(serde_json::json!({"id": "z", "projectId": "p2"})).unwrap();
-        let ids = |v: Vec<Workspace>| v.into_iter().map(|w| w.id).collect::<Vec<_>>();
-        assert_eq!(ids(row_workspaces(&proj(), [&a, &b, &other], 5)), ["wks_b"]);
-        let c = ws("wks_c", "/w/y", "worktree");
         assert_eq!(
-            ids(row_workspaces(&proj(), [&c, &b, &other], 5)),
-            ["wks_a", "wks_c"]
+            root_workspace(&proj(), [&b, &a, &other]).unwrap().id,
+            "wks_b"
         );
-        assert_eq!(ids(row_workspaces(&proj(), [&c, &b], 1)), ["wks_a"]);
+        assert_eq!(root_workspace(&proj(), [&b, &other]), None);
+        // Several on the root: the first created.
+        let mut old = ws("wks_z", "/r/repo", "local_checkout");
+        old.created_at = Some("2026-01-01T00:00:00Z".into());
+        let mut new = ws("wks_a2", "/r/repo", "local_checkout");
+        new.created_at = Some("2026-02-01T00:00:00Z".into());
+        assert_eq!(root_workspace(&proj(), [&new, &old]).unwrap().id, "wks_z");
     }
 }
 
