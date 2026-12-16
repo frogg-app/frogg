@@ -19,8 +19,8 @@
 //! - Non-GitHub RPCs outside the `supports` lists in `gitlab.rs` / `gitea.rs`.
 
 mod ci;
-mod gitea;
-mod gitlab;
+pub(super) mod gitea;
+pub(super) mod gitlab;
 mod jenkins;
 mod pr;
 pub mod resolve;

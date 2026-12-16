@@ -2806,3 +2806,46 @@ mod tests {
         assert_eq!(map_ci_status(Some("Warning")), "failure");
     }
 }
+
+/// `getPullRequestCheckoutTarget` with `resolveForkCheckoutFacts`
+/// (`PullRequestCheckoutTarget`'s JSON shape).
+pub async fn checkout_target(cwd: &str, number: u64) -> Result<Value, String> {
+    let tea = tea_bin();
+    let n = number.to_string();
+    let view = tea_json(&tea, cwd, &["pr", &n, "-o", "json"], check_view)
+        .await
+        .map_err(|e| e.to_string())?;
+    let index = view["index"].clone();
+    let url = s(&view, "url").unwrap_or("").to_string();
+    let head = strip_head_owner(s(&view, "head")).to_string();
+    let mut refs =
+        vec![json!({ "remoteName": "origin", "remoteRef": format!("refs/pull/{index}/head") })];
+    if !head.is_empty() {
+        refs.push(json!({ "remoteName": "origin", "remoteRef": format!("refs/heads/{head}") }));
+    }
+    let mut target = json!({
+        "number": index, "baseRefName": s(&view, "base").unwrap_or(""), "headRefName": head,
+        "checkoutRefs": refs, "headOwnerLogin": null, "headRepositorySshUrl": null,
+        "headRepositoryUrl": null, "isCrossRepository": false,
+    });
+    if let Some(path) = project_path(&url) {
+        let (owner, name) = path.split_once('/').unwrap_or((&path, ""));
+        let api = format!(
+            "repos/{}/{}/pulls/{index}",
+            super::jenkins::encode_uri_component(owner),
+            super::jenkins::encode_uri_component(name)
+        );
+        let pr = tea_json(&tea, cwd, &["api", &api], |_| Ok(()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let (head_repo, base_repo) = (&pr["head"]["repo"], &pr["base"]["repo"]);
+        let (hid, bid) = (&head_repo["id"], &base_repo["id"]);
+        if !hid.is_null() && !bid.is_null() && hid != bid {
+            target["isCrossRepository"] = json!(true);
+            target["headOwnerLogin"] = head_repo["owner"]["login"].clone();
+            target["headRepositorySshUrl"] = head_repo["ssh_url"].clone();
+            target["headRepositoryUrl"] = head_repo["html_url"].clone();
+        }
+    }
+    Ok(target)
+}

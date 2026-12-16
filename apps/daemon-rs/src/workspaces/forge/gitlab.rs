@@ -2180,3 +2180,25 @@ mod tests {
         );
     }
 }
+
+/// `getPullRequestCheckoutTarget` (`PullRequestCheckoutTarget`'s JSON shape).
+pub async fn checkout_target(cwd: &str, number: u64) -> Result<Value, String> {
+    let mr = view_mr(&glab_bin(), cwd, number)
+        .await
+        .map_err(|e| e.to_string())?;
+    let iid = mr["iid"].clone();
+    let source = s(&mr, "source_branch").unwrap_or("").to_string();
+    let (src, dst) = (&mr["source_project_id"], &mr["target_project_id"]);
+    let cross = !src.is_null() && !dst.is_null() && src != dst;
+    Ok(json!({
+        "number": iid,
+        "baseRefName": s(&mr, "target_branch").unwrap_or(""),
+        "headRefName": source,
+        "checkoutRefs": [
+            { "remoteName": "origin", "remoteRef": format!("refs/merge-requests/{iid}/head") },
+            { "remoteName": "origin", "remoteRef": format!("refs/heads/{source}") },
+        ],
+        "headOwnerLogin": null, "headRepositorySshUrl": null, "headRepositoryUrl": null,
+        "isCrossRepository": cross,
+    }))
+}

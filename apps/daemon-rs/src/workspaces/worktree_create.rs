@@ -4,7 +4,8 @@
 //! metadata writers of `utils/worktree-metadata.ts`.
 //!
 //! Change-request checkouts are native for GitHub (`gh api graphql`, like
-//! `getPullRequestCheckoutTarget`); other forges are not claimed (see `claimable`).
+//! `getPullRequestCheckoutTarget`), GitLab (`glab mr view`) and Gitea/Forgejo/Codeberg
+//! (`tea`); a remote no forge resolves for is not claimed (see `claimable`).
 
 use std::path::{Path, PathBuf};
 
@@ -99,7 +100,7 @@ pub struct Created {
 }
 
 /// Whether the request's forge side is native: a change-request checkout needs
-/// a GitHub (or unresolved, which TS treats as GitHub) remote.
+/// a remote of a known forge (or none, which TS treats as GitHub).
 pub fn claimable(message: &Value, cwd: Option<&str>) -> bool {
     let source = message.get("checkoutSource");
     let wants_cr = source.is_some_and(|s| !s.is_null())
@@ -107,19 +108,10 @@ pub fn claimable(message: &Value, cwd: Option<&str>) -> bool {
     if !wants_cr {
         return true;
     }
-    if let Some(f) = source.and_then(|s| s.get("forge")).and_then(Value::as_str) {
-        if f != "github" {
-            return false;
-        }
-    }
     let Some(cwd) = cwd else { return false };
     match forge::origin_url_sync(Path::new(&git::expand_tilde(cwd))) {
         None => true,
-        Some(url) => match resolve::resolve_url(&url) {
-            resolve::Resolution::Known(r) => r.forge == resolve::ForgeId::GitHub,
-            resolve::Resolution::NoRemote => true,
-            resolve::Resolution::Unknown => false,
-        },
+        Some(url) => !matches!(resolve::resolve_url(&url), resolve::Resolution::Unknown),
     }
 }
 
@@ -232,12 +224,20 @@ pub async fn resolve_intent(req: &Request, repo_root: &str, slug: Option<&str>) 
         });
     }
     if let Some((number, forge)) = change_request(req) {
-        if let Some(forge) = forge.filter(|f| f != "github") {
+        let workspace_forge = match resolve::resolve_sync(Path::new(repo_root)) {
+            resolve::Resolution::Known(r) => r.forge,
+            _ => resolve::ForgeId::GitHub,
+        };
+        if let Some(forge) = forge.filter(|f| f != workspace_forge.id()) {
             return Err(WireError::unknown(format!(
-                "Checkout source is for {forge}, but this workspace resolved to github"
+                "Checkout source is for {forge}, but this workspace resolved to {}",
+                workspace_forge.id()
             )));
         }
-        return github_pr_intent(req, repo_root, number, ref_name).await;
+        if workspace_forge == resolve::ForgeId::GitHub {
+            return github_pr_intent(req, repo_root, number, ref_name).await;
+        }
+        return forge_cr_intent(req, repo_root, workspace_forge, number, ref_name).await;
     }
     if req.action.as_deref() == Some("checkout") {
         return match ref_name {
@@ -384,6 +384,76 @@ async fn github_pr_intent(
             ("upstream".into(), format!("refs/pull/{number}/head")),
         ],
         local_branch_name: (local != head_ref).then_some(local),
+        head_ref,
+        push_remote_url,
+        track_origin_head: !cross,
+    })
+}
+
+/// `resolvePrCheckoutIntent` for GitLab and the Gitea family, from their
+/// `getPullRequestCheckoutTarget`.
+async fn forge_cr_intent(
+    req: &Request,
+    repo_root: &str,
+    forge_id: resolve::ForgeId,
+    number: u64,
+    ref_name: Option<&str>,
+) -> Result<Source> {
+    let target = match forge_id {
+        resolve::ForgeId::GitLab => forge::gitlab::checkout_target(repo_root, number).await,
+        _ => forge::gitea::checkout_target(repo_root, number).await,
+    }
+    .map_err(WireError::unknown)?;
+    let text = |k: &str| target[k].as_str().unwrap_or("").trim().to_string();
+    let head_ref = match ref_name {
+        Some(r) => r.to_string(),
+        None if !text("headRefName").is_empty() => text("headRefName"),
+        None => {
+            return Err(WireError::unknown(
+                "Pull request head branch is unavailable",
+            ))
+        }
+    };
+    let cross = target["isCrossRepository"] == true;
+    let mut checkout_refs: Vec<(String, String)> = target["checkoutRefs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some((
+                r["remoteName"].as_str()?.to_string(),
+                r["remoteRef"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    if checkout_refs.is_empty() {
+        if cross {
+            return Err(WireError::unknown(format!(
+                "Checkout from change request is not supported for {} yet",
+                forge_id.id()
+            )));
+        }
+        checkout_refs.push(("origin".into(), format!("refs/heads/{head_ref}")));
+    }
+    let base_ref_name = match text("baseRefName") {
+        b if !b.is_empty() => b,
+        _ => default_branch(repo_root, req).await?,
+    };
+    let owner = text("headOwnerLogin");
+    let push_remote_url = if cross {
+        Some(text("headRepositorySshUrl"))
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(text("headRepositoryUrl")).filter(|s| !s.is_empty()))
+    } else {
+        None
+    };
+    Ok(Source::ChangeRequest {
+        forge: forge_id.id().into(),
+        number,
+        head_owner: (cross && !owner.is_empty()).then_some(owner),
+        base_ref_name,
+        checkout_refs,
+        local_branch_name: None,
         head_ref,
         push_remote_url,
         track_origin_head: !cross,
@@ -932,6 +1002,31 @@ pub async fn rollback(repo_root: &str, worktree_path: &str) {
 mod tests {
     use super::super::testutil::*;
     use super::*;
+
+    #[test]
+    fn change_request_checkout_is_claimed_for_known_forges() {
+        let repo = temp_repo();
+        let cwd = repo.to_string_lossy().to_string();
+        let msg = json!({ "checkoutSource": { "kind": "change_request", "number": 3 } });
+        let origin = |url: &str| {
+            let _ = std::process::Command::new("git")
+                .args(["remote", "remove", "origin"])
+                .current_dir(&repo)
+                .output();
+            std::process::Command::new("git")
+                .args(["remote", "add", "origin", url])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+        };
+        origin("https://gitlab.com/acme/widgets.git");
+        assert!(claimable(&msg, Some(&cwd)));
+        origin("https://codeberg.org/acme/widgets.git");
+        assert!(claimable(&msg, Some(&cwd)));
+        origin("https://github.com/acme/widgets.git");
+        assert!(claimable(&msg, Some(&cwd)));
+        assert!(claimable(&json!({}), None));
+    }
 
     #[test]
     fn slugify_matches_ts() {
