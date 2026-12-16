@@ -45,6 +45,7 @@ mod suggestions;
 mod supervisor;
 mod term_state;
 mod terminals;
+mod voice;
 mod web_ui;
 #[cfg(windows)]
 mod winproc;
@@ -1302,6 +1303,26 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         workspaces::Session::new(push_tx)
     });
     let workspace_native = workspace_tx.zip(workspace_session.as_ref());
+    // Native dictation (FROGG_RS_NATIVE_VOICE): remote STT streams run here.
+    let mut dictation = match (&state.live, &native_tx) {
+        (Some(live), Some(tx)) if voice::conn::enabled() => {
+            let (emit_tx, mut emit_rx) = mpsc::channel::<serde_json::Value>(64);
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                while let Some(message) = emit_rx.recv().await {
+                    let frame = voice::conn::envelope(message).to_string();
+                    if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Some(voice::conn::ConnDictation::new(
+                voice::conn::watch_config(live),
+                emit_tx,
+            ))
+        }
+        _ => None,
+    };
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
     // This connection's id on the session channel (`FRONT_CONN_HEADER`).
     let conn_id = uuid::Uuid::new_v4().to_string();
@@ -1486,7 +1507,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         keep
                     }
@@ -1549,6 +1570,7 @@ async fn handle_text(
         &Arc<agents::Hub>,
         &agents::ConnRef,
     )>,
+    dictation: Option<&mut voice::conn::ConnDictation>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -1581,6 +1603,15 @@ async fn handle_text(
                         Some(reply) => socket.send(Message::Text(reply.to_string())).await.is_ok(),
                         None => true,
                     };
+                }
+            }
+            if let (Some(dictation), Some(raw)) = (dictation, peeked.message) {
+                if voice::conn::ConnDictation::may_claim(raw.get()) {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if dictation.claim(&message) {
+                            return true;
+                        }
+                    }
                 }
             }
             // Ported workspace RPCs run as tasks so git never stalls this connection.

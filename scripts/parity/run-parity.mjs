@@ -88,13 +88,15 @@ export const CONFORMANCE_SUITES = [
 ];
 
 /** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */
-export const NATIVE_FLAGS = ["terminals", "workspaces", "agents", "relay", "mcp", "push"];
+export const NATIVE_FLAGS = ["terminals", "workspaces", "agents", "relay", "mcp", "push", "voice"];
 
 /**
  * Extra wire suites for a native flag. Every mode in the run gets them so `node` stays the
  * reference. (worktree-core.posix is an in-process unit test; it rides along as a Node check.)
  */
 export const FLAG_SUITES = {
+  // Remote (OpenAI-compatible) dictation against a local fake; never a real provider.
+  voice: ["src/server/daemon-e2e/dictation-openai.e2e.test.ts"],
   agents: [
     "src/server/daemon-e2e/agent-operations.e2e.test.ts",
     "src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts",

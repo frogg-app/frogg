@@ -182,6 +182,7 @@ import { buildRelayConnectorUrl, createRelayRuntime, type RelayRuntime } from ".
 import { startRelayTransport, type RelayHttpRequestFrame } from "./relay-transport.js";
 import { createNativeRelayDesire } from "./native-relay-desire.js";
 import { createNativePushOutbox } from "./push/native-push-outbox.js";
+import { OpenAISTT } from "./speech/providers/openai/stt.js";
 import { ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
 import { createConnectorMcpServer } from "./connector/connector-mcp-server.js";
 import type { PushNotificationSender } from "./push/index.js";
@@ -1342,6 +1343,22 @@ export async function createFroggDaemon(
       if (typeof token === "string") wsServer?.revokePushToken(token);
     }
     res.json({ ok: true });
+  });
+
+  // Native dictation (FROGG_RS_NATIVE_VOICE): the remote STT the front may call itself. Local
+  // (sherpa) models stay in Node, so anything but OpenAI reads as unavailable to the front.
+  app.get(`${FRONT_QUERY_PREFIX}dictation`, (req, res) => {
+    if (!isFrontQuery(authConfig, req) || process.env.FROGG_RS_NATIVE_VOICE !== "1") {
+      res.status(404).end();
+      return;
+    }
+    const stt = speechService.resolveDictationStt();
+    res.json({
+      provider: stt?.id ?? null,
+      openai: stt instanceof OpenAISTT ? stt.getConfig() : null,
+      language: speechService.resolveDictationSttLanguage(),
+      finalTimeoutMs: config.dictationFinalTimeoutMs ?? null,
+    });
   });
 
   // Connector HTTP the relay tunnels over the control socket, when the front owns the relay

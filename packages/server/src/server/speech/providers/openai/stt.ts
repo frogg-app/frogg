@@ -51,6 +51,11 @@ export class OpenAISTT implements SpeechToTextProvider {
   private readonly logger: pino.Logger;
   public readonly id = "openai" as const;
 
+  /** The HTTP settings, for the Rust front's native dictation (FROGG_RS_NATIVE_VOICE). */
+  public getConfig(): STTConfig {
+    return this.config;
+  }
+
   constructor(
     sttConfig: STTConfig,
     parentLogger: pino.Logger,
