@@ -1253,6 +1253,17 @@ body.has-title-bar .root {
   inset: 0;
   z-index: 1;
 }
+/* Mid back-swipe the list shows under the sliding detail. */
+.root.phone {
+  position: relative;
+}
+.root.phone > .phone-peek {
+  position: absolute;
+  inset: 0;
+}
+.root.phone > .swipe-back {
+  z-index: 1;
+}
 
 /* ---- Pair confirm (ui-next hosts/PairConfirm) ---- */
 .pair-confirm {

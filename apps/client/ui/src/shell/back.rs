@@ -264,7 +264,17 @@ pub fn swipe_commits(dx: f64, ms: f64, width: f64) -> bool {
 /// scrollers and selections) and pops on release, like iOS back.
 /// Release runs the same step as Android back.
 #[component]
-pub fn SwipeBack(children: Children) -> impl IntoView {
+pub fn SwipeBack(
+    children: Children,
+    /// Set while a swipe is under way, so the screen underneath can show through.
+    #[prop(optional)]
+    peek: Option<RwSignal<bool>>,
+) -> impl IntoView {
+    let set_peek = move |v: bool| {
+        if let Some(p) = peek {
+            let _ = p.try_set(v);
+        }
+    };
     let app = crate::state::get();
     // (start x, start y, start time) of an edge touch; `x` the live offset; `on` once it is a
     // horizontal swipe; `settling` while it animates out or back.
@@ -304,7 +314,10 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
         let (dx, dy) = (t.client_x() as f64 - sx, t.client_y() as f64 - sy);
         if !on.get_value() {
             match classify(dx, dy) {
-                Some(true) => on.set_value(true),
+                Some(true) => {
+                    on.set_value(true);
+                    set_peek(true);
+                }
                 Some(false) => {
                     start.set_value(None);
                     return;
@@ -336,6 +349,7 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
                     go_back(app);
                     let _ = x.try_set(0.0);
                     let _ = settling.try_set(false);
+                    set_peek(false);
                 },
                 std::time::Duration::from_millis(ms),
             );
@@ -344,6 +358,7 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
             set_timeout(
                 move || {
                     let _ = settling.try_set(false);
+                    set_peek(false);
                 },
                 std::time::Duration::from_millis(ms),
             );
