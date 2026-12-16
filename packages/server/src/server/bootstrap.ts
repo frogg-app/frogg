@@ -889,6 +889,35 @@ function resolveInitialCleanCut(config: FroggDaemonConfig): MutableCleanCutConfi
   );
 }
 
+/**
+ * Node reconciles on its own, unless the Rust front owns the registry
+ * (`FROGG_RS_NATIVE_WORKSPACES`): then the front reconciles and writes, and Node only forwards
+ * the project updates its reloads publish and drops the runtime of workspaces it archived.
+ */
+async function startWorkspaceReconciliation(input: {
+  reconciliation: WorkspaceReconciliationService;
+  frontOwnsRegistry: boolean;
+  workspaceRegistry: {
+    subscribeToMutations?: (
+      listener: (mutation: { kind: string; workspaceId: string }) => void,
+    ) => () => void;
+  } | null;
+  teardownArchivedWorkspaceRuntime: (workspaceId: string) => void;
+  logger: Logger;
+}): Promise<void> {
+  if (input.frontOwnsRegistry) {
+    input.reconciliation.startObserving();
+    input.workspaceRegistry?.subscribeToMutations?.((mutation) => {
+      if (mutation.kind === "archive") input.teardownArchivedWorkspaceRuntime(mutation.workspaceId);
+    });
+    return;
+  }
+  await input.reconciliation.start();
+  void input.reconciliation.reconcileNow().catch((error) => {
+    input.logger.warn({ err: error }, "Initial workspace reconciliation failed");
+  });
+}
+
 export async function createFroggDaemon(
   config: FroggDaemonConfig,
   rootLogger: Logger,
@@ -2060,20 +2089,13 @@ export async function createFroggDaemon(
       });
     },
   });
-  if (registryOutbox) {
-    // The front reconciles (startup, periodic, project roots) and writes the registry; Node
-    // only forwards the project updates its reloads publish and drops the runtime of any
-    // workspace the front archived.
-    workspaceReconciliation.startObserving();
-    workspaceRegistry.subscribeToMutations?.((mutation) => {
-      if (mutation.kind === "archive") teardownArchivedWorkspaceRuntime(mutation.workspaceId);
-    });
-  } else {
-    await workspaceReconciliation.start();
-    void workspaceReconciliation.reconcileNow().catch((error) => {
-      logger.warn({ err: error }, "Initial workspace reconciliation failed");
-    });
-  }
+  await startWorkspaceReconciliation({
+    reconciliation: workspaceReconciliation,
+    frontOwnsRegistry: registryOutbox !== null,
+    workspaceRegistry,
+    teardownArchivedWorkspaceRuntime,
+    logger,
+  });
   const checkoutDiffManager = new CheckoutDiffManager({
     logger,
     froggHome: config.froggHome,
