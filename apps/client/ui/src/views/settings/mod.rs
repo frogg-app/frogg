@@ -254,50 +254,57 @@ const fn sec(id: &'static str, label: &'static str, pages: &'static [&'static st
 }
 
 pub const SECTIONS: &[Section] = &[
+    sec("appearance", "Appearance", &["appearance"]),
+    sec("chat", "Chat", &["chat"]),
+    sec("files", "Files & terminal", &["files", "terminals"]),
+    sec("keyboard", "Keyboard", &["keys"]),
+    sec("notifications", "Notifications", &["notify"]),
+    sec("voice", "Voice & Companion", &["voice"]),
+    sec("models", "Providers & accounts", &["providers", "accounts"]),
+    sec("usage", "Usage & context", &["usage", "context"]),
+    sec("rules", "Permissions & tools", &["modes", "tools"]),
     sec(
-        "general",
-        "General",
-        &["appearance", "chat", "files", "keys", "notify", "voice"],
+        "sessions",
+        "Sessions & automation",
+        &["automation", "labels"],
+    ),
+    sec("host", "Host", &["overview", "resources"]),
+    sec(
+        "access",
+        "Devices & security",
+        &["devices", "security", "connector"],
     ),
     sec(
-        "models",
-        "Models & accounts",
-        &["providers", "accounts", "usage"],
+        "workspaces",
+        "Worktrees & scripts",
+        &["worktrees", "branches", "scripts"],
     ),
-    sec("rules", "Agent rules", &["modes", "context", "tools"]),
-    sec(
-        "host",
-        "Host & security",
-        &["overview", "devices", "security", "connector"],
-    ),
-    sec(
-        "automation",
-        "Automation",
-        &["automation", "labels", "terminals"],
-    ),
-    sec(
-        "project",
-        "Project",
-        &["worktrees", "branches", "scripts", "ci", "metadata"],
-    ),
+    sec("project", "CI & generated text", &["ci", "metadata"]),
     sec("plugins", "Plugins", &["plugins"]),
     sec(
-        "system",
-        "System",
-        &[
-            "resources",
-            "daemon",
-            "updates",
-            "desktop",
-            "privacy",
-            "developer",
-            "design",
-        ],
+        "updates",
+        "Software updates",
+        &["updates", "daemon", "developer"],
     ),
+    sec("desktop", "Desktop app", &["desktop"]),
+    sec("privacy", "Privacy", &["privacy"]),
+];
+
+/// Nav group labels, shown above the section with that id (Apple-style clusters).
+pub const NAV_GROUPS: &[(&str, &str)] = &[
+    ("appearance", "This device"),
+    ("models", "Agents"),
+    ("host", "Host"),
+    ("workspaces", "Project"),
+    ("plugins", "App"),
 ];
 
 /// Below the divider. Getting started stays stacked here so its prefs remain searchable.
-pub const ABOUT: Section = sec("about-frogg", "About Frogg", &["about", "onboarding"]);
+pub const ABOUT: Section = sec(
+    "about-frogg",
+    "About Frogg",
+    &["about", "onboarding", "design"],
+);
 
 fn all_sections() -> impl Iterator<Item = &'static Section> {
     SECTIONS.iter().chain(std::iter::once(&ABOUT))
@@ -429,7 +436,12 @@ pub fn SettingsNav() -> impl IntoView {
                 {SECTIONS
                     .iter()
                     .filter(|s| !section_pages(s).is_empty())
-                    .map(|s| item(s, ""))
+                    .map(|s| {
+                        let head = NAV_GROUPS.iter().find(|g| g.0 == s.id).map(|g| {
+                            view! { <div class="set-nav-group t-label">{g.1}</div> }
+                        });
+                        view! { {head} {item(s, "")} }
+                    })
                     .collect_view()}
                 <div class="set-nav-div" role="separator"></div>
                 {item(&ABOUT, "set-nav-about")}
@@ -532,13 +544,13 @@ mod section_tests {
 
     #[test]
     fn old_ids_resolve_to_section_and_anchor() {
-        assert_eq!(resolve("files").0.id, "general");
-        assert_eq!(resolve("files").1, Some("files"));
-        assert_eq!(resolve("security").0.id, "host");
+        assert_eq!(resolve("files").0.id, "files");
+        assert_eq!(resolve("files").1, None);
+        assert_eq!(resolve("security").0.id, "access");
         assert_eq!(resolve("about").0.id, "about-frogg");
         assert_eq!(resolve("models").0.id, "models");
         assert_eq!(resolve("models").1, None);
-        assert_eq!(resolve("nope").0.id, "general");
+        assert_eq!(resolve("nope").0.id, "appearance");
     }
 }
 

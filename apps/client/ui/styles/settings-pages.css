@@ -323,3 +323,10 @@
 .set-pg + .set-pg {
   padding-top: 14px;
 }
+.set-nav-group {
+  padding: 14px 16px 4px;
+  color: var(--muted);
+}
+.set-nav-group:first-child {
+  padding-top: 4px;
+}
