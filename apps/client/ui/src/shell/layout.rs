@@ -375,11 +375,19 @@ pub fn Shell() -> impl IntoView {
             // The tab's list stays mounted (hidden) under a pushed detail, so opening and
             // closing a session keeps its scroll and doesn't rebuild every row.
             let pushed = Memo::new(move |_| has_phone_detail(app));
+            // A back swipe uncovers the list underneath, like iOS.
+            let peek = RwSignal::new(false);
             view! {
                 <div class="root phone">
-                    <div class="fill" class:phone-hidden=move || pushed.get()>{side}</div>
+                    <div
+                        class="fill"
+                        class:phone-hidden=move || pushed.get() && !peek.get()
+                        class:phone-peek=move || pushed.get() && peek.get()
+                    >
+                        {side}
+                    </div>
                     <Show when=move || pushed.get()>
-                        <super::back::SwipeBack>{detail}</super::back::SwipeBack>
+                        <super::back::SwipeBack peek>{detail}</super::back::SwipeBack>
                     </Show>
                     // Tabs step aside while the keyboard is up (ui-next useKeyboardVisible).
                     <Show when=move || !pushed.get() && !super::keyboard::keyboard_up()>
