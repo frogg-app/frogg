@@ -75,7 +75,7 @@ import type { ScriptHealthState } from "./script-health-monitor.js";
 import type { ServiceProxySubsystem } from "./service-proxy.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { COMPANION_DISABLED_MESSAGE } from "./companion/capability.js";
-import type { CompanionRuntime } from "./companion/session.js";
+import { isCompanionGate, type CompanionGate, type CompanionRuntime } from "./companion/session.js";
 import type { SpeechReadinessSnapshot, SpeechService } from "./speech/speech-runtime.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
 import {
@@ -654,7 +654,9 @@ function serverInfoSender(session: Session): {
   };
 }
 
-function toCompanionCapability(companion: CompanionRuntime | undefined): ServerCapabilityState {
+function toCompanionCapability(
+  companion: CompanionRuntime | CompanionGate | undefined,
+): ServerCapabilityState {
   return (
     companion?.capability ?? {
       enabled: false,
@@ -794,11 +796,11 @@ export class VoiceAssistantWebSocketServer {
     workspaceSetupRuntime: WorkspaceSetupRuntime = new WorkspaceSetupRuntime(),
     workspaceLabelService?: WorkspaceLabelService,
     spokenAlerts?: SpokenAlertService | null,
-    companion?: CompanionRuntime,
+    companion?: CompanionRuntime | CompanionGate,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.spokenAlerts = spokenAlerts ?? null;
-    this.companion = companion;
+    this.companion = isCompanionGate(companion) ? undefined : companion;
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
@@ -1208,7 +1210,7 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  private bindCompanionCapability(companion: CompanionRuntime | undefined): void {
+  private bindCompanionCapability(companion: CompanionRuntime | CompanionGate | undefined): void {
     if (companion)
       companion.onCapabilityChange = () => {
         this.companionCapability = toCompanionCapability(companion);

@@ -114,6 +114,22 @@ export interface CompanionRuntime {
   createBackend(input: CompanionBackendFactoryInput): CompanionBackend;
 }
 
+/**
+ * Native agents (`FROGG_RS_NATIVE_AGENTS=1`): the Rust front runs the Companion and Node
+ * only reports the plugin gate, which the front folds into the capability it advertises.
+ */
+export interface CompanionGate {
+  gateOnly: true;
+  capability: ServerCapabilityState;
+  onCapabilityChange?: () => void;
+}
+
+export function isCompanionGate(
+  companion: CompanionRuntime | CompanionGate | undefined,
+): companion is CompanionGate {
+  return companion !== undefined && "gateOnly" in companion;
+}
+
 export interface CompanionSessionOptions {
   host: CompanionSessionHost;
   logger: Logger;

@@ -115,10 +115,11 @@ import { createCompanionBackendFactory } from "./companion/backends/create-backe
 import { CompanionMessageReceipts } from "./companion/message-receipts.js";
 import { CompanionDeferredJobs } from "./companion/deferred-jobs.js";
 import { watchCompanionAgent } from "./companion/watch-agent.js";
-import type { CompanionRuntime } from "./companion/session.js";
+import type { CompanionGate, CompanionRuntime } from "./companion/session.js";
 import { resolveChatsRoot } from "./agent/chat-profile.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentStorage } from "./agent/agent-storage.js";
+import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import {
   collectMidTurnAgentIds,
   DAEMON_RESTART_INTERRUPT_REASON,
@@ -992,6 +993,222 @@ function registerFrontHubRoutes(
 
 function idleSweepDays(days: number | undefined): number | undefined {
   return process.env.FROGG_RS_NATIVE_AGENTS === "1" ? undefined : days;
+}
+
+interface CompanionRuntimeDeps {
+  config: FroggDaemonConfig;
+  logger: Logger;
+  speechService: SpeechService;
+  agentManager: AgentManager;
+  agentStorage: AgentStorage;
+  workspaceRegistry: FileBackedWorkspaceRegistry;
+  createAgentCommandDependencies: CreateAgentCommandDependencies;
+  emitWorkspaceUpdatesExternal: (workspaceIds: Iterable<string>) => Promise<void>;
+  providerSnapshotManager: ProviderSnapshotManager;
+  daemonConfigStore: DaemonConfigStore;
+  pluginService: PluginService;
+  frontPluginFeatures: () => FrontPluginFeatures | null;
+  onFrontPluginFeatures: (listener: () => void) => void;
+}
+
+/** The Companion's daemon-scoped runtime, or only its plugin gate when the front runs it. */
+async function startCompanionRuntime(
+  deps: CompanionRuntimeDeps,
+): Promise<CompanionRuntime | CompanionGate> {
+  const {
+    config,
+    logger,
+    speechService,
+    agentManager,
+    agentStorage,
+    workspaceRegistry,
+    createAgentCommandDependencies,
+    emitWorkspaceUpdatesExternal,
+    providerSnapshotManager,
+    daemonConfigStore,
+    pluginService,
+  } = deps;
+  const gated = () =>
+    applyCompanionPluginGate(
+      { enabled: true, reason: "" },
+      {
+        unlocked:
+          !pluginService.enabled ||
+          (deps.frontPluginFeatures()?.companion ?? pluginService.isFeatureUnlocked("companion")),
+        source: pluginService.featurePluginSource(COMPANION_PLUGIN_ID),
+      },
+    );
+  // Native agents (FROGG_RS_NATIVE_AGENTS): the front runs the Companion. Node only reports
+  // the plugin gate, which the front folds into its own capability.
+  if (process.env.FROGG_RS_NATIVE_AGENTS === "1") {
+    const gate: CompanionGate = { gateOnly: true, capability: gated() };
+    const refresh = () => {
+      const next = gated();
+      if (next.enabled === gate.capability.enabled && next.reason === gate.capability.reason)
+        return;
+      gate.capability = next;
+      gate.onCapabilityChange?.();
+    };
+    deps.onFrontPluginFeatures(refresh);
+    pluginService.onEvent((event) => {
+      if (event.type === "plugins.changed") refresh();
+    });
+    return gate;
+  }
+  const companionFillers = createCompanionFillerBank({
+    cache: createTtsCache({ dir: path.join(config.froggHome, "tts-cache") }),
+    resolveTts: () => speechService.resolveTts(),
+    logger,
+  });
+  const companionPersisted = loadPersistedConfig(config.froggHome, logger);
+  const companionModelInputs = await resolveCompanionModelInputs({
+    env: process.env,
+    persisted: companionPersisted,
+  });
+  // The plugin system starts after listen, so the Companion begins locked and unlocks on the
+  // first plugins.changed once its plugin loads.
+  let companionBaseCapability = resolveCompanionCapability(companionModelInputs);
+  const gatedCompanionCapability = () =>
+    applyCompanionPluginGate(companionBaseCapability, {
+      // A build with plugins switched off keeps the Companion as a plain built-in.
+      unlocked:
+        !pluginService.enabled ||
+        (deps.frontPluginFeatures()?.companion ?? pluginService.isFeatureUnlocked("companion")),
+      source: pluginService.featurePluginSource(COMPANION_PLUGIN_ID),
+    });
+  const companion: CompanionRuntime = {
+    speechReadiness: () => speechService.getReadiness().realtimeVoice,
+    acceptedMessages: new CompanionMessageReceipts(
+      path.join(config.froggHome, "companion", "messages.json"),
+    ),
+    cwd: config.froggHome,
+    nativeVoicePreview: isCompanionNativeVoiceAvailable(companionModelInputs),
+    capability: gatedCompanionCapability(),
+    modelConfig: resolveCompanionModelConfig(companionModelInputs),
+    notebook: new CompanionNotebookStore({
+      filePath: companionNotebookPath(config.froggHome),
+    }),
+    fillers: companionFillers,
+    createBackend: createCompanionBackendFactory(config.froggHome),
+    createTools: ({ deferredJobs, logger: sessionLogger, endConversation, conversationId }) =>
+      createCompanionTools({
+        readTimeline: (agentId) => {
+          const agent = agentManager.getAgent(agentId);
+          if (!agent || agent.internal) throw new Error("Agent is unavailable");
+          return agentManager.getTimeline(agentId);
+        },
+        agentManager,
+        agentStorage,
+        workspaceRegistry,
+        deferredJobs,
+        endConversation,
+        conversationId,
+        notebook: companion.notebook,
+        logger: sessionLogger,
+        createWorktreeWorkspace: async ({ fromWorkspaceId, title }) => {
+          const source = await workspaceRegistry.get(fromWorkspaceId);
+          if (!source) throw new Error("Workspace is unavailable");
+          const result = await createFroggWorktreeCommand(
+            {
+              froggHome: config.froggHome,
+              worktreesRoot: config.worktreesRoot,
+              createFroggWorktreeWorkflow: createAgentCommandDependencies.createFroggWorktree,
+            },
+            {
+              cwd: source.cwd,
+              projectId: source.projectId,
+              action: "branch-off",
+              ...(title ? { title } : {}),
+            },
+          );
+          if (!result.ok) throw result.cause;
+          const workspace = result.createdWorktree.workspace;
+          await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
+          return {
+            workspaceId: workspace.workspaceId,
+            title: workspace.title ?? null,
+          };
+        },
+      }),
+    runDeferredJob: createCompanionSubagentRunner({
+      resolveWorkspaceCwd: async (workspaceId) => {
+        const workspace = await workspaceRegistry.get(workspaceId);
+        if (!workspace || workspace.archivedAt) throw new Error("Workspace is unavailable");
+        return workspace.cwd;
+      },
+      agentManager,
+      providerSnapshotManager,
+      daemonConfig: () => ({
+        metadataGeneration: daemonConfigStore.get().metadataGeneration,
+      }),
+      cwd: config.froggHome,
+      logger,
+    }),
+  };
+
+  let companionRefresh: Promise<void> | null = null;
+  let companionRefreshedAt = 0;
+  // A picked model should reach the next session, not wait out the cache.
+  daemonConfigStore.onFieldChange("companionModel", () => {
+    companionRefreshedAt = 0;
+  });
+  companion.refresh = async () => {
+    if (companionRefresh) return companionRefresh;
+    if (Date.now() - companionRefreshedAt < 15000) return;
+    companionRefresh = (async () => {
+      const inputs = await resolveCompanionModelInputs({
+        env: process.env,
+        persisted: loadPersistedConfig(config.froggHome, logger),
+      });
+      companion.nativeVoicePreview = isCompanionNativeVoiceAvailable(inputs);
+      companion.modelConfig = resolveCompanionModelConfig(inputs);
+      companionBaseCapability = resolveCompanionCapability(inputs);
+      companion.capability = gatedCompanionCapability();
+      companionRefreshedAt = Date.now();
+    })();
+    try {
+      await companionRefresh;
+    } finally {
+      companionRefresh = null;
+    }
+  };
+  deps.onFrontPluginFeatures(() => refreshCompanionGate());
+  pluginService.onEvent((event) => {
+    if (event.type === "plugins.changed") refreshCompanionGate();
+  });
+  function refreshCompanionGate(): void {
+    const next = gatedCompanionCapability();
+    if (
+      next.enabled === companion.capability.enabled &&
+      next.reason === companion.capability.reason &&
+      next.plugin?.repoUrl === companion.capability.plugin?.repoUrl
+    )
+      return;
+    companion.capability = next;
+    companion.onCapabilityChange?.();
+  }
+  companion.jobs = new CompanionDeferredJobs({
+    run: companion.runDeferredJob,
+    logger,
+    filePath: path.join(config.froggHome, "companion", "jobs.json"),
+  });
+  companion.watchAgent = (agentId, conversationId, workspaceId) => {
+    if (!companion.jobs) return () => {};
+    return watchCompanionAgent({
+      agentManager,
+      jobs: companion.jobs,
+      agentId,
+      conversationId,
+      workspaceId,
+    });
+  };
+  agentManager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") companion.jobs?.observeAgent(event.agent);
+    },
+    { replayState: true },
+  );
+  return companion;
 }
 
 export async function createFroggDaemon(
@@ -2984,159 +3201,23 @@ export async function createFroggDaemon(
   });
   mountNotificationAudioRoute({ app, spokenAlerts, logger });
 
-  const companionFillers = createCompanionFillerBank({
-    cache: createTtsCache({ dir: path.join(config.froggHome, "tts-cache") }),
-    resolveTts: () => speechService.resolveTts(),
+  const companion = await startCompanionRuntime({
+    config,
     logger,
-  });
-  const companionPersisted = loadPersistedConfig(config.froggHome, logger);
-  const companionModelInputs = await resolveCompanionModelInputs({
-    env: process.env,
-    persisted: companionPersisted,
-  });
-  // The plugin system starts after listen, so the Companion begins locked and unlocks on the
-  // first plugins.changed once its plugin loads.
-  let companionBaseCapability = resolveCompanionCapability(companionModelInputs);
-  const gatedCompanionCapability = () =>
-    applyCompanionPluginGate(companionBaseCapability, {
-      // A build with plugins switched off keeps the Companion as a plain built-in.
-      unlocked:
-        !pluginService.enabled ||
-        (frontPluginFeatures?.companion ?? pluginService.isFeatureUnlocked("companion")),
-      source: pluginService.featurePluginSource(COMPANION_PLUGIN_ID),
-    });
-  const companion: CompanionRuntime = {
-    speechReadiness: () => speechService.getReadiness().realtimeVoice,
-    acceptedMessages: new CompanionMessageReceipts(
-      path.join(config.froggHome, "companion", "messages.json"),
-    ),
-    cwd: config.froggHome,
-    nativeVoicePreview: isCompanionNativeVoiceAvailable(companionModelInputs),
-    capability: gatedCompanionCapability(),
-    modelConfig: resolveCompanionModelConfig(companionModelInputs),
-    notebook: new CompanionNotebookStore({
-      filePath: companionNotebookPath(config.froggHome),
-    }),
-    fillers: companionFillers,
-    createBackend: createCompanionBackendFactory(config.froggHome),
-    createTools: ({ deferredJobs, logger: sessionLogger, endConversation, conversationId }) =>
-      createCompanionTools({
-        readTimeline: (agentId) => {
-          const agent = agentManager.getAgent(agentId);
-          if (!agent || agent.internal) throw new Error("Agent is unavailable");
-          return agentManager.getTimeline(agentId);
-        },
-        agentManager,
-        agentStorage,
-        workspaceRegistry,
-        deferredJobs,
-        endConversation,
-        conversationId,
-        notebook: companion.notebook,
-        logger: sessionLogger,
-        createWorktreeWorkspace: async ({ fromWorkspaceId, title }) => {
-          const source = await workspaceRegistry.get(fromWorkspaceId);
-          if (!source) throw new Error("Workspace is unavailable");
-          const result = await createFroggWorktreeCommand(
-            {
-              froggHome: config.froggHome,
-              worktreesRoot: config.worktreesRoot,
-              createFroggWorktreeWorkflow: createAgentCommandDependencies.createFroggWorktree,
-            },
-            {
-              cwd: source.cwd,
-              projectId: source.projectId,
-              action: "branch-off",
-              ...(title ? { title } : {}),
-            },
-          );
-          if (!result.ok) throw result.cause;
-          const workspace = result.createdWorktree.workspace;
-          await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
-          return {
-            workspaceId: workspace.workspaceId,
-            title: workspace.title ?? null,
-          };
-        },
-      }),
-    runDeferredJob: createCompanionSubagentRunner({
-      resolveWorkspaceCwd: async (workspaceId) => {
-        const workspace = await workspaceRegistry.get(workspaceId);
-        if (!workspace || workspace.archivedAt) throw new Error("Workspace is unavailable");
-        return workspace.cwd;
-      },
-      agentManager,
-      providerSnapshotManager,
-      daemonConfig: () => ({
-        metadataGeneration: daemonConfigStore.get().metadataGeneration,
-      }),
-      cwd: config.froggHome,
-      logger,
-    }),
-  };
-
-  let companionRefresh: Promise<void> | null = null;
-  let companionRefreshedAt = 0;
-  // A picked model should reach the next session, not wait out the cache.
-  daemonConfigStore.onFieldChange("companionModel", () => {
-    companionRefreshedAt = 0;
-  });
-  companion.refresh = async () => {
-    if (companionRefresh) return companionRefresh;
-    if (Date.now() - companionRefreshedAt < 15000) return;
-    companionRefresh = (async () => {
-      const inputs = await resolveCompanionModelInputs({
-        env: process.env,
-        persisted: loadPersistedConfig(config.froggHome, logger),
-      });
-      companion.nativeVoicePreview = isCompanionNativeVoiceAvailable(inputs);
-      companion.modelConfig = resolveCompanionModelConfig(inputs);
-      companionBaseCapability = resolveCompanionCapability(inputs);
-      companion.capability = gatedCompanionCapability();
-      companionRefreshedAt = Date.now();
-    })();
-    try {
-      await companionRefresh;
-    } finally {
-      companionRefresh = null;
-    }
-  };
-  onFrontPluginFeatures = () => refreshCompanionGate();
-  pluginService.onEvent((event) => {
-    if (event.type === "plugins.changed") refreshCompanionGate();
-  });
-  function refreshCompanionGate(): void {
-    const next = gatedCompanionCapability();
-    if (
-      next.enabled === companion.capability.enabled &&
-      next.reason === companion.capability.reason &&
-      next.plugin?.repoUrl === companion.capability.plugin?.repoUrl
-    )
-      return;
-    companion.capability = next;
-    companion.onCapabilityChange?.();
-  }
-  companion.jobs = new CompanionDeferredJobs({
-    run: companion.runDeferredJob,
-    logger,
-    filePath: path.join(config.froggHome, "companion", "jobs.json"),
-  });
-  companion.watchAgent = (agentId, conversationId, workspaceId) => {
-    if (!companion.jobs) return () => {};
-    return watchCompanionAgent({
-      agentManager,
-      jobs: companion.jobs,
-      agentId,
-      conversationId,
-      workspaceId,
-    });
-  };
-  agentManager.subscribe(
-    (event) => {
-      if (event.type === "agent_state") companion.jobs?.observeAgent(event.agent);
+    speechService,
+    agentManager,
+    agentStorage,
+    workspaceRegistry,
+    createAgentCommandDependencies,
+    emitWorkspaceUpdatesExternal,
+    providerSnapshotManager,
+    daemonConfigStore,
+    pluginService,
+    frontPluginFeatures: () => frontPluginFeatures,
+    onFrontPluginFeatures: (listener) => {
+      onFrontPluginFeatures = listener;
     },
-    { replayState: true },
-  );
+  });
 
   logger.info({ elapsed: elapsed() }, "Bootstrap complete, ready to start listening");
 

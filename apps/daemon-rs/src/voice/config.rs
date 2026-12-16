@@ -123,7 +123,7 @@ pub fn read_persisted(home: Option<&Path>) -> Value {
 }
 
 /// `OptionalBooleanFlagSchema`.
-fn flag(v: Option<&Value>) -> Option<bool> {
+pub(crate) fn flag(v: Option<&Value>) -> Option<bool> {
     match v? {
         Value::Bool(b) => Some(*b),
         Value::String(s) => match s.trim().to_lowercase().as_str() {

@@ -95,6 +95,15 @@ impl Hub {
         state.agents.get(id).map(|agent| self.snapshot(agent))
     }
 
+    /// Whether the agent record is `internal` (kept out of every listing).
+    pub fn agent_internal(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .agents
+            .get(id)
+            .is_some_and(|a| a.record.get("internal") == Some(&Value::Bool(true)))
+    }
+
     /// Every agent's snapshot (archived ones included).
     pub fn agent_snapshots(&self) -> Vec<Value> {
         let state = self.state.lock().unwrap();

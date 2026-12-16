@@ -162,9 +162,19 @@ impl Speech {
         route: &Route<TtsConfig>,
         text: &str,
     ) -> Result<(Vec<u8>, String), String> {
+        self.synthesize_at(route, text, None).await
+    }
+
+    /// `synthesize` with a speaking rate (OpenAI only; the local voice ignores it).
+    pub async fn synthesize_at(
+        &self,
+        route: &Route<TtsConfig>,
+        text: &str,
+        speed: Option<f64>,
+    ) -> Result<(Vec<u8>, String), String> {
         match route {
             Route::OpenAi(cfg) => {
-                let audio = openai::synthesize(cfg, text, None).await?;
+                let audio = openai::synthesize(cfg, text, speed).await?;
                 let format = cfg.response_format.clone().unwrap_or_else(|| "pcm".into());
                 Ok((audio, format))
             }

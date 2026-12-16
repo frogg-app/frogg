@@ -35,10 +35,10 @@ const VOICE_PROMPT_BLOCK_END: &str = "</frogg_voice_mode>";
 const MAX_TTS_SEGMENT_CHARS: usize = 260;
 /// Audio kept from before the VAD calls speech, so the first syllable is not lost. It
 /// also covers the VAD's own latency: chunks keep arriving while its verdict is in flight.
-const PREROLL_MS: usize = 1500;
+pub(crate) const PREROLL_MS: usize = 1500;
 /// The longest a sentence waits for the client's `audio_played`.
 const PLAYBACK_WAIT: Duration = Duration::from_secs(120);
-const DEFAULT_INPUT_RATE: u32 = 16_000;
+pub(crate) const DEFAULT_INPUT_RATE: u32 = 16_000;
 
 fn enabled_instruction() -> String {
     let name = crate::branding::NAME;
@@ -169,7 +169,7 @@ fn activity(kind: &str, content: &str) -> Value {
 }
 
 /// Why voice mode cannot start (`SpeechReadinessState` of `speech-runtime.ts`).
-fn readiness_error(speech: &Speech) -> Option<(&'static str, &'static str)> {
+pub(crate) fn readiness_error(speech: &Speech) -> Option<(&'static str, &'static str)> {
     let c = speech.config();
     let (td, stt, tts) = (c.voice_turn_detection, c.voice_stt, c.voice_tts);
     if !td.enabled && !stt.enabled && !tts.enabled {

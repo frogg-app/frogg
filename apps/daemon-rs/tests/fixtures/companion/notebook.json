@@ -1,0 +1,20 @@
+{
+  "notes": [
+    {
+      "id": "auth",
+      "kind": "topic",
+      "text": "Talking about the auth branch — naïve “quotes”",
+      "status": "open",
+      "agentId": null,
+      "updatedAt": "2026-12-16T09:30:00.000Z"
+    },
+    {
+      "id": "flaky-push-test",
+      "kind": "task",
+      "text": "Fix the flaky push test",
+      "status": "active",
+      "agentId": "agent-1",
+      "updatedAt": "2026-12-16T09:30:00.000Z"
+    }
+  ]
+}

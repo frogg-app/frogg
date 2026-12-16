@@ -1,0 +1,331 @@
+[
+  {
+    "name": "list_jobs",
+    "description": "Read the latest twenty durable task receipts, including work from earlier conversations. Never poll repeatedly.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "get_job_result",
+    "description": "Read the saved result of one durable task receipt without rerunning it. An accepted or running task has not completed.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["jobId"]
+    }
+  },
+  {
+    "name": "end_conversation",
+    "description": "End the voice conversation when the user asks to stop talking. Running tasks continue.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "respond_to_permission",
+    "description": "Answer one specific pending permission after the user explicitly approves or denies it. Always identify the agent and request; an ambiguous yes is not permission.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "type": "string",
+          "enum": ["allow", "deny"]
+        }
+      },
+      "required": ["agentId", "requestId", "decision"]
+    }
+  },
+  {
+    "name": "list_workspaces",
+    "description": "List the active workspaces on this daemon with their project, branch and agent count.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "list_agents",
+    "description": "List the agents on this daemon, newest activity first. Optionally filter to one workspace.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "get_agent_status",
+    "description": "Get one agent's status, model and current turn state.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["agentId"]
+    }
+  },
+  {
+    "name": "send_agent_prompt",
+    "description": "Queue a prompt to an existing agent. Returns as soon as the turn is dispatched; it does not wait for the agent to answer.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["agentId", "prompt"]
+    }
+  },
+  {
+    "name": "create_workspace",
+    "description": "Create a new isolated worktree workspace, branched from an existing workspace's checkout, for new work that should not share a busy workspace. Returns the workspaceId to pass to create_agent. Call list_workspaces first to pick the source.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "fromWorkspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["fromWorkspaceId"]
+    }
+  },
+  {
+    "name": "create_agent",
+    "description": "Start a new agent in an existing workspace with an initial prompt. Call list_workspaces first if the workspace is not already known; use create_workspace when the work needs a fresh workspace.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["workspaceId", "provider", "prompt"]
+    }
+  },
+  {
+    "name": "cancel_agent",
+    "description": "Cancel an agent's current turn.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["agentId"]
+    }
+  },
+  {
+    "name": "note",
+    "description": "Write or update one line in your notebook. Reuse the same id to update an existing line rather than adding a second one about the same thing.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable slug for this topic or task, e.g. 'flaky-push-test'."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["topic", "task"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One line of current state. Not a history."
+        },
+        "status": {
+          "default": "open",
+          "type": "string",
+          "enum": ["open", "active", "done"]
+        },
+        "agentId": {
+          "default": null,
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["id", "kind", "text"]
+    }
+  },
+  {
+    "name": "think",
+    "description": "Hand a question to a subagent to reason about. Returns immediately with a job id; the answer arrives in a later turn. Respect the user's acknowledgement preference.",
+    "deferred": true,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Three or four words naming the work, for the UI."
+        }
+      },
+      "required": ["question", "label"]
+    }
+  },
+  {
+    "name": "read_timeline",
+    "description": "Read an agent's recent timeline to verify the actual result before reporting completion. Summarize the outcome without narrating that you are reading.",
+    "deferred": false,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["agentId", "question", "label"]
+    }
+  },
+  {
+    "name": "research",
+    "description": "Hand a longer investigation to a subagent using its configured tools. Web access depends on that provider. Returns immediately with a job id. Respect the user's acknowledgement preference.",
+    "deferred": true,
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["question", "label"]
+    }
+  }
+]

@@ -14,6 +14,7 @@ mod authz;
 mod authz_table;
 mod browser;
 mod cli;
+mod companion;
 mod config;
 mod connector;
 mod daemon_config;
@@ -347,6 +348,34 @@ async fn main() -> anyhow::Result<()> {
         connector::install(home, &state.server_id, hub.clone());
     }
 
+    // The Companion follows native agents: its tools act through the hub.
+    if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+        let weak = Arc::downgrade(&state);
+        let hub_for_mcp = hub.clone();
+        companion::install(
+            home,
+            hub.clone(),
+            Arc::new(move |params| {
+                let (weak, hub) = (weak.clone(), hub_for_mcp.clone());
+                Box::pin(async move {
+                    let state = weak.upgrade()?;
+                    let node = state.connector_node();
+                    let services = mcp::Services {
+                        agents: Some(hub),
+                        terminals: None,
+                    };
+                    mcp::call_tool_without_caller(
+                        &services,
+                        &node.proxy,
+                        node.upstream.as_deref(),
+                        node.secret.as_deref(),
+                        &params,
+                    )
+                    .await
+                })
+            }),
+        );
+    }
     // Skills follow launches: native agents render them and apply the owner's choices.
     if let Some(home) = home.as_deref().filter(|_| agents::enabled()) {
         skills::install(home);
@@ -1682,6 +1711,22 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         });
     }
     let plugins_native = native_tx.as_ref().zip(state.plugins.as_ref());
+    // The Companion (native agents): this connection's conversation.
+    let companion_session = companion::runtime()
+        .zip(native_tx.as_ref())
+        .map(|(rt, tx)| {
+            let (emit_tx, mut emit_rx) = mpsc::channel::<String>(64);
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                while let Some(frame) = emit_rx.recv().await {
+                    if tx.send(NativeOut::Client(frame)).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            companion::session::Session::new(rt, emit_tx)
+        });
+    let mut companion_rx = companion::runtime().map(|rt| rt.subscribe());
     // Native server_info host facts (FROGG_RS_NATIVE_SERVER_INFO).
     let host_facts = hostsvc::server_info::facts();
     let mut facts_rx = host_facts.as_ref().map(|f| f.subscribe());
@@ -1844,6 +1889,15 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
+            // The Companion's readiness changed: re-send this connection's server_info.
+            Ok(()) = async { companion_rx.as_mut().unwrap().recv().await }, if companion_rx.is_some() && last_server_info.is_some() => {
+                let text = last_server_info.clone().unwrap_or_default();
+                let text = companion::runtime().and_then(|rt| rt.patch_server_info(&text)).unwrap_or(text);
+                let text = host_facts.as_ref().and_then(|f| f.patch(&text)).unwrap_or(text);
+                if socket.send(Message::Text(text)).await.is_err() {
+                    break;
+                }
+            }
             // A host fact changed (Tailscale): re-send this connection's server_info.
             Ok(()) = async { facts_rx.as_mut().unwrap().recv().await }, if facts_rx.is_some() && last_server_info.is_some() => {
                 let patched = host_facts.as_ref().zip(last_server_info.as_deref()).and_then(|(f, t)| f.patch(t));
@@ -1887,13 +1941,24 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     proxy::Frame::Text(text) => match terminals.as_mut().and_then(|t| t.merge_from_node(&text)) {
                         Some(merged) => Message::Text(merged),
                         // server_info gets the host facts this front owns stamped on.
-                        None => match host_facts.as_ref().and_then(|f| f.patch(&text)) {
-                            Some(patched) => {
-                                last_server_info = Some(text);
-                                Message::Text(patched)
+                        None => {
+                            // The Companion's capability is this front's when it runs it.
+                            let text = companion::runtime()
+                                .and_then(|rt| rt.patch_server_info(&text))
+                                .unwrap_or(text);
+                            match host_facts.as_ref().and_then(|f| f.patch(&text)) {
+                                Some(patched) => {
+                                    last_server_info = Some(text);
+                                    Message::Text(patched)
+                                }
+                                None => {
+                                    if text.contains("\"server_info\"") && companion_rx.is_some() {
+                                        last_server_info = Some(text.clone());
+                                    }
+                                    Message::Text(text)
+                                }
                             }
-                            None => Message::Text(text),
-                        },
+                        }
                     },
                     proxy::Frame::Binary(bytes) => Message::Binary(bytes),
                 };
@@ -1919,7 +1984,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             }
                             continue;
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, companion_session.as_ref(), &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         if let Some(browser) = browser_conn.as_ref() {
                             browser.sync(&session);
@@ -2007,6 +2072,7 @@ async fn handle_text(
     )>,
     dictation: Option<&mut voice::conn::ConnVoice>,
     plugins_native: Option<(&mpsc::Sender<NativeOut>, &Arc<plugins::host::PluginHost>)>,
+    companion: Option<&companion::session::Session>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -2076,6 +2142,17 @@ async fn handle_text(
                     {
                         let frame = json!({ "type": "session", "message": reply });
                         return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                    }
+                }
+            }
+            // The Companion, when native agents run it.
+            if let (Some(companion), Some(raw)) = (companion, peeked.message) {
+                if raw.get().contains("\"companion.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if companion::claims(&message) {
+                            companion.handle(&message);
+                            return true;
+                        }
                     }
                 }
             }
