@@ -3,7 +3,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
 import { buildElectronReleaseManifests } from "./electron-release-manifests.mjs";
+import { createMacUpdateSigner } from "./update-signing.mjs";
 
 /** Product discovery is stable; packaging adapters supply versioned update protocols. */
 export async function buildReleaseMetadata(options) {
@@ -52,5 +54,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       platformVersions[platform] = entry.version ?? previous.version;
     }
   }
-  await buildReleaseMetadata({ ...values, platformVersions });
+  const { loadBrand } = createRequire(import.meta.url)("../dev/branding/load.cjs");
+  const signMacUpdate = createMacUpdateSigner({
+    brand: loadBrand(),
+    privateKey: process.env.TAURI_SIGNING_PRIVATE_KEY,
+    password: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD,
+  });
+  await buildReleaseMetadata({ ...values, platformVersions, signMacUpdate });
 }

@@ -80,21 +80,24 @@ upstream build does.
 
 ## Secrets and variables
 
-Everything is optional. Missing secrets never fail a release; they turn the feature
-off and the workflow says so.
+Missing secrets turn a feature off and the workflow says so. The exception is
+`TAURI_SIGNING_PRIVATE_KEY`, which a brand with `distribution.updaterPublicKey` must have.
 
 ### Desktop
 
 | Platform | Secrets                                                                                   | Without them                                              |
 | -------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | Windows  | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `TRUSTED_SIGNING_ENDPOINT`, `TRUSTED_SIGNING_ACCOUNT`, `TRUSTED_SIGNING_PROFILE` (Azure Trusted Signing) | Unsigned NSIS installer and zip; SmartScreen warns users |
-| macOS    | none supported by the workflow                                                            | Unsigned, not notarized (`notarize: false`, `CSC_IDENTITY_AUTO_DISCOVERY=false`); Gatekeeper blocks first launch until the user allows it |
+| macOS    | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (update signing only)                                                            | Unsigned, not notarized (`notarize: false`, `CSC_IDENTITY_AUTO_DISCOVERY=false`); Gatekeeper blocks first launch until the user allows it |
 | Linux    | none                                                                                      | AppImage, deb and tar.gz are unsigned by design           |
 
 The Azure service principal needs the **Trusted Signing Certificate Profile Signer**
 role. The Windows publisher name comes from `publisher` in your brand.
 
-:::caution[macOS signing is not wired up]
+:::caution[Apple signing is not wired up]
+In-app updates do not need it: set `distribution.updaterPublicKey` in your brand and the two
+secrets above.
+
 The release workflow has no Apple certificate or notarization step. If you need signed
 macOS builds, add them in your fork (for example electron-builder's `CSC_LINK`,
 `CSC_KEY_PASSWORD`, `APPLE_ID` flow) and expect to maintain that change across upstream

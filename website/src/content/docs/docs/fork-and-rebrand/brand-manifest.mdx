@@ -190,11 +190,16 @@ work.
 | `repository`       | `owner/name`                 | none                                     | GitHub repository whose releases feed updates and installers |
 | `gitlab`           | object, see below            | none                                     | GitLab project whose releases feed updates and installers. Not with `repository` |
 | `updates`          | `disabled`, `github-release`, `gitlab-release`, `tauri-signed` | `github-release` with a repository, `gitlab-release` with `gitlab`, else `disabled` | Update mode. `gitlab-release` requires `gitlab` |
-| `updaterPublicKey` | string                       | none                                     | Only for `tauri-signed`                         |
+| `updaterPublicKey` | string                       | none                                     | Public key that macOS updates must be signed with |
 | `dockerImage`      | image name without tag       | none                                     | Daemon image, e.g. `acme/studio`                |
 | `pairingImage`     | image name without tag       | none                                     | Pairing page image                              |
 | `iosStoreId`       | digits                       | none                                     | App Store Connect app ID for `eas submit`       |
 | `expoProjectId`    | UUID                         | none                                     | EAS project ID                                  |
+
+`updaterPublicKey` is the `.pub` file from `npx @tauri-apps/cli signer generate`. With it, the Mac
+app installs updates without an Apple certificate, and releases must have the matching
+`TAURI_SIGNING_PRIVATE_KEY` secret. Without it, macOS updates only install if you sign the app with
+an Apple certificate.
 
 Use `github-release` for Electron. `tauri-signed` is a legacy value: it requires
 `updaterPublicKey` and has no effect on Electron builds.

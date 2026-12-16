@@ -48,3 +48,13 @@ jobs:
             apps/desktop/release/SHA256SUMS
             apps/desktop/release/*.exe
             apps/desktop/release/*.zip
+
+  # The macOS app replaces its own bundle (no Apple certificate, so no Squirrel.Mac). The install
+  # script and ditto run for real here.
+  mac-update:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-node-deps
+      - run: npx vitest run --root apps/desktop src/features/mac-update

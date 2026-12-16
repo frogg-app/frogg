@@ -58,6 +58,7 @@
   "distribution": {
     "repository": "frogg-app/frogg",
     "updates": "github-release",
+    "updaterPublicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdBNjI1OUM3MTcxQTZDMTQKUldRVWJCb1h4MWxpZXNFZWRaclFtRDJZZmRtWEZEWVJQODkwa0ZmOVJtdURxKys5L0tpQ2FUVkIK",
     "dockerImage": "froggapp/frogg",
     "pairingImage": "froggapp/frogg-pair-page"
   },
