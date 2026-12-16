@@ -323,6 +323,26 @@ Suites: `dictation-openai.e2e`, `voice-mode-fake.e2e` (fake speech API and fake 
   and pair-page CLI.
 - **Exit:** with `FROGG_RS_FRONT=1` and no `--worker`, the full conformance suite passes, and
   the only Node processes are the Claude sidecar and the plugin host.
+- **Progress:** `FROGG_RS_NATIVE_PLUGINS=1` (parity mode `rust:plugins`, green): the front
+  spawns `plugins/plugin-host.ts` (PluginService plus PluginsSession) at boot, sends it every
+  `plugins.*` request over newline JSON-RPC on stdio, broadcasts `plugins.changed`/`notify`/
+  `event`, restarts it after a crash and stops it on shutdown; Node leaves its PluginService
+  unstarted. `apps/daemon-rs/src/plugins/` ports `signing.ts`, `tar.ts` (byte-identical ustar
+  stream), `settings-store.ts` and `state-store.ts` against Node-made vectors.
+  `daemon-e2e/plugins-wire.e2e.test.ts` covers dev link, RPC, settings, contributions and
+  unlink. `FROGG_RS_NATIVE_HOST=1`: usage statistics run in `hostsvc/usage_stats.rs`;
+  `hostsvc/tailscale.rs` is ported but Node still builds `server_info`.
+- **Left in Node for phase 6:**
+  - Plugin bridges: the host gets no agent, speech, workspace or to-do bridge yet, so plugins
+    using `agent.*`, `speech.*`, `workspaces.*` or `todos.*` see "not available on this host"
+    under the flag. Plugin attention (`publishAttention`) and companion unlock
+    (`isFeatureUnlocked`) still read Node's unstarted service. Next: serve the bridges as
+    host-to-front requests (the stdio channel already accepts them) from native agents and the
+    registry.
+  - Hub executions and relationships, auto-archive on merge and idle sweep (beyond native
+    agents' own `autoArchive`), skills (needs launch policy in native Claude and Codex
+    launches; `brand.rs` now has `DOCS_URL`), `server_info` (tailscale), onboarding and the
+    pair-page CLI.
 
 ## Cutover and rollback
 
