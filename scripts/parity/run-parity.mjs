@@ -5,7 +5,8 @@
 //   node                 the Node daemon alone (the baseline)
 //   rust                 every client connection goes through the Rust front (frogg-daemond),
 //                        which forwards to Node, with FROGG_RS_VALIDATE_PROTOCOL on
-//   rust:<flag>          as `rust`, plus one FROGG_RS_NATIVE_<FLAG>=1 (e.g. rust:terminals)
+//   rust:<flag>          as `rust`, plus one FROGG_RS_NATIVE_<FLAG>=1 (e.g. rust:terminals);
+//                        rust:agents also sets FROGG_RS_FAKE_PROVIDERS=1
 //
 // The suites talk to the daemon only through its WebSocket URL with the test DaemonClient, so
 // the Rust modes exercise exactly what a real client sees. Protocol validation warnings from the
@@ -85,7 +86,7 @@ export const CONFORMANCE_SUITES = [
 ];
 
 /** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */
-export const NATIVE_FLAGS = ["terminals", "workspaces"];
+export const NATIVE_FLAGS = ["terminals", "workspaces", "agents"];
 
 /**
  * Extra wire suites for a native flag. Every mode in the run gets them so `node` stays the
@@ -152,6 +153,9 @@ export function modeEnv(mode, { front, protocolLog, record }) {
   if (flag) {
     if (!NATIVE_FLAGS.includes(flag)) throw new Error(`unknown native flag ${flag}`);
     env[`FROGG_RS_NATIVE_${flag.toUpperCase()}`] = "1";
+    // The suites inject TS fake providers into Node; with Rust owning agents, the front serves
+    // the same fakes itself (apps/daemon-rs/src/agents/mock.rs).
+    if (flag === "agents") env.FROGG_RS_FAKE_PROVIDERS = "1";
   }
   if (record && !flag) env.FROGG_RS_RECORD_DIR = record;
   return env;

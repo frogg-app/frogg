@@ -211,6 +211,17 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   `mode-switch-propagation`, `models`, `orchestration`) against mock providers in CI. The
   `*.real.e2e` provider suites run on a scheduled job with real credentials. Restart
   cross-over test: create agents under Node, restart under Rust, resume, and the reverse.
+- **Progress:** `apps/daemon-rs/src/agents/` owns agent lifecycle under
+  `FROGG_RS_NATIVE_AGENTS=1`. Rust is then the single writer: it answers create, send, fetch
+  (agents, agent, timeline), wait-for-finish, cancel, delete, archive, timeline subscription,
+  permission responses, mode/model/thinking switches, update and clear-attention, and writes
+  every agent record; Node's `AgentStorage` skips its disk writes under the same flag. Ported:
+  run state, the response loop, timeline append with projected assistant/reasoning/tool
+  coalescing, interrupt and the continuation queue, permissions, restore-as-closed on restart.
+  Providers: `mock`, plus the test fakes under `FROGG_RS_FAKE_PROVIDERS=1`, which
+  `run-parity.mjs` sets for the `rust:agents` mode. Not yet: real providers, rewind, clean-cut,
+  usage-limit resume, provider accounts, git placement for agents, workspace creation for new
+  agents.
 
 ### Phase 5: MCP, relay, push, voice (L)
 

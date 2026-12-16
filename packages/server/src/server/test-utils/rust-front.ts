@@ -27,7 +27,8 @@ function passthroughEnv(): Record<string, string> {
     if (
       key.startsWith("FROGG_RS_NATIVE_") ||
       key === "FROGG_RS_VALIDATE_PROTOCOL" ||
-      key === "FROGG_RS_RECORD_DIR"
+      key === "FROGG_RS_RECORD_DIR" ||
+      key === "FROGG_RS_FAKE_PROVIDERS"
     ) {
       out[key] = value;
     }

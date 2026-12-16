@@ -7,6 +7,7 @@
 #[path = "../../../packages/branding/native/runtime.rs"]
 pub mod branding;
 
+mod agents;
 mod auth;
 mod auth_rate_limit;
 mod authz;
@@ -92,6 +93,8 @@ struct AppState {
     live: Option<Arc<live::LiveCtx>>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
+    /// Native agent lifecycle (`agents/`), set when `FROGG_RS_NATIVE_AGENTS` is on.
+    agents: Option<Arc<agents::Hub>>,
 }
 
 impl AppState {
@@ -178,6 +181,10 @@ async fn main() -> anyhow::Result<()> {
             .filter(|_| store::native_store_enabled())
             .map(|home| Arc::new(files::FilesCtx::load(home))),
         validate_protocol: config.validate_protocol,
+        agents: home
+            .as_deref()
+            .filter(|_| agents::enabled())
+            .map(agents::Hub::load),
         channel_secret: channel.as_ref().map(|(secret, _)| secret.clone()),
         live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
@@ -1047,7 +1054,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut presence = http_native::Presence::default();
     // Text replies from native handlers that run off the connection loop (git).
     let (native_tx, mut native_rx) = mpsc::channel::<NativeOut>(64);
-    let native_tx = ((state.native_workspaces || state.files.is_some() || state.live.is_some())
+    let native_tx = ((state.native_workspaces
+        || state.files.is_some()
+        || state.live.is_some()
+        || state.agents.is_some())
         && client.role.is_some())
     .then_some(native_tx);
     let workspace_tx = native_tx.as_ref().filter(|_| state.native_workspaces);
@@ -1073,6 +1083,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         .zip(state.live.as_ref())
         .filter(|_| client.via.is_some() && state.channel_secret.is_some())
         .map(|(tx, ctx)| (tx, ctx, conn_id.as_str()));
+    // Native agents: this connection's subscriptions and the daemon-wide event feed.
+    let agent_conn: agents::ConnRef = Arc::default();
+    let mut agent_events = state
+        .agents
+        .as_ref()
+        .filter(|_| native_tx.is_some())
+        .map(|hub| hub.subscribe());
+    let agents_native = native_tx
+        .as_ref()
+        .zip(state.agents.as_ref())
+        .map(|(tx, hub)| (tx, hub, &agent_conn));
 
     // Dial in the background, so ping and other native types are answered while the Node
     // daemon is still starting behind us.
@@ -1157,6 +1178,18 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     break;
                 }
             }
+            // Native agent updates and stream events this connection subscribed to.
+            event = recv_agent_event(&mut agent_events), if agent_events.is_some() => {
+                let Some(event) = event else {
+                    agent_events = None;
+                    continue;
+                };
+                if agent_conn.lock().unwrap().accepts(&event)
+                    && socket.send(Message::Text(event.frame.clone())).await.is_err()
+                {
+                    break;
+                }
+            }
             // Daemon-wide terminal changes: exits and list changes for this client.
             change = recv_terminal_change(&mut terminal_changes), if terminal_changes.is_some() => {
                 let Some(change) = change else {
@@ -1219,7 +1252,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         keep
                     }
@@ -1277,6 +1310,11 @@ async fn handle_text(
     native: Option<(&mpsc::Sender<NativeOut>, &workspaces::Session)>,
     files_native: Option<(&mpsc::Sender<NativeOut>, &Arc<files::FilesCtx>)>,
     live_native: Option<(&mpsc::Sender<NativeOut>, &Arc<live::LiveCtx>, &str)>,
+    agents_native: Option<(
+        &mpsc::Sender<NativeOut>,
+        &Arc<agents::Hub>,
+        &agents::ConnRef,
+    )>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -1296,6 +1334,9 @@ async fn handle_text(
         }
         "hello" => {
             session.observe_hello(text);
+            if let Some((_, _, conn)) = agents_native {
+                conn.lock().unwrap().observe_hello(text);
+            }
             forward(text, upstream).await
         }
         "session" => {
@@ -1323,6 +1364,25 @@ async fn handle_text(
                 }
                 if let Some(reply) = spawn_native_download_token(raw.get(), tx, ctx, role) {
                     return reply;
+                }
+            }
+            // With native agents on, Rust is the only owner: claimed agent RPCs never reach Node.
+            if let (Some((tx, hub, conn)), Some(raw)) = (agents_native, peeked.message) {
+                if raw.get().contains("agent") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if agents::claims(&message) {
+                            let (tx, hub, conn) = (tx.clone(), hub.clone(), conn.clone());
+                            tokio::spawn(async move {
+                                for frame in hub.handle(&message, &conn).await {
+                                    if tx.send(NativeOut::Client(frame.to_string())).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            });
+                            return true;
+                        }
+                    }
                 }
             }
             if let (Some((tx, ctx, conn)), Some(raw)) = (live_native, peeked.message) {
@@ -1380,6 +1440,21 @@ async fn handle_text(
             forward(text, upstream).await
         }
         _ => forward(text, upstream).await,
+    }
+}
+
+async fn recv_agent_event(
+    rx: &mut Option<tokio::sync::broadcast::Receiver<Arc<agents::Event>>>,
+) -> Option<Arc<agents::Event>> {
+    let rx = rx.as_mut()?;
+    loop {
+        match rx.recv().await {
+            Ok(event) => return Some(event),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!(dropped = n, "agent events lagged");
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -1655,6 +1730,7 @@ mod tests {
             http_proxy: http_proxy::HttpProxy::new(),
             auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
             validate_protocol: false,
+            agents: None,
         })
     }
 

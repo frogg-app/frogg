@@ -10,6 +10,15 @@ import type { ManagedAgent } from "./agent-manager.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
 
+/**
+ * True when the Rust front owns agent lifecycle (`FROGG_RS_NATIVE_AGENTS`, phase 4 of
+ * docs/plans/rust-daemon-full-port.md). Rust then writes every agent record and Node writes none,
+ * so the on-disk state never has two writers.
+ */
+export function rustOwnsAgentState(env: NodeJS.ProcessEnv = process.env): boolean {
+  return /^(1|true|yes|on)$/i.test((env.FROGG_RS_NATIVE_AGENTS ?? "").trim());
+}
+
 const SERIALIZABLE_CONFIG_SCHEMA = z
   .object({
     modeId: z.string().nullable().optional(),
@@ -232,6 +241,12 @@ export class AgentStorage {
 
   private async writeRecord(record: StoredAgentRecord): Promise<void> {
     const agentId = record.id;
+    if (rustOwnsAgentState()) {
+      // The Rust front is the single writer (FROGG_RS_NATIVE_AGENTS); keep the cache only.
+      this.cache.set(agentId, record);
+      this.indexOwner(record);
+      return;
+    }
     const nextPath = this.buildRecordPath(record);
     const previousPath = this.pathById.get(agentId);
 
@@ -260,7 +275,7 @@ export class AgentStorage {
     await this.load();
     this.beginDelete(agentId);
     await (this.pendingWrites.get(agentId) ?? Promise.resolve());
-    const paths = Array.from(this.pathsById.get(agentId) ?? []);
+    const paths = rustOwnsAgentState() ? [] : Array.from(this.pathsById.get(agentId) ?? []);
     await Promise.all(
       paths.map(async (filePath) => {
         try {

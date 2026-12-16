@@ -1,0 +1,1364 @@
+//! Native agent lifecycle (phase 4 of docs/plans/rust-daemon-full-port.md),
+//! behind `FROGG_RS_NATIVE_AGENTS=1`.
+//!
+//! With the flag on, Rust is the single writer for agent state: every agent RPC
+//! below is answered here and never reaches Node, agent records under
+//! `$FROGG_HOME/agents` are written only by this module (Node's `AgentStorage`
+//! skips its writes under the same flag), and timelines live here in memory as
+//! they do in Node. Ownership switches whole, never per agent.
+//!
+//! Ported so far: create, run state, the response loop, timeline append with
+//! projected coalescing, interrupt and the continuation queue (a message sent
+//! during a turn interrupts it and runs next, which is what Node does for
+//! providers without steering), wait-for-finish, permissions, mode/model/thinking
+//! switches, rename/labels, attention, archive, delete, and restore from disk on
+//! restart. Providers: `mock` (and the test fakes, see `mock.rs`).
+
+pub mod mock;
+pub mod projection;
+pub mod provider;
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+use crate::store::{self, atomic, timeline};
+use provider::{Provider, ProviderEvent, TurnInput};
+
+/// `FROGG_RS_NATIVE_AGENTS=1`: Rust owns agent lifecycle and state.
+pub fn enabled() -> bool {
+    flag("FROGG_RS_NATIVE_AGENTS")
+}
+
+fn flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+/// Request types answered natively when the flag is on.
+pub const CLAIMED: &[&str] = &[
+    "create_agent_request",
+    "send_agent_message_request",
+    "fetch_agents_request",
+    "fetch_agent_request",
+    "fetch_agent_timeline_request",
+    "cancel_agent_request",
+    "delete_agent_request",
+    "archive_agent_request",
+    "wait_for_finish_request",
+    "agent.timeline.set_subscription.request",
+    "agent_permission_response",
+    "set_agent_mode_request",
+    "set_agent_model_request",
+    "set_agent_thinking_request",
+    "update_agent_request",
+    "clear_agent_attention_request",
+];
+
+pub fn claims(message: &Value) -> bool {
+    message
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| CLAIMED.contains(&t))
+}
+
+/// A frame for every connection, filtered per connection by [`Conn::accepts`].
+#[derive(Debug)]
+pub struct Event {
+    pub agent_id: String,
+    pub kind: EventKind,
+    pub frame: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    /// `agent_update`: subscribed directories only.
+    Update,
+    /// `agent_stream`: every client, or the viewers with selective delivery.
+    Stream,
+    /// Everyone (permission prompts and resolutions).
+    All,
+}
+
+/// Per-connection agent subscription state.
+#[derive(Debug, Default)]
+pub struct Conn {
+    pub subscribed: bool,
+    pub selective: bool,
+    pub viewed: HashSet<String>,
+}
+
+impl Conn {
+    pub fn accepts(&self, event: &Event) -> bool {
+        match event.kind {
+            EventKind::Update => self.subscribed,
+            EventKind::Stream => !self.selective || self.viewed.contains(&event.agent_id),
+            EventKind::All => true,
+        }
+    }
+    /// From the client's `hello`: `selective_agent_timeline` in capabilities.
+    pub fn observe_hello(&mut self, text: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let caps = value
+            .get("capabilities")
+            .or_else(|| value.pointer("/message/capabilities"));
+        self.selective = caps
+            .and_then(|c| c.get("selective_agent_timeline"))
+            .is_some_and(|v| v.as_bool().unwrap_or(!v.is_null()));
+    }
+}
+
+pub type ConnRef = Arc<Mutex<Conn>>;
+
+struct PendingPermission {
+    request: Value,
+    reply: oneshot::Sender<Value>,
+}
+
+struct Agent {
+    /// The persisted record (`STORED_AGENT_SCHEMA` keys).
+    record: Map<String, Value>,
+    status: &'static str,
+    active_turn: Option<(String, String)>,
+    timeline: timeline::Timeline,
+    permissions: Vec<PendingPermission>,
+    cancel: Option<watch::Sender<bool>>,
+    /// The current turn's cancel signal, made when the turn is admitted so an
+    /// interrupt that lands before the provider starts is not lost.
+    cancel_rx: Option<watch::Receiver<bool>>,
+    queue: VecDeque<String>,
+    waiters: Vec<oneshot::Sender<()>>,
+    /// Assistant text of the last finished turn (`wait_for_finish.lastMessage`).
+    last_message: Option<String>,
+    turn_text: String,
+}
+
+impl Agent {
+    fn str(&self, key: &str) -> Option<&str> {
+        self.record.get(key).and_then(Value::as_str)
+    }
+    fn config_str(&self, key: &str) -> Option<&str> {
+        self.record
+            .get("config")
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_str)
+    }
+}
+
+struct State {
+    agents: BTreeMap<String, Agent>,
+    sync_seq: u64,
+}
+
+pub struct Hub {
+    state: Mutex<State>,
+    events: broadcast::Sender<Arc<Event>>,
+    agents_dir: PathBuf,
+    providers: HashMap<String, Arc<dyn Provider>>,
+    generation: String,
+}
+
+fn now() -> String {
+    crate::now_iso8601()
+}
+
+fn session_frame(message: Value) -> Value {
+    json!({ "type": "session", "message": message })
+}
+
+fn err_text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+impl Hub {
+    /// Loads every stored agent as closed, the way Node lists agents it has not resumed.
+    pub fn load(home: &std::path::Path) -> Arc<Self> {
+        let layout = store::Layout::new(home);
+        let index = store::agents::AgentIndex::scan(&layout.agents_dir());
+        let mut agents = BTreeMap::new();
+        for (id, record) in index.records {
+            let archived = record.archived_at().is_some();
+            agents.insert(id, Agent::restored(record.fields, archived));
+        }
+        let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
+        providers.insert("mock".into(), Arc::new(mock::MockProvider::new("mock")));
+        if flag("FROGG_RS_FAKE_PROVIDERS") {
+            for id in ["claude", "codex", "opencode"] {
+                providers.insert(id.into(), Arc::new(mock::MockProvider::new(id)));
+            }
+        }
+        tracing::info!(agents = agents.len(), "native agent manager loaded");
+        let (events, _) = broadcast::channel(4096);
+        Arc::new(Self {
+            state: Mutex::new(State {
+                agents,
+                sync_seq: 0,
+            }),
+            events,
+            agents_dir: layout.agents_dir(),
+            providers,
+            generation: uuid::Uuid::new_v4().to_string(),
+        })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Event>> {
+        self.events.subscribe()
+    }
+
+    fn emit(&self, agent_id: &str, kind: EventKind, message: Value) {
+        let _ = self.events.send(Arc::new(Event {
+            agent_id: agent_id.to_string(),
+            kind,
+            frame: session_frame(message).to_string(),
+        }));
+    }
+
+    fn provider(&self, id: &str) -> Option<Arc<dyn Provider>> {
+        self.providers.get(id).cloned()
+    }
+
+    // ---- snapshots ----------------------------------------------------------
+
+    fn snapshot(&self, agent: &Agent) -> Value {
+        let provider_id = agent.str("provider").unwrap_or("");
+        let provider = self.provider(provider_id);
+        let config = agent.record.get("config").cloned().unwrap_or(json!({}));
+        let mut s = Map::new();
+        let get = |k: &str| agent.record.get(k).cloned();
+        s.insert("id".into(), json!(agent.str("id")));
+        s.insert("provider".into(), json!(provider_id));
+        s.insert("cwd".into(), json!(agent.str("cwd")));
+        if let Some(ws) = agent.str("workspaceId") {
+            s.insert("workspaceId".into(), json!(ws));
+        }
+        s.insert(
+            "model".into(),
+            config.get("model").cloned().unwrap_or(Value::Null),
+        );
+        s.insert(
+            "thinkingOptionId".into(),
+            config
+                .get("thinkingOptionId")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        s.insert("createdAt".into(), get("createdAt").unwrap_or(json!(now())));
+        s.insert("updatedAt".into(), get("updatedAt").unwrap_or(json!(now())));
+        s.insert(
+            "lastUserMessageAt".into(),
+            get("lastUserMessageAt").unwrap_or(Value::Null),
+        );
+        s.insert("status".into(), json!(agent.status));
+        s.insert(
+            "activeTurn".into(),
+            match &agent.active_turn {
+                Some((id, at)) => json!({ "turnId": id, "startedAt": at }),
+                None => Value::Null,
+            },
+        );
+        s.insert(
+            "capabilities".into(),
+            provider
+                .as_ref()
+                .map(|p| p.capabilities())
+                .unwrap_or_else(|| mock::MockProvider::new("").capabilities()),
+        );
+        s.insert(
+            "currentModeId".into(),
+            config.get("modeId").cloned().unwrap_or(Value::Null),
+        );
+        s.insert(
+            "availableModes".into(),
+            provider.as_ref().map(|p| p.modes()).unwrap_or(json!([])),
+        );
+        s.insert(
+            "pendingPermissions".into(),
+            Value::Array(
+                agent
+                    .permissions
+                    .iter()
+                    .map(|p| p.request.clone())
+                    .collect(),
+            ),
+        );
+        s.insert(
+            "persistence".into(),
+            get("persistence").unwrap_or(Value::Null),
+        );
+        for key in ["runtimeInfo", "lastUsage", "sessionUsage"] {
+            if let Some(v) = get(key).filter(|v| !v.is_null()) {
+                s.insert(key.into(), v);
+            }
+        }
+        if let Some(v) = get("lastUsageAt") {
+            s.insert("lastUsageAt".into(), v);
+        }
+        if let Some(e) = get("lastError").filter(Value::is_string) {
+            s.insert("lastError".into(), e);
+        }
+        s.insert("title".into(), get("title").unwrap_or(Value::Null));
+        s.insert("labels".into(), get("labels").unwrap_or(json!({})));
+        for key in [
+            "requiresAttention",
+            "attentionReason",
+            "attentionTimestamp",
+            "archivedAt",
+        ] {
+            if let Some(v) = get(key) {
+                s.insert(key.into(), v);
+            }
+        }
+        if provider.is_none() {
+            s.insert("providerUnavailable".into(), json!(true));
+        }
+        if let Some(account) = config.get("providerAccountId") {
+            s.insert("providerAccountId".into(), account.clone());
+        }
+        Value::Object(s)
+    }
+
+    /// `ProjectPlacementPayload`. Rust does not own the workspace registry yet
+    /// (phase 3), so placement is by directory.
+    fn placement(agent: &Agent) -> Value {
+        let cwd = agent.str("cwd").unwrap_or("");
+        let name = std::path::Path::new(cwd)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| cwd.to_string());
+        json!({
+            "projectKey": cwd,
+            "projectName": name,
+            "checkout": {
+                "cwd": cwd, "isGit": false, "currentBranch": null, "remoteUrl": null,
+                "worktreeRoot": null, "isFroggOwnedWorktree": false, "mainRepoRoot": null,
+            },
+        })
+    }
+
+    fn publish(&self, state: &mut State, agent_id: &str) {
+        let Some(agent) = state.agents.get(agent_id) else {
+            return;
+        };
+        let snapshot = self.snapshot(agent);
+        let project = Self::placement(agent);
+        state.sync_seq += 1;
+        self.emit(
+            agent_id,
+            EventKind::Update,
+            json!({ "type": "agent_update", "payload": {
+                "kind": "upsert", "agent": snapshot, "project": project,
+                "generation": self.generation, "seq": state.sync_seq,
+            }}),
+        );
+    }
+
+    fn persist(&self, agent: &Agent) {
+        let Some(id) = agent.str("id") else { return };
+        let mut record = agent.record.clone();
+        record.insert("lastStatus".into(), json!(agent.status));
+        let path = self
+            .agents_dir
+            .join(store::agents::project_dir_name(
+                agent.str("cwd").unwrap_or(""),
+            ))
+            .join(format!("{id}.json"));
+        if let Err(error) = atomic::write_json_atomic(&path, &Value::Object(record)) {
+            tracing::warn!(%error, agent = id, "failed to persist agent record");
+        }
+    }
+
+    fn remove_files(&self, agent: &Agent) {
+        let Some(id) = agent.str("id") else { return };
+        let path = self
+            .agents_dir
+            .join(store::agents::project_dir_name(
+                agent.str("cwd").unwrap_or(""),
+            ))
+            .join(format!("{id}.json"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Full id, unique prefix, or exact title (as Node resolves agent ids).
+    fn resolve(state: &State, key: &str) -> Result<String, String> {
+        if state.agents.contains_key(key) {
+            return Ok(key.to_string());
+        }
+        let by_prefix: Vec<_> = state
+            .agents
+            .keys()
+            .filter(|id| id.starts_with(key))
+            .cloned()
+            .collect();
+        if by_prefix.len() == 1 {
+            return Ok(by_prefix[0].clone());
+        }
+        let by_title: Vec<_> = state
+            .agents
+            .values()
+            .filter(|a| a.str("title") == Some(key))
+            .filter_map(|a| a.str("id").map(str::to_owned))
+            .collect();
+        if by_title.len() == 1 {
+            return Ok(by_title[0].clone());
+        }
+        if by_prefix.len() > 1 || by_title.len() > 1 {
+            return Err(format!("Agent id \"{key}\" is ambiguous"));
+        }
+        Err(format!("Agent {key} not found"))
+    }
+
+    // ---- requests -----------------------------------------------------------
+
+    /// Answers one claimed request. Returns the frames for this client.
+    pub async fn handle(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Vec<Value> {
+        let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let agent_key = message
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let reply = |message: Value| vec![session_frame(message)];
+        match kind {
+            "create_agent_request" => reply(self.create(message, &request_id)),
+            "fetch_agents_request" => {
+                if message.get("subscribe").is_some() {
+                    conn.lock().unwrap().subscribed = true;
+                }
+                reply(self.fetch_agents(message, &request_id))
+            }
+            "fetch_agent_request" => {
+                let state = self.state.lock().unwrap();
+                let out = match Self::resolve(&state, &agent_key) {
+                    Ok(id) => {
+                        let agent = &state.agents[&id];
+                        json!({ "requestId": request_id, "agent": self.snapshot(agent),
+                                "project": Self::placement(agent), "error": null })
+                    }
+                    Err(e) => json!({ "requestId": request_id, "agent": null, "error": e }),
+                };
+                reply(json!({ "type": "fetch_agent_response", "payload": out }))
+            }
+            "fetch_agent_timeline_request" => reply(self.fetch_timeline(message, &request_id)),
+            "send_agent_message_request" => {
+                let result = self.send(&agent_key, message);
+                let (agent_id, error) = match result {
+                    Ok(id) => (id, None),
+                    Err(e) => (agent_key.clone(), Some(e)),
+                };
+                reply(json!({ "type": "send_agent_message_response", "payload": {
+                    "requestId": request_id, "agentId": agent_id,
+                    "accepted": error.is_none(), "error": error,
+                }}))
+            }
+            "cancel_agent_request" => {
+                let (agent_id, snapshot, error) = match self.cancel(&agent_key) {
+                    Ok((id, snap)) => (id, snap, None),
+                    Err(e) => (agent_key.clone(), Value::Null, Some(e)),
+                };
+                if request_id.is_empty() {
+                    return Vec::new();
+                }
+                reply(json!({ "type": "cancel_agent_response", "payload": {
+                    "requestId": request_id, "agentId": agent_id, "agent": snapshot, "error": error,
+                }}))
+            }
+            "wait_for_finish_request" => {
+                let timeout = message.get("timeoutMs").and_then(Value::as_u64);
+                reply(self.wait_for_finish(&agent_key, &request_id, timeout).await)
+            }
+            "delete_agent_request" => match self.delete(&agent_key) {
+                Ok(id) => reply(json!({ "type": "agent_deleted", "payload": {
+                    "agentId": id, "requestId": request_id }})),
+                Err(e) => reply(rpc_error(&request_id, kind, &e)),
+            },
+            "archive_agent_request" => match self.archive(&agent_key) {
+                Ok((id, at)) => reply(json!({ "type": "agent_archived", "payload": {
+                    "agentId": id, "archivedAt": at, "requestId": request_id }})),
+                Err(e) => reply(rpc_error(&request_id, kind, &e)),
+            },
+            "agent.timeline.set_subscription.request" => {
+                let ids: Vec<String> = message
+                    .get("agentIds")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                conn.lock().unwrap().viewed = ids.iter().cloned().collect();
+                reply(json!({ "type": "agent.timeline.set_subscription.response",
+                              "payload": { "agentIds": ids, "requestId": request_id }}))
+            }
+            "agent_permission_response" => {
+                if let Err(error) = self.answer_permission(&agent_key, message) {
+                    tracing::debug!(%error, "permission response ignored");
+                }
+                Vec::new()
+            }
+            "set_agent_mode_request" | "set_agent_model_request" | "set_agent_thinking_request" => {
+                let (field, value_key, response) = match kind {
+                    "set_agent_mode_request" => ("modeId", "modeId", "set_agent_mode_response"),
+                    "set_agent_model_request" => ("model", "modelId", "set_agent_model_response"),
+                    _ => (
+                        "thinkingOptionId",
+                        "thinkingOptionId",
+                        "set_agent_thinking_response",
+                    ),
+                };
+                let value = message.get(value_key).cloned().unwrap_or(Value::Null);
+                let result = self.mutate(&agent_key, |agent| {
+                    let config = agent.record.entry("config").or_insert_with(|| json!({}));
+                    if let Some(obj) = config.as_object_mut() {
+                        if value.is_null() {
+                            obj.remove(field);
+                        } else {
+                            obj.insert(field.into(), value.clone());
+                        }
+                    }
+                    Ok(())
+                });
+                reply(action_response(response, &request_id, &agent_key, result))
+            }
+            "update_agent_request" => {
+                let name = message
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(str::to_owned);
+                let labels = message.get("labels").and_then(Value::as_object).cloned();
+                let result = self.mutate(&agent_key, |agent| {
+                    if let Some(name) = &name {
+                        if name.is_empty() {
+                            return Err("Name cannot be empty".into());
+                        }
+                        agent.record.insert("title".into(), json!(name));
+                    }
+                    if let Some(labels) = &labels {
+                        let merged = agent.record.entry("labels").or_insert_with(|| json!({}));
+                        if let Some(obj) = merged.as_object_mut() {
+                            for (k, v) in labels {
+                                obj.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+                reply(action_response(
+                    "update_agent_response",
+                    &request_id,
+                    &agent_key,
+                    result,
+                ))
+            }
+            "clear_agent_attention_request" => {
+                let ids: Vec<String> = match message.get("agentId") {
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect(),
+                    Some(Value::String(s)) => vec![s.clone()],
+                    _ => Vec::new(),
+                };
+                let mut agents = Vec::new();
+                for id in &ids {
+                    if let Ok(resolved) = self.mutate(id, |agent| {
+                        agent
+                            .record
+                            .insert("requiresAttention".into(), json!(false));
+                        agent.record.insert("attentionReason".into(), Value::Null);
+                        agent
+                            .record
+                            .insert("attentionTimestamp".into(), Value::Null);
+                        Ok(())
+                    }) {
+                        let state = self.state.lock().unwrap();
+                        if let Some(a) = state.agents.get(&resolved) {
+                            agents.push(self.snapshot(a));
+                        }
+                    }
+                }
+                if request_id.is_empty() {
+                    return Vec::new();
+                }
+                reply(
+                    json!({ "type": "clear_agent_attention_response", "payload": {
+                        "requestId": request_id, "agentId": message.get("agentId").cloned().unwrap_or(json!(ids)),
+                        "agents": agents,
+                    }}),
+                )
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Applies `change` to one agent, bumps `updatedAt`, persists and publishes.
+    fn mutate(
+        &self,
+        key: &str,
+        change: impl FnOnce(&mut Agent) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let mut state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key)?;
+        let agent = state.agents.get_mut(&id).unwrap();
+        change(agent)?;
+        agent.record.insert("updatedAt".into(), json!(now()));
+        self.persist(agent);
+        self.publish(&mut state, &id);
+        Ok(id)
+    }
+
+    fn create(self: &Arc<Self>, message: &Value, request_id: &str) -> Value {
+        let failed = |error: String| {
+            json!({ "type": "status", "payload": {
+                "status": "agent_create_failed", "requestId": request_id, "error": error,
+            }})
+        };
+        let Some(config) = message.get("config").and_then(Value::as_object) else {
+            return failed("config is required".into());
+        };
+        let provider_id = config.get("provider").and_then(Value::as_str).unwrap_or("");
+        let cwd = config.get("cwd").and_then(Value::as_str).unwrap_or("");
+        let cwd_path = expand_home(cwd);
+        if !cwd_path.is_dir() {
+            return failed(format!(
+                "Working directory does not exist or is not a directory: {cwd}"
+            ));
+        }
+        let cwd = cwd_path.to_string_lossy().into_owned();
+        let Some(provider) = self.provider(provider_id) else {
+            return failed(format!("Provider {provider_id} is not available"));
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let at = now();
+        let mut stored_config = Map::new();
+        for key in [
+            "modeId",
+            "model",
+            "thinkingOptionId",
+            "providerAccountId",
+            "featureValues",
+            "providerOptions",
+            "toolPolicy",
+            "systemPrompt",
+            "mcpServers",
+        ] {
+            if let Some(v) = config.get(key) {
+                stored_config.insert(key.into(), v.clone());
+            }
+        }
+        if !stored_config.contains_key("modeId") {
+            if let Some(first) = provider.modes().get(0).and_then(|m| m.get("id")).cloned() {
+                stored_config.insert("modeId".into(), first);
+            }
+        }
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let mut record = Map::new();
+        record.insert("id".into(), json!(id));
+        record.insert("provider".into(), json!(provider_id));
+        record.insert("cwd".into(), json!(cwd));
+        if let Some(ws) = message.get("workspaceId").and_then(Value::as_str) {
+            record.insert("workspaceId".into(), json!(ws));
+        }
+        record.insert("createdAt".into(), json!(at));
+        record.insert("updatedAt".into(), json!(at));
+        record.insert("lastActivityAt".into(), json!(at));
+        record.insert("lastUserMessageAt".into(), Value::Null);
+        record.insert(
+            "title".into(),
+            config
+                .get("title")
+                .cloned()
+                .filter(|t| !t.is_null())
+                .unwrap_or(Value::Null),
+        );
+        record.insert(
+            "labels".into(),
+            message.get("labels").cloned().unwrap_or(json!({})),
+        );
+        record.insert("lastStatus".into(), json!("idle"));
+        if let Some(mode) = stored_config.get("modeId") {
+            record.insert("lastModeId".into(), mode.clone());
+        }
+        record.insert("config".into(), Value::Object(stored_config));
+        record.insert(
+            "persistence".into(),
+            json!({ "provider": provider_id, "sessionId": session_id }),
+        );
+        let agent = Agent::fresh(record);
+        let snapshot = {
+            let mut state = self.state.lock().unwrap();
+            self.persist(&agent);
+            let snapshot = self.snapshot(&agent);
+            state.agents.insert(id.clone(), agent);
+            self.publish(&mut state, &id);
+            snapshot
+        };
+        if let Some(prompt) = message
+            .get("initialPrompt")
+            .and_then(Value::as_str)
+            .filter(|p| !p.trim().is_empty())
+        {
+            let client_message_id = message.get("clientMessageId").cloned();
+            let mut send = json!({ "text": prompt });
+            if let Some(mid) = client_message_id {
+                send["messageId"] = mid;
+            }
+            let _ = self.send(&id, &send);
+        }
+        json!({ "type": "status", "payload": {
+            "status": "agent_created", "agentId": id, "requestId": request_id, "agent": snapshot,
+        }})
+    }
+
+    fn fetch_agents(&self, message: &Value, request_id: &str) -> Value {
+        let state = self.state.lock().unwrap();
+        let filter = message.get("filter");
+        let include_archived = filter
+            .and_then(|f| f.get("includeArchived"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let statuses: Option<Vec<&str>> = filter
+            .and_then(|f| f.get("statuses"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect());
+        let labels = filter
+            .and_then(|f| f.get("labels"))
+            .and_then(Value::as_object);
+        let attention = filter
+            .and_then(|f| f.get("requiresAttention"))
+            .and_then(Value::as_bool);
+        let mut list: Vec<&Agent> = state
+            .agents
+            .values()
+            .filter(|a| include_archived || a.record.get("archivedAt").map_or(true, Value::is_null))
+            .filter(|a| statuses.as_ref().map_or(true, |s| s.contains(&a.status)))
+            .filter(|a| {
+                labels.map_or(true, |labels| {
+                    labels
+                        .iter()
+                        .all(|(k, v)| a.record.get("labels").and_then(|l| l.get(k)) == Some(v))
+                })
+            })
+            .filter(|a| {
+                attention.map_or(true, |want| {
+                    a.record
+                        .get("requiresAttention")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        == want
+                })
+            })
+            .collect();
+        list.sort_by(|a, b| b.str("updatedAt").cmp(&a.str("updatedAt")));
+        let limit = message
+            .pointer("/page/limit")
+            .and_then(Value::as_u64)
+            .map(|l| l as usize);
+        let has_more = limit.is_some_and(|l| list.len() > l);
+        if let Some(l) = limit {
+            list.truncate(l);
+        }
+        let entries: Vec<Value> = list
+            .iter()
+            .map(|a| json!({ "agent": self.snapshot(a), "project": Self::placement(a) }))
+            .collect();
+        let mut payload = json!({
+            "requestId": request_id,
+            "subscriptionId": message.pointer("/subscribe/subscriptionId").cloned().unwrap_or(Value::Null),
+            "entries": entries,
+            "pageInfo": { "nextCursor": null, "prevCursor": null, "hasMore": has_more },
+        });
+        if message.get("sync").is_some() {
+            payload["sync"] = json!({
+                "generation": self.generation, "headSeq": state.sync_seq,
+                "mode": "snapshot", "removals": [],
+            });
+        }
+        json!({ "type": "fetch_agents_response", "payload": payload })
+    }
+
+    fn fetch_timeline(&self, message: &Value, request_id: &str) -> Value {
+        let state = self.state.lock().unwrap();
+        let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let projection = message
+            .get("projection")
+            .and_then(Value::as_str)
+            .unwrap_or("projected");
+        let direction = message
+            .get("direction")
+            .and_then(Value::as_str)
+            .unwrap_or("tail");
+        let error_reply = |e: String| {
+            json!({ "type": "fetch_agent_timeline_response", "payload": {
+                "requestId": request_id, "agentId": key, "agent": null, "direction": direction,
+                "projection": projection, "epoch": "", "reset": false, "staleCursor": false,
+                "gap": false, "window": { "minSeq": 0, "maxSeq": 0, "nextSeq": 0 },
+                "startCursor": null, "endCursor": null, "hasOlder": false, "hasNewer": false,
+                "entries": [], "error": e,
+            }})
+        };
+        let id = match Self::resolve(&state, key) {
+            Ok(id) => id,
+            Err(e) => return error_reply(e),
+        };
+        let agent = &state.agents[&id];
+        let options = timeline::FetchOptions {
+            direction: serde_json::from_value(json!(direction)).ok(),
+            cursor: message
+                .get("cursor")
+                .and_then(|c| serde_json::from_value(c.clone()).ok()),
+            limit: message.get("limit").and_then(Value::as_f64),
+        };
+        let result = agent.timeline.fetch(&options);
+        let entries = if projection == "canonical" {
+            projection::canonical(&result.rows)
+        } else {
+            projection::projected(&result.rows)
+        };
+        let provider = agent.str("provider").unwrap_or("");
+        let cursor = |seq: i64| json!({ "epoch": result.epoch, "seq": seq });
+        let mut payload = json!({
+            "requestId": request_id, "agentId": id, "agent": self.snapshot(agent),
+            "direction": direction, "projection": projection, "epoch": result.epoch,
+            "reset": result.reset, "staleCursor": result.stale_cursor, "gap": result.gap,
+            "window": result.window,
+            "startCursor": result.rows.first().map(|r| cursor(r.seq)),
+            "endCursor": result.rows.last().map(|r| cursor(r.seq)),
+            "hasOlder": result.has_older, "hasNewer": result.has_newer,
+            "entries": entries.iter().map(|e| e.to_payload(provider)).collect::<Vec<_>>(),
+            "error": null,
+        });
+        if let Some(merge) = message.get("mergeWindow") {
+            payload["mergeWindow"] = merge.clone();
+        }
+        json!({ "type": "fetch_agent_timeline_response", "payload": payload })
+    }
+
+    /// Queues a prompt. An idle agent starts a turn now; a running one is
+    /// interrupted and the prompt runs next (the continuation queue).
+    fn send(self: &Arc<Self>, key: &str, message: &Value) -> Result<String, String> {
+        let text = message
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key)?;
+        let agent = state.agents.get_mut(&id).unwrap();
+        if agent.record.get("archivedAt").is_some_and(|v| !v.is_null()) {
+            return Err("Agent is archived".into());
+        }
+        if self.provider(agent.str("provider").unwrap_or("")).is_none() {
+            return Err(format!(
+                "Provider {} is not available",
+                agent.str("provider").unwrap_or("")
+            ));
+        }
+        let at = now();
+        agent.record.insert("lastUserMessageAt".into(), json!(at));
+        agent.record.insert("lastActivityAt".into(), json!(at));
+        agent.record.insert("updatedAt".into(), json!(at));
+        let mut item = json!({ "type": "user_message", "text": text });
+        if let Some(mid) = message.get("messageId").and_then(Value::as_str) {
+            item["messageId"] = json!(mid);
+        }
+        let row_turn = agent.active_turn.as_ref().map(|t| t.0.clone());
+        let event = self.append_row(agent, &id, item, row_turn);
+        self.emit(&id, EventKind::Stream, event);
+        // Answering a prompt clears the prompts it supersedes.
+        for pending in agent.permissions.drain(..) {
+            drop(pending.reply);
+        }
+        agent.queue.push_back(text);
+        let running = agent.status == "running";
+        if running {
+            if let Some(cancel) = &agent.cancel {
+                let _ = cancel.send(true);
+            }
+        } else {
+            Self::begin_turn(agent);
+        }
+        self.persist(agent);
+        self.publish(&mut state, &id);
+        drop(state);
+        if !running {
+            let hub = self.clone();
+            let id = id.clone();
+            tokio::spawn(async move { hub.response_loop(id).await });
+        }
+        Ok(id)
+    }
+
+    fn begin_turn(agent: &mut Agent) {
+        agent.status = "running";
+        agent.active_turn = Some((format!("turn-{}", uuid::Uuid::new_v4()), now()));
+        agent.record.insert("lastError".into(), Value::Null);
+        agent.record.remove("lastError");
+        agent
+            .record
+            .insert("requiresAttention".into(), json!(false));
+        agent.turn_text.clear();
+        Self::arm_cancel(agent);
+    }
+
+    fn arm_cancel(agent: &mut Agent) {
+        let (tx, rx) = watch::channel(false);
+        agent.cancel = Some(tx);
+        agent.cancel_rx = Some(rx);
+    }
+
+    /// Appends a timeline row and returns its `agent_stream` message.
+    fn append_row(
+        &self,
+        agent: &mut Agent,
+        id: &str,
+        item: Value,
+        turn_id: Option<String>,
+    ) -> Value {
+        let seq = agent.timeline.next_seq;
+        let timestamp = now();
+        agent.timeline.rows.push(timeline::Row {
+            seq,
+            timestamp: timestamp.clone(),
+            item: item.clone(),
+            turn_id: turn_id.clone(),
+            provider_message_id: None,
+        });
+        agent.timeline.next_seq += 1;
+        let mut event =
+            json!({ "type": "timeline", "provider": agent.str("provider"), "item": item });
+        if let Some(t) = turn_id {
+            event["turnId"] = json!(t);
+        }
+        json!({ "type": "agent_stream", "payload": {
+            "agentId": id, "event": event, "timestamp": timestamp,
+            "seq": seq, "epoch": agent.timeline.epoch,
+        }})
+    }
+
+    /// Runs queued prompts one turn at a time until the queue is empty.
+    async fn response_loop(self: Arc<Self>, id: String) {
+        loop {
+            let started = {
+                let mut state = self.state.lock().unwrap();
+                let Some(agent) = state.agents.get_mut(&id) else {
+                    return;
+                };
+                let Some(prompt) = agent.queue.pop_front() else {
+                    // Canceled before the provider started: settle the turn.
+                    let admitted = agent.status == "running";
+                    drop(state);
+                    if admitted {
+                        let canceled = json!({ "type": "turn_canceled", "reason": "interrupted" });
+                        self.finish(&id, "", Some(canceled));
+                    }
+                    return;
+                };
+                if agent.status != "running" {
+                    Self::begin_turn(agent);
+                }
+                if agent.cancel_rx.is_none() {
+                    Self::arm_cancel(agent);
+                }
+                let cancel_rx = agent.cancel_rx.take().unwrap();
+                let provider = self.provider(agent.str("provider").unwrap_or(""));
+                let input = TurnInput {
+                    agent_id: id.clone(),
+                    cwd: agent.str("cwd").unwrap_or("").into(),
+                    prompt,
+                    session_id: agent
+                        .record
+                        .get("persistence")
+                        .and_then(|p| p.get("sessionId"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(&id)
+                        .into(),
+                    model: agent.config_str("model").map(str::to_owned),
+                    mode_id: agent.config_str("modeId").map(str::to_owned),
+                };
+                let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
+                self.publish(&mut state, &id);
+                provider.map(|p| (p, input, cancel_rx, turn))
+            };
+            let Some((provider, input, cancel_rx, turn_id)) = started else {
+                self.finish(
+                    &id,
+                    "",
+                    Some(json!({ "type": "turn_failed", "error": "Provider is not available" })),
+                );
+                return;
+            };
+            let (tx, mut rx) = mpsc::channel::<ProviderEvent>(64);
+            let task = tokio::spawn(provider.run_turn(input, tx, cancel_rx));
+            let mut terminal: Option<Value> = None;
+            while let Some(event) = rx.recv().await {
+                match event {
+                    ProviderEvent::Stream(event) => {
+                        if provider::is_terminal(&event) {
+                            terminal = Some(event.clone());
+                        }
+                        self.apply_stream(&id, &turn_id, event);
+                    }
+                    ProviderEvent::Permission { request, reply } => {
+                        self.add_permission(&id, &turn_id, request, reply);
+                    }
+                }
+            }
+            let _ = task.await;
+            self.finish(&id, &turn_id, terminal);
+        }
+    }
+
+    fn apply_stream(&self, id: &str, turn_id: &str, mut event: Value) {
+        let mut state = self.state.lock().unwrap();
+        let Some(agent) = state.agents.get_mut(id) else {
+            return;
+        };
+        event["turnId"] = json!(turn_id);
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match kind.as_str() {
+            "timeline" => {
+                let item = event.get("item").cloned().unwrap_or(Value::Null);
+                if item.get("type").and_then(Value::as_str) == Some("assistant_message") {
+                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                        agent.turn_text.push_str(t);
+                    }
+                }
+                let frame = self.append_row(agent, id, item, Some(turn_id.to_string()));
+                self.emit(id, EventKind::Stream, frame);
+            }
+            "thread_started" => {}
+            _ => {
+                if kind == "turn_completed" {
+                    if let Some(usage) = event.get("usage") {
+                        agent.record.insert("lastUsage".into(), usage.clone());
+                        agent.record.insert("lastUsageAt".into(), json!(now()));
+                    }
+                }
+                self.emit(
+                    id,
+                    EventKind::Stream,
+                    json!({ "type": "agent_stream", "payload": {
+                        "agentId": id, "event": event, "timestamp": now(),
+                    }}),
+                );
+            }
+        }
+    }
+
+    fn add_permission(
+        &self,
+        id: &str,
+        turn_id: &str,
+        request: Value,
+        reply: oneshot::Sender<Value>,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        let Some(agent) = state.agents.get_mut(id) else {
+            return;
+        };
+        agent.permissions.push(PendingPermission {
+            request: request.clone(),
+            reply,
+        });
+        let at = now();
+        agent.record.insert("requiresAttention".into(), json!(true));
+        agent
+            .record
+            .insert("attentionReason".into(), json!("permission"));
+        agent.record.insert("attentionTimestamp".into(), json!(at));
+        let provider = agent.str("provider").unwrap_or("").to_string();
+        self.emit(
+            id,
+            EventKind::Stream,
+            json!({ "type": "agent_stream", "payload": { "agentId": id, "timestamp": at,
+                "event": { "type": "permission_requested", "provider": provider,
+                           "request": request, "turnId": turn_id }}}),
+        );
+        self.emit(
+            id,
+            EventKind::All,
+            json!({ "type": "agent_permission_request", "payload": { "agentId": id, "request": request }}),
+        );
+        self.publish(&mut state, id);
+    }
+
+    fn answer_permission(&self, key: &str, message: &Value) -> Result<(), String> {
+        let request_id = message
+            .get("requestId")
+            .and_then(Value::as_str)
+            .ok_or("requestId is required")?;
+        let response = message
+            .get("response")
+            .cloned()
+            .ok_or("response is required")?;
+        let mut state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key)?;
+        let agent = state.agents.get_mut(&id).unwrap();
+        let index = agent
+            .permissions
+            .iter()
+            .position(|p| p.request.get("id").and_then(Value::as_str) == Some(request_id))
+            .ok_or_else(|| format!("No pending permission {request_id}"))?;
+        let pending = agent.permissions.remove(index);
+        let _ = pending.reply.send(response.clone());
+        if agent.permissions.is_empty() {
+            agent
+                .record
+                .insert("requiresAttention".into(), json!(false));
+            agent.record.insert("attentionReason".into(), Value::Null);
+        }
+        let provider = agent.str("provider").unwrap_or("").to_string();
+        let at = now();
+        self.emit(
+            &id,
+            EventKind::Stream,
+            json!({ "type": "agent_stream", "payload": { "agentId": id, "timestamp": at,
+                "event": { "type": "permission_resolved", "provider": provider,
+                           "requestId": request_id, "resolution": response }}}),
+        );
+        self.emit(
+            &id,
+            EventKind::All,
+            json!({ "type": "agent_permission_resolved", "payload": {
+                "agentId": id, "requestId": request_id, "resolution": response }}),
+        );
+        self.publish(&mut state, &id);
+        Ok(())
+    }
+
+    /// Ends a turn: run state, attention, persistence, waiters.
+    fn finish(&self, id: &str, _turn_id: &str, terminal: Option<Value>) {
+        let mut state = self.state.lock().unwrap();
+        let Some(agent) = state.agents.get_mut(id) else {
+            return;
+        };
+        let kind = terminal
+            .as_ref()
+            .and_then(|t| t.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("turn_completed");
+        for pending in agent.permissions.drain(..) {
+            drop(pending.reply);
+        }
+        agent.cancel = None;
+        agent.last_message = Some(std::mem::take(&mut agent.turn_text)).filter(|t| !t.is_empty());
+        let queued = !agent.queue.is_empty();
+        let at = now();
+        agent.record.insert("updatedAt".into(), json!(at));
+        agent.record.insert("lastActivityAt".into(), json!(at));
+        if queued {
+            // The continuation runs next; stay running.
+            agent.active_turn = Some((format!("turn-{}", uuid::Uuid::new_v4()), at));
+            Self::arm_cancel(agent);
+        } else {
+            agent.cancel_rx = None;
+            agent.active_turn = None;
+            match kind {
+                "turn_failed" => {
+                    agent.status = "error";
+                    let error = terminal
+                        .as_ref()
+                        .and_then(|t| t.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Turn failed");
+                    agent.record.insert("lastError".into(), json!(error));
+                    agent.record.insert("requiresAttention".into(), json!(true));
+                    agent
+                        .record
+                        .insert("attentionReason".into(), json!("error"));
+                    agent.record.insert("attentionTimestamp".into(), json!(at));
+                }
+                "turn_canceled" => agent.status = "idle",
+                _ => {
+                    agent.status = "idle";
+                    agent.record.insert("requiresAttention".into(), json!(true));
+                    agent
+                        .record
+                        .insert("attentionReason".into(), json!("finished"));
+                    agent.record.insert("attentionTimestamp".into(), json!(at));
+                }
+            }
+            for waiter in agent.waiters.drain(..) {
+                let _ = waiter.send(());
+            }
+        }
+        self.persist(agent);
+        self.publish(&mut state, id);
+    }
+
+    fn cancel(&self, key: &str) -> Result<(String, Value), String> {
+        let mut state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key)?;
+        let agent = state.agents.get_mut(&id).unwrap();
+        agent.queue.clear();
+        if let Some(cancel) = &agent.cancel {
+            let _ = cancel.send(true);
+        }
+        for pending in agent.permissions.drain(..) {
+            drop(pending.reply);
+        }
+        let snapshot = self.snapshot(agent);
+        Ok((id, snapshot))
+    }
+
+    async fn wait_for_finish(&self, key: &str, request_id: &str, timeout_ms: Option<u64>) -> Value {
+        let response =
+            |status: &str, final_: Value, error: Option<String>, last: Option<String>| {
+                json!({ "type": "wait_for_finish_response", "payload": {
+                    "requestId": request_id, "status": status, "final": final_,
+                    "error": error, "lastMessage": last,
+                }})
+            };
+        let rx = {
+            let mut state = self.state.lock().unwrap();
+            let id = match Self::resolve(&state, key) {
+                Ok(id) => id,
+                Err(e) => return response("error", Value::Null, Some(e), None),
+            };
+            let agent = state.agents.get_mut(&id).unwrap();
+            let (tx, rx) = oneshot::channel();
+            if agent.status == "running" && agent.permissions.is_empty() {
+                agent.waiters.push(tx);
+            } else {
+                let _ = tx.send(());
+            }
+            (id, rx)
+        };
+        let (id, rx) = rx;
+        let wait = Duration::from_millis(timeout_ms.unwrap_or(600_000));
+        let timed_out = tokio::time::timeout(wait, rx).await.is_err();
+        let state = self.state.lock().unwrap();
+        let Some(agent) = state.agents.get(&id) else {
+            return response(
+                "error",
+                Value::Null,
+                Some(format!("Agent {id} not found")),
+                None,
+            );
+        };
+        let snapshot = self.snapshot(agent);
+        let status = if timed_out {
+            "timeout"
+        } else if !agent.permissions.is_empty() {
+            "permission"
+        } else if agent.status == "error" {
+            "error"
+        } else {
+            "idle"
+        };
+        response(status, snapshot, None, agent.last_message.clone())
+    }
+
+    fn delete(&self, key: &str) -> Result<String, String> {
+        let mut state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key)?;
+        let agent = state.agents.remove(&id).unwrap();
+        if let Some(cancel) = &agent.cancel {
+            let _ = cancel.send(true);
+        }
+        self.remove_files(&agent);
+        state.sync_seq += 1;
+        self.emit(
+            &id,
+            EventKind::Update,
+            json!({ "type": "agent_update", "payload": {
+                "kind": "remove", "agentId": id, "generation": self.generation, "seq": state.sync_seq,
+            }}),
+        );
+        Ok(id)
+    }
+
+    fn archive(&self, key: &str) -> Result<(String, String), String> {
+        let at = now();
+        let id = self.mutate(key, |agent| {
+            if let Some(cancel) = &agent.cancel {
+                let _ = cancel.send(true);
+            }
+            agent.queue.clear();
+            agent.record.insert("archivedAt".into(), json!(at));
+            Ok(())
+        })?;
+        Ok((id, at))
+    }
+}
+
+impl Agent {
+    fn fresh(record: Map<String, Value>) -> Self {
+        Self {
+            record,
+            status: "idle",
+            active_turn: None,
+            timeline: timeline::Timeline {
+                epoch: uuid::Uuid::new_v4().to_string(),
+                rows: Vec::new(),
+                next_seq: 1,
+            },
+            permissions: Vec::new(),
+            cancel: None,
+            cancel_rx: None,
+            queue: VecDeque::new(),
+            waiters: Vec::new(),
+            last_message: None,
+            turn_text: String::new(),
+        }
+    }
+
+    /// A stored agent the daemon has not resumed: closed until its next prompt.
+    fn restored(record: Map<String, Value>, _archived: bool) -> Self {
+        let mut agent = Self::fresh(record);
+        agent.status = "closed";
+        agent
+    }
+}
+
+fn expand_home(cwd: &str) -> PathBuf {
+    if let Some(rest) = cwd.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(cwd)
+}
+
+fn rpc_error(request_id: &str, request_type: &str, error: &str) -> Value {
+    json!({ "type": "rpc_error", "payload": {
+        "requestId": request_id, "requestType": request_type, "error": error, "code": "agent_error",
+    }})
+}
+
+fn action_response(
+    kind: &str,
+    request_id: &str,
+    key: &str,
+    result: Result<String, String>,
+) -> Value {
+    let (agent_id, error) = match result {
+        Ok(id) => (id, None),
+        Err(e) => (key.to_string(), Some(e)),
+    };
+    json!({ "type": kind, "payload": {
+        "requestId": request_id, "agentId": agent_id, "accepted": error.is_none(),
+        "error": error.map(err_text),
+    }})
+}
+
+#[cfg(test)]
+mod tests;
