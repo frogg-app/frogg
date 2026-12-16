@@ -371,7 +371,13 @@ pub fn SwipeBack(children: Children) -> impl IntoView {
     };
     view! {
         <div
-            class="fill swipe-back"
+            class=move || {
+                if x.get() > 0.0 || settling.get() {
+                    "fill swipe-back dragging"
+                } else {
+                    "fill swipe-back"
+                }
+            }
             on:touchstart=touch_start
             on:touchmove=touch_move
             on:touchend=touch_end
