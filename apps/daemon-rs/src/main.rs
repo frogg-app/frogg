@@ -24,6 +24,7 @@ mod hostnames;
 mod http_native;
 mod http_proxy;
 mod http_routes;
+mod live;
 mod local_token;
 mod netclass;
 mod pidlock;
@@ -86,6 +87,8 @@ struct AppState {
     /// Set when this front supervises the worker: proxied requests carry it and
     /// how the client authenticated, and the worker skips its own check.
     channel_secret: Option<String>,
+    /// Live worker state over the session channel (`live.rs`); set when supervised.
+    live: Option<Arc<live::LiveCtx>>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
 }
@@ -164,6 +167,13 @@ async fn main() -> anyhow::Result<()> {
             .map(|home| Arc::new(files::FilesCtx::load(home))),
         validate_protocol: config.validate_protocol,
         channel_secret: supervised.as_ref().map(|s| s.channel_secret.clone()),
+        live: supervised.as_ref().map(|s| {
+            Arc::new(live::LiveCtx {
+                secret: s.channel_secret.clone(),
+                upstream: s.upstream.clone(),
+                proxy: http_proxy::HttpProxy::new(),
+            })
+        }),
     });
 
     let app = build_router(state.clone());
@@ -902,8 +912,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut presence = http_native::Presence::default();
     // Text replies from native handlers that run off the connection loop (git).
     let (native_tx, mut native_rx) = mpsc::channel::<NativeOut>(64);
-    let native_tx = ((state.native_workspaces || state.files.is_some()) && client.role.is_some())
-        .then_some(native_tx);
+    let native_tx = ((state.native_workspaces || state.files.is_some() || state.live.is_some())
+        && client.role.is_some())
+    .then_some(native_tx);
     let workspace_tx = native_tx.as_ref().filter(|_| state.native_workspaces);
     // Unsolicited native frames (diff updates) join the same outbound queue.
     let workspace_session = workspace_tx.map(|tx| {
@@ -920,6 +931,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     });
     let workspace_native = workspace_tx.zip(workspace_session.as_ref());
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
+    let live_native = native_tx.as_ref().zip(state.live.as_ref());
 
     // Dial in the background, so ping and other native types are answered while the Node
     // daemon is still starting behind us.
@@ -1063,7 +1075,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         keep
                     }
@@ -1120,6 +1132,7 @@ async fn handle_text(
     terminals: Option<&mut terminals::Attachments>,
     native: Option<(&mpsc::Sender<NativeOut>, &workspaces::Session)>,
     files_native: Option<(&mpsc::Sender<NativeOut>, &Arc<files::FilesCtx>)>,
+    live_native: Option<(&mpsc::Sender<NativeOut>, &Arc<live::LiveCtx>)>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -1166,6 +1179,24 @@ async fn handle_text(
                 }
                 if let Some(reply) = spawn_native_download_token(raw.get(), tx, ctx, role) {
                     return reply;
+                }
+            }
+            if let (Some((tx, ctx)), Some(raw)) = (live_native, peeked.message) {
+                if raw.get().contains("get_daemon_config_request") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if live::claims(&message) {
+                            let (tx, ctx, text) = (tx.clone(), ctx.clone(), text.to_string());
+                            tokio::spawn(async move {
+                                let out = match live::handle(&message, &ctx).await {
+                                    Some(reply) => NativeOut::Client(reply.to_string()),
+                                    // Worker unreachable: Node answers, as before.
+                                    None => NativeOut::Upstream(text),
+                                };
+                                let _ = tx.send(out).await;
+                            });
+                            return true;
+                        }
+                    }
                 }
             }
             // Only parsed further when a native handler might claim it.
@@ -1455,6 +1486,7 @@ mod tests {
             web_ui_dist: None,
             terminal_registry: None,
             channel_secret: None,
+            live: None,
             native_workspaces: false,
             files: None,
             http_proxy: http_proxy::HttpProxy::new(),

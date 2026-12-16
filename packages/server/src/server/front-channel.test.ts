@@ -4,6 +4,7 @@ import type { DaemonAuthConfig } from "./auth.js";
 import {
   FRONT_SECRET_HEADER,
   FRONT_VIA_HEADER,
+  isFrontQuery,
   resolveFrontDecision,
   takeFrontChannelSecret,
 } from "./front-channel.js";
@@ -98,5 +99,19 @@ describe("takeFrontChannelSecret", () => {
 
   it("ignores a short secret", () => {
     expect(takeFrontChannelSecret({ FROGG_RS_CHANNEL_SECRET: "short" })).toBeUndefined();
+  });
+});
+
+describe("isFrontQuery", () => {
+  it("answers only the front's secret from loopback", () => {
+    expect(isFrontQuery(auth(), request({ [FRONT_SECRET_HEADER]: SECRET }))).toBe(true);
+    expect(isFrontQuery(auth(), request({}))).toBe(false);
+    expect(isFrontQuery(auth(), request({ [FRONT_SECRET_HEADER]: "x".repeat(64) }))).toBe(false);
+    expect(isFrontQuery(auth(), request({ [FRONT_SECRET_HEADER]: SECRET }, "10.1.1.1"))).toBe(
+      false,
+    );
+    expect(
+      isFrontQuery(auth({ frontSecret: undefined }), request({ [FRONT_SECRET_HEADER]: SECRET })),
+    ).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { createWorkspaceArchiveViewService } from "./session/workspace-archive/workspace-archive-view-service.js";
-import { takeFrontChannelSecret } from "./front-channel.js";
+import { FRONT_QUERY_PREFIX, isFrontQuery, takeFrontChannelSecret } from "./front-channel.js";
 import { brand } from "@frogg/branding";
 import { pairingScheme } from "@frogg/branding/identity";
 import { DaemonHomeGuard, promptImagesRoot } from "./file-explorer/daemon-home-guard.js";
@@ -1243,6 +1243,16 @@ export async function createFroggDaemon(
       offerSource: claimOfferSource,
       daemonVersion,
     }),
+  });
+
+  // Live state the Rust front reads over its session channel (front-channel.ts).
+  // Registered before the bearer gate: these answer only the front's secret.
+  app.get(`${FRONT_QUERY_PREFIX}daemon-config`, (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    res.json({ config: daemonConfigStore.get() });
   });
 
   app.use(

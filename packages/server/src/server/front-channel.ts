@@ -83,3 +83,21 @@ export function resolveFrontDecision(
       return { ok: false, reason: "invalid_token" };
   }
 }
+
+/** Where the front reads live worker state. Never proxied: the front owns no such path. */
+export const FRONT_QUERY_PREFIX = "/internal/front/";
+
+/**
+ * True when a request to a front query route came from the front itself: the
+ * secret, from loopback. Query routes answer only these.
+ */
+export function isFrontQuery(auth: DaemonAuthConfig | undefined, req: RequestLike): boolean {
+  const presented = headerValue(req, FRONT_SECRET_HEADER);
+  const expected = auth?.frontSecret;
+  return (
+    presented !== undefined &&
+    expected !== undefined &&
+    isLoopbackSocket(req) &&
+    secretMatches(expected, presented)
+  );
+}

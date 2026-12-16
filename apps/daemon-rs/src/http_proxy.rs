@@ -63,6 +63,32 @@ impl HttpProxy {
             .await
     }
 
+    /// A small GET to the worker for the front's own use (`live.rs`).
+    pub async fn get_json(
+        &self,
+        upstream_ws_url: &str,
+        path: &str,
+        header: (&str, &str),
+    ) -> Option<serde_json::Value> {
+        let base = http_base_from_ws(upstream_ws_url)?;
+        let request = Request::get(format!("{base}{path}"))
+            .header(header.0, header.1)
+            .body(Body::empty())
+            .ok()?;
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.client.request(request),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let bytes = response.into_body().collect().await.ok()?.to_bytes();
+        serde_json::from_slice(&bytes).ok()
+    }
+
     /// Forwards a request addressed to a host the front does not serve itself: a workspace
     /// service (`<script>.<project>.localhost:<daemon port>`, routed by Host inside Node) or
     /// anything Node's own Host allowlist decides on. The Host header is kept, and upgrades
