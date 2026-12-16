@@ -162,7 +162,9 @@ fn hello_then_connected_on_server_info_with_bearer_protocol() {
     let hello = &h.sent()[0];
     assert_eq!(hello["type"], "hello");
     assert_eq!(hello["clientId"], "cid_test");
-    assert_eq!(hello["capabilities"]["compactProviderSnapshots"], true);
+    assert_eq!(hello["capabilities"]["compact_provider_snapshots"], true);
+    assert_eq!(hello["capabilities"]["provider_subagents"], true);
+    assert!(hello["capabilities"].get("providerSubagents").is_none());
     assert_eq!(hello["platform"], "desktop");
     assert!(
         hello.get("auth").is_none(),

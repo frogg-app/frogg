@@ -18,13 +18,16 @@ use crate::timer::{default_scheduler, Scheduler, TimerId};
 use crate::{Error, Result};
 
 /// Capabilities the TS client advertises in `hello`; the daemon gates payload shapes on them.
+/// Wire keys of `CLIENT_CAPS` (`packages/protocol/src/client-capabilities.ts`): the daemon
+/// matches the snake_case values, not the camelCase property names, and silently drops
+/// unknown keys (so a camelCase key leaves the feature off, e.g. no subagent pushes).
 const HELLO_CAPABILITIES: &[&str] = &[
-    "customModeIcons",
-    "reasoningMergeEnum",
-    "terminalReflowableSnapshot",
-    "providerSubagents",
-    "projectUpdates",
-    "compactProviderSnapshots",
+    "custom_mode_icons",
+    "reasoning_merge_enum",
+    "terminal_reflowable_snapshot",
+    "provider_subagents",
+    "project_updates",
+    "compact_provider_snapshots",
 ];
 
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;

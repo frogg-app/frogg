@@ -469,7 +469,7 @@ pub mod subwork {
 
     use frogg_client_core::{DaemonClient, Event};
 
-    /// Session id -> (subagent id -> descriptor), ordered by id so a ring's segments hold still.
+    /// Session id -> (subagent id -> descriptor), ordered by id so the list holds still.
     type Map = HashMap<String, BTreeMap<String, Value>>;
 
     thread_local! {

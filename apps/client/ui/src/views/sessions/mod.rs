@@ -297,54 +297,12 @@ fn row_bucket(a: &crate::state::Agent) -> Bucket {
 
 /// "N of M agents running" while any of a session's subagents still run.
 fn agents_running(session: &str) -> Option<String> {
-    ring_caption(&list::subwork::subagent_states(session))
+    agents_caption(&list::subwork::subagent_states(session))
 }
 
-fn ring_caption(states: &[String]) -> Option<String> {
+fn agents_caption(states: &[String]) -> Option<String> {
     let n = states.iter().filter(|s| *s == "running").count();
     (n > 0).then(|| format!("{n} of {} agents running", states.len()))
-}
-
-/// The ring's segments: (start offset, length) along a circumference `c`, one per subagent,
-/// with a small gap between segments when there are several.
-fn ring_segments(count: usize, c: f64) -> Vec<(f64, f64)> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let step = c / count as f64;
-    let gap = if count > 1 {
-        (c * 0.06).min(step * 0.4)
-    } else {
-        0.0
-    };
-    (0..count).map(|i| (i as f64 * step, step - gap)).collect()
-}
-
-/// A segmented progress ring in place of the status icon: one arc per subagent, each in its own
-/// state (running pulses in the working colour, completed fills dim, failed in the error colour).
-#[component]
-fn SubagentRing(states: Vec<String>) -> impl IntoView {
-    const R: f64 = 6.0;
-    let c = std::f64::consts::TAU * R;
-    let title = ring_caption(&states).unwrap_or_default();
-    let segs = ring_segments(states.len(), c);
-    view! {
-        <svg class="sl-ring" viewBox="0 0 16 16" aria-label=title.clone() role="img">
-            <title>{title.clone()}</title>
-            {states.into_iter().zip(segs).map(|(st, (off, len))| {
-                let k = match st.as_str() {
-                    "running" => "running",
-                    "failed" => "failed",
-                    _ => "done",
-                };
-                view! {
-                    <circle cx="8" cy="8" r=R.to_string() data-sub=k
-                        stroke-dasharray=format!("{len:.2} {:.2}", c - len)
-                        stroke-dashoffset=format!("{:.2}", -off) />
-                }
-            }).collect_view()}
-        </svg>
-    }
 }
 
 /// Where a row is ordered and grouped.
@@ -1651,14 +1609,7 @@ fn Row(
             })}
             // Clean (#217): one status icon, the title, then provider mark · account · age. The
             // Tech look hides these and draws the rows below; Clean hides those (session-list.css).
-            {move || {
-                let subs = if elsewhere() { Vec::new() } else { list::subwork::subagent_states(&id.get_value()) };
-                if subs.iter().any(|s| s == "running") {
-                    view! { <SubagentRing states=subs /> }.into_any()
-                } else {
-                    view! { <StatusIcon bucket=Signal::derive(move || row_bucket(&it().s.agent)) /> }.into_any()
-                }
-            }}
+            <StatusIcon bucket=Signal::derive(move || row_bucket(&it().s.agent)) />
             <div class="sl-mid">
                 <span class="sl-t">
                     {move || {
@@ -2054,21 +2005,11 @@ mod tests {
     }
 
     #[test]
-    fn ring_segments_split_the_circle() {
-        assert!(ring_segments(0, 10.0).is_empty());
-        assert_eq!(ring_segments(1, 10.0), vec![(0.0, 10.0)]);
-        let s = ring_segments(4, 40.0);
-        assert_eq!(s.len(), 4);
-        assert_eq!(s[2].0, 20.0);
-        assert!(s.iter().all(|(_, l)| *l > 0.0 && *l < 10.0));
-    }
-
-    #[test]
-    fn ring_caption_counts_running() {
+    fn agents_caption_counts_running() {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(ring_caption(&v(&["completed", "failed"])), None);
+        assert_eq!(agents_caption(&v(&["completed", "failed"])), None);
         assert_eq!(
-            ring_caption(&v(&["running", "completed", "running"])).as_deref(),
+            agents_caption(&v(&["running", "completed", "running"])).as_deref(),
             Some("2 of 3 agents running")
         );
     }
