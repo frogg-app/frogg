@@ -40,7 +40,7 @@ An invalid entry is ignored rather than failing the workspace, so check the app 
 | Key            | Type                   | Runs |
 | -------------- | ---------------------- | ---- |
 | `setup`        | string or string[]     | In the background after Frogg creates a worktree, in order, in the worktree |
-| `teardown`     | string or string[]     | When Frogg removes the worktree |
+| `teardown`     | string or string[]     | When Frogg archives or removes the worktree, in the worktree. Archiving keeps the checkout on disk |
 | `terminals`    | `[{ name?, command }]` | Terminals opened in a new worktree |
 | `servicePorts` | `{ range }` or `{ portScript }` | How service ports are chosen |
 | `baseBranch`   | string                 | Branch new worktrees start from when none is picked. Defaults to the repository's default branch (origin/HEAD). Frogg uses the origin copy, falling back to the local branch if it hasn't been fetched. Also editable in project settings |

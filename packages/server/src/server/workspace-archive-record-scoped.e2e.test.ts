@@ -75,13 +75,13 @@ async function activeAgentIds(): Promise<Set<string>> {
   return new Set(agents.entries.map((entry) => entry.agent.id));
 }
 
-async function archivedAgentIds(): Promise<Set<string>> {
-  const agents = await ctx.client.fetchAgents({ filter: { includeArchived: true } });
-  return new Set(
-    agents.entries
-      .filter((entry) => entry.agent.archivedAt !== null && entry.agent.archivedAt !== undefined)
-      .map((entry) => entry.agent.id),
-  );
+// Archiving a workspace moves its agents' records into the archive bundle, so the daemon no
+// longer resolves them at all (they come back with workspace.recovery.restore).
+async function isAgentResolvable(agentId: string): Promise<boolean> {
+  return ctx.client
+    .fetchAgent(agentId)
+    .then((fetched) => fetched !== null)
+    .catch(() => false);
 }
 
 async function terminalIdsForWorkspace(cwd: string, workspaceId: string): Promise<Set<string>> {
@@ -179,7 +179,8 @@ test("archiving one of two workspaces sharing a cwd spares the sibling and the d
 
   // A's agent is archived; B's agent stays active.
   expect((await activeAgentIds()).has(agentA.id)).toBe(false);
-  expect(await archivedAgentIds()).toContain(agentA.id);
+  expect(await isAgentResolvable(agentA.id)).toBe(false);
+  expect(await isAgentResolvable(agentB.id)).toBe(true);
   expect((await activeAgentIds()).has(agentB.id)).toBe(true);
 
   // A's terminal is killed; B's terminal survives.

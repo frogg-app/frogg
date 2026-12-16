@@ -297,6 +297,12 @@ export type WorkspaceGitSnapshotOptions =
       force?: false;
       includeForge?: boolean;
       reason?: string;
+      /**
+       * Re-read when no watcher keeps the cached snapshot current (nothing has
+       * registered the workspace), so an explicit status read sees external git
+       * changes such as `git branch -m`.
+       */
+      revalidateUnobserved?: boolean;
     }
   | {
       force: true;
@@ -693,7 +699,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd = resolve(cwd);
     const request = this.normalizeRefreshRequest(options, "getSnapshot", true);
     const target = this.ensureWorkspaceTarget(cwd);
-    if (!request.force && target.latestSnapshot) {
+    if (request.force) {
+      // A forced read follows a git mutation (commit, pull, merge…); cached diffs
+      // of this checkout predate it.
+      this.invalidateCheckoutDiffCache(cwd, "uncommitted");
+      this.invalidateCheckoutDiffCache(cwd, "base");
+    }
+    const unobservedRevalidate =
+      options?.force !== true &&
+      options?.revalidateUnobserved === true &&
+      !this.isActiveObservedWorkspaceTarget(target);
+    if (!request.force && target.latestSnapshot && !unobservedRevalidate) {
       return target.latestSnapshot;
     }
 

@@ -146,9 +146,11 @@ test("keeps the socket usable after rejecting an oversized structured diff", asy
     initGitRepo(cwd);
     commitFile(cwd, "large-a.js", "const value = 0;\n");
     commitFile(cwd, "large-b.js", "const value = 0;\n");
-    const denseExpression = `const value = ${"a+".repeat(450_000)}a;\n`;
-    writeFileSync(path.join(cwd, "large-a.js"), denseExpression);
-    writeFileSync(path.join(cwd, "large-b.js"), denseExpression);
+    // Many short lines: each file's text stays under the 1 MB per-file cap, but the
+    // structured (per-line JSON) payload of both exceeds CHECKOUT_DIFF_MAX_STRUCTURED_BYTES.
+    const manyLines = "a\n".repeat(330_000);
+    writeFileSync(path.join(cwd, "large-a.js"), manyLines);
+    writeFileSync(path.join(cwd, "large-b.js"), manyLines);
 
     const initial = await ctx.client.subscribeCheckoutDiff(
       cwd,

@@ -171,8 +171,14 @@ describe("daemon checkout ship loop", () => {
           stdio: "pipe",
         });
 
-        const updatedStatus = await ctx.client.getCheckoutStatus(worktree.worktreePath);
-        expect(updatedStatus.currentBranch).toBe("ship-loop-ready");
+        // Status is served from the watched snapshot, which catches an external
+        // rename once the git metadata watcher fires.
+        await expect
+          .poll(
+            async () => (await ctx.client.getCheckoutStatus(worktree.worktreePath)).currentBranch,
+            { timeout: 10_000, interval: 100 },
+          )
+          .toBe("ship-loop-ready");
 
         const readmePath = path.join(worktree.worktreePath, "README.md");
         writeFileSync(readmePath, "init\nship loop update\n");
@@ -195,7 +201,7 @@ describe("daemon checkout ship loop", () => {
         const diffAfterCommit = await ctx.client.getCheckoutDiff(worktree.worktreePath, {
           mode: "uncommitted",
         });
-        expect(diffAfterCommit.files.length).toBe(0);
+        expect(diffAfterCommit.files.map((f) => `${f.path}:${f.status}`)).toEqual([]);
 
         const baseDiff = await ctx.client.getCheckoutDiff(worktree.worktreePath, {
           mode: "base",
