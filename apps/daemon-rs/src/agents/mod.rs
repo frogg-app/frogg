@@ -27,6 +27,7 @@ pub mod rpc;
 pub mod sidecar;
 pub mod structured;
 pub mod usage_limit;
+mod workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -2571,6 +2572,21 @@ impl Hub {
             tracing::warn!(agent = %id, %error, "auto-archive failed");
         }
         if let Some(worktree) = worktree {
+            // The front owns workspace archive (FROGG_RS_NATIVE_WORKSPACES).
+            if let Some(registry) = crate::workspaces::registry::global() {
+                let deps = crate::workspaces::archive::Deps {
+                    registry,
+                    ctx: crate::workspaces::git::Ctx::load(),
+                    hub: Some(self.clone()),
+                    conn: None,
+                };
+                if let Err(error) =
+                    crate::workspaces::archive::archive_created_worktree(&deps, &worktree).await
+                {
+                    tracing::warn!(agent = %id, %error, "auto-archive of the agent's worktree failed");
+                }
+                return;
+            }
             let body = json!({ "op": "archive-worktree", "createdWorktree": worktree });
             if self
                 .node_post("/internal/front/agent-workspace", &body)
@@ -2659,10 +2675,21 @@ impl Hub {
         let created = self.create(&request, &request_id, None);
         if created.pointer("/payload/status") != Some(&json!("agent_created")) {
             if let Some(worktree) = reply.get("createdWorktree").filter(|w| !w.is_null()) {
-                let body = json!({ "op": "archive-worktree", "createdWorktree": worktree });
-                let _ = self
-                    .node_post("/internal/front/agent-workspace", &body)
-                    .await;
+                if let Some(registry) = crate::workspaces::registry::global() {
+                    let deps = crate::workspaces::archive::Deps {
+                        registry,
+                        ctx: crate::workspaces::git::Ctx::load(),
+                        hub: Some(self.clone()),
+                        conn: None,
+                    };
+                    let _ =
+                        crate::workspaces::archive::archive_created_worktree(&deps, worktree).await;
+                } else {
+                    let body = json!({ "op": "archive-worktree", "createdWorktree": worktree });
+                    let _ = self
+                        .node_post("/internal/front/agent-workspace", &body)
+                        .await;
+                }
             }
         }
         created

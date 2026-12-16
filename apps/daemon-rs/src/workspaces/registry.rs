@@ -117,6 +117,48 @@ impl Registry {
         Ok(result)
     }
 
+    pub fn home(&self) -> &Path {
+        self.layout.home()
+    }
+
+    /// `$FROGG_HOME/server-id`, which `deriveProjectKey` folds into local keys.
+    pub fn server_id(&self) -> Option<String> {
+        std::fs::read_to_string(self.layout.home().join("server-id"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Whether a worker is linked (false in unit tests and before Node is up).
+    pub fn has_node(&self) -> bool {
+        self.node
+            .as_ref()
+            .is_some_and(|n| n.upstream.borrow().is_some())
+    }
+
+    /// One `/internal/front/workspace-runtime` op: runtime state Node still owns
+    /// (descriptors, the archiving marker, setup, Node terminals and agents, git
+    /// caches). None when the worker is unreachable or refused the op.
+    pub async fn runtime(&self, body: Value) -> Option<Value> {
+        let node = self.node.as_ref()?;
+        let url = node.upstream.borrow().clone()?;
+        let (status, reply) = node
+            .proxy
+            .post_json_timeout(
+                &url,
+                "/internal/front/workspace-runtime",
+                (FRONT_SECRET_HEADER, &node.secret),
+                &body,
+                Duration::from_secs(600),
+            )
+            .await?;
+        if status != 200 {
+            tracing::warn!(status, op = %body["op"], "workspace runtime op failed");
+            return None;
+        }
+        Some(reply)
+    }
+
     /// Has Node reload the files and publish what changed. Waits for it, so the
     /// workspace updates are out before the caller moves on.
     pub async fn notify_node(&self) {

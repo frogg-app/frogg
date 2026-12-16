@@ -465,6 +465,17 @@ impl Registry {
         }
     }
 
+    /// `killTerminalsForWorkspace` (workspace archive): every terminal of the workspace.
+    pub fn kill_workspace(&self, workspace_id: &str) -> usize {
+        let ids: Vec<String> = self
+            .lock()
+            .iter()
+            .filter(|e| e.info.workspace_id == workspace_id)
+            .map(|e| e.info.id.clone())
+            .collect();
+        ids.iter().filter(|id| self.kill(id)).count()
+    }
+
     /// `setTerminalTitle`. None when the id is not ours.
     pub fn rename(&self, id: &str, title: &str) -> Option<()> {
         let cwd = {

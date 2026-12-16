@@ -68,6 +68,8 @@ getrandom = "0.2"
 base64 = "0.22"
 # Plugin repo index signatures and tarballs (plugins/).
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+# Workspace archive bundles (session.zip, as fflate writes it; legacy session.json.gz).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]

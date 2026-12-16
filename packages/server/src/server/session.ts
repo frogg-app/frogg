@@ -4239,6 +4239,127 @@ export class Session {
     }
   }
 
+  /**
+   * Workspace runtime state Node still owns while the Rust front runs the workspace RPCs
+   * (`FROGG_RS_NATIVE_WORKSPACES`): descriptors, this session's workspace updates, setup,
+   * Node terminals, Node-owned agents and the git/forge caches. The front decides and writes
+   * the registry; it asks here for the parts that live in this process
+   * (`/internal/front/workspace-runtime`).
+   */
+  public async answerFrontWorkspaceRuntime(body: Record<string, unknown>): Promise<unknown> {
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+    const workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : "";
+    switch (body.op) {
+      case "describe": {
+        const projects: Record<string, unknown> = {};
+        for (const id of strings(body.projectIds)) {
+          const project = await this.projectRegistry.get(id);
+          projects[id] = project ? await this.buildProjectDescriptor(project) : null;
+        }
+        const workspaces: Record<string, unknown> = {};
+        for (const id of strings(body.workspaceIds)) {
+          const workspace = await this.workspaceRegistry.get(id);
+          workspaces[id] = workspace ? await this.describeWorkspaceRecord(workspace) : null;
+        }
+        return { projects, workspaces };
+      }
+      case "emit-workspaces": {
+        const ids = strings(body.workspaceIds);
+        for (const id of ids) {
+          const workspace = await this.workspaceRegistry.get(id);
+          if (workspace && !workspace.archivedAt) {
+            await this.syncWorkspaceGitObserverForWorkspace(workspace);
+          }
+        }
+        await this.emitWorkspaceUpdatesForWorkspaceIds(ids);
+        return { ok: true };
+      }
+      case "snapshot":
+        await this.frontWorkspaceSnapshot(body);
+        return { ok: true };
+      case "invalidate": {
+        if (typeof body.cwd === "string") this.github.invalidate({ cwd: body.cwd });
+        return { ok: true };
+      }
+      case "teardown":
+        return this.frontWorkspaceTeardown(workspaceId, body);
+      case "archive-agents": {
+        const records = await this.agentStorage.listByWorkspace(workspaceId);
+        const agents = [];
+        for (const record of records) {
+          agents.push({
+            record,
+            timeline: await this.readTimelineForArchive(record.id).catch(() => []),
+          });
+        }
+        return { agents };
+      }
+      case "purge-session": {
+        const agentId = typeof body.agentId === "string" ? body.agentId : "";
+        const requestId = typeof body.requestId === "string" ? body.requestId : "front";
+        await this.agentLifecycle.delete(agentId, `archive-purge-${requestId}`);
+        return { ok: true };
+      }
+      case "remove-archived-agents":
+        await this.removeArchivedAgentsUnder(typeof body.root === "string" ? body.root : "");
+        return { ok: true };
+      default:
+        throw new Error(`Unknown workspace runtime op: ${String(body.op)}`);
+    }
+  }
+
+  private async frontWorkspaceSnapshot(body: Record<string, unknown>): Promise<void> {
+    if (typeof body.cwd !== "string") return;
+    const snapshot = this.workspaceGitService.getSnapshot(body.cwd, {
+      force: true,
+      includeForge: body.includeForge === true,
+      reason: typeof body.reason === "string" ? body.reason : "front",
+    });
+    if (body.wait === true) await snapshot.catch(() => undefined);
+    else void snapshot.catch(() => undefined);
+  }
+
+  /** Setup, Node terminals and (when Node owns them) agents of one workspace record. */
+  private async frontWorkspaceTeardown(
+    workspaceId: string,
+    body: Record<string, unknown>,
+  ): Promise<{ agentIds: string[] }> {
+    if (body.stopSetup === true) {
+      await this.workspaceSetupRuntime.stop(workspaceId).catch((error: unknown) => {
+        this.sessionLogger.warn({ err: error, workspaceId }, "Failed to stop setup");
+      });
+    }
+    if (body.agents === true) {
+      const archived = await archiveWorkspaceContents(
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          killTerminalsForWorkspace: (id) => this.terminalController.killTerminalsForWorkspace(id),
+          sessionLogger: this.sessionLogger,
+        },
+        workspaceId,
+      );
+      return { agentIds: Array.from(archived) };
+    }
+    if (body.terminals === true) {
+      await this.terminalController.killTerminalsForWorkspace(workspaceId);
+    }
+    return { agentIds: [] };
+  }
+
+  /** Archive delete: archived agent records whose cwd is in the deleted checkout. */
+  private async removeArchivedAgentsUnder(root: string): Promise<void> {
+    if (!root) return;
+    const inside = createRealpathAwarePathMatcher(root);
+    for (const record of await this.agentStorage.list()) {
+      if (!record.archivedAt) continue;
+      if (record.cwd === root || record.cwd.startsWith(root + sep) || inside(record.cwd)) {
+        await this.agentStorage.remove(record.id);
+      }
+    }
+  }
+
   /** Archives a worktree made for a native auto-archive agent once its turn ended. */
   public async archiveFrontAgentWorktree(
     createdWorktree: CreateFroggWorktreeWorkflowResult,

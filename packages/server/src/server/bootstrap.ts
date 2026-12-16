@@ -1582,6 +1582,57 @@ export async function createFroggDaemon(
     });
   });
 
+  // Workspace runtime state Node still owns while the front runs the workspace RPCs
+  // (FROGG_RS_NATIVE_WORKSPACES): see `Session.answerFrontWorkspaceRuntime`. `archiving` and
+  // `fanout` reach every session; the rest run in the named front socket's session (or any).
+  app.post(`${FRONT_QUERY_PREFIX}workspace-runtime`, express.json({ limit: "4mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const ids = Array.isArray(body.workspaceIds)
+      ? body.workspaceIds.filter((v): v is string => typeof v === "string")
+      : [];
+    void (async () => {
+      if (body.op === "archiving") {
+        const sessions = wsServer?.listSessions() ?? [];
+        for (const session of sessions) {
+          if (typeof body.archivingAt === "string") {
+            session.markWorkspaceArchivingForExternalMutation(ids, body.archivingAt);
+          } else {
+            session.clearWorkspaceArchivingForExternalMutation(ids);
+          }
+        }
+        for (const session of sessions) {
+          await session.emitWorkspaceUpdatesForExternalWorkspaceIds(ids).catch(() => undefined);
+        }
+        res.json({ ok: true });
+        return;
+      }
+      if (body.op === "fanout") {
+        await fanOutReconciledWorkspaceUpdates({
+          sessions: wsServer?.listSessions() ?? [],
+          workspaceIds: ids,
+          logger,
+        });
+        res.json({ ok: true });
+        return;
+      }
+      const session = wsServer?.frontWorkspaceSession(
+        typeof body.conn === "string" ? body.conn : undefined,
+      );
+      if (!session) {
+        res.status(409).json({ error: "No session" });
+        return;
+      }
+      res.json(await session.answerFrontWorkspaceRuntime(body));
+    })().catch((error: unknown) => {
+      logger.warn({ err: error, op: body.op }, "Front workspace runtime request failed");
+      if (!res.headersSent) res.status(500).json({ error: String(error) });
+    });
+  });
+
   // Runs one session read in the session of a socket the front dialled, so the
   // front can answer it itself (front-channel.ts, `answerFrontRequest`).
   app.post(`${FRONT_QUERY_PREFIX}session-request`, express.json({ limit: "1mb" }), (req, res) => {
@@ -2009,10 +2060,20 @@ export async function createFroggDaemon(
       });
     },
   });
-  await workspaceReconciliation.start();
-  void workspaceReconciliation.reconcileNow().catch((error) => {
-    logger.warn({ err: error }, "Initial workspace reconciliation failed");
-  });
+  if (registryOutbox) {
+    // The front reconciles (startup, periodic, project roots) and writes the registry; Node
+    // only forwards the project updates its reloads publish and drops the runtime of any
+    // workspace the front archived.
+    workspaceReconciliation.startObserving();
+    workspaceRegistry.subscribeToMutations?.((mutation) => {
+      if (mutation.kind === "archive") teardownArchivedWorkspaceRuntime(mutation.workspaceId);
+    });
+  } else {
+    await workspaceReconciliation.start();
+    void workspaceReconciliation.reconcileNow().catch((error) => {
+      logger.warn({ err: error }, "Initial workspace reconciliation failed");
+    });
+  }
   const checkoutDiffManager = new CheckoutDiffManager({
     logger,
     froggHome: config.froggHome,

@@ -132,6 +132,7 @@ export class WorkspaceReconciliationService {
   private debounceTimer: ReconciliationTimer | null = null;
   private disposed = false;
   private started = false;
+  private observeOnly = false;
   private reconciling = false;
   private reconcileQueuedMode: "metadata" | "full" | null = null;
 
@@ -153,7 +154,24 @@ export class WorkspaceReconciliationService {
 
   async start(): Promise<void> {
     if (this.started) return;
+    this.startObserving();
+    this.observeOnly = false;
+    await this.syncProjectRootWatches();
+    this.rescanTimer = this.clock.setInterval(
+      () => this.reconcileObservedGitMetadata("full"),
+      this.rescanIntervalMs,
+    );
+    this.rescanTimer.unref?.();
+  }
+
+  /**
+   * Publishes project mutations without reconciling: the Rust front reconciles and writes the
+   * registry under `FROGG_RS_NATIVE_WORKSPACES`.
+   */
+  startObserving(): void {
+    if (this.started) return;
     this.started = true;
+    this.observeOnly = true;
     this.unsubscribeRegistry =
       this.projectRegistry.subscribeToMutations?.(async (mutation) => {
         try {
@@ -170,12 +188,6 @@ export class WorkspaceReconciliationService {
           this.logger.warn({ err: error }, "Project reconciliation mutation handling failed");
         }
       }) ?? null;
-    await this.syncProjectRootWatches();
-    this.rescanTimer = this.clock.setInterval(
-      () => this.reconcileObservedGitMetadata("full"),
-      this.rescanIntervalMs,
-    );
-    this.rescanTimer.unref?.();
   }
 
   dispose(): void {
@@ -402,7 +414,7 @@ export class WorkspaceReconciliationService {
   }
 
   private async syncProjectRootWatches(): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || this.observeOnly) return;
     const projects = await this.projectRegistry.list();
     if (this.disposed) return;
     const activeProjects = projects.filter((project) => !project.archivedAt);

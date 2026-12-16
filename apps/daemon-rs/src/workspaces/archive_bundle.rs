@@ -1,0 +1,467 @@
+//! Port of `workspace-archive-bundle.ts`: what archive cleanup writes under
+//! `<home>/archives/<workspaceId>` (a readable `chat-*.txt` per session, the
+//! minimal `transcript.json`, and `session.zip` with records, full timelines and
+//! attachments), reading it back for restore, and the checkout safety check.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+pub const ARCHIVE_BUNDLE_FILE: &str = "session.zip";
+const LEGACY_BUNDLE_FILE: &str = "session.json.gz";
+pub const MINIMAL_TRANSCRIPT_FILE: &str = "transcript.json";
+
+/// `archiveBundleDir`.
+pub fn bundle_dir(home: &Path, workspace_id: &str) -> PathBuf {
+    let safe: String = workspace_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    home.join("archives").join(safe)
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn render_item(item: &Value) -> Option<String> {
+    let text = || s(item, "text").trim().to_string();
+    match s(item, "type") {
+        "user_message" => Some(format!("You:\n{}", text())),
+        "assistant_message" => Some(format!("Agent:\n{}", text())),
+        "tool_call" => (s(item, "status") != "running")
+            .then(|| format!("  [tool: {} — {}]", s(item, "name"), s(item, "status"))),
+        "error" => Some(format!("  [error: {}]", s(item, "message"))),
+        "todo" => {
+            let items = item.get("items").and_then(Value::as_array)?;
+            if items.is_empty() {
+                return None;
+            }
+            let lines: Vec<String> = items
+                .iter()
+                .map(|t| {
+                    let done = t.get("completed").and_then(Value::as_bool) == Some(true);
+                    format!("   - {} {}", if done { "[x]" } else { "[ ]" }, s(t, "text"))
+                })
+                .collect();
+            Some(format!("  [tasks]\n{}", lines.join("\n")))
+        }
+        _ => None,
+    }
+}
+
+fn rows(agent: &Value) -> &[Value] {
+    agent
+        .get("timeline")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// `renderChatTranscript`.
+pub fn render_chat_transcript(agent: &Value) -> String {
+    let record = &agent["record"];
+    let title = s(record, "title").trim();
+    let header = [
+        format!(
+            "# {}",
+            if title.is_empty() {
+                "Untitled session"
+            } else {
+                title
+            }
+        ),
+        format!("Session: {}", s(record, "id")),
+        format!("Provider: {}", s(record, "provider")),
+        format!("Folder: {}", s(record, "cwd")),
+        format!("Started: {}", s(record, "createdAt")),
+        String::new(),
+    ];
+    let mut body = Vec::new();
+    for row in rows(agent) {
+        let item = &row["item"];
+        if let Some(text) = render_item(item) {
+            let stamp = if s(item, "type").ends_with("message") {
+                format!("[{}] ", s(row, "timestamp"))
+            } else {
+                String::new()
+            };
+            body.push(format!("{stamp}{text}"));
+        }
+    }
+    format!("{}\n{}\n", header.join("\n"), body.join("\n\n"))
+}
+
+fn transcript_file_name(record: &Value) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for c in s(record, "title").to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            if dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            dash = false;
+            slug.push(c);
+        } else {
+            dash = true;
+        }
+    }
+    let slug: String = slug.chars().take(48).collect();
+    let slug = slug.trim_end_matches('-');
+    let id: String = s(record, "id").chars().take(8).collect();
+    if slug.is_empty() {
+        format!("chat-{id}.txt")
+    } else {
+        format!("chat-{slug}-{id}.txt")
+    }
+}
+
+/// `toMinimalSession`.
+pub fn minimal_session(agent: &Value) -> Value {
+    let mut messages: Vec<(String, String, String)> = Vec::new();
+    let mut chunking = false;
+    for row in rows(agent) {
+        let item = &row["item"];
+        let role = match s(item, "type") {
+            "user_message" => "user",
+            "assistant_message" => "assistant",
+            _ => {
+                chunking = false;
+                continue;
+            }
+        };
+        if role == "assistant" && chunking {
+            if let Some(last) = messages.last_mut().filter(|m| m.0 == "assistant") {
+                last.1.push_str(s(item, "text"));
+                continue;
+            }
+        }
+        chunking = role == "assistant";
+        messages.push((
+            role.into(),
+            s(item, "text").into(),
+            s(row, "timestamp").into(),
+        ));
+    }
+    let messages: Vec<Value> = messages
+        .into_iter()
+        .map(|(role, text, ts)| (role, text.trim().to_string(), ts))
+        .filter(|(_, text, _)| !text.is_empty())
+        .map(|(role, text, ts)| json!({ "role": role, "text": text, "timestamp": ts }))
+        .collect();
+    let record = &agent["record"];
+    json!({
+        "agentId": s(record, "id"),
+        "title": record.get("title").cloned().unwrap_or(Value::Null),
+        "provider": s(record, "provider"),
+        "createdAt": s(record, "createdAt"),
+        "messages": messages,
+    })
+}
+
+/// `collectAttachmentPaths`.
+pub fn attachment_paths(home: &Path, agents: &[Value]) -> Vec<PathBuf> {
+    let uploads = home.join("uploads");
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        if !found.contains(&p) {
+            found.push(p);
+        }
+    };
+    fn visit(value: &Value, uploads: &Path, add: &mut dyn FnMut(PathBuf)) {
+        match value {
+            Value::String(text) => {
+                let mut rest = text.as_str();
+                while let Some(at) = rest.find("upload_") {
+                    let tail = &rest[at..];
+                    let end = tail
+                        .char_indices()
+                        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+                        .map_or(tail.len(), |(i, _)| i);
+                    if end > "upload_".len() {
+                        add(uploads.join(&tail[..end]));
+                    }
+                    rest = &tail[end.max(1)..];
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| visit(v, uploads, add)),
+            Value::Object(map) => map.values().for_each(|v| visit(v, uploads, add)),
+            _ => {}
+        }
+    }
+    for agent in agents {
+        for row in rows(agent) {
+            let item = &row["item"];
+            if s(item, "type") == "user_message" {
+                for image in item
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(p) = image.get("path").and_then(Value::as_str) {
+                        add(PathBuf::from(p));
+                    }
+                }
+            }
+            visit(item, &uploads, &mut add);
+        }
+    }
+    found
+}
+
+fn add_path(entries: &mut Vec<(String, Vec<u8>)>, manifest: &mut Vec<Value>, path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        let mut names: Vec<_> = std::fs::read_dir(path)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        names.sort();
+        for child in names {
+            add_path(entries, manifest, &child);
+        }
+        return;
+    }
+    let display = path.display().to_string();
+    if !meta.is_file() || manifest.iter().any(|a| a["path"] == display.as_str()) {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let name = format!(
+        "attachments/{}-{}",
+        manifest.len(),
+        path.file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default()
+    );
+    entries.push((name.clone(), bytes));
+    manifest.push(json!({ "entry": name, "path": display }));
+}
+
+fn zip_bytes(entries: &[(String, Vec<u8>)]) -> std::io::Result<Vec<u8>> {
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(6));
+    for (name, bytes) in entries {
+        writer
+            .start_file(name.as_str(), options)
+            .map_err(std::io::Error::other)?;
+        writer.write_all(bytes)?;
+    }
+    Ok(writer.finish().map_err(std::io::Error::other)?.into_inner())
+}
+
+fn unzip(bytes: &[u8]) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(std::io::Error::other)?;
+    let mut out = Vec::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(std::io::Error::other)?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        let name = file.name().map_err(std::io::Error::other)?.into_owned();
+        out.push((name, data));
+    }
+    Ok(out)
+}
+
+pub struct Written {
+    pub dir: PathBuf,
+    pub attachments: Vec<Value>,
+}
+
+/// `writeArchiveBundle`. `bundle` is the `ArchiveBundle` (version, workspaceId,
+/// archivedAt, workspace, agents: [{record, timeline}]).
+pub fn write_bundle(home: &Path, bundle: &Value) -> std::io::Result<Written> {
+    let dir = bundle_dir(home, s(bundle, "workspaceId"));
+    std::fs::create_dir_all(&dir)?;
+    let agents = bundle
+        .get("agents")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for agent in &agents {
+        std::fs::write(
+            dir.join(transcript_file_name(&agent["record"])),
+            render_chat_transcript(agent),
+        )?;
+    }
+    let minimal = json!({
+        "version": 1,
+        "workspaceId": bundle["workspaceId"],
+        "archivedAt": bundle["archivedAt"],
+        "workspace": bundle["workspace"],
+        "sessions": agents.iter().map(minimal_session).collect::<Vec<_>>(),
+    });
+    std::fs::write(dir.join(MINIMAL_TRANSCRIPT_FILE), minimal.to_string())?;
+
+    let mut entries = Vec::new();
+    let mut attachments = Vec::new();
+    for path in attachment_paths(home, &agents) {
+        add_path(&mut entries, &mut attachments, &path);
+    }
+    entries.push(("session.json".into(), bundle.to_string().into_bytes()));
+    entries.push((
+        "attachments.json".into(),
+        Value::Array(attachments.clone()).to_string().into_bytes(),
+    ));
+    let zipped = zip_bytes(&entries)?;
+    let tmp = dir.join(format!("{ARCHIVE_BUNDLE_FILE}.tmp"));
+    std::fs::write(&tmp, &zipped)?;
+    // Read back before anything is deleted on the strength of it.
+    unzip(&std::fs::read(&tmp)?)?;
+    std::fs::rename(&tmp, dir.join(ARCHIVE_BUNDLE_FILE))?;
+    let _ = std::fs::remove_file(dir.join(LEGACY_BUNDLE_FILE));
+    Ok(Written { dir, attachments })
+}
+
+/// `readArchiveBundle`: the bundle in `session.zip`, else the legacy `session.json.gz`.
+pub fn read_bundle(home: &Path, workspace_id: &str) -> Option<Value> {
+    let dir = bundle_dir(home, workspace_id);
+    let zipped = std::fs::read(dir.join(ARCHIVE_BUNDLE_FILE))
+        .ok()
+        .and_then(|bytes| unzip(&bytes).ok());
+    if let Some(bundle) = zipped.and_then(|files| {
+        let (_, bytes) = files.into_iter().find(|(n, _)| n == "session.json")?;
+        serde_json::from_slice(&bytes).ok()
+    }) {
+        return Some(bundle);
+    }
+    let raw = std::fs::read(dir.join(LEGACY_BUNDLE_FILE)).ok()?;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(raw.as_slice())
+        .read_to_string(&mut text)
+        .ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// `ownedUploadDirs`: upload folders under `<home>/uploads` the archive holds.
+pub fn owned_upload_dirs(home: &Path, attachments: &[Value]) -> Vec<PathBuf> {
+    let root = home.join("uploads");
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for a in attachments {
+        let Some(path) = a["path"].as_str() else {
+            continue;
+        };
+        let Ok(rel) = Path::new(path).strip_prefix(&root) else {
+            continue;
+        };
+        let Some(first) = rel.components().next() else {
+            continue;
+        };
+        let id = first.as_os_str().to_string_lossy();
+        if id.starts_with("upload_") {
+            let dir = root.join(id.as_ref());
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
+}
+
+/// `Date.parse` for `YYYY-MM-DDTHH:MM:SS(.sss)Z` (what the daemon writes).
+pub fn parse_iso_ms(iso: &str) -> Option<i64> {
+    let b = iso.as_bytes();
+    if b.len() < 20 {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let ms = if b.get(19) == Some(&b'.') {
+        let frac: String = iso[20..].chars().take_while(char::is_ascii_digit).collect();
+        format!("{frac:0<3}")[..3].parse::<i64>().ok()?
+    } else {
+        0
+    };
+    // Days from civil (Howard Hinnant).
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspaces::testutil::temp_dir;
+
+    fn agent() -> Value {
+        json!({
+            "record": {"id":"abcdef1234","title":"Fix the Bug!","provider":"mock","cwd":"/w",
+                "createdAt":"2026-01-01T00:00:00.000Z"},
+            "timeline": [
+                {"seq":1,"timestamp":"t1","item":{"type":"user_message","text":" hi upload_abc.png "}},
+                {"seq":2,"timestamp":"t2","item":{"type":"assistant_message","text":"Hel"}},
+                {"seq":3,"timestamp":"t3","item":{"type":"assistant_message","text":"lo "}},
+                {"seq":4,"timestamp":"t4","item":{"type":"tool_call","name":"ls","status":"completed"}},
+                {"seq":5,"timestamp":"t5","item":{"type":"assistant_message","text":"done"}},
+            ]
+        })
+    }
+
+    #[test]
+    fn transcripts_render_like_the_ts() {
+        let text = render_chat_transcript(&agent());
+        assert!(text.starts_with("# Fix the Bug!\nSession: abcdef1234\n"));
+        assert!(text.contains("[t1] You:\nhi upload_abc.png"));
+        assert!(text.contains("  [tool: ls — completed]"));
+        assert_eq!(
+            transcript_file_name(&agent()["record"]),
+            "chat-fix-the-bug-abcdef12.txt"
+        );
+        let minimal = minimal_session(&agent());
+        let texts: Vec<_> = minimal["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(texts, ["hi upload_abc.png", "Hello", "done"]);
+    }
+
+    #[test]
+    fn bundles_round_trip_with_attachments() {
+        let home = temp_dir();
+        std::fs::create_dir_all(home.join("uploads")).unwrap();
+        std::fs::write(home.join("uploads/upload_abc.png"), b"png").unwrap();
+        let bundle = json!({"version":1,"workspaceId":"wks/1","archivedAt":"2026-01-01T00:00:00.000Z",
+            "workspace":null,"agents":[agent()]});
+        let written = write_bundle(&home, &bundle).unwrap();
+        assert!(written.dir.ends_with("archives/wks_1"));
+        assert_eq!(written.attachments.len(), 1);
+        assert_eq!(
+            owned_upload_dirs(&home, &written.attachments),
+            [home.join("uploads/upload_abc.png")]
+        );
+        let read = read_bundle(&home, "wks/1").unwrap();
+        assert_eq!(read["agents"][0]["record"]["id"], "abcdef1234");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn iso_parsing_matches_date_parse() {
+        assert_eq!(parse_iso_ms("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(
+            parse_iso_ms("2026-12-16T10:20:30.123Z"),
+            Some(1_797_416_430_123)
+        );
+    }
+}

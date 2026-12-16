@@ -6,6 +6,10 @@
 //! internal `checkout_refresh_request` for each touched cwd (`Outcome::refresh`),
 //! which does what `notifyGitMutation` + `scheduleDiffRefresh` do in TS.
 
+pub mod archive;
+pub mod archive_bundle;
+pub mod archive_disk;
+pub mod archive_view;
 pub mod branches;
 pub mod checkout;
 pub mod commits;
@@ -15,6 +19,9 @@ pub mod git;
 pub mod git_metadata;
 pub mod https;
 pub mod metadata;
+pub mod placement;
+pub mod projects;
+pub mod reconcile;
 pub mod registry;
 pub mod runtime_env;
 pub mod stash;
@@ -38,6 +45,9 @@ pub struct Session {
     /// The native agent manager (`FROGG_RS_NATIVE_AGENTS`), which writes commit
     /// messages and PR text the client left blank. None: Node writes them.
     generator: Option<Arc<crate::agents::Hub>>,
+    /// This client's socket on the session channel (`x-frogg-front-conn`), so Node
+    /// runs per-session work (descriptors, updates) in its session.
+    conn: Option<String>,
 }
 
 /// What a handler task needs, owned so the task can be `'static`.
@@ -45,6 +55,7 @@ pub type HandleCtx = (
     diff::Subscriptions,
     mpsc::Sender<Value>,
     Option<Arc<crate::agents::Hub>>,
+    Option<String>,
 );
 
 impl Session {
@@ -53,7 +64,13 @@ impl Session {
             diffs: diff::Subscriptions::default(),
             push,
             generator: None,
+            conn: None,
         }
+    }
+
+    pub fn with_conn(mut self, conn: String) -> Self {
+        self.conn = Some(conn);
+        self
     }
 
     pub fn with_generator(mut self, generator: Option<Arc<crate::agents::Hub>>) -> Self {
@@ -66,6 +83,7 @@ impl Session {
             self.diffs.clone(),
             self.push.clone(),
             self.generator.clone(),
+            self.conn.clone(),
         )
     }
 
@@ -150,16 +168,44 @@ pub fn claims(message: &Value) -> bool {
         || forge::claims(message)
         || metadata::claims(message)
         || crate::scripts::rpc::claims(message)
+        || archive::claims(message)
+        || archive_view::claims(message)
+        || projects::claims(message)
+}
+
+/// Registry-writing handlers' dependencies; None when this front does not own the registry.
+fn archive_deps(
+    generator: Option<Arc<crate::agents::Hub>>,
+    conn: Option<String>,
+) -> Option<archive::Deps> {
+    Some(archive::Deps {
+        registry: registry::global()?,
+        ctx: git::Ctx::load(),
+        hub: generator,
+        conn,
+    })
 }
 
 /// Answers a claimed message. None means no reply (unsubscribe has none).
-pub async fn handle(message: &Value, (diffs, push, generator): HandleCtx) -> Option<Outcome> {
-    if let Some(hub) = generator.filter(|_| git_metadata::needs_text(message)) {
+pub async fn handle(message: &Value, (diffs, push, generator, conn): HandleCtx) -> Option<Outcome> {
+    if archive::claims(message) {
+        return archive::handle(message, archive_deps(generator, conn)?).await;
+    }
+    if projects::claims(message) {
+        return projects::handle(message, archive_deps(generator, conn)?).await;
+    }
+    if archive_view::claims(message) {
+        return archive_view::handle(message, archive_deps(generator, conn)?).await;
+    }
+    if let Some(hub) = generator
+        .clone()
+        .filter(|_| git_metadata::needs_text(message))
+    {
         let filled = match git_metadata::fill(message, &git::Ctx::load(), &hub).await {
             Ok(filled) => filled,
             Err(reply) => return Some(reply),
         };
-        return Box::pin(handle(&filled, (diffs, push, None))).await;
+        return Box::pin(handle(&filled, (diffs, push, None, conn))).await;
     }
     if commits::claims(message) {
         return commits::handle(message, &git::Ctx::load()).await;

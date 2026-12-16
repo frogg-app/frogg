@@ -248,7 +248,8 @@ async fn main() -> anyhow::Result<()> {
                 });
             let registry = Arc::new(workspaces::registry::Registry::new(home, node));
             workspaces::registry::install(registry.clone());
-            workspaces::registry::spawn(registry);
+            workspaces::registry::spawn(registry.clone());
+            workspaces::reconcile::spawn(registry);
             // Scripts run in this front's terminals; it owns their state and routes.
             if let Some(terminals) = state.terminal_registry.clone() {
                 let node =
@@ -266,6 +267,9 @@ async fn main() -> anyhow::Result<()> {
                 ));
                 scripts::service::install(scripts.clone());
                 scripts::service::spawn(scripts);
+            }
+            if let Some(terminals) = state.terminal_registry.as_ref() {
+                workspaces::archive::install_terminals(terminals.clone());
             }
         }
     }
@@ -1437,6 +1441,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         || state.plugins.is_some())
         && client.role.is_some())
     .then_some(native_tx);
+    // This connection's id on the session channel (`FRONT_CONN_HEADER`).
+    let conn_id = uuid::Uuid::new_v4().to_string();
     let workspace_tx = native_tx.as_ref().filter(|_| state.native_workspaces);
     // Unsolicited native frames (diff updates) join the same outbound queue.
     let workspace_session = workspace_tx.map(|tx| {
@@ -1449,7 +1455,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             }
         });
-        workspaces::Session::new(push_tx).with_generator(state.agents.clone())
+        workspaces::Session::new(push_tx)
+            .with_generator(state.agents.clone())
+            .with_conn(conn_id.clone())
     });
     let workspace_native = workspace_tx.zip(workspace_session.as_ref());
     // Native voice (FROGG_RS_NATIVE_VOICE): dictation, and voice mode with native agents.
@@ -1498,8 +1506,6 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut facts_rx = host_facts.as_ref().map(|f| f.subscribe());
     let mut last_server_info: Option<String> = None;
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
-    // This connection's id on the session channel (`FRONT_CONN_HEADER`).
-    let conn_id = uuid::Uuid::new_v4().to_string();
     let live_native = native_tx
         .as_ref()
         .zip(state.live.as_ref())
