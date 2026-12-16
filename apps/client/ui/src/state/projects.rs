@@ -69,6 +69,8 @@ pub struct Workspace {
     pub directory: Option<String>,
     #[serde(rename = "workspaceKind", default)]
     pub kind: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// A workspace checkout's uncommitted change size.
@@ -617,29 +619,29 @@ pub fn sessionless<'a>(
 }
 
 /// The active host's project with this id (reactive).
-/// The workspace a project row stands for: its main checkout (the project root), else its only
-/// workspace. None while the directory has not listed one.
-pub fn main_workspace<'a>(
+/// The workspaces a project row's "Copy workspace ID" names: its main checkout (the project
+/// root) when it has one, else each of its workspaces (worktrees), at most `limit`.
+pub fn row_workspaces<'a>(
     p: &Project,
     ws: impl IntoIterator<Item = &'a Workspace>,
-) -> Option<Workspace> {
-    let mine: Vec<&Workspace> = ws
+    limit: usize,
+) -> Vec<Workspace> {
+    let mut mine: Vec<&Workspace> = ws
         .into_iter()
         .filter(|w| w.project_id.as_deref() == Some(p.project_id.as_str()))
         .collect();
+    mine.sort_by(|a, b| a.id.cmp(&b.id));
     let root = p.project_root_path.trim_end_matches(['/', '\\']);
-    mine.iter()
-        .find(|w| {
-            w.directory
-                .as_deref()
-                .is_some_and(|d| d.trim_end_matches(['/', '\\']) == root)
-        })
-        .or_else(|| {
-            mine.iter()
-                .find(|w| matches!(w.kind.as_deref(), Some("local_checkout" | "directory")))
-        })
-        .or_else(|| (mine.len() == 1).then(|| &mine[0]))
-        .map(|w| (*w).clone())
+    let main = mine.iter().find(|w| {
+        w.directory
+            .as_deref()
+            .is_some_and(|d| d.trim_end_matches(['/', '\\']) == root)
+            || matches!(w.kind.as_deref(), Some("local_checkout" | "directory"))
+    });
+    match main {
+        Some(w) => vec![(*w).clone()],
+        None => mine.into_iter().take(limit).cloned().collect(),
+    }
 }
 
 pub fn project(id: &str) -> Option<Project> {
@@ -1165,6 +1167,41 @@ mod folder_tests {
         assert_eq!(e[1].path, "/p/repo");
         assert!(!e[2].dir);
         assert_eq!(e[2].size, 12);
+    }
+}
+
+#[cfg(test)]
+mod row_workspace_tests {
+    use super::*;
+
+    fn ws(id: &str, dir: &str, kind: &str) -> Workspace {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "projectId": "p1", "workspaceDirectory": dir, "workspaceKind": kind,
+        }))
+        .unwrap()
+    }
+
+    fn proj() -> Project {
+        serde_json::from_value(serde_json::json!({
+            "projectId": "p1", "projectDisplayName": "repo", "projectRootPath": "/r/repo/",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn root_checkout_wins_else_each_worktree() {
+        let a = ws("wks_b", "/r/repo", "local_checkout");
+        let b = ws("wks_a", "/w/x", "worktree");
+        let other: Workspace =
+            serde_json::from_value(serde_json::json!({"id": "z", "projectId": "p2"})).unwrap();
+        let ids = |v: Vec<Workspace>| v.into_iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!(ids(row_workspaces(&proj(), [&a, &b, &other], 5)), ["wks_b"]);
+        let c = ws("wks_c", "/w/y", "worktree");
+        assert_eq!(
+            ids(row_workspaces(&proj(), [&c, &b, &other], 5)),
+            ["wks_a", "wks_c"]
+        );
+        assert_eq!(ids(row_workspaces(&proj(), [&c, &b], 1)), ["wks_a"]);
     }
 }
 

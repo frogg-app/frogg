@@ -1299,7 +1299,14 @@ fn ProjectHead(
     let has_id = project_id.is_some();
     view! {
         <div class="proj-head" data-k=tag class:linked=has_id role="heading" attr:aria-level="3"
-            aria-expanded=move || open.get().to_string() on:click=move |_| toggle.run(())>
+            aria-expanded=move || open.get().to_string() on:click=move |_| toggle.run(())
+            on:contextmenu=move |ev: web_sys::MouseEvent| {
+                // Right-click opens the project menu at the pointer (the browser menu otherwise).
+                if has_id {
+                    ev.prevent_default();
+                    at.set(Some(menus::pointer(&ev)));
+                }
+            }>
             <span class="host-chev" class:open=move || open.get()><Icon ico=Ico::ChevronRight size=13.0 class="faint" /></span>
             <ProjectAvatar name=name.clone() small=false />
             <span class="t-display proj-name">{name}</span>

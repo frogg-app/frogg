@@ -62,16 +62,30 @@ pub fn project_menu(p: &Project, with_home: bool) -> Vec<Entry> {
     }
     let ws = projects::get()
         .workspaces
-        .with_untracked(|w| projects::main_workspace(p, w.values()));
-    if let Some(w) = ws {
+        .with_untracked(|w| projects::row_workspaces(p, w.values(), 5));
+    let many = ws.len() > 1;
+    for w in &ws {
         let short = crate::views::chat::mentions::workspace_short_id(&w.id);
+        // Several worktrees and no root checkout: one item each, named by its workspace.
+        let hint = match (&w.name, many) {
+            (Some(n), true) => {
+                let mut n: String = n.chars().take(32).collect();
+                if w.name.as_ref().is_some_and(|f| f.chars().count() > 32) {
+                    n.push('…');
+                }
+                format!("{n} · {short}")
+            }
+            _ => short.clone(),
+        };
         out.push(
             Entry::item(t("proj.copy_workspace_id"), move || {
                 super::menus::copy(short.clone())
             })
-            .hint(crate::views::chat::mentions::workspace_short_id(&w.id))
+            .hint(hint)
             .icon(Ico::Copy),
         );
+    }
+    if !ws.is_empty() {
         out.push(Entry::Sep);
     }
     let (r, x) = (p.clone(), p.clone());

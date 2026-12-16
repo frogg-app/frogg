@@ -313,6 +313,12 @@ fn ProjectCard(card: Card, index: usize, host: Signal<String>) -> impl IntoView 
             role="button"
             tabindex="0"
             on:click=open
+            on:contextmenu=move |ev: web_sys::MouseEvent| {
+                if !elsewhere {
+                    ev.prevent_default();
+                    at.set(Some(super::menus::pointer(&ev)));
+                }
+            }
         >
             <div class="pj-head">
                 <ProjectAvatar name=name.clone() small=false />
