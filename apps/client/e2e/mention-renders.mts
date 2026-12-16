@@ -560,6 +560,11 @@ try {
       permissions: ["clipboard-read", "clipboard-write"],
     });
     await ctx.route("https://api.github.com/**", (r) => r.fulfill({ json: [] }));
+    // The minimal theme ("Clean"), whatever the default becomes.
+    await ctx.addInitScript(() => {
+      if (!localStorage.getItem("frogg.next.theme"))
+        localStorage.setItem("frogg.next.theme", JSON.stringify({ id: "clean", overrides: {} }));
+    });
     const page = await ctx.newPage();
     watch(page);
     await desktop(page, url, pairUrl, userHome);

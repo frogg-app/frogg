@@ -592,7 +592,6 @@ fn RelayMessage(relay: Relay) -> impl IntoView {
     view! {
         <div class="tl-relay m-enter">
             <div class="tl-relay-from">
-                <Icon ico=Ico::Bot size=13.0 class="tl-relay-bot" />
                 <span class="tl-relay-label">"From"</span>
                 <SenderChip agent_id=Some(relay.id.clone()) session=None fallback=relay.name.clone() />
                 {relay.place.clone().map(|w| view! { <span class="tl-relay-where t-mono">{w}</span> })}

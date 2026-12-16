@@ -471,8 +471,8 @@
 }
 .composer-mention {
   color: transparent;
-  background: color-mix(in srgb, var(--violet) 18%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--violet) 45%, transparent);
+  background: var(--cyanWash3);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--muted) 55%, transparent);
   border-radius: var(--r-chip, 3px);
 }
 .mention-opt .mention-row {
@@ -498,9 +498,9 @@
   margin: 0 1px;
   padding: 0 6px;
   vertical-align: bottom;
-  border: var(--bw) solid color-mix(in srgb, var(--violet) 40%, transparent);
+  border: var(--bw) solid var(--line2);
   border-radius: var(--r-chip, 3px);
-  background: color-mix(in srgb, var(--violet) 12%, transparent);
+  background: var(--cyanWash2);
   color: var(--text);
   font: inherit;
   font-size: 0.92em;
@@ -509,7 +509,8 @@
   transition: border-color calc(var(--dur-short, 140ms) * var(--motion)) var(--ease);
 }
 .agent-chip:hover {
-  border-color: var(--violet);
+  border-color: var(--cyanDim);
+  background: var(--cyanWash3);
   color: var(--cyan2);
 }
 .agent-chip:focus-visible {
@@ -518,7 +519,7 @@
 }
 .agent-chip-ico {
   flex-shrink: 0;
-  color: var(--violet);
+  color: var(--cyanDim);
 }
 .agent-chip-name {
   overflow: hidden;
