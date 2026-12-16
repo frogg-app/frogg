@@ -537,7 +537,8 @@
   margin-top: -6px;
 }
 
-/* ---- Top tabs: This device · Host ▾ · Project ▾ … About ---- */
+/* ---- Top tabs: This device · Host · Project · About, then the zone picker ----
+   The tabs are the shared Seg (components.css) and the picker a `select chip`; only layout here. */
 .set-tabs {
   flex: none;
   display: flex;
@@ -548,8 +549,8 @@
 .set-tabs-seg {
   flex: none;
 }
-.set-tabs-seg .seg-opt {
-  padding: 5px 16px;
+.set-tabs-pick {
+  min-width: 0;
 }
 .set-tabs-pick .set-zone-pick {
   padding: 0;
@@ -557,24 +558,6 @@
 .set-tabs-pick .set-zone-btn {
   width: auto;
   max-width: 260px;
-  border: var(--bw) solid var(--line);
-}
-.set-tabs-about {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: var(--r-field);
-  color: var(--faint);
-  font-size: calc(12.5px * var(--text-scale));
-  transition: color calc(var(--dur-medium, 200ms) * var(--motion)) var(--ease-std, ease-out);
-}
-.set-tabs-about:hover {
-  color: var(--text);
-}
-.set-tabs-about.on {
-  color: var(--cyan2);
-  background: color-mix(in srgb, var(--cyan2) 12%, transparent);
 }
 /* Phone: a full-width segmented control, the picker on its own line under it. */
 .set-tabs.phone {
@@ -584,23 +567,13 @@
 }
 .set-tabs.phone .set-tabs-seg {
   flex: 1 1 100%;
-  order: 0;
-}
-.set-tabs.phone .grow {
-  display: none;
 }
 .set-tabs.phone .set-tabs-pick {
-  order: 1;
   flex: 1;
-  min-width: 0;
 }
 .set-tabs.phone .set-tabs-pick .set-zone-btn {
   width: 100%;
   max-width: none;
-}
-.set-tabs.phone .set-tabs-about {
-  order: 2;
-  margin-left: auto;
 }
 /* Desktop: the tabs span the whole settings frame, above the side column and the page. */
 .set-frame {
