@@ -3,6 +3,7 @@
 pub mod account_prefs;
 pub mod agents;
 pub mod app;
+pub mod changelog;
 pub mod ci;
 pub mod connector;
 pub mod context;

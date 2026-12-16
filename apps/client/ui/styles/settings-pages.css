@@ -323,3 +323,81 @@
 .set-pg + .set-pg {
   padding-top: 14px;
 }
+
+/* Release notes: update "What's new" sheet and About → Version history. */
+.cl-toolbar {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.cl-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 16px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cl-head:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.cl-chev {
+  display: inline-flex;
+  color: var(--muted);
+  transition: transform calc(160ms * var(--motion)) ease-out;
+}
+.cl-chev.open {
+  transform: rotate(90deg);
+}
+.cl-ver {
+  font-weight: 600;
+}
+.cl-badge {
+  font-size: calc(11px * var(--text-scale));
+  padding: 1px 7px;
+  border: var(--bw) solid var(--cyan2);
+  color: var(--cyan2);
+  border-radius: 999px;
+}
+.cl-date {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.cl-body {
+  padding: 0 16px 12px 38px;
+}
+.cl-notes ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.cl-notes li + li {
+  margin-top: 4px;
+}
+.cl-sheet-body {
+  max-height: 60vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cl-sheet-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 16px;
+}
+.cl-link {
+  color: var(--muted);
+  font-size: calc(12.5px * var(--text-scale));
+}
+.cl-failed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}

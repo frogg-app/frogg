@@ -752,6 +752,11 @@ pub fn update_toasts(app: crate::state::AppState) {
             Toast::new(ToastKind::Info, title)
                 .detail(detail)
                 .sticky()
+                .secondary("What's new", move || {
+                    // Reading the notes isn't dismissing: don't silence the version.
+                    live.set_value(None);
+                    crate::views::settings::pages::changelog::notes_sheet().set(true);
+                })
                 .action(label, move || {
                     // Acting isn't dismissing: don't silence the version.
                     live.set_value(None);

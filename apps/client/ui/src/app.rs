@@ -60,6 +60,7 @@ pub fn App() -> impl IntoView {
         <crate::views::sessions::sheets::SessionSheets />
         <flows::signin::SignInDialog />
         <flows::onboarding::Onboarding />
+        <crate::views::settings::pages::changelog::UpdateNotesSheet />
         <ToastHost />
         // One image viewer per window (chat panes share it).
         <crate::views::chat::Lightbox />

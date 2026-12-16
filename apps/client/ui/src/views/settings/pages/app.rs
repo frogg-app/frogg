@@ -13,7 +13,6 @@ use crate::state::Conn;
 use crate::views::flows::onboarding::Progress;
 use crate::views::settings::kit::*;
 
-const RELEASES_PAGE: &str = "https://github.com/frogg-app/frogg/releases";
 const NOTICES: &str = "https://github.com/frogg-app/frogg/blob/main/NOTICE";
 
 #[component]
@@ -414,6 +413,18 @@ fn bug_report_file_name() -> String {
 
 #[component]
 pub fn About() -> impl IntoView {
+    let history = RwSignal::new(false);
+    move || {
+        if history.get() {
+            view! { <super::changelog::VersionHistory on_back=Callback::new(move |_| history.set(false)) /> }.into_any()
+        } else {
+            view! { <AboutMain history=history /> }.into_any()
+        }
+    }
+}
+
+#[component]
+fn AboutMain(history: RwSignal<bool>) -> impl IntoView {
     let app = crate::state::get();
     let ob = onboarding::get();
     let report = RwSignal::new(None::<String>);
@@ -429,6 +440,9 @@ pub fn About() -> impl IntoView {
         <Section title="About">
             <Row label="Frogg Next" hint=format!("{} · {}", env!("CARGO_PKG_VERSION"), platform_name())>
                 <Value text="Rust client" />
+            </Row>
+            <Row label="Version history" hint="Release notes for every version">
+                <Button label="View" on_press=Callback::new(move |_| history.set(true)) />
             </Row>
             <Row label="Connected host" hint=host />
             <Row label="Getting started" hint="The first-run walkthrough, tailored to you">
@@ -568,12 +582,11 @@ pub fn AppUpdates() -> impl IntoView {
             {move || state.get().and_then(|s| s.notes.clone()).filter(|n| !n.is_empty()).map(|n| view! {
                 <Block><pre class="status-lines">{n}</pre></Block>
             })}
-            <Row label="Release notes" hint="Every release on GitHub">
+            <Row label="Release notes" hint="What changed in this and newer versions">
                 <Button
                     label="Release notes"
                     on_press=Callback::new(move |_| {
-                        let url = state.get_untracked().map(|s| s.release_url).filter(|u| !u.is_empty()).unwrap_or_else(|| RELEASES_PAGE.into());
-                        native::open_external(&url);
+                        super::changelog::notes_sheet().set(true);
                     })
                 />
             </Row>
