@@ -16,6 +16,7 @@
 
 pub mod acp;
 pub mod codex;
+mod mcp_support;
 pub mod mock;
 pub mod opencode;
 pub mod pi;
@@ -1462,6 +1463,17 @@ impl Hub {
     /// Queues a prompt. An idle agent starts a turn now; a running one is
     /// interrupted and the prompt runs next (the continuation queue).
     fn send(self: &Arc<Self>, key: &str, message: &Value) -> Result<String, String> {
+        self.send_with(key, message, true)
+    }
+
+    /// [`Self::send`]; with `interrupt` false a prompt sent during a turn waits for it
+    /// to end instead of cutting it short (finish notices to a busy caller).
+    fn send_with(
+        self: &Arc<Self>,
+        key: &str,
+        message: &Value,
+        interrupt: bool,
+    ) -> Result<String, String> {
         let text = message
             .get("text")
             .and_then(Value::as_str)
@@ -1517,7 +1529,7 @@ impl Hub {
             images,
         });
         let running = agent.status == "running";
-        if running {
+        if running && interrupt {
             if let Some(cancel) = &agent.cancel {
                 let _ = cancel.send(true);
             }
@@ -2625,7 +2637,13 @@ impl Hub {
             return failed(error.to_string(), reply.get("code").cloned());
         }
         let mut request = message.clone();
-        request["config"]["cwd"] = reply.get("cwd").cloned().unwrap_or(Value::Null);
+        // An agent MCP create may name a cwd inside the workspace (`mcp_support.rs`).
+        request["config"]["cwd"] = message
+            .get("_mcpCwd")
+            .filter(|c| c.is_string())
+            .or_else(|| reply.get("cwd"))
+            .cloned()
+            .unwrap_or(Value::Null);
         request["workspaceId"] = reply.get("workspaceId").cloned().unwrap_or(Value::Null);
         if let Some(labels) = reply.get("labels") {
             request["labels"] = labels.clone();
