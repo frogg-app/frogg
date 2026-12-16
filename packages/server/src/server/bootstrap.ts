@@ -297,7 +297,7 @@ import type {
   MutableCleanCutConfig,
   MutableStorageAlertsConfig,
 } from "@frogg/protocol/messages";
-import { DEFAULT_STORAGE_ALERTS } from "@frogg/protocol/messages";
+import { DEFAULT_STORAGE_ALERTS, SessionInboundMessageSchema } from "@frogg/protocol/messages";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 
@@ -1265,6 +1265,32 @@ export async function createFroggDaemon(
       passwordEnabled: Boolean(authConfig.password),
       trustLan: authConfig.access?.trustLan() ?? DEFAULT_TRUST_LAN,
       posture: getSecurityPosture(),
+    });
+  });
+
+  // Runs one session read in the session of a socket the front dialled, so the
+  // front can answer it itself (front-channel.ts, `answerFrontRequest`).
+  app.post(`${FRONT_QUERY_PREFIX}session-request`, express.json({ limit: "1mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    const body = req.body as { conn?: unknown; message?: unknown };
+    const parsed = SessionInboundMessageSchema.safeParse(body?.message);
+    if (typeof body?.conn !== "string" || !parsed.success) {
+      res.status(400).json({ error: "Invalid session request" });
+      return;
+    }
+    void (async () => {
+      const messages = await wsServer?.answerFrontRequest(body.conn as string, parsed.data);
+      if (!messages) {
+        res.status(409).json({ error: "Unknown session" });
+        return;
+      }
+      res.json({ messages });
+    })().catch((error: unknown) => {
+      logger.warn({ err: error }, "Front session request failed");
+      if (!res.headersSent) res.status(500).end();
     });
   });
 

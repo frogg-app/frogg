@@ -86,6 +86,8 @@ export async function startRustFront(input: {
   binary: string;
   upstreamPort: number;
   froggHome: string;
+  /** Shared with the in-process daemon so the front can use its session channel. */
+  channelSecret?: string | null;
 }): Promise<RustFront> {
   const port = await freePort();
   const protocolLog = process.env[RUST_FRONT_PROTOCOL_LOG_ENV];
@@ -99,6 +101,7 @@ export async function startRustFront(input: {
       RUST_LOG: process.env.RUST_LOG ?? "error",
       // A test that fails before closing its daemon must not leave the front running.
       FROGG_RS_EXIT_WITH_PARENT: "1",
+      ...(input.channelSecret ? { FROGG_RS_CHANNEL_SECRET: input.channelSecret } : {}),
       ...passthroughEnv(),
       ...(protocolLog && !process.env.RUST_LOG ? { RUST_LOG: "warn" } : {}),
     },

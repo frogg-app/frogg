@@ -39,6 +39,9 @@ pub struct HttpProxy {
 
 pub const FRONT_SECRET_HEADER: &str = "x-frogg-front-secret";
 pub const FRONT_VIA_HEADER: &str = "x-frogg-front-via";
+/// Names one front-dialled worker socket, so `/internal/front/session-request` can run a
+/// request in that session's context (role, capabilities, client id).
+pub const FRONT_CONN_HEADER: &str = "x-frogg-front-conn";
 
 impl HttpProxy {
     pub fn new() -> Self {
@@ -87,6 +90,35 @@ impl HttpProxy {
         }
         let bytes = response.into_body().collect().await.ok()?.to_bytes();
         serde_json::from_slice(&bytes).ok()
+    }
+
+    /// `POST` JSON to the worker's loopback HTTP; the JSON reply on 2xx.
+    pub async fn post_json(
+        &self,
+        upstream_ws_url: &str,
+        path: &str,
+        header: (&str, &str),
+        body: &serde_json::Value,
+    ) -> Option<(u16, serde_json::Value)> {
+        let base = http_base_from_ws(upstream_ws_url)?;
+        let request = Request::post(format!("{base}{path}"))
+            .header(header.0, header.1)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .ok()?;
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            self.client.request(request),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let status = response.status().as_u16();
+        if status == 404 || status >= 500 {
+            return None;
+        }
+        let bytes = response.into_body().collect().await.ok()?.to_bytes();
+        Some((status, serde_json::from_slice(&bytes).ok()?))
     }
 
     /// Forwards a request addressed to a host the front does not serve itself: a workspace

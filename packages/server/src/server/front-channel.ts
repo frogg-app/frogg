@@ -17,6 +17,8 @@ import type { BearerDecision, DaemonAuthConfig, RequestLike } from "./auth.js";
  */
 export const FRONT_SECRET_HEADER = "x-frogg-front-secret";
 export const FRONT_VIA_HEADER = "x-frogg-front-via";
+/** Names a socket the front dialled; see `WebSocketServer.answerFrontRequest`. */
+export const FRONT_CONN_HEADER = "x-frogg-front-conn";
 
 /**
  * Reads the secret once and removes it from the environment, so agents and

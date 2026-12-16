@@ -119,7 +119,7 @@ impl Upstream {
         bearer: Option<&str>,
         client_ip: &str,
         browser: bool,
-        front: Option<(&str, crate::auth::Via)>,
+        front: Option<(&str, crate::auth::Via, &str)>,
     ) -> Result<Self> {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut request = url
@@ -137,12 +137,15 @@ impl Upstream {
         }
         // The session channel: Node takes this front's authentication as final
         // (`front-channel.ts`) instead of checking the bearer again.
-        if let Some((secret, via)) = front {
+        // The connection id lets the front run requests in this session's context
+        // later (`live::session_request`).
+        if let Some((secret, via, conn)) = front {
             headers.insert(crate::http_proxy::FRONT_SECRET_HEADER, secret.parse()?);
             headers.insert(
                 crate::http_proxy::FRONT_VIA_HEADER,
                 via.as_header().parse()?,
             );
+            headers.insert(crate::http_proxy::FRONT_CONN_HEADER, conn.parse()?);
         }
         if let Some(token) = bearer {
             headers.insert(

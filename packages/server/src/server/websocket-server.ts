@@ -1,5 +1,5 @@
 import { brandIdentity } from "@frogg/branding";
-import { resolveFrontDecision } from "./front-channel.js";
+import { FRONT_CONN_HEADER, resolveFrontDecision } from "./front-channel.js";
 import { CHAT_SUPPORTED_PROVIDERS } from "./agent/chat-profile.js";
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
@@ -23,6 +23,7 @@ import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-m
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
 import {
   type ServerInfoStatusPayload,
+  type SessionInboundMessage,
   type SessionOutboundMessage,
   type WorkspaceSetupSnapshot,
   type WSHelloMessage,
@@ -649,6 +650,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly wss: WebSocketServer;
   private readonly pendingConnections: Map<WebSocketLike, PendingConnection> = new Map();
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
+  private readonly frontConnections: Map<string, WebSocketLike> = new Map();
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
   private readonly externalSessionsByKey: Map<string, ReconnectableSessionConnection> = new Map();
   private readonly serverId: string;
@@ -1051,8 +1053,11 @@ export class VoiceAssistantWebSocketServer {
     const protocol = extractWsBearerProtocol(request.headers["sec-websocket-protocol"]);
     const token = extractWsBearerToken(protocol);
     // Behind the Rust front, its check is the only one (front-channel.ts).
-    const decision =
-      resolveFrontDecision(auth, request, token) ?? authorizeBearerSync(auth, request, token);
+    const frontDecision = resolveFrontDecision(auth, request, token);
+    const decision = frontDecision ?? authorizeBearerSync(auth, request, token);
+    if (frontDecision?.ok) {
+      this.registerFrontConnection(ws, request.headers[FRONT_CONN_HEADER]);
+    }
     if (!decision.ok) {
       const requestMetadata = extractSocketRequestMetadata(request);
       const reason = describeAuthCloseReason(decision.reason);
@@ -1070,6 +1075,36 @@ export class VoiceAssistantWebSocketServer {
       undefined,
       admissionForPrincipal(decision.principal, "direct"),
     );
+  }
+
+  /**
+   * The front names each socket it dials (`x-frogg-front-conn`), so it can later
+   * run a request in that socket's session and take the reply itself
+   * (`answerFrontRequest`). Only sockets the front's secret admitted are named.
+   */
+  private registerFrontConnection(ws: WebSocketLike, header: unknown): void {
+    if (typeof header !== "string" || header.length < 16 || header.length > 128) return;
+    this.frontConnections.set(header, ws);
+    ws.on("close", () => {
+      if (this.frontConnections.get(header) === ws) this.frontConnections.delete(header);
+    });
+  }
+
+  /**
+   * Runs one session request for the front in the session of the socket it named,
+   * with that session's role, client capabilities and client id, and returns the
+   * replies instead of sending them on the socket. Null when there is no such
+   * session (not dialled, or hello not finished), so the front forwards instead.
+   */
+  public async answerFrontRequest(
+    conn: string,
+    message: SessionInboundMessage,
+  ): Promise<SessionOutboundMessage[] | null> {
+    const ws = this.frontConnections.get(conn);
+    const connection = ws ? this.sessions.get(ws) : undefined;
+    if (!ws || !connection) return null;
+    this.recordInboundSessionRequestType(message.type);
+    return connection.session.answerCaptured(message, ws);
   }
 
   public broadcast(message: WSOutboundMessage): void {

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createLocalTokenFile } from "../local-token.js";
 import { registerTestDaemonLocalToken } from "./daemon-client.js";
 import { RUST_FRONT_ENV, startRustFront, type RustFront } from "./rust-front.js";
@@ -101,6 +102,10 @@ export async function createTestFroggDaemon(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const { config, froggHomeRoot, froggHome, staticDir } = await prepareTestDaemonConfig(options);
     const logger = options.logger ?? pino({ level: "silent" });
+    // Behind the Rust front, share a session-channel secret with it the way its
+    // supervisor would (front-channel.ts); the daemon takes it from the env at start.
+    const channelSecret = process.env[RUST_FRONT_ENV] ? randomBytes(32).toString("hex") : null;
+    if (channelSecret) process.env.FROGG_RS_CHANNEL_SECRET = channelSecret;
     const daemon = await createFroggDaemon(config, logger, {
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
@@ -117,7 +122,12 @@ export async function createTestFroggDaemon(
       const localToken = createLocalTokenFile(froggHome).ensure();
       const frontBinary = process.env[RUST_FRONT_ENV];
       const front: RustFront | null = frontBinary
-        ? await startRustFront({ binary: frontBinary, upstreamPort: listenTarget.port, froggHome })
+        ? await startRustFront({
+            binary: frontBinary,
+            upstreamPort: listenTarget.port,
+            froggHome,
+            channelSecret,
+          })
         : null;
       const port = front?.port ?? listenTarget.port;
       const unregisterLocalToken = registerTestDaemonLocalToken(port, localToken);

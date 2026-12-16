@@ -136,6 +136,17 @@ async fn main() -> anyhow::Result<()> {
         expects_upstream = true;
     }
 
+    // The session channel: the supervisor's own secret, or, for a fixed upstream (the
+    // parity harness), one shared through FROGG_RS_CHANNEL_SECRET with that worker.
+    let channel = match supervised.as_ref() {
+        Some(s) => Some((s.channel_secret.clone(), s.upstream.clone())),
+        None => std::env::var("FROGG_RS_CHANNEL_SECRET")
+            .ok()
+            .filter(|secret| secret.len() >= 32 && config.upstream.is_some())
+            .map(|secret| (secret, upstream.clone())),
+    };
+    std::env::remove_var("FROGG_RS_CHANNEL_SECRET");
+
     // Re-read so a token the supervisor just created is honoured.
     let persisted = daemon_config::load(home.as_deref());
     let auth_required = persisted.auth.password_hash.is_some() || persisted.auth.is_claimed();
@@ -166,11 +177,11 @@ async fn main() -> anyhow::Result<()> {
             .filter(|_| store::native_store_enabled())
             .map(|home| Arc::new(files::FilesCtx::load(home))),
         validate_protocol: config.validate_protocol,
-        channel_secret: supervised.as_ref().map(|s| s.channel_secret.clone()),
-        live: supervised.as_ref().map(|s| {
+        channel_secret: channel.as_ref().map(|(secret, _)| secret.clone()),
+        live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
-                secret: s.channel_secret.clone(),
-                upstream: s.upstream.clone(),
+                secret: secret.clone(),
+                upstream: upstream.clone(),
                 proxy: http_proxy::HttpProxy::new(),
             })
         }),
@@ -962,7 +973,13 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     });
     let workspace_native = workspace_tx.zip(workspace_session.as_ref());
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
-    let live_native = native_tx.as_ref().zip(state.live.as_ref());
+    // This connection's id on the session channel (`FRONT_CONN_HEADER`).
+    let conn_id = uuid::Uuid::new_v4().to_string();
+    let live_native = native_tx
+        .as_ref()
+        .zip(state.live.as_ref())
+        .filter(|_| client.via.is_some() && state.channel_secret.is_some())
+        .map(|(tx, ctx)| (tx, ctx, conn_id.as_str()));
 
     // Dial in the background, so ping and other native types are answered while the Node
     // daemon is still starting behind us.
@@ -973,6 +990,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         let ip = client.ip.clone();
         let browser = client.browser;
         let front = state.channel_secret.clone().zip(client.via);
+        let conn = conn_id.clone();
         tokio::spawn(async move {
             let result = async {
                 let url = tokio::time::timeout(UPSTREAM_WAIT, upstream.wait_for(Option::is_some))
@@ -981,7 +999,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     .map_err(|_| anyhow::anyhow!("daemon worker supervisor stopped"))?
                     .clone()
                     .unwrap_or_default();
-                let front = front.as_ref().map(|(secret, via)| (secret.as_str(), *via));
+                let front = front
+                    .as_ref()
+                    .map(|(secret, via)| (secret.as_str(), *via, conn.as_str()));
                 proxy::Upstream::connect(&url, bearer.as_deref(), &ip, browser, front).await
             }
             .await;
@@ -1163,7 +1183,7 @@ async fn handle_text(
     terminals: Option<&mut terminals::Attachments>,
     native: Option<(&mpsc::Sender<NativeOut>, &workspaces::Session)>,
     files_native: Option<(&mpsc::Sender<NativeOut>, &Arc<files::FilesCtx>)>,
-    live_native: Option<(&mpsc::Sender<NativeOut>, &Arc<live::LiveCtx>)>,
+    live_native: Option<(&mpsc::Sender<NativeOut>, &Arc<live::LiveCtx>, &str)>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -1212,18 +1232,37 @@ async fn handle_text(
                     return reply;
                 }
             }
-            if let (Some((tx, ctx)), Some(raw)) = (live_native, peeked.message) {
-                if raw.get().contains("get_daemon_config_request") {
-                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
-                        if live::claims(&message) {
-                            let (tx, ctx, text) = (tx.clone(), ctx.clone(), text.to_string());
+            if let (Some((tx, ctx, conn)), Some(raw)) = (live_native, peeked.message) {
+                let body = raw.get();
+                if body.contains("get_daemon_config_request") || live::may_claim_session(body) {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(body) {
+                        let session_request = live::claims_session(&message);
+                        if live::claims(&message) || session_request {
+                            let (tx, ctx, text, conn) =
+                                (tx.clone(), ctx.clone(), text.to_string(), conn.to_string());
                             tokio::spawn(async move {
-                                let out = match live::handle(&message, &ctx).await {
-                                    Some(reply) => NativeOut::Client(reply.to_string()),
-                                    // Worker unreachable: Node answers, as before.
-                                    None => NativeOut::Upstream(text),
+                                let replies = if session_request {
+                                    live::session_request(&message, &ctx, &conn).await
+                                } else {
+                                    live::handle(&message, &ctx).await.map(|r| vec![r])
                                 };
-                                let _ = tx.send(out).await;
+                                match replies {
+                                    Some(replies) => {
+                                        for reply in replies {
+                                            if tx
+                                                .send(NativeOut::Client(reply.to_string()))
+                                                .await
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    // Worker unreachable or session unknown: Node answers, as before.
+                                    None => {
+                                        let _ = tx.send(NativeOut::Upstream(text)).await;
+                                    }
+                                }
                             });
                             return true;
                         }

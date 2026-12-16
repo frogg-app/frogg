@@ -2264,6 +2264,30 @@ export class Session {
   /**
    * Main entry point for processing session messages
    */
+  /**
+   * Runs `msg` and returns the replies to it (outbound messages carrying its
+   * requestId) instead of emitting them. The Rust front uses this to answer a
+   * read in this session's context on its own connection (front-channel.ts).
+   * Everything else the request causes is emitted as usual.
+   */
+  public async answerCaptured(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<SessionOutboundMessage[]> {
+    const requestId = sessionRequestId(msg);
+    if (!requestId) return [];
+    const captured: SessionOutboundMessage[] = [];
+    this.frontCaptures.set(requestId, captured);
+    try {
+      await this.handleMessage(msg, source);
+    } finally {
+      this.frontCaptures.delete(requestId);
+    }
+    return captured;
+  }
+
+  private readonly frontCaptures = new Map<string, SessionOutboundMessage[]>();
+
   public async handleMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     this.inflightRequests++;
     if (this.inflightRequests > this.peakInflightRequests) {
@@ -8228,6 +8252,17 @@ export class Session {
   private emit(msg: SessionOutboundMessage): void {
     if (!this.authorization.allowsOutbound(msg)) {
       return;
+    }
+    if (this.frontCaptures.size > 0) {
+      const payload = (msg as { payload?: { requestId?: unknown } }).payload;
+      const capture =
+        typeof payload?.requestId === "string"
+          ? this.frontCaptures.get(payload.requestId)
+          : undefined;
+      if (capture) {
+        capture.push(msg);
+        return;
+      }
     }
     // JSON.stringify(msg) is only computed when trace is enabled — it runs for
     // every outbound message otherwise, and trace is disabled by default.
