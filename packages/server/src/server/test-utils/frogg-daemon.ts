@@ -4,7 +4,7 @@ import { registerTestDaemonLocalToken } from "./daemon-client.js";
 import { RUST_FRONT_ENV, freePort, startRustFront, type RustFront } from "./rust-front.js";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 
 import pino from "pino";
 import {
@@ -40,6 +40,12 @@ interface TestFroggDaemonOptions {
   cleanup?: boolean;
   openai?: FroggOpenAIConfig;
   speech?: FroggSpeechConfig;
+  /**
+   * Written to `$FROGG_HOME/config.json` before start. The Rust front reads speech
+   * settings from there itself, so voice suites state them here as well as in
+   * `openai`/`speech`.
+   */
+  configJson?: Record<string, unknown>;
   voiceLlmProvider?: FroggDaemonConfig["voiceLlmProvider"];
   voiceLlmProviderExplicit?: boolean;
   voiceLlmModel?: string | null;
@@ -197,6 +203,12 @@ async function prepareTestDaemonConfig(
     options.froggHomeRoot ?? (await mkdtemp(path.join(os.tmpdir(), "frogg-home-")));
   const froggHome = path.join(froggHomeRoot, ".frogg");
   await mkdir(froggHome, { recursive: true });
+  if (options.configJson) {
+    await writeFile(
+      path.join(froggHome, "config.json"),
+      `${JSON.stringify(options.configJson, null, 2)}\n`,
+    );
+  }
   const staticDir = options.staticDir ?? (await mkdtemp(path.join(os.tmpdir(), "frogg-static-")));
   const listenHost = options.listen ?? "127.0.0.1";
   const config: FroggDaemonConfig = {

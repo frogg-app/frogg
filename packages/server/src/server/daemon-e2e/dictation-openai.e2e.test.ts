@@ -23,7 +23,10 @@ function answerTranscription(
   const parts: Buffer[] = [];
   req.on("data", (chunk: Buffer) => parts.push(chunk));
   req.on("end", () => {
-    seen.push({ authorization: req.headers.authorization, body: Buffer.concat(parts) });
+    seen.push({
+      authorization: req.headers.authorization,
+      body: Buffer.concat(parts),
+    });
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ text: "hello frogg" }));
   });
@@ -40,13 +43,21 @@ function tone(samples: number, amplitude: number): Buffer {
 
 interface SessionFrame {
   type: string;
-  payload: { dictationId?: string; ackSeq?: number; text?: string; error?: string };
+  payload: {
+    dictationId?: string;
+    ackSeq?: number;
+    text?: string;
+    error?: string;
+  };
 }
 
 async function openSession(
   port: number,
 ): Promise<{ client: DaemonClient; frames: SessionFrame[] }> {
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws`, messageQueueLimit: null });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${port}/ws`,
+    messageQueueLimit: null,
+  });
   const frames: SessionFrame[] = [];
   client.subscribeRawMessages((message) => {
     if (message.type.startsWith("dictation_stream")) frames.push(message as SessionFrame);
@@ -83,6 +94,18 @@ describe("dictation with a remote (OpenAI-compatible) STT", () => {
     const baseUrl = `http://127.0.0.1:${(openai.address() as AddressInfo).port}/v1`;
     const off = { provider: "local", explicit: true, enabled: false } as const;
     daemon = await createTestFroggDaemon({
+      // The Rust front reads speech settings from config.json; Node takes them below.
+      configJson: {
+        providers: { openai: { stt: { apiKey: "sk-test-local", baseUrl } } },
+        features: {
+          dictation: {
+            enabled: true,
+            stt: { provider: "openai", model: "whisper-1" },
+          },
+          voiceMode: { enabled: false },
+          voice: { notifications: { enabled: false } },
+        },
+      },
       openai: { stt: { apiKey: "sk-test-local", baseUrl, model: "whisper-1" } },
       speech: {
         providers: {
@@ -107,7 +130,11 @@ describe("dictation with a remote (OpenAI-compatible) STT", () => {
     const { client, frames } = await openSession(daemon.port);
     try {
       const dictationId = "dict-1";
-      send(client, { type: "dictation_stream_start", dictationId, format: FORMAT });
+      send(client, {
+        type: "dictation_stream_start",
+        dictationId,
+        format: FORMAT,
+      });
       await waitForFrame(frames, (f) => f.type === "dictation_stream_ack");
       const audio = tone(16_000, 8_000);
       // Out of order: seq 1 waits for seq 0.
@@ -125,7 +152,11 @@ describe("dictation with a remote (OpenAI-compatible) STT", () => {
         audio: audio.subarray(0, 16_000).toString("base64"),
         format: FORMAT,
       });
-      send(client, { type: "dictation_stream_finish", dictationId, finalSeq: 1 });
+      send(client, {
+        type: "dictation_stream_finish",
+        dictationId,
+        finalSeq: 1,
+      });
       const final = await waitForFrame(frames, (f) => f.type === "dictation_stream_final");
       expect(final.payload).toEqual({ dictationId, text: "hello frogg" });
       expect(
@@ -156,9 +187,17 @@ describe("dictation with a remote (OpenAI-compatible) STT", () => {
   test("finishing with no audio fails fast and a silent tail yields an empty transcript", async () => {
     const { client, frames } = await openSession(daemon.port);
     try {
-      send(client, { type: "dictation_stream_start", dictationId: "empty", format: FORMAT });
+      send(client, {
+        type: "dictation_stream_start",
+        dictationId: "empty",
+        format: FORMAT,
+      });
       await waitForFrame(frames, (f) => f.payload.dictationId === "empty");
-      send(client, { type: "dictation_stream_finish", dictationId: "empty", finalSeq: 0 });
+      send(client, {
+        type: "dictation_stream_finish",
+        dictationId: "empty",
+        finalSeq: 0,
+      });
       const error = await waitForFrame(frames, (f) => f.type === "dictation_stream_error");
       expect(error.payload).toEqual({
         dictationId: "empty",
@@ -167,7 +206,11 @@ describe("dictation with a remote (OpenAI-compatible) STT", () => {
       });
 
       const before = seen.length;
-      send(client, { type: "dictation_stream_start", dictationId: "quiet", format: FORMAT });
+      send(client, {
+        type: "dictation_stream_start",
+        dictationId: "quiet",
+        format: FORMAT,
+      });
       // Clients wait for the start ack before streaming.
       await waitForFrame(frames, (f) => f.payload.dictationId === "quiet");
       send(client, {
@@ -177,7 +220,11 @@ describe("dictation with a remote (OpenAI-compatible) STT", () => {
         audio: tone(8_000, 100).toString("base64"),
         format: FORMAT,
       });
-      send(client, { type: "dictation_stream_finish", dictationId: "quiet", finalSeq: 0 });
+      send(client, {
+        type: "dictation_stream_finish",
+        dictationId: "quiet",
+        finalSeq: 0,
+      });
       const final = await waitForFrame(
         frames,
         (f) => f.type === "dictation_stream_final" && f.payload.dictationId === "quiet",

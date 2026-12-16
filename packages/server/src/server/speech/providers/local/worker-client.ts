@@ -128,7 +128,10 @@ function summarizeWorkerRequest(message: LocalSpeechWorkerRequest): Record<strin
     case "session.create":
       return { kind: message.kind, sessionId: message.sessionId };
     case "session.append":
-      return { sessionId: message.sessionId, audioBytes: message.audio.byteLength };
+      return {
+        sessionId: message.sessionId,
+        audioBytes: message.audio.byteLength,
+      };
     case "session.commit":
     case "session.clear":
     case "session.flush":
@@ -179,7 +182,10 @@ function buildWorkerExitMessage(params: {
   const stderr = params.stderrTail
     ? ` Last stderr: ${truncateStart(params.stderrTail, USER_ERROR_STDERR_MAX_CHARS)}`
     : ` Check daemon.log and macOS DiagnosticReports for ${brand.name} Voice crash details.`;
-  return `Local speech worker exited (${formatExitStatus(params.code, params.signal)})${pending}.${stderr}`;
+  return `Local speech worker exited (${formatExitStatus(
+    params.code,
+    params.signal,
+  )})${pending}.${stderr}`;
 }
 
 export class LocalSpeechWorkerClient {
@@ -204,7 +210,9 @@ export class LocalSpeechWorkerClient {
 
   constructor(options: LocalSpeechWorkerClientOptions) {
     this.config = options.config;
-    this.logger = options.logger.child({ component: "local-speech-worker-client" });
+    this.logger = options.logger.child({
+      component: "local-speech-worker-client",
+    });
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.coldStartGraceMs = options.coldStartGraceMs ?? DEFAULT_COLD_START_GRACE_MS;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
@@ -225,10 +233,18 @@ export class LocalSpeechWorkerClient {
   }
 
   transcribeVoice(audio: Buffer, format: string): Promise<LocalSpeechTranscriptionResult> {
+    return this.transcribe(audio, format, "voice");
+  }
+
+  transcribe(
+    audio: Buffer,
+    format: string,
+    model: "voice" | "dictation",
+  ): Promise<LocalSpeechTranscriptionResult> {
     return this.sendRequest<LocalSpeechTranscriptionResult>({
       type: "stt.transcribe",
       config: this.config,
-      model: "voice",
+      model,
       audio: bufferToWorkerBytes(audio),
       format,
     });

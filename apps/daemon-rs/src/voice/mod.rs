@@ -1,8 +1,12 @@
-//! Voice: dictation stream state machine, OpenAI STT/TTS over HTTP and PCM16 resampling.
-//! Port of packages/server/src/server/dictation and speech/providers/openai.
+//! Voice: speech config, dictation streams, voice mode, spoken alerts, OpenAI STT/TTS
+//! over HTTP, the local speech sidecar and PCM16 resampling.
+//! Port of packages/server/src/server/{dictation,speech,session/voice,notifications}.
 #![allow(dead_code)]
 
+pub mod config;
 pub mod conn;
 pub mod dictation;
 pub mod openai;
 pub mod resample;
+pub mod service;
+pub mod sidecar;

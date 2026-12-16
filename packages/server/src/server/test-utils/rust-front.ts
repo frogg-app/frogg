@@ -30,6 +30,8 @@ function passthroughEnv(): Record<string, string> {
       key === "FROGG_RS_VALIDATE_PROTOCOL" ||
       key === "FROGG_RS_RECORD_DIR" ||
       key === "FROGG_RS_FAKE_PROVIDERS" ||
+      key === "FROGG_RS_SPEECH_SIDECAR" ||
+      key === "FROGG_RS_NODE" ||
       key === "FROGG_EXPO_PUSH_URL"
     ) {
       out[key] = value;

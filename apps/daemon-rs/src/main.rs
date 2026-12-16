@@ -142,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
 
     if let Some(args) = cli.supervise.as_ref() {
         agents::sidecar::set_supervised(args.node.clone(), &args.worker);
+        voice::sidecar::set_supervised(args.node.clone(), &args.worker);
     }
     let supervised = match cli.supervise {
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
@@ -1323,7 +1324,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 }
             });
             Some(voice::conn::ConnDictation::new(
-                voice::conn::watch_config(live),
+                voice::service::shared(),
                 emit_tx,
             ))
         }

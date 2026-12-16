@@ -1,78 +1,23 @@
 //! Native dictation on a client connection (`FROGG_RS_NATIVE_VOICE=1`).
 //!
-//! Node stays the authority on speech configuration. The front reads the dictation STT Node
-//! resolved (`/internal/front/dictation`) and serves `dictation_stream_*` itself only while
-//! that is the remote OpenAI-compatible provider; local models stay in Node, so those
-//! streams (and any stream Node started) are forwarded as before.
+//! The front reads the speech config itself (`config.rs`) and serves `dictation_stream_*`
+//! when dictation STT is the remote OpenAI-compatible provider, or local models through the
+//! speech sidecar. With dictation off (or local models and no sidecar) streams go to Node,
+//! which answers, errors included.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 use super::dictation::{transcription_prompt, DictationManager, DictationOutput};
-use super::openai::{self, SttConfig, STT_SAMPLE_RATE};
-use crate::live::LiveCtx;
+use super::openai::STT_SAMPLE_RATE;
+use super::service::Speech;
 
 pub fn enabled() -> bool {
     std::env::var("FROGG_RS_NATIVE_VOICE").is_ok_and(|v| v == "1")
-}
-
-/// The dictation STT the front may run, as Node resolved it.
-#[derive(Debug, Clone)]
-pub struct DictationConfig {
-    pub stt: SttConfig,
-    pub language: String,
-    pub final_timeout_ms: Option<u64>,
-}
-
-fn parse_config(body: &Value) -> Option<DictationConfig> {
-    if body.get("provider").and_then(Value::as_str) != Some("openai") {
-        return None;
-    }
-    let o = body.get("openai")?;
-    Some(DictationConfig {
-        stt: SttConfig {
-            api_key: o.get("apiKey")?.as_str()?.to_owned(),
-            base_url: o.get("baseUrl").and_then(Value::as_str).map(str::to_owned),
-            model: o.get("model").and_then(Value::as_str).map(str::to_owned),
-            confidence_threshold: o.get("confidenceThreshold").and_then(Value::as_f64),
-        },
-        language: body
-            .get("language")
-            .and_then(Value::as_str)
-            .unwrap_or("en")
-            .to_owned(),
-        final_timeout_ms: body.get("finalTimeoutMs").and_then(Value::as_u64),
-    })
-}
-
-static CONFIG: std::sync::OnceLock<watch::Receiver<Option<DictationConfig>>> =
-    std::sync::OnceLock::new();
-
-/// Follows Node's dictation STT (speech settings can change at runtime); one poller per process.
-pub fn watch_config(live: &Arc<LiveCtx>) -> watch::Receiver<Option<DictationConfig>> {
-    CONFIG.get_or_init(|| spawn_watch(live.clone())).clone()
-}
-
-fn spawn_watch(live: Arc<LiveCtx>) -> watch::Receiver<Option<DictationConfig>> {
-    let (tx, rx) = watch::channel(None);
-    tokio::spawn(async move {
-        loop {
-            let next = live
-                .query("dictation")
-                .await
-                .as_ref()
-                .and_then(parse_config);
-            if tx.send(next).is_err() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
-    });
-    rx
 }
 
 enum Event {
@@ -91,7 +36,7 @@ enum Event {
 
 /// One connection's native dictation streams.
 pub struct ConnDictation {
-    config: watch::Receiver<Option<DictationConfig>>,
+    speech: Arc<Speech>,
     tx: mpsc::UnboundedSender<Event>,
     /// Streams this front owns; everything else on the wire goes to Node.
     native: HashSet<String>,
@@ -106,14 +51,11 @@ const KINDS: [&str; 4] = [
 
 impl ConnDictation {
     /// `emit` receives session payloads (`{"type":"dictation_stream_ack",...}`).
-    pub fn new(
-        config: watch::Receiver<Option<DictationConfig>>,
-        emit: mpsc::Sender<Value>,
-    ) -> Self {
+    pub fn new(speech: Arc<Speech>, emit: mpsc::Sender<Value>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(config.clone(), rx, tx.clone(), emit));
+        tokio::spawn(run(speech.clone(), rx, tx.clone(), emit));
         Self {
-            config,
+            speech,
             tx,
             native: HashSet::new(),
         }
@@ -136,7 +78,8 @@ impl ConnDictation {
             return false;
         };
         if kind == "dictation_stream_start" {
-            if self.config.borrow().is_some() {
+            let config = self.speech.config();
+            if self.speech.servable(config.dictation_route()).is_some() {
                 tracing::debug!(dictation_id = id, "dictation served natively");
                 self.native.insert(id.to_owned());
             } else {
@@ -162,17 +105,12 @@ impl Drop for ConnDictation {
 }
 
 async fn run(
-    config: watch::Receiver<Option<DictationConfig>>,
+    speech: Arc<Speech>,
     mut rx: mpsc::UnboundedReceiver<Event>,
     tx: mpsc::UnboundedSender<Event>,
     emit: mpsc::Sender<Value>,
 ) {
-    let initial = config.borrow().clone();
-    let mut manager = DictationManager::new(
-        true,
-        initial.as_ref().and_then(|c| c.final_timeout_ms),
-        None,
-    );
+    let mut manager = DictationManager::new(true, None, None);
     let mut generations: HashMap<String, u64> = HashMap::new();
     let mut next_generation = 0u64;
     while let Some(event) = rx.recv().await {
@@ -222,7 +160,8 @@ async fn run(
                     segment_id,
                     pcm,
                 } => {
-                    let Some(cfg) = config.borrow().clone() else {
+                    let config = speech.config();
+                    let Some(route) = speech.servable(config.dictation_route()) else {
                         let _ = tx.send(Event::Transcribed {
                             id,
                             segment: segment_id,
@@ -231,17 +170,21 @@ async fn run(
                         continue;
                     };
                     let tx = tx.clone();
+                    let speech = speech.clone();
+                    let language = config.dictation_language.clone();
                     tokio::spawn(async move {
-                        let wav = openai::wav_from_pcm16(&pcm, STT_SAMPLE_RATE);
                         let prompt = transcription_prompt();
-                        let result = openai::transcribe(
-                            &cfg.stt,
-                            &wav,
-                            &cfg.language,
-                            Some(prompt.as_str()),
-                        )
-                        .await
-                        .map(|t| t.text);
+                        let result = speech
+                            .transcribe(
+                                &route,
+                                &pcm,
+                                STT_SAMPLE_RATE,
+                                &language,
+                                Some(prompt.as_str()),
+                                "dictation",
+                            )
+                            .await
+                            .map(|t| t.text);
                         let _ = tx.send(Event::Transcribed {
                             id,
                             segment: segment_id,
@@ -270,25 +213,4 @@ async fn run(
 /// Wraps a session payload the way the front sends it to clients.
 pub fn envelope(message: Value) -> Value {
     json!({ "type": "session", "message": message })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_only_an_openai_dictation_config() {
-        let cfg = parse_config(&json!({
-            "provider": "openai",
-            "openai": { "apiKey": "k", "baseUrl": "http://x/v1", "model": "whisper-1" },
-            "language": "fr",
-            "finalTimeoutMs": null,
-        }))
-        .unwrap();
-        assert_eq!(cfg.stt.api_key, "k");
-        assert_eq!(cfg.language, "fr");
-        assert_eq!(cfg.final_timeout_ms, None);
-        assert!(parse_config(&json!({ "provider": "local", "openai": null })).is_none());
-        assert!(parse_config(&json!({ "provider": null })).is_none());
-    }
 }
