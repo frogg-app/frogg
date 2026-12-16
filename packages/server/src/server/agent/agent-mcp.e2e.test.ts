@@ -12,6 +12,7 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { hashDaemonPassword } from "../auth.js";
 import { createFroggDaemon, type FroggDaemonConfig } from "../bootstrap.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { DaemonClient } from "../test-utils/daemon-client.js";
 import type {
   AgentClient,
   AgentPersistenceHandle,
@@ -87,6 +88,17 @@ async function createMcpClient(url: string, authToken?: string): Promise<McpClie
   const rawClient = await experimental_createMCPClient({ transport });
   const boundCallTool: McpClient["callTool"] = Reflect.get(rawClient, "callTool").bind(rawClient);
   return { callTool: boundCallTool, close: () => rawClient.close() };
+}
+
+/** create_agent only launches into registered projects; register them as a client would. */
+async function registerProjects(port: number, token: string, cwds: string[]): Promise<void> {
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws`, password: token });
+  await client.connect();
+  try {
+    for (const cwd of cwds) await client.addProject(cwd);
+  } finally {
+    await client.close();
+  }
 }
 
 interface LaunchRecorder {
@@ -185,6 +197,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
+    await registerProjects(port, daemon.localToken.ensure(), [agentCwd]);
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/mcp/agents`,
@@ -259,6 +272,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
+    await registerProjects(port, daemon.localToken.ensure(), [agentCwd]);
 
     const mcpUrl = `http://127.0.0.1:${port}/mcp/agents`;
     const capabilityToken = daemon.agentManager.getMcpAuthToken();
@@ -329,6 +343,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
+    await registerProjects(port, daemon.localToken.ensure(), [agentCwd]);
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/mcp/agents`,
@@ -354,6 +369,7 @@ describe("agent MCP end-to-end (offline)", () => {
     };
     const disabledDaemon = await createFroggDaemon(disabledDaemonConfig, pino({ level: "silent" }));
     await disabledDaemon.start();
+    await registerProjects(disabledPort, disabledDaemon.localToken.ensure(), [disabledAgentCwd]);
 
     const disabledClient = await createMcpClient(
       `http://127.0.0.1:${disabledPort}/mcp/agents`,
@@ -381,7 +397,11 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(recorder.recordedLaunches.at(-1)?.mcpServers).toMatchObject({
         frogg: {
           type: "http",
-          url: `http://127.0.0.1:${port}/mcp/agents?callerAgentId=${agentId!}`,
+          url: `http://127.0.0.1:${port}/mcp/agents`,
+          // The caller is bound into the credential, not a spoofable query string.
+          headers: {
+            Authorization: expect.stringMatching(/^Bearer fam1\./),
+          },
         },
       });
       const injectedAgent = daemon.agentManager.getAgent(agentId!);
@@ -447,6 +467,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
+    await registerProjects(port, daemon.localToken.ensure(), [agentCwd]);
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/mcp/agents`,
@@ -473,7 +494,11 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(recorder.recordedLaunches.at(-1)?.mcpServers).toMatchObject({
         frogg: {
           type: "http",
-          url: `http://127.0.0.1:${port}/mcp/agents?callerAgentId=${agentId!}`,
+          url: `http://127.0.0.1:${port}/mcp/agents`,
+          // The caller is bound into the credential, not a spoofable query string.
+          headers: {
+            Authorization: expect.stringMatching(/^Bearer fam1\./),
+          },
         },
       });
       const injectedAgent = daemon.agentManager.getAgent(agentId!);
@@ -510,6 +535,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
+    await registerProjects(port, daemon.localToken.ensure(), [agentCwd]);
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/mcp/agents`,
@@ -694,6 +720,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
+    await registerProjects(port, daemon.localToken.ensure(), [agentCwd]);
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/mcp/agents`,

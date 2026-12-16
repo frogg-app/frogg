@@ -7,9 +7,11 @@ import { experimental_createMCPClient } from "ai";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
 
+import { deriveAgentMcpToken } from "../auth.js";
 import { AGENT_WAIT_TIMEOUT_MS } from "./mcp-shared.js";
 import { createTestFroggDaemon, type TestFroggDaemon } from "../test-utils/frogg-daemon.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { DaemonClient } from "../test-utils/daemon-client.js";
 import type { AgentClient, AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import { PARENT_AGENT_ID_LABEL } from "@frogg/protocol/agent-labels";
 
@@ -55,13 +57,12 @@ function formatHostForHttpUrl(host: string): string {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
 
-function buildExpectedAgentMcpUrl(params: { host: string; port: number; agentId: string }): string {
-  const baseUrl = new URL(
+/** The caller is bound into the injected bearer, so the URL carries no agent id. */
+function buildExpectedAgentMcpUrl(params: { host: string; port: number }): string {
+  return new URL(
     "/mcp/agents",
     `http://${formatHostForHttpUrl(params.host)}:${params.port}`,
-  );
-  baseUrl.searchParams.set("callerAgentId", params.agentId);
-  return baseUrl.toString();
+  ).toString();
 }
 
 function getStructuredContent(result: McpToolResult): StructuredContent | null {
@@ -80,8 +81,16 @@ function getStructuredContent(result: McpToolResult): StructuredContent | null {
   return null;
 }
 
-async function createMcpClient(url: string): Promise<McpClient> {
-  const transport = new StreamableHTTPClientTransport(new URL(url));
+/**
+ * Top-level calls carry the daemon's capability token; agent-scoped calls carry a token bound to
+ * that agent, the way an injected agent session authenticates.
+ */
+async function createMcpClient(url: string, callerAgentId?: string): Promise<McpClient> {
+  const secret = daemonHandle.daemon.agentManager.getMcpAuthToken()!;
+  const token = callerAgentId ? deriveAgentMcpToken(secret, callerAgentId) : secret;
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
   const rawClient = await experimental_createMCPClient({ transport });
   const boundCallTool: McpClient["callTool"] = Reflect.get(rawClient, "callTool").bind(rawClient);
   return { callTool: boundCallTool, close: () => rawClient.close() };
@@ -192,8 +201,21 @@ function createRecordingAgentClients(): Record<AgentProvider, AgentClient> {
   return wrappedClients;
 }
 
+/** create_agent only launches into registered projects; register them as a client would. */
+async function registerProjects(...cwds: string[]): Promise<void> {
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemonHandle.port}/ws` });
+  await client.connect();
+  try {
+    for (const cwd of cwds) await client.addProject(cwd);
+  } finally {
+    await client.close();
+  }
+}
+
 async function makeCwd(prefix: string): Promise<string> {
-  return await mkdtemp(path.join(tempRoot, `${prefix}-`));
+  const cwd = await mkdtemp(path.join(tempRoot, `${prefix}-`));
+  if (daemonHandle) await registerProjects(cwd);
+  return cwd;
 }
 
 async function createTopLevelAgent(args?: Partial<StructuredContent>): Promise<string> {
@@ -247,23 +269,10 @@ async function killTerminalIfPresent(terminalId: string | null | undefined): Pro
   }
 }
 
-async function archiveWorktreeIfPresent(params: {
-  cwd: string;
-  worktreePath?: string | null;
-  worktreeSlug?: string | null;
-}): Promise<void> {
-  if (!params.worktreePath && !params.worktreeSlug) {
-    return;
-  }
+async function archiveWorkspaceIfPresent(workspaceId: string | null): Promise<void> {
+  if (!workspaceId) return;
   try {
-    await topLevelClient.callTool({
-      name: "archive_worktree",
-      args: {
-        cwd: params.cwd,
-        ...(params.worktreePath ? { worktreePath: params.worktreePath } : {}),
-        ...(params.worktreeSlug ? { worktreeSlug: params.worktreeSlug } : {}),
-      },
-    });
+    await topLevelClient.callTool({ name: "archive_workspace", args: { workspaceId } });
   } catch {
     // ignore cleanup errors
   }
@@ -277,6 +286,7 @@ beforeAll(async () => {
   daemonHandle = await createTestFroggDaemon({
     agentClients: createRecordingAgentClients(),
   });
+  await registerProjects(parentAgentCwd, worktreeRepoCwd);
   topLevelClient = await createMcpClient(`http://127.0.0.1:${daemonHandle.port}/mcp/agents`);
 
   const parentPayload = await callToolStructured(topLevelClient, "create_agent", {
@@ -291,7 +301,8 @@ beforeAll(async () => {
   parentAgentId = str(parentPayload.agentId);
 
   agentScopedClient = await createMcpClient(
-    `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${parentAgentId}`,
+    `http://127.0.0.1:${daemonHandle.port}/mcp/agents`,
+    parentAgentId,
   );
 
   execSync("git init -b main", { cwd: worktreeRepoCwd, stdio: "pipe" });
@@ -364,7 +375,6 @@ describe("Suite A: Core Fixes", () => {
       const expectedUrl = buildExpectedAgentMcpUrl({
         host: listenTarget!.host,
         port: listenTarget!.port,
-        agentId,
       });
 
       const launchConfig = launchConfigsByProvider.claude
@@ -374,6 +384,7 @@ describe("Suite A: Core Fixes", () => {
         frogg: {
           type: "http",
           url: expectedUrl,
+          headers: { Authorization: expect.stringMatching(/^Bearer fam1\./) },
         },
       });
       expect(snapshot.config.mcpServers?.frogg).toBeUndefined();
@@ -643,117 +654,71 @@ describe("Suite D: Provider Tools", () => {
   });
 });
 
-describe("Suite E: Worktree Tools", () => {
-  test("list_worktrees on empty repo", async () => {
-    const payload = await callToolStructured(topLevelClient, "list_worktrees", {
-      cwd: worktreeRepoCwd,
+describe("Suite E: Worktree Workspaces", () => {
+  async function createWorktreeWorkspace(slug: string): Promise<StructuredContent> {
+    return await callToolStructured(topLevelClient, "create_workspace", {
+      isolation: "worktree",
+      path: worktreeRepoCwd,
+      mode: "branch-off",
+      worktreeSlug: slug,
+      baseBranch: "main",
     });
-    expect(payload.worktrees).toEqual([]);
-  });
+  }
 
-  test("create_worktree and list_worktrees", async () => {
-    let worktreePath: string | null = null;
-    const branchName = `parity-create-${Date.now()}`;
+  async function activeWorkspaceIds(): Promise<string[]> {
+    const listed = await callToolStructured(topLevelClient, "list_workspaces");
+    return recordArr(listed.workspaces).map((workspace) => str(workspace.workspaceId));
+  }
+
+  test("create_workspace with worktree isolation and list_workspaces", async () => {
+    let workspaceId: string | null = null;
     try {
-      const created = await callToolStructured(topLevelClient, "create_worktree", {
-        cwd: worktreeRepoCwd,
-        target: {
-          kind: "branch-off",
-          worktreeSlug: branchName,
-          baseBranch: "main",
-        },
-      });
-      worktreePath = str(created.worktreePath);
-
-      const listed = await callToolStructured(topLevelClient, "list_worktrees", {
-        cwd: worktreeRepoCwd,
-      });
-      const worktrees = recordArr(listed.worktrees);
-      expect(worktrees).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            path: worktreePath,
-            branchName,
-          }),
-        ]),
-      );
+      const created = await createWorktreeWorkspace(`parity-create-${Date.now()}`);
+      workspaceId = str(created.workspaceId);
+      expect(created).toMatchObject({ isolation: "worktree", kind: "worktree" });
+      expect(str(created.cwd)).not.toBe(worktreeRepoCwd);
+      expect(await activeWorkspaceIds()).toContain(workspaceId);
     } finally {
-      await archiveWorktreeIfPresent({ cwd: worktreeRepoCwd, worktreePath });
+      await archiveWorkspaceIfPresent(workspaceId);
     }
   });
 
-  test("archive_worktree removes worktree", async () => {
-    let worktreePath: string | null = null;
-    const branchName = `parity-archive-${Date.now()}`;
-    try {
-      const created = await callToolStructured(topLevelClient, "create_worktree", {
-        cwd: worktreeRepoCwd,
-        target: {
-          kind: "branch-off",
-          worktreeSlug: branchName,
-          baseBranch: "main",
-        },
-      });
-      worktreePath = str(created.worktreePath);
-
-      await callToolStructured(topLevelClient, "archive_worktree", {
-        cwd: worktreeRepoCwd,
-        worktreePath,
-      });
-      worktreePath = null;
-
-      const listed = await callToolStructured(topLevelClient, "list_worktrees", {
-        cwd: worktreeRepoCwd,
-      });
-      const worktrees = recordArr(listed.worktrees);
-      expect(worktrees.some((worktree) => worktree.path === created.worktreePath)).toBe(false);
-    } finally {
-      await archiveWorktreeIfPresent({ cwd: worktreeRepoCwd, worktreePath });
-    }
+  test("archive_workspace removes the worktree", async () => {
+    const created = await createWorktreeWorkspace(`parity-archive-${Date.now()}`);
+    const workspaceId = str(created.workspaceId);
+    const archived = await callToolStructured(topLevelClient, "archive_workspace", {
+      workspaceId,
+    });
+    expect(archived).toMatchObject({ workspaceId, removedDirectory: true });
+    expect(await activeWorkspaceIds()).not.toContain(workspaceId);
   });
 
-  test("archive_worktree succeeds when caller cwd is inside the archived worktree", async () => {
-    let worktreePath: string | null = null;
+  test("archive_workspace succeeds when the caller's cwd is inside the archived worktree", async () => {
+    let workspaceId: string | null = null;
     let worktreeAgentId: string | null = null;
     let worktreeScopedClient: McpClient | null = null;
-    const branchName = `parity-archive-self-cwd-${Date.now()}`;
-
     try {
-      const created = await callToolStructured(topLevelClient, "create_worktree", {
-        cwd: worktreeRepoCwd,
-        target: {
-          kind: "branch-off",
-          worktreeSlug: branchName,
-          baseBranch: "main",
-        },
-      });
-      worktreePath = str(created.worktreePath);
+      const created = await createWorktreeWorkspace(`parity-archive-self-cwd-${Date.now()}`);
+      workspaceId = str(created.workspaceId);
       worktreeAgentId = await createTopLevelAgent({
-        cwd: worktreePath,
+        cwd: str(created.cwd),
         title: "Worktree scoped parity agent",
       });
       worktreeScopedClient = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${encodeURIComponent(
-          worktreeAgentId,
-        )}`,
+        `http://127.0.0.1:${daemonHandle.port}/mcp/agents`,
+        worktreeAgentId,
       );
-
-      const archived = await callToolStructured(worktreeScopedClient, "archive_worktree", {
-        worktreePath,
+      const archived = await callToolStructured(worktreeScopedClient, "archive_workspace", {
+        workspaceId,
       });
-      expect(archived).toEqual({ success: true });
-      worktreePath = null;
+      expect(archived).toMatchObject({ workspaceId });
+      expect(await activeWorkspaceIds()).not.toContain(workspaceId);
+      workspaceId = null;
       worktreeAgentId = null;
-
-      const listed = await callToolStructured(topLevelClient, "list_worktrees", {
-        cwd: worktreeRepoCwd,
-      });
-      const worktrees = recordArr(listed.worktrees);
-      expect(worktrees.map((worktree) => worktree.path)).not.toContain(created.worktreePath);
     } finally {
       await worktreeScopedClient?.close();
       await archiveAgentIfPresent(worktreeAgentId);
-      await archiveWorktreeIfPresent({ cwd: worktreeRepoCwd, worktreePath });
+      await archiveWorkspaceIfPresent(workspaceId);
     }
   });
 });
