@@ -17,5 +17,8 @@ pub fn native() -> Vec<Arc<dyn Provider>> {
     out.push(Arc::new(super::codex::CodexProvider::new(
         super::codex::CodexLaunch::from_env(),
     )));
+    if let Some(launch) = super::sidecar::launch() {
+        out.push(Arc::new(super::sidecar::SidecarProvider::claude(launch)));
+    }
     out
 }

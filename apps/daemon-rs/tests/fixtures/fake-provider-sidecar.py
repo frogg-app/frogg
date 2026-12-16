@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""A stand-in for provider-sidecar.js speaking its JSON-RPC protocol (sidecar.rs tests)."""
+import json
+import sys
+
+
+def send(frame):
+    frame["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+
+
+def event(agent, ev):
+    send({"method": "session.event", "params": {"agentId": agent, "event": ev}})
+
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, params, rid = msg.get("method"), msg.get("params", {}), msg.get("id")
+    agent = params.get("agentId")
+    if method == "session.open":
+        send({"id": rid, "result": {"persistence": None}})
+    elif method == "session.turn":
+        send({"id": rid, "result": {"turnId": "t1"}})
+        event(agent, {"type": "turn_started", "provider": "claude"})
+        if "permission" in params.get("prompt", ""):
+            event(agent, {"type": "permission_requested", "provider": "claude",
+                          "request": {"id": "p1", "provider": "claude", "name": "Bash", "kind": "tool"}})
+        elif "hang" in params.get("prompt", ""):
+            pass
+        else:
+            event(agent, {"type": "timeline", "provider": "claude",
+                          "item": {"type": "assistant_message", "text": "hi"}})
+            event(agent, {"type": "turn_completed", "provider": "claude"})
+    elif method == "session.permission":
+        send({"id": rid, "result": {}})
+        event(agent, {"type": "timeline", "provider": "claude",
+                      "item": {"type": "assistant_message", "text": params["response"]["behavior"]}})
+        event(agent, {"type": "turn_completed", "provider": "claude"})
+    elif method == "session.interrupt":
+        send({"id": rid, "result": {}})
+        event(agent, {"type": "turn_canceled", "provider": "claude", "reason": "interrupted"})
+    elif method == "session.persistence":
+        send({"id": rid, "result": {"persistence": {"provider": "claude", "sessionId": "real-1",
+                                                    "metadata": {"cwd": "/tmp"}}}})
+    elif method == "history.load":
+        send({"id": rid, "result": {"items": [{"type": "user_message", "text": "earlier"}]}})
+    else:
+        send({"id": rid, "error": {"code": -32601, "message": "unknown"}})

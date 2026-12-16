@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub type BoxFut = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub type BoxHistory = Pin<Box<dyn Future<Output = Vec<Value>> + Send>>;
 pub type BoxResult = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 /// What a provider needs to run one turn.
@@ -36,6 +37,11 @@ pub struct TurnInput {
     /// The sign-in account: None is the provider's daemon-wide active account,
     /// `Some(None)` its primary config dir, `Some(Some(id))` that account.
     pub provider_account_id: Option<Option<String>>,
+    /// The stored `AgentPersistenceHandle` to resume, when there is one.
+    pub persistence: Option<Value>,
+    /// The agent's stored `config` (`AgentSessionConfig` fields: modeId, model,
+    /// thinkingOptionId, featureValues, providerOptions, systemPrompt, mcpServers...).
+    pub config: Value,
 }
 
 pub enum ProviderEvent {
@@ -79,6 +85,27 @@ pub trait Provider: Send + Sync {
     /// (`describePersistence` in TS).
     fn persistence_metadata(&self, _session_id: &str) -> Option<Value> {
         None
+    }
+    /// True when the provider assigns its own conversation ids (Claude): the
+    /// manager then stores no persistence handle until the provider reports one
+    /// through [`Provider::persistence_handle`], and a fresh agent's `session_id`
+    /// is empty.
+    fn assigns_session_id(&self) -> bool {
+        false
+    }
+    /// The full persistence handle for an agent's conversation, read after each
+    /// turn; replaces the stored one when Some.
+    fn persistence_handle(&self, _agent_id: &str) -> Option<Value> {
+        None
+    }
+    /// True when history must be loaded with [`Provider::load_history`] (it
+    /// needs a process or I/O) rather than [`Provider::history`].
+    fn async_history(&self) -> bool {
+        false
+    }
+    /// Timeline items of a stored conversation, from its persistence handle.
+    fn load_history(&self, _persistence: Value) -> BoxHistory {
+        Box::pin(async { Vec::new() })
     }
     /// Rewinds the conversation, files or both to just before the user message
     /// `message_id` (`supportsRewind*` capabilities). Unsupported by default.

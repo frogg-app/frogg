@@ -21,6 +21,7 @@ pub mod projection;
 pub mod provider;
 pub mod providers;
 pub mod rpc;
+pub mod sidecar;
 pub mod usage_limit;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -484,10 +485,15 @@ impl Hub {
             agent.hydrated = true;
             return;
         }
-        agent.hydrated = true;
         let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
+            agent.hydrated = true;
             return;
         };
+        if provider.async_history() {
+            // Loaded by `dispatch` before the request that needs it.
+            return;
+        }
+        agent.hydrated = true;
         let session = agent
             .record
             .get("persistence")
@@ -495,7 +501,15 @@ impl Hub {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        for item in provider.history(&session) {
+        Self::fill_history(agent, provider.history(&session));
+    }
+
+    fn fill_history(agent: &mut Agent, items: Vec<Value>) {
+        agent.hydrated = true;
+        if !agent.timeline.rows.is_empty() {
+            return;
+        }
+        for item in items {
             let seq = agent.timeline.next_seq;
             agent.timeline.rows.push(timeline::Row {
                 seq,
@@ -574,6 +588,24 @@ impl Hub {
             };
         }
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(
+            kind,
+            "fetch_agent_timeline_request" | "send_agent_message_request"
+        ) {
+            if let Some((id, provider, persistence)) = self.pending_async_history(message) {
+                let hub = self.clone();
+                let (message, conn) = (message.clone(), conn.clone());
+                return Dispatch::Later(Box::pin(async move {
+                    let items = provider.load_history(persistence).await;
+                    if let Some(agent) = hub.state.lock().unwrap().agents.get_mut(&id) {
+                        if !agent.hydrated {
+                            Self::fill_history(agent, items);
+                        }
+                    }
+                    hub.handle_now(&message, &conn)
+                }));
+            }
+        }
         if kind == "agent.rewind.request" || kind == "agent.clean_cut.request" {
             let hub = self.clone();
             let message = message.clone();
@@ -587,6 +619,26 @@ impl Hub {
             }));
         }
         frames(self.handle_now(message, conn))
+    }
+
+    /// An agent whose provider loads history asynchronously and has not yet.
+    fn pending_async_history(&self, message: &Value) -> Option<(String, Arc<dyn Provider>, Value)> {
+        let key = message.get("agentId").and_then(Value::as_str)?;
+        let state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key).ok()?;
+        let agent = &state.agents[&id];
+        if agent.hydrated || !agent.timeline.rows.is_empty() {
+            return None;
+        }
+        let provider = self.provider(agent.str("provider")?)?;
+        let persistence = agent
+            .record
+            .get("persistence")
+            .filter(|p| p.is_object())?
+            .clone();
+        provider
+            .async_history()
+            .then_some((id, provider, persistence))
     }
 
     fn handle_now(self: &Arc<Self>, message: &Value, conn: &ConnRef) -> Vec<Value> {
@@ -954,7 +1006,17 @@ impl Hub {
                 .or_insert_with(|| json!(session_id));
             metadata.entry("cwd").or_insert_with(|| json!(cwd));
         }
-        record.insert("persistence".into(), persistence);
+        let assigns = self
+            .provider(provider_id)
+            .is_some_and(|p| p.assigns_session_id());
+        record.insert(
+            "persistence".into(),
+            if assigns && resume.is_none() {
+                Value::Null
+            } else {
+                persistence
+            },
+        );
         let mut agent = Agent::fresh(record);
         if resume.is_some() {
             self.hydrate(&mut agent);
@@ -1278,6 +1340,7 @@ impl Hub {
                 }
                 let cancel_rx = agent.cancel_rx.take().unwrap();
                 let provider = self.provider(agent.str("provider").unwrap_or(""));
+                let assigns = provider.as_ref().is_some_and(|p| p.assigns_session_id());
                 let input = TurnInput {
                     agent_id: id.clone(),
                     cwd: agent.str("cwd").unwrap_or("").into(),
@@ -1287,7 +1350,7 @@ impl Hub {
                         .get("persistence")
                         .and_then(|p| p.get("sessionId"))
                         .and_then(Value::as_str)
-                        .unwrap_or(&id)
+                        .unwrap_or(if assigns { "" } else { &id })
                         .into(),
                     model: agent.config_str("model").map(str::to_owned),
                     mode_id: agent.config_str("modeId").map(str::to_owned),
@@ -1302,6 +1365,12 @@ impl Hub {
                         .get("config")
                         .and_then(|c| c.get("providerAccountId"))
                         .map(|v| v.as_str().map(str::to_owned)),
+                    persistence: agent
+                        .record
+                        .get("persistence")
+                        .filter(|p| p.is_object())
+                        .cloned(),
+                    config: agent.record.get("config").cloned().unwrap_or(json!({})),
                 };
                 let turn = agent.active_turn.clone().map(|t| t.0).unwrap_or_default();
                 self.publish(&mut state, &id);
@@ -1791,10 +1860,17 @@ impl Hub {
         }
         agent.record.insert("provider".into(), json!(provider_id));
         let session_id = uuid::Uuid::new_v4().to_string();
+        let assigns = self
+            .provider(&provider_id)
+            .is_some_and(|p| p.assigns_session_id());
         agent.record.insert(
             "persistence".into(),
-            json!({ "provider": provider_id, "sessionId": session_id,
-                    "metadata": { "conversationId": session_id, "cwd": cwd } }),
+            if assigns {
+                Value::Null
+            } else {
+                json!({ "provider": provider_id, "sessionId": session_id,
+                        "metadata": { "conversationId": session_id, "cwd": cwd } })
+            },
         );
         let mut marker = json!({
             "summary": summary,
@@ -1831,6 +1907,13 @@ impl Hub {
         let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
             return;
         };
+        if let Some(handle) = agent
+            .str("id")
+            .and_then(|id| provider.persistence_handle(id))
+        {
+            agent.record.insert("persistence".into(), handle);
+            return;
+        }
         let Some(persistence) = agent
             .record
             .get_mut("persistence")
@@ -2073,6 +2156,8 @@ async fn one_shot(
         thinking_option_id: None,
         provider_options: None,
         provider_account_id: None,
+        persistence: None,
+        config: json!({}),
     };
     let (tx, mut rx) = mpsc::channel(64);
     let (_cancel_tx, cancel_rx) = watch::channel(false);

@@ -303,6 +303,8 @@ mod fake_agent {
             thinking_option_id: None,
             provider_options: None,
             provider_account_id: None,
+            persistence: None,
+            config: serde_json::Value::Null,
         }
     }
 

@@ -1,0 +1,473 @@
+//! Providers hosted by the Node provider sidecar
+//! (`packages/server/src/server/agent/provider-sidecar.ts`): Claude, which wraps
+//! the Agent SDK and so stays JavaScript (rust-rebuild.md). One sidecar process
+//! per provider serves every agent's session over JSON-RPC on stdio; it starts
+//! on first use and restarts after it exits.
+//!
+//! The sidecar is found through `FROGG_RS_PROVIDER_SIDECAR` (the built
+//! `provider-sidecar.js`) and `FROGG_RS_NODE`, or, when the front supervises the
+//! worker, next to the worker (`dist/server/server/agent/provider-sidecar.js`)
+//! with the same Node runtime.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::provider::{BoxFut, BoxHistory, BoxResult, Provider, ProviderEvent, TurnInput};
+use super::rpc::{Incoming, Launch, RpcProcess};
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone)]
+pub struct SidecarLaunch {
+    pub node: PathBuf,
+    pub script: PathBuf,
+}
+
+static LAUNCH: OnceLock<SidecarLaunch> = OnceLock::new();
+
+/// Called by `main` when it supervises the worker, before the agent hub loads.
+pub fn set_supervised(node: PathBuf, worker: &std::path::Path) {
+    let script = worker
+        .parent()
+        .map(|dir| dir.join("agent").join("provider-sidecar.js"));
+    if let Some(script) = script.filter(|s| s.exists()) {
+        let _ = LAUNCH.set(SidecarLaunch { node, script });
+    }
+}
+
+pub fn launch() -> Option<SidecarLaunch> {
+    if let Ok(script) = std::env::var("FROGG_RS_PROVIDER_SIDECAR") {
+        let node = std::env::var("FROGG_RS_NODE").unwrap_or_else(|_| "node".into());
+        return Some(SidecarLaunch {
+            node: node.into(),
+            script: script.into(),
+        });
+    }
+    LAUNCH.get().cloned()
+}
+
+type Routes = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>>;
+type Slot = Arc<tokio::sync::Mutex<Option<Arc<RpcProcess>>>>;
+
+pub struct SidecarProvider {
+    id: String,
+    launch: SidecarLaunch,
+    process: Slot,
+    routes: Routes,
+    /// Persistence handles reported by the sidecar, by agent id.
+    handles: Arc<Mutex<HashMap<String, Value>>>,
+    capabilities: Value,
+    modes: Value,
+}
+
+impl SidecarProvider {
+    pub fn claude(launch: SidecarLaunch) -> Self {
+        Self {
+            id: "claude".into(),
+            launch,
+            process: Arc::default(),
+            routes: Arc::default(),
+            handles: Arc::default(),
+            capabilities: json!({
+                "supportsStreaming": true,
+                "supportsSessionPersistence": true,
+                "supportsSessionListing": true,
+                "supportsDynamicModes": true,
+                "supportsMcpServers": true,
+                "supportsChatProfile": true,
+                "supportsReasoningStream": true,
+                "supportsToolInvocations": true,
+                "supportsRewindConversation": true,
+                "supportsRewindFiles": true,
+                "supportsRewindBoth": true,
+            }),
+            modes: json!([
+                { "id": "plan", "label": "Plan Mode", "description": "Analyze the codebase without executing tools or edits" },
+                { "id": "default", "label": "Always Ask", "description": "Prompts for permission the first time a tool is used" },
+                { "id": "acceptEdits", "label": "Accept File Edits", "description": "Automatically approves edit-focused tools without prompting" },
+                { "id": "auto", "label": "Auto mode", "description": "Uses a model classifier to review permission prompts automatically" },
+                { "id": "bypassPermissions", "label": "Bypass", "description": "Skip all permission prompts (use with caution)" },
+            ]),
+        }
+    }
+}
+
+/// The running sidecar, started (or restarted after an exit) on demand.
+async fn ensure_process(
+    slot: &Slot,
+    launch: &SidecarLaunch,
+    provider: &str,
+    routes: &Routes,
+) -> Result<Arc<RpcProcess>, String> {
+    let shared = slot.clone();
+    let mut slot = slot.lock().await;
+    if let Some(process) = slot.as_ref() {
+        return Ok(process.clone());
+    }
+    let spec = Launch {
+        command: launch.node.to_string_lossy().into_owned(),
+        args: vec![
+            launch.script.to_string_lossy().into_owned(),
+            provider.to_string(),
+        ],
+        cwd: std::env::temp_dir(),
+        env: Vec::new(),
+        tagged: true,
+    };
+    let (process, mut incoming) = RpcProcess::spawn(&spec)
+        .map_err(|e| format!("could not start the {provider} sidecar: {e}"))?;
+    let routes = routes.clone();
+    let provider = provider.to_string();
+    tokio::spawn(async move {
+        while let Some(message) = incoming.recv().await {
+            match message {
+                Incoming::Notification { method, params } if method == "session.event" => {
+                    let agent = params.get("agentId").and_then(Value::as_str).unwrap_or("");
+                    let route = routes.lock().unwrap().get(agent).cloned();
+                    if let Some(route) = route {
+                        let _ = route.send(params.get("event").cloned().unwrap_or(Value::Null));
+                    }
+                }
+                Incoming::Exit { status, stderr } => {
+                    tracing::warn!(%provider, %status, %stderr, "provider sidecar exited");
+                    let failure = json!({ "type": "turn_failed", "provider": provider,
+                        "error": format!("The {provider} sidecar exited ({status})"),
+                        "diagnostic": stderr });
+                    for route in routes.lock().unwrap().values() {
+                        let _ = route.send(failure.clone());
+                    }
+                    // The next turn starts a new sidecar.
+                    *shared.lock().await = None;
+                }
+                _ => {}
+            }
+        }
+    });
+    *slot = Some(process.clone());
+    Ok(process)
+}
+
+impl Provider for SidecarProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn capabilities(&self) -> Value {
+        self.capabilities.clone()
+    }
+    fn modes(&self) -> Value {
+        self.modes.clone()
+    }
+    fn assigns_session_id(&self) -> bool {
+        true
+    }
+    fn persistence_handle(&self, agent_id: &str) -> Option<Value> {
+        self.handles.lock().unwrap().get(agent_id).cloned()
+    }
+    fn async_history(&self) -> bool {
+        true
+    }
+
+    fn load_history(&self, persistence: Value) -> BoxHistory {
+        let (slot, launch, id, routes) = (
+            self.process_handle(),
+            self.launch.clone(),
+            self.id.clone(),
+            self.routes.clone(),
+        );
+        Box::pin(async move {
+            let Ok(process) = ensure_process(&slot, &launch, &id, &routes).await else {
+                return Vec::new();
+            };
+            process
+                .request(
+                    "history.load",
+                    json!({ "handle": persistence }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.get("items").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+        })
+    }
+
+    fn rewind(&self, session_id: &str, message_id: &str, mode: &str) -> BoxResult {
+        let agent = self
+            .handles
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, h)| h.get("sessionId").and_then(Value::as_str) == Some(session_id))
+            .map(|(agent, _)| agent.clone());
+        let (slot, launch, id, routes) = (
+            self.process_handle(),
+            self.launch.clone(),
+            self.id.clone(),
+            self.routes.clone(),
+        );
+        let (message_id, mode) = (message_id.to_string(), mode.to_string());
+        Box::pin(async move {
+            let agent = agent.ok_or("Send a message first; the session is not open.")?;
+            let process = ensure_process(&slot, &launch, &id, &routes).await?;
+            process
+                .request(
+                    "session.rewind",
+                    json!({ "agentId": agent, "messageId": message_id, "mode": mode }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn run_turn(
+        &self,
+        input: TurnInput,
+        out: mpsc::Sender<ProviderEvent>,
+        mut cancel: watch::Receiver<bool>,
+    ) -> BoxFut {
+        let (slot, launch, id, routes, handles) = (
+            self.process_handle(),
+            self.launch.clone(),
+            self.id.clone(),
+            self.routes.clone(),
+            self.handles.clone(),
+        );
+        Box::pin(async move {
+            let fail =
+                |error: String| json!({ "type": "turn_failed", "provider": id, "error": error });
+            let process = match ensure_process(&slot, &launch, &id, &routes).await {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = out.send(ProviderEvent::Stream(fail(e))).await;
+                    return;
+                }
+            };
+            let agent = input.agent_id.clone();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            routes.lock().unwrap().insert(agent.clone(), tx);
+            let mut config = input.config.as_object().cloned().unwrap_or_default();
+            config.insert("provider".into(), json!(id));
+            config.insert("cwd".into(), json!(input.cwd));
+            config.remove("providerAccountId");
+            let account = input.provider_account_id.clone().map(|a| json!(a));
+            let opened = process
+                .request(
+                    "session.open",
+                    json!({ "agentId": agent, "config": config, "handle": input.persistence,
+                            "accountId": account }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await;
+            let started = match opened {
+                Ok(opened) => {
+                    if let Some(handle) = opened.get("persistence").filter(|p| p.is_object()) {
+                        handles
+                            .lock()
+                            .unwrap()
+                            .insert(agent.clone(), handle.clone());
+                    }
+                    process
+                        .request(
+                            "session.turn",
+                            json!({ "agentId": agent, "prompt": input.prompt }),
+                            Some(RPC_TIMEOUT),
+                        )
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(error) = started {
+                routes.lock().unwrap().remove(&agent);
+                let _ = out.send(ProviderEvent::Stream(fail(error))).await;
+                return;
+            }
+            let mut interrupted = false;
+            loop {
+                let event = tokio::select! {
+                    event = rx.recv() => event,
+                    _ = cancel.changed(), if !interrupted => {
+                        if *cancel.borrow() {
+                            interrupted = true;
+                            let _ = process
+                                .request("session.interrupt", json!({ "agentId": agent }), Some(RPC_TIMEOUT))
+                                .await;
+                        }
+                        continue;
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(15)), if interrupted => {
+                        // The session did not settle after an interrupt.
+                        Some(json!({ "type": "turn_canceled", "provider": id, "reason": "interrupted" }))
+                    }
+                };
+                let Some(event) = event else { break };
+                let kind = event
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if kind == "permission_requested" {
+                    let request = event.get("request").cloned().unwrap_or(Value::Null);
+                    let request_id = request.get("id").cloned().unwrap_or(Value::Null);
+                    let (reply_tx, reply_rx) = oneshot::channel::<Value>();
+                    let (process, agent) = (process.clone(), agent.clone());
+                    tokio::spawn(async move {
+                        // A dropped reply (turn canceled, prompt superseded) denies it.
+                        let response = reply_rx.await.unwrap_or_else(
+                            |_| json!({ "behavior": "deny", "message": "Canceled", "interrupt": true }),
+                        );
+                        let _ = process
+                            .request("session.permission",
+                                json!({ "agentId": agent, "requestId": request_id, "response": response }),
+                                Some(RPC_TIMEOUT))
+                            .await;
+                    });
+                    if out
+                        .send(ProviderEvent::Permission {
+                            request,
+                            reply: reply_tx,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                // The manager announces these itself.
+                if kind == "permission_resolved" {
+                    continue;
+                }
+                let terminal = super::provider::is_terminal(&event);
+                if out.send(ProviderEvent::Stream(event)).await.is_err() || terminal {
+                    break;
+                }
+            }
+            routes.lock().unwrap().remove(&agent);
+            if let Ok(reply) = process
+                .request(
+                    "session.persistence",
+                    json!({ "agentId": agent }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await
+            {
+                if let Some(handle) = reply.get("persistence").filter(|p| p.is_object()) {
+                    handles.lock().unwrap().insert(agent, handle.clone());
+                }
+            }
+        })
+    }
+}
+
+impl SidecarProvider {
+    fn process_handle(&self) -> Slot {
+        self.process.clone()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn fake() -> Option<SidecarProvider> {
+        let python = which("python3")?;
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fake-provider-sidecar.py");
+        Some(SidecarProvider::claude(SidecarLaunch {
+            node: python,
+            script,
+        }))
+    }
+
+    fn which(bin: &str) -> Option<PathBuf> {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(bin))
+                .find(|p| p.is_file())
+        })
+    }
+
+    fn input(agent: &str, prompt: &str) -> TurnInput {
+        TurnInput {
+            agent_id: agent.into(),
+            cwd: "/tmp".into(),
+            prompt: prompt.into(),
+            session_id: String::new(),
+            model: None,
+            mode_id: None,
+            thinking_option_id: None,
+            provider_options: None,
+            provider_account_id: None,
+            persistence: None,
+            config: json!({}),
+        }
+    }
+
+    async fn collect(
+        provider: &SidecarProvider,
+        turn: TurnInput,
+        cancel_after: Option<Duration>,
+    ) -> Vec<Value> {
+        let (tx, mut rx) = mpsc::channel(16);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let task = tokio::spawn(provider.run_turn(turn, tx, cancel_rx));
+        if let Some(delay) = cancel_after {
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let _ = cancel_tx.send(true);
+            });
+        } else {
+            std::mem::forget(cancel_tx);
+        }
+        let mut events = Vec::new();
+        while let Some(event) = rx.recv().await {
+            match event {
+                ProviderEvent::Stream(event) => events.push(event),
+                ProviderEvent::Permission { request, reply } => {
+                    events.push(json!({ "type": "permission", "request": request }));
+                    let _ = reply.send(json!({ "behavior": "allow" }));
+                }
+            }
+        }
+        task.await.unwrap();
+        events
+    }
+
+    #[tokio::test]
+    async fn turns_permissions_interrupts_and_persistence() {
+        let Some(provider) = fake() else { return };
+        let events = collect(&provider, input("a1", "say hi"), None).await;
+        let types: Vec<_> = events
+            .iter()
+            .map(|e| e["type"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(types, ["turn_started", "timeline", "turn_completed"]);
+        assert_eq!(
+            provider.persistence_handle("a1").unwrap()["sessionId"],
+            "real-1"
+        );
+
+        let events = collect(&provider, input("a1", "needs permission"), None).await;
+        assert_eq!(events[1]["type"], "permission");
+        assert_eq!(events[2]["item"]["text"], "allow");
+
+        let events = collect(
+            &provider,
+            input("a1", "hang"),
+            Some(Duration::from_millis(200)),
+        )
+        .await;
+        assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+
+        let history = provider
+            .load_history(json!({ "provider": "claude", "sessionId": "real-1" }))
+            .await;
+        assert_eq!(history[0]["text"], "earlier");
+    }
+}

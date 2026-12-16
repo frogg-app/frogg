@@ -31,6 +31,8 @@ fn input(agent: &str, session: &str, prompt: &str, mode: Option<&str>) -> TurnIn
         thinking_option_id: Some("high".into()),
         provider_options: None,
         provider_account_id: None,
+        persistence: None,
+        config: serde_json::Value::Null,
     }
 }
 

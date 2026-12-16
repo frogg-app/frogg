@@ -135,6 +135,9 @@ async fn main() -> anyhow::Result<()> {
         store::startup_check(home);
     }
 
+    if let Some(args) = cli.supervise.as_ref() {
+        agents::sidecar::set_supervised(args.node.clone(), &args.worker);
+    }
     let supervised = match cli.supervise {
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
         None => None,

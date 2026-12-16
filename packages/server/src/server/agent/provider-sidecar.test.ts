@@ -1,0 +1,102 @@
+import { PassThrough } from "node:stream";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+
+import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { runProviderSidecar } from "./provider-sidecar.js";
+
+interface Frame {
+  id?: number;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  error?: { message: string };
+}
+
+function startSidecar() {
+  const input = new PassThrough();
+  const frames: Frame[] = [];
+  const waiters: Array<() => void> = [];
+  let nextId = 1;
+  void runProviderSidecar("claude", {
+    client: createTestAgentClient("claude"),
+    input,
+    output: (line) => {
+      frames.push(JSON.parse(line) as Frame);
+      for (const wake of waiters.splice(0)) wake();
+    },
+    onClose: () => undefined,
+  });
+  const until = async (match: (frame: Frame) => boolean): Promise<Frame> => {
+    for (;;) {
+      const found = frames.find(match);
+      if (found) return found;
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+  };
+  const request = async (method: string, params: Record<string, unknown>) => {
+    const id = nextId++;
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    const reply = await until((frame) => frame.id === id);
+    if (reply.error) throw new Error(reply.error.message);
+    return reply.result ?? {};
+  };
+  const events = () =>
+    frames
+      .filter((frame) => frame.method === "session.event")
+      .map((frame) => frame.params?.event as { type: string; request?: { id: string } });
+  return { input, request, until, events };
+}
+
+describe("provider sidecar", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("runs a turn, relays a permission and reports persistence", async () => {
+    const cwd = mkdtempSync(path.join(tmpdir(), "sidecar-"));
+    dirs.push(cwd);
+    const sidecar = startSidecar();
+    await sidecar.request("session.open", {
+      agentId: "a1",
+      config: { provider: "claude", cwd, modeId: "default" },
+    });
+    await sidecar.request("session.turn", {
+      agentId: "a1",
+      prompt: "Run the Bash command `echo hello` and reply DONE.",
+    });
+    const asked = await sidecar.until(
+      (frame) =>
+        frame.method === "session.event" &&
+        (frame.params?.event as { type?: string } | undefined)?.type === "permission_requested",
+    );
+    const requestId =
+      (asked.params?.event as { request?: { id?: string } } | undefined)?.request?.id ?? "";
+    await sidecar.request("session.permission", {
+      agentId: "a1",
+      requestId,
+      response: { behavior: "allow" },
+    });
+    await sidecar.until(
+      (frame) =>
+        frame.method === "session.event" &&
+        (frame.params?.event as { type?: string } | undefined)?.type === "turn_completed",
+    );
+    const types = sidecar.events().map((event) => event.type);
+    expect(types).toContain("turn_started");
+    expect(types).toContain("timeline");
+    const { persistence } = await sidecar.request("session.persistence", { agentId: "a1" });
+    expect(persistence).toMatchObject({ provider: "claude" });
+    await sidecar.request("session.close", { agentId: "a1" });
+    sidecar.input.end();
+  });
+
+  test("answers unknown methods with an error", async () => {
+    const sidecar = startSidecar();
+    await expect(sidecar.request("nope", {})).rejects.toThrow("Unknown nope");
+    sidecar.input.end();
+  });
+});
