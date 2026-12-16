@@ -173,7 +173,8 @@ reached through the front, which forwards to the in-process Node daemon.
 
 The parity harness wraps that hook. `node scripts/parity/run-parity.mjs --native-all` runs the
 conformance suites in three modes: against Node alone, through the front, and through the front
-with each `FROGG_RS_NATIVE_*` flag. The front modes force `FROGG_RS_VALIDATE_PROTOCOL` on.
+with each `FROGG_RS_NATIVE_*` flag. `--modes` picks modes by hand: `rust:<flag>` turns on one flag,
+and `rust:workspaces+agents` turns on several. The front modes force `FROGG_RS_VALIDATE_PROTOCOL` on.
 Node fails on any test outside `scripts/parity/known-node-failures.json`. A front mode fails on
 any test that passed on Node in the same run, and on any protocol validation warning.
 `--write-baseline` rewrites the known-failures list. `--record <dir>` sets `FROGG_RS_RECORD_DIR`,

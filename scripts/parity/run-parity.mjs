@@ -6,6 +6,7 @@
 //   rust                 every client connection goes through the Rust front (frogg-daemond),
 //                        which forwards to Node, with FROGG_RS_VALIDATE_PROTOCOL on
 //   rust:<flag>          as `rust`, plus one FROGG_RS_NATIVE_<FLAG>=1 (e.g. rust:terminals);
+//                        `rust:workspaces+agents` turns on several;
 //                        rust:agents also sets FROGG_RS_FAKE_PROVIDERS=1
 //
 // The suites talk to the daemon only through its WebSocket URL with the test DaemonClient, so
@@ -261,11 +262,15 @@ export function modeEnv(mode, { front, protocolLog, record }) {
     FROGG_RS_VALIDATE_PROTOCOL: "1",
   };
   if (flag) {
-    if (!NATIVE_FLAGS.includes(flag)) throw new Error(`unknown native flag ${flag}`);
-    for (const f of flagsFor(flag)) env[`FROGG_RS_NATIVE_${f.toUpperCase()}`] = "1";
+    // `rust:a+b` turns on several flags at once.
+    const flags = flag.split("+").flatMap((f) => {
+      if (!NATIVE_FLAGS.includes(f)) throw new Error(`unknown native flag ${f}`);
+      return flagsFor(f);
+    });
+    for (const f of flags) env[`FROGG_RS_NATIVE_${f.toUpperCase()}`] = "1";
     // The suites inject TS fake providers into Node; with Rust owning agents, the front serves
     // the same fakes itself (apps/daemon-rs/src/agents/mock.rs).
-    if (flagsFor(flag).includes("agents")) env.FROGG_RS_FAKE_PROVIDERS = "1";
+    if (flags.includes("agents")) env.FROGG_RS_FAKE_PROVIDERS = "1";
   }
   if (record && !flag) env.FROGG_RS_RECORD_DIR = record;
   return env;
@@ -276,7 +281,12 @@ function main() {
   const front = findFront(opts.front);
   const suites = opts.all
     ? ["e2e.test.ts", "--exclude", "**/*.real.e2e.test.ts", "--exclude", "**/*.local.e2e.test.ts"]
-    : [...CONFORMANCE_SUITES, ...opts.modes.flatMap((m) => FLAG_SUITES[m.split(":")[1]] ?? [])];
+    : [
+        ...CONFORMANCE_SUITES,
+        ...opts.modes.flatMap((m) =>
+          (m.split(":")[1] ?? "").split("+").flatMap((f) => FLAG_SUITES[f] ?? []),
+        ),
+      ];
   const scratch = mkdtempSync(path.join(os.tmpdir(), "frogg-parity-"));
   const results = [];
   const previous = existsSync(baselineFile) ? JSON.parse(readFileSync(baselineFile, "utf8")) : [];
