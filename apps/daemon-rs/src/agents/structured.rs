@@ -7,9 +7,9 @@
 //! - Each attempt (first try and schema retries) is a fresh internal one-shot turn;
 //!   TS reuses one internal agent across retries. The retry prompt restates the
 //!   whole base prompt, so the model sees the same text either way.
-//! - The focused agent's selection (`getFocusedAgentSelectionForCwd`) is not a
-//!   candidate: the Rust front does not track client focus. Configured providers
-//!   and the cheap defaults still apply, then each enabled provider's default model.
+//! - The focused agent's selection (`getFocusedAgentSelectionForCwd`) comes from
+//!   the connection's last `client_heartbeat` (`workspaces::Session`), and is the
+//!   last candidate after the configured providers and the cheap defaults, as in TS.
 
 use super::{one_shot, thinking_for, Hub};
 use serde_json::Value;
@@ -55,62 +55,73 @@ fn model_id(m: &Value) -> Option<String> {
     m.get("id").and_then(Value::as_str).map(str::to_owned)
 }
 
-/// `resolveStructuredGenerationProviders` over (provider, models) entries in order.
+/// `resolveConfiguredCandidate`: one `{provider, model?, thinkingOptionId?}` entry.
+fn resolve_configured(
+    c: &Value,
+    entries: &[(String, Vec<Value>)],
+    by_provider: &HashMap<&str, &Vec<Value>>,
+) -> Option<Candidate> {
+    let Some(provider) = c
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
+        return None;
+    };
+    let model = c
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    let thinking = c.get("thinkingOptionId").and_then(Value::as_str);
+    if let Some(models) = by_provider.get(provider) {
+        if let Some(model) = model {
+            return Some(Candidate {
+                provider: provider.into(),
+                model: Some(model.into()),
+                thinking: thinking.map(str::to_owned),
+            });
+        }
+        let def = default_model(models);
+        return Some(Candidate {
+            provider: provider.into(),
+            model: def.and_then(model_id),
+            thinking: def.and_then(|d| thinking_for(d, thinking)),
+        });
+    }
+    let Some(model) = model else {
+        return Some(Candidate {
+            provider: provider.into(),
+            model: None,
+            thinking: thinking.map(str::to_owned),
+        });
+    };
+    Some(
+        nested(provider, model, thinking, entries).unwrap_or(Candidate {
+            provider: provider.into(),
+            model: Some(model.into()),
+            thinking: thinking.map(str::to_owned),
+        }),
+    )
+}
+
+/// `resolveStructuredGenerationProviders` over (provider, models) entries in order:
+/// configured providers, the cheap defaults, then `current` (the focused agent's
+/// `{provider, model, thinkingOptionId}`, `resolveCurrentSelection`).
 pub fn resolve_candidates(
     configured: &[Value],
     entries: &[(String, Vec<Value>)],
+    current: Option<&Value>,
 ) -> Vec<Candidate> {
     let by_provider: HashMap<&str, &Vec<Value>> =
         entries.iter().map(|(p, m)| (p.as_str(), m)).collect();
     let mut out = Vec::new();
-    for c in configured {
-        let Some(provider) = c
-            .get("provider")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        else {
-            continue;
-        };
-        let model = c
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty());
-        let thinking = c.get("thinkingOptionId").and_then(Value::as_str);
-        if let Some(models) = by_provider.get(provider) {
-            if let Some(model) = model {
-                out.push(Candidate {
-                    provider: provider.into(),
-                    model: Some(model.into()),
-                    thinking: thinking.map(str::to_owned),
-                });
-            } else {
-                let def = default_model(models);
-                out.push(Candidate {
-                    provider: provider.into(),
-                    model: def.and_then(model_id),
-                    thinking: def.and_then(|d| thinking_for(d, thinking)),
-                });
-            }
-            continue;
-        }
-        let Some(model) = model else {
-            out.push(Candidate {
-                provider: provider.into(),
-                model: None,
-                thinking: thinking.map(str::to_owned),
-            });
-            continue;
-        };
-        out.push(
-            nested(provider, model, thinking, entries).unwrap_or(Candidate {
-                provider: provider.into(),
-                model: Some(model.into()),
-                thinking: thinking.map(str::to_owned),
-            }),
-        );
-    }
+    out.extend(
+        configured
+            .iter()
+            .filter_map(|c| resolve_configured(c, entries, &by_provider)),
+    );
     for (needle, thinking) in DEFAULTS {
         'search: for (provider, models) in entries {
             for m in models {
@@ -130,6 +141,7 @@ pub fn resolve_candidates(
             }
         }
     }
+    out.extend(current.and_then(|c| resolve_configured(c, entries, &by_provider)));
     let mut seen = HashSet::new();
     out.retain(|c| {
         seen.insert(format!(
@@ -296,7 +308,11 @@ where
 
 impl Hub {
     /// Enabled providers with models, in a stable order, plus `agents.metadataGeneration`.
-    async fn structured_candidates(&self, cwd: &str) -> Vec<Candidate> {
+    pub(crate) async fn structured_candidates(
+        &self,
+        cwd: &str,
+        focused: Option<&str>,
+    ) -> Vec<Candidate> {
         let configured = std::fs::read_to_string(self.home.join("config.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -313,7 +329,31 @@ impl Hub {
                 entries.push((id.clone(), models));
             }
         }
-        resolve_candidates(&configured, &entries)
+        let current = focused.and_then(|id| self.focused_selection(id, cwd));
+        resolve_candidates(&configured, &entries, current.as_ref())
+    }
+
+    /// `getFocusedAgentSelectionForCwd`: the focused agent's provider, model and
+    /// thinking option, when it runs in `cwd`.
+    pub fn focused_selection(&self, agent_id: &str, cwd: &str) -> Option<Value> {
+        let state = self.state.lock().unwrap();
+        let agent = state.agents.get(agent_id)?;
+        if agent.str("cwd")? != cwd {
+            return None;
+        }
+        let runtime = |k: &str| {
+            agent
+                .record
+                .get("runtimeInfo")
+                .and_then(|r| r.get(k))
+                .and_then(Value::as_str)
+        };
+        Some(serde_json::json!({
+            "provider": agent.str("provider"),
+            "model": runtime("model").or_else(|| agent.config_str("model")),
+            "thinkingOptionId": runtime("thinkingOptionId")
+                .or_else(|| agent.config_str("thinkingOptionId")),
+        }))
     }
 
     /// `generateStructuredAgentResponseWithFallback` with two schema retries.
@@ -322,9 +362,10 @@ impl Hub {
         cwd: &str,
         prompt: &str,
         schema: &Schema<'_>,
+        focused_agent: Option<&str>,
     ) -> Result<Value, StructuredError> {
         let mut attempts = Vec::new();
-        for c in self.structured_candidates(cwd).await {
+        for c in self.structured_candidates(cwd, focused_agent).await {
             let Some(provider) = self.provider(&c.provider) else {
                 attempts.push(format!("{}: unavailable", c.provider));
                 continue;
@@ -387,7 +428,7 @@ mod tests {
             json!({"provider":"  "}),
             json!({"provider":"claude","model":"claude-haiku-4"}),
         ];
-        let got = resolve_candidates(&configured, &entries);
+        let got = resolve_candidates(&configured, &entries, None);
         let c = |p: &str, m: Option<&str>, t: Option<&str>| Candidate {
             provider: p.into(),
             model: m.map(Into::into),
@@ -403,6 +444,33 @@ mod tests {
                 c("claude", Some("claude-haiku-4"), Some("low")),
                 c("codex", Some("gpt-5.4-mini"), Some("low")),
             ]
+        );
+    }
+
+    #[test]
+    fn focused_selection_is_last_like_ts() {
+        let entries = vec![(
+            "claude".to_string(),
+            vec![
+                json!({"id":"opus","isDefault":true}),
+                json!({"id":"claude-haiku-4"}),
+            ],
+        )];
+        let c = |p: &str, m: &str| Candidate {
+            provider: p.into(),
+            model: Some(m.into()),
+            thinking: None,
+        };
+        let focused = json!({"provider":"claude","model":"opus","thinkingOptionId":null});
+        assert_eq!(
+            resolve_candidates(&[], &entries, Some(&focused)),
+            vec![c("claude", "claude-haiku-4"), c("claude", "opus")]
+        );
+        // A focused model the catalog doesn't list is still tried as given.
+        let other = json!({"provider":"codex","model":"gpt-x"});
+        assert_eq!(
+            resolve_candidates(&[], &entries, Some(&other)).last(),
+            Some(&c("codex", "gpt-x"))
         );
     }
 

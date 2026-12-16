@@ -978,3 +978,35 @@ async fn a_deferred_permission_outlives_its_turn_and_runs_its_follow_up() {
     drop(state);
     std::fs::remove_dir_all(home).ok();
 }
+
+#[tokio::test]
+async fn focused_agent_writes_commit_text_when_nothing_else_is_configured() {
+    use crate::workspaces::testutil::{temp_dir, temp_repo};
+    let repo = temp_repo();
+    let cwd = repo.to_str().unwrap();
+    std::fs::write(
+        repo.join("c.txt"),
+        "respond with exactly: {\"message\":\"Add c\"}\n",
+    )
+    .unwrap();
+    let hub = Hub::load(&temp_home());
+    let id = create(&hub, cwd).await;
+
+    let sel = hub.focused_selection(&id, cwd).unwrap();
+    assert_eq!(sel["provider"], "mock");
+    assert!(hub.focused_selection(&id, "/elsewhere").is_none());
+    assert!(hub.focused_selection("nope", cwd).is_none());
+    let with = hub.structured_candidates(cwd, Some(&id)).await;
+    assert_eq!(with.last().unwrap().provider, "mock", "{with:?}");
+
+    let msg = json!({"type":"checkout_commit_request","cwd":cwd,"requestId":"r"});
+    let ctx = crate::workspaces::git::Ctx::for_home(temp_dir());
+    let unfocused = crate::workspaces::git_metadata::fill(&msg, &ctx, &hub, None)
+        .await
+        .unwrap();
+    assert_eq!(unfocused["message"], "Update files");
+    let focused = crate::workspaces::git_metadata::fill(&msg, &ctx, &hub, Some(&id))
+        .await
+        .unwrap();
+    assert_eq!(focused["message"], "Add c");
+}

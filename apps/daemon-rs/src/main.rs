@@ -2166,6 +2166,7 @@ fn spawn_native_workspace(
     ws: &workspaces::Session,
 ) -> Option<bool> {
     let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    ws.observe(&message);
     if !ws.claims(&message) {
         return None;
     }

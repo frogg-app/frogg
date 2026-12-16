@@ -60,6 +60,8 @@ pub struct Session {
     /// This client's socket on the session channel (`x-frogg-front-conn`), so Node
     /// runs per-session work (descriptors, updates) in its session.
     conn: Option<String>,
+    /// `clientActivity.focusedAgentId` from this connection's last `client_heartbeat`.
+    focus: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// What a handler task needs, owned so the task can be `'static`.
@@ -67,6 +69,8 @@ pub type HandleCtx = (
     diff::Subscriptions,
     mpsc::Sender<Value>,
     Option<Arc<crate::agents::Hub>>,
+    Option<String>,
+    // The focused agent id when the message arrived.
     Option<String>,
 );
 
@@ -77,7 +81,23 @@ impl Session {
             push,
             generator: None,
             conn: None,
+            focus: Arc::default(),
         }
+    }
+
+    /// Notes what the client focuses (`handleClientHeartbeat`); the heartbeat still
+    /// goes on to Node.
+    pub fn observe(&self, message: &Value) {
+        if message.get("type").and_then(Value::as_str) != Some("client_heartbeat") {
+            return;
+        }
+        let focused = message
+            .get("focusedAgentId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        *self.focus.lock().unwrap() = focused;
     }
 
     /// A Node frame on its way to this client: `project.update` gets the front's
@@ -102,6 +122,7 @@ impl Session {
             self.push.clone(),
             self.generator.clone(),
             self.conn.clone(),
+            self.focus.lock().unwrap().clone(),
         )
     }
 
@@ -215,7 +236,10 @@ fn archive_deps(
 }
 
 /// Answers a claimed message. None means no reply (unsubscribe has none).
-pub async fn handle(message: &Value, (diffs, push, generator, conn): HandleCtx) -> Option<Outcome> {
+pub async fn handle(
+    message: &Value,
+    (diffs, push, generator, conn, focus): HandleCtx,
+) -> Option<Outcome> {
     if let Some(dir) = directory::claims(message) {
         // Replies through `push`, ahead of the updates that follow it on the same queue.
         dir.fetch(message, conn.as_deref().unwrap_or(""), &push)
@@ -235,11 +259,12 @@ pub async fn handle(message: &Value, (diffs, push, generator, conn): HandleCtx) 
         .clone()
         .filter(|_| git_metadata::needs_text(message))
     {
-        let filled = match git_metadata::fill(message, &git::Ctx::load(), &hub).await {
+        let ctx = git::Ctx::load();
+        let filled = match git_metadata::fill(message, &ctx, &hub, focus.as_deref()).await {
             Ok(filled) => filled,
             Err(reply) => return Some(reply),
         };
-        return Box::pin(handle(&filled, (diffs, push, None, conn))).await;
+        return Box::pin(handle(&filled, (diffs, push, None, conn, focus))).await;
     }
     if recovery::claims(message) {
         let conn = create::Conn {
@@ -359,6 +384,19 @@ pub(crate) mod testutil {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heartbeats_set_the_focused_agent_for_later_handlers() {
+        let (tx, _rx) = mpsc::channel(1);
+        let s = Session::new(tx);
+        assert_eq!(s.handle_ctx().4, None);
+        s.observe(&json!({"type":"client_heartbeat","focusedAgentId":" a1 ","appVisible":true}));
+        assert_eq!(s.handle_ctx().4.as_deref(), Some("a1"));
+        s.observe(&json!({"type":"fetch_agents_request","focusedAgentId":"x"}));
+        assert_eq!(s.handle_ctx().4.as_deref(), Some("a1"));
+        s.observe(&json!({"type":"client_heartbeat","focusedAgentId":null}));
+        assert_eq!(s.handle_ctx().4, None);
+    }
 
     #[test]
     fn refresh_frames_round_trip_as_internal() {

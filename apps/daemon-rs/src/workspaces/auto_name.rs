@@ -250,7 +250,7 @@ pub async fn generate(
         json_schema: BRANCH_NAME_SCHEMA,
         validate: &validate,
     };
-    match hub.generate_structured(cwd, &prompt, &schema).await {
+    match hub.generate_structured(cwd, &prompt, &schema, None).await {
         Ok(v) => {
             let field = |k: &str| {
                 v.get(k)
