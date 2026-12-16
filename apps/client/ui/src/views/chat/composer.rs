@@ -822,12 +822,19 @@ pub fn Composer(
         sending.set(true);
         spawn_local(async move {
             match send(&agent, &t, &list).await {
-                Ok(()) => {
-                    restore();
-                }
+                // The composer can be gone by now (session switched mid-send): its signals
+                // are disposed, so settle the saved draft instead of touching them.
+                Ok(()) if sending.is_disposed() => DRAFTS.with(|m| {
+                    if let Some(d) = m.borrow_mut().get_mut(&agent) {
+                        let s = d.stash.take();
+                        d.text = s.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+                        d.atts = s.map(|s| s.atts).unwrap_or_default();
+                    }
+                }),
+                Ok(()) => restore(),
                 Err(e) => toast_err("Message not sent", e),
             }
-            sending.set(false);
+            sending.try_set(false);
         });
     };
     let stop = move || {
