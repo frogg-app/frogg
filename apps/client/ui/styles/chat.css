@@ -2078,18 +2078,7 @@
   color: var(--text);
 }
 
-/* A shell call's `cd` directory: a line above a run's calls, or a subtitle in a lone row. */
-.tool-args {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  text-align: left;
-}
-.tool-args .tool-arg {
-  flex: none;
-}
+/* A shell call's `cd` directory: a line above the call, repeated only when it changes. */
 .cwd-line {
   display: flex;
   align-items: center;
@@ -2114,9 +2103,4 @@
 }
 .cwd-root {
   color: var(--violet);
-}
-.tool-cwd {
-  display: flex;
-  min-width: 0;
-  opacity: 0.85;
 }

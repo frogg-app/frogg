@@ -328,17 +328,12 @@ pub fn ToolCall(
         c.map.with(|m| m.get(&u).cloned())
     });
     let ws = move || cwd_ctx.and_then(|c| c.workspace.get());
-    let cwd_above = move || match cwd_show.get() {
-        Some(super::cwd::CwdShow::Above(d)) => Some(view! {
-            <div class="cwd-line"><super::cwd::CwdPath dir=d workspace=ws() /></div>
-        }),
-        _ => None,
-    };
-    let cwd_sub = move || match cwd_show.get() {
-        Some(super::cwd::CwdShow::Sub(d)) => Some(view! {
-            <div class="tool-cwd"><super::cwd::CwdPath dir=d workspace=ws() /></div>
-        }),
-        _ => None,
+    let cwd_above = move || {
+        cwd_show.get().map(|super::cwd::CwdShow::Above(d)| {
+            view! {
+                <div class="cwd-line"><super::cwd::CwdPath dir=d workspace=ws() /></div>
+            }
+        })
     };
     let open = RwSignal::new(false);
     // Settings → Chat: "Summary" keeps each call to its one-line row (no meta, no detail).
@@ -463,10 +458,7 @@ pub fn ToolCall(
             >
                 <Icon ico=Signal::derive(move || head.get().0) size=14.0 class="tool-ico" />
                 <span class="tool-verb">{move || head.get().1}</span>
-                <span class="tool-args">
-                    <span class="tool-arg">{move || head.get().2}</span>
-                    {cwd_sub}
-                </span>
+                <span class="tool-arg">{move || head.get().2}</span>
                 {move || head.get().3.filter(|_| !summary_only()).map(|m| view! { <span class="tool-meta t-mono">{m}</span> })}
                 {move || sub_call.get().map(|c| view! { <SpawnedElapsed call_id=c /> })}
                 {move || {

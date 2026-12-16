@@ -1,6 +1,6 @@
 // Renders the Rust client's shell tool rows that open with `cd <dir> &&`: the row shows the real
-// command and the directory moves to a line above a run of calls (when it changes) or a subtitle
-// under a lone call. Runs a throwaway dev daemon (mock provider, scratch FROGG_HOME); the mock
+// command and the directory moves to a line above the call, repeated only when it changes within
+// a run of calls. Runs a throwaway dev daemon (mock provider, scratch FROGG_HOME); the mock
 // cannot emit shell calls, so the walk splices them into timeline payloads after the marked
 // prompt as they reach the page. Derived from discord-renders.mts; never touches the user's
 // daemons.
