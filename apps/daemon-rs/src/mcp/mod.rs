@@ -308,14 +308,14 @@ async fn handle_inner(
     )
 }
 
-fn is_jsonrpc_message(m: &Value) -> bool {
+pub(crate) fn is_jsonrpc_message(m: &Value) -> bool {
     m.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
         && (m.get("method").is_some_and(Value::is_string)
             || m.get("result").is_some()
             || m.get("error").is_some())
 }
 
-fn is_request(m: &Value) -> bool {
+pub(crate) fn is_request(m: &Value) -> bool {
     m.get("method").is_some_and(Value::is_string)
         && m.get("id")
             .is_some_and(|id| id.is_string() || id.is_number())
@@ -385,6 +385,75 @@ async fn dispatch(
         })),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Hooks for the Claude connector's MCP endpoint (`connector/mcp.rs`), which serves a curated
+// slice of the same catalog to callers that are not agents.
+
+/// `tools/call` params with no caller agent: the native tool bodies first, then Node's tool
+/// host (`/internal/front/mcp-rpc`, top-level catalog) for what is not native. None when
+/// neither can answer.
+pub(crate) async fn call_tool_without_caller(
+    services: &Services,
+    proxy: &HttpProxy,
+    upstream: Option<&str>,
+    secret: Option<&str>,
+    params: &Value,
+) -> Option<Value> {
+    let node = tools::NodeHost {
+        proxy,
+        upstream: upstream.unwrap_or(""),
+        secret: secret.unwrap_or(""),
+    };
+    if let Some(result) = tools::call(services, &node, None, params).await {
+        return Some(result);
+    }
+    let (upstream, secret) = (upstream?, secret?);
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+    let body = json!({ "callerAgentId": null, "message": message });
+    let (status, reply) = proxy
+        .post_json_timeout(
+            upstream,
+            "/internal/front/mcp-rpc",
+            (FRONT_SECRET_HEADER, secret),
+            &body,
+            TOOL_CALL_TIMEOUT,
+        )
+        .await?;
+    let reply = reply.get("reply").filter(|_| status == 200)?;
+    if let Some(result) = reply.get("result") {
+        return Some(result.clone());
+    }
+    let message = reply.pointer("/error/message").and_then(Value::as_str)?;
+    Some(json!({ "content": [{ "type": "text", "text": message }], "isError": true }))
+}
+
+/// The to-do tools (`todo_list`, `todo_get`, `todo_create`) against an explicit project, for
+/// callers with no workspace of their own. Changes are relayed to Node as agent calls are.
+pub(crate) async fn todo_for_project(
+    hub: &std::sync::Arc<crate::agents::Hub>,
+    proxy: &HttpProxy,
+    upstream: Option<&str>,
+    secret: Option<&str>,
+    project_id: &str,
+    name: &str,
+    args: &serde_json::Map<String, Value>,
+) -> Option<Value> {
+    let node = tools::NodeHost {
+        proxy,
+        upstream: upstream.unwrap_or(""),
+        secret: secret.unwrap_or(""),
+    };
+    tools::todo_for_project(hub, &node, project_id, name, args).await
+}
+
+/// `addModelVisibleStructuredContent` for a structured payload.
+pub(crate) fn structured_result(structured: Value) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": tools::model_text(&structured) }],
+        "structuredContent": structured,
+    })
 }
 
 /// Re-exported so `main.rs` does not need its own bytes import.

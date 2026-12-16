@@ -1,0 +1,1109 @@
+{
+  "initialize": {
+    "protocolVersion": "2025-11-25",
+    "capabilities": {
+      "tools": {
+        "listChanged": true
+      }
+    },
+    "serverInfo": {
+      "name": "frogg",
+      "title": "Frogg",
+      "version": "FIXTURE"
+    },
+    "instructions": "Frogg runs coding agents on the user's machines. Use approvals_inbox to see what is waiting on the user and changes_since to catch up. Operate-scope tools start agents, send prompts and answer permission requests on the user's behalf; confirm intent before calling them."
+  },
+  "protocolVersions": ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"],
+  "tools": {
+    "read": [
+      {
+        "name": "list_agents",
+        "title": "List agents",
+        "description": "List recent agents as compact metadata.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "includeArchived": {
+              "default": false,
+              "type": "boolean"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "sinceHours": {
+              "default": 48,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 720
+            },
+            "statuses": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["initializing", "idle", "running", "error", "closed"]
+              }
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 200
+            }
+          }
+        },
+        "annotations": {
+          "title": "List agents",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "get_agent_status",
+        "title": "Get agent status",
+        "description": "Return the latest snapshot for an agent, including lifecycle state, capabilities, and pending permissions.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            }
+          },
+          "required": ["agentId"]
+        },
+        "annotations": {
+          "title": "Get agent status",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "get_agent_activity",
+        "title": "Get agent activity",
+        "description": "Return recent agent timeline entries as a curated summary.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "limit": {
+              "description": "Optional limit for number of activities to include (most recent first).",
+              "type": "number"
+            }
+          },
+          "required": ["agentId"]
+        },
+        "annotations": {
+          "title": "Get agent activity",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_pending_permissions",
+        "title": "List pending permissions",
+        "description": "Return all pending permission requests across all agents with the normalized payloads.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "List pending permissions",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_workspaces",
+        "title": "List workspaces",
+        "description": "List active workspaces.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "List workspaces",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_providers",
+        "title": "List providers",
+        "description": "List configured agent providers, availability, and their modes.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "List providers",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_models",
+        "title": "List models",
+        "description": "List models for an agent provider.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            }
+          },
+          "required": ["provider"]
+        },
+        "annotations": {
+          "title": "List models",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "changes_since",
+        "title": "What changed since",
+        "description": "Summarise what changed on this Frogg host since a point in time: agents that started, ran, finished or need attention, and to-dos that moved. Pass the `cursor` returned by the previous call to page forward without gaps.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "since": {
+              "description": "ISO timestamp or a previous cursor. Defaults to 24 hours ago.",
+              "type": "string"
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 200
+            }
+          }
+        },
+        "annotations": {
+          "title": "What changed since",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "approvals_inbox",
+        "title": "Approvals inbox",
+        "description": "Everything waiting on the user: pending permission requests (answer with respond_to_permission when you have operate access) and agents flagged as needing attention.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "Approvals inbox",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_todos",
+        "title": "List to-dos",
+        "description": "List project to-dos across every project on this host, or one project. Each item carries its projectId for get_todo and create_todo.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "description": "Only this project (from list_workspaces)",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "title": "List to-dos",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "get_todo",
+        "title": "Get to-do",
+        "description": "Get one to-do with its markdown plan, progress log and claim state.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string"
+            },
+            "todoId": {
+              "type": "string"
+            }
+          },
+          "required": ["projectId", "todoId"]
+        },
+        "annotations": {
+          "title": "Get to-do",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      }
+    ],
+    "operate": [
+      {
+        "name": "create_agent",
+        "title": "Create agent",
+        "description": "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. Do not guess; call list_providers and list_models first if uncertain.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60,
+              "description": "Short descriptive title (<= 60 chars) summarizing the agent's focus."
+            },
+            "provider": {
+              "type": "string",
+              "description": "Required provider/model pair, for example codex/gpt-5.4."
+            },
+            "labels": {
+              "description": "Labels to set on the agent",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "settings": {
+              "description": "Initial runtime settings for the new agent.",
+              "type": "object",
+              "properties": {
+                "modeId": {
+                  "description": "Session mode to configure before the first run.",
+                  "type": "string"
+                },
+                "thinkingOptionId": {
+                  "description": "Thinking option ID.",
+                  "type": "string"
+                },
+                "features": {
+                  "description": "Provider-specific feature values, for example { fast_mode: true } for Codex.",
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "additionalProperties": false
+            },
+            "initialPrompt": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Required first task to run immediately after creation."
+            },
+            "workspaceId": {
+              "description": "Existing workspace id. Agent-scoped calls default to the caller workspace; top-level calls create a new local workspace when omitted.",
+              "type": "string",
+              "minLength": 1
+            },
+            "background": {
+              "default": false,
+              "description": "Run agent in background. If false (default), waits for completion or permission request. If true, returns immediately.",
+              "type": "boolean"
+            },
+            "notifyOnFinish": {
+              "default": false,
+              "description": "Agent-scoped only: get notified when the created agent finishes, errors, or needs permission.",
+              "type": "boolean"
+            }
+          },
+          "required": ["title", "provider", "initialPrompt"],
+          "additionalProperties": {}
+        },
+        "annotations": {
+          "title": "Create agent",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "send_agent_prompt",
+        "title": "Send agent prompt",
+        "description": "Send a task to a running agent. Agent-scoped callers run in background by default; top-level callers wait by default.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "sessionMode": {
+              "description": "Optional mode to set before running the prompt.",
+              "type": "string"
+            },
+            "background": {
+              "default": false,
+              "description": "Run agent in background. If false (default), waits for completion or permission request. If true, returns immediately.",
+              "type": "boolean"
+            },
+            "notifyOnFinish": {
+              "default": false,
+              "description": "Agent-scoped only: get notified when the prompted agent finishes, errors, or needs permission.",
+              "type": "boolean"
+            }
+          },
+          "required": ["agentId", "prompt"]
+        },
+        "annotations": {
+          "title": "Send agent prompt",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "respond_to_permission",
+        "title": "Respond to permission",
+        "description": "Approve or deny a pending permission request with an AgentManager-compatible response payload.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "response": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "behavior": {
+                      "type": "string",
+                      "const": "allow"
+                    },
+                    "selectedActionId": {
+                      "type": "string"
+                    },
+                    "updatedInput": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    },
+                    "updatedPermissions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      }
+                    }
+                  },
+                  "required": ["behavior"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "behavior": {
+                      "type": "string",
+                      "const": "deny"
+                    },
+                    "selectedActionId": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "interrupt": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["behavior"]
+                }
+              ]
+            }
+          },
+          "required": ["agentId", "requestId", "response"]
+        },
+        "annotations": {
+          "title": "Respond to permission",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "cancel_agent",
+        "title": "Cancel agent run",
+        "description": "Abort the agent's current run but keep the agent alive for future tasks.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            }
+          },
+          "required": ["agentId"]
+        },
+        "annotations": {
+          "title": "Cancel agent run",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      }
+    ],
+    "read operate": [
+      {
+        "name": "list_agents",
+        "title": "List agents",
+        "description": "List recent agents as compact metadata.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "includeArchived": {
+              "default": false,
+              "type": "boolean"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "sinceHours": {
+              "default": 48,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 720
+            },
+            "statuses": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["initializing", "idle", "running", "error", "closed"]
+              }
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 200
+            }
+          }
+        },
+        "annotations": {
+          "title": "List agents",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "get_agent_status",
+        "title": "Get agent status",
+        "description": "Return the latest snapshot for an agent, including lifecycle state, capabilities, and pending permissions.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            }
+          },
+          "required": ["agentId"]
+        },
+        "annotations": {
+          "title": "Get agent status",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "get_agent_activity",
+        "title": "Get agent activity",
+        "description": "Return recent agent timeline entries as a curated summary.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "limit": {
+              "description": "Optional limit for number of activities to include (most recent first).",
+              "type": "number"
+            }
+          },
+          "required": ["agentId"]
+        },
+        "annotations": {
+          "title": "Get agent activity",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_pending_permissions",
+        "title": "List pending permissions",
+        "description": "Return all pending permission requests across all agents with the normalized payloads.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "List pending permissions",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_workspaces",
+        "title": "List workspaces",
+        "description": "List active workspaces.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "List workspaces",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_providers",
+        "title": "List providers",
+        "description": "List configured agent providers, availability, and their modes.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "List providers",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_models",
+        "title": "List models",
+        "description": "List models for an agent provider.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            }
+          },
+          "required": ["provider"]
+        },
+        "annotations": {
+          "title": "List models",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "create_agent",
+        "title": "Create agent",
+        "description": "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. Do not guess; call list_providers and list_models first if uncertain.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60,
+              "description": "Short descriptive title (<= 60 chars) summarizing the agent's focus."
+            },
+            "provider": {
+              "type": "string",
+              "description": "Required provider/model pair, for example codex/gpt-5.4."
+            },
+            "labels": {
+              "description": "Labels to set on the agent",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "settings": {
+              "description": "Initial runtime settings for the new agent.",
+              "type": "object",
+              "properties": {
+                "modeId": {
+                  "description": "Session mode to configure before the first run.",
+                  "type": "string"
+                },
+                "thinkingOptionId": {
+                  "description": "Thinking option ID.",
+                  "type": "string"
+                },
+                "features": {
+                  "description": "Provider-specific feature values, for example { fast_mode: true } for Codex.",
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "additionalProperties": false
+            },
+            "initialPrompt": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Required first task to run immediately after creation."
+            },
+            "workspaceId": {
+              "description": "Existing workspace id. Agent-scoped calls default to the caller workspace; top-level calls create a new local workspace when omitted.",
+              "type": "string",
+              "minLength": 1
+            },
+            "background": {
+              "default": false,
+              "description": "Run agent in background. If false (default), waits for completion or permission request. If true, returns immediately.",
+              "type": "boolean"
+            },
+            "notifyOnFinish": {
+              "default": false,
+              "description": "Agent-scoped only: get notified when the created agent finishes, errors, or needs permission.",
+              "type": "boolean"
+            }
+          },
+          "required": ["title", "provider", "initialPrompt"],
+          "additionalProperties": {}
+        },
+        "annotations": {
+          "title": "Create agent",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "send_agent_prompt",
+        "title": "Send agent prompt",
+        "description": "Send a task to a running agent. Agent-scoped callers run in background by default; top-level callers wait by default.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "sessionMode": {
+              "description": "Optional mode to set before running the prompt.",
+              "type": "string"
+            },
+            "background": {
+              "default": false,
+              "description": "Run agent in background. If false (default), waits for completion or permission request. If true, returns immediately.",
+              "type": "boolean"
+            },
+            "notifyOnFinish": {
+              "default": false,
+              "description": "Agent-scoped only: get notified when the prompted agent finishes, errors, or needs permission.",
+              "type": "boolean"
+            }
+          },
+          "required": ["agentId", "prompt"]
+        },
+        "annotations": {
+          "title": "Send agent prompt",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "respond_to_permission",
+        "title": "Respond to permission",
+        "description": "Approve or deny a pending permission request with an AgentManager-compatible response payload.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "response": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "behavior": {
+                      "type": "string",
+                      "const": "allow"
+                    },
+                    "selectedActionId": {
+                      "type": "string"
+                    },
+                    "updatedInput": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    },
+                    "updatedPermissions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      }
+                    }
+                  },
+                  "required": ["behavior"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "behavior": {
+                      "type": "string",
+                      "const": "deny"
+                    },
+                    "selectedActionId": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "interrupt": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["behavior"]
+                }
+              ]
+            }
+          },
+          "required": ["agentId", "requestId", "response"]
+        },
+        "annotations": {
+          "title": "Respond to permission",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "cancel_agent",
+        "title": "Cancel agent run",
+        "description": "Abort the agent's current run but keep the agent alive for future tasks.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "agentId": {
+              "type": "string"
+            }
+          },
+          "required": ["agentId"]
+        },
+        "annotations": {
+          "title": "Cancel agent run",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "changes_since",
+        "title": "What changed since",
+        "description": "Summarise what changed on this Frogg host since a point in time: agents that started, ran, finished or need attention, and to-dos that moved. Pass the `cursor` returned by the previous call to page forward without gaps.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "since": {
+              "description": "ISO timestamp or a previous cursor. Defaults to 24 hours ago.",
+              "type": "string"
+            },
+            "limit": {
+              "default": 50,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 200
+            }
+          }
+        },
+        "annotations": {
+          "title": "What changed since",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "approvals_inbox",
+        "title": "Approvals inbox",
+        "description": "Everything waiting on the user: pending permission requests (answer with respond_to_permission when you have operate access) and agents flagged as needing attention.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {}
+        },
+        "annotations": {
+          "title": "Approvals inbox",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "list_todos",
+        "title": "List to-dos",
+        "description": "List project to-dos across every project on this host, or one project. Each item carries its projectId for get_todo and create_todo.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "description": "Only this project (from list_workspaces)",
+              "type": "string"
+            }
+          }
+        },
+        "annotations": {
+          "title": "List to-dos",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "get_todo",
+        "title": "Get to-do",
+        "description": "Get one to-do with its markdown plan, progress log and claim state.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string"
+            },
+            "todoId": {
+              "type": "string"
+            }
+          },
+          "required": ["projectId", "todoId"]
+        },
+        "annotations": {
+          "title": "Get to-do",
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      },
+      {
+        "name": "create_todo",
+        "title": "Create to-do",
+        "description": "Create a to-do in a project, optionally with a markdown plan.",
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "projectId": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": {
+              "type": "string"
+            },
+            "plan": {
+              "description": "Markdown plan",
+              "type": "string"
+            }
+          },
+          "required": ["projectId", "title"]
+        },
+        "annotations": {
+          "title": "Create to-do",
+          "readOnlyHint": false,
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false
+        },
+        "execution": {
+          "taskSupport": "forbidden"
+        }
+      }
+    ]
+  }
+}

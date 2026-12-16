@@ -264,6 +264,15 @@ async fn todo_tool(
     };
     let store = todo_store(hub);
     let result = super::todo::call(&store, name, args, resolved).await;
+    relay_todo_changes(node).await;
+    if result.is_some() {
+        tracing::debug!(tool = name, "agent MCP tool served natively");
+    }
+    result
+}
+
+/// Each committed native change goes to Node (`todo-changed`) for its session listeners.
+async fn relay_todo_changes(node: &NodeHost<'_>) {
     let changes = std::mem::take(&mut *TODO_CHANGES.lock().unwrap());
     for change in changes {
         let body =
@@ -272,9 +281,29 @@ async fn todo_tool(
             tracing::warn!("could not relay a native to-do change to Node");
         }
     }
-    if result.is_some() {
-        tracing::debug!(tool = name, "agent MCP tool served natively");
+}
+
+/// A to-do tool against `project_id` for a caller that is not an agent (the connector):
+/// list, get and create only read the project from the caller.
+pub(super) async fn todo_for_project(
+    hub: &Arc<Hub>,
+    node: &NodeHost<'_>,
+    project_id: &str,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Option<Value> {
+    if !matches!(name, "todo_list" | "todo_get" | "todo_create") {
+        return None;
     }
+    let caller = super::todo::TodoCaller {
+        project_id: project_id.to_string(),
+        agent_id: String::new(),
+        session_id: None,
+        workspace_id: String::new(),
+        branch: None,
+    };
+    let result = super::todo::call(&todo_store(hub), name, args, Ok(caller)).await;
+    relay_todo_changes(node).await;
     result
 }
 

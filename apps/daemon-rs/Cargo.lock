@@ -424,6 +424,7 @@ dependencies = [
  "bcrypt",
  "ed25519-dalek",
  "flate2",
+ "form_urlencoded",
  "frogg-protocol",
  "futures-util",
  "getrandom 0.2.17",

@@ -66,6 +66,8 @@ xsalsa20poly1305 = { version = "0.9", default-features = false, features = ["all
 salsa20 = { version = "0.10", default-features = false }
 getrandom = "0.2"
 base64 = "0.22"
+# Connector OAuth forms and redirect query strings (already in the tree via axum).
+form_urlencoded = "1"
 # Plugin repo index signatures and tarballs (plugins/).
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 # Workspace archive bundles (session.zip, as fflate writes it; legacy session.json.gz).

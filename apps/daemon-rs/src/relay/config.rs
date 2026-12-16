@@ -69,6 +69,72 @@ pub fn resolve(inputs: &Inputs<'_>, server_id: &str) -> Option<RelayConfig> {
     })
 }
 
+/// `buildRelayConnectorUrl` over `resolveRelayConfig`: the public MCP URL the Claude connector
+/// is reachable at through the relay, or None when relay is off or has no public endpoint.
+/// The public endpoint and TLS fall back to the relay's own, as Node resolves them.
+pub fn connector_url(inputs: &Inputs<'_>, server_id: &str) -> Option<String> {
+    let has = |flag: &str| inputs.args.iter().any(|a| a == flag);
+    let relay = inputs.persisted.pointer("/daemon/relay");
+    let persisted_str = |k: &str| {
+        relay
+            .and_then(|r| r.get(k))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let persisted_bool = |k: &str| relay.and_then(|r| r.get(k)).and_then(Value::as_bool);
+    let enabled = if has("--no-relay") {
+        false
+    } else if has("--relay") {
+        true
+    } else {
+        (inputs.env)("FROGG_RELAY_ENABLED")
+            .and_then(|v| parse_bool(&v))
+            .or_else(|| persisted_bool("enabled"))
+            .unwrap_or(false)
+    };
+    let endpoint = (inputs.env)("FROGG_RELAY_ENDPOINT")
+        .or_else(|| persisted_str("endpoint"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let public = (inputs.env)("FROGG_RELAY_PUBLIC_ENDPOINT")
+        .or_else(|| persisted_str("publicEndpoint"))
+        .unwrap_or(endpoint);
+    let tls = |env: &str, key: &str, fallback: bool| match (inputs.env)(env) {
+        Some(v) => parse_bool(&v).unwrap_or(false),
+        None => persisted_bool(key).unwrap_or(fallback),
+    };
+    let use_tls = has("--relay-use-tls") || tls("FROGG_RELAY_USE_TLS", "useTls", true);
+    let public_tls = tls("FROGG_RELAY_PUBLIC_USE_TLS", "publicUseTls", use_tls);
+    if !enabled || public.is_empty() {
+        return None;
+    }
+    let scheme = if public_tls { "https" } else { "http" };
+    let id: String = form_urlencoded::byte_serialize(server_id.as_bytes()).collect();
+    Some(format!(
+        "{scheme}://{public}/d/{}/mcp",
+        id.replace('+', "%20")
+    ))
+}
+
+/// [`connector_url`] against this process.
+pub fn current_connector_url(home: &Path, server_id: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let persisted = std::fs::read_to_string(home.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(Value::Null);
+    let env = |k: &str| std::env::var(k).ok();
+    connector_url(
+        &Inputs {
+            args: &args,
+            env: &env,
+            persisted: &persisted,
+        },
+        server_id,
+    )
+}
+
 /// [`resolve`] against this process: its argv, environment and `$FROGG_HOME/config.json`.
 pub fn current(home: &Path, server_id: &str) -> Option<RelayConfig> {
     let args: Vec<String> = std::env::args().collect();
@@ -208,5 +274,49 @@ mod tests {
         .unwrap();
         assert_eq!(raw["v"], 2);
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn connector_url_uses_the_public_endpoint() {
+        let url = |env: &[(&str, &str)], persisted: Value| {
+            let env: Vec<(String, String)> = env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let lookup = move |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            connector_url(
+                &Inputs {
+                    args: &[],
+                    env: &lookup,
+                    persisted: &persisted,
+                },
+                "srv_1",
+            )
+        };
+        let on =
+            json!({ "daemon": { "relay": { "enabled": true, "endpoint": "relay.frogg.app" } } });
+        assert_eq!(
+            url(&[], on.clone()).as_deref(),
+            Some("https://relay.frogg.app/d/srv_1/mcp")
+        );
+        assert_eq!(
+            url(
+                &[
+                    ("FROGG_RELAY_PUBLIC_ENDPOINT", "pub.example:8080"),
+                    ("FROGG_RELAY_PUBLIC_USE_TLS", "false")
+                ],
+                on
+            )
+            .as_deref(),
+            Some("http://pub.example:8080/d/srv_1/mcp")
+        );
+        assert_eq!(
+            url(
+                &[],
+                json!({ "daemon": { "relay": { "enabled": false, "endpoint": "r" } } })
+            ),
+            None
+        );
+        assert_eq!(url(&[("FROGG_RELAY_ENABLED", "1")], Value::Null), None);
     }
 }

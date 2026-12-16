@@ -7,7 +7,8 @@
 //! relay, one data socket per client connection, and the E2EE handshake on each. A decrypted
 //! session is dialled into Node as an external relay socket when Node is up; otherwise into
 //! this front's own `/ws`, where native handlers serve it and the hello's credential decides
-//! its role. Connector HTTP the relay tunnels over the control socket is answered by Node at
+//! its role. Connector HTTP the relay tunnels over the control socket is answered natively
+//! when the connector is (`crate::connector`, with native agents), else by Node at
 //! `/internal/front/relay-http` (502 while Node is away).
 
 use std::collections::HashMap;
@@ -397,6 +398,15 @@ async fn run_control(
 }
 
 async fn forward_http(ctx: &RelayCtx, request: Value) -> Value {
+    // The Claude connector is native with the agents hub: answer here, Node or not.
+    if let Some(connector) = crate::connector::global() {
+        let node = crate::connector::NodeLink {
+            proxy: ctx.proxy.clone(),
+            upstream: ctx.node().map(|(url, _)| url),
+            secret: ctx.node().map(|(_, secret)| secret.to_string()),
+        };
+        return connector.serve_relay_frame(&node, &request).await;
+    }
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let failed = |status: u16| json!({ "type": "http_response", "id": id, "status": status, "headers": {}, "bodyBase64": null });
     let Some((url, secret)) = ctx.node() else {

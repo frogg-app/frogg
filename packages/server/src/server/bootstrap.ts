@@ -197,8 +197,13 @@ import {
   rustOwnsWorkspaceRegistry,
   type RegistryFile,
 } from "./workspace-registry-delegate.js";
-import { ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
+import { type ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
 import { createConnectorMcpServer } from "./connector/connector-mcp-server.js";
+import {
+  createNodeConnectorService,
+  rustFrontOwnsConnector,
+  serveConnectorRelayFrame,
+} from "./connector/connector-front.js";
 import type { PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
@@ -924,6 +929,18 @@ async function startWorkspaceReconciliation(input: {
   });
 }
 
+/**
+ * The Claude connector's local routes (`/connector/*` and its RFC 8414/9728 discovery paths).
+ * With native agents the Rust front serves them (apps/daemon-rs/src/connector) and this worker
+ * mounts nothing.
+ */
+function mountNodeConnectorRoutes(app: express.Express, handler: express.RequestHandler): void {
+  if (rustFrontOwnsConnector()) return;
+  const connectorRaw = express.raw({ type: () => true, limit: "1mb" });
+  app.all(`${LOCAL_CONNECTOR_PREFIX}/*`, connectorRaw, handler);
+  app.get(/^\/\.well-known\/oauth-[a-z-]+\/connector(\/.*)?$/, handler);
+}
+
 /** With native agents the Rust front owns the Hub relationship and its socket (`hubexec`). */
 function rustFrontOwnsHub(): boolean {
   return process.env.FROGG_RS_NATIVE_AGENTS === "1";
@@ -1312,9 +1329,7 @@ export async function createFroggDaemon(
       if (!res.headersSent) res.status(500).json({ error: "server_error" });
     });
   };
-  const connectorRaw = express.raw({ type: () => true, limit: "1mb" });
-  app.all(`${LOCAL_CONNECTOR_PREFIX}/*`, connectorRaw, serveLocalConnector);
-  app.get(/^\/\.well-known\/oauth-[a-z-]+\/connector(\/.*)?$/, serveLocalConnector);
+  mountNodeConnectorRoutes(app, serveLocalConnector);
 
   // Local, harmless, and token-gated; deliberately skips daemon auth.
   app.post(
@@ -2630,7 +2645,7 @@ export async function createFroggDaemon(
   agentManager.setFroggToolsEnabled(config.mcpInjectIntoAgents !== false);
   setAgentProviderToolsEnabled(config.mcpEnabled !== false && config.mcpInjectIntoAgents !== false);
 
-  connectorService = new ConnectorService({
+  connectorService = createNodeConnectorService({
     froggHome: config.froggHome,
     getPublicUrl: () =>
       relayRuntime?.getConnectorUrl() ??
@@ -3556,10 +3571,11 @@ export async function createFroggDaemon(
               serverId,
               daemonKeyPair: daemonKeyPair.keyPair,
               ...(nativeRelayTransport ? { startTransport: nativeRelayTransport } : {}),
-              handleHttpRequest: (frame) => {
-                if (!connectorService) throw new Error("Connector is not ready");
-                return connectorService.handleRelayFrame(frame);
-              },
+              handleHttpRequest: (frame) =>
+                serveConnectorRelayFrame(connectorService, frame, {
+                  publicListen: config.publicListen,
+                  frontSecret: authConfig.frontSecret,
+                }),
             });
             daemonConfigStore.onFieldChange("relay.enabled", (value) => {
               relayRuntime?.setEnabled(value === true);

@@ -21,6 +21,7 @@
     "**/generated/validation/*.aot.ts",
     "**/protocol/generated/*.schema.json",
     "**/protocol/generated/text-match-fixtures.json",
-    "apps/daemon-rs/tests/fixtures/pair-page/*.html"
+    "apps/daemon-rs/tests/fixtures/pair-page/*.html",
+    "apps/daemon-rs/tests/fixtures/connector/*.json"
   ]
 }

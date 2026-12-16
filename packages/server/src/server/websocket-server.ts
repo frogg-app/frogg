@@ -139,6 +139,7 @@ import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import type { PluginService } from "./plugins/plugin-service.js";
 import type { ProjectTodoService } from "./project-todos/service.js";
 import { CiRunWatcher } from "../services/ci/ci-run-watcher.js";
+import { rustFrontOwnsConnector } from "./connector/connector-front.js";
 import { createGitHubCiScopeResolver } from "../services/ci/ci-watch-scope.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
@@ -2264,6 +2265,13 @@ export class VoiceAssistantWebSocketServer {
       });
   }
 
+  /** The Node connector, or the Rust front's when it owns it (native agents). */
+  private claudeConnectorFeature(): { claudeConnector?: true } {
+    return this.daemonRuntimeConfig?.connector || rustFrontOwnsConnector()
+      ? { claudeConnector: true }
+      : {};
+  }
+
   private securityPostureFeature(): {
     securityPosture?: true;
     securityAcknowledge?: true;
@@ -2338,7 +2346,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(securityPosture): added in v1.6.0, remove gate after 2027-09-24.
         ...this.securityPostureFeature(),
         // COMPAT(claudeConnector): added in v1.6.14, remove gate after 2027-12-12.
-        ...(this.daemonRuntimeConfig?.connector ? { claudeConnector: true } : {}),
+        ...this.claudeConnectorFeature(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
         // COMPAT(ciJobLogs): added in v1.5.37, remove gate after 2027-09-24.

@@ -15,6 +15,7 @@ mod authz_table;
 mod browser;
 mod cli;
 mod config;
+mod connector;
 mod daemon_config;
 mod envelope;
 mod files;
@@ -339,6 +340,11 @@ async fn main() -> anyhow::Result<()> {
             branding::COLLECTOR_URL,
         ))
         .spawn();
+    }
+
+    // The Claude connector follows native agents: its tools act through the hub.
+    if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+        connector::install(home, &state.server_id, hub.clone());
     }
 
     // Skills follow launches: native agents render them and apply the owner's choices.
@@ -1181,6 +1187,87 @@ async fn agent_mcp(
     }
 }
 
+impl AppState {
+    /// Node, for connector tool calls that are not native yet.
+    fn connector_node(&self) -> connector::NodeLink {
+        connector::NodeLink {
+            proxy: self.http_proxy.clone(),
+            upstream: self.upstream.borrow().clone(),
+            secret: self.channel_secret.clone(),
+        }
+    }
+}
+
+/// The local connector route (`serveLocalConnector` in bootstrap.ts): `/connector/*` and
+/// the `/.well-known/<kind>/connector` discovery paths. Anything else, or the connector
+/// while Node owns it, goes where it went before.
+async fn connector_local(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    let method = request.method().as_str().to_string();
+    let target = connector::global()
+        .and_then(|c| connector::local_path(&method, request.uri().path()).map(|p| (c, p)));
+    let Some((service, path)) = target else {
+        return web_ui_handler(State(state), ConnectInfo(peer), request).await;
+    };
+    let (parts, body) = request.into_parts();
+    // express.raw({ limit: "1mb" }).
+    let Ok(body) = axum::body::to_bytes(body, 1 << 20).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+    // `req.protocol`: the worker trusts only loopback proxies, so does this.
+    let proto = match header("x-forwarded-proto") {
+        Some("https") if peer.ip().is_loopback() => "https",
+        _ => "http",
+    };
+    let base = format!(
+        "{proto}://{}{}",
+        header("host").unwrap_or("localhost"),
+        connector::LOCAL_PREFIX
+    );
+    let node = state.connector_node();
+    let request = connector::http::Request {
+        method: &method,
+        path: &path,
+        query: parts.uri.query().unwrap_or(""),
+        headers: &parts.headers,
+        body: &body,
+    };
+    service.serve(&node, request, &base).await.into_axum()
+}
+
+/// Relay `http_request` frames Node's own relay transport receives while the connector is
+/// native (`forwardRelayFrameToFront`). Only the worker, holding the channel secret, may call.
+async fn connector_relay_from_node(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let presented = headers
+        .get(http_proxy::FRONT_SECRET_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let authorised = state.channel_secret.as_deref().is_some_and(|secret| {
+        use subtle::ConstantTimeEq;
+        secret.len() == presented.len() && bool::from(secret.as_bytes().ct_eq(presented.as_bytes()))
+    });
+    let (Some(service), true) = (connector::global(), authorised) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    Json(
+        service
+            .serve_relay_frame(&state.connector_node(), &frame)
+            .await,
+    )
+    .into_response()
+}
+
 /// `GET /code/:code` (`pairing-code-route.ts`).
 async fn pairing_code_page(
     State(state): State<Arc<AppState>>,
@@ -1266,6 +1353,13 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/files/download", get(files_download))
         .route("/ws", get(ws_upgrade))
         .route("/mcp/agents", axum::routing::any(agent_mcp))
+        // The Claude connector (connector/), with native agents; Node's otherwise.
+        .route("/connector/*rest", axum::routing::any(connector_local))
+        .route("/.well-known/*rest", axum::routing::any(connector_local))
+        .route(
+            "/internal/front/connector-relay",
+            axum::routing::post(connector_relay_from_node),
+        )
         // Everything else is the SPA. Registered last so it never shadows /api.
         // Any method: daemon paths are proxied whatever their verb, and the
         // SPA half answers 405 to anything but GET itself.
@@ -1971,6 +2065,18 @@ async fn handle_text(
                 }
                 if let Some(reply) = spawn_native_download_token(raw.get(), tx, ctx, role) {
                     return reply;
+                }
+            }
+            // Claude connector RPCs, when native agents own the connector.
+            if let (Some(service), Some(raw)) = (connector::global(), peeked.message) {
+                if raw.get().contains("daemon.connector.") {
+                    if let Some(reply) = serde_json::from_str::<serde_json::Value>(raw.get())
+                        .ok()
+                        .and_then(|m| service.handle_session(&m))
+                    {
+                        let frame = json!({ "type": "session", "message": reply });
+                        return socket.send(Message::Text(frame.to_string())).await.is_ok();
+                    }
                 }
             }
             // Skills RPCs, when native agents own launches (and so the catalog).

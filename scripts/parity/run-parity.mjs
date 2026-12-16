@@ -138,6 +138,8 @@ export const FLAG_SUITES = {
   agents: [
     "src/server/daemon-e2e/agent-operations.e2e.test.ts",
     "src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts",
+    // The Claude connector (OAuth, MCP, owner RPCs) is native with the hub (connector/).
+    "src/server/daemon-e2e/claude-connector.e2e.test.ts",
     "src/server/daemon-e2e/agent-refresh-rehydrates-timeline.e2e.test.ts",
     "src/server/daemon-e2e/daemon-restart-resume.e2e.test.ts",
     // Hub relationships and executions against a local fake Hub (apps/daemon-rs/src/hubexec).

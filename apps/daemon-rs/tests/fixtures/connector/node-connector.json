@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "enabled": true,
+  "clients": [
+    {
+      "clientId": "fcc_MKuHOiVAbE_PTh_J",
+      "clientName": "Claude",
+      "redirectUris": [
+        "https://claude.ai/api/mcp/auth_callback"
+      ],
+      "createdAt": 1765000000000
+    },
+    {
+      "clientId": "fcc_YrjoqZptEo7TFN8K",
+      "clientName": "Never authorised",
+      "redirectUris": [
+        "http://127.0.0.1:33418/cb"
+      ],
+      "createdAt": 1765000000000
+    }
+  ],
+  "grants": [
+    {
+      "grantId": "WKnNZqutIDhA",
+      "clientId": "fcc_MKuHOiVAbE_PTh_J",
+      "scopes": [
+        "read",
+        "operate"
+      ],
+      "createdAt": 1765000000000,
+      "lastUsedAt": 1765000120000,
+      "accessTokenHash": "4a6c8963e913265b582a000cc33a378ad9abec129c966e4a6c9d5d0cc38c0640",
+      "accessTokenExpiresAt": 1765003600000,
+      "refreshTokenHash": "8c22958806df8da36be968a53cdaf16a6bcbfd34810d90ff74f976fdce7ab737",
+      "refreshTokenExpiresAt": 1767592000000
+    }
+  ]
+}
