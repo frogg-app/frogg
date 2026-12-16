@@ -241,6 +241,15 @@ function shouldEmitPlanApprovalPrompt(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+plan\s+approval/i.test(promptToText(prompt));
 }
 
+/** "Hand off to <agentId>: <text>": a send_agent_prompt tool call, as an agent messaging another
+ * agent shows in its own timeline. */
+function parseSyntheticAgentSend(
+  prompt: AgentPromptInput,
+): { agentId: string; text: string } | null {
+  const m = /^hand off to (\S+?): ([\s\S]+)$/i.exec(promptToText(prompt).trim());
+  return m ? { agentId: m[1]!, text: m[2]!.trim() } : null;
+}
+
 function shouldEmitTurnFailure(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+(?:turn\s+failure|usage\s+limit)/i.test(promptToText(prompt));
 }
@@ -829,8 +838,30 @@ export class MockLoadTestAgentSession implements AgentSession {
     const structuredBranchName = parseStructuredBranchNamePrompt(prompt);
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
     const steeringReplayShape = parseSteeringReplayShape(prompt);
+    const agentSend = parseSyntheticAgentSend(prompt);
     const scheduleTurn = () => {
-      if (shouldEmitTurnFailure(prompt)) {
+      if (agentSend) {
+        turn.timer = setTimeout(() => {
+          if (this.activeTurn !== turn) return;
+          this.emitTurnStarted(turn);
+          const detail: ToolCallDetail = {
+            type: "unknown",
+            input: { agentId: agentSend.agentId, prompt: agentSend.text },
+            output: { success: true, status: "running" },
+          };
+          this.emitTimeline(
+            turn.turnId,
+            createToolCall({
+              callId: `${turn.turnId}:send`,
+              name: "mcp__frogg__send_agent_prompt",
+              status: "completed",
+              detail,
+            }),
+          );
+          this.emitSettledAssistantTurn(turn, "Sent.");
+        }, 0);
+        turn.timer.unref?.();
+      } else if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn, syntheticFailureMessage(prompt));
       } else if (steeringReplayShape) {
         this.scheduleSteeringReplayTurn(turn, steeringReplayShape);

@@ -1977,3 +1977,40 @@
 .composer.compact .composer-bar > .usage-slot .um-name {
   display: none;
 }
+
+/* ---- Origin: only this device's messages sit right ---- */
+.tl-user.left {
+  align-self: flex-start;
+  border-left-color: var(--line2);
+}
+
+/* ---- This agent messaging another: centred, outlined, not a bubble ---- */
+.tl-out {
+  align-self: center;
+  max-width: min(78%, 560px);
+  margin-top: 14px;
+  border: var(--bw) dashed var(--line2);
+  border-radius: var(--r-chip);
+  background: transparent;
+  padding: 8px 14px 10px;
+  text-align: center;
+}
+.tl-out-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: calc(12px * var(--text-scale));
+}
+.tl-out-head svg {
+  color: var(--cyan2);
+}
+.tl-out-body {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: calc(13.5px * var(--text-scale));
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

@@ -447,7 +447,7 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
       `From the Google Suite agent (${from}): the settings page is back, carry on.`,
       "8-relayed-message",
     );
-    await page.locator(".tl-relay .sender-chip").last().waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".tl-peer .sender-chip").last().waitFor({ timeout: STEP_TIMEOUT });
   });
   await step(page, "real agent message", async () => {
     // A real delivery: `agent send` run as the "Google Suite" agent (its environment names it, as
@@ -475,6 +475,53 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     await page.locator(".tl-peer .sender-chip").last().waitFor({ timeout: STEP_TIMEOUT });
     await page.locator(".tl-peer").last().scrollIntoViewIfNeeded();
     await shot(page, "9-real-agent-message");
+  });
+  await step(page, "origin timeline", async () => {
+    // One chat with every origin: this device (right); the CLI, another agent and the legacy
+    // prefix (left); and this agent's own send to another agent (centre). A short-stream model
+    // keeps the replies to a line or two.
+    const repo = path.join(cliEnv!.userHome, REPO_NAME);
+    const run = JSON.parse(
+      cli([
+        "agent",
+        "run",
+        "--provider",
+        "mock",
+        "--model",
+        "e2e-fast-stream",
+        "--cwd",
+        repo,
+        "--title",
+        "Calendar agent",
+        "--json",
+        "Sync the calendar.",
+      ]),
+    ) as Record<string, unknown>;
+    const me = String(run.agentId ?? run.id);
+    const list = JSON.parse(cli(["agent", "ls", "--json"])) as Array<Record<string, unknown>>;
+    const docsId = String(
+      (list.find((a) => JSON.stringify(a).includes("Docs pass")) ?? {}).id ??
+        (list.find((a) => JSON.stringify(a).includes("Docs pass")) ?? {}).agentId,
+    );
+    const docsSid = await copied(page, "Docs pass", "Copy session ID");
+    cli(["agent", "send", me, "Checking in from the terminal: is the sync finished?"]);
+    cli(["agent", "send", me, "Docs are updated; anything else for me?"], docsId);
+    cli([
+      "agent",
+      "send",
+      me,
+      `From the Docs pass agent (${docsId.slice(0, 7)}): the guide is published.`,
+    ]);
+    await (await sessionRow(page, "Calendar agent")).click();
+    const box = page.locator("textarea.composer-input").first();
+    await box.fill(`Hand off to ${docsSid}: Calendar is synced; please document the new settings.`);
+    await box.press("Enter");
+    await page.locator(".tl-out .sender-chip").first().waitFor({ timeout: STEP_TIMEOUT });
+    await page.waitForTimeout(1500);
+    await page.setViewportSize({ width: 1440, height: 1500 });
+    await page.locator(".tl-out").last().scrollIntoViewIfNeeded();
+    await shot(page, "10-message-origins");
+    await page.setViewportSize({ width: 1440, height: 900 });
   });
   await step(page, "project menu", async () => {
     await showColumn(page);

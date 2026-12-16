@@ -395,6 +395,8 @@ pub fn SenderMessage(
         parts.join(" · ")
     };
     let other_device = side == Side::MineElsewhere;
+    // Right-hand only for this device; my other devices sit left with everyone else.
+    let right = side == Side::MineHere;
     let name_for_head = StoredValue::new(from_text.clone());
     let device_for_sheet = device.clone();
     let from = if side.mine() {
@@ -411,8 +413,8 @@ pub fn SenderMessage(
     view! {
         <div
             class="tl-msg m-enter"
-            class:mine=side.mine()
-            class:theirs=!side.mine()
+            class:mine=right
+            class:theirs=!right
             class:first=move || pos.get().first
             class:last=move || pos.get().last
             style=format!("--who:{hue}")
@@ -426,11 +428,11 @@ pub fn SenderMessage(
                 }
             }
         >
-            <Show when=move || !side.mine() && pos.get().first>
+            <Show when=move || !right && pos.get().first>
                 <div class="tl-msg-name">{name_for_head.get_value()}</div>
             </Show>
             <div class="tl-msg-row">
-                {(!side.mine()).then(|| view! {
+                {(!right).then(|| view! {
                     <span class="tl-avatar" aria-hidden="true" class:hidden=move || !pos.get().last>
                         {initial(&person)}
                     </span>

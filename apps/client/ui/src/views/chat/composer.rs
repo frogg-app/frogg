@@ -314,6 +314,7 @@ pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(),
         .collect();
     // The id comes back on the user message, so its bubble can show what was attached.
     let message_id = sent::new_message_id();
+    sent::mark_local(&message_id);
     sent::remember(
         &message_id,
         atts.iter()

@@ -1,12 +1,12 @@
 //! One timeline row (ui-next `chat/TimelineItem.tsx`, `chat/UserMessage.tsx`): a user bubble, an
 //! assistant reply in markdown, reasoning, a tool call, a todo list, an error or a compaction.
 
-use frogg_render::Markdown;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 
-use super::mentions::{markdown_text, AgentText, SenderChip};
+use super::mentions::{AgentText, SenderChip};
+use super::origin::{self, Align, OutgoingSend};
 use super::queued::QueuedRows;
 use super::relay::{parse_peer_message, parse_relay, split_images, PeerMessage, Piece, Relay};
 use super::reveal::RevealReply;
@@ -287,14 +287,21 @@ pub fn TimelineItem(
                 uid.zip(rows)
                     .is_some_and(|(uid, QueuedRows(q))| q.with(|q| q.contains(&uid)))
             });
+            // Right only for what this device sent (see `origin`).
+            let ctx = use_context::<SenderCtx>();
+            let e = entry.clone();
+            let left = Signal::derive(move || {
+                let viewer = ctx.and_then(|c| c.viewer.get());
+                e.with(|e| origin::align(&e.item, viewer.as_ref(), sent::is_local)) == Align::Left
+            });
             // Another agent's message keeps its own left-hand bubble, never the sender layout.
-            let peer = text.with_untracked(|t| parse_peer_message(t).is_some());
-            match (use_context::<SenderCtx>().filter(|_| !peer), uid) {
+            let peer = text.with_untracked(|t| origin::from_agent(t));
+            match (ctx.filter(|_| !peer), uid) {
                 (Some(ctx), Some(uid)) => {
-                    view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued /> }
+                    view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued left=left /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text images=images message_id=message_id queued=queued /> }.into_any(),
+                _ => view! { <UserMessage text=text images=images message_id=message_id queued=queued left=left /> }.into_any(),
             }
         }
         "assistant_message" => view! {
@@ -332,7 +339,27 @@ pub fn TimelineItem(
             }
             .into_any()
         }
-        "tool_call" => view! { <ToolCall entry=entry /> }.into_any(),
+        "tool_call" => {
+            // This agent messaging another: its own centred element, not a tool row.
+            let e = entry.clone();
+            let send = Memo::new(move |_| {
+                e.with(|e| {
+                    origin::outgoing_send(
+                        e.str("name").unwrap_or(""),
+                        e.item.get("detail").unwrap_or(&Value::Null),
+                    )
+                })
+            });
+            let is_send = Memo::new(move |_| send.with(Option::is_some));
+            (move || {
+                if is_send.get() {
+                    view! { <OutgoingMessage send=send /> }.into_any()
+                } else {
+                    view! { <ToolCall entry=entry.clone() /> }.into_any()
+                }
+            })
+            .into_any()
+        }
         "todo" => {
             let items = Signal::derive(move || {
                 entry.with(|e| {
@@ -391,6 +418,7 @@ fn SentUserMessage(
     ctx: SenderCtx,
     uid: u64,
     queued: Signal<bool>,
+    left: Signal<bool>,
 ) -> impl IntoView {
     let e = entry.clone();
     let sender = Memo::new(move |_| e.with(|e| Sender::of(&e.item)));
@@ -419,11 +447,11 @@ fn SentUserMessage(
         match placed.get() {
         Some((side, s)) => view! {
             <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                <UserMessage text=text images=images message_id=message_id.get_value() queued=queued />
+                <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left />
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text images=images message_id=message_id.get_value() queued=queued /> }
+        None => view! { <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left /> }
             .into_any(),
     }
     }
@@ -439,6 +467,8 @@ fn UserMessage(
     /// Steered into the running turn and not picked up yet (see `queued`).
     #[prop(into)]
     queued: Signal<bool>,
+    /// Not sent from this device: the bubble sits on the left.
+    left: Signal<bool>,
 ) -> impl IntoView {
     let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
     let peer = Memo::new(move |_| text.with(|t| parse_peer_message(t)));
@@ -448,8 +478,9 @@ fn UserMessage(
             return view! { <PeerBubble msg=m /> }.into_any();
         }
         match relay.get() {
-        Some(r) => view! { <RelayMessage relay=r /> }.into_any(),
-        None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued /> }
+        // The legacy "From the X agent (id): …" prefix reads as any other agent's message.
+        Some(r) => view! { <PeerBubble msg=peer_of(r) /> }.into_any(),
+        None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued left=left /> }
             .into_any(),
     }
     }
@@ -465,6 +496,7 @@ fn UserBubble(
     images: Signal<Vec<String>>,
     message_id: Option<String>,
     queued: Signal<bool>,
+    left: Signal<bool>,
 ) -> impl IntoView {
     let message_id = StoredValue::new(message_id);
     let sent = Memo::new(move |_| {
@@ -480,7 +512,7 @@ fn UserBubble(
             || images.with(|i| !i.is_empty())
     };
     view! {
-        <div class="tl-user m-enter" class:wide=wide class:queued=move || queued.get()>
+        <div class="tl-user m-enter" class:wide=wide class:left=move || left.get() class:queued=move || queued.get()>
             {move || queued.get().then(|| view! {
                 <span class="tl-user-queued t-mono" title="Steered into the running turn; the agent reads it before its next tool call">
                     "Steering…"
@@ -585,20 +617,35 @@ fn PeerBubble(msg: PeerMessage) -> impl IntoView {
     }
 }
 
-/// A message another agent relayed ("From the X agent (id): …"): the sender as a chip (title and
-/// s_ ID, opens it) when its session is on this host, else the name the message gave.
+/// A legacy relayed message ("From the X agent (id): …") as a [`PeerMessage`].
+fn peer_of(r: Relay) -> PeerMessage {
+    PeerMessage {
+        agent_id: Some(r.id),
+        session: None,
+        name: Some(r.name),
+        body: r.body,
+    }
+}
+
+/// This session's agent sending another agent a message: centred, outlined (not a bubble), with
+/// the receiver as a chip.
 #[component]
-fn RelayMessage(relay: Relay) -> impl IntoView {
+fn OutgoingMessage(send: Memo<Option<OutgoingSend>>) -> impl IntoView {
+    let target = move || send.with(|s| s.as_ref().map(|s| s.target.clone()).unwrap_or_default());
+    let body = move || send.with(|s| s.as_ref().map(|s| s.text.clone()).unwrap_or_default());
     view! {
-        <div class="tl-relay m-enter">
-            <div class="tl-relay-from">
-                <span class="tl-relay-label">"From"</span>
-                <SenderChip agent_id=Some(relay.id.clone()) session=None fallback=relay.name.clone() />
-                {relay.place.clone().map(|w| view! { <span class="tl-relay-where t-mono">{w}</span> })}
+        <div class="tl-out m-enter">
+            <div class="tl-out-head">
+                <Icon ico=Ico::ArrowUpRight size=13.0 />
+                <span class="tl-out-label">"To"</span>
+                {move || {
+                    let t = target();
+                    let session = t.starts_with("s_").then(|| t.clone());
+                    let agent = session.is_none().then(|| t.clone());
+                    view! { <SenderChip agent_id=agent session=session fallback=t /> }
+                }}
             </div>
-            <div class="tl-relay-body">
-                <Markdown text=relay.body.clone() on_link=on_link() text_view=markdown_text() />
-            </div>
+            <div class="tl-out-body">{move || view! { <AgentText text=body() /> }}</div>
         </div>
     }
 }

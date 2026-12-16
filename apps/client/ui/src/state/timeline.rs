@@ -645,6 +645,21 @@ pub mod sent {
         format!("m-{now:x}-{n:x}-{rnd:x}")
     }
 
+    thread_local! {
+        static LOCAL: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    }
+
+    /// Notes a message this device is sending, so its row sits on the right even when the
+    /// daemon does not stamp a sender.
+    pub fn mark_local(message_id: &str) {
+        LOCAL.with(|l| l.borrow_mut().insert(message_id.to_owned()));
+    }
+
+    /// Whether this device sent `message_id` in this run of the app.
+    pub fn is_local(message_id: &str) -> bool {
+        LOCAL.with(|l| l.borrow().contains(message_id))
+    }
+
     pub fn remember(message_id: &str, list: Vec<SentAtt>) {
         if list.is_empty() {
             return;
