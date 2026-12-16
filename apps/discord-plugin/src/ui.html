@@ -126,6 +126,139 @@
           monospace;
         letter-spacing: 0.1em;
       }
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .head h2 {
+        margin: 0;
+      }
+      .head button {
+        margin: 0;
+      }
+      .projects {
+        display: grid;
+        gap: 12px;
+        margin-top: 12px;
+      }
+      .project {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px;
+        background: var(--bg);
+        transition:
+          border-color 0.15s ease,
+          box-shadow 0.15s ease;
+      }
+      .project:focus-within {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+      }
+      .project .top {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+      .project .dot {
+        width: 28px;
+        height: 28px;
+        flex: none;
+        border-radius: 8px;
+        display: grid;
+        place-items: center;
+        font-weight: 600;
+        color: #fff;
+        background: var(--accent);
+      }
+      .project .name {
+        font-weight: 600;
+        font-size: 15px;
+        border-color: transparent;
+        padding: 6px 8px;
+      }
+      .project .name:hover,
+      .project .name:focus {
+        border-color: var(--line);
+      }
+      .icon-btn {
+        margin: 0;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        flex: none;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid transparent;
+        font-size: 16px;
+        line-height: 1;
+      }
+      .icon-btn:hover {
+        color: var(--err);
+        border-color: var(--line);
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 4px 3px 10px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--accent) 16%, transparent);
+        border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+        font-size: 13px;
+      }
+      .chip small {
+        color: var(--muted);
+      }
+      .chip button {
+        margin: 0;
+        padding: 0 6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.2;
+      }
+      .chip button:hover {
+        color: var(--err);
+      }
+      .empty {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      textarea {
+        width: 100%;
+        min-height: 96px;
+        padding: 8px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: inherit;
+        font:
+          13px/1.45 ui-monospace,
+          monospace;
+        resize: vertical;
+      }
+      .add-card {
+        width: 100%;
+        margin: 0;
+        padding: 14px;
+        border-radius: 10px;
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid var(--line);
+      }
+      .add-card:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
     </style>
   </head>
   <body>
@@ -155,15 +288,30 @@
           placeholder="Leave empty to keep the current token"
           autocomplete="off"
         />
-        <label>Channel id</label>
-        <input id="channelId" placeholder="Falls back to the frogg.discord plugin" />
         <label>Allowed user ids (comma separated; empty means nobody)</label>
         <input id="allowedUserIds" placeholder="Falls back to the frogg.discord plugin" />
-        <div class="row">
-          <div><label>Repo agents run in</label><input id="repo" /></div>
-        </div>
         <button onclick="saveDiscord()">Save</button>
         <span id="savedDiscord" class="muted"></span>
+      </section>
+
+      <section>
+        <div class="head">
+          <h2>Projects</h2>
+          <button
+            class="secondary"
+            onclick="loadChannels(true)"
+            title="Reload guilds and channels from Discord"
+          >
+            Refresh channels
+          </button>
+        </div>
+        <div class="muted" id="channelsState" style="margin-top: 6px"></div>
+        <div class="projects" id="projects"></div>
+        <button class="add-card" style="margin-top: 12px" onclick="addProject()">
+          + Add project
+        </button>
+        <button onclick="saveProjects()">Save projects</button>
+        <span id="savedProjects" class="muted"></span>
       </section>
 
       <section>
@@ -292,12 +440,17 @@
               : "";
         if (!loaded) {
           loaded = true;
-          set("channelId", c.channelId);
+          projects = (c.projects || e.projects || []).map((p) => ({
+            name: p.name || "",
+            repo: p.repo || "",
+            channelIds: [...(p.channelIds || [])],
+            rules: p.rules || "",
+          }));
+          renderProjects();
           set(
             "allowedUserIds",
             Array.isArray(c.allowedUserIds) ? c.allowedUserIds.join(", ") : c.allowedUserIds,
           );
-          set("repo", c.repo);
           set("daemonUrl", c.daemonUrl);
           set("deviceName", c.deviceName);
           for (const k of [
@@ -312,11 +465,7 @@
         }
       }
       async function saveDiscord() {
-        const body = {
-          channelId: v("channelId"),
-          allowedUserIds: v("allowedUserIds"),
-          repo: v("repo"),
-        };
+        const body = { allowedUserIds: v("allowedUserIds") };
         if (v("botToken")) body.botToken = v("botToken");
         try {
           await post("/api/config", body);
@@ -374,7 +523,139 @@
           flash("daemonResult", e.message, true);
         }
       }
+      let projects = [];
+      let guilds = null;
+      const channelInfo = (id) => {
+        for (const g of guilds || [])
+          for (const ch of g.channels)
+            if (ch.id === id) return { name: ch.name, guild: g.name, forum: ch.type === 15 };
+        return null;
+      };
+      const owner = (id) => projects.findIndex((p) => p.channelIds.includes(id));
+      function renderProjects() {
+        const root = document.getElementById("projects");
+        if (!projects.length) {
+          root.innerHTML = `<div class="empty">No projects yet. Add one and pick the channels it listens to.</div>`;
+          return;
+        }
+        root.innerHTML = projects
+          .map((p, i) => {
+            const chips = p.channelIds.length
+              ? p.channelIds
+                  .map((id) => {
+                    const info = channelInfo(id);
+                    const label = info ? `${info.forum ? "" : "#"}${info.name}` : id;
+                    return `<span class="chip">${esc(label)}${info ? ` <small>${esc(info.guild)}</small>` : ""}<button title="Remove" onclick="dropChannel(${i}, '${esc(id)}')">×</button></span>`;
+                  })
+                  .join("")
+              : `<span class="empty">No channels yet</span>`;
+            const options = guilds
+              ? guilds
+                  .map(
+                    (g) =>
+                      `<optgroup label="${esc(g.name)}">${g.channels
+                        .filter((ch) => owner(ch.id) < 0)
+                        .map(
+                          (ch) =>
+                            `<option value="${esc(ch.id)}">${ch.type === 15 ? "" : "#"}${esc(ch.name)}${ch.category ? ` (${esc(ch.category)})` : ""}</option>`,
+                        )
+                        .join("")}</optgroup>`,
+                  )
+                  .join("")
+              : "";
+            const picker = guilds
+              ? `<select onchange="addChannel(${i}, this.value)"><option value="">Add a channel…</option>${options}</select>`
+              : `<input placeholder="Channel id, then Enter" onkeydown="if(event.key==='Enter'){addChannel(${i}, this.value.trim())}" />`;
+            return `<div class="project">
+              <div class="top">
+                <div class="dot">${esc((p.name || "?").slice(0, 1).toUpperCase())}</div>
+                <input class="name" value="${esc(p.name)}" placeholder="Project name" oninput="projects[${i}].name=this.value; this.previousElementSibling.textContent=(this.value||'?').slice(0,1).toUpperCase()" />
+                <button class="icon-btn" title="Remove project" onclick="removeProject(${i})">×</button>
+              </div>
+              <label>Channels</label>
+              <div class="chips">${chips}</div>
+              ${picker}
+              <label>Repo or workspace agents run in</label>
+              <input value="${esc(p.repo)}" placeholder="/path/to/repo" oninput="projects[${i}].repo=this.value" />
+              <label>Rules (given to every agent handling these channels)</label>
+              <textarea placeholder="e.g. Every report gets a GitHub issue. Search existing issues first and reuse one if it matches." oninput="projects[${i}].rules=this.value">${esc(p.rules)}</textarea>
+            </div>`;
+          })
+          .join("");
+      }
+      function addProject() {
+        projects.push({
+          name: projects.length ? "" : "default",
+          repo: "",
+          channelIds: [],
+          rules: "",
+        });
+        renderProjects();
+        const names = document.querySelectorAll(".project .name");
+        names[names.length - 1]?.focus();
+      }
+      function removeProject(i) {
+        if (!confirm(`Remove project ${projects[i].name || "(unnamed)"}?`)) return;
+        projects.splice(i, 1);
+        renderProjects();
+      }
+      function addChannel(i, id) {
+        if (!id) return;
+        if (owner(id) >= 0) {
+          flash(
+            "savedProjects",
+            `That channel is already in ${projects[owner(id)].name || "another project"}`,
+            true,
+          );
+          return renderProjects();
+        }
+        projects[i].channelIds.push(id);
+        renderProjects();
+      }
+      function dropChannel(i, id) {
+        projects[i].channelIds = projects[i].channelIds.filter((x) => x !== id);
+        renderProjects();
+      }
+      async function loadChannels(force) {
+        const st = document.getElementById("channelsState");
+        st.textContent = "Loading channels from Discord…";
+        st.className = "muted";
+        try {
+          const r = await fetch("/api/discord/channels" + q);
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error || r.statusText);
+          guilds = j.guilds;
+          const n = guilds.reduce((a, g) => a + g.channels.length, 0);
+          st.textContent = `${guilds.length} server(s), ${n} channel(s) the bot can see.`;
+        } catch (e) {
+          guilds = null;
+          st.textContent = `Couldn't list channels (${e.message}); enter channel ids by hand.`;
+          st.className = "err";
+        }
+        renderProjects();
+      }
+      async function saveProjects() {
+        const body = {
+          projects: projects.map((p) => ({
+            name: p.name.trim(),
+            repo: p.repo.trim(),
+            channelIds: p.channelIds,
+            rules: p.rules,
+          })),
+          // Projects carry the channel and repo now; the legacy keys would win otherwise.
+          channelId: null,
+          repo: null,
+        };
+        try {
+          await post("/api/config", body);
+          flash("savedProjects", "Saved");
+          load();
+        } catch (e) {
+          flash("savedProjects", e.message, true);
+        }
+      }
       load();
+      loadChannels();
       setInterval(load, 5000);
     </script>
   </body>

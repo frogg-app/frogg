@@ -6,7 +6,10 @@
 //! - bot token: `DISCORD_BOT_TOKEN`, `plugin.json` `botToken`, plugin `botToken`
 //! - channel: `DISCORD_CHANNEL_ID`, `plugin.json` `channelId`, plugin `channelId`
 //! - allowlist: `plugin.json` `allowedUserIds`, plugin `allowedUserIds`
-//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `plugin.json` `repo`, the current directory
+//! - channel falls back to the first project channel before the plugin's
+//! - repo (agents' cwd): `FROGG_DISCORD_REPO`, `plugin.json` `repo`, the listened channel's
+//!   project repo, the current directory
+//! - projects: `plugin.json` `projects`, else the channel and repo as one `default` project
 //! - daemon: `plugin.json` `daemon.url`, `FROGG_LISTEN`, `127.0.0.1:9999`
 //! - daemon credential: `plugin.json` `daemon.credential`, `FROGG_PASSWORD`, then a loopback
 //!   daemon's `$FROGG_HOME/local-token`
@@ -99,6 +102,32 @@ pub struct PluginConfig {
     pub max_agents: Option<usize>,
     pub daemon: DaemonConfig,
     pub agent: AgentConfig,
+    /// Projects: each maps one or more channels to a repo and the rules its agents are given.
+    /// Absent: the legacy `channelId`/`repo` pair stands as one default project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<ProjectConfig>>,
+}
+
+/// One project: its channels, the repo (agents' cwd) and free-text rules prepended to every
+/// prompt an agent gets for a message from those channels.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectConfig {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub channel_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<String>,
+}
+
+impl ProjectConfig {
+    pub fn rules(&self) -> Option<&str> {
+        self.rules
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -218,6 +247,28 @@ pub struct Settings {
     pub ui_key: Option<String>,
     /// `plugin.json` `maxAgents`: the cap on concurrently running triage agents (at least 1).
     pub max_agents: usize,
+    /// Configured projects, or the legacy channel/repo migrated into one `default` project.
+    pub projects: Vec<ProjectConfig>,
+}
+
+/// The configured projects; with none, a `default` project from the legacy channel and repo.
+pub fn effective_projects(
+    cfg: &PluginConfig,
+    channel: Option<&str>,
+    repo: Option<&str>,
+) -> Vec<ProjectConfig> {
+    if let Some(p) = cfg.projects.as_ref().filter(|p| !p.is_empty()) {
+        return p.clone();
+    }
+    match channel {
+        Some(c) => vec![ProjectConfig {
+            name: "default".into(),
+            repo: repo.map(str::to_owned),
+            channel_ids: vec![c.to_owned()],
+            rules: None,
+        }],
+        None => Vec::new(),
+    }
 }
 
 pub const DEFAULT_MAX_AGENTS: usize = 3;
@@ -260,25 +311,44 @@ impl Settings {
         let server_id = env("FROGG_SERVER_ID")
             .or_else(|| read_trimmed(&frogg_home.join("server-id")))
             .or_else(|| cfg.daemon.server_id.clone());
+        let first_project_channel = cfg
+            .projects
+            .iter()
+            .flatten()
+            .flat_map(|p| p.channel_ids.iter())
+            .map(|c| c.trim())
+            .find(|c| !c.is_empty())
+            .map(str::to_owned);
+        let channel_id = env("DISCORD_CHANNEL_ID")
+            .or_else(|| cfg.channel_id.clone().filter(|s| !s.trim().is_empty()))
+            .or(first_project_channel)
+            .or_else(|| pstr("channelId"));
+        let explicit_repo =
+            env("FROGG_DISCORD_REPO").or_else(|| cfg.repo.clone().filter(|s| !s.trim().is_empty()));
+        let projects = effective_projects(cfg, channel_id.as_deref(), explicit_repo.as_deref());
+        let project_repo = channel_id.as_deref().and_then(|c| {
+            projects
+                .iter()
+                .find(|p| p.channel_ids.iter().any(|x| x == c))
+                .and_then(|p| p.repo.clone())
+                .filter(|r| !r.trim().is_empty())
+        });
         Settings {
+            projects,
             token: env("DISCORD_BOT_TOKEN")
                 .or_else(|| cfg.bot_token.clone().filter(|s| !s.trim().is_empty()))
                 .or_else(|| pstr("botToken")),
-            channel_id: env("DISCORD_CHANNEL_ID")
-                .or_else(|| cfg.channel_id.clone().filter(|s| !s.trim().is_empty()))
-                .or_else(|| pstr("channelId")),
+            channel_id,
             allowed: match &cfg.allowed_user_ids {
                 Some(v) => parse_ids(Some(v)),
                 None => parse_ids(plugin.get("allowedUserIds")),
             },
             api_base: env("FROGG_DISCORD_API").unwrap_or_else(|| DISCORD_API.to_owned()),
-            repo: env("FROGG_DISCORD_REPO")
-                .or_else(|| cfg.repo.clone().filter(|s| !s.trim().is_empty()))
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .map(|d| d.to_string_lossy().into_owned())
-                        .unwrap_or_else(|_| ".".into())
-                }),
+            repo: explicit_repo.or(project_repo).unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| ".".into())
+            }),
             daemon_url,
             daemon_credential,
             device_name: cfg
@@ -322,6 +392,18 @@ impl Settings {
             ui_key: cfg.ui_key.clone(),
             max_agents: cfg.max_agents.unwrap_or(DEFAULT_MAX_AGENTS).max(1),
         }
+    }
+
+    /// The project a channel (or a thread under it, by its parent) belongs to.
+    pub fn project_for(&self, channel: &str) -> Option<&ProjectConfig> {
+        self.projects
+            .iter()
+            .find(|p| p.channel_ids.iter().any(|c| c == channel))
+    }
+
+    /// The rules for messages from `channel`, if its project has any.
+    pub fn rules_for(&self, channel: &str) -> Option<&str> {
+        self.project_for(channel).and_then(ProjectConfig::rules)
     }
 
     pub fn token(&self) -> Result<&str, String> {
@@ -457,6 +539,38 @@ mod tests {
         std::fs::write(dir.path().join("sidecar.json"), "{}").unwrap();
         assert_eq!(config_path(dir.path()), dir.path().join("plugin.json"));
         assert!(dir.path().join("sidecar.json").exists());
+    }
+
+    #[test]
+    fn legacy_channel_migrates_to_a_default_project() {
+        let cfg: PluginConfig =
+            serde_json::from_value(json!({ "channelId": "c1", "repo": "/r" })).unwrap();
+        let p = effective_projects(&cfg, Some("c1"), Some("/r"));
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].name, "default");
+        assert_eq!(p[0].channel_ids, vec!["c1"]);
+        assert_eq!(p[0].repo.as_deref(), Some("/r"));
+        assert!(effective_projects(&PluginConfig::default(), None, None).is_empty());
+        // Saved back unchanged: no projects key appears until the UI writes one.
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("projects"));
+    }
+
+    #[test]
+    fn projects_round_trip_and_rules_trim() {
+        let cfg: PluginConfig = serde_json::from_value(json!({
+            "projects": [
+                { "name": "frogg", "repo": "/f", "channelIds": ["1", "2"], "rules": "  file issues  " },
+                { "name": "other", "channelIds": ["3"], "rules": "   " }
+            ]
+        }))
+        .unwrap();
+        let p = effective_projects(&cfg, Some("legacy"), None);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].rules(), Some("file issues"));
+        assert_eq!(p[1].rules(), None);
+        let back: PluginConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back, cfg);
     }
 
     #[test]

@@ -24,8 +24,13 @@ pub(crate) fn wake(bodies: &[String]) -> String {
     v.join("\n")
 }
 
-pub(crate) fn first_prompt(j: &Job) -> String {
-    [
+pub(crate) fn first_prompt(j: &Job, rules: Option<&str>) -> String {
+    let rules = rules.map(str::trim).filter(|r| !r.is_empty()).map(|r| {
+        format!("Project rules (follow these for every message from this channel):\n{r}\n")
+    });
+    rules
+        .into_iter()
+        .chain([
         "Act as the discord-triage agent: read and follow .claude/agents/discord-triage.md in this repo.".to_owned(),
         if j.posts.is_empty() {
             "You now own an existing #frogg-app thread that an earlier agent answered; read it with `thread <id>` before replying.".to_owned()
@@ -39,7 +44,8 @@ pub(crate) fn first_prompt(j: &Job) -> String {
         j.body.clone(),
         String::new(),
         HOWTO.into(),
-    ]
+    ])
+    .collect::<Vec<_>>()
     .join("\n")
 }
 
@@ -260,5 +266,24 @@ impl Ctx {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn project_rules_lead_the_first_prompt() {
+        let j = Job {
+            body: "post".into(),
+            ..Default::default()
+        };
+        let p = first_prompt(&j, Some("  open a GitHub issue for every report \n"));
+        assert!(p.starts_with("Project rules"));
+        assert!(p.contains("open a GitHub issue for every report\n"));
+        assert!(p.contains("post"));
+        assert!(first_prompt(&j, Some("  ")).starts_with("Act as"));
+        assert!(first_prompt(&j, None).starts_with("Act as"));
     }
 }
