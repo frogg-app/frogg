@@ -2,10 +2,11 @@
 //! `workspaceGitService` (`peekSnapshot`'s `git` and `forge` halves) for
 //! [`super::directory`].
 //!
-//! Each active workspace checkout is watched by fingerprint (HEAD, index, refs and
-//! reflog mtimes) every second, re-read fully every [`FULL_EVERY`] to catch worktree
-//! edits that touch none of those, and right after a native git RPC
-//! ([`refresh`]). The forge's change request is polled every 20 seconds while one is
+//! Each active workspace checkout has a filesystem watch ([`super::watch`]) on its
+//! worktree and git dir, so edits are re-read within about a second. Checkouts are
+//! also fingerprinted (HEAD, index, refs and reflog mtimes) every second, re-read
+//! fully every [`FULL_EVERY`] when the watch couldn't be set up (every
+//! [`FULL_WATCHED`] otherwise), and right after a native git RPC ([`refresh`]). The forge's change request is polled every 20 seconds while one is
 //! open, else every two minutes, as Node does.
 
 use super::git::{self, Ctx, READ};
@@ -17,6 +18,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 const TICK: Duration = Duration::from_secs(1);
 const FULL_EVERY: Duration = Duration::from_secs(10);
+const FULL_WATCHED: Duration = Duration::from_secs(60);
+/// How long a failed watch setup waits before it is tried again.
+const WATCH_RETRY: Duration = Duration::from_secs(60);
 const PR_FAST: Duration = Duration::from_secs(20);
 const PR_SLOW: Duration = Duration::from_secs(120);
 const UNTRACKED_MAX_FILES: usize = 500;
@@ -63,6 +67,16 @@ pub fn refresh(cwd: &str) {
     if let Some(e) = state().lock().unwrap().entries.get_mut(cwd) {
         e.stale = true;
         e.pr_at = None;
+    }
+    if let Some(n) = NUDGE.get() {
+        n.notify_one();
+    }
+}
+
+/// Re-read `cwd`'s git half on the next tick (a watched edit).
+fn mark_stale(cwd: &str) {
+    if let Some(e) = state().lock().unwrap().entries.get_mut(cwd) {
+        e.stale = true;
     }
     if let Some(n) = NUDGE.get() {
         n.notify_one();
@@ -300,7 +314,7 @@ fn pr_interval(forge: &Value) -> Duration {
 }
 
 /// One pass over `cwds`: what changed. Reads run one checkout at a time.
-async fn tick(cwds: &[String], ctx: &Ctx) -> Vec<String> {
+async fn tick(cwds: &[String], watched: &HashSet<String>, ctx: &Ctx) -> Vec<String> {
     let now = Instant::now();
     let mut changed = Vec::new();
     for cwd in cwds {
@@ -314,10 +328,14 @@ async fn tick(cwds: &[String], ctx: &Ctx) -> Vec<String> {
                 pr_at: None,
                 stale: true,
             });
+            let full = if watched.contains(cwd) {
+                FULL_WATCHED
+            } else {
+                FULL_EVERY
+            };
             let need_git = e.stale
                 || e.fingerprint != fp
-                || e.full_at
-                    .is_none_or(|at| now.duration_since(at) >= FULL_EVERY);
+                || e.full_at.is_none_or(|at| now.duration_since(at) >= full);
             let interval = e.snap.as_ref().map_or(PR_FAST, |s| pr_interval(&s.forge));
             let need_pr = e.pr_at.is_none_or(|at| now.duration_since(at) >= interval);
             (need_git, need_pr)
@@ -374,6 +392,7 @@ pub fn spawn(
         .clone();
     tokio::spawn(async move {
         let ctx = Ctx::load();
+        let mut watches: HashMap<String, Watched> = HashMap::new();
         loop {
             let list = cwds();
             let keep: HashSet<&String> = list.iter().collect();
@@ -382,7 +401,22 @@ pub fn spawn(
                 .unwrap()
                 .entries
                 .retain(|cwd, _| keep.contains(cwd));
-            let changed = tick(&list, &ctx).await;
+            // Dropping a Watched aborts its task and releases the watch.
+            watches.retain(|cwd, _| keep.contains(cwd));
+            for cwd in &list {
+                let retry = watches
+                    .get(cwd)
+                    .is_some_and(|w| w.task.is_none() && w.since.elapsed() >= WATCH_RETRY);
+                if !watches.contains_key(cwd) || retry {
+                    watches.insert(cwd.clone(), Watched::open(cwd).await);
+                }
+            }
+            let watched: HashSet<String> = watches
+                .iter()
+                .filter(|(_, w)| w.task.is_some())
+                .map(|(c, _)| c.clone())
+                .collect();
+            let changed = tick(&list, &watched, &ctx).await;
             if !changed.is_empty() {
                 on_change(changed);
             }
@@ -392,6 +426,45 @@ pub fn spawn(
             }
         }
     });
+}
+
+/// A checkout's filesystem watch, or when it failed (`task` is `None`).
+struct Watched {
+    task: Option<tokio::task::JoinHandle<()>>,
+    since: Instant,
+}
+
+impl Watched {
+    async fn open(cwd: &str) -> Self {
+        let root = git::worktree_root(cwd)
+            .await
+            .unwrap_or_else(|| cwd.to_string());
+        let task = super::watch::subscribe_async(&root).await.map(|handle| {
+            let cwd = cwd.to_string();
+            let mut rx = handle.changes();
+            tokio::spawn(async move {
+                let _handle = handle;
+                while super::watch::next_change(&mut rx).await {
+                    mark_stale(&cwd);
+                }
+            })
+        });
+        if task.is_none() {
+            tracing::debug!(cwd, "workspace watch unavailable; polling");
+        }
+        Watched {
+            task,
+            since: Instant::now(),
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if let Some(t) = &self.task {
+            t.abort();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -416,14 +489,39 @@ mod tests {
         let repo = crate::workspaces::testutil::temp_repo();
         let cwd = repo.to_string_lossy().to_string();
         std::fs::write(repo.join("new.txt"), "a\nb\n").unwrap();
-        let changed = tick(std::slice::from_ref(&cwd), &Ctx::load()).await;
+        let changed = tick(std::slice::from_ref(&cwd), &HashSet::new(), &Ctx::load()).await;
         assert_eq!(changed, vec![cwd.clone()]);
         let snap = peek(&cwd).unwrap();
         assert_eq!(snap.git["isGit"], true);
         assert!(snap.git["currentBranch"].is_string());
         // Nothing moved: no change on the next pass.
-        assert!(tick(std::slice::from_ref(&cwd), &Ctx::load())
-            .await
-            .is_empty());
+        assert!(
+            tick(std::slice::from_ref(&cwd), &HashSet::new(), &Ctx::load())
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn watched_edit_marks_the_checkout_stale_within_a_second() {
+        let repo = crate::workspaces::testutil::temp_repo();
+        let cwd = repo.to_string_lossy().to_string();
+        let watched: HashSet<String> = [cwd.clone()].into();
+        tick(std::slice::from_ref(&cwd), &watched, &Ctx::load()).await;
+        let w = Watched::open(&cwd).await;
+        assert!(w.task.is_some(), "watch set up");
+        // An edit that moves no git metadata: only the watch can see it.
+        std::fs::write(repo.join("a.txt"), "edited").unwrap();
+        let start = Instant::now();
+        loop {
+            if state().lock().unwrap().entries[&cwd].stale {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(1), "not seen in 1s");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let changed = tick(std::slice::from_ref(&cwd), &watched, &Ctx::load()).await;
+        assert_eq!(changed, vec![cwd.clone()]);
+        drop(w);
     }
 }

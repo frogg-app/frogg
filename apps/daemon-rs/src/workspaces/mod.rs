@@ -35,6 +35,7 @@ pub mod registry;
 pub mod runtime_env;
 pub mod setup;
 pub mod stash;
+pub mod watch;
 pub mod worktree_create;
 pub mod worktrees;
 

@@ -2,9 +2,11 @@
 //! `unsubscribe_checkout_diff_request`, ported from `checkout-diff-manager.ts`,
 //! `getCheckoutDiff` (`utils/checkout-git.ts`) and `utils/diff-highlighter.ts`.
 //!
-//! Change detection differs from TS: instead of fs watchers, each subscription
-//! polls a cheap fingerprint (HEAD, `git status`, and the size and mtime of every
-//! changed path) and recomputes the diff only when it moves. Updates are sent only
+//! Change detection: like TS, a filesystem watch on the worktree and git dir
+//! ([`super::watch`]) wakes the subscription; it then checks a cheap fingerprint
+//! (HEAD, `git status`, and the size and mtime of every changed path) and
+//! recomputes the diff only when it moves. Without a watch (inotify limits) the
+//! fingerprint is polled every [`POLL_INTERVAL`]. Updates are sent only
 //! when the payload changes, like the TS fingerprint check.
 //!
 //! Highlighting uses the pure-Rust lexer shared with the Rust client
@@ -32,6 +34,8 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MAX_HIGHLIGHT_LINE_CHARS: usize = 10_000;
 const UNTRACKED_BINARY_SNIFF_BYTES: usize = 16 * 1024;
 pub const POLL_INTERVAL: Duration = Duration::from_millis(750);
+/// With a filesystem watch, the fingerprint is still checked this often.
+const WATCHED_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Compare {
@@ -136,10 +140,22 @@ pub async fn handle(
     let mut fingerprint = change_fingerprint(&diff_cwd, &compare, ctx).await;
     let mut last = initial.clone();
 
+    // Edits are seen through a watch; polling remains when it can't be set up.
+    let watch = super::watch::subscribe_async(&diff_cwd).await;
+    let mut changes = watch.as_ref().map(|w| w.changes());
     let (task_id, task_cwd, task_ctx) = (id.clone(), cwd.clone(), ctx.clone());
     let task = tokio::spawn(async move {
+        let _watch = watch;
         loop {
-            tokio::time::sleep(POLL_INTERVAL).await;
+            match changes.as_mut() {
+                Some(rx) => {
+                    tokio::select! {
+                        alive = super::watch::next_change(rx) => if !alive { changes = None },
+                        _ = tokio::time::sleep(WATCHED_POLL_INTERVAL) => {}
+                    }
+                }
+                None => tokio::time::sleep(POLL_INTERVAL).await,
+            }
             let next_fp = change_fingerprint(&diff_cwd, &compare, &task_ctx).await;
             if next_fp == fingerprint {
                 continue;
@@ -1159,7 +1175,8 @@ mod tests {
         assert_eq!(subs.len(), 1);
 
         std::fs::write(repo.join("a.txt"), "edited\n").unwrap();
-        let update = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        // The watch makes this prompt: well inside a second.
+        let update = tokio::time::timeout(Duration::from_secs(1), rx.recv())
             .await
             .unwrap()
             .unwrap();
