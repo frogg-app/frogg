@@ -106,7 +106,11 @@ export class WorktreeInventory {
     return bytes;
   }
 
-  /** Removes every stale worktree. Branches are kept, so committed work survives. */
+  /**
+   * Removes every stale worktree. A reaped worktree's local branch is deleted
+   * only when its patch is already upstream (merged, cherry-picked or
+   * squashed); unmerged branches are kept, so committed work survives.
+   */
   async removeStale(owner?: WorktreeOwner): Promise<WorktreeCleanupResult> {
     const result: WorktreeCleanupResult = { bytesFreed: 0, removed: [] };
     for (const entry of await this.list({ measure: "stale" })) {
@@ -117,6 +121,7 @@ export class WorktreeInventory {
         if (!entry.missing && !(await this.stillRemovable(entry.path))) continue;
         await this.remove(entry);
         this.sizes.delete(entry.path);
+        if (entry.merged && entry.branch) await this.deleteMergedBranch(entry);
         result.bytesFreed += entry.bytes;
         result.removed.push(entry.path);
       } catch (error) {
@@ -133,6 +138,45 @@ export class WorktreeInventory {
       );
     }
     return result;
+  }
+
+  /** Best effort: a branch checked out elsewhere or protected is left alone. */
+  private async deleteMergedBranch(entry: WorktreeEntry): Promise<void> {
+    const branch = entry.branch;
+    if (!branch || isProtectedBranch(branch)) return;
+    try {
+      const checkedOut = (await listLinkedWorktrees(entry.repoRoot)).some(
+        (wt) => wt.branch === branch,
+      );
+      const main = await runGitCommand(["symbolic-ref", "--quiet", "--short", "HEAD"], {
+        cwd: entry.repoRoot,
+        timeout: GIT_TIMEOUT_MS,
+        acceptExitCodes: [0, 1],
+      }).catch(() => null);
+      if (checkedOut || main?.stdout.trim() === branch) return;
+      // Re-verify against the branch tip, not the scanned HEAD.
+      const tip = await runGitCommand(
+        ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
+        {
+          cwd: entry.repoRoot,
+          timeout: GIT_TIMEOUT_MS,
+          acceptExitCodes: [0, 1],
+        },
+      ).catch(() => null);
+      const head = tip?.exitCode === 0 ? tip.stdout.trim() : null;
+      if (!head) return;
+      if (!(await findMergedInto(entry.repoRoot, head, await defaultBranchRefs(entry.repoRoot))))
+        return;
+      await runGitCommand(["branch", "-D", branch], {
+        cwd: entry.repoRoot,
+        timeout: GIT_TIMEOUT_MS,
+      });
+    } catch (error) {
+      this.options.logger.warn(
+        { err: error, branch },
+        "Failed to delete merged branch of a reaped worktree",
+      );
+    }
   }
 
   private async stillRemovable(worktree: string): Promise<boolean> {
@@ -257,6 +301,12 @@ export function referencedWorktreePaths(input: {
   agentCwds: readonly string[];
 }): string[] {
   return [...input.projectRoots, ...input.agentCwds];
+}
+
+const PROTECTED_BRANCHES = new Set(["main", "master", "frogg-next", "stable"]);
+
+export function isProtectedBranch(branch: string): boolean {
+  return PROTECTED_BRANCHES.has(branch) || branch.startsWith("release/");
 }
 
 export interface RawWorktree {
