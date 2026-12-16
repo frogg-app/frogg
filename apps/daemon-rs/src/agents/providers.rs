@@ -17,6 +17,9 @@ pub fn native() -> Vec<Arc<dyn Provider>> {
     out.push(Arc::new(super::codex::CodexProvider::new(
         super::codex::CodexLaunch::from_env(),
     )));
+    for flavor in [super::pi::PiFlavor::pi(), super::pi::PiFlavor::omp()] {
+        out.push(Arc::new(super::pi::PiProvider::new(flavor)));
+    }
     if let Some(launch) = super::sidecar::launch() {
         out.push(Arc::new(super::sidecar::SidecarProvider::claude(launch)));
     }

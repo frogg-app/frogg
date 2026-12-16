@@ -17,6 +17,7 @@
 pub mod acp;
 pub mod codex;
 pub mod mock;
+pub mod pi;
 pub mod projection;
 pub mod provider;
 pub mod providers;

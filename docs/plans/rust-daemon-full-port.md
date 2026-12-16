@@ -233,7 +233,10 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   `run-parity.mjs` sets for the `rust:agents` mode. Codex app-server (`agents/codex/`, binary
   `FROGG_CODEX_BIN` or `codex`): threads, turns, timeline mapping, approvals, interrupt, history
   via `thread/read`, per-agent `CODEX_HOME` accounts; not yet its plan mode, slash commands,
-  sub-agent routing, rewind or model listing. Not yet: the other real providers, clean-cut of child
+  sub-agent routing, rewind or model listing. Pi and OMP (`agents/pi.rs`, `PI_COMMAND` /
+  `OMP_COMMAND`): one RPC process per agent, timeline mapping, extension UI dialogs and OMP tool
+  approvals as permissions, abort, session-file resume and history; not yet slash commands, steer,
+  compaction commands, rewind, MCP config, the Frogg extension or usage polling. Not yet: the other real providers, clean-cut of child
   agents, cheapest-model summary selection, workspace creation for new agents.
 
 ### Phase 5: MCP, relay, push, voice (L)
