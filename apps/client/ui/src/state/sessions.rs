@@ -572,10 +572,21 @@ pub mod subwork {
 
     fn start() {
         let app = crate::state::get();
-        // One push listener per client.
+        // `conn.client()` and `has_feature` aren't reactive, so both effects below key on the
+        // active host's link going online (server info in hand): before, the push listener was
+        // only installed if a client already existed when the active host was set, and the
+        // listing could run before the features arrived and never retry.
+        let online = Memo::new(move |_| {
+            app.hosts
+                .active_id
+                .get()
+                .is_some_and(|h| app.conn.link(&h).conn == crate::state::connection::Conn::Online)
+        });
+        let online = move || online.get();
+        // One push listener per online client; a new connection starts from a fresh listing.
         Effect::new(move |prev: Option<Option<(DaemonClient, u64)>>| {
             let host = app.hosts.active_id.get();
-            let client = app.conn.client();
+            let client = online().then(|| app.conn.client()).flatten();
             if let Some(Some((c, id))) = &prev {
                 c.unsubscribe(*id);
             }
@@ -647,6 +658,9 @@ pub mod subwork {
         // List every session's subagents (idle parents can still have running ones), again
         // whenever its status changes; pushes keep them current in between.
         Effect::new(move |_| {
+            if !online() {
+                return;
+            }
             let Some(c) = app.conn.client() else { return };
             if !c.has_feature("providerSubagents") {
                 return;
