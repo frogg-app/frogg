@@ -1,0 +1,9 @@
+[Unit]
+Description=Frogg Discord triage watch (permission cards, progress card status, nudges)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Same checkout and environment as frogg-discord-triage.service; dispatch keeps it on origin/frogg-next.
+WorkingDirectory=%h/.frogg/discord-triage/repo
+ExecStart=/usr/bin/env node scripts/discord/discord.mjs watch

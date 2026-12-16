@@ -28,6 +28,8 @@
 //   discord.mjs status                     cursor + ledger
 //   discord.mjs link [agentId]             https://frogg.app/open/h/<serverId>/agent/<id> for a session (default: the
 //                                          caller's own); Discord only hyperlinks http(s), and the page opens frogg://
+//   discord.mjs watch                      2-minute check (timer): permission cards with Approve/Deny,
+//                                          progress card status, nudges for quiet stopped owners
 //   discord.mjs dispatch [--dry-run]       route new messages: a thread reply or answer click goes to the
 //                                          agent that owns the thread (steered if busy, woken if idle or
 //                                          archived); new posts, and threads with no live owner, get a new agent.
@@ -46,6 +48,16 @@ import {
 } from "node:fs";
 import { spawn as spawnChild } from "node:child_process";
 import { answerItem, askQuestion, prompts, relayItem, whoOf } from "./relay.mjs";
+import {
+  classify,
+  family,
+  nudgeDue,
+  openRoots,
+  permKey,
+  permPick,
+  planPerms,
+  statusLine,
+} from "./watch.mjs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1015,8 +1027,270 @@ async function dispatch(args) {
   if (!dry) await migrateSent();
   // The listener's trigger is coalesced while a run is active, so keep going until a pass finds nothing.
   for (let pass = 0; pass < 5; pass++) if (!(await dispatchPass(dry, pass === 0)) || dry) break;
-  if (!dry) await watchdog();
-  if (!dry) await reapIdle();
+  if (dry) return;
+  await runLocked(async () => {
+    await watchdog();
+    await watchChecks();
+  }, 300_000);
+  await reapIdle();
+}
+
+// Dispatch and the watch timer both act on the same agents and cards: one at a time. The lock is a
+// directory holding the owner's pid, so a crashed run never blocks the next. Returns false when the
+// lock was not taken within `waitMs`.
+const RUN_LOCK = join(STATE_DIR, "run.lock");
+async function runLocked(fn, waitMs) {
+  mkdirSync(STATE_DIR, { recursive: true });
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      mkdirSync(RUN_LOCK);
+      writeFileSync(join(RUN_LOCK, "pid"), String(process.pid));
+      break;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      let pid = 0;
+      try {
+        pid = Number(readFileSync(join(RUN_LOCK, "pid"), "utf8"));
+      } catch {}
+      let alive = false;
+      try {
+        alive = pid > 0 && process.kill(pid, 0);
+      } catch {}
+      const age = Date.now() - (statSync(RUN_LOCK, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+      if (!alive && age > 2000) rmSync(RUN_LOCK, { recursive: true, force: true });
+      else if (Date.now() > until) return false;
+      else await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  try {
+    await fn();
+    return true;
+  } finally {
+    rmSync(RUN_LOCK, { recursive: true, force: true });
+  }
+}
+
+async function watch() {
+  const ran = await runLocked(async () => {
+    await watchdog();
+    await watchChecks();
+  }, 0);
+  if (!ran) console.error("watch: dispatch is running; skipped");
+}
+
+// The thread for a root post, created (named after the post) if the bot never replied there.
+async function ensureThread(rootId) {
+  const tid = loadState().ledger[rootId]?.threadId;
+  if (tid) return tid;
+  const { channelId } = settings();
+  const m = await api(`/channels/${channelId}/messages/${rootId}`);
+  const id =
+    m.thread?.id ??
+    (
+      await api(`/channels/${channelId}/messages/${rootId}/threads`, {
+        method: "POST",
+        body: {
+          name: (text(m).split("\n")[0] || "frogg triage").slice(0, 90),
+          auto_archive_duration: 10080,
+        },
+      })
+    ).id;
+  mutate((s) => {
+    s.ledger[rootId] = { ...s.ledger[rootId], threadId: id };
+  });
+  return id;
+}
+
+const NUDGE_CAP = 3;
+const pendingOf = (fam, rootId) =>
+  fam
+    .filter((a) => !a.archivedAt)
+    .flatMap((a) =>
+      (a.pendingPermissions ?? []).map((request) => ({
+        rootId,
+        agentId: a.id,
+        agentTitle: a.title,
+        request,
+      })),
+    );
+// Runs on the watch timer and after every dispatch, under the run lock:
+// - pending permission requests on an open thread's owner or its workers get one Approve/Deny card
+//   each; a click is answered through the daemon, and the card then shows the outcome;
+// - the thread's progress card subtitle shows Working, Waiting on approval or Stopped;
+// - a stopped owner whose item has been quiet for 10, then 30 minutes is nudged to post an update.
+async function watchChecks() {
+  try {
+    const c = await daemon();
+    const all = await agentList(c);
+    const state = loadState();
+    const now = Date.now();
+    const pending = [];
+    const states = new Map();
+    for (const rootId of openRoots(state)) {
+      const fam = family(all, state.ledger[rootId].agentId);
+      if (!fam.length) continue;
+      states.set(rootId, classify(fam));
+      pending.push(...pendingOf(fam, rootId));
+    }
+    await permissionCards(c, pending);
+    await cardStates(states);
+    let woke = 0;
+    for (const [rootId, st] of states) {
+      const e = loadState().ledger[rootId];
+      const due = nudgeDue(e, now, st);
+      if (!due || woke >= NUDGE_CAP) continue;
+      woke++;
+      mutate((s) => {
+        s.ledger[rootId] = { ...s.ledger[rootId], [`nudge${due}At`]: new Date().toISOString() };
+      });
+      console.error(`watch: ${rootId} quiet ${due} min; nudging ${e.agentId}`);
+      await steer(e.agentId, [
+        {
+          text: `[status] Post ${rootId} has had no update for ${due} minutes and nothing is running. Post a status update with \`scripts/discord/triage say --item ${rootId} -\`, or finish it with \`triage done --item ${rootId} -\`.`,
+          images: [],
+        },
+      ]).catch((x) => console.error(`watch nudge ${e.agentId}: ${x.message}`));
+    }
+  } catch (x) {
+    console.error(`watch: ${x.message}`);
+  }
+}
+
+// Keeps each open thread's progress card subtitle on its state, editing only when the text differs
+// (a new progress step resets it). The <t:R> stamp keeps the elapsed time current.
+async function cardStates(states) {
+  for (const [rootId, st] of states) {
+    const e = loadState().ledger[rootId];
+    const tid = e.threadId;
+    const cardId = tid && loadState().progressCard?.[tid];
+    if (!cardId) continue;
+    const since = e.cardState === st && e.cardSince ? Date.parse(e.cardSince) : Date.now();
+    const m = await api(`/channels/${tid}/messages/${cardId}`).catch(() => null);
+    const head = isCard(m) ? m.components[0].components?.[0] : null;
+    const next = head?.type === 10 ? statusLine(head.content, st, since) : null;
+    if (next && next !== head.content) {
+      head.content = next;
+      const ok = await api(`/channels/${tid}/messages/${cardId}`, {
+        method: "PATCH",
+        body: { flags: m.flags, components: m.components },
+      }).catch((x) => console.error(`watch card ${cardId}: ${x.message}`));
+      if (!ok) continue;
+    }
+    mutate((s) => {
+      s.ledger[rootId] = {
+        ...s.ledger[rootId],
+        cardState: st,
+        cardSince: new Date(since).toISOString(),
+      };
+    });
+  }
+}
+
+function disableButtons(cs = []) {
+  return cs.map((x) => ({
+    ...x,
+    ...(x.type === 2 && x.custom_id ? { disabled: true } : {}),
+    ...(x.components ? { components: disableButtons(x.components) } : {}),
+  }));
+}
+
+// The permission card's subtitle becomes the outcome; its buttons are disabled. Never deleted.
+async function settlePermCard(p, outcome) {
+  const m = await api(`/channels/${p.threadId}/messages/${p.msgId}`).catch(() => null);
+  const box = isCard(m) ? m.components[0] : null;
+  if (box?.components?.[0]?.type === 10) {
+    const head = box.components[0];
+    head.content = head.content.replace(
+      /\n-# [^\n]*/,
+      `\n-# ${outcome} · <t:${Math.floor(Date.now() / 1000)}:R>`,
+    );
+    box.components = disableButtons(box.components);
+    await api(`/channels/${p.threadId}/messages/${p.msgId}`, {
+      method: "PATCH",
+      body: { flags: m.flags, components: m.components },
+    }).catch((x) => console.error(`watch perm card ${p.msgId}: ${x.message}`));
+  }
+  mutate((s) => {
+    s.perms[permKey(p.agentId, p.requestId)] = {
+      ...p,
+      outcome,
+      settledAt: new Date().toISOString(),
+    };
+  });
+}
+
+function permBody(p) {
+  const r = p.request;
+  const input = r.input ? JSON.stringify(r.input, null, 1).slice(0, 900) : "";
+  return [
+    `Permission needed: ${r.title ?? r.name}`.slice(0, 200),
+    `-# ${p.agentTitle ?? p.agentId} asks to run **${r.name}**${r.kind && r.kind !== "tool" ? ` (${r.kind})` : ""}.`,
+    ...(r.description ? [r.description.slice(0, 600)] : []),
+    ...(input ? ["```json", input.split("```").join("` ``"), "```"] : []),
+  ].join("\n");
+}
+
+async function permissionCards(c, pending) {
+  const { post, gone } = planPerms(pending, loadState().perms);
+  for (const p of post) {
+    const tid = await ensureThread(p.rootId).catch((x) => {
+      console.error(`watch perm ${p.request.id}: no thread: ${x.message}`);
+      return null;
+    });
+    if (!tid) continue;
+    const ask = [
+      { i: 0, label: "Approve", danger: false },
+      { i: 1, label: "Deny", danger: true },
+    ];
+    const box = card("needs", permBody(p), [], ask, sessionButtons([`Open session=${p.agentId}`]));
+    const m = await api(`/channels/${tid}/messages`, {
+      method: "POST",
+      body: { flags: 1 << 15, components: [box], allowed_mentions: { parse: [] } },
+    }).catch((x) => console.error(`watch perm ${p.request.id}: ${x.message}`));
+    if (!m) continue;
+    console.error(`watch: permission ${p.request.id} on ${p.agentId} carded in ${tid}`);
+    mutate((s) => {
+      s.perms = {
+        ...s.perms,
+        [permKey(p.agentId, p.request.id)]: {
+          rootId: p.rootId,
+          agentId: p.agentId,
+          requestId: p.request.id,
+          threadId: tid,
+          msgId: m.id,
+          at: new Date().toISOString(),
+        },
+      };
+    });
+  }
+  const goneSet = new Set(gone);
+  for (const [k, p] of Object.entries(loadState().perms ?? {})) {
+    if (p.outcome) continue;
+    const m = await api(`/channels/${p.threadId}/messages/${p.msgId}`).catch(() => null);
+    const pick = permPick(m?.components);
+    if (goneSet.has(k))
+      await settlePermCard(
+        p,
+        pick ? `☑️ Already resolved (${pick.user} clicked late)` : "☑️ Resolved in Frogg",
+      );
+    else if (pick) {
+      const response = pick.allow
+        ? { behavior: "allow" }
+        : { behavior: "deny", message: `Denied from Discord by ${pick.user}` };
+      try {
+        await c.respondToPermissionAndWait(p.agentId, p.requestId, response);
+        await settlePermCard(p, `${pick.allow ? "✅ Approved" : "🚫 Denied"} by ${pick.user}`);
+      } catch (x) {
+        console.error(`watch perm ${p.requestId}: respond: ${x.message}`);
+      }
+    }
+  }
+  // Settled cards are forgotten after a week.
+  mutate((s) => {
+    for (const [k, p] of Object.entries(s.perms ?? {}))
+      if (p.settledAt && Date.now() - Date.parse(p.settledAt) > 7 * 864e5) delete s.perms[k];
+  });
 }
 
 const agentList = async (c) => {
@@ -1039,7 +1313,15 @@ const busyParents = (all) =>
 // - Held item (`triage hold`): its worker was seen running (workerSeen) and has since stopped.
 //   A hold with no worker (a to-do) is left alone.
 // Owners the daemon no longer knows (e.g. from another daemon) are skipped. `mark` resets the keys.
-const WATCH_KEYS = ["watchdogAt", "workerSeen", "heldWokeAt"];
+const WATCH_KEYS = [
+  "watchdogAt",
+  "workerSeen",
+  "heldWokeAt",
+  "nudge10At",
+  "nudge30At",
+  "cardState",
+  "cardSince",
+];
 async function watchdog() {
   try {
     const c = await daemon();
@@ -1418,6 +1700,7 @@ function commit(j, agentId) {
         agentId,
         open: true,
         authorId: m.author.id,
+        deliveredAt: new Date().toISOString(),
       };
     for (const m of j.context)
       s.ledger[m.id] = {
@@ -1425,7 +1708,8 @@ function commit(j, agentId) {
         agentId,
         status: s.ledger[m.id]?.status ?? "skip",
       };
-    for (const r of j.roots) s.ledger[r] = { ...s.ledger[r], agentId };
+    for (const r of j.roots)
+      s.ledger[r] = { ...s.ledger[r], agentId, deliveredAt: new Date().toISOString() };
     for (const [rootId, m] of j.replies) {
       const cur = s.ledger[rootId]?.threadCursor;
       if (!cur || BigInt(m.id) > BigInt(cur))
@@ -1748,12 +2032,13 @@ const cmds = {
   status,
   link: () => console.log(sessionLink(rest[0] ?? ME)),
   dispatch: () => dispatch(rest),
+  watch,
 };
 if (!cmds[cmd]) {
   console.error(
     readFileSync(fileURLToPath(import.meta.url), "utf8")
       .split("\n")
-      .slice(1, 26)
+      .slice(1, 28)
       .join("\n"),
   );
   process.exit(2);
