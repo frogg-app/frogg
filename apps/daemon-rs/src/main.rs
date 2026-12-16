@@ -671,11 +671,49 @@ async fn setup_status(
 }
 
 /// The claim and pairing-request routes over the session channel
-/// (`device_access.rs`). Without a channel, or for a browser caller (whose CORS
-/// answer depends on origins only the worker knows), or when the worker does
-/// not answer the store step, the request goes to the worker as before.
-fn device_access_native(state: &AppState, request: &axum::extract::Request) -> bool {
-    state.live.is_some() && request.headers().get("origin").is_none()
+/// (`device_access.rs`). Without a channel, or when the worker does not answer
+/// the store step, the request goes to the worker as before. Browser callers get
+/// Node's CORS answer through `native_cors`.
+fn device_access_native(state: &AppState, _request: &axum::extract::Request) -> bool {
+    state.live.is_some()
+}
+
+/// Node's CORS middleware for the routes the front answers itself: a browser
+/// origin the worker allows (`/internal/front/cors`) gets the same four headers.
+/// A reply the worker produced already carries them when they apply.
+async fn native_cors(
+    State(state): State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let origin = header(request.headers(), "origin").map(str::to_owned);
+    let host = header(request.headers(), "host").map(str::to_owned);
+    let mut response = next.run(request).await;
+    let (Some(origin), Some(live)) = (origin, state.live.as_ref()) else {
+        return response;
+    };
+    if response
+        .headers()
+        .contains_key("access-control-allow-origin")
+    {
+        return response;
+    }
+    if live.cors_allowed(&origin, host.as_deref()).await == Some(true) {
+        if let Ok(value) = origin.parse() {
+            let headers = response.headers_mut();
+            headers.insert("Access-Control-Allow-Origin", value);
+            headers.insert(
+                "Access-Control-Allow-Methods",
+                "GET, POST, DELETE, OPTIONS".parse().unwrap(),
+            );
+            headers.insert(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization".parse().unwrap(),
+            );
+            headers.insert("Access-Control-Allow-Credentials", "true".parse().unwrap());
+        }
+    }
+    response
 }
 
 /// Re-sends a request whose body the front already read to the worker.
@@ -995,12 +1033,37 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/identity", get(identity).options(identity_preflight))
         .route("/api/status", get(status))
-        .route("/api/setup/status", get(setup_status))
-        .route("/api/setup/claim", axum::routing::post(setup_claim))
-        .route("/api/setup/request", axum::routing::post(setup_request))
-        .route("/api/setup/request/:poll_id", get(setup_request_poll))
-        .route("/api/setup/offer", axum::routing::post(setup_offer))
-        .route("/api/auth/login", axum::routing::post(auth_login))
+        .merge(
+            Router::new()
+                .route(
+                    "/api/setup/status",
+                    get(setup_status).fallback(web_ui_handler),
+                )
+                .route(
+                    "/api/setup/claim",
+                    axum::routing::post(setup_claim).fallback(web_ui_handler),
+                )
+                .route(
+                    "/api/setup/request",
+                    axum::routing::post(setup_request).fallback(web_ui_handler),
+                )
+                .route(
+                    "/api/setup/request/:poll_id",
+                    get(setup_request_poll).fallback(web_ui_handler),
+                )
+                .route(
+                    "/api/setup/offer",
+                    axum::routing::post(setup_offer).fallback(web_ui_handler),
+                )
+                .route(
+                    "/api/auth/login",
+                    axum::routing::post(auth_login).fallback(web_ui_handler),
+                )
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    native_cors,
+                )),
+        )
         .route("/api/files/download", get(files_download))
         .route("/ws", get(ws_upgrade))
         .route("/mcp/agents", axum::routing::any(agent_mcp))

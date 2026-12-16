@@ -135,10 +135,13 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   way: `get_daemon_config`, `fetch_agents`, `fetch_agent`, `fetch_agent_timeline`,
   `fetch_agent_history`, `fetch_workspaces` (non-subscribing; subscribing variants stay on the
   socket so updates can't overtake the reply), owner `/api/setup/status`, `/api/setup/claim`,
-  `/api/setup/request[/:pollId]` (browser callers with an `Origin` still go to Node, whose
-  CORS answer needs origins only it knows). Still on Node: `/api/auth/login`,
-  `/api/setup/offer` (QR and offer endpoints) and `/api/identity/proof` (daemon key, phase 5).
-  Download tokens are Rust-owned (`downloads.rs`).
+  `/api/setup/request[/:pollId]`, `/api/auth/login` (the front checks the password; Node
+  mints) and `/api/setup/offer` (the front gates and renders the QR; Node issues the offer).
+  Browser callers get Node's CORS answer via `/internal/front/cors`. Still on Node:
+  `/api/identity/proof` (daemon key, phase 5). Download tokens are Rust-owned (`downloads.rs`).
+  The front resolves callers exactly as `access-policy.ts` does (X-Forwarded-For walked
+  through `trustedProxies`, a forwarded loopback is public, no locality trust: every caller
+  needs a device, the local token or the password), and `bootstrap-claim-gate` runs in parity.
 - **Parity:** `session.lifecycle-boundary`, `websocket-server.*` origin, liveness and
   relay-reconnect tests run over the wire. `authorization/index.test.ts` gets a Rust twin.
   The parity harness runs the channel (`front-session-channel.e2e.test.ts` is in the suite).

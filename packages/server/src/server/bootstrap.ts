@@ -1130,15 +1130,14 @@ export async function createFroggDaemon(
     }
   });
 
+  const isCorsOriginAllowed = (origin: string, host: string | undefined): boolean =>
+    allowedOrigins.has("*") ||
+    allowedOrigins.has(origin) ||
+    publicOrigins().includes(origin) ||
+    webUiServer.isWebClientOrigin(origin, host);
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (
-      origin &&
-      (allowedOrigins.has("*") ||
-        allowedOrigins.has(origin) ||
-        publicOrigins().includes(origin) ||
-        webUiServer.isWebClientOrigin(origin, req.headers.host))
-    ) {
+    if (origin && isCorsOriginAllowed(origin, req.headers.host)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -1272,6 +1271,17 @@ export async function createFroggDaemon(
       trustLan: authConfig.access?.trustLan() ?? DEFAULT_TRUST_LAN,
       posture: getSecurityPosture(),
     });
+  });
+
+  // Whether a browser origin gets CORS headers, for routes the front answers itself.
+  app.get(`${FRONT_QUERY_PREFIX}cors`, (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    const origin = typeof req.query.origin === "string" ? req.query.origin : "";
+    const host = typeof req.query.host === "string" ? req.query.host : undefined;
+    res.json({ allowed: origin.length > 0 && isCorsOriginAllowed(origin, host) });
   });
 
   // The claim and pairing stores for the front (device-access-routes.ts); the

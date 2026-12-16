@@ -15,6 +15,16 @@ pub struct LiveCtx {
 }
 
 impl LiveCtx {
+    /// Node's CORS rule for a browser origin (`/internal/front/cors`): configured
+    /// origins, public origins and the web client's own. None: the worker did not say.
+    pub async fn cors_allowed(&self, origin: &str, host: Option<&str>) -> Option<bool> {
+        let mut name = format!("cors?origin={}", encode_component(origin));
+        if let Some(host) = host {
+            name.push_str(&format!("&host={}", encode_component(host)));
+        }
+        self.query(&name).await?.get("allowed")?.as_bool()
+    }
+
     /// `GET /internal/front/<name>` on the worker, as JSON. None when the worker
     /// is not up or does not answer, so the caller can fall back to forwarding.
     pub async fn query(&self, name: &str) -> Option<Value> {
@@ -221,5 +231,29 @@ mod tests {
         assert!(!claims_session(
             &json!({ "type": "create_agent_request", "requestId": "r" })
         ));
+    }
+}
+
+/// `encodeURIComponent`.
+fn encode_component(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod encode_tests {
+    #[test]
+    fn encodes_like_encode_uri_component() {
+        assert_eq!(
+            super::encode_component("http://a.b:8/x?y=1&z"),
+            "http%3A%2F%2Fa.b%3A8%2Fx%3Fy%3D1%26z"
+        );
     }
 }

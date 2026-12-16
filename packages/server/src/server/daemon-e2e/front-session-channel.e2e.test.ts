@@ -205,7 +205,10 @@ describe("offers and password login", () => {
     });
 
   beforeAll(async () => {
-    locked = await createTestFroggDaemon({ auth: { password: PASSWORD_HASH } });
+    locked = await createTestFroggDaemon({
+      auth: { password: PASSWORD_HASH },
+      corsAllowedOrigins: ["https://app.example.test"],
+    });
   }, 60_000);
   afterAll(async () => {
     await locked?.close();
@@ -255,5 +258,34 @@ describe("offers and password login", () => {
     // Claimed (a password counts): no credential, no offer.
     expect((await post("/api/setup/offer", {})).status).toBe(401);
     expect((await post("/api/setup/offer", {}, { authorization: "Bearer nope" })).status).toBe(401);
+  });
+
+  test("browser callers get Node's CORS answer", async () => {
+    const allowed = await post(
+      "/api/auth/login",
+      { password: "wrong" },
+      { origin: "https://app.example.test" },
+    );
+    expect(allowed.status).toBe(401);
+    expect(allowed.headers.get("access-control-allow-origin")).toBe("https://app.example.test");
+    expect(allowed.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(allowed.headers.get("access-control-allow-methods")).toBe("GET, POST, DELETE, OPTIONS");
+    expect(allowed.headers.get("access-control-allow-headers")).toBe("Content-Type, Authorization");
+    const status = await fetch(api("/api/setup/status"), {
+      headers: { origin: "https://app.example.test" },
+    });
+    expect(status.headers.get("access-control-allow-origin")).toBe("https://app.example.test");
+    const denied = await post(
+      "/api/setup/request",
+      { deviceName: "X" },
+      { origin: "https://evil.test" },
+    );
+    expect(denied.headers.get("access-control-allow-origin")).toBeNull();
+    const preflight = await fetch(api("/api/setup/claim"), {
+      method: "OPTIONS",
+      headers: { origin: "https://app.example.test" },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("https://app.example.test");
   });
 });
