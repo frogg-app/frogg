@@ -1,20 +1,26 @@
 import type { PushPayload } from "./push-service.js";
 
 /**
- * Push deliveries the Rust front makes when it owns Expo delivery (`FROGG_RS_NATIVE_PUSH=1`).
- * Node keeps the decision (attention policy, client presence) and the token store; each
- * delivery it would have sent to Expo is queued here, and the front long-polls
- * `/internal/front/push?after=<seq>`, sends it, and reports tokens Expo rejected at
- * `/internal/front/push-revoke`.
+ * Pushes Node raises for the Rust front when it owns push (`FROGG_RS_NATIVE_PUSH=1`). The front
+ * owns the token store, client presence and Expo delivery; Node, while it still runs agents and
+ * terminals, queues each attention event (with the target the attention policy checks focus
+ * against) or unconditional push (storage alerts) here. The front long-polls
+ * `/internal/front/push?after=<seq>`, decides, and sends.
  */
+export interface NativePushAttention {
+  focusTarget: { kind: "agent" | "terminal"; id: string };
+  pushEligible: boolean;
+}
+
 export interface NativePushDelivery {
   seq: number;
-  tokens: string[];
   payload: PushPayload;
+  /** Absent: push unconditionally. */
+  attention?: NativePushAttention;
 }
 
 export interface NativePushOutbox {
-  deliver(tokens: string[], payload: PushPayload): Promise<void>;
+  deliver(payload: PushPayload, attention?: NativePushAttention): Promise<void>;
   /** Deliveries after `after`, waiting up to `timeoutMs` for one when there are none. */
   take(after: number, timeoutMs: number): Promise<NativePushDelivery[]>;
 }
@@ -27,9 +33,9 @@ export function createNativePushOutbox(): NativePushOutbox {
   let queue: NativePushDelivery[] = [];
   const waiters = new Set<() => void>();
   return {
-    async deliver(tokens, payload) {
+    async deliver(payload, attention) {
       seq += 1;
-      queue.push({ seq, tokens, payload });
+      queue.push({ seq, payload, ...(attention ? { attention } : {}) });
       if (queue.length > MAX_QUEUED) queue = queue.slice(-MAX_QUEUED);
       for (const wake of Array.from(waiters)) wake();
     },

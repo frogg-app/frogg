@@ -101,6 +101,8 @@ struct AppState {
     validate_protocol: bool,
     /// Native agent lifecycle (`agents/`), set when `FROGG_RS_NATIVE_AGENTS` is on.
     agents: Option<Arc<agents::Hub>>,
+    /// Native push (`push/`), set when `FROGG_RS_NATIVE_PUSH` is on.
+    push: Option<Arc<push::native::PushService>>,
 }
 
 impl AppState {
@@ -202,6 +204,10 @@ async fn main() -> anyhow::Result<()> {
             .as_deref()
             .filter(|_| agents::enabled())
             .map(agents::Hub::load),
+        push: home
+            .as_deref()
+            .filter(|_| push::enabled())
+            .map(|home| push::native::PushService::new(home, persisted.server_id.clone())),
         channel_secret: channel.as_ref().map(|(secret, _)| secret.clone()),
         live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
@@ -231,14 +237,18 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Native push delivery (FROGG_RS_NATIVE_PUSH): Node decides and keeps the tokens; this
-    // front sends what Node queues to Expo.
-    if push::enabled() {
+    // Native push (FROGG_RS_NATIVE_PUSH): tokens, presence, decision and delivery live here;
+    // attention comes from the native hub or, for what Node runs, from Node's outbox.
+    if let Some(service) = state.push.as_ref() {
+        if let Some(hub) = state.agents.as_ref() {
+            service.watch_agents(hub);
+        }
         if let Some((secret, upstream)) = channel.as_ref() {
             push::spawn(Arc::new(push::PushCtx {
                 secret: secret.clone(),
                 upstream: upstream.clone(),
                 proxy: http_proxy::HttpProxy::new(),
+                service: service.clone(),
             }));
         }
     }
@@ -1296,7 +1306,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let native_tx = ((state.native_workspaces
         || state.files.is_some()
         || state.live.is_some()
-        || state.agents.is_some())
+        || state.agents.is_some()
+        || state.push.is_some())
         && client.role.is_some())
     .then_some(native_tx);
     let workspace_tx = native_tx.as_ref().filter(|_| state.native_workspaces);
@@ -1345,6 +1356,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     // Native agents: this connection's subscriptions and the daemon-wide event feed.
     let agent_conn: agents::ConnRef = Arc::default();
     agent_conn.lock().unwrap().front = conn_id.clone();
+    let push_conn = state
+        .push
+        .as_ref()
+        .zip(native_tx.as_ref())
+        .map(|(service, tx)| {
+            let (tx, conn) = (tx.clone(), agent_conn.clone());
+            service.connect(
+                Box::new(move |frame| tx.try_send(NativeOut::Client(frame)).is_ok()),
+                Box::new(move || conn.lock().unwrap().selective),
+            )
+        });
     let mut agent_events = state
         .agents
         .as_ref()
@@ -1519,6 +1541,14 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
+                        if let Some(reply) = push_conn.as_ref().and_then(|p| claim_push(p, &text)) {
+                            if let Some(reply) = reply {
+                                if socket.send(Message::Text(reply.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                         let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         keep
@@ -1565,6 +1595,21 @@ fn validate_against_schema(text: &str) {
                 .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned));
             tracing::warn!(?message_type, %error, "generated types rejected a real message");
         }
+    }
+}
+
+/// Push registration RPCs the native push service owns (`push/native.rs`); `Some` when claimed.
+fn claim_push(conn: &push::native::ConnPush, text: &str) -> Option<Option<serde_json::Value>> {
+    if !(text.contains("push") || text.contains("client_heartbeat")) {
+        return None;
+    }
+    let frame: serde_json::Value = serde_json::from_str(text).ok()?;
+    if frame.get("type").and_then(|t| t.as_str()) != Some("session") {
+        return None;
+    }
+    match conn.intercept(frame.get("message")?) {
+        push::native::Intercept::Forward => None,
+        push::native::Intercept::Claimed(reply) => Some(reply),
     }
 }
 
@@ -2022,6 +2067,7 @@ mod tests {
             auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
             validate_protocol: false,
             agents: None,
+            push: None,
         })
     }
 

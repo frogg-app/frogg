@@ -63,8 +63,8 @@ import {
   createPushNotifications,
   type PushNotifications,
   type PushNotificationSender,
-  type PushPayload,
 } from "./push/index.js";
+import type { NativePushOutbox } from "./push/native-push-outbox.js";
 import { composeSpokenNotificationText } from "./notifications/spoken-text.js";
 import type { StorageAlert, StorageAlertLevel } from "@frogg/protocol/messages";
 import { formatStorageAlertNotification, isAtOrAbove } from "./host/storage-alerts.js";
@@ -241,8 +241,11 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
-  /** Replaces Expo delivery (the Rust front's push outbox under FROGG_RS_NATIVE_PUSH). */
-  pushDeliver?: (tokens: string[], payload: PushPayload) => Promise<void>;
+  /**
+   * FROGG_RS_NATIVE_PUSH: the Rust front owns tokens, presence and delivery. Attention events go
+   * to it undecided (with the focus target the policy checks), other pushes unconditionally.
+   */
+  nativePush?: NativePushOutbox;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -688,6 +691,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly pushNotificationSender: PushNotificationSender;
+  private readonly nativePush: NativePushOutbox | null;
   private readonly spokenAlerts: SpokenAlertService | null;
   private readonly companion: CompanionRuntime | undefined;
   private readonly mcpBaseUrl: string | null;
@@ -866,9 +870,12 @@ export class VoiceAssistantWebSocketServer {
     this.pushNotifications = createPushNotifications({
       logger: pushLogger,
       filePath: join(froggHome, "push-tokens.json"),
-      ...(wsConfig.pushDeliver ? { deliver: wsConfig.pushDeliver } : {}),
     });
-    this.pushNotificationSender = pushNotificationSender ?? this.pushNotifications;
+    this.nativePush = wsConfig.nativePush ?? null;
+    const nativePush = this.nativePush;
+    this.pushNotificationSender =
+      pushNotificationSender ??
+      (nativePush ? { send: (payload) => nativePush.deliver(payload) } : this.pushNotifications);
 
     this.agentManager.setAgentAttentionCallback((params) => {
       void this.broadcastAgentAttention(params).catch((err) => {
@@ -1152,11 +1159,6 @@ export class VoiceAssistantWebSocketServer {
     if (named) return named.session;
     const first = this.sessions.values().next();
     return first.done ? null : first.value.session;
-  }
-
-  /** Drops a token Expo rejected (DeviceNotRegistered), reported by the Rust front. */
-  public revokePushToken(token: string): void {
-    this.pushNotifications.revoke(token);
   }
 
   public broadcast(message: WSOutboundMessage): void {
@@ -3352,14 +3354,18 @@ export class VoiceAssistantWebSocketServer {
       permissionRequest,
     });
 
+    const focusTarget = { kind: "agent" as const, id: params.agentId };
+    const pushEligible = isPushEligibleAttentionReason(params.reason);
     const plan = computeNotificationPlan({
       allStates,
-      focusTarget: { kind: "agent", id: params.agentId },
-      pushEligible: isPushEligibleAttentionReason(params.reason),
+      focusTarget,
+      pushEligible,
       nowMs,
     });
 
-    if (plan.shouldPush) {
+    if (this.nativePush) {
+      void this.nativePush.deliver(notification, { focusTarget, pushEligible });
+    } else if (plan.shouldPush) {
       void this.pushNotificationSender.send(notification).catch((err) => {
         this.logger.warn({ err, agentId: params.agentId }, "Failed to send push notification");
       });
@@ -3485,24 +3491,28 @@ export class VoiceAssistantWebSocketServer {
     const title = terminalAttentionTitle(params.reason);
     const body = params.terminalName;
 
-    if (plan.shouldPush) {
-      void this.pushNotificationSender
-        .send({
-          title,
-          body,
-          data: {
-            serverId: this.serverId,
-            terminalId: params.terminalId,
-            cwd: params.cwd,
-            ...(workspaceId ? { workspaceId } : {}),
-          },
-        })
-        .catch((err) => {
-          this.logger.warn(
-            { err, terminalId: params.terminalId },
-            "Failed to send push notification",
-          );
-        });
+    const terminalPayload = {
+      title,
+      body,
+      data: {
+        serverId: this.serverId,
+        terminalId: params.terminalId,
+        cwd: params.cwd,
+        ...(workspaceId ? { workspaceId } : {}),
+      },
+    };
+    if (this.nativePush) {
+      void this.nativePush.deliver(terminalPayload, {
+        focusTarget: { kind: "terminal", id: params.terminalId },
+        pushEligible: true,
+      });
+    } else if (plan.shouldPush) {
+      void this.pushNotificationSender.send(terminalPayload).catch((err) => {
+        this.logger.warn(
+          { err, terminalId: params.terminalId },
+          "Failed to send push notification",
+        );
+      });
     }
 
     for (const [clientIndex, { ws }] of clientEntries.entries()) {

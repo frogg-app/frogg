@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Used by the native agent hub once it raises attention (Phase 4).
 //! `agent-attention-policy.ts`: who hears about an agent that needs attention.
 
 use serde::Deserialize;

@@ -1,0 +1,182 @@
+[
+  {
+    "name": "finished, no message",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "finished",
+      "assistantMessage": null
+    },
+    "payload": {
+      "title": "Agent finished",
+      "body": "Finished working.",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "finished"
+      }
+    }
+  },
+  {
+    "name": "finished, markdown stripped",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "finished",
+      "assistantMessage": "# Done\n\n- **Fixed** the `bug` in [parser](http://x/y)\n> quoted _note_ ~~old~~ <http://a.b>\n```ts\ncode()\n```"
+    },
+    "payload": {
+      "title": "Agent finished",
+      "body": "Done Fixed the bug in parser quoted note old http://a.b code()",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "finished"
+      }
+    }
+  },
+  {
+    "name": "finished, long",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "finished",
+      "assistantMessage": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+    },
+    "payload": {
+      "title": "Agent finished",
+      "body": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word wo...",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "finished"
+      }
+    }
+  },
+  {
+    "name": "error",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "error",
+      "assistantMessage": "ignored"
+    },
+    "payload": {
+      "title": "Agent needs attention",
+      "body": "Encountered an error.",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "error"
+      }
+    }
+  },
+  {
+    "name": "permission, none",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "permission",
+      "permissionRequest": null
+    },
+    "payload": {
+      "title": "Agent needs permission",
+      "body": "Permission requested.",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "permission"
+      }
+    }
+  },
+  {
+    "name": "permission, title and description",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "permission",
+      "permissionRequest": {
+        "id": "p",
+        "provider": "claude",
+        "name": "Bash",
+        "kind": "tool",
+        "title": "Run ls",
+        "description": "List files"
+      }
+    },
+    "payload": {
+      "title": "Agent needs permission",
+      "body": "Run ls - List files",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "permission"
+      }
+    }
+  },
+  {
+    "name": "permission, input only",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "permission",
+      "permissionRequest": {
+        "id": "p",
+        "provider": "claude",
+        "name": "Bash",
+        "kind": "tool",
+        "input": {
+          "command": "ls -la"
+        }
+      }
+    },
+    "payload": {
+      "title": "Agent needs permission",
+      "body": "{\"command\":\"ls -la\"}",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "permission"
+      }
+    }
+  },
+  {
+    "name": "permission, name only",
+    "input": {
+      "serverId": "srv_1",
+      "workspaceId": "ws",
+      "agentId": "a",
+      "reason": "permission",
+      "permissionRequest": {
+        "id": "p",
+        "provider": "claude",
+        "name": " Edit ",
+        "kind": "tool"
+      }
+    },
+    "payload": {
+      "title": "Agent needs permission",
+      "body": "Edit",
+      "data": {
+        "serverId": "srv_1",
+        "workspaceId": "ws",
+        "agentId": "a",
+        "reason": "permission"
+      }
+    }
+  }
+]

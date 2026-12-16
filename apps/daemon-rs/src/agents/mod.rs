@@ -232,9 +232,22 @@ fn new_timeline() -> timeline::Timeline {
     }
 }
 
+/// An agent needing attention (`setAgentAttentionCallback`), for push and in-app notices.
+#[derive(Debug, Clone)]
+pub struct Attention {
+    pub agent_id: String,
+    pub provider: String,
+    pub workspace_id: Option<String>,
+    /// `finished`, `error` or `permission`.
+    pub reason: &'static str,
+    pub last_message: Option<String>,
+    pub permission: Option<Value>,
+}
+
 pub struct Hub {
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Event>>,
+    attention: broadcast::Sender<Attention>,
     home: PathBuf,
     agents_dir: PathBuf,
     providers: HashMap<String, Arc<dyn Provider>>,
@@ -298,6 +311,7 @@ impl Hub {
                 subagents: BTreeMap::new(),
             }),
             events,
+            attention: broadcast::channel(256).0,
             home: home.to_path_buf(),
             agents_dir: layout.agents_dir(),
             providers,
@@ -410,6 +424,22 @@ impl Hub {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Event>> {
         self.events.subscribe()
+    }
+
+    /// Agents that came to need attention (turn finished or failed, permission asked).
+    pub fn attention(&self) -> broadcast::Receiver<Attention> {
+        self.attention.subscribe()
+    }
+
+    fn raise_attention(&self, agent: &Agent, reason: &'static str, permission: Option<Value>) {
+        let _ = self.attention.send(Attention {
+            agent_id: agent.str("id").unwrap_or("").to_string(),
+            provider: agent.str("provider").unwrap_or("").to_string(),
+            workspace_id: agent.str("workspaceId").map(str::to_owned),
+            reason,
+            last_message: agent.last_message.clone(),
+            permission,
+        });
     }
 
     fn emit(&self, agent_id: &str, kind: EventKind, message: Value) {
@@ -1712,6 +1742,7 @@ impl Hub {
             request: request.clone(),
             reply,
         });
+        self.raise_attention(agent, "permission", Some(request.clone()));
         // wait_for_finish returns `permission` while a prompt is open.
         for waiter in agent.waiters.drain(..) {
             let _ = waiter.send(());
@@ -2468,6 +2499,11 @@ impl Hub {
         }
         if !queued {
             self.note_usage_limit(id, agent, kind, terminal.as_ref());
+            match kind {
+                "turn_failed" => self.raise_attention(agent, "error", None),
+                "turn_canceled" => {}
+                _ => self.raise_attention(agent, "finished", None),
+            }
         }
         let auto_archive = if queued {
             None

@@ -1,12 +1,17 @@
 //! Push notifications, ported from `packages/server/src/server/push/push-service.ts` and
 //! `agent-attention-policy.ts`, behind `FROGG_RS_NATIVE_PUSH=1`.
 //!
-//! The front sends Expo pushes: batching (100 per request), ticket handling and revocation of
-//! tokens Expo rejects. Node keeps the decision, since client presence lives in its sessions,
-//! and the token store (single writer); it queues each delivery at `/internal/front/push`,
-//! which this module long-polls. The attention policy is ported here for the native agent hub.
+//! The front owns push end to end: the token store (`store.rs`), client presence and the
+//! registration RPCs (`native.rs`), the attention policy (`policy.rs`), the notification text
+//! (`notification.rs`) and Expo delivery here (batches of 100, tickets, revocation). Attention
+//! comes from the native agent hub, or from Node's outbox at `/internal/front/push` while Node
+//! runs agents and terminals.
 
+pub mod native;
+mod notification;
 pub mod policy;
+mod store;
+mod time;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +34,7 @@ pub fn enabled() -> bool {
 }
 
 /// Test hook shared with push-service.ts: a local stand-in for Expo. Never set in production.
-fn expo_url() -> String {
+pub(super) fn expo_url() -> String {
     std::env::var("FROGG_EXPO_PUSH_URL")
         .ok()
         .filter(|u| !u.is_empty())
@@ -150,6 +155,7 @@ pub struct PushCtx {
     pub secret: String,
     pub upstream: UpstreamUrl,
     pub proxy: HttpProxy,
+    pub service: Arc<native::PushService>,
 }
 
 /// Drains Node's push outbox for as long as the process runs.
@@ -189,39 +195,10 @@ pub fn spawn(ctx: Arc<PushCtx>) {
                 // The worker restarted behind the same address.
                 after = 0;
             }
-            let expo = expo_url();
             for delivery in deliveries {
                 let seq = delivery.get("seq").and_then(Value::as_i64).unwrap_or(after);
                 after = after.max(seq);
-                let tokens: Vec<String> = delivery
-                    .get("tokens")
-                    .and_then(Value::as_array)
-                    .map(|t| {
-                        t.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let payload = delivery.get("payload").cloned().unwrap_or(Value::Null);
-                let ctx = ctx.clone();
-                let expo = expo.clone();
-                let url = url.clone();
-                tokio::spawn(async move {
-                    let revoked = send_push(&expo, &tokens, &payload).await;
-                    if !revoked.is_empty() {
-                        let header = (FRONT_SECRET_HEADER, ctx.secret.as_str());
-                        let _ = ctx
-                            .proxy
-                            .post_json(
-                                &url,
-                                "/internal/front/push-revoke",
-                                header,
-                                &json!({ "tokens": revoked }),
-                            )
-                            .await;
-                    }
-                });
+                ctx.service.node_delivery(&delivery);
             }
         }
     });

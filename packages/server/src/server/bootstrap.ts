@@ -956,7 +956,7 @@ export async function createFroggDaemon(
   });
   let relayRuntime: RelayRuntime | null = null;
   const nativeRelay = createNativeRelayDesire();
-  // FROGG_RS_NATIVE_PUSH: the front sends Expo pushes; Node queues them here.
+  // FROGG_RS_NATIVE_PUSH: the front owns tokens and decides; Node queues its attention here.
   const nativePush =
     process.env.FROGG_RS_NATIVE_PUSH === "1" && authConfig.frontSecret
       ? createNativePushOutbox()
@@ -1322,8 +1322,7 @@ export async function createFroggDaemon(
     });
   });
 
-  // Pushes for the front to deliver (FROGG_RS_NATIVE_PUSH), long-polled; and the tokens Expo
-  // rejected, which only Node's token store may drop.
+  // Pushes for the front to decide and deliver (FROGG_RS_NATIVE_PUSH), long-polled.
   app.get(`${FRONT_QUERY_PREFIX}push`, (req, res) => {
     if (!isFrontQuery(authConfig, req) || !nativePush) {
       res.status(404).end();
@@ -1334,17 +1333,6 @@ export async function createFroggDaemon(
       if (!res.headersSent) res.json({ deliveries });
       return undefined;
     });
-  });
-  app.post(`${FRONT_QUERY_PREFIX}push-revoke`, express.json({ limit: "1mb" }), (req, res) => {
-    if (!isFrontQuery(authConfig, req) || !nativePush) {
-      res.status(404).end();
-      return;
-    }
-    const tokens = (req.body as { tokens?: unknown })?.tokens;
-    for (const token of Array.isArray(tokens) ? tokens : []) {
-      if (typeof token === "string") wsServer?.revokePushToken(token);
-    }
-    res.json({ ok: true });
   });
 
   // Connector HTTP the relay tunnels over the control socket, when the front owns the relay
@@ -3013,7 +3001,7 @@ export async function createFroggDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
-                ...(nativePush ? { pushDeliver: nativePush.deliver } : {}),
+                ...(nativePush ? { nativePush } : {}),
               },
               workspaceAutoName,
               authConfig,
