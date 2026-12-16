@@ -274,3 +274,18 @@
 .sel-chip-btn:disabled {
   opacity: 0.5;
 }
+
+/* Menus are controls, not text: a long press on touch must not start a text
+   selection or the native callout. */
+.menu,
+.menu *,
+.pop,
+.pop *,
+.pn-branch-menu,
+.pn-branch-menu *,
+[role="menu"],
+[role="menu"] * {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
