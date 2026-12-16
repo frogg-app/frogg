@@ -208,6 +208,23 @@ function makeRepo(dir: string) {
   git("commit", "-m", "init");
 }
 
+/** Where the throwaway daemon keeps its state, for the CLI steps. */
+let cliEnv: { froggHome: string; userHome: string } | null = null;
+
+/** This checkout's CLI against the throwaway daemon, as the agent `asAgent` when given. */
+function cli(args: string[], asAgent?: string): string {
+  if (!cliEnv) throw new Error("daemon not started");
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: cliEnv.userHome };
+  for (const k of Object.keys(env)) if (k.startsWith("FROGG_")) delete env[k];
+  Object.assign(env, { FROGG_HOME: cliEnv.froggHome });
+  if (asAgent) env.FROGG_AGENT_ID = asAgent;
+  return execFileSync(
+    process.execPath,
+    ["--import", "tsx", "apps/cli/src/index.ts", ...args, "--host", `127.0.0.1:${daemonPort}`],
+    { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+}
+
 // -- the walk ─────────────────────────────────────────────────────────────────────────────────
 
 const problems: string[] = [];
@@ -432,6 +449,33 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     );
     await page.locator(".tl-relay .sender-chip").last().waitFor({ timeout: STEP_TIMEOUT });
   });
+  await step(page, "real agent message", async () => {
+    // A real delivery: `agent send` run as the "Google Suite" agent (its environment names it, as
+    // inside an agent) to "Docs pass". The daemon frames it as that agent's message.
+    const list = JSON.parse(cli(["agent", "ls", "--json"])) as Array<Record<string, unknown>>;
+    const idOf = (title: string) => {
+      const row = list.find((a) => JSON.stringify(a).includes(title));
+      const id = row && (row.id ?? row.agentId);
+      if (typeof id !== "string") throw new Error(`no agent ${title}: ${JSON.stringify(list)}`);
+      return id;
+    };
+    const sender = idOf("Google Suite");
+    const receiver = idOf("Docs pass");
+    cli(
+      [
+        "agent",
+        "send",
+        receiver,
+        "Calendar sync is done; please document the new settings.",
+        "--no-wait",
+      ],
+      sender,
+    );
+    await (await sessionRow(page, "Docs pass")).click();
+    await page.locator(".tl-peer .sender-chip").last().waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".tl-peer").last().scrollIntoViewIfNeeded();
+    await shot(page, "9-real-agent-message");
+  });
   await step(page, "project menu", async () => {
     await showColumn(page);
     const head = page.locator(".proj-head.linked").filter({ visible: true }).first();
@@ -478,6 +522,7 @@ try {
   if (shots) mkdirSync(shots, { recursive: true });
   // FROGG_HOME, and a HOME of its own whose only folder is the project the walk picks.
   const froggHome = path.join(scratch, "frogg");
+  cliEnv = { froggHome, userHome: path.join(scratch, "home") };
   const userHome = path.join(scratch, "home");
   const repo = path.join(userHome, REPO_NAME);
   mkdirSync(froggHome, { recursive: true });
