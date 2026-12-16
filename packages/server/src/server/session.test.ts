@@ -5773,6 +5773,19 @@ describe("message sender on behalf of (Discord bridge)", () => {
     await session.cleanup();
   });
 
+  test("a trusted bridge's relayed items ride on the sender", async () => {
+    const items = [
+      { kind: "reply", id: "2", threadId: "1", author: "alice", text: "hi", images: ["/a.png"] },
+      { kind: "answer", picked: "Yes", question: "Ship it?" },
+    ];
+    const { session, sender } = await sendAs(
+      { clientType: "cli", senderPrincipal: { id: "prn_local", label: null }, bridgeTrusted: true },
+      { ...alice, items },
+    );
+    expect(sender).toMatchObject({ principalId: "discord:111", relayItems: items });
+    await session.cleanup();
+  });
+
   test("an ordinary client cannot forge a Discord author", async () => {
     const { session, sender } = await sendAs(
       {

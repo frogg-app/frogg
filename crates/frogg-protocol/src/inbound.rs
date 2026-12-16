@@ -1814,12 +1814,41 @@ pub struct SendAgentMessageRequestOnBehalfOf {
     pub external_id: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<SendAgentMessageRequestOnBehalfOfItemsItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SendAgentMessageRequestOnBehalfOfSource {
     #[serde(rename = "discord")]
     Discord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendAgentMessageRequestOnBehalfOfItemsItem {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(rename = "threadId", skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(rename = "threadTitle", skip_serializing_if = "Option::is_none")]
+    pub thread_title: Option<String>,
+    #[serde(rename = "channelName", skip_serializing_if = "Option::is_none")]
+    pub channel_name: Option<String>,
+    #[serde(rename = "guildId", skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2814,12 +2843,41 @@ pub struct CreateAgentRequestOnBehalfOf {
     pub external_id: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<CreateAgentRequestOnBehalfOfItemsItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CreateAgentRequestOnBehalfOfSource {
     #[serde(rename = "discord")]
     Discord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateAgentRequestOnBehalfOfItemsItem {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(rename = "threadId", skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(rename = "threadTitle", skip_serializing_if = "Option::is_none")]
+    pub thread_title: Option<String>,
+    #[serde(rename = "channelName", skip_serializing_if = "Option::is_none")]
+    pub channel_name: Option<String>,
+    #[serde(rename = "guildId", skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -79,7 +79,7 @@ impl Ctx {
             self.take_over_status(status_id, &tid, &last_id).await?;
         }
         if let Some(a) = &ask {
-            self.record_ask(a, msg_id, &tid, &last_id)?;
+            self.record_ask(a, msg_id, &tid, &last_id, &o.body)?;
         }
         // The replying agent owns the thread unless dispatch already gave it to one.
         let me = self.me.clone();
@@ -217,7 +217,27 @@ impl Ctx {
         Ok(())
     }
 
-    fn record_ask(&self, a: &Ask, msg_id: &str, tid: &str, last_id: &str) -> Result<(), String> {
+    fn record_ask(
+        &self,
+        a: &Ask,
+        msg_id: &str,
+        tid: &str,
+        last_id: &str,
+        body: &str,
+    ) -> Result<(), String> {
+        // The question's headline, so clients can quote it beside the answer.
+        let question: String = body
+            .lines()
+            .map(|l| l.trim().trim_start_matches('#').trim())
+            .find(|l| !l.is_empty())
+            .unwrap_or_default()
+            .chars()
+            .take(500)
+            .collect();
+        let mut extra = crate::state::Obj::default();
+        if !question.is_empty() {
+            extra.insert("question".into(), serde_json::Value::String(question));
+        }
         let rec = AskRec {
             root_id: msg_id.to_owned(),
             thread_id: tid.to_owned(),
@@ -232,7 +252,7 @@ impl Ctx {
             buttons: Some(true),
             at: now_iso(),
             answered: None,
-            extra: Default::default(),
+            extra,
         };
         let l = last_id.to_owned();
         self.store.mutate(move |st| {

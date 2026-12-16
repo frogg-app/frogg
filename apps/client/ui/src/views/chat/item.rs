@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
 
+use super::discord::{DiscordBubbles, RelayItem};
 use super::mentions::{AgentText, SenderChip};
 use super::origin::{self, Align, OutgoingSend};
 use super::queued::QueuedRows;
@@ -303,6 +304,16 @@ pub fn TimelineItem(
                 };
                 e.with(|e| origin::legacy_user(&e.item, side))
             });
+            // Relayed from Discord with structured items: one Discord bubble per message, in
+            // place of the agent-facing prompt text.
+            let relayed = entry.with_untracked(|e| RelayItem::of(&e.item));
+            if !relayed.is_empty() {
+                let name = entry
+                    .with_untracked(|e| Sender::of(&e.item))
+                    .map(|s| s.person())
+                    .unwrap_or_default();
+                return view! { <DiscordBubbles items=relayed fallback_name=name /> }.into_any();
+            }
             // Another agent's message keeps its own left-hand bubble, never the sender layout.
             let peer = text.with_untracked(|t| origin::from_agent(t));
             match (ctx.filter(|_| !peer), uid) {

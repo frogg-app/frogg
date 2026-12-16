@@ -443,6 +443,21 @@ export interface MessageSender {
   platform?: string;
   /** Set when a trusted bridge relayed the prompt for someone outside Frogg ("discord"). */
   source?: string;
+  /** The relayed source messages, one per bubble (see MessageRelayItemSchema). */
+  relayItems?: Array<{
+    kind: string;
+    id?: string;
+    threadId?: string;
+    threadTitle?: string;
+    channelName?: string;
+    guildId?: string;
+    author?: string;
+    time?: string;
+    text?: string;
+    images?: string[];
+    picked?: string;
+    question?: string;
+  }>;
 }
 
 export type AgentTimelineItem =

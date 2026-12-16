@@ -974,6 +974,29 @@ const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
+// COMPAT(messageRelayItems): added with frogg-next. What a bridge relayed, one entry per source
+// message (a Discord post, reply, context message or ask answer), so clients can draw each as
+// its own bubble instead of the agent-facing prompt text. All fields optional and free strings
+// so a newer bridge never fails an older parse; clients without it show the text.
+export const MessageRelayItemSchema = z.object({
+  kind: z.string().max(32),
+  id: z.string().max(64).optional(),
+  threadId: z.string().max(64).optional(),
+  threadTitle: z.string().max(200).optional(),
+  channelName: z.string().max(100).optional(),
+  guildId: z.string().max(64).optional(),
+  author: z.string().max(80).optional(),
+  /** ISO timestamp of the source message. */
+  time: z.string().max(64).optional(),
+  text: z.string().max(8000).optional(),
+  /** Images saved on the daemon host (absolute paths). */
+  images: z.array(z.string().max(1024)).max(20).optional(),
+  /** For an answer: the picked option's label and the question it answered. */
+  picked: z.string().max(200).optional(),
+  question: z.string().max(500).optional(),
+});
+export type MessageRelayItem = z.infer<typeof MessageRelayItemSchema>;
+
 // COMPAT(messageSender): added in v1.6.14, remove gate after 2027-12-04.
 // Stamped by the daemon from the sending connection; absent on rows written
 // before it, by providers, or by a daemon without features.messageSender.
@@ -989,6 +1012,7 @@ export const MessageSenderSchema = z.object({
   // relayed the prompt for someone outside Frogg: where it came from ("discord").
   // A free string so a newer daemon's source never fails an older client's parse.
   source: z.string().optional(),
+  relayItems: z.array(MessageRelayItemSchema).max(50).optional(),
 });
 export type MessageSenderPayload = z.infer<typeof MessageSenderSchema>;
 
@@ -1828,6 +1852,8 @@ export const MessageOnBehalfOfSchema = z.object({
   /** The person's id on the source (a Discord user id); groups their messages. */
   externalId: z.string().min(1).max(64),
   displayName: z.string().min(1).max(80),
+  /** The relayed messages, structured; the bridge still sends the full prompt as `text`. */
+  items: z.array(MessageRelayItemSchema).max(50).optional(),
 });
 export type MessageOnBehalfOf = z.infer<typeof MessageOnBehalfOfSchema>;
 

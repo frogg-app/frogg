@@ -21,6 +21,8 @@ pub(crate) struct Job {
     pub heads: Vec<(String, String)>,
     pub body: String,
     pub images: Vec<Value>,
+    /// Structured copy of `body` for clients (`onBehalfOf.items`), one per message.
+    pub items: Vec<Value>,
 }
 
 /// Builds the jobs for one pass, and the context replies held for a later run (nothing to ride

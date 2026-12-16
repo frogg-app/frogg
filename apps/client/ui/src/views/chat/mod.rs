@@ -10,6 +10,7 @@ mod composer_fit;
 mod composer_size;
 mod devserver;
 mod dictation;
+mod discord;
 mod item;
 mod lightbox;
 pub mod mentions;

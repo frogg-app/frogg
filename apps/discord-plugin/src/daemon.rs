@@ -346,7 +346,13 @@ impl Daemon {
 
     /// `sendAgentMessage` with `activeTurnBehavior: "steer"`: into the running turn if the agent
     /// is working, a new turn if idle, and an archived agent is unarchived and resumed.
-    pub async fn steer(&self, agent_id: &str, text: &str, images: &[Value]) -> Result<(), String> {
+    pub async fn steer(
+        &self,
+        agent_id: &str,
+        text: &str,
+        images: &[Value],
+        on_behalf_of: Option<&Value>,
+    ) -> Result<(), String> {
         let mut fields = json!({
             "agentId": agent_id,
             "text": text,
@@ -355,6 +361,9 @@ impl Daemon {
         });
         if !images.is_empty() {
             fields["images"] = Value::Array(images.to_vec());
+        }
+        if let Some(o) = on_behalf_of {
+            fields["onBehalfOf"] = o.clone();
         }
         let p = self
             .rpc(

@@ -2488,6 +2488,7 @@ export class Session {
       clientKey: this.clientKey(),
       ...(this.clientType ? { clientType: this.clientType } : {}),
       source: onBehalfOf.source,
+      ...(onBehalfOf.items?.length ? { relayItems: onBehalfOf.items } : {}),
     };
   }
 

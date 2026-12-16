@@ -43,6 +43,58 @@ pub(crate) fn first_prompt(j: &Job) -> String {
     .join("\n")
 }
 
+const CHANNEL: &str = "frogg-app";
+
+/// `onBehalfOf` for a delivery: the first item's author speaks for it, `items` carries each.
+pub(crate) fn on_behalf_of(items: &[Value]) -> Option<Value> {
+    let first = items.first()?;
+    let name = first["author"].as_str().filter(|s| !s.is_empty())?;
+    let id = first["authorId"].as_str().unwrap_or(name);
+    let items: Vec<Value> = items
+        .iter()
+        .map(|i| {
+            let mut i = i.clone();
+            i.as_object_mut().map(|o| o.remove("authorId"));
+            i
+        })
+        .collect();
+    Some(json!({
+        "source": "discord",
+        "externalId": cut(id, 64),
+        "displayName": cut(name, 80),
+        "items": items,
+    }))
+}
+
+fn cut(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn item(kind: &str, thread: Option<String>, j: &Job, m: &Value, images: Vec<String>) -> Value {
+    let mut v = json!({
+        "kind": kind,
+        "id": id_of(m),
+        "channelName": CHANNEL,
+        "author": cut(discord::username(m), 80),
+        "authorId": discord::author_id(m),
+        "time": m["timestamp"].as_str().unwrap_or_default(),
+        "text": cut(&discord::text(m), 8000),
+    });
+    if let Some(t) = thread {
+        v["threadId"] = json!(t);
+    }
+    if let Some(t) = &j.title {
+        v["threadTitle"] = json!(cut(t, 200));
+    }
+    if let Some(g) = m["guild_id"].as_str() {
+        v["guildId"] = json!(g);
+    }
+    if !images.is_empty() {
+        v["images"] = json!(images);
+    }
+    v
+}
+
 fn hhmm(ts: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(ts)
         .map(|d| d.with_timezone(&chrono::Utc).format("%H:%M").to_string())
@@ -102,6 +154,62 @@ impl Ctx {
             hhmm(m["timestamp"].as_str().unwrap_or("")),
             t.replace('\n', "\n  ")
         )
+    }
+
+    /// One structured item per message in `j`, the same order as [`Self::render`], so a client
+    /// can draw each as a Discord bubble (`onBehalfOf.items`).
+    pub(crate) async fn items_of(&self, j: &Job) -> Vec<Value> {
+        let state = self.store.load().ok();
+        let thread = |root: &str| {
+            state
+                .as_ref()
+                .and_then(|s| s.thread_of(root))
+                .unwrap_or_else(|| root.to_owned())
+        };
+        let mut out = Vec::new();
+        let msgs = j
+            .posts
+            .iter()
+            .map(|m| ("post", Some(id_of(m).to_owned()), m))
+            .chain(j.context.iter().map(|m| ("context", None, m)))
+            .chain(j.replies.iter().map(|(r, m)| ("reply", Some(r.clone()), m)));
+        for (kind, root, m) in msgs {
+            let images: Vec<String> = self
+                .discord
+                .download(&self.store.dir, m)
+                .await
+                .iter()
+                .filter(|f| is_image(f))
+                .map(|f| f.display().to_string())
+                .collect();
+            out.push(item(kind, root.map(|r| thread(&r)), j, m, images));
+        }
+        for a in &j.answers {
+            let mut v = json!({
+                "kind": "answer",
+                "id": a.ask_id,
+                "threadId": thread(&a.root_id),
+                "channelName": CHANNEL,
+                "author": a.author,
+                "picked": a.label,
+            });
+            if let Some(t) = &j.title {
+                v["threadTitle"] = json!(t);
+            }
+            if let Some(q) = state.as_ref().and_then(|s| {
+                s.asks
+                    .as_ref()?
+                    .get(&a.ask_id)?
+                    .extra
+                    .get("question")?
+                    .as_str()
+                    .map(str::to_owned)
+            }) {
+                v["question"] = json!(q);
+            }
+            out.push(v);
+        }
+        out
     }
 
     pub(crate) async fn render(&self, j: &Job) -> String {

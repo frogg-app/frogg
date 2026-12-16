@@ -7573,6 +7573,71 @@
                                         },
                                         "source": {
                                           "type": "string"
+                                        },
+                                        "relayItems": {
+                                          "maxItems": 50,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "maxLength": 32
+                                              },
+                                              "id": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "threadId": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "threadTitle": {
+                                                "type": "string",
+                                                "maxLength": 200
+                                              },
+                                              "channelName": {
+                                                "type": "string",
+                                                "maxLength": 100
+                                              },
+                                              "guildId": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "author": {
+                                                "type": "string",
+                                                "maxLength": 80
+                                              },
+                                              "time": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "text": {
+                                                "type": "string",
+                                                "maxLength": 8000
+                                              },
+                                              "images": {
+                                                "maxItems": 20,
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "string",
+                                                  "maxLength": 1024
+                                                }
+                                              },
+                                              "picked": {
+                                                "type": "string",
+                                                "maxLength": 200
+                                              },
+                                              "question": {
+                                                "type": "string",
+                                                "maxLength": 500
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          }
                                         }
                                       },
                                       "required": [
@@ -15165,6 +15230,71 @@
                                         },
                                         "source": {
                                           "type": "string"
+                                        },
+                                        "relayItems": {
+                                          "maxItems": 50,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "maxLength": 32
+                                              },
+                                              "id": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "threadId": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "threadTitle": {
+                                                "type": "string",
+                                                "maxLength": 200
+                                              },
+                                              "channelName": {
+                                                "type": "string",
+                                                "maxLength": 100
+                                              },
+                                              "guildId": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "author": {
+                                                "type": "string",
+                                                "maxLength": 80
+                                              },
+                                              "time": {
+                                                "type": "string",
+                                                "maxLength": 64
+                                              },
+                                              "text": {
+                                                "type": "string",
+                                                "maxLength": 8000
+                                              },
+                                              "images": {
+                                                "maxItems": 20,
+                                                "type": "array",
+                                                "items": {
+                                                  "type": "string",
+                                                  "maxLength": 1024
+                                                }
+                                              },
+                                              "picked": {
+                                                "type": "string",
+                                                "maxLength": 200
+                                              },
+                                              "question": {
+                                                "type": "string",
+                                                "maxLength": 500
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          }
                                         }
                                       },
                                       "required": [
@@ -26370,6 +26500,71 @@
                                       },
                                       "source": {
                                         "type": "string"
+                                      },
+                                      "relayItems": {
+                                        "maxItems": 50,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "maxLength": 32
+                                            },
+                                            "id": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "threadId": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "threadTitle": {
+                                              "type": "string",
+                                              "maxLength": 200
+                                            },
+                                            "channelName": {
+                                              "type": "string",
+                                              "maxLength": 100
+                                            },
+                                            "guildId": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "author": {
+                                              "type": "string",
+                                              "maxLength": 80
+                                            },
+                                            "time": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "maxLength": 8000
+                                            },
+                                            "images": {
+                                              "maxItems": 20,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "maxLength": 1024
+                                              }
+                                            },
+                                            "picked": {
+                                              "type": "string",
+                                              "maxLength": 200
+                                            },
+                                            "question": {
+                                              "type": "string",
+                                              "maxLength": 500
+                                            }
+                                          },
+                                          "required": [
+                                            "kind"
+                                          ],
+                                          "additionalProperties": false
+                                        }
                                       }
                                     },
                                     "required": [
@@ -29105,6 +29300,71 @@
                                       },
                                       "source": {
                                         "type": "string"
+                                      },
+                                      "relayItems": {
+                                        "maxItems": 50,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "kind": {
+                                              "type": "string",
+                                              "maxLength": 32
+                                            },
+                                            "id": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "threadId": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "threadTitle": {
+                                              "type": "string",
+                                              "maxLength": 200
+                                            },
+                                            "channelName": {
+                                              "type": "string",
+                                              "maxLength": 100
+                                            },
+                                            "guildId": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "author": {
+                                              "type": "string",
+                                              "maxLength": 80
+                                            },
+                                            "time": {
+                                              "type": "string",
+                                              "maxLength": 64
+                                            },
+                                            "text": {
+                                              "type": "string",
+                                              "maxLength": 8000
+                                            },
+                                            "images": {
+                                              "maxItems": 20,
+                                              "type": "array",
+                                              "items": {
+                                                "type": "string",
+                                                "maxLength": 1024
+                                              }
+                                            },
+                                            "picked": {
+                                              "type": "string",
+                                              "maxLength": 200
+                                            },
+                                            "question": {
+                                              "type": "string",
+                                              "maxLength": 500
+                                            }
+                                          },
+                                          "required": [
+                                            "kind"
+                                          ],
+                                          "additionalProperties": false
+                                        }
                                       }
                                     },
                                     "required": [
@@ -31610,6 +31870,71 @@
                                     },
                                     "source": {
                                       "type": "string"
+                                    },
+                                    "relayItems": {
+                                      "maxItems": 50,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "maxLength": 32
+                                          },
+                                          "id": {
+                                            "type": "string",
+                                            "maxLength": 64
+                                          },
+                                          "threadId": {
+                                            "type": "string",
+                                            "maxLength": 64
+                                          },
+                                          "threadTitle": {
+                                            "type": "string",
+                                            "maxLength": 200
+                                          },
+                                          "channelName": {
+                                            "type": "string",
+                                            "maxLength": 100
+                                          },
+                                          "guildId": {
+                                            "type": "string",
+                                            "maxLength": 64
+                                          },
+                                          "author": {
+                                            "type": "string",
+                                            "maxLength": 80
+                                          },
+                                          "time": {
+                                            "type": "string",
+                                            "maxLength": 64
+                                          },
+                                          "text": {
+                                            "type": "string",
+                                            "maxLength": 8000
+                                          },
+                                          "images": {
+                                            "maxItems": 20,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "maxLength": 1024
+                                            }
+                                          },
+                                          "picked": {
+                                            "type": "string",
+                                            "maxLength": 200
+                                          },
+                                          "question": {
+                                            "type": "string",
+                                            "maxLength": 500
+                                          }
+                                        },
+                                        "required": [
+                                          "kind"
+                                        ],
+                                        "additionalProperties": false
+                                      }
                                     }
                                   },
                                   "required": [

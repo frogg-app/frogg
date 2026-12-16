@@ -115,7 +115,7 @@ impl Ctx {
                     s.entry(&id2).extra.insert(key, Value::String(now_iso()));
                 })?;
                 if let Some((owner, text)) = wake {
-                    match self.steer(owner, &text, &[]).await {
+                    match self.steer(owner, &text, &[], None).await {
                         Ok(()) => report.push(format!("woke {owner} ({id}): {act:?}")),
                         Err(e) => eprintln!("watchdog wake {owner}: {e}"),
                     }

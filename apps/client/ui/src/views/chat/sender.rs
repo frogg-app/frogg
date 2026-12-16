@@ -283,7 +283,7 @@ pub fn viewer_memo() -> Memo<Option<Viewer>> {
 }
 
 /// "Thu 4 Dec, 14:31:20" and "14:31" in the device's time zone.
-fn times(iso: &str) -> Option<(String, String)> {
+pub(super) fn times(iso: &str) -> Option<(String, String)> {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(iso));
     if d.get_time().is_nan() {
         return None;

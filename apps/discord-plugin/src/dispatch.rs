@@ -226,6 +226,7 @@ impl Ctx {
         for j in jobs.values_mut() {
             j.body = self.render(j).await;
             j.images = self.images_of(j).await;
+            j.items = self.items_of(j).await;
         }
         let owner_ids: Vec<String> = {
             let mut v: Vec<String> = jobs.values().filter_map(|j| j.owner.clone()).collect();
@@ -297,7 +298,9 @@ impl Ctx {
         let sent: HashMap<String, bool> = join_all(sends.iter().map(|(id, js)| async move {
             let bodies: Vec<String> = js.iter().map(|j| j.body.clone()).collect();
             let images: Vec<Value> = js.iter().flat_map(|j| j.images.clone()).collect();
-            let ok = match self.steer(id, &wake(&bodies), &images).await {
+            let items: Vec<Value> = js.iter().flat_map(|j| j.items.clone()).collect();
+            let obo = crate::prompt::on_behalf_of(&items);
+            let ok = match self.steer(id, &wake(&bodies), &images, obo.as_ref()).await {
                 Ok(()) => true,
                 Err(e) => {
                     eprintln!("steer {id}: {e}; spawning new agents");
@@ -356,7 +359,12 @@ impl Ctx {
                     }
                 };
                 let agent = self
-                    .spawn(&first_prompt(j), topic.as_deref(), &j.images)
+                    .spawn(
+                        &first_prompt(j),
+                        topic.as_deref(),
+                        &j.images,
+                        crate::prompt::on_behalf_of(&j.items),
+                    )
                     .await?;
                 let agent_id = agent["id"].as_str().unwrap_or_default().to_owned();
                 self.commit(j, &agent_id)?;

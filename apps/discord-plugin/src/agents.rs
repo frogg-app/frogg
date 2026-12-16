@@ -24,6 +24,7 @@ impl Ctx {
         prompt: &str,
         topic: Option<&str>,
         images: &[Value],
+        on_behalf_of: Option<Value>,
     ) -> Result<Value, String> {
         let d = self.daemon().await?;
         let mention = regex::Regex::new(r"<@!?\d+>").unwrap();
@@ -65,7 +66,9 @@ impl Ctx {
             env: None,
             workspace_id: workspace,
             caller_agent_id: None,
-            on_behalf_of: None,
+            on_behalf_of: on_behalf_of
+                .as_ref()
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
             worktree_name: None,
             initial_prompt: Some(prompt.to_owned()),
             client_message_id: None,
@@ -105,13 +108,14 @@ impl Ctx {
         agent_id: &str,
         text: &str,
         images: &[Value],
+        on_behalf_of: Option<&Value>,
     ) -> Result<(), String> {
         let d = self.daemon().await?;
-        match d.steer(agent_id, text, images).await {
+        match d.steer(agent_id, text, images, on_behalf_of).await {
             Ok(()) => Ok(()),
-            Err(e) if !images.is_empty() => {
-                eprintln!("steer {agent_id} with images: {e}; sending text only");
-                d.steer(agent_id, text, &[]).await
+            Err(e) if !images.is_empty() || on_behalf_of.is_some() => {
+                eprintln!("steer {agent_id} with images/metadata: {e}; sending text only");
+                d.steer(agent_id, text, &[], None).await
             }
             Err(e) => Err(e),
         }
