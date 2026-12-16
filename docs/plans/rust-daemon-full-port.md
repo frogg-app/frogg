@@ -153,6 +153,16 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   (`apps/daemon-rs/src/workspaces.rs`), run off the connection loop. Rust-side stash
   mutations do not yet nudge Node's checkout diff refresh; that waits for native diff
   subscriptions. Registry writes, worktrees and the other checkout RPCs remain in Node.
+- **Scripts status:** the script/service logic is ported but not wired
+  (`apps/daemon-rs/src/scripts/`): port allocator and plan registry, service hostnames and
+  route table, runtime store, health tracking and the managed helper process registry.
+  Node stays the single owner of script lifecycle, because scripts run in terminals clients
+  attach to by id (the terminal registry is still Node's), Node-only paths start them
+  (worktree bootstrap, agent MCP tools, branch-change re-routing) and Node's workspace
+  descriptors embed their state. The script RPCs move together with the terminal registry
+  and workspace descriptors. The TS runtime store is in-memory, so there is no file format
+  to share. The front already forwards `*.localhost` and public service hosts to Node with
+  `Host` intact, upgrades included. Managed helper processes belong to providers (phase 4).
 
 ### Phase 4: agent lifecycle and providers (XL)
 

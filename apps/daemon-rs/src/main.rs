@@ -1327,6 +1327,56 @@ mod tests {
             .status()
     }
 
+    /// A workspace service host reaches Node (which owns the route table) with its
+    /// Host intact, so Node's service proxy can route it to the dev server.
+    #[tokio::test]
+    async fn forwards_service_hosts_upstream_with_the_host_kept() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = upstream.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut conn, _) = upstream.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = conn.read(&mut buf).await.unwrap();
+            let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            let host = head
+                .lines()
+                .find_map(|l| l.strip_prefix("host: "))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let body = format!("upstream saw {host}");
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            conn.write_all(reply.as_bytes()).await.unwrap();
+        });
+
+        let mut state = Arc::try_unwrap(test_state(hostnames::Hostnames::default()))
+            .unwrap_or_else(|_| unreachable!());
+        state.upstream = watch::channel(Some(format!("ws://{addr}/ws"))).1;
+        let request = axum::http::Request::builder()
+            .uri("/some/app/path")
+            .header("host", "web--frogg.localhost:6767")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = build_router(Arc::new(state))
+            .into_make_service_with_connect_info::<SocketAddr>()
+            .oneshot(SocketAddr::from(([127, 0, 0, 1], 40000)))
+            .await
+            .unwrap()
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = http_body_util::BodyExt::collect(response.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        assert_eq!(&body[..], b"upstream saw web--frogg.localhost:6767");
+    }
+
     /// The rebinding case: an attacker's page resolves evil.com to 127.0.0.1,
     /// so it reaches the daemon, but the browser still sends `Host: evil.com`.
     #[tokio::test]
