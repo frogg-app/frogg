@@ -1,0 +1,48 @@
+//! Phase 6 host services: opt-in usage statistics (`usage_stats.rs`) and the machine's
+//! Tailscale node (`tailscale.rs`). `FROGG_RS_NATIVE_HOST` moves the usage reporter here; Node
+//! still builds `server_info`, so the Tailscale monitor is ready for when that moves.
+
+#![allow(dead_code)]
+
+pub mod tailscale;
+pub mod usage_stats;
+
+pub fn enabled() -> bool {
+    matches!(
+        std::env::var("FROGG_RS_NATIVE_HOST").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
+/// POSTs JSON over HTTP(S) with a timeout; returns the status.
+pub async fn post_json(
+    url: &str,
+    body: &serde_json::Value,
+    timeout: std::time::Duration,
+) -> Result<u16, String> {
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Bytes;
+    use hyper_util::client::legacy::Client;
+    use hyper_util::rt::TokioExecutor;
+    let uri: hyper::Uri = url.parse().map_err(|_| format!("Invalid URL: {url}"))?;
+    let tls = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+        .map_err(|e| e.to_string())?
+        .https_or_http()
+        .enable_http1()
+        .build();
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build(tls);
+    let req = hyper::Request::post(uri)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body.to_string())))
+        .map_err(|e| e.to_string())?;
+    let work = async {
+        let res = client.request(req).await.map_err(|e| e.to_string())?;
+        let status = res.status().as_u16();
+        let _ = res.into_body().collect().await;
+        Ok(status)
+    };
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| "timeout".to_string())?
+}

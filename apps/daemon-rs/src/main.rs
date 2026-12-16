@@ -23,6 +23,7 @@ mod device_access;
 mod downloads;
 mod generated_tests;
 mod hostnames;
+mod hostsvc;
 mod http_native;
 mod http_proxy;
 mod http_routes;
@@ -278,6 +279,17 @@ async fn main() -> anyhow::Result<()> {
                 service: service.clone(),
             }));
         }
+    }
+
+    // Native host services (FROGG_RS_NATIVE_HOST): opt-in usage statistics.
+    if let Some(home) = home.as_deref().filter(|_| hostsvc::enabled()) {
+        Arc::new(hostsvc::usage_stats::Reporter::new(
+            home,
+            env!("CARGO_PKG_VERSION"),
+            &format!("{}-daemon", branding::ID),
+            branding::COLLECTOR_URL,
+        ))
+        .spawn();
     }
 
     // Native plugins (FROGG_RS_NATIVE_PLUGINS): installed plugins activate at boot.

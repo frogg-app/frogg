@@ -145,6 +145,9 @@ export async function generateConfig(build: BrandBuild): Promise<void> {
     RELEASES_API: brand.distribution.releasesApi ?? "",
     RELEASE_BASE: brand.distribution.releaseBase ?? "",
     UPDATE_MODE: brand.distribution.updateMode,
+    // Usage statistics (usage-stats/reporter.ts) and the built-in skills' docs links.
+    COLLECTOR_URL: brand.services.collectorUrl ?? "",
+    DOCS_URL: brand.links.docs ?? brand.links.website ?? "",
   };
   const rust = Object.entries(constants)
     .map(([name, value]) => `pub const ${name}: ${rustType(value)} = ${JSON.stringify(value)};`)

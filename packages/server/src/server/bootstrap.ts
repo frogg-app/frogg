@@ -2059,13 +2059,14 @@ export async function createFroggDaemon(
       Object.values(daemonConfigStore.get().providers).filter((p) => p.enabled !== false).length,
     logger,
   });
-  usageStats.start();
+  // FROGG_RS_NATIVE_HOST: the Rust front sends usage statistics (hostsvc/usage_stats.rs).
+  if (process.env.FROGG_RS_NATIVE_HOST !== "1") usageStats.start();
 
   // A changed node (a re-login, a new key expiry) reaches connected apps through server_info.
   const tailscaleMonitor = createTailscaleMonitor();
   tailscaleMonitor.start(() => wsServer?.broadcastServerInfoChanged());
   daemonConfigStore.onFieldChange("usageStats", (value) => {
-    usageStats.setEnabled(value === true);
+    if (process.env.FROGG_RS_NATIVE_HOST !== "1") usageStats.setEnabled(value === true);
   });
 
   // Assigned once the speech service exists, further down.
