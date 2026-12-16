@@ -106,6 +106,14 @@ pub fn load_or_create_key_pair(home: &Path) -> Option<KeyPair> {
         "secretKeyB64": crypto::export_key(&pair.secret_key),
     });
     let text = crate::store::atomic::to_json_pretty(&body) + "\n";
+    let _ = std::fs::create_dir_all(home);
+    // Write a private temp file, then hard-link it into place: the link is atomic and fails
+    // if Node (or another front) created the keypair first, so nobody ever reads a partial
+    // file or overwrites the other's key.
+    let tmp = home.join(format!(
+        ".daemon-keypair.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -113,14 +121,15 @@ pub fn load_or_create_key_pair(home: &Path) -> Option<KeyPair> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let _ = std::fs::create_dir_all(home);
-    match options.open(&path) {
-        Ok(mut file) => {
-            use std::io::Write;
-            if file.write_all(text.as_bytes()).is_err() {
-                let _ = std::fs::remove_file(&path);
-                return None;
-            }
+    let written = options.open(&tmp).and_then(|mut file| {
+        use std::io::Write;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    let linked = written.and_then(|()| std::fs::hard_link(&tmp, &path));
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => {
             tracing::info!("Saved daemon keypair");
             Some(pair)
         }
