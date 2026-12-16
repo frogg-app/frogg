@@ -32,6 +32,7 @@ mod mcp;
 mod netclass;
 mod pairing_qr;
 mod pidlock;
+mod plugins;
 mod proxy;
 mod pty;
 mod push;
@@ -103,6 +104,8 @@ struct AppState {
     agents: Option<Arc<agents::Hub>>,
     /// Native push (`push/`), set when `FROGG_RS_NATIVE_PUSH` is on.
     push: Option<Arc<push::native::PushService>>,
+    /// The JS plugin host (`plugins/host.rs`), set when `FROGG_RS_NATIVE_PLUGINS` is on.
+    plugins: Option<Arc<plugins::host::PluginHost>>,
 }
 
 impl AppState {
@@ -145,6 +148,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(args) = cli.supervise.as_ref() {
         agents::sidecar::set_supervised(args.node.clone(), &args.worker);
         voice::sidecar::set_supervised(args.node.clone(), &args.worker);
+        plugins::host::set_supervised(args.node.clone(), &args.worker);
     }
     let supervised = match cli.supervise {
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
@@ -208,6 +212,12 @@ async fn main() -> anyhow::Result<()> {
             .as_deref()
             .filter(|_| push::enabled())
             .map(|home| push::native::PushService::new(home, persisted.server_id.clone())),
+        plugins: home
+            .as_deref()
+            .filter(|_| plugins::enabled())
+            .and_then(|home| {
+                plugins::host::launch().map(|l| plugins::host::PluginHost::new(l, home))
+            }),
         channel_secret: channel.as_ref().map(|(secret, _)| secret.clone()),
         live: channel.as_ref().map(|(secret, upstream)| {
             Arc::new(live::LiveCtx {
@@ -268,6 +278,11 @@ async fn main() -> anyhow::Result<()> {
                 service: service.clone(),
             }));
         }
+    }
+
+    // Native plugins (FROGG_RS_NATIVE_PLUGINS): installed plugins activate at boot.
+    if let Some(host) = state.plugins.as_ref() {
+        host.start();
     }
 
     let app = build_router(state.clone());
@@ -352,6 +367,7 @@ async fn main() -> anyhow::Result<()> {
             None => 0,
         }
     };
+    let plugin_host = state.plugins.clone();
     let (code_tx, code_rx) = oneshot::channel::<i32>();
     axum::serve(
         listener,
@@ -361,6 +377,10 @@ async fn main() -> anyhow::Result<()> {
     .tcp_nodelay(true)
     .with_graceful_shutdown(async move {
         let code = shutdown.await;
+        // Plugins deactivate (their own cleanup hooks) before the front leaves.
+        if let Some(host) = plugin_host {
+            host.stop().await;
+        }
         let _ = code_tx.send(code);
         // Open client sockets would hold a graceful shutdown open; their upstream is gone,
         // so they get a moment to see the close and then the process leaves.
@@ -1339,7 +1359,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         || state.files.is_some()
         || state.live.is_some()
         || state.agents.is_some()
-        || state.push.is_some())
+        || state.push.is_some()
+        || state.plugins.is_some())
         && client.role.is_some())
     .then_some(native_tx);
     let workspace_tx = native_tx.as_ref().filter(|_| state.native_workspaces);
@@ -1378,6 +1399,26 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         }
         _ => None,
     };
+    // Native plugins: the host's events reach every connection, like Node's broadcast.
+    if let (Some(host), Some(tx)) = (state.plugins.as_ref(), native_tx.as_ref()) {
+        let mut events = host.subscribe();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(message) => {
+                        let frame = json!({ "type": "session", "message": message }).to_string();
+                        if tx.send(NativeOut::Client(frame)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let plugins_native = native_tx.as_ref().zip(state.plugins.as_ref());
     let files_native = native_tx.as_ref().zip(state.files.as_ref());
     // This connection's id on the session channel (`FRONT_CONN_HEADER`).
     let conn_id = uuid::Uuid::new_v4().to_string();
@@ -1582,7 +1623,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                             }
                             continue;
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         keep
                     }
@@ -1661,6 +1702,7 @@ async fn handle_text(
         &agents::ConnRef,
     )>,
     dictation: Option<&mut voice::conn::ConnVoice>,
+    plugins_native: Option<(&mpsc::Sender<NativeOut>, &Arc<plugins::host::PluginHost>)>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -1719,6 +1761,32 @@ async fn handle_text(
                 }
                 if let Some(reply) = spawn_native_download_token(raw.get(), tx, ctx, role) {
                     return reply;
+                }
+            }
+            // Native plugins: every plugins.* request goes to the plugin host, off this loop
+            // (installs download and unpack).
+            if let (Some((tx, host)), Some(raw)) = (plugins_native, peeked.message) {
+                if raw.get().contains("\"plugins.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        let kind = message.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if plugins::host::claims(kind) {
+                            let (tx, host) = (tx.clone(), host.clone());
+                            let client_id = session
+                                .client()
+                                .map(|c| c.client_id.clone())
+                                .unwrap_or_default();
+                            tokio::spawn(async move {
+                                for reply in host.session(&client_id, &message).await {
+                                    let frame = json!({ "type": "session", "message": reply });
+                                    if tx.send(NativeOut::Client(frame.to_string())).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            });
+                            return true;
+                        }
+                    }
                 }
             }
             // With native agents on, Rust is the only owner: claimed agent RPCs never reach Node.
@@ -2107,6 +2175,7 @@ mod tests {
             validate_protocol: false,
             agents: None,
             push: None,
+            plugins: None,
         })
     }
 

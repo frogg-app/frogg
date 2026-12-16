@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * Conformance hook for the Rust front (`apps/daemon-rs`, docs/plans/rust-rebuild.md): with
@@ -32,12 +33,20 @@ function passthroughEnv(): Record<string, string> {
       key === "FROGG_RS_FAKE_PROVIDERS" ||
       key === "FROGG_RS_SPEECH_SIDECAR" ||
       key === "FROGG_RS_NODE" ||
+      key === "FROGG_RS_PLUGIN_HOST" ||
+      key === "FROGG_RS_PLUGIN_HOST_NODE" ||
       key === "FROGG_EXPO_PUSH_URL"
     ) {
       out[key] = value;
     }
   }
   if (process.env[RUST_FRONT_PROTOCOL_LOG_ENV]) out.FROGG_RS_VALIDATE_PROTOCOL = "1";
+  // Native plugins: run the plugin host from source through tsx unless the caller picked one.
+  if (out.FROGG_RS_NATIVE_PLUGINS === "1" && !out.FROGG_RS_PLUGIN_HOST) {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    out.FROGG_RS_PLUGIN_HOST = path.resolve(here, "../plugins/plugin-host.ts");
+    out.FROGG_RS_PLUGIN_HOST_NODE = path.resolve(here, "../../../../../node_modules/.bin/tsx");
+  }
   return out;
 }
 

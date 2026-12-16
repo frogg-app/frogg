@@ -101,7 +101,16 @@ export const CONFORMANCE_SUITES = [
 ];
 
 /** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */
-export const NATIVE_FLAGS = ["terminals", "workspaces", "agents", "relay", "mcp", "push", "voice"];
+export const NATIVE_FLAGS = [
+  "terminals",
+  "workspaces",
+  "agents",
+  "relay",
+  "mcp",
+  "push",
+  "voice",
+  "plugins",
+];
 
 /**
  * Extra wire suites for a native flag. Every mode in the run gets them so `node` stays the
@@ -130,6 +139,8 @@ export const FLAG_SUITES = {
   // behaviour); agent-mcp-endpoint goes over the wire through the front.
   // A local stand-in for Expo (FROGG_EXPO_PUSH_URL); the policy vectors are a unit test.
   push: ["src/server/daemon-e2e/push-delivery.e2e.test.ts"],
+  // A dev-linked local plugin; the front runs it in its JS plugin host (plugin-host.ts).
+  plugins: ["src/server/daemon-e2e/plugins-wire.e2e.test.ts"],
   mcp: [
     "src/server/daemon-e2e/agent-mcp-endpoint.e2e.test.ts",
     "src/server/agent/agent-mcp.e2e.test.ts",

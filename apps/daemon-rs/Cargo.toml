@@ -66,6 +66,9 @@ xsalsa20poly1305 = { version = "0.9", default-features = false, features = ["all
 salsa20 = { version = "0.10", default-features = false }
 getrandom = "0.2"
 base64 = "0.22"
+# Plugin repo index signatures and tarballs (plugins/).
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }

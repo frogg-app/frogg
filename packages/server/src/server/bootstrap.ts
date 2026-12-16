@@ -3126,9 +3126,7 @@ export async function createFroggDaemon(
             wsServer.setDeviceRoleStore(deviceRoleStoreFrom(claimStore));
             wsServer.setPluginService(pluginService);
             wsServer.beginAcceptingConnections();
-            void pluginService
-              .start()
-              .catch((err) => logger.error({ err }, "Plugin system failed to start"));
+            startPluginsUnlessNative(pluginService, logger);
             {
               const server = wsServer;
               updateService.setBroadcaster((msg) => server.broadcast(wrapSessionMessage(msg)));
@@ -3367,4 +3365,13 @@ async function closeAllAgents(logger: Logger, agentManager: AgentManager): Promi
       }
     }),
   );
+}
+
+/**
+ * FROGG_RS_NATIVE_PLUGINS: the Rust front runs plugins in its own host process
+ * (plugins/plugin-host.ts), so this service stays unstarted and nothing loads twice.
+ */
+function startPluginsUnlessNative(service: PluginService, logger: Logger): void {
+  if (process.env.FROGG_RS_NATIVE_PLUGINS === "1") return;
+  void service.start().catch((err) => logger.error({ err }, "Plugin system failed to start"));
 }
