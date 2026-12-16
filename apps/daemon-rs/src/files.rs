@@ -24,7 +24,7 @@ use crate::store::Layout;
 
 const ACCESS_OUTSIDE_WORKSPACE: &str = "Access outside of workspace is not allowed";
 const DAEMON_HOME_DENIED: &str = "Access to the daemon home is not allowed";
-const VIEWER_OUTSIDE_WORKSPACE: &str =
+pub(crate) const VIEWER_OUTSIDE_WORKSPACE: &str =
     "Viewers can only access files inside a registered workspace";
 const PROBE_ENTRY_LIMIT: usize = 200;
 const PROBE_GIT_STATUS_LIMIT: usize = 24;
@@ -96,7 +96,7 @@ pub fn claims(message: &Value) -> bool {
 // Errors, worded as Node words them.
 
 #[derive(Debug)]
-enum FsError {
+pub(crate) enum FsError {
     /// An errno error: `CODE: description, syscall 'path'`.
     Io {
         code: &'static str,
@@ -115,7 +115,7 @@ impl FsError {
             FsError::Message(_) => None,
         }
     }
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             FsError::Io { message, .. } => message.clone(),
             FsError::Message(m) => m.clone(),
@@ -154,7 +154,7 @@ fn io_err(error: std::io::Error, syscall: &str, path: &Path) -> FsError {
 // Node `path` semantics (POSIX).
 
 /// `path.resolve(p)`: absolute against the process cwd, lexically normalised.
-fn resolve(p: &str) -> PathBuf {
+pub(crate) fn resolve(p: &str) -> PathBuf {
     let joined = if Path::new(p).is_absolute() {
         PathBuf::from(p)
     } else {
@@ -183,7 +183,7 @@ fn has_home_prefix(value: &str) -> bool {
     value == "~" || value.starts_with("~/")
 }
 
-fn expand_tilde(value: &str) -> String {
+pub(crate) fn expand_tilde(value: &str) -> String {
     if has_home_prefix(value) {
         format!("{}{}", user_home(), &value[1..])
     } else {
@@ -214,7 +214,7 @@ fn resolve_from_base(base: &Path, requested: &str) -> PathBuf {
 }
 
 /// `path.relative(from, to)` for already-resolved absolute paths.
-fn relative(from: &Path, to: &Path) -> String {
+pub(crate) fn relative(from: &Path, to: &Path) -> String {
     let from: Vec<_> = from.components().collect();
     let to: Vec<_> = to.components().collect();
     let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
@@ -320,7 +320,7 @@ impl FilesCtx {
         Ok(canonical.parent() == Some(root.as_path()) && is_prompt_image_name(&name))
     }
 
-    fn assert_accessible(&self, cwd: &str, relative_path: &str) -> Result<(), FsError> {
+    pub(crate) fn assert_accessible(&self, cwd: &str, relative_path: &str) -> Result<(), FsError> {
         if self.is_protected(&resolve_from_base(&expand_user_path(cwd), relative_path))? {
             return Err(FsError::msg(DAEMON_HOME_DENIED));
         }
@@ -336,7 +336,7 @@ impl FilesCtx {
             .collect()
     }
 
-    fn assert_inside_workspace(&self, cwd: &str) -> Result<(), FsError> {
+    pub(crate) fn assert_inside_workspace(&self, cwd: &str) -> Result<(), FsError> {
         let canonical_cwd = canonicalize(&expand_user_path(cwd))?;
         for root in self.workspace_roots() {
             if root.trim().is_empty() {
@@ -526,7 +526,7 @@ fn open_for_read(path: &Path) -> Result<std::fs::File, FsError> {
 /// `localeCompare` under the "en" collator, close enough for file names:
 /// punctuation, then digits, then letters case-insensitively; lower case first
 /// on a tie, then code points.
-fn locale_compare(a: &str, b: &str) -> Ordering {
+pub(crate) fn locale_compare(a: &str, b: &str) -> Ordering {
     const PUNCT: &str = "\t\n\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
     let primary = |c: char| -> (u8, u32) {
         if let Some(i) = PUNCT.find(c) {

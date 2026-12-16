@@ -33,6 +33,7 @@ mod sdnotify;
 mod search;
 mod session;
 mod store;
+mod suggestions;
 mod supervisor;
 mod terminals;
 mod web_ui;
@@ -998,6 +999,9 @@ async fn handle_text(
                 if let Some(reply) = spawn_native_files(raw.get(), tx, ctx, role) {
                     return reply;
                 }
+                if let Some(reply) = spawn_native_suggestions(raw.get(), tx, ctx, role) {
+                    return reply;
+                }
             }
             // Only parsed further when a native handler might claim it.
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
@@ -1062,6 +1066,30 @@ fn spawn_native_files(
     tokio::spawn(async move {
         let reply = files::handle(&message, role, &ctx).await;
         let _ = native.send(NativeOut::Client(reply.to_string())).await;
+    });
+    Some(true)
+}
+
+/// Claims a `directory_suggestions_request` for the native store. The tree walk
+/// is blocking filesystem work, so it runs on the blocking pool.
+fn spawn_native_suggestions(
+    raw: &str,
+    native: &mpsc::Sender<NativeOut>,
+    ctx: &Arc<files::FilesCtx>,
+    role: Option<auth::Role>,
+) -> Option<bool> {
+    let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if !suggestions::claims(&message) {
+        return None;
+    }
+    let (native, ctx) = (native.clone(), ctx.clone());
+    let role = role.unwrap_or(auth::Role::Viewer);
+    tokio::spawn(async move {
+        let reply =
+            tokio::task::spawn_blocking(move || suggestions::handle(&message, role, &ctx)).await;
+        if let Ok(reply) = reply {
+            let _ = native.send(NativeOut::Client(reply.to_string())).await;
+        }
     });
     Some(true)
 }

@@ -1,0 +1,119 @@
+{
+  "git": true,
+  "tree": [
+    { "path": ".gitignore", "kind": "file", "content": "generated/\n*.log\n" },
+    { "path": "README.md", "kind": "file" },
+    { "path": "Zebra.txt", "kind": "file" },
+    { "path": "arlig.txt", "kind": "file" },
+    { "path": "app.log", "kind": "file" },
+    { "path": "src/index.ts", "kind": "file" },
+    { "path": "src/components/Button.tsx", "kind": "file" },
+    { "path": "src/components/button-group/index.ts", "kind": "file" },
+    { "path": "src/utils/path-utils.ts", "kind": "file" },
+    { "path": "src/utils/deep/nested/more/leaf.ts", "kind": "file" },
+    { "path": "packages/server/src/server/session.ts", "kind": "file" },
+    { "path": "packages/server/src/server/agent/agent-manager.ts", "kind": "file" },
+    { "path": "packages/client/src/index.ts", "kind": "file" },
+    { "path": "docs/getting-started.md", "kind": "file" },
+    { "path": "docs/plans/rust-port.md", "kind": "file" },
+    { "path": "node_modules/pkg/index.js", "kind": "file" },
+    { "path": "dist/bundle.js", "kind": "file" },
+    { "path": "generated/out.ts", "kind": "file" },
+    { "path": ".github/workflows/ci.yml", "kind": "file" },
+    { "path": ".claude/agents/dev.md", "kind": "file" },
+    { "path": ".secret/key.txt", "kind": "file" },
+    { "path": ".env", "kind": "file" },
+    { "path": "link-to-src", "kind": "symlink", "target": "src" },
+    { "path": "dangling", "kind": "symlink", "target": "missing" },
+    { "path": "escape", "kind": "symlink", "target": "/tmp" }
+  ],
+  "workspace": {
+    "pathFormat": "relative",
+    "pathQueryPolicy": "slashes",
+    "blankQueryBehavior": "children",
+    "rootAliases": [],
+    "traversableHiddenDirectoryNames": [
+      ".agents",
+      ".claude",
+      ".codex",
+      ".github",
+      ".opencode",
+      ".frogg",
+      ".vscode"
+    ],
+    "respectGitIgnore": true
+  },
+  "home": {
+    "pathFormat": "absolute",
+    "pathQueryPolicy": "rooted",
+    "blankQueryBehavior": "none",
+    "rootAliases": ["~"],
+    "traversableHiddenDirectoryNames": [],
+    "confidentResultScanThreshold": 5000,
+    "respectGitIgnore": false
+  },
+  "cases": [
+    { "profile": "workspace", "query": "" },
+    { "profile": "workspace", "query": "", "includeFiles": true },
+    { "profile": "workspace", "query": "src", "includeFiles": true },
+    { "profile": "workspace", "query": "button", "includeFiles": true },
+    {
+      "profile": "workspace",
+      "query": "button",
+      "includeFiles": true,
+      "includeDirectories": false
+    },
+    { "profile": "workspace", "query": "idx", "includeFiles": true },
+    { "profile": "workspace", "query": "src/", "includeFiles": true },
+    { "profile": "workspace", "query": "src/comp", "includeFiles": true },
+    { "profile": "workspace", "query": "./docs", "includeFiles": true },
+    { "profile": "workspace", "query": "agent manager", "includeFiles": true },
+    { "profile": "workspace", "query": "sessin", "includeFiles": true },
+    {
+      "profile": "workspace",
+      "query": "server/session.ts",
+      "includeFiles": true,
+      "matchMode": "suffix"
+    },
+    { "profile": "workspace", "query": "index.ts", "includeFiles": true, "matchMode": "suffix" },
+    {
+      "profile": "workspace",
+      "query": "generated/out.ts",
+      "includeFiles": true,
+      "matchMode": "suffix"
+    },
+    { "profile": "workspace", "query": "out", "includeFiles": true },
+    { "profile": "workspace", "query": "ci.yml", "includeFiles": true },
+    { "profile": "workspace", "query": "dev", "includeFiles": true },
+    {
+      "profile": "workspace",
+      "query": ".secret/key.txt",
+      "includeFiles": true,
+      "matchMode": "suffix"
+    },
+    { "profile": "workspace", "query": "secret", "includeHiddenDirectories": true },
+    { "profile": "workspace", "query": "txt", "includeFiles": true },
+    { "profile": "workspace", "query": "leaf", "includeFiles": true },
+    { "profile": "workspace", "query": "e", "includeFiles": true, "limit": 5 },
+    { "profile": "workspace", "query": "pkg", "includeFiles": true },
+    { "profile": "workspace", "query": "src", "includeFiles": true, "limit": 1 },
+    { "profile": "workspace", "query": "../", "includeFiles": true },
+    { "profile": "workspace", "query": "link", "includeFiles": true },
+    {
+      "profile": "workspace",
+      "query": "readme",
+      "includeFiles": false,
+      "includeDirectories": false
+    },
+    { "profile": "home", "query": "" },
+    { "profile": "home", "query": "~" },
+    { "profile": "home", "query": "~/" },
+    { "profile": "home", "query": "~/src" },
+    { "profile": "home", "query": "~/src/" },
+    { "profile": "home", "query": "comp" },
+    { "profile": "home", "query": "<root>/docs/" },
+    { "profile": "home", "query": "<root>/doc" },
+    { "profile": "home", "query": "/elsewhere/x" },
+    { "profile": "home", "query": "plans" }
+  ]
+}

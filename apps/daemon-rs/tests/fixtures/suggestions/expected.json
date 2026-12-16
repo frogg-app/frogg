@@ -1,0 +1,728 @@
+[
+  [
+    {
+      "path": "docs",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages",
+      "kind": "directory"
+    },
+    {
+      "path": "src",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "docs",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages",
+      "kind": "directory"
+    },
+    {
+      "path": "src",
+      "kind": "directory"
+    },
+    {
+      "path": "arlig.txt",
+      "kind": "file"
+    },
+    {
+      "path": "README.md",
+      "kind": "file"
+    },
+    {
+      "path": "Zebra.txt",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/client/src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src/server",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/client/src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server/agent",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src/server/session.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server/agent/agent-manager.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/Button.tsx",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/path-utils.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more/leaf.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/Button.tsx",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "link-to-src/components/Button.tsx",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "link-to-src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/client/src/index.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "src",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/Button.tsx",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/path-utils.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more/leaf.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/client/src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server/agent",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src/server/session.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server/agent/agent-manager.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/client/src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "link-to-src/components",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/Button.tsx",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "docs",
+      "kind": "directory"
+    },
+    {
+      "path": "docs/plans",
+      "kind": "directory"
+    },
+    {
+      "path": "docs/getting-started.md",
+      "kind": "file"
+    },
+    {
+      "path": "docs/plans/rust-port.md",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "packages/server/src/server/agent/agent-manager.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "packages/server/src/server/session.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "packages/server/src/server/session.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "link-to-src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/client/src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "generated/out.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "docs/plans/rust-port.md",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/path-utils.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more/leaf.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/Button.tsx",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": ".github/workflows/ci.yml",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": ".claude/agents/dev.md",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": ".secret/key.txt",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": ".secret",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src/server/agent",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "arlig.txt",
+      "kind": "file"
+    },
+    {
+      "path": "Zebra.txt",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/client/src/index.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "link-to-src/utils/deep/nested/more/leaf.ts",
+      "kind": "file"
+    }
+  ],
+  [
+    {
+      "path": "README.md",
+      "kind": "file"
+    },
+    {
+      "path": "Zebra.txt",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server",
+      "kind": "directory"
+    },
+    {
+      "path": ".claude/agents/dev.md",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "packages/client",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/client/src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src/server",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/client/src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server/agent",
+      "kind": "directory"
+    },
+    {
+      "path": "packages/server/src/server/session.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages/server/src/server/agent/agent-manager.ts",
+      "kind": "file"
+    },
+    {
+      "path": "packages",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "src",
+      "kind": "directory"
+    }
+  ],
+  [],
+  [
+    {
+      "path": "link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/Button.tsx",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/path-utils.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/components/button-group/index.ts",
+      "kind": "file"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more",
+      "kind": "directory"
+    },
+    {
+      "path": "link-to-src/utils/deep/nested/more/leaf.ts",
+      "kind": "file"
+    }
+  ],
+  [],
+  [],
+  [
+    {
+      "path": "<root>/docs",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/generated",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/src",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "<root>/docs",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/generated",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/src",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "<root>/src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/components",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils/deep",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils/deep/nested",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils/deep/nested/more",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/client/src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/server/src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/server/src/server",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/server/src/server/agent",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "<root>/src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/components",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/components/button-group",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils/deep",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils/deep/nested",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/utils/deep/nested/more",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/server/src/server",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/server/src/server/agent",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/client/src",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/packages/server/src",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "<root>/link-to-src/components",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/link-to-src/components/button-group",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "<root>/docs",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/docs/plans",
+      "kind": "directory"
+    }
+  ],
+  [
+    {
+      "path": "<root>/docs",
+      "kind": "directory"
+    },
+    {
+      "path": "<root>/docs/plans",
+      "kind": "directory"
+    }
+  ],
+  [],
+  [
+    {
+      "path": "<root>/docs/plans",
+      "kind": "directory"
+    }
+  ]
+]
