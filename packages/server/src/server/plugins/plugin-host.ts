@@ -16,6 +16,15 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.
 import { PluginsSession } from "../session/plugins/plugins-session.js";
 import { PLUGIN_HOST_FEATURES } from "./host-features.js";
 import { PluginService, type PluginServiceOptions } from "./plugin-service.js";
+import { PluginServiceError } from "./errors.js";
+import {
+  createFrontAgentBridge,
+  createFrontSpeechBridge,
+  createFrontTodosBridge,
+  createFrontWorkspacesBridge,
+  type FrontAvailability,
+  type FrontLink,
+} from "./front-bridges.js";
 
 export interface PluginHostOptions {
   input?: Readable;
@@ -24,6 +33,120 @@ export interface PluginHostOptions {
   froggHome?: string;
   /** Test hook: overrides for the service (official repo, fetch, policy). */
   service?: Partial<PluginServiceOptions>;
+}
+
+/** Newline JSON-RPC to the front: our calls, its replies and its notifications. */
+function createFrontLink(write: (message: unknown) => void): {
+  link: FrontLink;
+  receive(frame: Record<string, unknown>): boolean;
+} {
+  const pending = new Map<string, { resolve(v: unknown): void; reject(e: unknown): void }>();
+  const listeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
+  let next = 0;
+  const link: FrontLink = {
+    call(method, params) {
+      const id = `h${++next}`;
+      write({ id, method, params: params ?? {} });
+      return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    },
+    on(method, listener) {
+      const set = listeners.get(method) ?? new Set();
+      listeners.set(method, set);
+      set.add(listener);
+      return () => set.delete(listener);
+    },
+  };
+  const settle = (frame: Record<string, unknown>) => {
+    const waiter = pending.get(String(frame.id));
+    if (!waiter) return;
+    pending.delete(String(frame.id));
+    const reply = (frame.result ?? {}) as {
+      result?: unknown;
+      error?: { code: string; message: string };
+    };
+    if (frame.error || reply.error) {
+      const e = reply.error ?? {
+        code: "internal",
+        message: String((frame.error as { message?: unknown })?.message),
+      };
+      waiter.reject(new PluginServiceError(e.code as never, e.message));
+    } else waiter.resolve(reply.result);
+  };
+  /** True when the frame was ours (a reply or a notification). */
+  const receive = (frame: Record<string, unknown>): boolean => {
+    if (frame.method === undefined && frame.id !== undefined) {
+      settle(frame);
+      return true;
+    }
+    if (frame.id !== undefined) return false;
+    for (const l of listeners.get(String(frame.method)) ?? [])
+      l((frame.params ?? {}) as Record<string, unknown>);
+    return true;
+  };
+  return { link, receive };
+}
+
+const NO_AVAILABILITY: FrontAvailability = {
+  agents: false,
+  workspaces: false,
+  todos: false,
+  speech: { stt: false, tts: false },
+};
+
+async function frontAvailability(link: FrontLink): Promise<FrontAvailability> {
+  const timeout = new Promise<FrontAvailability>((resolve) =>
+    setTimeout(() => resolve(NO_AVAILABILITY), 5000).unref(),
+  );
+  const asked = link.call("host.availability").then(
+    (v) => ({ ...NO_AVAILABILITY, ...(v as Partial<FrontAvailability>) }),
+    () => NO_AVAILABILITY,
+  );
+  return Promise.race([asked, timeout]);
+}
+
+function createService(
+  options: PluginHostOptions,
+  ctx: { froggHome: string; logger: Logger; version: string; link: FrontLink },
+  available: FrontAvailability,
+): PluginService {
+  const { link } = ctx;
+  return new PluginService({
+    froggHome: ctx.froggHome,
+    logger: ctx.logger,
+    policy: brand.plugins,
+    localLinking: !isStableVersion(ctx.version),
+    agents: available.agents ? createFrontAgentBridge(link) : null,
+    speech: createFrontSpeechBridge(link, available.speech),
+    host: {
+      version: ctx.version,
+      features: PLUGIN_HOST_FEATURES,
+      workspaces: available.workspaces ? createFrontWorkspacesBridge(link) : null,
+      todos: available.todos ? createFrontTodosBridge(link) : null,
+    },
+    ...options.service,
+  });
+}
+
+/** Attention from native agents, published to plugins like websocket-server.ts does. */
+function relayAttention(service: PluginService, link: FrontLink, logger: Logger): void {
+  link.on("attention", (params) => {
+    const agentId = String(params.agentId);
+    const reason = params.reason as "finished" | "error" | "permission";
+    const publish = async () => {
+      const agent = await service.listAgentSummary(agentId);
+      if (!agent) return;
+      service.publishAttention({
+        agentId,
+        reason,
+        agent,
+        message: typeof params.message === "string" ? params.message : null,
+        clientActive: false,
+      });
+    };
+    publish().catch((err: unknown) =>
+      logger.warn({ err, agentId }, "Failed to publish plugin attention"),
+    );
+  });
 }
 
 export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<void> } {
@@ -35,32 +158,33 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
   if (!froggHome) throw new Error("plugin host needs FROGG_HOME");
   const version = resolveDaemonVersion(import.meta.url);
   const write = (message: unknown) => output.write(`${JSON.stringify(message)}\n`);
+  const { link, receive } = createFrontLink(write);
 
-  // Agent, speech, workspace and to-do bridges live in the Rust daemon and are not wired to
-  // this host yet; plugins see them as "not available on this host".
-  const service = new PluginService({
-    froggHome,
-    logger,
-    policy: brand.plugins,
-    localLinking: !isStableVersion(version),
-    host: { version, features: PLUGIN_HOST_FEATURES },
-    ...options.service,
+  const ready = frontAvailability(link).then((available) => {
+    const service = createService(options, { froggHome, logger, version, link }, available);
+    const reportFeatures = () =>
+      void link
+        .call("features.report", { companion: service.isFeatureUnlocked("companion") })
+        .catch(() => undefined);
+    service.onEvent((event) => {
+      if (event.type === "plugins.changed") reportFeatures();
+      // The boot "loaded" change carries nothing a client can miss: every request waits for
+      // start(), so any answer already reflects the loaded state. In-process Node emits it
+      // before clients connect; here it would land late on sockets that never asked.
+      if (event.type === "plugins.changed" && event.payload.reason === "loaded") return;
+      write({ method: "event", params: event });
+    });
+    relayAttention(service, link, logger);
+    return service
+      .start()
+      .catch((err) => logger.error({ err }, "Plugin system failed to start"))
+      .then(() => service);
   });
-  service.onEvent((event) => {
-    // The boot "loaded" change carries nothing a client can miss: every request waits for
-    // start() below, so any answer already reflects the loaded state. In-process Node emits it
-    // before clients connect; here it would land late on sockets that never asked.
-    if (event.type === "plugins.changed" && event.payload.reason === "loaded") return;
-    write({ method: "event", params: event });
-  });
-  const started = service
-    .start()
-    .catch((err) => logger.error({ err }, "Plugin system failed to start"));
 
   async function handle(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const service = await ready;
     switch (method) {
       case "session": {
-        await started;
         const messages: SessionOutboundMessage[] = [];
         const session = new PluginsSession({
           service,
@@ -71,10 +195,8 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
         return { messages };
       }
       case "status":
-        await started;
         return { enabled: service.enabled };
       case "stop":
-        await started;
         await service.stop();
         return {};
       default:
@@ -91,6 +213,7 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
     } catch {
       return;
     }
+    if (receive(frame as Record<string, unknown>)) return;
     if (frame.id === undefined || !frame.method) return;
     void handle(frame.method, frame.params ?? {}).then(
       (result) => write({ id: frame.id, result }),
@@ -103,7 +226,7 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
   });
   const done = new Promise<void>((resolve) =>
     rl.on("close", () => {
-      void service.stop().finally(resolve);
+      void ready.then((service) => service.stop()).finally(resolve);
     }),
   );
   return { done };

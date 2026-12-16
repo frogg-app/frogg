@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+pub mod bridge;
 pub mod host;
 pub mod settings;
 pub mod signing;

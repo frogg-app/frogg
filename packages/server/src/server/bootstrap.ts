@@ -168,6 +168,10 @@ import { createTailscaleMonitor } from "./tailscale/node-status.js";
 import { maybeAutoCleanCut, type AutoCleanCutDeps } from "./agent/auto-clean-cut.js";
 import { sendPromptToAgent } from "./agent/agent-prompt.js";
 import { PluginService } from "./plugins/plugin-service.js";
+import {
+  registerFrontPluginRoutes,
+  type FrontPluginFeatures,
+} from "./plugins/front-plugin-routes.js";
 import { agentConnectorSummary } from "./plugins/agent-connectors.js";
 import { createPluginSpeechBridge } from "./plugins/speech-bridge.js";
 import { createPluginAgentBridge } from "./plugins/agent-bridge.js";
@@ -1514,6 +1518,19 @@ export async function createFroggDaemon(
     frontMcpHost(req, res, next);
   });
 
+  // The front's plugin host (FROGG_RS_NATIVE_PLUGINS): to-dos, their changes, feature unlocks.
+  let frontPluginTodos: ProjectTodoService | null = null;
+  let frontPluginFeatures: FrontPluginFeatures | null = null;
+  let onFrontPluginFeatures: (() => void) | null = null;
+  registerFrontPluginRoutes(app, {
+    isFrontQuery: (req) => isFrontQuery(authConfig, req),
+    todos: () => frontPluginTodos,
+    onFeatures: (features) => {
+      frontPluginFeatures = features;
+      onFrontPluginFeatures?.();
+    },
+  });
+
   // Native agents (FROGG_RS_NATIVE_AGENTS) create agents in Rust; Node still owns
   // workspaces, so the front asks here for the worktree or workspace a new agent
   // goes in, and for an auto-archived agent's worktree to be archived.
@@ -1971,6 +1988,7 @@ export async function createFroggDaemon(
   });
   // Archiving an agent releases every to-do claim it holds.
   agentManager.setAgentArchivedCallback((agentId) => projectTodoService.releaseAgent(agentId));
+  frontPluginTodos = projectTodoService;
   const teardownArchivedWorkspaceRuntime = (workspaceId: string): void => {
     scriptRuntimeStore.removeForWorkspace(workspaceId);
     releaseWorkspaceServicePortPlan(workspaceId);
@@ -2725,7 +2743,9 @@ export async function createFroggDaemon(
   const gatedCompanionCapability = () =>
     applyCompanionPluginGate(companionBaseCapability, {
       // A build with plugins switched off keeps the Companion as a plain built-in.
-      unlocked: !pluginService.enabled || pluginService.isFeatureUnlocked("companion"),
+      unlocked:
+        !pluginService.enabled ||
+        (frontPluginFeatures?.companion ?? pluginService.isFeatureUnlocked("companion")),
       source: pluginService.featurePluginSource(COMPANION_PLUGIN_ID),
     });
   const companion: CompanionRuntime = {
@@ -2824,8 +2844,11 @@ export async function createFroggDaemon(
       companionRefresh = null;
     }
   };
+  onFrontPluginFeatures = () => refreshCompanionGate();
   pluginService.onEvent((event) => {
-    if (event.type !== "plugins.changed") return;
+    if (event.type === "plugins.changed") refreshCompanionGate();
+  });
+  function refreshCompanionGate(): void {
     const next = gatedCompanionCapability();
     if (
       next.enabled === companion.capability.enabled &&
@@ -2835,7 +2858,7 @@ export async function createFroggDaemon(
       return;
     companion.capability = next;
     companion.onCapabilityChange?.();
-  });
+  }
   companion.jobs = new CompanionDeferredJobs({
     run: companion.runDeferredJob,
     logger,

@@ -312,6 +312,12 @@ async fn main() -> anyhow::Result<()> {
 
     // Native plugins (FROGG_RS_NATIVE_PLUGINS): installed plugins activate at boot.
     if let Some(host) = state.plugins.as_ref() {
+        host.set_services(plugins::bridge::Services {
+            agents: state.agents.clone(),
+            live: state.live.clone(),
+            conn: Default::default(),
+            home: home.clone(),
+        });
         host.start();
     }
 

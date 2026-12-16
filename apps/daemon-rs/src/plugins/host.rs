@@ -61,6 +61,10 @@ pub struct PluginHost {
     stopping: std::sync::atomic::AtomicBool,
     /// Session messages (`plugins.changed` and friends) for every connection.
     events: broadcast::Sender<Value>,
+    services: OnceLock<super::bridge::Services>,
+    /// The host asked for agent frames (a plugin subscribed); off until then.
+    watch_agents: std::sync::atomic::AtomicBool,
+    watch_todos: std::sync::atomic::AtomicBool,
 }
 
 impl PluginHost {
@@ -72,7 +76,123 @@ impl PluginHost {
             last_start: Mutex::new(None),
             stopping: Default::default(),
             events: broadcast::channel(256).0,
+            services: OnceLock::new(),
+            watch_agents: Default::default(),
+            watch_todos: Default::default(),
         })
+    }
+
+    /// The services host calls are answered from; set once, before `start`. Starts forwarding
+    /// agent frames (when the host watches) and attention to the host.
+    pub fn set_services(self: &Arc<Self>, services: super::bridge::Services) {
+        let hub = services.agents.clone();
+        if self.services.set(services).is_err() {
+            return;
+        }
+        let Some(hub) = hub else { return };
+        let me = Arc::downgrade(self);
+        let mut frames = hub.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let event = match frames.recv().await {
+                    Ok(e) => e,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                };
+                let Some(me) = me.upgrade() else { return };
+                if !me.watch_agents.load(std::sync::atomic::Ordering::Relaxed)
+                    || event.kind == crate::agents::EventKind::Subagents
+                {
+                    continue;
+                }
+                if let (Some(p), Ok(frame)) = (
+                    me.current().await,
+                    serde_json::from_str::<Value>(&event.frame),
+                ) {
+                    let _ = p.notify("agents.frame", json!({ "frame": frame })).await;
+                }
+            }
+        });
+        let me = Arc::downgrade(self);
+        let mut attention = hub.attention();
+        tokio::spawn(async move {
+            loop {
+                let a = match attention.recv().await {
+                    Ok(a) => a,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                };
+                let Some(me) = me.upgrade() else { return };
+                if let Some(p) = me.current().await {
+                    let message = if a.reason == "permission" {
+                        None
+                    } else {
+                        a.last_message
+                    };
+                    let _ = p
+                        .notify(
+                            "attention",
+                            json!({ "agentId": a.agent_id, "reason": a.reason, "message": message }),
+                        )
+                        .await;
+                }
+            }
+        });
+    }
+
+    async fn current(&self) -> Option<Arc<RpcProcess>> {
+        self.slot.lock().await.clone()
+    }
+
+    /// Long-polls Node's to-do changes for the host once it subscribes.
+    fn watch_todos(self: &Arc<Self>) {
+        if self
+            .watch_todos
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut after = Value::Null;
+            loop {
+                let Some(host) = me.upgrade() else { return };
+                let Some(svc) = host.services.get().cloned() else {
+                    return;
+                };
+                let reply =
+                    super::bridge::answer(&svc, "todos.changes", &json!({ "after": after })).await;
+                let Some(result) = reply.get("result") else {
+                    drop(host);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                };
+                after = result.get("seq").cloned().unwrap_or(Value::Null);
+                let changes = result.get("changes").and_then(Value::as_array).cloned();
+                if let (Some(p), Some(changes)) = (host.current().await, changes) {
+                    for change in changes {
+                        let _ = p.notify("todos.change", change).await;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn host_call(self: &Arc<Self>, method: &str, params: &Value) -> Value {
+        let svc = self.services.get().cloned().unwrap_or_default();
+        match method {
+            "host.availability" => json!({ "result": super::bridge::availability(&svc) }),
+            "agents.watch" => {
+                self.watch_agents
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                json!({ "result": {} })
+            }
+            "todos.watch" => {
+                self.watch_todos();
+                json!({ "result": {} })
+            }
+            _ => super::bridge::answer(&svc, method, params).await,
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -134,10 +254,13 @@ impl PluginHost {
                     Incoming::Notification { method, params } if method == "event" => {
                         let _ = me.events.send(params);
                     }
-                    Incoming::Request { id, .. } => {
-                        let _ = current
-                            .respond_error(id, -32601, "The daemon serves no host calls yet")
-                            .await;
+                    Incoming::Request { id, method, params } => {
+                        let process = current.clone();
+                        let me = me.clone();
+                        tokio::spawn(async move {
+                            let reply = me.host_call(&method, &params).await;
+                            let _ = process.respond(id, reply).await;
+                        });
                     }
                     Incoming::Notification { .. } => {}
                     Incoming::Exit { status, stderr } => {

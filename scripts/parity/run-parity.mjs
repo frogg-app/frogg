@@ -114,6 +114,17 @@ export const NATIVE_FLAGS = [
 ];
 
 /**
+ * Flags that only work on top of others: the plugin host's agent bridge speaks the native agent
+ * wire, so `rust:plugins` runs with native agents too.
+ */
+export const FLAG_IMPLIES = { plugins: ["agents"] };
+
+/** A flag and every flag it implies. */
+export function flagsFor(flag) {
+  return flag ? [flag, ...(FLAG_IMPLIES[flag] ?? [])] : [];
+}
+
+/**
  * Extra wire suites for a native flag. Every mode in the run gets them so `node` stays the
  * reference. (worktree-core.posix is an in-process unit test; it rides along as a Node check.)
  */
@@ -141,7 +152,10 @@ export const FLAG_SUITES = {
   // A local stand-in for Expo (FROGG_EXPO_PUSH_URL); the policy vectors are a unit test.
   push: ["src/server/daemon-e2e/push-delivery.e2e.test.ts"],
   // A dev-linked local plugin; the front runs it in its JS plugin host (plugin-host.ts).
-  plugins: ["src/server/daemon-e2e/plugins-wire.e2e.test.ts"],
+  plugins: [
+    "src/server/daemon-e2e/plugins-wire.e2e.test.ts",
+    "src/server/daemon-e2e/plugins-bridges.e2e.test.ts",
+  ],
   mcp: [
     "src/server/daemon-e2e/agent-mcp-endpoint.e2e.test.ts",
     "src/server/agent/agent-mcp.e2e.test.ts",
@@ -241,10 +255,10 @@ export function modeEnv(mode, { front, protocolLog, record }) {
   };
   if (flag) {
     if (!NATIVE_FLAGS.includes(flag)) throw new Error(`unknown native flag ${flag}`);
-    env[`FROGG_RS_NATIVE_${flag.toUpperCase()}`] = "1";
+    for (const f of flagsFor(flag)) env[`FROGG_RS_NATIVE_${f.toUpperCase()}`] = "1";
     // The suites inject TS fake providers into Node; with Rust owning agents, the front serves
     // the same fakes itself (apps/daemon-rs/src/agents/mock.rs).
-    if (flag === "agents") env.FROGG_RS_FAKE_PROVIDERS = "1";
+    if (flagsFor(flag).includes("agents")) env.FROGG_RS_FAKE_PROVIDERS = "1";
   }
   if (record && !flag) env.FROGG_RS_RECORD_DIR = record;
   return env;
@@ -301,7 +315,11 @@ function main() {
     const reference =
       mode !== "node" && nodeMap ? { kind: "run", map: nodeMap } : { kind: "known", names: known };
     const flagName = mode.split(":")[1];
-    const skip = new Set([...(IN_PROCESS_ONLY[flagName] ?? []), ...(PENDING_PORT[flagName] ?? [])]);
+    const skip = new Set();
+    for (const f of flagsFor(flagName)) {
+      for (const name of [...(IN_PROCESS_ONLY[f] ?? []), ...(PENDING_PORT[f] ?? [])])
+        skip.add(name);
+    }
     for (const name of skip) map.delete(name);
     const bad =
       map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);

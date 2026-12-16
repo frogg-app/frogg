@@ -745,6 +745,13 @@ impl Hub {
     }
 
     /// An agent's cwd and workspace id by exact id (the agent MCP caller).
+    /// The registered provider ids, sorted (the plugin agent bridge's `listProviders`).
+    pub fn provider_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.providers.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
     pub fn agent_place(&self, id: &str) -> Option<(String, Option<String>)> {
         let state = self.state.lock().unwrap();
         let agent = state.agents.get(id)?;
