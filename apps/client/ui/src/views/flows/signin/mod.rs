@@ -18,6 +18,9 @@ use crate::state::signin::{
 };
 use crate::views::settings::kit::Input;
 
+mod install;
+use install::InstallStep;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Starting,
@@ -41,7 +44,18 @@ pub fn SignInDialog() -> impl IntoView {
         <Sheet open=open on_close=Callback::new(|_| close_sign_in()) width=520.0>
             {move || {
                 let _ = attempt.get();
-                store.target.get().map(|t| view! { <SignIn target=t on_retry=Callback::new(move |_| attempt.update(|a| *a += 1)) /> })
+                store.target.get().map(|t| {
+                    // Install first when asked; then sign in within the same sheet.
+                    let ready = RwSignal::new(!t.install_first);
+                    let t2 = t.clone();
+                    view! {
+                        {move || if ready.get() {
+                            view! { <SignIn target=t.clone() on_retry=Callback::new(move |_| attempt.update(|a| *a += 1)) /> }.into_any()
+                        } else {
+                            view! { <InstallStep target=t2.clone() on_ready=Callback::new(move |_| ready.set(true)) /> }.into_any()
+                        }}
+                    }
+                })
             }}
         </Sheet>
     }

@@ -134,7 +134,10 @@ describe("ProviderUpdateService.check", () => {
     const fetch = registryFetch({ "@anthropic-ai/claude-code": "2.0.0" });
     const service = createService({ fetch });
 
-    const partial = await service.check({ forceRefresh: true, installedOnly: true });
+    const partial = await service.check({
+      forceRefresh: true,
+      installedOnly: true,
+    });
     expect(fetch).not.toHaveBeenCalled();
     expect(partial.entries.find((entry) => entry.provider === "claude")).toMatchObject({
       status: "not-installed",
@@ -152,7 +155,10 @@ describe("ProviderUpdateService.check", () => {
       name === "claude" ? "/usr/bin/claude" : null,
     );
     execCommandMock.mockResolvedValue({ stdout: "1.9.0", stderr: "" });
-    const snapshot = await createService().check({ forceRefresh: true, installedOnly: true });
+    const snapshot = await createService().check({
+      forceRefresh: true,
+      installedOnly: true,
+    });
     expect(snapshot.entries.find((entry) => entry.provider === "claude")).toMatchObject({
       status: "update-available",
       latestVersion: "2.0.0",
@@ -283,7 +289,11 @@ describe("ProviderUpdateService.update", () => {
     }).update("claude");
 
     expect(nativeInstaller).toHaveBeenCalledWith("win-script", "win32", undefined);
-    expect(result).toMatchObject({ updated: true, installedVersion: "2.0.0", error: null });
+    expect(result).toMatchObject({
+      updated: true,
+      installedVersion: "2.0.0",
+      error: null,
+    });
   });
 
   it("reports the npm error when the OS has no native installer", async () => {
@@ -336,5 +346,82 @@ describe("ProviderUpdateService.update", () => {
     await Promise.all([service.update("claude"), service.update("claude")]);
 
     expect(installer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("native-only providers", () => {
+  const NATIVE: ProviderUpdateDescriptor = {
+    provider: "hermes",
+    binaryNames: ["hermes"],
+    versionArgs: ["--version"],
+    kind: "native",
+    nativeInstall: { unix: "unix-script" },
+  };
+
+  it("reports not-installed with the copyable command and skips the npm registry", async () => {
+    findExecutableMock.mockResolvedValue(null);
+    const fetch = registryFetch({});
+    const snapshot = await createService({
+      descriptors: [NATIVE, DESCRIPTORS[0]],
+      fetch,
+      platform: "linux",
+    }).check();
+    const hermes = snapshot.entries.find((e) => e.provider === "hermes");
+    expect(hermes).toMatchObject({
+      status: "not-installed",
+      updatable: true,
+      installCommand: "unix-script",
+    });
+    const claude = snapshot.entries.find((e) => e.provider === "claude");
+    expect(claude?.installCommand).toBe("npm install -g @anthropic-ai/claude-code@latest");
+    expect(
+      (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.some((c) =>
+        String(c[0]).includes("hermes"),
+      ),
+    ).toBe(false);
+  });
+
+  it("installs through the vendor script, never npm", async () => {
+    findExecutableMock.mockResolvedValueOnce(null).mockResolvedValue("/home/u/.local/bin/hermes");
+    execCommandMock.mockResolvedValue({ stdout: "0.4.0", stderr: "" });
+    const installer = vi.fn();
+    const nativeInstaller = vi.fn(async () => ({ output: "done" }));
+    const result = await createService({
+      descriptors: [NATIVE],
+      installer,
+      nativeInstaller,
+      platform: "linux",
+    }).update("hermes");
+    expect(installer).not.toHaveBeenCalled();
+    expect(nativeInstaller).toHaveBeenCalledWith("unix-script", "linux", undefined);
+    expect(result).toMatchObject({
+      updated: true,
+      installedVersion: "0.4.0",
+      error: null,
+    });
+  });
+
+  it("fails clearly when the script runs but the binary never appears", async () => {
+    findExecutableMock.mockResolvedValue(null);
+    const result = await createService({
+      descriptors: [NATIVE],
+      nativeInstaller: vi.fn(async () => ({ output: "ok" })),
+      platform: "linux",
+    }).update("hermes");
+    expect(result.updated).toBe(false);
+    expect(result.error).toContain("PATH");
+    expect(result.output).toBe("ok");
+  });
+
+  it("has no installer on an OS without a script", async () => {
+    findExecutableMock.mockResolvedValue(null);
+    const nativeInstaller = vi.fn();
+    const result = await createService({
+      descriptors: [NATIVE],
+      nativeInstaller,
+      platform: "win32",
+    }).update("hermes");
+    expect(nativeInstaller).not.toHaveBeenCalled();
+    expect(result.error).toContain("no installer");
   });
 });

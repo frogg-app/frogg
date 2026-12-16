@@ -8499,6 +8499,9 @@ export const ProviderUpdateEntrySchema = z.object({
   updatable: z.boolean(),
   binaryPath: z.string().nullable(),
   manualInstallUrl: z.string().nullable(),
+  // The exact install command for this host, for a copy-and-run fallback.
+  // Optional: daemons before it omit the field.
+  installCommand: z.string().nullable().optional(),
   error: z.string().nullable(),
 });
 

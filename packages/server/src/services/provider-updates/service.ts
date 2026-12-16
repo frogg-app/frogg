@@ -20,6 +20,7 @@ import {
   getProviderUpdateDescriptor,
   isProviderUpdatable,
   PROVIDER_UPDATE_DESCRIPTORS,
+  providerInstallCommand,
   type ProviderUpdateDescriptor,
 } from "@frogg/protocol/provider-updates";
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
@@ -45,6 +46,8 @@ export interface ProviderUpdateEntry {
   updatable: boolean;
   binaryPath: string | null;
   manualInstallUrl: string | null;
+  /** The exact command that installs the provider on this host, for copy-and-run. */
+  installCommand: string | null;
   error: string | null;
 }
 
@@ -95,7 +98,13 @@ export interface ProviderSelfUpdater {
 }
 
 export interface ProviderNativeInstaller {
-  (script: string, platform: NodeJS.Platform, signal?: AbortSignal): Promise<{ output: string }>;
+  (
+    script: string,
+    platform: NodeJS.Platform,
+    signal?: AbortSignal,
+  ): Promise<{
+    output: string;
+  }>;
 }
 
 /** Picks the vendor installer for this host OS, or null when it has none. */
@@ -251,7 +260,11 @@ export class ProviderUpdateService {
    * provider the user has not installed yet.
    */
   async check(
-    options: { forceRefresh?: boolean; signal?: AbortSignal; installedOnly?: boolean } = {},
+    options: {
+      forceRefresh?: boolean;
+      signal?: AbortSignal;
+      installedOnly?: boolean;
+    } = {},
   ): Promise<ProviderUpdateSnapshot> {
     if (options.installedOnly) {
       return this.runCheck(options.signal, true);
@@ -307,7 +320,18 @@ export class ProviderUpdateService {
       updatable,
       binaryPath,
       manualInstallUrl: descriptor.manualInstallUrl ?? null,
+      installCommand: providerInstallCommand(descriptor, this.platform),
     };
+
+    // Native installers have no registry to compare against: report presence only.
+    if (descriptor.kind === "native") {
+      return {
+        ...base,
+        latestVersion: null,
+        status: binaryPath ? "unmanaged" : "not-installed",
+        error: installed.error ?? null,
+      };
+    }
 
     if (!updatable || (installedOnly && !binaryPath)) {
       return {
@@ -395,6 +419,9 @@ export class ProviderUpdateService {
     }
 
     const binaryPath = await this.resolveBinary(descriptor);
+    if (descriptor.kind === "native") {
+      return this.runNativeOnly(descriptor, binaryPath, signal);
+    }
     const previousVersion = binaryPath
       ? (await probeInstalledVersion(binaryPath, descriptor.versionArgs, signal)).version
       : null;
@@ -405,7 +432,10 @@ export class ProviderUpdateService {
     // No binary yet (first install): the vendor's own installer is the fallback
     // when npm is missing (a fresh host without Node) or cannot install.
     const nativeScript = binaryPath ? null : nativeInstallScript(descriptor, this.platform);
-    let fallback: { label: string; run: () => Promise<{ output: string }> } | null = null;
+    let fallback: {
+      label: string;
+      run: () => Promise<{ output: string }>;
+    } | null = null;
     if (canSelfUpdate) {
       fallback = { label: "the CLI's own updater", run: selfUpdate };
     } else if (nativeScript) {
@@ -473,6 +503,68 @@ export class ProviderUpdateService {
     return {
       provider,
       updated: installedVersion !== null && installedVersion !== previousVersion,
+      previousVersion,
+      installedVersion,
+      error: null,
+      output,
+    };
+  }
+
+  /** Providers that ship only through the vendor's installer script. */
+  private async runNativeOnly(
+    descriptor: ProviderUpdateDescriptor,
+    binaryPath: string | null,
+    signal?: AbortSignal,
+  ): Promise<ProviderUpdateResult> {
+    const provider = descriptor.provider;
+    const previousVersion = binaryPath
+      ? (await probeInstalledVersion(binaryPath, descriptor.versionArgs, signal)).version
+      : null;
+    const script = nativeInstallScript(descriptor, this.platform);
+    if (!script) {
+      return {
+        provider,
+        updated: false,
+        previousVersion,
+        installedVersion: previousVersion,
+        error: `${provider} has no installer for this host's OS.`,
+        output: "",
+      };
+    }
+    let output = "";
+    try {
+      output = (await this.nativeInstaller(script, this.platform, signal)).output;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn({ provider, err: message }, "provider install failed");
+      return {
+        provider,
+        updated: false,
+        previousVersion,
+        installedVersion: previousVersion,
+        error: message,
+        output,
+      };
+    }
+    addNativeBinDirsToPath(this.descriptors);
+    const updatedPath = await this.resolveBinary(descriptor);
+    const installedVersion = updatedPath
+      ? (await probeInstalledVersion(updatedPath, descriptor.versionArgs, signal)).version
+      : null;
+    this.cached = null;
+    if (!updatedPath) {
+      return {
+        provider,
+        updated: false,
+        previousVersion,
+        installedVersion,
+        error: `The installer finished but ${provider} is still not on the host's PATH.`,
+        output,
+      };
+    }
+    return {
+      provider,
+      updated: installedVersion !== previousVersion || !binaryPath,
       previousVersion,
       installedVersion,
       error: null,

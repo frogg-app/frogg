@@ -43,7 +43,17 @@ The daemon finds binaries on its `PATH`. A service installed by `install.sh` inh
 that was not on that `PATH`, re-run the installer or point the provider at the binary with
 a `command` override.
 
-After installing, refresh:
+### From the app
+
+In Frogg Next, **Settings → Providers & models → Add a provider** (or **Install** on a
+provider's **Version** line when its CLI is missing) opens a set-up sheet. It checks the host
+for the CLI and, if it is missing, offers one **Install** button. The host then runs the
+vendor's installer: npm for most providers, the vendor's install script for Hermes. When the
+CLI is in place, the same sheet moves on to sign-in. If the host cannot install it, the sheet
+shows the exact command with a **Copy** button and a link to the install guide. Run the
+command on the host, then choose **Check again**.
+
+After installing by hand, refresh:
 
 ```sh
 frogg restart

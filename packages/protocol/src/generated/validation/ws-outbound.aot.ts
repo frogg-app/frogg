@@ -15277,6 +15277,9 @@ if(__o_5328["binaryPath"]!==null){if(typeof __o_5328["binaryPath"]!=="string"){_
 }
 if(__o_5328["manualInstallUrl"]!==null){if(typeof __o_5328["manualInstallUrl"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5328["manualInstallUrl"],path:["message"].concat("payload").concat("entries").concat(__i_5327).concat("manualInstallUrl")});}
 }
+if(__o_5328["installCommand"]!==undefined){if(__o_5328["installCommand"]!==null){if(typeof __o_5328["installCommand"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5328["installCommand"],path:["message"].concat("payload").concat("entries").concat(__i_5327).concat("installCommand")});}
+}
+}
 if(__o_5328["error"]!==null){if(typeof __o_5328["error"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5328["error"],path:["message"].concat("payload").concat("entries").concat(__i_5327).concat("error")});}
 }
 }
@@ -15318,6 +15321,9 @@ if(typeof __o_5337["updatable"]!=="boolean"){_e.push({code:"invalid_type",expect
 if(__o_5337["binaryPath"]!==null){if(typeof __o_5337["binaryPath"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5337["binaryPath"],path:["message"].concat("payload").concat("entries").concat(__i_5336).concat("binaryPath")});}
 }
 if(__o_5337["manualInstallUrl"]!==null){if(typeof __o_5337["manualInstallUrl"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5337["manualInstallUrl"],path:["message"].concat("payload").concat("entries").concat(__i_5336).concat("manualInstallUrl")});}
+}
+if(__o_5337["installCommand"]!==undefined){if(__o_5337["installCommand"]!==null){if(typeof __o_5337["installCommand"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5337["installCommand"],path:["message"].concat("payload").concat("entries").concat(__i_5336).concat("installCommand")});}
+}
 }
 if(__o_5337["error"]!==null){if(typeof __o_5337["error"]!=="string"){_e.push({code:"invalid_type",expected:"string",input:__o_5337["error"],path:["message"].concat("payload").concat("entries").concat(__i_5336).concat("error")});}
 }

@@ -12381,6 +12381,8 @@ pub struct ProviderUpdateCheckResponsePayloadEntriesItem {
     pub binary_path: Option<String>,
     #[serde(rename = "manualInstallUrl", skip_serializing_if = "Option::is_none")]
     pub manual_install_url: Option<String>,
+    #[serde(rename = "installCommand", skip_serializing_if = "Option::is_none")]
+    pub install_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -12464,6 +12466,8 @@ pub struct ProviderUpdateSetPreferencesResponsePayloadEntriesItem {
     pub binary_path: Option<String>,
     #[serde(rename = "manualInstallUrl", skip_serializing_if = "Option::is_none")]
     pub manual_install_url: Option<String>,
+    #[serde(rename = "installCommand", skip_serializing_if = "Option::is_none")]
+    pub install_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

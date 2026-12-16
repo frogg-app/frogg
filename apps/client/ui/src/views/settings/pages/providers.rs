@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use super::agents::{addable_providers, catalog_provider_patch, CatalogProvider};
 use crate::components::{Button, ButtonKind, Ico, Icon};
 use crate::state::config::{self, call, ns, provider_label, s};
+use crate::state::signin::{open_sign_in, SignInTarget};
 use crate::views::settings::kit::*;
 
 // ----- pure helpers (tested) ------------------------------------------------------------------
@@ -92,7 +93,8 @@ pub fn remove_patch(provider: &str) -> Value {
     json!({ "removeProviders": [provider] })
 }
 
-/// What the version line offers for one `provider.update.check` entry.
+/// What the version line offers for one `provider.update.check` entry. `Install` opens the
+/// set-up sheet, which installs with one tap or shows the command to copy.
 #[derive(Debug, PartialEq, Eq)]
 pub enum VersionAction {
     Install,
@@ -103,7 +105,7 @@ pub enum VersionAction {
 pub fn version_action(entry: &Value) -> VersionAction {
     let updatable = entry.get("updatable").and_then(Value::as_bool) == Some(true);
     match (s(entry, "status").as_str(), updatable) {
-        ("not-installed", true) => VersionAction::Install,
+        ("not-installed", _) => VersionAction::Install,
         ("update-available", true) => VersionAction::Update,
         _ => VersionAction::None,
     }
@@ -286,6 +288,16 @@ async fn refresh_snapshot(provider: String) {
     }
 }
 
+/// Install (when missing) and sign in, in one sheet.
+fn open_setup(provider: String) {
+    open_sign_in(SignInTarget {
+        host_id: None,
+        provider,
+        install_first: true,
+        ..Default::default()
+    });
+}
+
 #[component]
 fn AddRow(entry: &'static CatalogProvider) -> impl IntoView {
     let cfg = config::get();
@@ -297,6 +309,7 @@ fn AddRow(entry: &'static CatalogProvider) -> impl IntoView {
         busy.set(true);
         cfg.patch(catalog_provider_patch(entry));
         spawn_local(async move {
+            open_setup(entry.id.to_owned());
             refresh_snapshot(entry.id.to_owned()).await;
             cfg.load();
             busy.set(false);
@@ -473,13 +486,17 @@ fn VersionLine(provider: String, versions: Versions, can_edit: bool) -> impl Int
                 {move || {
                     let e = entry.get()?;
                     let label = match version_action(&e) {
-                        VersionAction::Install => "Install",
-                        VersionAction::Update => "Update",
-                        VersionAction::None => {
-                            return e.get("manualInstallUrl").and_then(Value::as_str)
-                                .filter(|_| s(&e, "status") == "not-installed")
-                                .map(|u| view! { <a class="set-link" href=u.to_owned() target="_blank" rel="noreferrer">"Install guide"</a> }.into_any());
+                        VersionAction::Install => {
+                            return can_edit.then(|| view! {
+                                <Button
+                                    icon=Ico::Download
+                                    label="Install"
+                                    on_press=Callback::new(move |_| open_setup(pid.get_value()))
+                                />
+                            }.into_any());
                         }
+                        VersionAction::Update => "Update",
+                        VersionAction::None => return None,
                     };
                     can_edit.then(|| view! {
                         <Button
@@ -762,6 +779,11 @@ mod tests {
         let e = |st: &str, up: bool| json!({ "status": st, "updatable": up });
         assert_eq!(
             version_action(&e("not-installed", true)),
+            VersionAction::Install
+        );
+        // Not installable by the host: Install still opens the sheet with the command to copy.
+        assert_eq!(
+            version_action(&e("not-installed", false)),
             VersionAction::Install
         );
         assert_eq!(

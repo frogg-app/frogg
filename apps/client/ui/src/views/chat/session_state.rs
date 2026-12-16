@@ -493,6 +493,7 @@ pub fn SessionState(
                 provider,
                 account_id,
                 account_name: account,
+                install_first: false,
             });
             return Some(Card {
                 kind: Kind::Failed,
