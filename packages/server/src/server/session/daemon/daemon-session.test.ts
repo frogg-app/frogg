@@ -862,3 +862,89 @@ describe("daemon.service.*", () => {
     expect(handedOff).toBe(false);
   });
 });
+
+describe("DaemonSession branch hygiene RPCs", () => {
+  test("errors when branch hygiene is not wired", async () => {
+    const { subsystem, emitted } = makeSubsystem({});
+    await subsystem.handleBranchesGetReportRequest({
+      type: "project.branches.get_report.request",
+      requestId: "r1",
+      cwd: "/repo",
+    });
+    expect(emitted[0]).toMatchObject({
+      type: "project.branches.get_report.response",
+      payload: { requestId: "r1", cwd: "/repo", report: null, error: expect.any(String) },
+    });
+  });
+
+  test("reports, deletes with confirmRemote and updates settings", async () => {
+    const calls: unknown[] = [];
+    const settings = { autoCleanLocal: false, threshold: 10, intervalMinutes: 360 };
+    const branchHygiene = {
+      report: async (cwd: string, opts: unknown) => {
+        calls.push(["report", cwd, opts]);
+        return {
+          cwd,
+          repoRoot: "/repo",
+          generatedAt: "2026-12-16T00:00:00.000Z",
+          remote: "origin",
+          bases: ["origin/main"],
+          ghAvailable: true,
+          items: [],
+          counts: { merged: 0, gone: 0, stale: 0, active: 0, protected: 0, worktrees: 0 },
+          cleanable: 0,
+        };
+      },
+      getSettings: async () => settings,
+      delete: async (cwd: string, ids: string[], opts: unknown) => {
+        calls.push(["delete", cwd, ids, opts]);
+        return ids.map((id) => ({ id, ok: true, error: null }));
+      },
+      updateSettings: async (_cwd: string, patch: object) => ({ ...settings, ...patch }),
+    };
+    const { subsystem, emitted } = makeSubsystem({
+      daemonRuntimeConfig: {
+        listen: null,
+        getRelayConfig: () => null,
+        hostResources: { branchHygiene } as unknown as NonNullable<
+          DaemonRuntimeConfig["hostResources"]
+        >,
+      },
+    });
+    await subsystem.handleBranchesGetReportRequest({
+      type: "project.branches.get_report.request",
+      requestId: "r1",
+      cwd: "/repo/sub",
+      refresh: false,
+    });
+    await subsystem.handleBranchesDeleteRequest({
+      type: "project.branches.delete.request",
+      requestId: "r2",
+      cwd: "/repo",
+      ids: ["remote:origin/x"],
+      confirmRemote: true,
+    });
+    await subsystem.handleBranchesUpdateSettingsRequest({
+      type: "project.branches.update_settings.request",
+      requestId: "r3",
+      cwd: "/repo",
+      settings: { autoCleanLocal: true },
+    });
+    expect(calls).toEqual([
+      ["report", "/repo/sub", { refresh: false }],
+      ["delete", "/repo", ["remote:origin/x"], { confirmRemote: true }],
+    ]);
+    expect(emitted.map((m) => m.type)).toEqual([
+      "project.branches.get_report.response",
+      "project.branches.delete.response",
+      "project.branches.update_settings.response",
+    ]);
+    expect(emitted[0]).toMatchObject({
+      payload: { error: null, report: { repoRoot: "/repo" }, settings },
+    });
+    expect(emitted[1]).toMatchObject({
+      payload: { results: [{ id: "remote:origin/x", ok: true }] },
+    });
+    expect(emitted[2]).toMatchObject({ payload: { settings: { autoCleanLocal: true } } });
+  });
+});

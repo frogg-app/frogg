@@ -38461,6 +38461,373 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "project.branches.get_report.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "report": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "cwd": {
+                              "type": "string"
+                            },
+                            "repoRoot": {
+                              "type": "string"
+                            },
+                            "generatedAt": {
+                              "type": "string"
+                            },
+                            "remote": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "bases": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "ghAvailable": {
+                              "type": "boolean"
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "local",
+                                      "remote",
+                                      "worktree"
+                                    ]
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "category": {
+                                    "type": "string",
+                                    "enum": [
+                                      "merged",
+                                      "gone",
+                                      "stale",
+                                      "active",
+                                      "protected"
+                                    ]
+                                  },
+                                  "reason": {
+                                    "type": "string"
+                                  },
+                                  "lastCommitAt": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "cleanable": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "kind",
+                                  "name",
+                                  "path",
+                                  "category",
+                                  "reason",
+                                  "lastCommitAt",
+                                  "cleanable"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "counts": {
+                              "type": "object",
+                              "properties": {
+                                "merged": {
+                                  "type": "number"
+                                },
+                                "gone": {
+                                  "type": "number"
+                                },
+                                "stale": {
+                                  "type": "number"
+                                },
+                                "active": {
+                                  "type": "number"
+                                },
+                                "protected": {
+                                  "type": "number"
+                                },
+                                "worktrees": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "merged",
+                                "gone",
+                                "stale",
+                                "active",
+                                "protected",
+                                "worktrees"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "cleanable": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "cwd",
+                            "repoRoot",
+                            "generatedAt",
+                            "remote",
+                            "bases",
+                            "ghAvailable",
+                            "items",
+                            "counts",
+                            "cleanable"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "autoCleanLocal": {
+                          "type": "boolean"
+                        },
+                        "threshold": {
+                          "type": "number"
+                        },
+                        "intervalMinutes": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "autoCleanLocal",
+                        "threshold",
+                        "intervalMinutes"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "cwd",
+                    "error",
+                    "report",
+                    "settings"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "project.branches.delete.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "ok": {
+                            "type": "boolean"
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "ok",
+                          "error"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "cwd",
+                    "error",
+                    "results"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "project.branches.update_settings.response"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "settings": {
+                      "type": "object",
+                      "properties": {
+                        "autoCleanLocal": {
+                          "type": "boolean"
+                        },
+                        "threshold": {
+                          "type": "number"
+                        },
+                        "intervalMinutes": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "autoCleanLocal",
+                        "threshold",
+                        "intervalMinutes"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "cwd",
+                    "error",
+                    "settings"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "project.branches.prompt"
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "repoRoot": {
+                      "type": "string"
+                    },
+                    "merged": {
+                      "type": "number"
+                    },
+                    "staleWorktrees": {
+                      "type": "number"
+                    },
+                    "cleanable": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "cwd",
+                    "repoRoot",
+                    "merged",
+                    "staleWorktrees",
+                    "cleanable"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "type",
+                "payload"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "daemon.skills.list.response"
                 },
                 "payload": {

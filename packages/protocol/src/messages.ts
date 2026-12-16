@@ -2026,6 +2026,43 @@ export const StorageCleanupTargetSchema = z.object({
 });
 export type StorageCleanupTarget = z.infer<typeof StorageCleanupTargetSchema>;
 
+// Branch & worktree hygiene (per project repo).
+export const BranchHygieneSettingsSchema = z.object({
+  autoCleanLocal: z.boolean(),
+  threshold: z.number(),
+  intervalMinutes: z.number(),
+});
+export type BranchHygieneSettings = z.infer<typeof BranchHygieneSettingsSchema>;
+
+export const ProjectBranchesGetReportRequestSchema = z.object({
+  type: z.literal("project.branches.get_report.request"),
+  requestId: z.string(),
+  cwd: z.string(),
+  /** Fetch with --prune first (default true). */
+  refresh: z.boolean().optional(),
+});
+export type ProjectBranchesGetReportRequest = z.infer<typeof ProjectBranchesGetReportRequestSchema>;
+
+/** Deletes cleanable items by id; remote branches only with confirmRemote. */
+export const ProjectBranchesDeleteRequestSchema = z.object({
+  type: z.literal("project.branches.delete.request"),
+  requestId: z.string(),
+  cwd: z.string(),
+  ids: z.array(z.string()).min(1).max(2000),
+  confirmRemote: z.boolean().optional(),
+});
+export type ProjectBranchesDeleteRequest = z.infer<typeof ProjectBranchesDeleteRequestSchema>;
+
+export const ProjectBranchesUpdateSettingsRequestSchema = z.object({
+  type: z.literal("project.branches.update_settings.request"),
+  requestId: z.string(),
+  cwd: z.string(),
+  settings: BranchHygieneSettingsSchema.partial(),
+});
+export type ProjectBranchesUpdateSettingsRequest = z.infer<
+  typeof ProjectBranchesUpdateSettingsRequestSchema
+>;
+
 /** What run_cleanup would remove. Deletes nothing; omitted targets = every safe candidate. */
 export const DaemonStoragePreviewCleanupRequestSchema = z.object({
   type: z.literal("daemon.storage.preview_cleanup.request"),
@@ -4175,6 +4212,9 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonStorageListDirRequestSchema,
   DaemonStoragePreviewCleanupRequestSchema,
   DaemonStorageRunCleanupRequestSchema,
+  ProjectBranchesGetReportRequestSchema,
+  ProjectBranchesDeleteRequestSchema,
+  ProjectBranchesUpdateSettingsRequestSchema,
   DaemonSkillsListRequestSchema,
   DaemonSkillsSetEnabledRequestSchema,
   DaemonSkillsGetContentRequestSchema,
@@ -5008,6 +5048,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.
         // `daemon.storage` config and the storage_alert status are available.
         storageAlerts: z.boolean().optional(),
+        // COMPAT(branchHygiene): added in v1.7.3, remove after 2027-12-16.
+        // project.branches.* RPCs and the project.branches.prompt push.
+        branchHygiene: z.boolean().optional(),
         // COMPAT(storageScan): added in v1.6.14, remove gate after 2028-12-05.
         // daemon.storage.get_status, .scan (+ scan_progress), .preview_cleanup and
         // .run_cleanup are available.
@@ -6492,6 +6535,87 @@ export const DaemonStorageListDirResponseSchema = z.object({
   }),
 });
 export type DaemonStorageListDirResponse = z.infer<typeof DaemonStorageListDirResponseSchema>;
+
+export const BranchHygieneItemSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["local", "remote", "worktree"]),
+  name: z.string(),
+  path: z.string().nullable(),
+  category: z.enum(["merged", "gone", "stale", "active", "protected"]),
+  reason: z.string(),
+  lastCommitAt: z.string().nullable(),
+  cleanable: z.boolean(),
+});
+
+export const BranchHygieneReportSchema = z.object({
+  cwd: z.string(),
+  repoRoot: z.string(),
+  generatedAt: z.string(),
+  remote: z.string().nullable(),
+  bases: z.array(z.string()),
+  ghAvailable: z.boolean(),
+  items: z.array(BranchHygieneItemSchema),
+  counts: z.object({
+    merged: z.number(),
+    gone: z.number(),
+    stale: z.number(),
+    active: z.number(),
+    protected: z.number(),
+    worktrees: z.number(),
+  }),
+  cleanable: z.number(),
+});
+
+export const ProjectBranchesGetReportResponseSchema = z.object({
+  type: z.literal("project.branches.get_report.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cwd: z.string(),
+    error: z.string().nullable(),
+    report: BranchHygieneReportSchema.nullable(),
+    settings: BranchHygieneSettingsSchema,
+  }),
+});
+export type ProjectBranchesGetReportResponse = z.infer<
+  typeof ProjectBranchesGetReportResponseSchema
+>;
+
+export const ProjectBranchesDeleteResponseSchema = z.object({
+  type: z.literal("project.branches.delete.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cwd: z.string(),
+    error: z.string().nullable(),
+    results: z.array(z.object({ id: z.string(), ok: z.boolean(), error: z.string().nullable() })),
+  }),
+});
+export type ProjectBranchesDeleteResponse = z.infer<typeof ProjectBranchesDeleteResponseSchema>;
+
+export const ProjectBranchesUpdateSettingsResponseSchema = z.object({
+  type: z.literal("project.branches.update_settings.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cwd: z.string(),
+    error: z.string().nullable(),
+    settings: BranchHygieneSettingsSchema,
+  }),
+});
+export type ProjectBranchesUpdateSettingsResponse = z.infer<
+  typeof ProjectBranchesUpdateSettingsResponseSchema
+>;
+
+/** Server push: a project's cleanable branch/worktree count crossed its threshold. */
+export const ProjectBranchesPromptSchema = z.object({
+  type: z.literal("project.branches.prompt"),
+  payload: z.object({
+    cwd: z.string(),
+    repoRoot: z.string(),
+    merged: z.number(),
+    staleWorktrees: z.number(),
+    cleanable: z.number(),
+  }),
+});
+export type ProjectBranchesPrompt = z.infer<typeof ProjectBranchesPromptSchema>;
 
 export const DaemonStoragePreviewCleanupResponseSchema = z.object({
   type: z.literal("daemon.storage.preview_cleanup.response"),
@@ -9102,6 +9226,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonStorageListDirResponseSchema,
   DaemonStorageCleanupProgressSchema,
   DaemonStorageRunCleanupResponseSchema,
+  ProjectBranchesGetReportResponseSchema,
+  ProjectBranchesDeleteResponseSchema,
+  ProjectBranchesUpdateSettingsResponseSchema,
+  ProjectBranchesPromptSchema,
   DaemonSkillsListResponseSchema,
   DaemonSkillsSetEnabledResponseSchema,
   DaemonSkillsGetContentResponseSchema,

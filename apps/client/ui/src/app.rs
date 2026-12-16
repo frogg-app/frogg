@@ -49,6 +49,7 @@ pub fn App() -> impl IntoView {
     native::alerts::install();
     crate::shell::toast::update_toasts(app);
     state::merge_offer::install(app);
+    state::branches::install(app);
     view! {
         <TitleBar />
         <Shell />

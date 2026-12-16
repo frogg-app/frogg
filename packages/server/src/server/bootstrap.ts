@@ -286,6 +286,7 @@ import { StorageScanner } from "./host/storage-scan.js";
 import { createHostResources } from "./host/host-resources.js";
 import { sweepFroggDebris } from "./host/debris-sweep.js";
 import { referencedWorktreePaths, startStaleWorktreeSweep } from "./host/worktree-inventory.js";
+import { BranchHygieneService } from "./host/branch-hygiene.js";
 import { StorageAlertMonitor } from "./host/storage-alerts.js";
 import { ProviderAccountStore } from "./provider-accounts/provider-account-store.js";
 import { resolveFroggWorktreesBaseRoot } from "../utils/worktree.js";
@@ -1058,6 +1059,7 @@ export async function createFroggDaemon(
   let wsServer: VoiceAssistantWebSocketServer | null = null;
   let autoUpdater: DaemonAutoUpdater | null = null;
   let stopWorktreeSweep: (() => void) | null = null;
+  let stopBranchHygiene: (() => void) | null = null;
   let storageAlertMonitor: StorageAlertMonitor | null = null;
   let serviceProxyListenTarget: ListenTarget | null = null;
   const scriptHealthMonitor = new ScriptHealthMonitor({
@@ -2791,6 +2793,23 @@ export async function createFroggDaemon(
               hostResources.storageAlerts = storageAlertMonitor;
               storageAlertMonitor.start();
             }
+            {
+              const server = wsServer;
+              const branchHygiene = new BranchHygieneService({
+                froggHome: config.froggHome,
+                worktrees: hostResources.worktrees,
+                listRepoRoots: async () =>
+                  (await projectRegistry.list())
+                    .filter((project) => !project.archivedAt)
+                    .map((project) => project.rootPath),
+                listLiveAgentCwds: () => agentManager.listAgents().map((agent) => agent.cwd),
+                logger: logger.child({ module: "branch-hygiene" }),
+              });
+              branchHygiene.onPrompt((prompt) => server.broadcastBranchHygienePrompt(prompt));
+              hostResources.branchHygiene = branchHygiene;
+              branchHygiene.start();
+              stopBranchHygiene = () => branchHygiene.stop();
+            }
             autoUpdater.start();
             // Fire-and-forget: continue agents a previous daemon stop cut off mid-turn.
             // FROGG_RESUME_INTERRUPTED_TURNS=0 turns it off for a daemon that shares provider
@@ -2878,6 +2897,7 @@ export async function createFroggDaemon(
     autoUpdater?.stop();
     await pluginService.stop().catch(() => undefined);
     stopWorktreeSweep?.();
+    stopBranchHygiene?.();
     stopAutoArchiveIdleSweep();
     storageAlertMonitor?.stop();
     await hubRelationships.stop();

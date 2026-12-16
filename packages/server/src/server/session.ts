@@ -2915,6 +2915,12 @@ export class Session {
         return this.daemonSession.handleStoragePreviewCleanupRequest(msg);
       case "daemon.storage.run_cleanup.request":
         return this.daemonSession.handleStorageRunCleanupRequest(msg);
+      case "project.branches.get_report.request":
+        return this.daemonSession.handleBranchesGetReportRequest(msg);
+      case "project.branches.delete.request":
+        return this.daemonSession.handleBranchesDeleteRequest(msg);
+      case "project.branches.update_settings.request":
+        return this.daemonSession.handleBranchesUpdateSettingsRequest(msg);
       case "daemon.storage.clean.request":
         return this.daemonSession.handleStorageCleanRequest(msg, {
           canManageDaemon: this.authorization.allowsPermission("daemon.manage"),

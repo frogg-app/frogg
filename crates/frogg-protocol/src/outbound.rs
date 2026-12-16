@@ -288,6 +288,14 @@ pub enum SessionMessage {
     DaemonStorageCleanupProgress(DaemonStorageCleanupProgress),
     #[serde(rename = "daemon.storage.run_cleanup.response")]
     DaemonStorageRunCleanupResponse(DaemonStorageRunCleanupResponse),
+    #[serde(rename = "project.branches.get_report.response")]
+    ProjectBranchesGetReportResponse(ProjectBranchesGetReportResponse),
+    #[serde(rename = "project.branches.delete.response")]
+    ProjectBranchesDeleteResponse(ProjectBranchesDeleteResponse),
+    #[serde(rename = "project.branches.update_settings.response")]
+    ProjectBranchesUpdateSettingsResponse(ProjectBranchesUpdateSettingsResponse),
+    #[serde(rename = "project.branches.prompt")]
+    ProjectBranchesPrompt(ProjectBranchesPrompt),
     #[serde(rename = "daemon.skills.list.response")]
     DaemonSkillsListResponse(DaemonSkillsListResponse),
     #[serde(rename = "daemon.skills.set_enabled.response")]
@@ -8241,6 +8249,94 @@ pub struct DaemonStorageRunCleanupResponsePayloadSkippedItem {
     pub kind: String,
     pub path: String,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesGetReportResponse {
+    pub payload: ProjectBranchesGetReportResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesGetReportResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub report: serde_json::Value,
+    pub settings: ProjectBranchesGetReportResponsePayloadSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesGetReportResponsePayloadSettings {
+    #[serde(rename = "autoCleanLocal")]
+    pub auto_clean_local: bool,
+    pub threshold: f64,
+    #[serde(rename = "intervalMinutes")]
+    pub interval_minutes: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesDeleteResponse {
+    pub payload: ProjectBranchesDeleteResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesDeleteResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub results: Vec<ProjectBranchesDeleteResponsePayloadResultsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesDeleteResponsePayloadResultsItem {
+    pub id: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesUpdateSettingsResponse {
+    pub payload: ProjectBranchesUpdateSettingsResponsePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesUpdateSettingsResponsePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub settings: ProjectBranchesUpdateSettingsResponsePayloadSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesUpdateSettingsResponsePayloadSettings {
+    #[serde(rename = "autoCleanLocal")]
+    pub auto_clean_local: bool,
+    pub threshold: f64,
+    #[serde(rename = "intervalMinutes")]
+    pub interval_minutes: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesPrompt {
+    pub payload: ProjectBranchesPromptPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesPromptPayload {
+    pub cwd: String,
+    #[serde(rename = "repoRoot")]
+    pub repo_root: String,
+    pub merged: f64,
+    #[serde(rename = "staleWorktrees")]
+    pub stale_worktrees: f64,
+    pub cleanable: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

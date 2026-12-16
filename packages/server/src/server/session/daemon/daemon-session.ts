@@ -1,4 +1,5 @@
 import { brand } from "@frogg/branding";
+import { DEFAULT_BRANCH_HYGIENE_SETTINGS } from "../../host/branch-hygiene.js";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type {
@@ -334,6 +335,84 @@ export class DaemonSession {
 
   private getStorageAlerts(): MutableStorageAlertsConfig {
     return this.daemonRuntimeConfig?.getStorageAlerts?.() ?? DEFAULT_STORAGE_ALERTS;
+  }
+
+  private branchHygiene() {
+    const service = this.daemonRuntimeConfig?.hostResources?.branchHygiene;
+    if (!service) throw new Error("Branch hygiene is not available on this daemon");
+    return service;
+  }
+
+  async handleBranchesGetReportRequest(
+    msg: Extract<SessionInboundMessage, { type: "project.branches.get_report.request" }>,
+  ): Promise<void> {
+    let settings = DEFAULT_BRANCH_HYGIENE_SETTINGS;
+    try {
+      const service = this.branchHygiene();
+      const report = await service.report(msg.cwd, { refresh: msg.refresh ?? true });
+      settings = await service.getSettings(report.repoRoot);
+      this.host.emit({
+        type: "project.branches.get_report.response",
+        payload: { requestId: msg.requestId, cwd: msg.cwd, error: null, report, settings },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "project.branches.get_report.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          error: errorMessage(error),
+          report: null,
+          settings,
+        },
+      });
+    }
+  }
+
+  async handleBranchesDeleteRequest(
+    msg: Extract<SessionInboundMessage, { type: "project.branches.delete.request" }>,
+  ): Promise<void> {
+    try {
+      const results = await this.branchHygiene().delete(msg.cwd, msg.ids, {
+        confirmRemote: msg.confirmRemote === true,
+      });
+      this.host.emit({
+        type: "project.branches.delete.response",
+        payload: { requestId: msg.requestId, cwd: msg.cwd, error: null, results },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "project.branches.delete.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          error: errorMessage(error),
+          results: [],
+        },
+      });
+    }
+  }
+
+  async handleBranchesUpdateSettingsRequest(
+    msg: Extract<SessionInboundMessage, { type: "project.branches.update_settings.request" }>,
+  ): Promise<void> {
+    try {
+      const settings = await this.branchHygiene().updateSettings(msg.cwd, msg.settings);
+      this.host.emit({
+        type: "project.branches.update_settings.response",
+        payload: { requestId: msg.requestId, cwd: msg.cwd, error: null, settings },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "project.branches.update_settings.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          error: errorMessage(error),
+          settings: DEFAULT_BRANCH_HYGIENE_SETTINGS,
+        },
+      });
+    }
   }
 
   private storageScanner() {

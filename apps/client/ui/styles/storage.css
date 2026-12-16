@@ -755,3 +755,95 @@
     padding: 0 8px;
   }
 }
+
+/* Source control › Branches (views/panels/branches.rs): branch hygiene for one project. Reuses
+   the Clean up rows; solid hairlines only. */
+.br {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+.br-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 14px 14px;
+}
+.br-sum {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.br-auto {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: var(--bw) solid var(--line);
+  background: color-mix(in oklch, var(--bg) 80%, var(--shadow));
+  cursor: pointer;
+}
+.br-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  transition: opacity calc(0.2s * var(--motion)) var(--ease);
+}
+.br-groups.busy {
+  opacity: 0.6;
+}
+.br-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.br-ghead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 0 4px 4px;
+  cursor: pointer;
+  min-width: 0;
+}
+.br-ghead .t-label {
+  white-space: nowrap;
+}
+.br-why {
+  flex-basis: 100%;
+  padding-left: 26px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.br-row .sto-an-name {
+  min-width: 0;
+}
+.br-row .sto-an-name .sto-trunc {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.br-row.ro {
+  cursor: default;
+  padding-left: 12px;
+}
+.br-age {
+  flex: none;
+  min-width: 56px;
+  text-align: right;
+}
+.br-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: var(--bw) solid var(--line);
+}
+.br-remote {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  color: var(--text);
+}

@@ -279,6 +279,12 @@ pub enum SessionMessage {
     DaemonStoragePreviewCleanupRequest(DaemonStoragePreviewCleanupRequest),
     #[serde(rename = "daemon.storage.run_cleanup.request")]
     DaemonStorageRunCleanupRequest(DaemonStorageRunCleanupRequest),
+    #[serde(rename = "project.branches.get_report.request")]
+    ProjectBranchesGetReportRequest(ProjectBranchesGetReportRequest),
+    #[serde(rename = "project.branches.delete.request")]
+    ProjectBranchesDeleteRequest(ProjectBranchesDeleteRequest),
+    #[serde(rename = "project.branches.update_settings.request")]
+    ProjectBranchesUpdateSettingsRequest(ProjectBranchesUpdateSettingsRequest),
     #[serde(rename = "daemon.skills.list.request")]
     DaemonSkillsListRequest(DaemonSkillsListRequest),
     #[serde(rename = "daemon.skills.set_enabled.request")]
@@ -1944,6 +1950,43 @@ pub enum DaemonStorageRunCleanupRequestTargetsItemKind {
     DockerBuildCache,
     #[serde(rename = "path")]
     Path,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesGetReportRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesDeleteRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub cwd: String,
+    pub ids: Vec<String>,
+    #[serde(rename = "confirmRemote", skip_serializing_if = "Option::is_none")]
+    pub confirm_remote: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesUpdateSettingsRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub cwd: String,
+    pub settings: ProjectBranchesUpdateSettingsRequestSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBranchesUpdateSettingsRequestSettings {
+    #[serde(rename = "autoCleanLocal", skip_serializing_if = "Option::is_none")]
+    pub auto_clean_local: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
+    #[serde(rename = "intervalMinutes", skip_serializing_if = "Option::is_none")]
+    pub interval_minutes: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

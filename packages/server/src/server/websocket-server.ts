@@ -2097,6 +2097,10 @@ export class VoiceAssistantWebSocketServer {
     return this.daemonRuntimeConfig?.hostResources ? { hostResources: true } : {};
   }
 
+  private branchHygieneFeature(): { branchHygiene?: true } {
+    return this.daemonRuntimeConfig?.hostResources?.branchHygiene ? { branchHygiene: true } : {};
+  }
+
   private storageAlertsFeature(): { storageAlerts?: true } {
     return this.daemonRuntimeConfig?.hostResources?.storageAlerts ? { storageAlerts: true } : {};
   }
@@ -2106,6 +2110,16 @@ export class VoiceAssistantWebSocketServer {
    * push covers the ones that are away, and only from the level the owner asked
    * to hear about, so the quieter setting stays quiet.
    */
+  public broadcastBranchHygienePrompt(payload: {
+    cwd: string;
+    repoRoot: string;
+    merged: number;
+    staleWorktrees: number;
+    cleanable: number;
+  }): void {
+    this.broadcast(wrapSessionMessage({ type: "project.branches.prompt", payload }));
+  }
+
   public broadcastStorageAlert(alert: StorageAlert, previousLevel: StorageAlertLevel): void {
     this.broadcast(
       wrapSessionMessage({
@@ -2216,6 +2230,8 @@ export class VoiceAssistantWebSocketServer {
         ...this.skillsManagementFeature(),
         // COMPAT(storageAlerts): added in v1.6.11, remove gate after 2028-10-04.
         ...this.storageAlertsFeature(),
+        // COMPAT(branchHygiene): added in v1.7.3, remove gate after 2027-12-16.
+        ...this.branchHygieneFeature(),
         // COMPAT(providerAgentDefinitions): added in v0.6.20, remove after 2027-09-13.
         providerAgentDefinitions: true,
         // COMPAT(providerAccounts): added in v1.1.2, remove after 2027-09-17.

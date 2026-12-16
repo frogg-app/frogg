@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod archived_chats;
+pub mod branches;
 pub mod ci_timeline;
 pub mod companion;
 pub mod files;

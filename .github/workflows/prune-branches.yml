@@ -1,19 +1,21 @@
 name: Prune branches
 
-# Nightly delete of remote branches whose patch is already on main or
+# Manual-only. Branch & worktree hygiene now runs inside the Frogg daemon
+# (project.branches.* RPCs, Branches view in Source control); the nightly
+# schedule was removed. Kept for a one-off manual dry run.
+#
+# Delete of remote branches whose patch is already on main or
 # frogg-next, or older than 30 days with no open PR. Protected branches and
 # open-PR branches are never touched. See scripts/git/prune-branches.mjs.
 # Schedules only fire from the default branch's copy of this file.
 
 on:
-  schedule:
-    - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
       apply:
         description: Delete (false = dry run)
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
