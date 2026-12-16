@@ -610,6 +610,8 @@ pub async fn env() -> Env {
         ui_key: None,
         max_agents: 3,
         projects: Vec::new(),
+        servers: Vec::new(),
+        lanes: Vec::new(),
     };
     Env {
         dir,

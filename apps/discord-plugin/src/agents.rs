@@ -63,7 +63,11 @@ impl Ctx {
                 system_prompt: None,
                 mcp_servers: None,
             },
-            env: None,
+            env: self
+                .settings
+                .channel_id
+                .as_ref()
+                .map(|c| json!({ crate::config::LANE_ENV: c })),
             workspace_id: workspace,
             caller_agent_id: None,
             on_behalf_of: on_behalf_of

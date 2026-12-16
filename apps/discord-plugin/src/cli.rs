@@ -1,7 +1,7 @@
 //! Command line: discord.mjs's verbs plus `serve`.
 
 use crate::args::take_flag;
-use crate::config::{config_path, default_state_dir, PluginConfig, Settings};
+use crate::config::{config_path, default_state_dir, lane_dir, PluginConfig, Settings, LANE_ENV};
 use crate::ctx::Ctx;
 use crate::state::Store;
 
@@ -49,11 +49,26 @@ pub fn context() -> Ctx {
         eprintln!("config: {e}");
         PluginConfig::default()
     });
+    let settings = Settings::resolve(&cfg);
+    let (settings, dir) = narrow_to_lane(settings, dir, std::env::var(LANE_ENV).ok().as_deref());
     Ctx::new(
-        Settings::resolve(&cfg),
+        settings,
         Store::new(dir),
         std::env::var("FROGG_AGENT_ID").ok(),
     )
+}
+
+/// A triage agent's calls act in the lane (channel) it was spawned for: that server's bot, the
+/// channel, its project's repo and the lane's own state. Unknown or primary lanes: unchanged.
+pub fn narrow_to_lane(
+    settings: Settings,
+    dir: std::path::PathBuf,
+    lane: Option<&str>,
+) -> (Settings, std::path::PathBuf) {
+    match lane.and_then(|c| settings.lane(c)).cloned() {
+        Some(l) => (settings.for_lane(&l), lane_dir(&dir, &l)),
+        None => (settings, dir),
+    }
 }
 
 pub async fn run(args: Vec<String>) -> i32 {
