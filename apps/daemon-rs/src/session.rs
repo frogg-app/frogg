@@ -66,6 +66,13 @@ impl SessionState {
         self.client.as_ref()
     }
 
+    /// `session.allowsPermission`; false when the front did not authorize the connection.
+    pub fn allows_permission(&self, permission: authz::Permission) -> bool {
+        self.authorization
+            .as_ref()
+            .is_some_and(|a| a.allows_permission(permission))
+    }
+
     /// Records a `hello`. Malformed hellos are left for Node to reject.
     pub fn observe_hello(&mut self, text: &str) {
         // `Hello` ignores the envelope's `type` field.

@@ -168,6 +168,9 @@ pub async fn call(
         Some(Value::Object(map)) => map,
         Some(_) => return None,
     };
+    if name.starts_with("browser_") {
+        return browser_tool(services, node, caller, name, args).await;
+    }
     let outcome = match name {
         "list_terminals" | "create_terminal" | "kill_terminal" | "capture_terminal"
         | "send_terminal_keys" => terminal_tool(services, node, caller, name, &Args(args)).await?,
@@ -263,6 +266,30 @@ async fn todo_tool(
         tracing::debug!(tool = name, "agent MCP tool served natively");
     }
     result
+}
+
+/// The `browser_*` tools, when a browser host is connected to this front (`browser`).
+async fn browser_tool(
+    services: &Services,
+    node: &NodeHost<'_>,
+    caller: Option<&str>,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Option<Value> {
+    if crate::browser::global().host_count() == 0 {
+        return None;
+    }
+    let place = match caller {
+        Some(caller) => caller_place(services, node, caller).await?,
+        None => None,
+    };
+    let (cwd, workspace_id) = place.map_or((None, None), |(cwd, ws)| (Some(cwd), ws));
+    let caller = crate::browser::tools::Caller {
+        agent_id: caller.map(str::to_owned),
+        cwd,
+        workspace_id,
+    };
+    crate::browser::tools::call(name, args, caller).await
 }
 
 /// The workspace script tools, when scripts are native (`scripts::service`).

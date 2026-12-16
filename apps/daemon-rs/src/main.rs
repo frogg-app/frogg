@@ -12,6 +12,7 @@ mod auth;
 mod auth_rate_limit;
 mod authz;
 mod authz_table;
+mod browser;
 mod cli;
 mod config;
 mod daemon_config;
@@ -1447,7 +1448,8 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         || state.live.is_some()
         || state.agents.is_some()
         || state.push.is_some()
-        || state.plugins.is_some())
+        || state.plugins.is_some()
+        || browser::enabled())
         && client.role.is_some())
     .then_some(native_tx);
     // This connection's id on the session channel (`FRONT_CONN_HEADER`).
@@ -1534,6 +1536,14 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 Box::new(move || conn.lock().unwrap().selective),
             )
         });
+    // Browser automation host registration (`browser`), from this connection's hello.
+    let browser_conn = native_tx.as_ref().filter(|_| browser::enabled()).map(|tx| {
+        let tx = tx.clone();
+        browser::ConnBrowser::new(
+            conn_id.clone(),
+            Box::new(move |frame| tx.try_send(NativeOut::Client(frame)).is_ok()),
+        )
+    });
     let mut agent_events = state
         .agents
         .as_ref()
@@ -1724,6 +1734,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
+                        if browser_conn.as_ref().is_some_and(|b| b.claim(&text, &session)) {
+                            continue;
+                        }
                         if let Some(reply) = push_conn.as_ref().and_then(|p| claim_push(p, &text)) {
                             if let Some(reply) = reply {
                                 if socket.send(Message::Text(reply.to_string())).await.is_err() {
@@ -1734,6 +1747,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         }
                         let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_native, files_native, live_native, agents_native, dictation.as_mut(), plugins_native, &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
+                        if let Some(browser) = browser_conn.as_ref() {
+                            browser.sync(&session);
+                        }
                         keep
                     }
                     Message::Binary(bytes) => {

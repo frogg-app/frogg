@@ -161,6 +161,8 @@ export const FLAG_SUITES = {
     "src/server/daemon-e2e/agent-mcp-endpoint.e2e.test.ts",
     "src/server/agent/agent-mcp.e2e.test.ts",
     "src/server/agent/mcp-parity.e2e.test.ts",
+    // A fake browser automation host behind the browser_* tools (Rust broker under the flag).
+    "src/server/daemon-e2e/browser-tools-mcp.e2e.test.ts",
   ],
   workspaces: [
     "src/server/daemon-e2e/git-operations.e2e.test.ts",

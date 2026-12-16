@@ -25,6 +25,7 @@ interface TestFroggDaemonOptions {
   listen?: string;
   logger?: Parameters<typeof createFroggDaemon>[1];
   mcpEnabled?: boolean;
+  browserToolsEnabled?: boolean;
   mcpDebug?: boolean;
   isDev?: boolean;
   relayEnabled?: boolean;
@@ -230,6 +231,7 @@ async function prepareTestDaemonConfig(
     claimScope: options.claimScope,
     hostnames: true,
     mcpEnabled: options.mcpEnabled ?? true,
+    ...(options.browserToolsEnabled ? { browserToolsEnabled: true } : {}),
     staticDir,
     mcpDebug: options.mcpDebug ?? false,
     isDev: options.isDev,
