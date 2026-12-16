@@ -1,4 +1,5 @@
-//! The service's event loop: a gateway session feeds one dispatch worker. No interval polling:
+//! The service's event loop: per lane (a channel mapped to a project, on its server's bot) a
+//! gateway session feeds one dispatch worker. No interval polling:
 //!
 //! - READY / RESUMED: one catch-up (`dispatch` from the ledger cursor, plus the closed-thread
 //!   sweep), so nothing posted while the service was down is lost. It is the only REST read.
@@ -18,7 +19,11 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use crate::config::Settings;
+use std::sync::Arc;
+
+use tokio::sync::Notify;
+
+use crate::config::{lane_dir, Lane, Settings};
 use crate::ctx::Ctx;
 use crate::events::Carry;
 use crate::gateway::{self, Event};
@@ -46,11 +51,60 @@ pub enum Work {
 }
 
 impl App {
-    /// Starts the gateway session and the dispatch worker.
+    /// Starts one gateway session and dispatch worker per lane (each channel mapped to a project,
+    /// on its server's bot), restarted together when the settings change.
     pub fn start_live(&self) {
-        let (tx, rx) = unbounded_channel();
-        tokio::spawn(self.clone().worker(rx));
-        tokio::spawn(self.clone().gateway_loop(tx));
+        tokio::spawn(self.clone().supervise());
+    }
+
+    /// A fresh context for one lane: its server's bot, its channel, repo and state.
+    pub fn lane_ctx(&self, lane: &Lane) -> Ctx {
+        let settings = Settings::resolve(&self.config());
+        let lane = settings
+            .lane(&lane.channel)
+            .cloned()
+            .unwrap_or(lane.clone());
+        Ctx::new(
+            settings.for_lane(&lane),
+            Store::new(lane_dir(&self.state_dir, &lane)),
+            None,
+        )
+    }
+
+    async fn supervise(self) {
+        loop {
+            let s = Settings::resolve(&self.config());
+            let lanes: Vec<Lane> = s
+                .lanes
+                .iter()
+                .filter(|l| s.server(&l.server).is_some_and(|sv| sv.token.is_some()))
+                .cloned()
+                .collect();
+            self.status.lock().unwrap().lanes.clear();
+            if lanes.is_empty() {
+                self.set_gateway("waiting for a bot token and channel", true);
+                self.reconnect.notified().await;
+                continue;
+            }
+            let mut tasks = Vec::new();
+            let mut kicks = Vec::new();
+            for lane in lanes {
+                let (tx, rx) = unbounded_channel();
+                let kick = Arc::new(Notify::new());
+                kicks.push(kick.clone());
+                tasks.push(tokio::spawn(self.clone().worker(lane.clone(), rx, kick)));
+                tasks.push(tokio::spawn(self.clone().gateway_loop(lane, tx)));
+            }
+            loop {
+                tokio::select! {
+                    _ = self.reconnect.notified() => break,
+                    _ = self.kick.notified() => kicks.iter().for_each(|k| k.notify_one()),
+                }
+            }
+            for t in tasks {
+                t.abort();
+            }
+        }
     }
 
     fn set_gateway(&self, s: impl Into<String>, failed: bool) {
@@ -59,45 +113,54 @@ impl App {
         st.gateway_failed = failed;
     }
 
-    /// Holds a gateway session for the configured token, reconnecting on config changes. After a
-    /// fatal close (bad token, intents refused) it waits for new settings or "Dispatch now".
-    async fn gateway_loop(self, tx: UnboundedSender<Work>) {
-        loop {
-            let s = Settings::resolve(&self.config());
-            let Some(token) = s.token.clone().filter(|_| s.channel_id.is_some()) else {
-                self.set_gateway("waiting for a bot token and channel", true);
-                self.reconnect.notified().await;
-                continue;
-            };
-            self.set_gateway("connecting", false);
-            let (etx, mut erx) = unbounded_channel();
-            let mut gw = tokio::spawn(gateway::run(gateway::default_url(), token, etx));
-            let mut scope = Scope::new(s.channel_id.clone().unwrap_or_default());
-            let pump = async {
-                while let Some(ev) = erx.recv().await {
-                    self.on_event(ev, &tx, &mut scope);
-                }
-            };
-            tokio::select! {
-                _ = pump => {}
-                _ = self.reconnect.notified() => {
-                    gw.abort();
-                    continue;
-                }
-            }
-            let why = (&mut gw)
-                .await
-                .unwrap_or_else(|e| format!("gateway task: {e}"));
-            eprintln!("gateway stopped: {why}");
-            self.set_gateway(format!("stopped: {why}"), true);
-            self.reconnect.notified().await;
+    /// One lane's gateway state; the overall line names each lane when there are several.
+    fn set_lane(&self, lane: &Lane, s: impl Into<String>, failed: bool) {
+        let mut st = self.status.lock().unwrap();
+        st.lanes.insert(lane.channel.clone(), s.into());
+        st.gateway = if st.lanes.len() == 1 {
+            st.lanes.values().next().cloned().unwrap_or_default()
+        } else {
+            st.lanes
+                .iter()
+                .map(|(c, g)| format!("{c}: {g}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        if failed {
+            st.gateway_failed = true;
+        } else if !st.lanes.values().any(|g| g.starts_with("stopped")) {
+            st.gateway_failed = false;
         }
     }
 
-    fn on_event(&self, ev: Event, tx: &UnboundedSender<Work>, scope: &mut Scope) {
+    /// Holds a gateway session for one lane. After a fatal close (bad token, intents refused) it
+    /// stays down until the supervisor restarts the lanes (new settings or "Catch up now").
+    async fn gateway_loop(self, lane: Lane, tx: UnboundedSender<Work>) {
+        let Some(token) = Settings::resolve(&self.config())
+            .server(&lane.server)
+            .and_then(|s| s.token.clone())
+        else {
+            return;
+        };
+        self.set_lane(&lane, "connecting", false);
+        let (etx, mut erx) = unbounded_channel();
+        let mut gw = tokio::spawn(gateway::run(gateway::default_url(), token, etx));
+        let mut scope = Scope::new(lane.channel.clone());
+        while let Some(ev) = erx.recv().await {
+            self.on_event(&lane, ev, &tx, &mut scope);
+        }
+        let why = (&mut gw)
+            .await
+            .unwrap_or_else(|e| format!("gateway task: {e}"));
+        eprintln!("gateway {} stopped: {why}", lane.channel);
+        self.set_lane(&lane, format!("stopped: {why}"), true);
+    }
+
+    fn on_event(&self, lane: &Lane, ev: Event, tx: &UnboundedSender<Work>, scope: &mut Scope) {
         match ev {
             Event::Ready { resumed, user } => {
-                self.set_gateway(
+                self.set_lane(
+                    lane,
                     if resumed {
                         "connected (resumed)".to_owned()
                     } else {
@@ -107,19 +170,27 @@ impl App {
                 );
                 let _ = tx.send(Work::CatchUp);
             }
-            Event::Down(why) => self.set_gateway(format!("reconnecting: {why}"), false),
+            Event::Down(why) => self.set_lane(lane, format!("reconnecting: {why}"), false),
             Event::Dispatch { t, d } => {
                 scope.observe(&t, &d);
-                self.on_dispatch(&t, d, tx, scope);
+                self.on_dispatch(lane, &t, d, tx, scope);
             }
         }
     }
 
     /// Hands a dispatch in the channel or its threads to the worker. Other channels' messages and
     /// clicks are not ours: they are neither delivered nor acked.
-    fn on_dispatch(&self, t: &str, d: Value, tx: &UnboundedSender<Work>, scope: &Scope) {
+    fn on_dispatch(
+        &self,
+        lane: &Lane,
+        t: &str,
+        d: Value,
+        tx: &UnboundedSender<Work>,
+        scope: &Scope,
+    ) {
         let relevant = matches!(t, "MESSAGE_CREATE" | "THREAD_UPDATE" | "INTERACTION_CREATE");
-        if !relevant || !scope.admits(&d, || Store::new(&self.state_dir).load().ok()) {
+        let dir = lane_dir(&self.state_dir, lane);
+        if !relevant || !scope.admits(&d, || Store::new(&dir).load().ok()) {
             return;
         }
         match t {
@@ -131,7 +202,7 @@ impl App {
             }
             // Acked off the worker: Discord wants the callback within 3 s.
             "INTERACTION_CREATE" => {
-                let ctx = self.ctx();
+                let ctx = self.lane_ctx(lane);
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     if let Some(a) = ctx.on_interaction(&d).await {
@@ -143,13 +214,14 @@ impl App {
         }
     }
 
-    async fn worker(self, mut rx: UnboundedReceiver<Work>) {
+    async fn worker(self, lane: Lane, mut rx: UnboundedReceiver<Work>, kick: Arc<Notify>) {
+        let dir = lane_dir(&self.state_dir, &lane);
         let mut carry = Carry::default();
         let mut catch_up_due = false;
         let mut retry = RETRY_MIN;
         loop {
             let pending = catch_up_due || !carry.is_empty();
-            let queued = Store::new(&self.state_dir)
+            let queued = Store::new(&dir)
                 .load()
                 .ok()
                 .is_some_and(|s| s.queued.is_some_and(|q| !q.is_empty()));
@@ -158,7 +230,7 @@ impl App {
                     Some(w) => Some(w),
                     None => return,
                 },
-                _ = self.kick.notified() => Some(Work::CatchUp),
+                _ = kick.notified() => Some(Work::CatchUp),
                 _ = tokio::time::sleep(retry), if pending => None,
                 _ = tokio::time::sleep(QUEUE_POLL), if queued => Some(Work::CatchUp),
                 _ = tokio::time::sleep(WATCHDOG_EVERY) => Some(Work::Watchdog),
@@ -168,7 +240,7 @@ impl App {
             while let Ok(w) = rx.try_recv() {
                 batch.push(w);
             }
-            let ctx = self.ctx();
+            let ctx = self.lane_ctx(&lane);
             let mut report = Vec::new();
             let mut error = None;
             for w in batch {

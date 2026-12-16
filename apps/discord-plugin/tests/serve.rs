@@ -366,7 +366,8 @@ async fn projects_are_validated_saved_and_migrated() {
 
     for bad in [
         json!([{ "name": "", "channelIds": ["1"] }]),
-        json!([{ "name": "a", "channelIds": [] }]),
+        json!([{ "name": "a", "channelIds": ["1"] }, { "name": "A", "channelIds": ["2"] }]),
+        json!([{ "name": "a", "channels": [{ "id": "1" }] }]),
         json!([{ "name": "a", "channelIds": ["1"] }, { "name": "b", "channelIds": ["1"] }]),
         json!("nope"),
     ] {
@@ -384,4 +385,74 @@ async fn projects_are_validated_saved_and_migrated() {
     let (s, v, _) = call(&app, "127.0.0.1", "GET", "/api/discord/channels", None).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert!(v["error"].as_str().unwrap().contains("no bot token"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn servers_keep_their_tokens_write_only() {
+    let (_d, app) = app();
+    call(
+        &app,
+        "127.0.0.1",
+        "POST",
+        "/api/config",
+        Some(json!({ "botToken": "legacy", "channelId": "1" })),
+    )
+    .await;
+    let (_, v, _) = call(&app, "127.0.0.1", "GET", "/api/state", None).await;
+    assert_eq!(v["effective"]["servers"][0]["id"], "default");
+    assert_eq!(v["effective"]["servers"][0]["botToken"], "set");
+    assert_eq!(v["effective"]["lanes"][0]["channel"], "1");
+
+    let (s, v, _) = call(
+        &app,
+        "127.0.0.1",
+        "POST",
+        "/api/config",
+        Some(json!({
+            "botToken": null,
+            "channelId": null,
+            "servers": [
+                { "id": "a", "name": "A", "botToken": "tok-a" },
+                { "name": "B", "botToken": "tok-b", "allowedUserIds": "7, 8" }
+            ],
+            "projects": [{ "name": "p", "repo": "/p", "channels": [{ "server": "a", "id": "10" }] }]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!v.to_string().contains("tok-a"));
+    assert_eq!(v["config"]["servers"][1]["botTokenSet"], true);
+    let b_id = v["config"]["servers"][1]["id"].as_str().unwrap().to_owned();
+    assert_eq!(b_id.len(), 8);
+    assert_eq!(v["effective"]["lanes"][0]["channel"], "10");
+    assert_eq!(v["effective"]["lanes"][0]["server"], "a");
+    // Renaming without a token keeps the stored one.
+    call(
+        &app,
+        "127.0.0.1",
+        "POST",
+        "/api/config",
+        Some(json!({ "servers": [
+        { "id": "a", "name": "A2" }, { "id": b_id, "name": "B" }
+    ] })),
+    )
+    .await;
+    let saved = PluginConfig::load(&app.config_path).unwrap();
+    let sv = saved.servers.unwrap();
+    assert_eq!(sv[0].name, "A2");
+    assert_eq!(sv[0].bot_token.as_deref(), Some("tok-a"));
+    assert_eq!(sv[1].bot_token.as_deref(), Some("tok-b"));
+    // Daemon options: unreachable daemon is a 502 the UI falls back on.
+    let (s, _, _) = call(&app, "127.0.0.1", "GET", "/api/daemon/options", None).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    let (s, v, _) = call(
+        &app,
+        "127.0.0.1",
+        "GET",
+        "/api/discord/channels?server=zzz",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    assert!(v["error"].as_str().unwrap().contains("unknown server"));
 }
