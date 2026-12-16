@@ -728,6 +728,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
+      # The brand decides whether macOS updates are signed, and for which application id.
+      - uses: ./.github/actions/select-brand
+        with:
+          directory: ${{ vars.FROGG_BRAND_DIR }}
+          repository: ${{ vars.FROGG_BRAND_REPOSITORY }}
+          revision: ${{ vars.FROGG_BRAND_REVISION }}
+          subdirectory: ${{ vars.FROGG_BRAND_SUBDIR }}
+          token: ${{ secrets.BRANDING_READ_TOKEN }}
       - uses: ./.github/actions/setup-node-deps
       - uses: actions/download-artifact@v8
         with:
@@ -735,6 +743,9 @@ jobs:
           path: release-assets
           merge-multiple: true
       - name: Build release metadata and compatibility manifests
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node scripts/release/build-release-metadata.mjs --version ${{ needs.meta.outputs.version }} --assets release-assets --out release-metadata
       - name: Upload metadata
         env:

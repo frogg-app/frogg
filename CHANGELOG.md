@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **macOS updates install themselves.** The Mac app now checks each update against Frogg's own
+  signing key, replaces itself after it quits and reopens. Before, updates downloaded but could
+  not install, because macOS's built-in updater needs an Apple-signed app. Install this version by
+  hand once; later updates are automatic. An app still running from its disk image says to move it
+  to Applications first.
+
 - **Idle agents no longer hold a Claude process.** The daemon stops the Claude Code process of an
   agent that has been idle for 30 minutes, or 5 minutes when more than five idle ones are running.
   The agent stays open, and its next message resumes the conversation in a new process. Agents with

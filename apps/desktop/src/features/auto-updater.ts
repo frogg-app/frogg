@@ -12,9 +12,9 @@ import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { app, BrowserWindow } from "electron";
+import { app, autoUpdater as nativeAutoUpdater, BrowserWindow } from "electron";
 import { UUID } from "builder-util-runtime";
-import { autoUpdater } from "electron-updater";
+import { autoUpdater, type UpdateDownloadedEvent } from "electron-updater";
 import {
   createAppUpdateService,
   type AppUpdateCheckResult,
@@ -31,6 +31,7 @@ import {
   type AppReleaseChannel,
   type AppUpdateCheckIntent,
 } from "./app-update-rollout.js";
+import { MacUpdateInstaller } from "./mac-update/installer.js";
 
 export {
   bucketFromStagingUserId,
@@ -107,8 +108,27 @@ export function shouldInstallAppUpdateOnQuit(input: {
   return !(input.platform === "linux" && input.isAppImage);
 }
 
+/**
+ * Squirrel.Mac only installs updates signed with an Apple certificate. A brand with its own
+ * updater key installs them itself; one without keeps Squirrel, for forks that sign with Apple.
+ */
+function createMacUpdateInstaller(): MacUpdateInstaller | null {
+  const publicKey = brand.distribution.updaterPublicKey;
+  if (process.platform !== "darwin" || !app.isPackaged || !publicKey) return null;
+  return new MacUpdateInstaller({
+    executable: app.getPath("exe"),
+    stagingDirectory: path.join(app.getPath("userData"), "updater", "staged"),
+    applicationId: brand.applicationId,
+    name: brand.name,
+    publicKey,
+  });
+}
+
 class ElectronAppUpdateRuntime implements AppUpdateRuntime {
   private configured = false;
+  private macInstaller: MacUpdateInstaller | null = null;
+  private macPreparation: Promise<string> | null = null;
+  private macStagedApp: string | null = null;
   private releaseChannel: AppReleaseChannel = "stable";
 
   configure(input: AppUpdateRuntimeConfiguration): void {
@@ -147,6 +167,7 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
 
     if (this.configured) return;
     this.configured = true;
+    this.macInstaller = createMacUpdateInstaller();
 
     // electron-updater logs every emitted error before consumers can classify it.
     // Frogg reports genuine check, runtime, and install failures through the
@@ -164,7 +185,16 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
       input.onUpdateAvailable(info as RuntimeUpdateInfo);
     });
     autoUpdater.on("update-downloaded", (info) => {
-      input.onUpdateDownloaded(info as RuntimeUpdateInfo);
+      if (!this.macInstaller) {
+        input.onUpdateDownloaded(info as RuntimeUpdateInfo);
+        return;
+      }
+      // The update is ready only once it is verified and unpacked, so a bad signature or a
+      // read-only install shows up on the update card instead of after the app has quit.
+      this.prepareMacUpdate(this.macInstaller, info).then(
+        () => input.onUpdateDownloaded(info as RuntimeUpdateInfo),
+        (error: unknown) => input.onError(error),
+      );
     });
     autoUpdater.on("download-progress", (progress) => {
       sendToAllWindows(APP_UPDATE_PROGRESS_EVENT, {
@@ -223,11 +253,37 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
     }
   }
 
-  downloadUpdate(): Promise<unknown> {
-    return autoUpdater.downloadUpdate();
+  async downloadUpdate(): Promise<unknown> {
+    const files = await autoUpdater.downloadUpdate();
+    await this.macPreparation;
+    return files;
+  }
+
+  private prepareMacUpdate(
+    installer: MacUpdateInstaller,
+    info: UpdateDownloadedEvent,
+  ): Promise<string> {
+    const preparation = installer.prepare({
+      version: info.version,
+      archive: info.downloadedFile,
+      files: info.files,
+    });
+    this.macPreparation = preparation;
+    return preparation.then((staged) => {
+      this.macStagedApp = staged;
+      return staged;
+    });
   }
 
   quitAndInstall(isSilent: boolean, isForceRunAfter: boolean): void {
+    if (this.macInstaller) {
+      if (!this.macStagedApp) throw new Error("The update is not ready to install.");
+      this.macInstaller.install(this.macStagedApp, isForceRunAfter);
+      // As electron-updater does on Windows and Linux: lets the quit lifecycle through.
+      nativeAutoUpdater.emit("before-quit-for-update");
+      app.quit();
+      return;
+    }
     autoUpdater.autoRunAppAfterInstall = isForceRunAfter;
     autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
   }

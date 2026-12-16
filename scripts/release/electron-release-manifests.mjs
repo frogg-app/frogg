@@ -44,6 +44,7 @@ export async function buildElectronReleaseManifests({
   out,
   platformVersions = {},
   platforms: platformList,
+  signMacUpdate = null,
 }) {
   if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) throw new Error("Invalid release version");
   const { windowsVersion, linuxVersion, macVersion } = resolvePlatformVersions(
@@ -90,11 +91,15 @@ export async function buildElectronReleaseManifests({
         hash.update(chunk);
         sha256.update(chunk);
       }
+      const sha512 = hash.digest("base64");
       files.push({
         url,
         sha256: sha256.digest("hex"),
-        sha512: hash.digest("base64"),
+        sha512,
         size: (await stat(file)).size,
+        ...(platform === "-mac" && signMacUpdate
+          ? { signature: signMacUpdate({ version: macVersion, file: url, sha512 }) }
+          : {}),
       });
     }
     const manifestName = `${channel}${platform}.yml`;

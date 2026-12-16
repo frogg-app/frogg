@@ -156,16 +156,33 @@ Other desktop files (`.dmg`, `.deb`, Linux `.tar.gz`) follow the electron-builde
 
 ## Secrets
 
-All secrets are optional. Without them the release still builds, with the limits noted.
+Secrets are optional except where noted. Without them the release still builds, with the limits noted.
 
 | Purpose                     | Secrets                                                                                 | Without them |
 | --------------------------- | --------------------------------------------------------------------------------------- | ------------ |
 | Windows code signing (Azure Trusted Signing) | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `TRUSTED_SIGNING_ENDPOINT`, `TRUSTED_SIGNING_ACCOUNT`, `TRUSTED_SIGNING_PROFILE` | Windows binaries are unsigned |
 | Android release keystore    | `FROGG_ANDROID_KEYSTORE_BASE64`, `FROGG_ANDROID_KEYSTORE_PASSWORD`, `FROGG_ANDROID_KEY_ALIAS` (default `frogg`), `FROGG_ANDROID_KEY_PASSWORD` | APK is debug-signed and named `-unsigned` |
 | Docker Hub                  | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`                                                  | `docker` job is skipped |
+| macOS update signing        | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`                         | The release fails if the brand sets `distribution.updaterPublicKey`; otherwise Mac updates are unsigned |
 | External brand repository   | `BRANDING_READ_TOKEN`                                                                    | Only needed for a private brand repository |
 
 macOS builds are not signed or notarized (`CSC_IDENTITY_AUTO_DISCOVERY=false`, `notarize: false`).
+
+### macOS updates
+
+Squirrel.Mac, the updater built into Electron, refuses an app without an Apple certificate. When the
+brand sets `distribution.updaterPublicKey`, the Mac app installs updates itself:
+
+1. The metadata job signs each Mac zip's application id, version, file name and SHA-512 with the
+   minisign key in `TAURI_SIGNING_PRIVATE_KEY`. The signature goes in `electron-*-mac.yml` and
+   `release.json`.
+2. The app downloads the zip with electron-updater, checks the signature against the brand's key
+   and unpacks it.
+3. After the app quits, a small script swaps the app bundle and reopens it. If the swap fails, the
+   old app is put back.
+
+Keep the private key safe. Losing it or changing the public key means every Mac user has to install
+the next version by hand.
 
 ### Android signing
 
