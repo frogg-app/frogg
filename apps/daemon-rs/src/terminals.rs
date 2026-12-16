@@ -255,12 +255,50 @@ impl Terminals {
         true
     }
 
+    /// Kills a terminal this connection created. None when the id is not ours.
+    pub fn kill(&mut self, terminal_id: &str) -> Option<()> {
+        let slot = self.by_id.remove(terminal_id)?;
+        if let Some(session) = self.sessions.remove(&slot) {
+            session.kill();
+        }
+        Some(())
+    }
+
+    /// The screen text of a terminal this connection created, as lines, sliced
+    /// like `capture_terminal_request` (`start`/`end` are line indexes; negative
+    /// counts from the end, `end` is inclusive). Returns (lines, total line count).
+    pub fn capture(
+        &self,
+        terminal_id: &str,
+        start: Option<i64>,
+        end: Option<i64>,
+    ) -> Option<(Vec<String>, usize)> {
+        let session = self.sessions.get(self.by_id.get(terminal_id)?)?;
+        let all: Vec<String> = session
+            .visible_text()
+            .lines()
+            .map(|l| l.trim_end().to_string())
+            .collect();
+        Some((slice_lines(&all, start, end), all.len()))
+    }
+
     pub fn close_all(&mut self) {
         for (_, session) in self.sessions.drain() {
             session.kill();
         }
         self.by_id.clear();
     }
+}
+
+fn slice_lines(lines: &[String], start: Option<i64>, end: Option<i64>) -> Vec<String> {
+    let len = lines.len() as i64;
+    let index = |i: i64| if i < 0 { (len + i).max(0) } else { i.min(len) };
+    let from = start.map(index).unwrap_or(0);
+    let to = end.map(|e| (index(e) + 1).min(len)).unwrap_or(len);
+    if from >= to {
+        return Vec::new();
+    }
+    lines[from as usize..to as usize].to_vec()
 }
 
 impl Drop for Terminals {

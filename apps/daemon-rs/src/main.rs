@@ -8,6 +8,9 @@
 pub mod branding;
 
 mod auth;
+mod auth_rate_limit;
+mod authz;
+mod authz_table;
 mod cli;
 mod config;
 mod daemon_config;
@@ -25,6 +28,7 @@ mod proxy;
 mod pty;
 mod sdnotify;
 mod search;
+mod session;
 mod supervisor;
 mod terminals;
 mod web_ui;
@@ -56,6 +60,8 @@ struct AppState {
     /// message types are served; with one, client frames wait for it.
     expects_upstream: bool,
     auth: daemon_config::AuthStore,
+    /// Failed-authentication throttle keyed by client address (auth-rate-limit.ts).
+    auth_limiter: auth_rate_limit::AuthFailureLimiter,
     allowed_origins: Vec<String>,
     /// `Host` allowlist. Checked on every request: `Origin` alone cannot stop
     /// DNS rebinding, because the same-origin fallback compares `Origin` to
@@ -129,6 +135,7 @@ async fn main() -> anyhow::Result<()> {
         hostname: hostname(),
         listen: config.listen.to_string(),
         http_proxy: http_proxy::HttpProxy::new(),
+        auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
         web_ui_dist: config.web_ui_dist.clone(),
         native_terminals: config.native_terminals,
         validate_protocol: config.validate_protocol,
@@ -423,14 +430,28 @@ fn gate_daemon_route(
         return None;
     }
     let token = auth::extract_http_bearer_token(header(headers, "authorization"));
-    match state
-        .auth
-        .current()
-        .authorize(state.locality(peer), token.as_deref())
-    {
+    match state.auth.current().authorize_throttled(
+        &state.auth_limiter,
+        &peer.ip().to_string(),
+        state.locality(peer),
+        token.as_deref(),
+    ) {
         auth::Decision::Ok(role) if role >= http_routes::required_role(path) => None,
         auth::Decision::Ok(_) => {
             Some((StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response())
+        }
+        auth::Decision::RateLimited => {
+            let retry = state
+                .auth_limiter
+                .retry_after_seconds(&peer.ip().to_string());
+            Some(
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", retry.max(1).to_string())],
+                    Json(json!({ "error": "Too many failed attempts" })),
+                )
+                    .into_response(),
+            )
         }
         decision => {
             tracing::warn!(?decision, %peer, path, "rejected proxied daemon route");
@@ -626,13 +647,15 @@ async fn ws_upgrade(
     // front does not refuse at all; the connection becomes passthrough-only (nothing served
     // natively) and Node decides, so a credential the front cannot check (a password set
     // since it read config.json) behaves exactly as it would without the front.
-    let role = match state
-        .auth
-        .current()
-        .authorize(state.locality(peer), token.as_deref())
-    {
+    let role = match state.auth.current().authorize_throttled(
+        &state.auth_limiter,
+        &peer.ip().to_string(),
+        state.locality(peer),
+        token.as_deref(),
+    ) {
         auth::Decision::Ok(role) => Some(role),
-        decision if state.expects_upstream => {
+        // A throttled client is refused here, so Node never runs the password check.
+        decision if state.expects_upstream && decision != auth::Decision::RateLimited => {
             tracing::debug!(?decision, %peer, "unauthorized here; Node decides");
             None
         }
@@ -670,6 +693,7 @@ fn auth_close_reason(decision: &auth::Decision) -> &'static str {
     match decision {
         auth::Decision::Unclaimed => "Pairing required",
         auth::Decision::MissingToken => "Password required",
+        auth::Decision::RateLimited => "Too many failed attempts",
         _ => "Incorrect password",
     }
 }
@@ -721,6 +745,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let (local_tx, mut local_rx) = mpsc::channel::<Vec<u8>>(256);
     let mut terminals = (state.native_terminals && client.role.is_some())
         .then(|| terminals::Terminals::new(local_tx));
+    let mut session = session::SessionState::new(client.role);
 
     // Dial in the background, so ping and other native types are answered while the Node
     // daemon is still starting behind us.
@@ -822,7 +847,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        handle_text(&text, &mut socket, &mut link, terminals.as_mut(), client.role).await
+                        handle_text(&text, &mut socket, &mut link, terminals.as_mut(), &mut session).await
                     }
                     Message::Binary(bytes) => {
                         handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
@@ -875,8 +900,9 @@ async fn handle_text(
     socket: &mut WebSocket,
     upstream: &mut Link,
     terminals: Option<&mut terminals::Terminals>,
-    role: Option<auth::Role>,
+    session: &mut session::SessionState,
 ) -> bool {
+    let role = session.role();
     let Some(peeked) = envelope::peek(text) else {
         // Unknown envelope shapes are forwarded rather than rejected: the Node
         // daemon stays the authority on the protocol while we are partial.
@@ -891,8 +917,21 @@ async fn handle_text(
             let pong = json!({ "type": "pong" });
             socket.send(Message::Text(pong.to_string())).await.is_ok()
         }
-        // Only parsed further when a native handler might claim it.
+        "hello" => {
+            session.observe_hello(text);
+            forward(text, upstream).await
+        }
         "session" => {
+            // The per-RPC table: refused requests never reach Node.
+            if let Some(raw) = peeked.message {
+                if let session::Admission::Denied(reply) = session.admit(raw.get()) {
+                    return match reply {
+                        Some(reply) => socket.send(Message::Text(reply.to_string())).await.is_ok(),
+                        None => true,
+                    };
+                }
+            }
+            // Only parsed further when a native handler might claim it.
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
                 if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                     let role = role.unwrap_or(auth::Role::Viewer);
@@ -969,6 +1008,29 @@ fn native_terminal_reply(
             };
             Some(json!({ "type": "session", "message": {
                 "type": "create_terminal_response", "payload": payload } }))
+        }
+        // Kill and capture: only ids this connection created; Node's go upstream.
+        "kill_terminal_request" => {
+            let terminal_id = message.get("terminalId")?.as_str()?;
+            terminals.kill(terminal_id)?;
+            Some(json!({ "type": "session", "message": {
+                "type": "kill_terminal_response",
+                "payload": { "terminalId": terminal_id, "success": true, "requestId": request_id }
+            } }))
+        }
+        "capture_terminal_request" => {
+            let terminal_id = message.get("terminalId")?.as_str()?;
+            let line = |key: &str| message.get(key).and_then(|v| v.as_i64());
+            let (lines, total) = terminals.capture(terminal_id, line("start"), line("end"))?;
+            Some(json!({ "type": "session", "message": {
+                "type": "capture_terminal_response",
+                "payload": {
+                    "terminalId": terminal_id,
+                    "lines": lines,
+                    "totalLines": total,
+                    "requestId": request_id,
+                }
+            } }))
         }
         "subscribe_terminal_request" => {
             let terminal_id = message.get("terminalId")?.as_str()?;
@@ -1121,6 +1183,7 @@ mod tests {
             web_ui_dist: None,
             native_terminals: false,
             http_proxy: http_proxy::HttpProxy::new(),
+            auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
             validate_protocol: false,
         })
     }

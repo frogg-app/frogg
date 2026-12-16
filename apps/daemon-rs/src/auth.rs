@@ -46,6 +46,8 @@ pub enum Decision {
     Unclaimed,
     MissingToken,
     InvalidToken,
+    /// Too many failed attempts from this client; the secret was not checked.
+    RateLimited,
 }
 
 impl AuthConfig {
@@ -96,6 +98,35 @@ impl AuthConfig {
             Some(hash) if bcrypt::verify(token, hash).unwrap_or(false) => Decision::Ok(Role::Owner),
             _ => Decision::InvalidToken,
         }
+    }
+
+    /// `authorize` behind the failed-attempt throttle, as `preDecide` and
+    /// `finishPassword` in auth.ts: known credentials always pass, a blocked
+    /// client is refused before any password check, and password outcomes are
+    /// recorded against `key` (the client address).
+    pub fn authorize_throttled(
+        &self,
+        limiter: &crate::auth_rate_limit::AuthFailureLimiter,
+        key: &str,
+        client: Locality,
+        token: Option<&str>,
+    ) -> Decision {
+        if let Some(role) = token.and_then(|t| self.known_credential(client, t)) {
+            return Decision::Ok(role);
+        }
+        let locality_only = token.is_none() && !self.needs_bearer(client);
+        if !locality_only && limiter.is_blocked(key) {
+            return Decision::RateLimited;
+        }
+        let decision = self.authorize(client, token);
+        if token.is_some() {
+            match decision {
+                Decision::Ok(_) => limiter.record_success(key),
+                Decision::InvalidToken => limiter.record_failure(key),
+                _ => {}
+            }
+        }
+        decision
     }
 
     /// A device credential or the loopback-only local token.
@@ -269,6 +300,38 @@ mod tests {
         assert_eq!(
             cfg.authorize(Locality::Loopback, None),
             Decision::Ok(Role::Owner)
+        );
+    }
+
+    #[test]
+    fn repeated_bad_tokens_are_throttled_but_paired_devices_still_pass() {
+        use crate::auth_rate_limit::AuthFailureLimiter;
+        let limiter = AuthFailureLimiter::default();
+        let cfg = AuthConfig {
+            devices: vec![device(b"s3cret", Role::Operator)],
+            ..Default::default()
+        };
+        for _ in 0..crate::auth_rate_limit::DEFAULT_MAX_FAILURES {
+            assert_eq!(
+                cfg.authorize_throttled(&limiter, "1.2.3.4", Locality::Public, Some("wrong")),
+                Decision::InvalidToken
+            );
+        }
+        assert_eq!(
+            cfg.authorize_throttled(&limiter, "1.2.3.4", Locality::Public, Some("wrong")),
+            Decision::RateLimited
+        );
+        assert_eq!(
+            cfg.authorize_throttled(&limiter, "1.2.3.4", Locality::Public, None),
+            Decision::RateLimited
+        );
+        assert_eq!(
+            cfg.authorize_throttled(&limiter, "1.2.3.4", Locality::Public, Some("s3cret")),
+            Decision::Ok(Role::Operator)
+        );
+        assert_eq!(
+            cfg.authorize_throttled(&limiter, "5.6.7.8", Locality::Public, Some("wrong")),
+            Decision::InvalidToken
         );
     }
 

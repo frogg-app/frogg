@@ -1,0 +1,292 @@
+//! Per-RPC authorization for inbound session messages, ported from
+//! `server/authorization/{operation-permissions,roles,index}.ts`.
+//!
+//! The table itself is generated (`authz_table.rs`); the tests below fail when it
+//! drifts from the TS sources or misses a message in the generated protocol enum.
+
+use crate::auth::Role;
+use serde_json::{json, Value};
+
+/// `DAEMON_PERMISSIONS` in `@frogg/protocol/messages`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Permission {
+    DaemonRead,
+    DaemonManage,
+    TunnelManage,
+    AccessManage,
+    WorkspaceRead,
+    WorkspaceWrite,
+    WorkspaceManage,
+    AutomationManage,
+    HubExecute,
+}
+
+// `as_str`/`min_role`/`allows_permission` serve binary-frame and outbound checks as
+// those move to Rust; the tests use them today.
+#[allow(dead_code)]
+impl Permission {
+    pub const ALL: [Permission; 9] = [
+        Permission::DaemonRead,
+        Permission::DaemonManage,
+        Permission::TunnelManage,
+        Permission::AccessManage,
+        Permission::WorkspaceRead,
+        Permission::WorkspaceWrite,
+        Permission::WorkspaceManage,
+        Permission::AutomationManage,
+        Permission::HubExecute,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Permission::DaemonRead => "daemon.read",
+            Permission::DaemonManage => "daemon.manage",
+            Permission::TunnelManage => "tunnel.manage",
+            Permission::AccessManage => "access.manage",
+            Permission::WorkspaceRead => "workspace.read",
+            Permission::WorkspaceWrite => "workspace.write",
+            Permission::WorkspaceManage => "workspace.manage",
+            Permission::AutomationManage => "automation.manage",
+            Permission::HubExecute => "hub.execute",
+        }
+    }
+
+    /// `PERMISSION_MIN_ROLE` in roles.ts: the role needed when a permission is
+    /// checked outside a named RPC (binary frames, outbound frames).
+    pub fn min_role(self) -> Role {
+        match self {
+            Permission::DaemonRead | Permission::WorkspaceRead => Role::Viewer,
+            Permission::WorkspaceWrite
+            | Permission::WorkspaceManage
+            | Permission::AutomationManage
+            | Permission::HubExecute => Role::Operator,
+            Permission::DaemonManage | Permission::AccessManage | Permission::TunnelManage => {
+                Role::Owner
+            }
+        }
+    }
+}
+
+/// The permission and role an inbound session message type requires, or None for
+/// a type the protocol does not define.
+pub fn requirement(message_type: &str) -> Option<(Permission, Role)> {
+    let table = crate::authz_table::INBOUND;
+    table
+        .binary_search_by(|(op, _, _)| (*op).cmp(message_type))
+        .ok()
+        .map(|i| (table[i].1, table[i].2))
+}
+
+/// A session's authority: granted permissions narrowed by the device role.
+/// Mirrors `SessionAuthorization`. Connections the front authorizes carry every
+/// permission (owner authority); Hub principals with narrower grants are still
+/// resolved and enforced by Node.
+#[derive(Debug, Clone)]
+pub struct SessionAuthorization {
+    permissions: Vec<Permission>,
+    role: Role,
+}
+
+#[allow(dead_code)]
+impl SessionAuthorization {
+    pub fn new(permissions: &[Permission], role: Role) -> Self {
+        Self {
+            permissions: permissions.to_vec(),
+            role,
+        }
+    }
+
+    pub fn owner_permissions(role: Role) -> Self {
+        Self::new(&Permission::ALL, role)
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// Unknown types are refused: the protocol schema would reject them anyway.
+    pub fn allows_inbound(&self, message_type: &str) -> bool {
+        match requirement(message_type) {
+            Some((permission, role)) => self.permissions.contains(&permission) && self.role >= role,
+            None => false,
+        }
+    }
+
+    pub fn allows_permission(&self, permission: Permission) -> bool {
+        self.permissions.contains(&permission) && self.role >= permission.min_role()
+    }
+}
+
+/// The `rpc_error` Node emits for a refused request (session.ts `access_denied`).
+pub fn access_denied(request_id: &str, message_type: &str) -> Value {
+    json!({
+        "type": "session",
+        "message": {
+            "type": "rpc_error",
+            "payload": {
+                "requestId": request_id,
+                "requestType": message_type,
+                "error": format!("Session is not authorized for {message_type}"),
+                "code": "access_denied",
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn renames_in_enum(source: &str, enum_header: &str) -> BTreeSet<String> {
+        let start = source.find(enum_header).expect("enum present");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").expect("enum end")];
+        body.lines()
+            .filter_map(|l| l.trim().strip_prefix("#[serde(rename = \""))
+            .map(|l| l[..l.find('"').unwrap()].to_string())
+            .collect()
+    }
+
+    fn ts_table(source: &str, name: &str) -> BTreeSet<(String, String)> {
+        let start = source
+            .find(&format!("const {name} = {{"))
+            .expect("table present");
+        let body = &source[start..];
+        let body = &body[body.find('\n').unwrap()..body.find("\n}").unwrap()];
+        body.lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//") && l.contains(':'))
+            .map(|l| {
+                let (k, v) = l.split_once(':').unwrap();
+                let clean = |s: &str| s.trim().trim_end_matches(',').trim_matches('"').to_string();
+                (clean(k), clean(v))
+            })
+            .collect()
+    }
+
+    /// Exhaustiveness: every inbound session message in the generated protocol
+    /// enum has exactly one row, and no row names a message that does not exist.
+    #[test]
+    fn table_covers_every_generated_session_message() {
+        let generated = renames_in_enum(
+            include_str!("../../../crates/frogg-protocol/src/inbound.rs"),
+            "pub enum SessionMessage {",
+        );
+        let table: BTreeSet<String> = crate::authz_table::INBOUND
+            .iter()
+            .map(|(op, _, _)| op.to_string())
+            .collect();
+        let missing: Vec<_> = generated.difference(&table).collect();
+        let extra: Vec<_> = table.difference(&generated).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "authz table out of date (run apps/daemon-rs/scripts/gen-authz-table.py): \
+             missing {missing:?}, extra {extra:?}"
+        );
+    }
+
+    #[test]
+    fn table_is_sorted_for_binary_search() {
+        let ops: Vec<_> = crate::authz_table::INBOUND.iter().map(|r| r.0).collect();
+        assert!(ops.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    /// Drift: the Rust table matches the TS permission and role tables row for row.
+    #[test]
+    fn table_matches_the_ts_sources() {
+        let perms = ts_table(
+            include_str!(
+                "../../../packages/server/src/server/authorization/operation-permissions.ts"
+            ),
+            "INBOUND_PERMISSION",
+        );
+        let roles = ts_table(
+            include_str!("../../../packages/server/src/server/authorization/roles.ts"),
+            "INBOUND_ROLE",
+        );
+        let rust_perms: BTreeSet<_> = crate::authz_table::INBOUND
+            .iter()
+            .map(|(op, p, _)| (op.to_string(), p.as_str().to_string()))
+            .collect();
+        let role_name = |r: Role| format!("{r:?}").to_lowercase();
+        let rust_roles: BTreeSet<_> = crate::authz_table::INBOUND
+            .iter()
+            .map(|(op, _, r)| (op.to_string(), role_name(*r)))
+            .collect();
+        assert_eq!(
+            rust_perms, perms,
+            "run apps/daemon-rs/scripts/gen-authz-table.py"
+        );
+        assert_eq!(
+            rust_roles, roles,
+            "run apps/daemon-rs/scripts/gen-authz-table.py"
+        );
+    }
+
+    // Twins of authorization/index.test.ts.
+
+    #[test]
+    fn owner_authority_covers_every_session_operation() {
+        let owner = SessionAuthorization::owner_permissions(Role::Owner);
+        assert!(crate::authz_table::INBOUND
+            .iter()
+            .all(|(op, _, _)| owner.allows_inbound(op)));
+    }
+
+    #[test]
+    fn semantic_permissions_authorize_operations_not_namespaces() {
+        let hub = SessionAuthorization::new(&[Permission::HubExecute], Role::Owner);
+        assert!(hub.allows_inbound("hub.execution.agent.create.request"));
+        assert!(!hub.allows_inbound("ping"));
+        assert!(!hub.allows_inbound("hub.management.daemon.get_status.request"));
+    }
+
+    #[test]
+    fn permission_names_are_semantic() {
+        assert!(Permission::ALL
+            .iter()
+            .all(|p| !p.as_str().contains('*') && !p.as_str().contains("request")));
+    }
+
+    #[test]
+    fn daemon_update_rpcs_need_daemon_manage() {
+        let reader = SessionAuthorization::new(
+            &[Permission::DaemonRead, Permission::WorkspaceWrite],
+            Role::Owner,
+        );
+        let manager = SessionAuthorization::new(&[Permission::DaemonManage], Role::Owner);
+        for op in [
+            "daemon.update.check.request",
+            "daemon.update.start.request",
+            "daemon.update.get_status.request",
+        ] {
+            assert!(!reader.allows_inbound(op));
+            assert!(manager.allows_inbound(op));
+        }
+    }
+
+    #[test]
+    fn roles_narrow_owner_permissions() {
+        let viewer = SessionAuthorization::owner_permissions(Role::Viewer);
+        let operator = SessionAuthorization::owner_permissions(Role::Operator);
+        assert!(viewer.allows_inbound("fetch_agents_request"));
+        assert!(!viewer.allows_inbound("create_terminal_request"));
+        assert!(operator.allows_inbound("create_terminal_request"));
+        assert!(!operator.allows_inbound("set_daemon_config_request"));
+        assert!(!operator.allows_permission(Permission::AccessManage));
+        assert!(!viewer.allows_inbound("not_a_real_request"));
+    }
+
+    #[test]
+    fn access_denied_matches_nodes_rpc_error() {
+        let v = access_denied("r1", "shutdown_server_request");
+        assert_eq!(v["message"]["type"], "rpc_error");
+        assert_eq!(v["message"]["payload"]["code"], "access_denied");
+        assert_eq!(v["message"]["payload"]["requestId"], "r1");
+        assert_eq!(
+            v["message"]["payload"]["error"],
+            "Session is not authorized for shutdown_server_request"
+        );
+    }
+}

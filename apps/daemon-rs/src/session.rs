@@ -1,0 +1,205 @@
+//! Per-connection session state owned by the Rust front: who the client is
+//! (from `hello`), what it can do (client capabilities) and what it may do
+//! (`SessionAuthorization`). Ported from the hello handling in `server/session.ts`
+//! and `protocol/client-capabilities.ts`.
+//!
+//! Requests the front refuses never reach Node. Requests it allows and does not
+//! serve natively are forwarded on the client's upstream connection, which carries
+//! the session context (bearer, client address, browser flag) as headers.
+
+use crate::auth::Role;
+use crate::authz::{self, SessionAuthorization};
+use frogg_protocol::inbound::{Hello, HelloCapabilities, HelloClientType};
+use serde::Deserialize;
+use serde_json::Value;
+
+/// What the client said about itself in `hello`. Read by native handlers as they
+/// are ported (capability-gated replies); recorded now so the session is Rust's.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct ClientInfo {
+    pub client_id: String,
+    pub client_type: HelloClientType,
+    pub protocol_version: i64,
+    pub app_version: Option<String>,
+    pub capabilities: HelloCapabilities,
+}
+
+#[derive(Debug)]
+pub struct SessionState {
+    /// None: the front could not authorize the connection, so Node decides
+    /// everything and the front enforces nothing.
+    authorization: Option<SessionAuthorization>,
+    client: Option<ClientInfo>,
+}
+
+/// What to do with an inbound session message.
+#[derive(Debug, PartialEq)]
+pub enum Admission {
+    Allowed,
+    /// Refused here; send this `rpc_error` (or nothing, when the message has no requestId).
+    Denied(Option<Value>),
+}
+
+#[derive(Deserialize)]
+struct Head<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: std::borrow::Cow<'a, str>,
+    #[serde(rename = "requestId", default)]
+    request_id: Option<String>,
+}
+
+impl SessionState {
+    pub fn new(role: Option<Role>) -> Self {
+        Self {
+            authorization: role.map(SessionAuthorization::owner_permissions),
+            client: None,
+        }
+    }
+
+    pub fn role(&self) -> Option<Role> {
+        self.authorization.as_ref().map(SessionAuthorization::role)
+    }
+
+    #[allow(dead_code)]
+    pub fn client(&self) -> Option<&ClientInfo> {
+        self.client.as_ref()
+    }
+
+    /// Records a `hello`. Malformed hellos are left for Node to reject.
+    pub fn observe_hello(&mut self, text: &str) {
+        // `Hello` ignores the envelope's `type` field.
+        let Ok(hello) = serde_json::from_str::<Hello>(text) else {
+            return;
+        };
+        let Hello {
+            client_id,
+            client_type,
+            protocol_version,
+            app_version,
+            capabilities,
+            ..
+        } = hello;
+        tracing::debug!(
+            %client_id,
+            ?client_type,
+            protocol_version,
+            ?app_version,
+            "session hello"
+        );
+        self.client = Some(ClientInfo {
+            client_id,
+            client_type,
+            protocol_version,
+            app_version,
+            capabilities: capabilities.unwrap_or_else(no_capabilities),
+        });
+    }
+
+    /// Checks a raw session message (the envelope's `message`) against the table.
+    pub fn admit(&self, raw_message: &str) -> Admission {
+        let Some(authorization) = &self.authorization else {
+            return Admission::Allowed;
+        };
+        let Ok(head) = serde_json::from_str::<Head>(raw_message) else {
+            // Not even a typed object: Node's schema check rejects it.
+            return Admission::Allowed;
+        };
+        // Unknown types go to Node, which answers with its own schema error.
+        if authz::requirement(&head.kind).is_none() || authorization.allows_inbound(&head.kind) {
+            return Admission::Allowed;
+        }
+        Admission::Denied(
+            head.request_id
+                .map(|id| authz::access_denied(&id, &head.kind)),
+        )
+    }
+}
+
+fn no_capabilities() -> HelloCapabilities {
+    HelloCapabilities {
+        voice: None,
+        push_notifications: None,
+        reasoning_merge_enum: None,
+        selective_agent_timeline: None,
+        custom_mode_icons: None,
+        terminal_reflowable_snapshot: None,
+        provider_subagents: None,
+        project_updates: None,
+        compact_provider_snapshots: None,
+        timeline_replacement_invalidation: None,
+        browser_host: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_hello_and_capabilities() {
+        let mut s = SessionState::new(Some(Role::Owner));
+        s.observe_hello(
+            r#"{"type":"hello","clientId":"c1","clientType":"cli","protocolVersion":3,
+                "capabilities":{"voice":true}}"#,
+        );
+        let client = s.client().unwrap();
+        assert_eq!(client.client_id, "c1");
+        assert_eq!(client.client_type, HelloClientType::Cli);
+        assert_eq!(client.protocol_version, 3);
+        assert_eq!(client.capabilities.voice, Some(true));
+    }
+
+    #[test]
+    fn malformed_hello_is_ignored() {
+        let mut s = SessionState::new(Some(Role::Owner));
+        s.observe_hello(r#"{"type":"hello","clientId":1}"#);
+        assert!(s.client().is_none());
+    }
+
+    #[test]
+    fn viewer_is_refused_operator_rpcs_with_nodes_error() {
+        let s = SessionState::new(Some(Role::Viewer));
+        assert_eq!(
+            s.admit(r#"{"type":"fetch_agents_request","requestId":"r0"}"#),
+            Admission::Allowed
+        );
+        match s.admit(r#"{"type":"kill_terminal_request","terminalId":"t","requestId":"r1"}"#) {
+            Admission::Denied(Some(err)) => {
+                assert_eq!(err["message"]["payload"]["code"], "access_denied")
+            }
+            other => panic!("expected a denial, got {other:?}"),
+        }
+        assert_eq!(
+            s.admit(r#"{"type":"terminal_input","terminalId":"t","data":"x"}"#),
+            Admission::Denied(None)
+        );
+    }
+
+    #[test]
+    fn operator_cannot_reach_owner_rpcs() {
+        let s = SessionState::new(Some(Role::Operator));
+        assert!(matches!(
+            s.admit(r#"{"type":"shutdown_server_request","requestId":"r"}"#),
+            Admission::Denied(Some(_))
+        ));
+        assert_eq!(
+            s.admit(r#"{"type":"create_agent_request","requestId":"r"}"#),
+            Admission::Allowed
+        );
+    }
+
+    #[test]
+    fn unauthorized_here_or_unknown_types_go_to_node() {
+        let s = SessionState::new(None);
+        assert_eq!(
+            s.admit(r#"{"type":"shutdown_server_request","requestId":"r"}"#),
+            Admission::Allowed
+        );
+        let viewer = SessionState::new(Some(Role::Viewer));
+        assert_eq!(
+            viewer.admit(r#"{"type":"brand_new_request"}"#),
+            Admission::Allowed
+        );
+    }
+}
