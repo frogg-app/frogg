@@ -533,6 +533,7 @@ async function markInterrupted(tid, id) {
   const box = m?.components?.[0];
   if (!box?.components) return;
   box.components.push({ type: 10, content: "-# ⏸ Interrupted · continued below" });
+  box.accent_color = 0x80848e; // grey: the card is no longer live
   await api(`/channels/${tid}/messages/${id}`, {
     method: "PATCH",
     body: { flags: m.flags, components: m.components },
