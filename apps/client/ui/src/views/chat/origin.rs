@@ -45,6 +45,14 @@ pub fn align(item: &Value, viewer: Option<&Viewer>, local: impl Fn(&str) -> bool
     }
 }
 
+/// The user's side of the chat with no record of who sent it: a row from before daemons stamped
+/// senders (or provider history). It sits left, so it says why ("Legacy message"). Another
+/// agent's message has its own rule, [`legacy_peer`].
+pub fn legacy_user(item: &Value, align: Align) -> bool {
+    let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+    align == Align::Left && Sender::of(item).is_none() && !from_agent(text)
+}
+
 /// A message from another agent without the daemon's sender stamp (`from="agent:<id>"`): an
 /// older daemon or a provider's own wrapper. The legacy prefix ([`super::relay::Relay`]) always is.
 pub fn legacy_peer(m: &super::relay::PeerMessage) -> bool {
@@ -239,6 +247,20 @@ mod tests {
             align(&msg("hi", Some(("owner", "here")), "m1"), None, NONE),
             Align::Left
         );
+    }
+
+    #[test]
+    fn unstamped_user_rows_on_the_left_are_legacy() {
+        let legacy = |item: &Value, local: fn(&str) -> bool| {
+            legacy_user(item, align(item, Some(&viewer()), local))
+        };
+        assert!(legacy(&msg("hi", None, "m1"), NONE));
+        // Sent by this run of the app: on the right, whatever the daemon stamped.
+        assert!(!legacy(&msg("hi", None, "m1"), |id| id == "m1"));
+        // Another device's message is on the left too, but its sender is known.
+        assert!(!legacy(&msg("hi", Some(("owner", "phone")), "m1"), NONE));
+        let peer = "<cross-session-message from=\"agent:cf989ce1\">\nhi\n</cross-session-message>";
+        assert!(!legacy(&msg(peer, None, "m1"), NONE));
     }
 
     #[test]

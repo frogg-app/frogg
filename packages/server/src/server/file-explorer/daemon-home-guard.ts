@@ -28,6 +28,15 @@ export async function canonicalizePath(target: string): Promise<string> {
   }
 }
 
+const PROMPT_IMAGES_DIRECTORY = "prompt-images";
+/** The content-addressed names `savePromptImages` writes. */
+const PROMPT_IMAGE_NAME = /^[0-9a-f]{32}\.[a-z]+$/;
+
+/** Where the daemon keeps images attached to prompts, for timelines to render. */
+export function promptImagesRoot(froggHome: string): string {
+  return path.join(froggHome, PROMPT_IMAGES_DIRECTORY);
+}
+
 export interface DaemonHomeGuardOptions {
   froggHome: string;
   /** Configured worktrees root; defaults to `<froggHome>/worktrees`. */
@@ -58,6 +67,18 @@ export class DaemonHomeGuard {
     if (!isSameOrDescendantPath(home, canonical)) return false;
     const worktrees = await canonicalizePath(this.worktreesRoot);
     return !(worktrees !== home && isSameOrDescendantPath(worktrees, canonical));
+  }
+
+  /**
+   * Whether `cwd` joined with `relativePath` is an image the daemon saved from a prompt. Timelines
+   * point at these files, so reading one is allowed although it lives in the daemon home. Symlinks
+   * are followed first, and the directory itself stays protected.
+   */
+  async isPromptImage(cwd: string, relativePath: string): Promise<boolean> {
+    const target = resolvePathFromBase(expandUserPath(cwd), relativePath);
+    const canonical = await canonicalizePath(target);
+    const root = await canonicalizePath(promptImagesRoot(this.froggHome));
+    return path.dirname(canonical) === root && PROMPT_IMAGE_NAME.test(path.basename(canonical));
   }
 
   /** Throws when `cwd` joined with any of `relativePaths` lands in the daemon home. */

@@ -702,6 +702,41 @@ describe("WorkspaceFilesSession daemon-home deny", () => {
     expect(existsSync(join(froggHome, "planted.txt"))).toBe(false);
   });
 
+  test("serves a saved prompt image, and nothing else from its directory", async () => {
+    const { subsystem, emitted, froggHome } = makeSubsystem({ role: "viewer" });
+    const images = join(froggHome, "prompt-images");
+    const image = `${"a1".repeat(16)}.png`;
+    const link = `${"b2".repeat(16)}.png`;
+    mkdirSync(images);
+    writeFileSync(join(images, image), "png");
+    writeFileSync(join(images, "notes.txt"), "no");
+    writeFileSync(join(froggHome, "local-token"), "secret");
+    symlinkSync(join(froggHome, "local-token"), join(images, link));
+
+    const explore = (path: string, mode: "file" | "list") =>
+      subsystem.handleFileExplorerRequest({
+        type: "file_explorer_request",
+        cwd: images,
+        path,
+        mode,
+        requestId: `req-${path}`,
+      });
+    await explore(image, "file");
+    await explore("notes.txt", "file");
+    await explore(link, "file");
+    await explore(".", "list");
+    await subsystem.handleFileWriteRequest({
+      type: "fs.file.write.request",
+      cwd: images,
+      path: image,
+      content: "changed",
+      requestId: "req-write-image",
+    });
+
+    expect(emitted.slice(0, 4).map(errorOf)).toEqual([null, DENIED, DENIED, DENIED]);
+    expect(readFileSync(join(images, image), "utf8")).toBe("png");
+  });
+
   test("allows Frogg-owned worktrees under the daemon home", async () => {
     const { subsystem, emitted, froggHome } = makeSubsystem();
     const worktree = join(froggHome, "worktrees", "repo", "wt");

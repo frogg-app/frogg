@@ -2014,12 +2014,13 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
-/* A message from another agent with no daemon sender stamp. */
-.tl-peer-legacy {
+/* Heads a left-hand bubble with no daemon sender stamp: the user's own old rows and other agents'. */
+.tl-legacy {
   display: block;
-  margin-top: 4px;
+  margin-bottom: 4px;
+  line-height: 16px;
   font-size: calc(var(--label-size) * var(--text-scale));
   letter-spacing: var(--label-tracking);
   text-transform: var(--label-transform);
-  color: var(--faint);
+  color: var(--muted);
 }

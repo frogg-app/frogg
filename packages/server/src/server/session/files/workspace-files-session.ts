@@ -329,7 +329,10 @@ export class WorkspaceFilesSession {
     }
 
     try {
-      await this.assertAccess(cwd, requestedPath);
+      // Anyone who can see a timeline can see the images in its prompts.
+      const promptImage =
+        mode === "file" && (await this.homeGuard.isPromptImage(cwd, requestedPath));
+      if (!promptImage) await this.assertAccess(cwd, requestedPath);
       if (mode === "list") {
         const directory = await listDirectoryEntries({
           root: cwd,

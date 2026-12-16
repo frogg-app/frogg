@@ -294,14 +294,23 @@ pub fn TimelineItem(
                 let viewer = ctx.and_then(|c| c.viewer.get());
                 e.with(|e| origin::align(&e.item, viewer.as_ref(), sent::is_local)) == Align::Left
             });
+            let e = entry.clone();
+            let legacy = Signal::derive(move || {
+                let side = if left.get() {
+                    Align::Left
+                } else {
+                    Align::Right
+                };
+                e.with(|e| origin::legacy_user(&e.item, side))
+            });
             // Another agent's message keeps its own left-hand bubble, never the sender layout.
             let peer = text.with_untracked(|t| origin::from_agent(t));
             match (ctx.filter(|_| !peer), uid) {
                 (Some(ctx), Some(uid)) => {
-                    view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued left=left /> }
+                    view! { <SentUserMessage entry=entry text=text images=images message_id=message_id ctx=ctx uid=uid queued=queued left=left legacy=legacy /> }
                         .into_any()
                 }
-                _ => view! { <UserMessage text=text images=images message_id=message_id queued=queued left=left /> }.into_any(),
+                _ => view! { <UserMessage text=text images=images message_id=message_id queued=queued left=left legacy=legacy /> }.into_any(),
             }
         }
         "assistant_message" => view! {
@@ -419,6 +428,7 @@ fn SentUserMessage(
     uid: u64,
     queued: Signal<bool>,
     left: Signal<bool>,
+    legacy: Signal<bool>,
 ) -> impl IntoView {
     let e = entry.clone();
     let sender = Memo::new(move |_| e.with(|e| Sender::of(&e.item)));
@@ -447,11 +457,11 @@ fn SentUserMessage(
         match placed.get() {
         Some((side, s)) => view! {
             <SenderMessage sender=s side=side pos=pos timestamp=timestamp.get()>
-                <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left />
+                <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left legacy=legacy />
             </SenderMessage>
         }
         .into_any(),
-        None => view! { <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left /> }
+        None => view! { <UserMessage text=text images=images message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
             .into_any(),
     }
     }
@@ -469,6 +479,8 @@ fn UserMessage(
     queued: Signal<bool>,
     /// Not sent from this device: the bubble sits on the left.
     left: Signal<bool>,
+    /// On the left because nobody recorded the sender: labelled "Legacy message".
+    legacy: Signal<bool>,
 ) -> impl IntoView {
     let relay = Memo::new(move |_| text.with(|t| parse_relay(t)));
     let peer = Memo::new(move |_| text.with(|t| parse_peer_message(t)));
@@ -481,7 +493,7 @@ fn UserMessage(
         match relay.get() {
         // The legacy "From the X agent (id): …" prefix reads as any other agent's message.
         Some(r) => view! { <PeerBubble msg=peer_of(r) legacy=true /> }.into_any(),
-        None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued left=left /> }
+        None => view! { <UserBubble text=text images=images message_id=message_id.get_value() queued=queued left=left legacy=legacy /> }
             .into_any(),
     }
     }
@@ -498,6 +510,7 @@ fn UserBubble(
     message_id: Option<String>,
     queued: Signal<bool>,
     left: Signal<bool>,
+    legacy: Signal<bool>,
 ) -> impl IntoView {
     let message_id = StoredValue::new(message_id);
     let sent = Memo::new(move |_| {
@@ -519,6 +532,7 @@ fn UserBubble(
                     "Steering…"
                 </span>
             })}
+            {move || legacy.get().then(legacy_label)}
             {move || {
                 let wide = wide();
                 pieces
@@ -583,6 +597,15 @@ fn UserBubble(
     }
 }
 
+/// Heads a bubble that no daemon stamped with a sender.
+fn legacy_label() -> impl IntoView {
+    view! {
+        <span class="tl-legacy" title="Sent before Frogg recorded who sends each message">
+            "Legacy message"
+        </span>
+    }
+}
+
 /// Another agent talking to this one: sender chip (opens that session when it is known).
 /// A message from another agent: a left-hand bubble (the other side from the user's own) under
 /// its avatar and "{name} · agent" label (opens the sender's session), clamped to two lines.
@@ -610,13 +633,13 @@ fn PeerBubble(
             <div class="tl-msg-row">
                 <span class="tl-avatar" aria-hidden="true">{super::sender::initial(&name)}</span>
                 <div class="tl-user">
+                    {legacy.then(legacy_label)}
                     <div class="tl-peer-body" class:open=move || expanded.get()><AgentText text=msg.body.clone() /></div>
                     {long.then(|| view! {
                         <button class="tl-peer-more" on:click=move |_| expanded.update(|e| *e = !*e)>
                             {move || if expanded.get() { "less" } else { "more" }}
                         </button>
                     })}
-                    {legacy.then(|| view! { <span class="tl-peer-legacy">"Legacy message"</span> })}
                 </div>
             </div>
         </div>

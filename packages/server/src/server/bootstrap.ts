@@ -1,7 +1,7 @@
 import { createWorkspaceArchiveViewService } from "./session/workspace-archive/workspace-archive-view-service.js";
 import { brand } from "@frogg/branding";
 import { pairingScheme } from "@frogg/branding/identity";
-import { DaemonHomeGuard } from "./file-explorer/daemon-home-guard.js";
+import { DaemonHomeGuard, promptImagesRoot } from "./file-explorer/daemon-home-guard.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "fs";
@@ -1568,7 +1568,7 @@ export async function createFroggDaemon(
     },
     mcpAuthToken: agentMcpAuthToken,
     chatsRoot: resolveChatsRoot(config.froggHome),
-    promptImagesRoot: path.join(config.froggHome, "prompt-images"),
+    promptImagesRoot: promptImagesRoot(config.froggHome),
     logger,
   });
 

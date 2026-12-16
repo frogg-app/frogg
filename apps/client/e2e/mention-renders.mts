@@ -523,8 +523,49 @@ async function desktop(page: Page, url: string, pairUrl: string, home: string) {
     await shot(page, "10-message-origins");
     await page.setViewportSize({ width: 1440, height: 900 });
     // The legacy-prefixed message carries no daemon sender stamp.
-    await page.locator(".tl-peer-legacy").last().scrollIntoViewIfNeeded();
+    await page.locator(".tl-legacy").last().scrollIntoViewIfNeeded();
     await shot(page, "11-legacy-label");
+  });
+  await step(page, "prompt image", async () => {
+    // Pasted image: the daemon saves it in its home, and the sent message loads it from there.
+    const box = page.locator("textarea.composer-input").first();
+    await box.focus();
+    await box.evaluate(async (el) => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 120 });
+      const g = canvas.getContext("2d")!;
+      g.fillStyle = "#25b5c8";
+      g.fillRect(0, 0, 320, 120);
+      const blob = await new Promise<Blob>((ok) => canvas.toBlob((b) => ok(b!), "image/png"));
+      const data = new DataTransfer();
+      data.items.add(new File([blob], "shot.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+    });
+    await page.waitForTimeout(800);
+    await box.fill("Does this attached picture load?");
+    await box.press("Enter");
+    const picture = page.locator(".tl-user-img-wrap .fr-md-pic.loaded").last();
+    await picture.waitFor({ timeout: STEP_TIMEOUT });
+    await picture.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(800);
+    await shot(page, "12-prompt-image");
+  });
+  await step(page, "own legacy message", async () => {
+    // Rows from before daemons stamped senders: hide the stamp and open the chat afresh.
+    await page.routeWebSocket(/.*/, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => server.send(m));
+      server.onMessage((m) =>
+        ws.send(typeof m === "string" ? m.replaceAll('"sender":', '"unstamped":') : m),
+      );
+    });
+    await page.reload();
+    await (await sessionRow(page, "Calendar agent")).click();
+    const own = page.locator(".tl-user.left:has(> .tl-legacy)").last();
+    await own.waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator(".tl-user-img-wrap .fr-md-pic.loaded").last().waitFor();
+    await page.waitForTimeout(800);
+    await own.scrollIntoViewIfNeeded();
+    await shot(page, "13-own-legacy-message");
   });
   await step(page, "project menu", async () => {
     await showColumn(page);
