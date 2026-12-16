@@ -537,3 +537,6 @@
 .sender-name {
   font-weight: 600;
 }
+.agent-chip-wrap {
+  white-space: nowrap;
+}

@@ -426,17 +426,55 @@ pub fn AgentText(#[prop(into)] text: String) -> impl IntoView {
     }
     let segs = Memo::new(move |_| known_sessions_with(|k| segments(&text, k)));
     (move || {
-        segs.get()
+        glue_tails(segs.get())
             .into_iter()
-            .map(|s| match s {
+            .map(|(s, head, tail)| match s {
                 Seg::Text(t) => t.into_any(),
-                Seg::Ref { raw, target } => {
-                    view! { <AgentChip raw=raw target=target /> }.into_any()
+                // The chip and the punctuation around it ("(chip).") wrap as one.
+                Seg::Ref { raw, target } => view! {
+                    <span class="agent-chip-wrap">{head}<AgentChip raw=raw target=target />{tail}</span>
                 }
+                .into_any(),
             })
             .collect_view()
     })
     .into_any()
+}
+
+/// A segment and, for a reference, the non-space characters right before and after it (taken
+/// off the neighbouring text), so a line never breaks between a chip and its punctuation.
+pub type Glued = (Seg, String, String);
+
+pub fn glue_tails(segs: Vec<Seg>) -> Vec<Glued> {
+    let mut out: Vec<Glued> = Vec::new();
+    for s in segs {
+        match s {
+            Seg::Text(t) if matches!(out.last(), Some((Seg::Ref { .. }, _, _))) => {
+                let cut = t.find(char::is_whitespace).unwrap_or(t.len());
+                if let Some((_, _, tail)) = out.last_mut() {
+                    tail.push_str(&t[..cut]);
+                }
+                if cut < t.len() {
+                    out.push((Seg::Text(t[cut..].to_owned()), String::new(), String::new()));
+                }
+            }
+            r @ Seg::Ref { .. } => {
+                let mut head = String::new();
+                if let Some((Seg::Text(prev), _, _)) = out.last_mut() {
+                    let keep = prev.rfind(char::is_whitespace).map_or(0, |i| {
+                        i + prev[i..].chars().next().map_or(1, char::len_utf8)
+                    });
+                    head = prev.split_off(keep);
+                    if prev.is_empty() {
+                        out.pop();
+                    }
+                }
+                out.push((r, head, String::new()));
+            }
+            other => out.push((other, String::new(), String::new())),
+        }
+    }
+    out
 }
 
 fn known_sessions_with<T>(f: impl FnOnce(&[Known]) -> T) -> T {
@@ -599,6 +637,17 @@ mod tests {
         );
         assert_eq!(resolve_sender(Some("ab12"), None, &ks), None);
         assert_eq!(resolve_sender(Some("zz99"), None, &ks), None);
+    }
+
+    #[test]
+    fn punctuation_sticks_to_its_chip() {
+        let ks = sample();
+        let g = glue_tails(segments("see (s_SYC9SR8H). next", &ks));
+        assert_eq!(g.len(), 3);
+        assert_eq!(g[0].0, Seg::Text("see ".into()));
+        assert_eq!((g[1].1.as_str(), g[1].2.as_str()), ("(", ")."));
+        assert_eq!(g[2].0, Seg::Text(" next".into()));
+        assert_eq!(glue_tails(segments("s_SYC9SR8H.", &ks)).len(), 1);
     }
 
     #[test]
