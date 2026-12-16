@@ -46,7 +46,13 @@ export function runPluginHost(options: PluginHostOptions = {}): { done: Promise<
     host: { version, features: PLUGIN_HOST_FEATURES },
     ...options.service,
   });
-  service.onEvent((event) => write({ method: "event", params: event }));
+  service.onEvent((event) => {
+    // The boot "loaded" change carries nothing a client can miss: every request waits for
+    // start() below, so any answer already reflects the loaded state. In-process Node emits it
+    // before clients connect; here it would land late on sockets that never asked.
+    if (event.type === "plugins.changed" && event.payload.reason === "loaded") return;
+    write({ method: "event", params: event });
+  });
   const started = service
     .start()
     .catch((err) => logger.error({ err }, "Plugin system failed to start"));
