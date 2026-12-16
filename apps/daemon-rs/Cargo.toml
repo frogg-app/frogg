@@ -59,6 +59,12 @@ regex = { version = "1", default-features = false, features = [
   "unicode-perl",
   "unicode-case",
 ] }
+# Relay E2EE (NaCl box: X25519 + HSalsa20 + XSalsa20-Poly1305), byte-compatible with tweetnacl.
+x25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
+xsalsa20poly1305 = { version = "0.9", default-features = false, features = ["alloc"] }
+salsa20 = { version = "0.10", default-features = false }
+getrandom = "0.2"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }

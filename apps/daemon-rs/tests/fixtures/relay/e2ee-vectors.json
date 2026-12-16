@@ -1,0 +1,92 @@
+{
+  "daemonSecretKey": "01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da",
+  "daemonPublicKey": "c8feca81be196cdf2cadeabf13c4903d7632dce4955aa68b6e5d9adef54e2616",
+  "daemonPublicKeyBase64": "yP7Kgb4ZbN8sreq/E8SQPXYy3OSVWqaLbl2a3vVOJhY=",
+  "clientSecretKey": "656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e",
+  "clientPublicKey": "15b60993864de96e8a012b00d4ae5b281f917e5d0e76f6a4d8ab8ed3f831a81a",
+  "clientPublicKeyBase64": "FbYJk4ZN6W6KASsA1K5bKB+Rfl0Odvak2KuO0/gxqBo=",
+  "sharedKey": "0bdc1ba38b5a867f7f17434ea1d7098c2f49bab2b1effe3f8657e3413026a2aa",
+  "boxes": [
+    {
+      "name": "empty",
+      "hex": "",
+      "nonce": "323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3",
+      "bundle": "323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3f5feef18b836f68bd6a732fce9228a81",
+      "bundleBase64": "MjlAR05VXGNqcXh/ho2Um6KpsLe+xczT9f7vGLg29ovWpzL86SKKgQ=="
+    },
+    {
+      "name": "json",
+      "hex": "7b2274797065223a2270696e67222c22726571756573744964223a227231227d",
+      "nonce": "333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4",
+      "bundle": "333a41484f565d646b727980878e959ca3aab1b8bfc6cdd418ecd9f80dbefdc8269ac0c0a2e9adda0d56b2155077b70b33d20cefcf862b6b4d85eca48eb98ccee35b6f8609985d22",
+      "bundleBase64": "MzpBSE9WXWRrcnmAh46VnKOqsbi/xs3UGOzZ+A2+/cgmmsDAoumt2g1WshVQd7cLM9IM78+GK2tNheykjrmMzuNbb4YJmF0i"
+    },
+    {
+      "name": "unicode",
+      "hex": "66726f676720f09f90b820c3bc6ec3af636f6465",
+      "nonce": "343b424950575e656c737a81888f969da4abb2b9c0c7ced5",
+      "bundle": "343b424950575e656c737a81888f969da4abb2b9c0c7ced5461f8b4170d2f923d51bc70d0295e78ac7325dfaf1e96654ecb5b19653e4b7a7a91dd2b0",
+      "bundleBase64": "NDtCSVBXXmVsc3qBiI+WnaSrsrnAx87VRh+LQXDS+SPVG8cNApXniscyXfrx6WZU7LWxllPkt6epHdKw"
+    },
+    {
+      "name": "binary",
+      "hex": "c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5",
+      "nonce": "353c434a51585f666d747b828990979ea5acb3bac1c8cfd6",
+      "bundle": "353c434a51585f666d747b828990979ea5acb3bac1c8cfd657830b5476120dac272ecd1c3d9e3e6389adefdbd0fde52941515a247f77de56bc9b79559302c13192870caf722cd6b15be8d321504733a54986a7e14e992d11ff038128e8356104438a4a333148f818921d272ea0c5627d21364a36e51c0561d15118563935ef59d22ed12c7820a1b5679cb6d736d502641f7afed2d2c79f4edcbdd5d4a10109e1a2d83fceed0f2e8d1a130e4d5d79b8ecaf4eac0fc80dd7bae68d96e3dcb625efb5f68a033b878cebe28ede8c7fbfb74bb971d09fc9bbc941ca6c92fead62a67d31c38d686551df4bd9656469e1e65ee55d36170a7228cc6fcbb0381e7fe4d01fb12af239f71a9cbc166a9f4127af6a4bfcd9512bf0d06a4157e9b4822c2d6aa7202da9ec01bc028f0f33be605d2ddd11602114f8cf60672a8a804e55a66f219d1011be988d6525915bdacfe622fac9bd09b540d9",
+      "bundleBase64": "NTxDSlFYX2ZtdHuCiZCXnqWss7rByM/WV4MLVHYSDawnLs0cPZ4+Y4mt79vQ/eUpQVFaJH933la8m3lVkwLBMZKHDK9yLNaxW+jTIVBHM6VJhqfhTpktEf8DgSjoNWEEQ4pKMzFI+BiSHScuoMVifSE2SjblHAVh0VEYVjk171nSLtEseCChtWecttc21QJkH3r+0tLHn07cvdXUoQEJ4aLYP87tDy6NGhMOTV15uOyvTqwPyA3XuuaNluPctiXvtfaKAzuHjOvijt6Mf7+3S7lx0J/Ju8lBymyS/q1ipn0xw41oZVHfS9llZGnh5l7lXTYXCnIozG/LsDgef+TQH7Eq8jn3Gpy8FmqfQSevakv82VEr8NBqQVfptIIsLWqnIC2p7AG8Ao8PM75gXS3dEWAhFPjPYGcqioBOVaZvIZ0QEb6YjWUlkVvaz+Yi+sm9CbVA2Q=="
+    }
+  ],
+  "helloText": "{\"type\":\"e2ee_hello\",\"key\":\"FbYJk4ZN6W6KASsA1K5bKB+Rfl0Odvak2KuO0/gxqBo=\",\"capabilities\":{\"binaryCiphertext\":true}}",
+  "readyTextBinary": "{\"type\":\"e2ee_ready\",\"capabilities\":{\"binaryCiphertext\":true}}",
+  "readyTextLegacy": "{\"type\":\"e2ee_ready\"}",
+  "rejectedPublicKeys": [
+    {
+      "base64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "reason": "Invalid peer public key"
+    }
+  ],
+  "invalidPublicKeyEncodings": [
+    "",
+    "AAAA",
+    "FbYJk4ZN6W6KASsA1K5bKB+Rfl0Odvak2KuO0/gxqBo",
+    " FbYJk4ZN6W6KASsA1K5bKB+Rfl0Odvak2KuO0/gxqBo="
+  ],
+  "wireLengths": [
+    {
+      "plaintext": 0,
+      "base64Wire": 56,
+      "maxPlaintextForWire": 110,
+      "wire": 200
+    },
+    {
+      "plaintext": 1,
+      "base64Wire": 56,
+      "maxPlaintextForWire": 110,
+      "wire": 201
+    },
+    {
+      "plaintext": 2,
+      "base64Wire": 56,
+      "maxPlaintextForWire": 110,
+      "wire": 202
+    },
+    {
+      "plaintext": 3,
+      "base64Wire": 60,
+      "maxPlaintextForWire": 110,
+      "wire": 203
+    },
+    {
+      "plaintext": 100,
+      "base64Wire": 188,
+      "maxPlaintextForWire": 185,
+      "wire": 300
+    },
+    {
+      "plaintext": 65536,
+      "base64Wire": 87436,
+      "maxPlaintextForWire": 49262,
+      "wire": 65736
+    }
+  ]
+}

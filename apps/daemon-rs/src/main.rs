@@ -32,6 +32,7 @@ mod netclass;
 mod pidlock;
 mod proxy;
 mod pty;
+mod relay;
 mod scripts;
 mod sdnotify;
 mod search;
