@@ -488,9 +488,20 @@ fn is_aborted(messages: &[Value]) -> bool {
 
 /// Timeline items of a stored conversation (`PiHistoryMapper`).
 pub fn history_items(messages: &[Value], provider: &str) -> Vec<Value> {
-    let mut items = Vec::new();
-    let mut calls: HashMap<String, (String, Value)> = HashMap::new();
+    let mut calls = HashMap::new();
     let mut assistant_index = 0;
+    map_messages(messages, provider, &mut calls, &mut assistant_index)
+}
+
+/// `OmpHistoryMapper.mapMessages`: like [`history_items`], keeping tool calls
+/// and the assistant count across calls so results pair with their calls.
+fn map_messages(
+    messages: &[Value],
+    provider: &str,
+    calls: &mut HashMap<String, (String, Value)>,
+    assistant_index: &mut usize,
+) -> Vec<Value> {
+    let mut items = Vec::new();
     for message in messages {
         match str_of(message, "role") {
             Some("user") => {
@@ -506,7 +517,7 @@ pub fn history_items(messages: &[Value], provider: &str) -> Vec<Value> {
                 }
             }
             Some("assistant") => {
-                assistant_index += 1;
+                *assistant_index += 1;
                 let message_id = non_empty(message, "responseId")
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("{provider}-history-assistant-{assistant_index}"));
@@ -1291,6 +1302,34 @@ fn tool_line(tool: &Value) -> Option<(String, String)> {
     Some((key, text))
 }
 
+/// One OMP subagent's descriptor and transcript mapper (`OmpSubagentState`).
+struct OmpSubagent {
+    title: String,
+    description: Value,
+    resolved_model: Option<String>,
+    tool_call_id: Value,
+    status: &'static str,
+    calls: HashMap<String, (String, Value)>,
+    assistant_index: usize,
+}
+
+/// `formatOmpSubagentTitle`.
+pub fn omp_subagent_title(title: &str, resolved_model: Option<&str>) -> String {
+    let name = match title.trim() {
+        "" => "OMP subagent",
+        t => t,
+    };
+    let Some(model) = resolved_model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return name.to_string();
+    };
+    match model.find('/') {
+        Some(at) if at > 0 && at < model.len() - 1 => {
+            format!("{name} · {} ({})", &model[at + 1..], &model[..at])
+        }
+        _ => format!("{name} · {model}"),
+    }
+}
+
 /// One turn's event mapping (the session event handler of `PiRpcAgentSession`
 /// / `OmpAgentSession`). Each step returns stream events; a
 /// `permission_requested` pseudo-event carries a permission request.
@@ -1313,6 +1352,8 @@ pub struct TurnMapper {
     pub pending_answer: PendingAnswer,
     /// OMP subagent progress per parent tool call (`OmpSubagentCardTracker`).
     subagents: HashMap<String, std::collections::BTreeMap<u64, SubagentItem>>,
+    /// OMP subagent descriptors by subagent id (`OmpSubagentIndex`).
+    subagent_index: HashMap<String, OmpSubagent>,
     /// The last todo list shown, to drop repeats.
     pub last_todo: Option<Value>,
     saw_user_message: bool,
@@ -1335,6 +1376,7 @@ impl TurnMapper {
             ask_user: None,
             pending_answer: Arc::default(),
             subagents: HashMap::new(),
+            subagent_index: HashMap::new(),
             last_todo: None,
             saw_user_message: false,
         }
@@ -1422,6 +1464,131 @@ impl TurnMapper {
             detail["childSessionId"] = json!(child);
         }
         item
+    }
+
+    fn subagent_state(&mut self, id: &str, title: &str) -> &mut OmpSubagent {
+        self.subagent_index
+            .entry(id.to_string())
+            .or_insert_with(|| OmpSubagent {
+                title: title.to_string(),
+                description: Value::Null,
+                resolved_model: None,
+                tool_call_id: Value::Null,
+                status: "running",
+                calls: HashMap::new(),
+                assistant_index: 0,
+            })
+    }
+
+    fn subagent_upsert(&self, id: &str) -> Value {
+        let state = &self.subagent_index[id];
+        json!({ "type": "provider_subagent", "provider": self.flavor.id, "event": {
+            "type": "upsert", "id": id,
+            "title": omp_subagent_title(&state.title, state.resolved_model.as_deref()),
+            "description": state.description, "status": state.status,
+            "toolCallId": state.tool_call_id,
+        } })
+    }
+
+    /// `OmpSubagentIndex.handleLifecycle` / `handleProgress`: the subagent's
+    /// descriptor as a `provider_subagent` upsert.
+    fn subagent_descriptor(&mut self, kind: &str, payload: &Value) -> Option<Value> {
+        let progress = payload.get("progress").unwrap_or(&Value::Null);
+        let id = if kind == "subagent_lifecycle" {
+            non_empty(payload, "id")
+        } else {
+            non_empty(progress, "id")
+        }?
+        .to_string();
+        let agent = str_of(payload, "agent").unwrap_or("").to_string();
+        let state = self.subagent_state(&id, &agent);
+        if !agent.is_empty() {
+            state.title = agent;
+        }
+        if let Some(parent) = payload.get("parentToolCallId").filter(|v| v.is_string()) {
+            state.tool_call_id = parent.clone();
+        }
+        let status = if kind == "subagent_lifecycle" {
+            if let Some(d) = payload.get("description").filter(|v| v.is_string()) {
+                state.description = d.clone();
+            }
+            match str_of(payload, "status").unwrap_or("") {
+                "started" => "running",
+                "aborted" => "canceled",
+                "completed" => "completed",
+                "failed" => "failed",
+                _ => "running",
+            }
+        } else {
+            if let Some(d) = progress
+                .get("description")
+                .filter(|v| v.is_string())
+                .or_else(|| payload.get("assignment").filter(|v| v.is_string()))
+            {
+                state.description = d.clone();
+            }
+            if let Some(model) = non_empty(progress, "resolvedModel") {
+                state.resolved_model = Some(model.to_string());
+            }
+            match str_of(progress, "status").unwrap_or("") {
+                "completed" => "completed",
+                "failed" => "failed",
+                "aborted" => "canceled",
+                _ => "running",
+            }
+        };
+        state.status = status;
+        Some(self.subagent_upsert(&id))
+    }
+
+    /// `OmpSubagentIndex.handleEvent`: a finished message of the subagent's
+    /// session as `provider_subagent` timeline rows.
+    fn subagent_event(&mut self, payload: &Value) -> Vec<Value> {
+        let Some(id) = non_empty(payload, "id").map(str::to_owned) else {
+            return Vec::new();
+        };
+        let event = payload.get("event").unwrap_or(&Value::Null);
+        if str_of(event, "type") != Some("message_end") {
+            return Vec::new();
+        }
+        let Some(message) = event.get("message") else {
+            return Vec::new();
+        };
+        let provider = self.flavor.id;
+        let state = self.subagent_state(&id, "OMP subagent");
+        map_messages(
+            std::slice::from_ref(message),
+            provider,
+            &mut state.calls,
+            &mut state.assistant_index,
+        )
+        .into_iter()
+        .map(|item| {
+            json!({ "type": "provider_subagent", "provider": provider,
+                "event": { "type": "timeline", "id": id, "item": item } })
+        })
+        .collect()
+    }
+
+    /// `OmpSubagentIndex.terminalizeRunning`: running subagents of an
+    /// interrupted turn end canceled.
+    pub fn terminalize_subagents(&mut self) -> Vec<Value> {
+        let mut running: Vec<String> = self
+            .subagent_index
+            .iter()
+            .filter(|(_, s)| s.status == "running")
+            .map(|(id, _)| id.clone())
+            .collect();
+        running.sort();
+        running
+            .into_iter()
+            .map(|id| {
+                if let Some(s) = self.subagent_index.get_mut(&id) {
+                    s.status = "canceled";
+                }
+                self.subagent_upsert(&id)
+            })
+            .collect()
     }
 
     /// OMP `subagent_lifecycle` / `subagent_progress`: updates the parent task
@@ -1619,7 +1786,13 @@ impl TurnMapper {
             },
             "subagent_lifecycle" | "subagent_progress" if self.flavor.is_omp() => {
                 let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-                self.subagent(kind, &payload)
+                let mut out = self.subagent(kind, &payload);
+                out.extend(self.subagent_descriptor(kind, &payload));
+                out
+            }
+            "subagent_event" if self.flavor.is_omp() => {
+                let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                self.subagent_event(&payload)
             }
             "agent_start" => {
                 self.started = true;
@@ -2309,14 +2482,20 @@ async fn open_session(
         return Err(format!("{} did not start: {error}", flavor.label));
     }
     if flavor.is_omp() {
-        // Subagent progress for the task cards (`setSubagentSubscription`).
-        let _ = session
-            .process
-            .request(
-                json!({ "type": "set_subagent_subscription", "level": "progress" }),
-                Some(RPC_TIMEOUT),
-            )
-            .await;
+        // Subagent transcripts and progress (`setSubagentSubscription`):
+        // `events` where supported, else `progress` for the task cards.
+        for level in ["events", "progress"] {
+            let subscribed = session
+                .process
+                .request(
+                    json!({ "type": "set_subagent_subscription", "level": level }),
+                    Some(RPC_TIMEOUT),
+                )
+                .await;
+            if subscribed.is_ok() {
+                break;
+            }
+        }
     }
     let replaced = sessions
         .lock()
@@ -2757,6 +2936,13 @@ async fn run(
                     continue;
                 }
                 _ => {}
+            }
+            if mapper.interrupted && super::provider::is_terminal(&event) {
+                for e in mapper.terminalize_subagents() {
+                    if out.send(ProviderEvent::Stream(e)).await.is_err() {
+                        return;
+                    }
+                }
             }
             // An interrupted turn always ends canceled, whatever the abort produced.
             let event = if mapper.interrupted && super::provider::is_terminal(&event) {

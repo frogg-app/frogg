@@ -524,6 +524,66 @@ async fn task_tools_link_their_child_session() {
     assert_eq!(tasks[2]["detail"]["log"], "found it");
 }
 
+fn subagent_events(events: &[Value]) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "provider_subagent")
+        .map(|e| {
+            assert_eq!(e["provider"], "opencode");
+            e["event"].clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn child_sessions_stream_as_provider_subagents() {
+    let provider = OpenCodeProvider::new(launch());
+    let events = turn(&provider, input("t2", "", "task"), None, None).await;
+    let subs = subagent_events(&events);
+    let child = subs[0]["id"].as_str().unwrap().to_string();
+    assert!(child.starts_with("ses_"));
+    assert_eq!(subs[0]["type"], "upsert");
+    assert_eq!(subs[0]["status"], "running");
+    assert_eq!(subs[0]["title"], "explore");
+    assert_eq!(subs[0]["description"], "Look around");
+    assert_eq!(subs[0]["cwd"], "/tmp/child");
+    assert_eq!(subs[1]["type"], "upsert");
+    assert_eq!(subs[1]["toolCallId"], "call_task");
+    assert_eq!(subs[1]["title"], "general");
+    assert!(
+        subs[1].get("status").is_none(),
+        "link upserts carry no status"
+    );
+    assert!(subs.iter().all(|s| s["id"] == child.as_str()));
+    let rows: Vec<&Value> = subs.iter().filter(|s| s["type"] == "timeline").collect();
+    let text: String = rows
+        .iter()
+        .filter(|r| r["item"]["type"] == "assistant_message")
+        .map(|r| r["item"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, "child found b");
+    assert!(rows
+        .iter()
+        .any(|r| r["item"]["type"] == "tool_call" && r["item"]["callId"] == "call_c1"));
+    assert_eq!(subs.last().unwrap()["status"], "completed");
+    // Child activity never leaks into the parent timeline.
+    assert!(items(&events).iter().all(|i| i["callId"] != "call_c1"));
+    assert!(items(&events)
+        .iter()
+        .all(|i| i["text"] != "child found b" && i["text"] != "child "));
+    assert_eq!(last(&events)["type"], "turn_completed");
+}
+
+#[tokio::test]
+async fn deleted_child_sessions_are_removed() {
+    let provider = OpenCodeProvider::new(launch());
+    let events = turn(&provider, input("t3", "", "task-delete"), None, None).await;
+    let subs = subagent_events(&events);
+    let removed = subs.last().unwrap();
+    assert_eq!(removed["type"], "remove");
+    assert_eq!(removed["id"], subs[0]["id"]);
+}
+
 #[tokio::test]
 async fn close_releases_sessions_and_stops_the_server() {
     let provider = OpenCodeProvider::new(launch());

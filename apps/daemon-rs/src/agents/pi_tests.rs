@@ -651,3 +651,78 @@ fn from_spec_merges_env() {
     assert_eq!(provider.flavor.env, [("A".to_string(), "1".to_string())]);
     assert!(provider.flavor.is_omp());
 }
+
+fn subagent_events(events: &[Value]) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "provider_subagent")
+        .map(|e| {
+            assert_eq!(e["provider"], "omp");
+            e["event"].clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn omp_subagents_stream_as_provider_subagents() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    let events = collect(&provider, input("sa1", "omp subagents"), Value::Null, None).await;
+    let subs = subagent_events(&events);
+    assert!(subs.iter().all(|s| s["id"] == "s2"), "{subs:#?}");
+    assert_eq!(subs[0]["type"], "upsert");
+    assert_eq!(subs[0]["status"], "running");
+    assert_eq!(subs[0]["title"], "explore");
+    assert_eq!(subs[0]["description"], "Look around");
+    assert_eq!(subs[0]["toolCallId"], "task2");
+    assert_eq!(subs[1]["title"], "explore · sonnet (anthropic)");
+    let rows: Vec<&Value> = subs
+        .iter()
+        .filter(|s| s["type"] == "timeline")
+        .map(|s| &s["item"])
+        .collect();
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert_eq!(rows[0]["type"], "assistant_message");
+    assert_eq!(rows[0]["text"], "child looks");
+    assert_eq!(rows[1]["callId"], "c1");
+    assert_eq!(rows[1]["status"], "running");
+    // The result pairs with the call from the earlier message.
+    assert_eq!(rows[2]["callId"], "c1");
+    assert_eq!(rows[2]["status"], "completed");
+    assert_eq!(rows[2]["name"], rows[1]["name"]);
+    let last = subs.last().unwrap();
+    assert_eq!(last["status"], "completed");
+    assert_eq!(last["title"], "explore · sonnet (anthropic)");
+    // Subagent rows stay out of the parent timeline; the task card remains.
+    assert!(events
+        .iter()
+        .all(|e| e["type"] != "timeline" || e["item"]["callId"] != "c1"));
+    assert!(events
+        .iter()
+        .any(|e| e["item"]["callId"] == "task2" && e["item"]["detail"]["type"] == "sub_agent"));
+    let reply = events
+        .iter()
+        .find(|e| e["item"]["type"] == "assistant_message")
+        .unwrap();
+    assert_eq!(reply["item"]["text"], "subagents events");
+}
+
+#[tokio::test]
+async fn omp_running_subagents_end_canceled_on_interrupt() {
+    let Some((provider, _dir)) = fake(true) else {
+        return;
+    };
+    let events = collect(
+        &provider,
+        input("sa2", "omp subagents hang"),
+        Value::Null,
+        Some(Duration::from_millis(500)),
+    )
+    .await;
+    let subs = subagent_events(&events);
+    let last = subs.last().unwrap();
+    assert_eq!(last["type"], "upsert");
+    assert_eq!(last["status"], "canceled");
+    assert_eq!(events.last().unwrap()["type"], "turn_canceled");
+}

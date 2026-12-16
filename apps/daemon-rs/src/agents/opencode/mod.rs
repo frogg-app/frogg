@@ -20,8 +20,9 @@
 //!
 //! Binary: `FROGG_OPENCODE_BIN` when set, else `opencode` on PATH.
 //!
-//! Not ported yet: the `provider_subagent` descriptor store (child sessions
-//! only link to their `task` tool call), the Frogg bridge plugin, steering,
+//! Child sessions stream as `provider_subagent` events (see [`mapper`]); their
+//! presentation subtitle (model, variant, tokens) and the recovery of children
+//! from earlier turns are not ported. Not ported yet either: the Frogg bridge plugin, steering,
 //! rewind, importable sessions, and server generations rotated per runtime env.
 
 pub mod mapper;

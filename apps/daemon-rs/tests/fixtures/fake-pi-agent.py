@@ -17,6 +17,9 @@ Prompts:
   with what the select and its follow-up inputs got.
 - contains "omp extras": a task tool with subagent progress, todos, a notice
   and a system-notice custom message.
+- contains "omp subagents": a task whose subagent streams lifecycle, progress
+  and transcript (`subagent_event`) frames, then completes; with "hang" it
+  waits for abort instead and ends aborted.
 - "/hello": a slash command that prints output and runs no turn, without
   saying so in its ack.
 - anything else: reasoning, two text chunks, a bash tool call, then agent_end.
@@ -190,6 +193,35 @@ def run_prompt(cmd):
         send({"type": "message_end", "message": {"role": "custom", "content": notice}})
         finish(user, "extras")
         return
+    if "omp subagents" in prompt:
+        send({"type": "tool_execution_start", "toolCallId": "task2", "toolName": "task",
+              "args": {"agent": "explore", "task": "look"}})
+        send({"type": "subagent_lifecycle", "payload": {"id": "s2", "agent": "explore",
+              "status": "started", "parentToolCallId": "task2", "index": 0,
+              "description": "Look around"}})
+        send({"type": "subagent_progress", "payload": {"index": 0, "agent": "explore",
+              "parentToolCallId": "task2", "progress": {"id": "s2", "status": "running",
+              "resolvedModel": "anthropic/sonnet"}}})
+        send({"type": "subagent_event", "payload": {"id": "s2", "event": {"type": "message_end",
+              "message": {"role": "assistant", "content": [
+                  {"type": "text", "text": "child looks"},
+                  {"type": "toolCall", "id": "c1", "name": "read", "arguments": {"path": "a.rs"}}]}}}})
+        send({"type": "subagent_event", "payload": {"id": "s2", "event": {"type": "message_update"}}})
+        send({"type": "subagent_event", "payload": {"id": "s2", "event": {"type": "message_end",
+              "message": {"role": "toolResult", "toolCallId": "c1", "toolName": "read",
+                          "content": [{"type": "text", "text": "fn main"}]}}}})
+        if "hang" in prompt:
+            respond(wait_for("abort"))
+            aborted = {"role": "assistant", "content": [], "stopReason": "aborted",
+                       "errorMessage": "Request was aborted"}
+            send({"type": "agent_end", "messages": [user, aborted]})
+            return
+        send({"type": "subagent_lifecycle", "payload": {"id": "s2", "agent": "explore",
+              "status": "completed", "parentToolCallId": "task2", "index": 0}})
+        send({"type": "tool_execution_end", "toolCallId": "task2", "toolName": "task",
+              "result": {"content": [{"type": "text", "text": "done"}]}})
+        finish(user, "subagents " + ",".join(state.get("subscriptions", [])))
+        return
     if "hang" in prompt:
         send({"type": "message_start", "message": {"role": "assistant", "content": [], "responseId": "r-hang"}})
         send(text("working"))
@@ -252,6 +284,7 @@ def handle(cmd):
         state["autocompact"] = cmd["enabled"]
         respond(cmd)
     elif kind == "set_subagent_subscription":
+        state.setdefault("subscriptions", []).append(cmd["level"])
         respond(cmd)
     elif kind in ("steer", "follow_up"):
         state["steers"].append(kind + ":" + cmd["message"])

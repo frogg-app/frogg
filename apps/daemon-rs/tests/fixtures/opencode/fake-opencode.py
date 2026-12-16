@@ -153,10 +153,19 @@ def run_prompt(session, text):
                    "state": {"status": "running", "input": task_input}}
         publish("message.part.updated", {"part": running})
         publish("session.created", {"info": {"id": child, "parentID": session,
-                                             "title": "Look around"}})
+                                             "title": "Look around", "agent": "explore",
+                                             "directory": "/tmp/child"}})
+        publish("session.status", {"sessionID": child, "status": {"type": "busy"}})
+        child_tool = {"id": "prt_ctool", "callID": "call_c1", "type": "tool", "tool": "bash",
+                      "state": {"status": "completed", "input": {"command": "ls"},
+                                "output": "b.txt"}}
+        assistant(child, "child found b", [child_tool])
+        idle(child)
         done = dict(running, state={"status": "completed", "input": task_input,
                                     "output": "found it", "metadata": {"sessionId": child}})
         publish("message.part.updated", {"part": done})
+        if text.startswith("task-delete"):
+            publish("session.deleted", {"info": {"id": child, "parentID": session}})
         idle(session)
     elif text.startswith("hang"):
         ev = threading.Event()

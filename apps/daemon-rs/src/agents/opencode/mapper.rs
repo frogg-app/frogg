@@ -5,8 +5,11 @@
 //!
 //! Live user messages are not emitted: the Rust manager records the prompt row
 //! itself. A `task` tool call becomes a `sub_agent` item linked to its child
-//! session; the `provider_subagent` descriptor store is not ported (the Rust
-//! manager has none yet).
+//! session. Child sessions of this one are also published as
+//! `provider_subagent` events (`appendOpenCodeChildSessionDetected`,
+//! `translateProviderSubagentEvent`): an upsert when the child appears or links
+//! to its `task` call, its activity as timeline rows, its status from its own
+//! turn events, and a remove when it is deleted.
 
 use std::collections::{HashMap, HashSet};
 
@@ -538,6 +541,21 @@ pub struct Translator {
     pub suppress_assistant: bool,
     /// Sub-agent `task` calls by call id, with the child session linked to each.
     tasks: HashMap<String, (Value, Option<String>)>,
+    /// Known child sessions, each with its own translation state.
+    children: HashMap<String, Translator>,
+    /// Child sessions whose descriptor already carries a `task` call link.
+    linked_children: HashSet<String>,
+}
+
+fn subagent(event: Value) -> Value {
+    json!({ "type": "provider_subagent", "provider": PROVIDER, "event": event })
+}
+
+/// `getOpenCodeEventSessionId`.
+fn event_session(props: &Value) -> Option<&str> {
+    s(props, "sessionID")
+        .or_else(|| props.get("info").and_then(|i| s(i, "sessionID")))
+        .or_else(|| props.get("part").and_then(|p| s(p, "sessionID")))
 }
 
 impl Translator {
@@ -554,6 +572,8 @@ impl Translator {
             session_cost: None,
             suppress_assistant: false,
             tasks: HashMap::new(),
+            children: HashMap::new(),
+            linked_children: HashSet::new(),
         }
     }
 
@@ -585,7 +605,28 @@ impl Translator {
     pub fn translate(&mut self, ev: &Value) -> Vec<Action> {
         let mut out = Vec::new();
         let props = ev.get("properties").cloned().unwrap_or(Value::Null);
-        match s(ev, "type").unwrap_or("") {
+        let kind = s(ev, "type").unwrap_or("");
+        if kind != "session.created" && kind != "session.updated" {
+            if let Some(child) = event_session(&props)
+                .filter(|c| *c != self.session_id && self.children.contains_key(*c))
+                .map(str::to_owned)
+            {
+                self.child_event(&child, ev, &mut out);
+                return out;
+            }
+        }
+        match kind {
+            "session.deleted" => {
+                let info = props.get("info").cloned().unwrap_or(Value::Null);
+                if let Some(child) = ne(&info, "id").filter(|c| self.children.contains_key(*c)) {
+                    let child = child.to_string();
+                    self.children.remove(&child);
+                    self.linked_children.remove(&child);
+                    out.push(Action::Stream(subagent(
+                        json!({ "type": "remove", "id": child }),
+                    )));
+                }
+            }
             "session.created" | "session.updated" => {
                 let info = props.get("info").cloned().unwrap_or(Value::Null);
                 if s(&info, "id") == Some(self.session_id.as_str()) {
@@ -597,8 +638,9 @@ impl Translator {
                 } else if first_ne(&info, &["parentID", "parentId"]).as_deref()
                     == Some(self.session_id.as_str())
                 {
-                    if let Some(child) = ne(&info, "id") {
-                        self.link_child(child, &mut out);
+                    if let Some(child) = ne(&info, "id").map(str::to_owned) {
+                        self.child_detected(&child, &info, &mut out);
+                        self.link_child(&child, &mut out);
                     }
                 }
             }
@@ -752,7 +794,10 @@ impl Translator {
             "tool" => {
                 if let Some(item) = tool_call(part) {
                     let item = self.register_task(item);
-                    out.push(Action::Stream(timeline(item)));
+                    out.push(Action::Stream(timeline(item.clone())));
+                    if let Some(c) = sub_text(item["detail"].get("childSessionId")) {
+                        self.link_presentation(&c, &item, out);
+                    }
                 }
             }
             "compaction" => {
@@ -879,8 +924,98 @@ impl Translator {
         if let Some(c) = &child {
             item["detail"]["childSessionId"] = json!(c);
         }
-        self.tasks.insert(call, (item.clone(), child));
+        self.tasks.insert(call, (item.clone(), child.clone()));
         item
+    }
+
+    /// `appendOpenCodeChildSessionDetected`: the first sighting of a child
+    /// session becomes a running descriptor.
+    fn child_detected(&mut self, child: &str, info: &Value, out: &mut Vec<Action>) {
+        if child == self.session_id || self.children.contains_key(child) {
+            return;
+        }
+        self.children
+            .insert(child.to_string(), Translator::new(child));
+        let mut e = json!({ "type": "upsert", "id": child, "status": "running" });
+        if let Some(agent) = ne(info, "agent") {
+            e["title"] = json!(agent);
+        }
+        if let Some(title) = ne(info, "title") {
+            e["description"] = json!(title);
+        }
+        if let Some(dir) = ne(info, "directory") {
+            e["cwd"] = json!(dir);
+        }
+        out.push(Action::Stream(subagent(e)));
+    }
+
+    /// `appendOpenCodeSubAgentLinkPresentation`: the `task` call's identity onto
+    /// the child descriptor, once, without a status.
+    fn link_presentation(&mut self, child: &str, task: &Value, out: &mut Vec<Action>) {
+        if !self.children.contains_key(child) || !self.linked_children.insert(child.into()) {
+            return;
+        }
+        let mut e = json!({ "type": "upsert", "id": child, "toolCallId": task["callId"] });
+        if let Some(t) = sub_text(task["detail"].get("subAgentType")) {
+            e["title"] = json!(t);
+        }
+        if let Some(d) = sub_text(task["detail"].get("description")) {
+            e["description"] = json!(d);
+        }
+        out.push(Action::Stream(subagent(e)));
+    }
+
+    /// `translateProviderSubagentEvent`: a child session's event, translated in
+    /// its own state, as subagent timeline rows and status upserts.
+    fn child_event(&mut self, child: &str, ev: &Value, out: &mut Vec<Action>) {
+        let Some(state) = self.children.get_mut(child) else {
+            return;
+        };
+        let translated = state.translate(ev);
+        let mut running = false;
+        let mut mark_running = |out: &mut Vec<Action>| {
+            if !running {
+                running = true;
+                out.push(Action::Stream(subagent(
+                    json!({ "type": "upsert", "id": child, "status": "running" }),
+                )));
+            }
+        };
+        if s(ev, "type") == Some("session.status")
+            && ev.pointer("/properties/status/type") == Some(&json!("busy"))
+        {
+            mark_running(out);
+        }
+        for action in translated {
+            match action {
+                Action::Stream(e) => match s(&e, "type").unwrap_or("") {
+                    "timeline" => {
+                        mark_running(out);
+                        let mut row = json!({ "type": "timeline", "id": child, "item": e["item"] });
+                        if let Some(ts) = e.get("timestamp").filter(|t| t.is_string()) {
+                            row["timestamp"] = ts.clone();
+                        }
+                        out.push(Action::Stream(subagent(row)));
+                    }
+                    "turn_started" => mark_running(out),
+                    kind @ ("turn_completed" | "turn_failed" | "turn_canceled") => {
+                        let status = match kind {
+                            "turn_completed" => "completed",
+                            "turn_failed" => "failed",
+                            _ => "canceled",
+                        };
+                        out.push(Action::Stream(subagent(
+                            json!({ "type": "upsert", "id": child, "status": status }),
+                        )));
+                    }
+                    _ => {}
+                },
+                Action::Permission(request) if request["kind"] == "question" => {
+                    out.push(Action::Permission(request));
+                }
+                Action::Permission(_) => {}
+            }
+        }
     }
 
     /// `appendOpenCodeSubAgentChildSessionLinked`: a child session of this one
@@ -905,7 +1040,9 @@ impl Translator {
         if let Some((item, linked)) = self.tasks.get_mut(call) {
             *linked = Some(child.to_string());
             item["detail"]["childSessionId"] = json!(child);
+            let item = item.clone();
             out.push(Action::Stream(timeline(item.clone())));
+            self.link_presentation(child, &item, out);
         }
     }
 
