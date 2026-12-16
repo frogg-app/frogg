@@ -72,6 +72,16 @@ export class DaemonClient extends SharedDaemonClient {
     return super.createAgent(options);
   }
 
+  override async createWorkspace(
+    input: Parameters<SharedDaemonClient["createWorkspace"]>[0],
+    requestId?: string,
+  ): ReturnType<SharedDaemonClient["createWorkspace"]> {
+    if (input.source.kind === "directory") {
+      await this.ensureProjectRegistered(input.source.path);
+    }
+    return super.createWorkspace(input, requestId);
+  }
+
   async ensureProjectRegistered(cwd: string): Promise<void> {
     if (this.registeredProjectCwds.has(cwd)) return;
     // A missing directory is left for createAgent to reject the way the test expects.

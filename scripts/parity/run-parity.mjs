@@ -84,7 +84,25 @@ export const CONFORMANCE_SUITES = [
 ];
 
 /** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */
-export const NATIVE_FLAGS = ["terminals"];
+export const NATIVE_FLAGS = ["terminals", "workspaces"];
+
+/**
+ * Extra wire suites for a native flag. Every mode in the run gets them so `node` stays the
+ * reference. (worktree-core.posix is an in-process unit test; it rides along as a Node check.)
+ */
+export const FLAG_SUITES = {
+  workspaces: [
+    "src/server/daemon-e2e/git-operations.e2e.test.ts",
+    "src/server/daemon-e2e/checkout-diff-subscription.e2e.test.ts",
+    "src/server/daemon-e2e/checkout-pr-merge.e2e.test.ts",
+    "src/server/daemon-e2e/checkout-ship.e2e.test.ts",
+    "src/server/workspace-archive-record-scoped.e2e.test.ts",
+    "src/server/workspace-create-errors.e2e.test.ts",
+    "src/server/workspace-create-worktree-source.e2e.test.ts",
+    "src/server/workspace-same-cwd-isolation.e2e.test.ts",
+    "src/server/worktree-core.posix.test.ts",
+  ],
+};
 
 function parseArgs(argv) {
   const opts = {
@@ -143,7 +161,7 @@ function main() {
   const front = findFront(opts.front);
   const suites = opts.all
     ? ["e2e.test.ts", "--exclude", "**/*.real.e2e.test.ts", "--exclude", "**/*.local.e2e.test.ts"]
-    : CONFORMANCE_SUITES;
+    : [...CONFORMANCE_SUITES, ...opts.modes.flatMap((m) => FLAG_SUITES[m.split(":")[1]] ?? [])];
   const scratch = mkdtempSync(path.join(os.tmpdir(), "frogg-parity-"));
   const results = [];
   const known = new Set(
