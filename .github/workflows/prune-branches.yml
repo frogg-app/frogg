@@ -1,0 +1,46 @@
+name: Prune branches
+
+# Nightly delete of remote branches whose patch is already on main or
+# frogg-next, or older than 30 days with no open PR. Protected branches and
+# open-PR branches are never touched. See scripts/git/prune-branches.mjs.
+# Schedules only fire from the default branch's copy of this file.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Delete (false = dry run)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: prune-branches
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: frogg-next
+          fetch-depth: 0
+      - name: Prune remote branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$APPLY" = "true" ]; then
+            node scripts/git/prune-branches.mjs --apply
+          else
+            node scripts/git/prune-branches.mjs
+          fi

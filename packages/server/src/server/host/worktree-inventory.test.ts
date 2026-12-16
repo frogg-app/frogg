@@ -159,14 +159,38 @@ describe("WorktreeInventory", () => {
     expect(entry).toMatchObject({ path: dir, merged: true, stale: true });
   });
 
-  it("removes stale worktrees and keeps their branches", async () => {
+  it("removes stale merged worktrees and deletes their upstream branches", async () => {
     const dir = addWorktree("agent-done", "done");
     const result = await inventory({
       now: Date.now() + 2 * DAY_MS,
     }).removeStale();
     expect(result.removed).toEqual([dir]);
     expect(existsSync(dir)).toBe(false);
-    expect(git(repo, "branch", "--list", "done").trim()).toContain("done");
+    expect(git(repo, "branch", "--list", "done").trim()).toBe("");
+  });
+
+  it("deletes the branch of a reaped worktree whose patch was cherry-picked", async () => {
+    const dir = addWorktree("agent-picked", "picked");
+    writeFileSync(path.join(dir, "p.txt"), "p");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "picked");
+    writeFileSync(path.join(repo, "other.txt"), "o");
+    git(repo, "add", "other.txt");
+    git(repo, "commit", "-q", "-m", "other");
+    git(repo, "cherry-pick", "picked");
+    const result = await inventory({ now: Date.now() + 2 * DAY_MS }).removeStale();
+    expect(result.removed).toEqual([dir]);
+    expect(git(repo, "branch", "--list", "picked").trim()).toBe("");
+  });
+
+  it("keeps the branch of a reaped unmerged worktree", async () => {
+    const dir = addWorktree("agent-wip", "wip");
+    writeFileSync(path.join(dir, "w.txt"), "w");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "wip");
+    const result = await inventory({ now: Date.now() + 30 * DAY_MS }).removeStale();
+    expect(result.removed).toEqual([dir]);
+    expect(git(repo, "branch", "--list", "wip").trim()).toContain("wip");
   });
 
   it("discovers repositories from worktrees under account dirs", async () => {
@@ -274,7 +298,8 @@ describe("stale sweep blockers (#147)", () => {
     const result = await inventory({ now: later() }).removeStale();
     expect(result.removed).toEqual([dir]);
     expect(existsSync(dir)).toBe(false);
-    expect(git(repo, "branch", "--list", "flat").trim()).toContain("flat");
+    // Merged into main, so the reaped worktree's branch goes too.
+    expect(git(repo, "branch", "--list", "flat").trim()).toBe("");
   });
 
   it("refuses to delete a flat-layout directory git does not list as a worktree", async () => {
