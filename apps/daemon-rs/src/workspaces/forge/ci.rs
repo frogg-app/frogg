@@ -706,4 +706,111 @@ mod tests {
         assert_eq!(num(1.0), json!(1));
         assert_eq!(num(0.5), json!(0.5));
     }
+
+    fn request(kind: &str, cwd: &Path, extra: Value) -> Value {
+        let mut m = json!({ "type": kind, "cwd": cwd.to_str().unwrap(), "requestId": "r1" });
+        m.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        m
+    }
+
+    #[tokio::test]
+    async fn non_github_checkouts_list_jenkins_only_and_refuse_job_logs() {
+        use crate::workspaces::testutil::{payload, sh, temp_dir, temp_repo};
+        let (base, _) = crate::workspaces::https::mock::serve(|path| {
+            if path.starts_with("/job/app/job/main/api/json") {
+                (200, r#"{"displayName":"app","lastBuild":{"number":2,"url":"{BASE}/b/2/","building":false,"result":"SUCCESS","timestamp":0,"duration":1000}}"#.into())
+            } else {
+                (404, String::new())
+            }
+        })
+        .await;
+        let repo = temp_repo();
+        sh(
+            &repo,
+            &["remote", "add", "origin", "https://gitlab.com/acme/app.git"],
+        );
+        std::fs::write(
+            repo.join("frogg.json"),
+            format!(r#"{{"ci":{{"jenkins":{{"url":"{base}","job":"app"}}}}}}"#),
+        )
+        .unwrap();
+        let ctx = git::Ctx::for_home(temp_dir());
+        let msg = request("checkout.ci.list_runs.request", &repo, json!({}));
+        assert!(super::super::claims(&msg));
+        // `gh` must not be consulted for a non-GitHub forge.
+        let out = super::super::handle(&msg, &ctx, "/nonexistent/gh")
+            .await
+            .unwrap();
+        let p = payload(&out);
+        assert_eq!(p["branch"], "main");
+        assert_eq!(p["providers"], json!(["jenkins"]));
+        assert_eq!(p["providerErrors"], json!([]));
+        assert_eq!(p["runs"][0]["status"], "success");
+        assert_eq!(p["runs"][0]["provider"], "jenkins");
+
+        let msg = request(
+            "checkout.ci.get_job_log_tail.request",
+            &repo,
+            json!({ "jobId": "githubActions:job:5" }),
+        );
+        let out = super::super::handle(&msg, &ctx, "/nonexistent/gh")
+            .await
+            .unwrap();
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "This checkout has no GitHub remote to read job logs from"
+        );
+        let msg = request(
+            "checkout.ci.download_job_log.request",
+            &repo,
+            json!({ "jobId": "jenkins:build:x" }),
+        );
+        let out = super::super::handle(&msg, &ctx, "/nonexistent/gh")
+            .await
+            .unwrap();
+        assert_eq!(payload(&out)["file"], Value::Null);
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "Logs can only be attached for GitHub Actions jobs"
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_less_checkouts_answer_no_remote() {
+        use crate::workspaces::testutil::{payload, temp_dir, temp_repo};
+        let repo = temp_repo();
+        let ctx = git::Ctx::for_home(temp_dir());
+        let msg = request("forge.search.request", &repo, json!({ "query": "x" }));
+        let out = super::super::handle(&msg, &ctx, "/nonexistent/gh")
+            .await
+            .unwrap();
+        assert_eq!(
+            payload(&out),
+            &json!({ "items": [], "authState": "no_remote", "error": null, "requestId": "r1" })
+        );
+        let msg = request(
+            "pull_request_timeline_request",
+            &repo,
+            json!({ "prNumber": 3, "repoOwner": "o", "repoName": "r" }),
+        );
+        let out = super::super::handle(&msg, &ctx, "/nonexistent/gh")
+            .await
+            .unwrap();
+        let p = payload(&out);
+        assert_eq!(p["authState"], "no_remote");
+        assert_eq!(p["githubFeaturesEnabled"], false);
+        assert_eq!(
+            p["error"]["message"],
+            "No supported forge remote is configured for this workspace"
+        );
+        // Bad config drops the whole ci block: no providers at all.
+        std::fs::write(repo.join("frogg.json"), r#"{"ci":{"githubActions":"yes"}}"#).unwrap();
+        let msg = request("checkout.ci.list_runs.request", &repo, json!({}));
+        let out = super::super::handle(&msg, &ctx, "/nonexistent/gh")
+            .await
+            .unwrap();
+        assert_eq!(payload(&out)["providers"], json!([]));
+    }
 }
