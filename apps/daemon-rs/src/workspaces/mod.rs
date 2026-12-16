@@ -8,6 +8,7 @@
 //! which does what `notifyGitMutation` + `scheduleDiffRefresh` do in TS.
 
 pub mod checkout;
+pub mod forge;
 pub mod git;
 pub mod stash;
 
@@ -62,7 +63,7 @@ pub fn is_internal_reply(text: &str) -> bool {
 /// Whether this module answers the request. Malformed or unsupported requests
 /// are not claimed, so Node answers them.
 pub fn claims(message: &Value) -> bool {
-    stash::claims(message) || checkout::claims(message)
+    stash::claims(message) || checkout::claims(message) || forge::claims(message)
 }
 
 pub async fn handle(message: &Value) -> Option<Outcome> {
@@ -71,6 +72,9 @@ pub async fn handle(message: &Value) -> Option<Outcome> {
     }
     if checkout::claims(message) {
         return checkout::handle(message, &git::Ctx::load()).await;
+    }
+    if forge::claims(message) {
+        return forge::handle(message, &git::Ctx::load(), &forge::gh_bin()).await;
     }
     None
 }
