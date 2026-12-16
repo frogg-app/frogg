@@ -60,7 +60,8 @@ import {
 import { respondToAgentPermission } from "./agent/permission-response.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
-import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
+import { spawnWorkspaceScript, startWorktreeTerminals } from "./worktree-bootstrap.js";
+import type { WorktreeRuntimeEnv } from "../utils/worktree.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import {
   createWorkspaceScriptsService,
@@ -4343,6 +4344,8 @@ export class Session {
       case "remove-archived-agents":
         await this.removeArchivedAgentsUnder(typeof body.root === "string" ? body.root : "");
         return { ok: true };
+      case "worktree-terminals":
+        return this.frontWorktreeTerminals(workspaceId, body);
       default:
         throw new Error(`Unknown workspace runtime op: ${String(body.op)}`);
     }
@@ -4385,6 +4388,30 @@ export class Session {
       await this.terminalController.killTerminalsForWorkspace(workspaceId);
     }
     return { agentIds: [] };
+  }
+
+  /**
+   * A native agent's worktree (legacy `git` create options): registers the worktree's runtime
+   * env with Node's terminals and, with `bootstrap`, starts frogg.json `worktree.terminals`.
+   * `terminals` is null when there is no terminal manager.
+   */
+  private async frontWorktreeTerminals(
+    workspaceId: string,
+    body: Record<string, unknown>,
+  ): Promise<{ terminals: unknown[] | null }> {
+    const cwd = typeof body.cwd === "string" ? body.cwd : "";
+    const env = (body.env ?? {}) as WorktreeRuntimeEnv;
+    if (!this.terminalManager || !cwd) return { terminals: null };
+    this.terminalManager.registerCwdEnv({ cwd, env });
+    if (body.bootstrap !== true) return { terminals: [] };
+    const terminals = await startWorktreeTerminals({
+      terminalManager: this.terminalManager,
+      workspaceCwd: cwd,
+      workspaceId,
+      runtimeEnv: env,
+      logger: this.sessionLogger,
+    });
+    return { terminals };
   }
 
   /** Archive delete: archived agent records whose cwd is in the deleted checkout. */

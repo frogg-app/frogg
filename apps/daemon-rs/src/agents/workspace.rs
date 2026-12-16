@@ -19,7 +19,12 @@ impl Hub {
             .agents
             .values()
             .filter(|a| a.record.get("internal") != Some(&Value::Bool(true)))
-            .map(|a| self.snapshot(a))
+            .map(|a| {
+                // Workspace status reads a stored agent's last status, as Node does.
+                let mut snapshot = self.snapshot(a);
+                snapshot["status"] = json!(a.last_status());
+                snapshot
+            })
             .filter(|s| s["archivedAt"].is_null())
             .collect();
         let subagents = state
@@ -79,7 +84,7 @@ impl Hub {
                 .filter_map(|row| serde_json::to_value(row).ok())
                 .collect();
             let mut record = agent.record.clone();
-            record.insert("lastStatus".into(), json!(agent.status));
+            record.insert("lastStatus".into(), json!(agent.last_status()));
             out.push(json!({ "record": Value::Object(record), "timeline": rows }));
         }
         out

@@ -242,6 +242,11 @@ async fn main() -> anyhow::Result<()> {
         }),
     });
 
+    // The hub owns agent records, so Node's startup workspaceId backfill runs here.
+    if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+        let file = store::Layout::new(home).workspaces_file();
+        hub.backfill_workspace_ids(&store::registry::load_workspaces(&file));
+    }
     // Native agents reach Node over the session channel for what it still owns
     // (workspace provisioning, the MCP injection settings).
     if let (Some(hub), Some(live)) = (state.agents.as_ref(), state.live.as_ref()) {

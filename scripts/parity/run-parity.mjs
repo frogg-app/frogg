@@ -207,6 +207,8 @@ export const IN_PROCESS_ONLY = {
     "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect catches up committed rows without replaying a provisional seed",
     "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect with no new committed rows resumes from future live provisional updates only",
     "src/server/daemon-e2e/wait-for-idle.e2e.test.ts > waitForFinish resolves first idle edge even if a new run starts immediately after",
+    // Reads the agent's timeline length from Node's agent manager around a commit.
+    "src/server/daemon-e2e/checkout-ship.e2e.test.ts > daemon checkout ship loop > runs the full checkout ship loop via checkout RPCs",
   ],
 };
 

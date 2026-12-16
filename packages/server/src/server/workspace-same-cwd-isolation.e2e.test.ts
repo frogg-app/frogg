@@ -224,8 +224,22 @@ async function seedWorkspaceWithLegacyAgent(): Promise<{ froggHomeRoot: string; 
   writeFileSync(path.join(projectsDir, "projects.json"), JSON.stringify([project]));
   writeFileSync(path.join(projectsDir, "workspaces.json"), JSON.stringify([workspace]));
 
-  const agentStorage = new AgentStorage(path.join(froggHome, "agents"), createTestLogger());
-  await agentStorage.initialize();
+  // This seeds a pre-existing home, so the record must reach disk even when the Rust front owns
+  // agent records (FROGG_RS_NATIVE_AGENTS makes AgentStorage cache-only).
+  const nativeAgents = process.env.FROGG_RS_NATIVE_AGENTS;
+  delete process.env.FROGG_RS_NATIVE_AGENTS;
+  try {
+    const agentStorage = new AgentStorage(path.join(froggHome, "agents"), createTestLogger());
+    await agentStorage.initialize();
+    await seedLegacyAgentRecord(agentStorage, cwd);
+  } finally {
+    if (nativeAgents !== undefined) process.env.FROGG_RS_NATIVE_AGENTS = nativeAgents;
+  }
+
+  return { froggHomeRoot, cwd };
+}
+
+async function seedLegacyAgentRecord(agentStorage: AgentStorage, cwd: string): Promise<void> {
   await agentStorage.upsert({
     id: "legacy-cwd-only-agent",
     provider: "codex",
@@ -243,8 +257,6 @@ async function seedWorkspaceWithLegacyAgent(): Promise<{ froggHomeRoot: string; 
     persistence: null,
     archivedAt: null,
   });
-
-  return { froggHomeRoot, cwd };
 }
 
 async function statusByWorkspaceId(client: DaemonClient): Promise<Map<string, string>> {

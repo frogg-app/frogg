@@ -17,6 +17,7 @@
 pub mod acp;
 pub mod codex;
 mod idle;
+mod legacy;
 pub mod mcp_support;
 pub mod mock;
 pub mod opencode;
@@ -682,7 +683,7 @@ impl Hub {
     fn persist(&self, agent: &Agent) {
         let Some(id) = agent.str("id") else { return };
         let mut record = agent.record.clone();
-        record.insert("lastStatus".into(), json!(agent.status));
+        record.insert("lastStatus".into(), json!(agent.last_status()));
         let path = self
             .agents_dir
             .join(store::agents::project_dir_name(
@@ -2945,10 +2946,14 @@ impl Hub {
             .unwrap_or("")
             .to_string();
         let failed = |error: String, code: Option<Value>| {
-            json!({ "type": "status", "payload": {
+            let mut payload = json!({
                 "status": "agent_create_failed", "requestId": request_id, "error": error,
-                "errorCode": code.unwrap_or(Value::Null),
-            }})
+            });
+            // `errorCode` is optional on the wire, never null.
+            if let Some(code) = code.filter(Value::is_string) {
+                payload["errorCode"] = code;
+            }
+            json!({ "type": "status", "payload": payload })
         };
         let provider_id = message
             .pointer("/config/provider")
@@ -3422,6 +3427,15 @@ impl Agent {
         let mut agent = Self::fresh(record);
         agent.status = "closed";
         agent
+    }
+
+    /// The status Node reports for the stored record (`lastStatus`): a closed agent
+    /// keeps the one it was loaded with, as Node lists agents it has not resumed.
+    fn last_status(&self) -> &str {
+        match self.status {
+            "closed" => self.str("lastStatus").unwrap_or("closed"),
+            status => status,
+        }
     }
 }
 

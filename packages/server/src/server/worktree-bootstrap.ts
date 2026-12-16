@@ -539,8 +539,41 @@ async function runWorktreeTerminalBootstrap(
     return;
   }
 
-  const terminalManager = options.terminalManager;
-  const results = await Promise.all(
+  const results = await startWorktreeTerminals({
+    terminalManager: options.terminalManager,
+    workspaceCwd,
+    workspaceId: options.workspaceId,
+    runtimeEnv,
+    logger: options.logger,
+    agentId: options.agentId,
+  });
+
+  await options.appendTimelineItem(
+    buildTerminalTimelineItem({
+      callId,
+      status: "completed",
+      worktree: options.worktree,
+      results,
+      errorMessage: null,
+    }),
+  );
+}
+
+/**
+ * Starts the `worktree.terminals` frogg.json declares in `workspaceCwd`. Also used by the
+ * Rust front, which owns the agent but not Node's terminals (`worktree-terminals` op).
+ */
+export async function startWorktreeTerminals(options: {
+  terminalManager: TerminalManager;
+  workspaceCwd: string;
+  workspaceId: string;
+  runtimeEnv: WorktreeRuntimeEnv;
+  logger?: Logger;
+  agentId?: string;
+}): Promise<WorktreeBootstrapTerminalResult[]> {
+  const { terminalManager, workspaceCwd, runtimeEnv } = options;
+  const terminalSpecs = getWorktreeTerminalSpecs(workspaceCwd);
+  return Promise.all(
     terminalSpecs.map(async (spec): Promise<WorktreeBootstrapTerminalResult> => {
       try {
         const terminal = await terminalManager.createTerminal({
@@ -575,16 +608,6 @@ async function runWorktreeTerminalBootstrap(
           error: message,
         };
       }
-    }),
-  );
-
-  await options.appendTimelineItem(
-    buildTerminalTimelineItem({
-      callId,
-      status: "completed",
-      worktree: options.worktree,
-      results,
-      errorMessage: null,
     }),
   );
 }

@@ -4,8 +4,8 @@
 //! `resolveWorktreeRuntimeEnv`) and the setup detail half of `worktree-bootstrap.ts`.
 //!
 //! Setup commands run as child processes with streamed progress, as in TS (they
-//! never ran in terminals). The `worktree.terminals` bootstrap belongs to Node's
-//! own agent create path (`runAsyncWorktreeBootstrap`), which stays in Node.
+//! never ran in terminals). The `worktree.terminals` bootstrap for a native agent
+//! (`create::spawn_agent_setup`) starts them in Node's terminals.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -86,6 +86,23 @@ pub fn setup_commands(cwd: &str) -> Result<Vec<String>, String> {
         .into_iter()
         .filter_map(|c| c.as_str().map(str::to_string))
         .collect())
+}
+
+/// How many `worktree.terminals` entries have a command (`getWorktreeTerminalSpecs`).
+pub fn terminal_specs(cwd: &str) -> usize {
+    read_config(cwd)
+        .ok()
+        .flatten()
+        .and_then(|c| c.pointer("/worktree/terminals").cloned())
+        .and_then(|t| t.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter(|t| {
+            t.get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| !c.trim().is_empty())
+        })
+        .count()
 }
 
 // ---------------------------------------------------------------------------

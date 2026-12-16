@@ -300,6 +300,7 @@ impl Hub {
         }
         self.clear_permissions(agent, id, false, None);
         agent.status = "closed";
+        agent.record.insert("lastStatus".into(), json!("closed"));
         agent.active_turn = None;
         for waiter in agent.waiters.drain(..) {
             let _ = waiter.send(());

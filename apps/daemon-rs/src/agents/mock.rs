@@ -135,6 +135,17 @@ fn record_history(provider: &str, session_id: &str, item: &Value) {
 }
 
 /// `sleep N` in a prompt: a shell tool call that takes up to a second.
+/// `mock-load-test-agent.ts` model durations, in seconds.
+fn stream_secs(model: Option<&str>) -> Option<u64> {
+    match model? {
+        "five-minute-stream" | "legacy-five-minute-stream" => Some(300),
+        "thirty-minute-stream" => Some(1800),
+        "one-minute-stream" | "bursty-stream" => Some(60),
+        "ten-second-stream" => Some(10),
+        _ => None,
+    }
+}
+
 fn sleep_secs(lower: &str) -> Option<u64> {
     let at = lower.find("sleep ")?;
     let digits: String = lower[at + 6..]
@@ -534,6 +545,22 @@ impl Provider for MockProvider {
 
             if lower.contains("wait for interrupt") {
                 let wait = tokio::time::sleep(Duration::from_secs(30));
+                tokio::pin!(wait);
+                tokio::select! {
+                    _ = &mut wait => {}
+                    _ = until_canceled(&mut cancel) => {
+                        send(canceled("interrupted")).await;
+                        return;
+                    }
+                }
+            }
+
+            // The TS load-test mock's `*-stream` models keep a turn running for their duration.
+            if let Some(secs) = (provider == "mock")
+                .then(|| stream_secs(input.model.as_deref()))
+                .flatten()
+            {
+                let wait = tokio::time::sleep(Duration::from_secs(secs));
                 tokio::pin!(wait);
                 tokio::select! {
                     _ = &mut wait => {}

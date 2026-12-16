@@ -639,23 +639,27 @@ pub async fn provision_for_agent(
         first_agent_context["attachments"] = json!(a);
     }
     let prompt_title = prompt_title(Some(&first_agent_context));
-    let agent_setup = message.get("_mcpAgentSetup") == Some(&json!(true));
+    // The legacy `git`/`worktreeName` worktree reports setup in the agent's timeline too.
+    let legacy = legacy_worktree_request(message, &config_cwd).map_err(plain)?;
+    let agent_setup = message.get("_mcpAgentSetup") == Some(&json!(true)) || legacy.is_some();
 
     // createWorktreeForRequest
-    let created = match target {
-        None => None,
-        Some(_) if has_git => {
+    let created = match (target, legacy) {
+        (None, None) => None,
+        (Some(_), _) if has_git => {
             return Err(plain(
                 "create_agent_request worktree cannot be combined with git options".into(),
             ))
         }
-        Some(target) => {
-            let mut request = worktree_create::Request {
+        (target, legacy) => {
+            let mut request = legacy.unwrap_or_else(|| worktree_create::Request {
                 cwd: config_cwd.clone(),
                 ..Default::default()
-            };
-            match target.get("mode").and_then(Value::as_str) {
+            });
+            match target.and_then(|t| t.get("mode")).and_then(Value::as_str) {
+                None => {}
                 Some("branch-off") => {
+                    let target = target.unwrap_or(&Value::Null);
                     request.action = Some("branch-off".into());
                     request.worktree_slug = text(target, "newBranch");
                     // An MCP branch-off may name its branch apart from the slug.
@@ -665,11 +669,13 @@ pub async fn provision_for_agent(
                 }
                 Some("checkout-branch") => {
                     request.action = Some("checkout".into());
-                    request.ref_name = text(target, "branch");
+                    request.ref_name = target.and_then(|t| text(t, "branch"));
                 }
                 Some("checkout-pr") => {
                     request.action = Some("checkout".into());
-                    request.github_pr_number = target.get("prNumber").and_then(Value::as_u64);
+                    request.github_pr_number = target
+                        .and_then(|t| t.get("prNumber"))
+                        .and_then(Value::as_u64);
                 }
                 _ => {
                     return Err(plain(
@@ -687,7 +693,7 @@ pub async fn provision_for_agent(
                 .await
                 .map_err(|e| (e.message().to_string(), Some(e.wire_code().to_string())))?;
             registry
-                .notify_node_created(&[made.workspace.workspace_id.clone()])
+                .notify_node_created(std::slice::from_ref(&made.workspace.workspace_id))
                 .await;
             spawn_for_worktree_auto_name(&hub, &registry, &made, &first_agent_context);
             // An MCP create reports setup in the new agent's timeline once it exists.
@@ -737,7 +743,7 @@ pub async fn provision_for_agent(
             Ok((w, reused)) => {
                 if !reused {
                     registry
-                        .notify_node_created(&[w.workspace_id.clone()])
+                        .notify_node_created(std::slice::from_ref(&w.workspace_id))
                         .await;
                 }
                 Ok((w.workspace_id, config_cwd.clone()))
@@ -788,16 +794,76 @@ pub async fn provision_for_agent(
     result
 }
 
+/// `normalizeGitOptions` for a worktree: the `git` options, or `worktreeName` as a new
+/// branch and worktree of that name. None when no worktree is asked for. Creating or
+/// checking out a branch in place (no `createWorktree`) is not ported and is ignored.
+fn legacy_worktree_request(
+    message: &Value,
+    cwd: &str,
+) -> Result<Option<worktree_create::Request>, String> {
+    let fallback = text(message, "worktreeName")
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            json!({ "createWorktree": true, "createNewBranch": true,
+                         "newBranchName": n, "worktreeSlug": n })
+        });
+    let Some(git) = message
+        .get("git")
+        .filter(|g| g.is_object())
+        .cloned()
+        .or(fallback)
+    else {
+        return Ok(None);
+    };
+    if git.get("createWorktree") != Some(&json!(true)) {
+        return Ok(None);
+    }
+    let trimmed = |k: &str| {
+        text(&git, k)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let base_branch = trimmed("baseBranch");
+    if let Some(base) = &base_branch {
+        git::assert_safe_ref(base, "base branch").map_err(|e| e.to_string())?;
+    }
+    let branch = text(&git, "newBranchName")
+        .filter(|b| !b.is_empty())
+        .map(|b| worktree_create::slugify(&b));
+    if git.get("createNewBranch") == Some(&json!(true)) {
+        let branch = branch.as_deref().ok_or("New branch name is required")?;
+        super::branches::validate_slug(branch).map_err(|e| format!("Invalid branch name: {e}"))?;
+    }
+    let slug = text(&git, "worktreeSlug")
+        .filter(|s| !s.is_empty())
+        .map(|s| worktree_create::slugify(&s))
+        .or(branch);
+    if let Some(slug) = &slug {
+        super::branches::validate_slug(slug).map_err(|e| format!("Invalid worktree name: {e}"))?;
+    }
+    Ok(Some(worktree_create::Request {
+        cwd: cwd.to_string(),
+        worktree_slug: slug,
+        branch_name: None,
+        ref_name: trimmed("refName"),
+        action: text(&git, "action"),
+        checkout_source: git.get("checkoutSource").filter(|c| c.is_object()).cloned(),
+        github_pr_number: git.get("githubPrNumber").and_then(Value::as_u64),
+        base_branch,
+    }))
+}
+
 fn job_json(job: &setup::Job) -> Value {
     json!({ "workspaceId": job.workspace_id, "repoRoot": job.repo_root,
         "worktreePath": job.worktree_path, "branchName": job.branch_name,
         "workspaceCwd": job.workspace_cwd, "shouldBootstrap": job.should_bootstrap })
 }
 
-/// `runAsyncWorktreeBootstrap` for an agent made over MCP (Node's `agent` setup
-/// continuation): the setup commands run, then a `frogg_worktree_setup` tool call
-/// with their results lands in the agent's timeline. `job` is the provision reply's
-/// `setupJob`. Terminal bootstrap (`worktree terminals` in frogg.json) is not run.
+/// `runAsyncWorktreeBootstrap` for an agent made over MCP or with the legacy `git`
+/// options (Node's `agent` setup continuation): the setup commands run with a
+/// `frogg_worktree_setup` tool call in the agent's timeline, then frogg.json's
+/// `worktree.terminals` start in Node's terminals under a `frogg_worktree_terminals` one.
+/// `job` is the provision reply's `setupJob`.
 pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &Value) {
     let s = |k: &str| job.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let job = setup::Job {
@@ -813,27 +879,93 @@ pub fn spawn_agent_setup(hub: Arc<crate::agents::Hub>, agent_id: String, job: &V
     }
     tokio::spawn(async move {
         let call_id = uuid::Uuid::new_v4().to_string();
+        let setup_item = |status: &str, detail: Value, error: Value| {
+            json!({ "type": "tool_call", "name": "frogg_worktree_setup", "callId": call_id,
+                "status": status, "detail": detail, "error": error })
+        };
+        let empty = setup::setup_detail(&job.worktree_path, &job.branch_name, &[]);
+        if !hub.append_timeline_item(&agent_id, setup_item("running", empty.clone(), Value::Null)) {
+            return;
+        }
+        let env = setup::runtime_env(&job.worktree_path, &job.branch_name, &job.repo_root).ok();
+        if let Some(env) = &env {
+            worktree_terminals(&job, env, false).await;
+        }
         let item = match setup::run_setup(&job, &None).await {
-            Ok(results) => json!({
-                "type": "tool_call", "name": "frogg_worktree_setup", "callId": call_id,
-                "status": "completed",
-                "detail": setup::setup_detail(&job.worktree_path, &job.branch_name, &results),
-                "error": null,
-            }),
+            Ok(results) => setup_item(
+                "completed",
+                setup::setup_detail(&job.worktree_path, &job.branch_name, &results),
+                Value::Null,
+            ),
             Err((message, _)) => {
                 let detail = setup::snapshot(&job.workspace_id)
                     .and_then(|s| s.get("detail").cloned())
-                    .unwrap_or_else(|| {
-                        setup::setup_detail(&job.worktree_path, &job.branch_name, &[])
-                    });
-                json!({
-                    "type": "tool_call", "name": "frogg_worktree_setup", "callId": call_id,
-                    "status": "failed", "detail": detail, "error": { "message": message },
-                })
+                    .unwrap_or(empty);
+                setup_item("failed", detail, json!({ "message": message }))
             }
         };
-        hub.append_timeline_item(&agent_id, item);
+        let completed = item["status"] == "completed";
+        if !hub.append_timeline_item(&agent_id, item) || !completed {
+            return;
+        }
+        bootstrap_terminals(&hub, &agent_id, &job, env.as_deref()).await;
     });
+}
+
+/// Node's `worktree-terminals` runtime op: registers the worktree env with its terminals
+/// and, with `bootstrap`, starts the configured ones. None without a terminal manager.
+async fn worktree_terminals(
+    job: &setup::Job,
+    env: &[(String, String)],
+    bootstrap: bool,
+) -> Option<Vec<Value>> {
+    let registry = super::registry::global()?;
+    let env: serde_json::Map<String, Value> =
+        env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    let reply = registry
+        .runtime(
+            json!({ "op": "worktree-terminals", "workspaceId": job.workspace_id,
+            "cwd": job.workspace_cwd, "env": env, "bootstrap": bootstrap }),
+        )
+        .await?;
+    reply.get("terminals")?.as_array().cloned()
+}
+
+/// `runWorktreeTerminalBootstrap`.
+async fn bootstrap_terminals(
+    hub: &crate::agents::Hub,
+    agent_id: &str,
+    job: &setup::Job,
+    env: Option<&[(String, String)]>,
+) {
+    if setup::terminal_specs(&job.workspace_cwd) == 0 {
+        return;
+    }
+    let call_id = uuid::Uuid::new_v4().to_string();
+    let input = json!({ "worktreePath": job.worktree_path, "branchName": job.branch_name });
+    let item = |status: &str, terminals: Option<&[Value]>, error: Value| {
+        let output =
+            terminals.map(|t| json!({ "worktreePath": job.worktree_path, "terminals": t }));
+        json!({ "type": "tool_call", "name": "frogg_worktree_terminals", "callId": call_id,
+            "status": status, "detail": { "type": "unknown", "input": input, "output": output },
+            "error": error })
+    };
+    if !hub.append_timeline_item(agent_id, item("running", None, Value::Null)) {
+        return;
+    }
+    let started = match env {
+        Some(env) => worktree_terminals(job, env, true).await,
+        None => None,
+    };
+    let done = match started {
+        Some(terminals) => item("completed", Some(&terminals), Value::Null),
+        None => item(
+            "failed",
+            Some(&[]),
+            json!({ "message": "Terminal manager not available" }),
+        ),
+    };
+    hub.append_timeline_item(agent_id, done);
 }
 
 fn spawn_for_worktree_auto_name(
