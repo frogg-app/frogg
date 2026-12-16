@@ -1,0 +1,19 @@
+{
+  "id": "a1",
+  "provider": "claude",
+  "cwd": "/home/dev/app/src",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-02-01T00:00:00.000Z",
+  "title": null,
+  "labels": {},
+  "lastStatus": "closed",
+  "config": {
+    "modeId": null,
+    "model": "opus"
+  },
+  "persistence": {
+    "provider": "claude",
+    "sessionId": "s1"
+  },
+  "workspaceId": "w-app"
+}

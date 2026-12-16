@@ -1,0 +1,12 @@
+[
+  {
+    "workspaceId": "w-app",
+    "projectId": "p-app",
+    "cwd": "/home/dev/app",
+    "kind": "local_checkout",
+    "displayName": "app",
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z",
+    "archivedAt": null
+  }
+]

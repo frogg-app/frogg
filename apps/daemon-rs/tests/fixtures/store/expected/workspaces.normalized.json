@@ -1,0 +1,20 @@
+[
+  {
+    "workspaceId": "w-app",
+    "projectId": "p-app",
+    "cwd": "/home/dev/app",
+    "kind": "local_checkout",
+    "displayName": "app",
+    "title": null,
+    "branch": null,
+    "worktreeRoot": null,
+    "baseBranch": null,
+    "isFroggOwnedWorktree": false,
+    "mainRepoRoot": null,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z",
+    "archivedAt": null,
+    "autoArchivedChangeRequestUrl": null,
+    "pinnedAt": null
+  }
+]

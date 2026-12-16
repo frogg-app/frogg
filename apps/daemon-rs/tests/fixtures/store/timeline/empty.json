@@ -1,0 +1,25 @@
+{
+  "seed": {
+    "epoch": "e",
+    "nextSeq": 1,
+    "rows": []
+  },
+  "options": {
+    "direction": "before"
+  },
+  "expected": {
+    "epoch": "e",
+    "direction": "before",
+    "reset": false,
+    "staleCursor": false,
+    "gap": false,
+    "window": {
+      "minSeq": 0,
+      "maxSeq": 0,
+      "nextSeq": 1
+    },
+    "hasOlder": false,
+    "hasNewer": false,
+    "rows": []
+  }
+}

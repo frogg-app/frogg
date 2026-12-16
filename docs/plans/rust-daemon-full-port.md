@@ -131,6 +131,15 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
 - **Parity:** replay recorded sessions. Run `agent-timeline-store.test.ts` and
   `timeline-projection.test.ts` fixtures as golden files against the Rust store. Run
   `pairing-*`, `claim-*` and `device-access-routes` tests over HTTP.
+- **Progress:** `apps/daemon-rs/src/store/` reads agent records, the project and workspace
+  registries, writes atomically like `atomic-file.ts`, follows Node's writes by fingerprint,
+  and ports the timeline window and the workspace-id backfill (plan-only unless Rust owns
+  state). Timeline goldens in `tests/fixtures/store/timeline` are checked against the TS store
+  by `scripts/verify-timeline-goldens.ts`. `FROGG_RS_NATIVE_STORE=1` loads the store and
+  plans migrations at startup. The native RPCs are not served yet: Node builds them from
+  in-memory state (live agent snapshots, the in-memory timeline store, runtime daemon config
+  and download tokens), so a disk-only answer would diverge until Rust can query Node over
+  the phase 1 channel or owns the state.
 
 ### Phase 3: workspaces, worktrees, git, scripts (L)
 

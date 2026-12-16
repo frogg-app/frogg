@@ -1,0 +1,11 @@
+{
+  "updatedAt": "2026-02-01T00:00:00.000Z",
+  "id": "a1",
+  "provider": "claude",
+  "cwd": "/home/dev/app/src",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "title": null,
+  "legacyField": "dropped by the schema",
+  "config": { "model": "opus", "modeId": null },
+  "persistence": { "provider": "claude", "sessionId": "s1" }
+}

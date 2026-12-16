@@ -29,6 +29,7 @@ mod pty;
 mod sdnotify;
 mod search;
 mod session;
+mod store;
 mod supervisor;
 mod terminals;
 mod web_ui;
@@ -104,6 +105,9 @@ async fn main() -> anyhow::Result<()> {
     let home = daemon_config::resolve_home();
     let persisted = daemon_config::load(home.as_deref());
     let config = config::Config::from_env(persisted.listen.as_deref())?;
+    if let Some(home) = home.as_deref() {
+        store::startup_check(home);
+    }
 
     let supervised = match cli.supervise {
         Some(spec) => Some(prepare_supervision(spec, home.as_deref(), &config)?),
