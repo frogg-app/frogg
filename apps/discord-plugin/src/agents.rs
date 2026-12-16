@@ -51,7 +51,7 @@ impl Ctx {
                 mode_id: Some(a.mode_id.clone()),
                 model: Some(a.model.clone()),
                 thinking_option_id: Some(a.thinking_option_id.clone()),
-                provider_account_id: self.settings.provider_account_id(),
+                provider_account_id: self.settings.provider_account_id().map(Some),
                 feature_values: None,
                 title: Some(json!(if short.is_empty() {
                     "Discord triage".to_owned()

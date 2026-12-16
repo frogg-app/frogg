@@ -1172,8 +1172,13 @@ pub struct HubExecutionAgentValidateRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
     pub provider: String,
-    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
-    pub provider_account_id: Option<String>,
+    #[serde(
+        rename = "providerAccountId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub provider_account_id: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(rename = "modeId", skip_serializing_if = "Option::is_none")]
@@ -1255,8 +1260,13 @@ pub struct FetchAgentsRequestFilter {
     pub include_archived: Option<bool>,
     #[serde(rename = "requiresAttention", skip_serializing_if = "Option::is_none")]
     pub requires_attention: Option<bool>,
-    #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
-    pub thinking_option_id: Option<String>,
+    #[serde(
+        rename = "thinkingOptionId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub thinking_option_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1346,8 +1356,13 @@ pub struct FetchAgentHistoryRequestFilter {
     pub include_archived: Option<bool>,
     #[serde(rename = "requiresAttention", skip_serializing_if = "Option::is_none")]
     pub requires_attention: Option<bool>,
-    #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
-    pub thinking_option_id: Option<String>,
+    #[serde(
+        rename = "thinkingOptionId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub thinking_option_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1550,7 +1565,7 @@ pub struct UpdateAgentRequest {
 pub struct ProjectRenameRequest {
     #[serde(rename = "projectId")]
     pub project_id: String,
-    #[serde(rename = "customName", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "customName")]
     pub custom_name: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -1591,7 +1606,6 @@ pub struct ProjectRemoveRequest {
 pub struct WorkspaceTitleSetRequest {
     #[serde(rename = "workspaceId")]
     pub workspace_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -2761,8 +2775,13 @@ pub struct CreateAgentRequestConfig {
     pub model: Option<String>,
     #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
     pub thinking_option_id: Option<String>,
-    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
-    pub provider_account_id: Option<String>,
+    #[serde(
+        rename = "providerAccountId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub provider_account_id: Option<Option<String>>,
     #[serde(rename = "featureValues", skip_serializing_if = "Option::is_none")]
     pub feature_values: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2957,8 +2976,13 @@ pub struct ProviderDiagnosticRequest {
 pub struct ProviderUsageListRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
-    pub provider_account_id: Option<String>,
+    #[serde(
+        rename = "providerAccountId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub provider_account_id: Option<Option<String>>,
     #[serde(rename = "maxAgeMs", skip_serializing_if = "Option::is_none")]
     pub max_age_ms: Option<i64>,
     #[serde(rename = "requestId")]
@@ -3032,7 +3056,7 @@ pub struct ProviderAccountDeleteRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderAccountSetActiveRequest {
     pub provider: String,
-    #[serde(rename = "accountId", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "accountId")]
     pub account_id: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -3180,8 +3204,13 @@ pub struct ResumeAgentRequestOverrides {
     pub model: Option<String>,
     #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
     pub thinking_option_id: Option<String>,
-    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
-    pub provider_account_id: Option<String>,
+    #[serde(
+        rename = "providerAccountId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub provider_account_id: Option<Option<String>>,
     #[serde(rename = "featureValues", skip_serializing_if = "Option::is_none")]
     pub feature_values: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3394,7 +3423,7 @@ pub struct SetAgentModeRequest {
 pub struct SetAgentModelRequest {
     #[serde(rename = "agentId")]
     pub agent_id: String,
-    #[serde(rename = "modelId", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "modelId")]
     pub model_id: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -3404,7 +3433,7 @@ pub struct SetAgentModelRequest {
 pub struct SetAgentThinkingRequest {
     #[serde(rename = "agentId")]
     pub agent_id: String,
-    #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "thinkingOptionId")]
     pub thinking_option_id: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -3432,12 +3461,22 @@ pub struct AgentConfigApplyRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentConfigApplyRequestConfig {
-    #[serde(rename = "modelId", skip_serializing_if = "Option::is_none")]
-    pub model_id: Option<String>,
+    #[serde(
+        rename = "modelId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub model_id: Option<Option<String>>,
     #[serde(rename = "modeId", skip_serializing_if = "Option::is_none")]
     pub mode_id: Option<String>,
-    #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
-    pub thinking_option_id: Option<String>,
+    #[serde(
+        rename = "thinkingOptionId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub thinking_option_id: Option<Option<String>>,
     #[serde(rename = "featureValues", skip_serializing_if = "Option::is_none")]
     pub feature_values: Option<serde_json::Value>,
 }
@@ -3446,7 +3485,7 @@ pub struct AgentConfigApplyRequestConfig {
 pub struct AgentProviderAccountTransferRequest {
     #[serde(rename = "agentId")]
     pub agent_id: String,
-    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "providerAccountId")]
     pub provider_account_id: Option<String>,
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -3458,12 +3497,26 @@ pub struct AgentCleanCutRequest {
     pub agent_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[serde(rename = "providerAccountId", skip_serializing_if = "Option::is_none")]
-    pub provider_account_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(rename = "thinkingOptionId", skip_serializing_if = "Option::is_none")]
-    pub thinking_option_id: Option<String>,
+    #[serde(
+        rename = "providerAccountId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub provider_account_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub model: Option<Option<String>>,
+    #[serde(
+        rename = "thinkingOptionId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub thinking_option_id: Option<Option<String>>,
     #[serde(rename = "includeSubagents", skip_serializing_if = "Option::is_none")]
     pub include_subagents: Option<bool>,
     #[serde(rename = "requestId")]
@@ -4349,10 +4402,15 @@ pub struct ClearAgentAttention {
 pub struct ClientHeartbeat {
     #[serde(rename = "deviceType")]
     pub device_type: ClientHeartbeatDeviceType,
-    #[serde(rename = "focusedAgentId", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "focusedAgentId")]
     pub focused_agent_id: Option<String>,
-    #[serde(rename = "focusedTerminalId", skip_serializing_if = "Option::is_none")]
-    pub focused_terminal_id: Option<String>,
+    #[serde(
+        rename = "focusedTerminalId",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub focused_terminal_id: Option<Option<String>>,
     #[serde(rename = "lastActivityAt")]
     pub last_activity_at: String,
     #[serde(rename = "appVisible")]
@@ -4760,8 +4818,12 @@ pub struct ProjectTodoCreateRequest {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub category: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<ProjectTodoCreateRequestPriority>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4814,14 +4876,22 @@ pub struct ProjectTodoUpdateRequest {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub category: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<ProjectTodoUpdateRequestPriority>,
     #[serde(rename = "allowParallel", skip_serializing_if = "Option::is_none")]
     pub allow_parallel: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub order: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::double_option"
+    )]
+    pub order: Option<Option<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1725,8 +1725,13 @@ fn validate_against_schema(text: &str) {
                 return;
             };
             if original != round_tripped {
+                let inner_type = original
+                    .get("message")
+                    .and_then(|m| m.get("type"))
+                    .and_then(|t| t.as_str());
                 tracing::warn!(
                     message_type = original.get("type").and_then(|t| t.as_str()),
+                    inner_type,
                     "protocol round trip changed the message"
                 );
             }

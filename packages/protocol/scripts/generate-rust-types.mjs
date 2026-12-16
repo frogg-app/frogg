@@ -218,11 +218,23 @@ class Emitter {
         if (key === "type" && resolved.const !== undefined) return null;
         const inner = this.typeFor(property, `${name}${pascal(key)}`);
         const optional = !required.has(key);
-        const rustType = optional && !inner.startsWith("Option<") ? `Option<${inner}>` : inner;
+        const nullable = inner.startsWith("Option<");
+        // Absent and `null` are different on the wire: an optional nullable field is
+        // `Option<Option<T>>` so an explicit `null` survives a round trip, and a required
+        // nullable field always serializes (as `null` when empty).
+        const rustType = optional ? `Option<${inner}>` : inner;
         const ident = fieldIdent(key);
         const attrs = [];
         if (ident.replace(/^r#/, "") !== key) attrs.push(`rename = ${JSON.stringify(key)}`);
-        if (rustType.startsWith("Option<")) attrs.push(`skip_serializing_if = "Option::is_none"`);
+        if (optional && nullable) {
+          attrs.push(
+            `default`,
+            `skip_serializing_if = "Option::is_none"`,
+            `with = "crate::double_option"`,
+          );
+        } else if (optional) {
+          attrs.push(`skip_serializing_if = "Option::is_none"`);
+        }
         const attr = attrs.length ? `    #[serde(${attrs.join(", ")})]\n` : "";
         return `${attr}    pub ${ident}: ${rustType},`;
       })
