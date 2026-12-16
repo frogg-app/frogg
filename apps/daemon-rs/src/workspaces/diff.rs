@@ -377,7 +377,7 @@ async fn list_changes(cwd: &str, refs: &Refs, ignore_ws: bool) -> anyhow::Result
 }
 
 /// `normalizeNumstatPath`.
-fn normalize_numstat_path(field: &str) -> String {
+pub(super) fn normalize_numstat_path(field: &str) -> String {
     if let (Some(open), Some(close)) = (field.find('{'), field.rfind('}')) {
         if let Some(arrow) = field[open..close].find(" => ") {
             let renamed = &field[open + arrow + 4..close];
@@ -942,7 +942,11 @@ fn lookup_full(content: &str, path: &str) -> Option<HashMap<u64, Value>> {
 }
 
 /// `highlightDiffWithFileContent` (content already loaded by the caller).
-fn highlight_file(mut file: Value, old_content: Option<&str>, new_content: Option<&str>) -> Value {
+pub(super) fn highlight_file(
+    mut file: Value,
+    old_content: Option<&str>,
+    new_content: Option<&str>,
+) -> Value {
     let path = file["path"].as_str().unwrap_or("").to_string();
     if highlight::Lang::detect(&path).is_none() {
         return file;

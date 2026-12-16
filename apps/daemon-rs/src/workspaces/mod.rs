@@ -8,6 +8,7 @@
 
 pub mod branches;
 pub mod checkout;
+pub mod commits;
 pub mod diff;
 pub mod forge;
 pub mod git;
@@ -103,6 +104,7 @@ pub fn claims(message: &Value) -> bool {
         || checkout::claims(message)
         || diff::claims(message)
         || branches::claims(message)
+        || commits::claims(message)
         || worktrees::claims(message)
         || forge::claims(message)
 }
@@ -112,6 +114,9 @@ pub async fn handle(
     message: &Value,
     (diffs, push): (diff::Subscriptions, mpsc::Sender<Value>),
 ) -> Option<Outcome> {
+    if commits::claims(message) {
+        return commits::handle(message, &git::Ctx::load()).await;
+    }
     if branches::claims(message) {
         return branches::handle(message).await;
     }
