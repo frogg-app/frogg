@@ -89,7 +89,7 @@ describe("plugins over the wire", () => {
     expect(called.result).toEqual({ params: { n: 1 }, heading: "Pinned" });
 
     await expect(
-      client.pluginsRpcCall({ pluginId: "fx.none", method: "fx.probe", params: null }),
+      client.pluginsRpcCall({ pluginId: "fx.none", method: "fx.probe" }),
     ).rejects.toThrow();
 
     const { contributions } = await client.pluginsGetContributions();
