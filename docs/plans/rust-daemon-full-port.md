@@ -200,13 +200,31 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   - Native terminals inside a set-up Frogg worktree get its runtime env
     (`FROGG_WORKTREE_PATH`/`PORT`, source checkout, branch) from `<gitdir>/frogg/worktree.json`
     (`workspaces/runtime_env.rs`), Node's `registerCwdEnv`.
+  - Native too: projects (`workspaces/projects.rs`: `open_project_request`, `project.add`,
+    `project.rename`, `project.remove`, and `project.list` without `sync`, with
+    `findOrCreateProjectForDirectory`/`findOrCreateWorkspaceForDirectory` ported); archive
+    (`workspaces/archive.rs`, `archive_disk.rs`, `archive_bundle.rs`:
+    `frogg_worktree_archive_request`, `archive_workspace_request`, a native agent's
+    auto-archived worktree, archive bundles in `session.zip`, snapshot ref, build-output prune,
+    checkout safety and removal, teardown commands); `workspace.archive.list/apply` and
+    `workspace.recovery.inspect` (`archive_view.rs`); reconciliation (`reconcile.rs`: a full
+    pass at startup and every five minutes, a metadata pass when a project root's `.git`
+    changes, polled every two seconds instead of `fs.watch`). Node's reconciliation only
+    forwards project updates (`startObserving`) and drops a workspace's script runtime when a
+    reload shows it archived.
+  - Node runtime state these use is reached over `/internal/front/workspace-runtime`
+    (`Session.answerFrontWorkspaceRuntime`): descriptors (built in the requester's session),
+    the "archiving" marker on every session, setup stop, Node terminals, Node-owned agents
+    (archive, records and timelines for the bundle, purge, archived-record removal; native
+    agents go through the Rust agent manager, native terminals through `terminals.rs`), the
+    git snapshot and forge cache, and the reconciliation fan-out. Node writes nothing there.
     Still in Node (their registry writes go through the front):
-  - Worktree create, bootstrap and archive, `workspace.create`, `archive_workspace`,
-    `workspace.archive.*`, `open_project`/`project.add`, `project.rename`/`project.remove`,
-    and reconciliation. Create runs setup in Node terminals and names branches through an
-    agent; archive marks workspaces archiving in session descriptors, writes archive bundles,
-    kills terminals and archives agents. Those depend on Node's descriptor, terminal and
-    workspace-script state, which moves with the scripts slice.
+  - Worktree create and bootstrap, `workspace.create`, branch auto-naming, scripts (another
+    slice). `workspace.recovery.restore`: recreating a shelved worktree is worktree create, and
+    restore starts frogg.json setup. `project.list` with `sync` (per-session directory sync
+    state that sequences `project.update`). The archive policy timers (auto-shelve, the
+    one-time ghost migration). Differences: unarchiving an auto-archived workspace through
+    `open_project` keeps its recorded change-request URL (Node re-reads the PR's merge state).
   - Commits and PRs without a message/title when `FROGG_RS_NATIVE_AGENTS` is off. With it
     on, `workspaces/git_metadata.rs` writes the text through the native agent manager
     (`agents/structured.rs`: `agents.metadataGeneration.providers`, then the cheap default
