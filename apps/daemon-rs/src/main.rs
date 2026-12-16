@@ -1692,6 +1692,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     // Node answering one of our internal requests: not the client's.
                     proxy::Received::Frame(proxy::Frame::Text(text))
                         if state.native_workspaces && workspaces::is_internal_reply(&text) => continue,
+                    // The front sequences project updates (`project_sync`).
+                    proxy::Received::Frame(proxy::Frame::Text(text)) => proxy::Frame::Text(
+                        workspace_session.as_ref().and_then(|s| s.outbound(&text)).unwrap_or(text),
+                    ),
                     proxy::Received::Frame(frame) => frame,
                     proxy::Received::Closed(close) => {
                         // Pass Node's close code and reason on: an auth refusal (4401) or a

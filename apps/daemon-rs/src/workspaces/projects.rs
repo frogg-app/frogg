@@ -32,8 +32,7 @@ pub fn claims(message: &Value) -> bool {
                     .is_none_or(|v| v.is_null() || v.is_string())
         }
         Some("project.remove.request") => has_str(message, "projectId"),
-        // `sync` keeps Node's per-session directory sync state; those stay with Node.
-        Some("project.list.request") => message.get("sync").is_none_or(Value::is_null),
+        Some("project.list.request") => true,
         _ => false,
     }
 }
@@ -399,7 +398,10 @@ pub async fn handle(message: &Value, deps: Deps) -> Option<Outcome> {
         "project.remove.request" => {
             Some(remove(&deps, message.get("projectId")?.as_str()?, &request_id).await)
         }
-        "project.list.request" => Some(list(&deps, &request_id).await),
+        "project.list.request" => {
+            let sync = message.get("sync").filter(|s| !s.is_null());
+            Some(list(&deps, &request_id, sync).await)
+        }
         _ => None,
     }
 }
@@ -482,12 +484,11 @@ async fn add_project(deps: &Deps, requested: &str, request_id: &str) -> Outcome 
         Err(error) => return reply(Value::Null, Some(error.to_string()), None),
     };
     deps.registry.notify_node().await;
-    let id = project.project_id.as_str();
-    let descriptor = describe(deps, &[id], &[]).await["projects"][id].clone();
-    if descriptor.is_null() {
-        return reply(Value::Null, Some("Failed to add project".into()), None);
+    let descriptor = project_descriptors(deps, vec![project]).await.pop();
+    match descriptor {
+        Some(descriptor) => reply(descriptor, None, None),
+        None => reply(Value::Null, Some("Failed to add project".into()), None),
     }
-    reply(descriptor, None, None)
 }
 
 async fn rename(deps: &Deps, project_id: &str, name: Option<&str>, request_id: &str) -> Outcome {
@@ -588,31 +589,36 @@ fn remove_custom_icon(home: &std::path::Path, project_id: &str) {
     let _ = std::fs::remove_file(home.join("projects/icons").join(format!("{key}.bin")));
 }
 
-async fn list(deps: &Deps, request_id: &str) -> Outcome {
-    let ids: Vec<String> = deps
+/// Project descriptors, built here (`icons::project_descriptor`); icon scans block.
+async fn project_descriptors(
+    deps: &Deps,
+    projects: Vec<crate::store::registry::ProjectRecord>,
+) -> Vec<Value> {
+    let home = deps.registry.home().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        projects
+            .iter()
+            .map(|p| super::icons::project_descriptor(&home, p))
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+async fn list(deps: &Deps, request_id: &str, sync: Option<&Value>) -> Outcome {
+    let live: Vec<_> = deps
         .registry
         .projects()
         .into_iter()
         .filter(|p| p.archived_at.is_none())
-        .map(|p| p.project_id)
         .collect();
-    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let described = describe(deps, &refs, &[]).await;
-    let Some(map) = described.get("projects").and_then(Value::as_object) else {
-        return Outcome::reply(
-            "rpc_error",
-            json!({ "requestId": request_id, "requestType": "project.list.request",
-                "error": "Failed to list projects", "code": "project_list_failed" }),
-        );
+    let projects = project_descriptors(deps, live).await;
+    let mut payload = match sync {
+        Some(cursor) => super::project_sync::synchronize(deps.conn.as_deref(), projects, cursor),
+        None => json!({ "projects": projects }),
     };
-    let projects: Vec<Value> = ids
-        .iter()
-        .filter_map(|id| map.get(id).filter(|d| !d.is_null()).cloned())
-        .collect();
-    Outcome::reply(
-        "project.list.response",
-        json!({ "requestId": request_id, "projects": projects }),
-    )
+    payload["requestId"] = json!(request_id);
+    Outcome::reply("project.list.response", payload)
 }
 
 #[cfg(test)]

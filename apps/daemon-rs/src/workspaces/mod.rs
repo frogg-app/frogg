@@ -21,8 +21,10 @@ pub mod forge;
 pub mod git;
 pub mod git_metadata;
 pub mod https;
+pub mod icons;
 pub mod metadata;
 pub mod placement;
+pub mod project_sync;
 pub mod projects;
 pub mod provision;
 pub mod reconcile;
@@ -75,6 +77,12 @@ impl Session {
         }
     }
 
+    /// A Node frame on its way to this client: `project.update` gets the front's
+    /// project sequence. `None`: forward it unchanged.
+    pub fn outbound(&self, text: &str) -> Option<String> {
+        project_sync::sequence_frame(self.conn.as_deref()?, text)
+    }
+
     pub fn with_conn(mut self, conn: String) -> Self {
         self.conn = Some(conn);
         self
@@ -106,6 +114,9 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.diffs.close_all();
+        if let Some(conn) = &self.conn {
+            project_sync::forget(conn);
+        }
     }
 }
 
