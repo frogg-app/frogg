@@ -772,14 +772,14 @@ async fn show_at(cwd: &str, rev: &str, path: &str) -> Option<String> {
         .map(|o| o.stdout)
 }
 
-enum Untracked {
+pub(super) enum Untracked {
     Binary,
     TooLarge,
     Text,
 }
 
 /// `inspectUntrackedFile`; None when not a regular file or unreadable (TS falls through to git).
-fn inspect_untracked(path: &Path) -> Option<Untracked> {
+pub(super) fn inspect_untracked(path: &Path) -> Option<Untracked> {
     use std::io::Read;
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {

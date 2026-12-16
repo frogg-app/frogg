@@ -10,6 +10,26 @@ use super::{Agent, Hub};
 const ARCHIVED_WITH_WORKSPACE_MS: i64 = 60_000;
 
 impl Hub {
+    /// What workspace descriptors aggregate (`listAgentPayloads`,
+    /// `listProviderSubagentActivity`): every non-internal, unarchived agent's snapshot and
+    /// the provider subagents' descriptors.
+    pub fn directory_activity(&self) -> (Vec<Value>, Vec<Value>) {
+        let state = self.state.lock().unwrap();
+        let agents = state
+            .agents
+            .values()
+            .filter(|a| a.record.get("internal") != Some(&Value::Bool(true)))
+            .map(|a| self.snapshot(a))
+            .filter(|s| s["archivedAt"].is_null())
+            .collect();
+        let subagents = state
+            .subagents
+            .values()
+            .map(|s| s.descriptor.clone())
+            .collect();
+        (agents, subagents)
+    }
+
     fn workspace_agent_ids(&self, workspace_id: &str) -> Vec<String> {
         let state = self.state.lock().unwrap();
         state

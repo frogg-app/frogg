@@ -271,6 +271,11 @@ async fn main() -> anyhow::Result<()> {
             workspaces::registry::install(registry.clone());
             workspaces::registry::spawn(registry.clone());
             workspaces::reconcile::spawn(registry.clone());
+            // With native agents too, descriptors, fetch_workspaces and workspace_update are
+            // this front's (workspaces/directory.rs).
+            if let Some(hub) = state.agents.as_ref() {
+                workspaces::directory::install(hub.clone(), registry.clone());
+            }
             workspaces::archive_policy::spawn(registry);
             // Scripts run in this front's terminals; it owns their state and routes.
             if let Some(terminals) = state.terminal_registry.clone() {
@@ -2183,6 +2188,7 @@ fn spawn_native_workspace(
             let _ = native.send(NativeOut::Client(frame.to_string())).await;
         }
         for cwd in outcome.refresh {
+            workspaces::git_runtime::refresh(&cwd);
             let _ = native
                 .send(NativeOut::Upstream(workspaces::refresh_frame(&cwd)))
                 .await;

@@ -140,6 +140,9 @@ impl Registry {
     /// (descriptors, the archiving marker, setup, Node terminals and agents, git
     /// caches). None when the worker is unreachable or refused the op.
     pub async fn runtime(&self, body: Value) -> Option<Value> {
+        if let Some(reply) = self.runtime_native(&body) {
+            return Some(reply);
+        }
         let node = self.node.as_ref()?;
         let url = node.upstream.borrow().clone()?;
         let (status, reply) = node
@@ -159,9 +162,44 @@ impl Registry {
         Some(reply)
     }
 
+    /// The ops the native workspace directory answers or follows (`directory.rs`):
+    /// the archiving marker is its own; update fan-outs and git refreshes nudge it
+    /// and still reach Node for its own caches. None: Node answers.
+    fn runtime_native(&self, body: &Value) -> Option<Value> {
+        let dir = super::directory::global()?;
+        let ids = || -> Vec<String> {
+            body["workspaceIds"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        match body["op"].as_str()? {
+            "archiving" => {
+                dir.set_archiving(&ids(), body["archivingAt"].as_str());
+                return Some(json!({ "ok": true }));
+            }
+            "emit-workspaces" | "fanout" => super::directory::nudge(ids()),
+            "recovered" => {
+                super::directory::nudge(body["workspaceId"].as_str().map(str::to_string))
+            }
+            "snapshot" | "invalidate" => {
+                if let Some(cwd) = body["cwd"].as_str() {
+                    super::git_runtime::refresh(cwd);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
     /// Has Node reload the files and publish what changed. Waits for it, so the
     /// workspace updates are out before the caller moves on.
     pub async fn notify_node(&self) {
+        super::directory::nudge_all();
         let Some(node) = self.node.as_ref() else {
             return;
         };
@@ -182,6 +220,10 @@ impl Registry {
     /// [`Registry::notify_node`], naming workspaces created for a first agent so
     /// Node publishes them as running (`expectsInitialAgent`).
     pub async fn notify_node_created(&self, expects_initial_agent: &[String]) {
+        if let Some(dir) = super::directory::global() {
+            dir.expect_running(expects_initial_agent);
+            super::directory::nudge_all();
+        }
         let body = json!({ "expectsInitialAgent": expects_initial_agent });
         let _ = self
             .node_post("/internal/front/registry-changed", &body)
@@ -243,6 +285,7 @@ impl Registry {
                 tracing::error!(seq, %error, "failed to apply a workspace registry write");
             }
             state.after = seq;
+            super::directory::nudge_all();
             let _ = node
                 .proxy
                 .post_json(

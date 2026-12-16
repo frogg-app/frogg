@@ -407,6 +407,16 @@ pub async fn handle(message: &Value, deps: Deps) -> Option<Outcome> {
 }
 
 async fn describe(deps: &Deps, project_ids: &[&str], workspace_ids: &[&str]) -> Value {
+    if let (Some(dir), true) = (super::directory::global(), project_ids.is_empty()) {
+        let mut workspaces = serde_json::Map::new();
+        for id in workspace_ids {
+            workspaces.insert(
+                id.to_string(),
+                dir.describe(id).await.unwrap_or(Value::Null),
+            );
+        }
+        return json!({ "projects": {}, "workspaces": workspaces });
+    }
     let mut body = json!({ "op": "describe", "projectIds": project_ids,
         "workspaceIds": workspace_ids });
     if let Some(conn) = &deps.conn {

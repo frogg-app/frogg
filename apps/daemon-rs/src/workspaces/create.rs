@@ -247,6 +247,19 @@ pub async fn describe(
     worktree: Option<&worktree_create::Created>,
     auto_name: Option<(&str, &Value)>,
 ) -> Option<(Value, bool)> {
+    if let Some(dir) = super::directory::global() {
+        // The front builds it (`describeFrontCreatedWorkspace`).
+        let descriptor = match worktree {
+            Some(w) => dir.describe_created_worktree(
+                workspace,
+                &w.branch_name,
+                &w.worktree_path,
+                &w.repo_root,
+            ),
+            None => dir.describe(&workspace.workspace_id).await?,
+        };
+        return Some((descriptor, dir.is_subscribed(conn)));
+    }
     let mut body =
         json!({ "op": "describe-created", "conn": conn, "workspaceId": workspace.workspace_id });
     if let Some(w) = worktree {
@@ -837,7 +850,8 @@ fn created_worktree_json(made: &CreatedWorktree) -> Value {
     let kind = match made.created.source {
         Source::BranchOff { .. } => "branch-off",
         Source::CheckoutBranch { .. } => "checkout-branch",
-        Source::ChangeRequest { .. } => "checkout-github-pr",
+        Source::ChangeRequest { ref forge, .. } if forge == "github" => "checkout-github-pr",
+        Source::ChangeRequest { .. } => "checkout-change-request",
     };
     json!({
         "worktree": { "branchName": made.created.branch_name,

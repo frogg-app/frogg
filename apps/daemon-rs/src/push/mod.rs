@@ -11,7 +11,7 @@ pub mod native;
 mod notification;
 pub mod policy;
 mod store;
-mod time;
+pub(crate) mod time;
 
 use std::sync::Arc;
 use std::time::Duration;

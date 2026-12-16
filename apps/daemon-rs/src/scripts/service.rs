@@ -230,6 +230,7 @@ impl Scripts {
         let Ok(scripts) = self.payloads_for(workspace_id).await else {
             return;
         };
+        crate::workspaces::directory::set_scripts(workspace_id, json!(scripts));
         let Some(node) = self.node.as_ref() else {
             return;
         };

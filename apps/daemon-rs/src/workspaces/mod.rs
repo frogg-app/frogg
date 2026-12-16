@@ -17,9 +17,11 @@ pub mod checkout;
 pub mod commits;
 pub mod create;
 pub mod diff;
+pub mod directory;
 pub mod forge;
 pub mod git;
 pub mod git_metadata;
+pub mod git_runtime;
 pub mod https;
 pub mod icons;
 pub mod metadata;
@@ -116,6 +118,7 @@ impl Drop for Session {
         self.diffs.close_all();
         if let Some(conn) = &self.conn {
             project_sync::forget(conn);
+            directory::forget(conn);
         }
     }
 }
@@ -180,7 +183,8 @@ pub fn is_internal_reply(text: &str) -> bool {
 /// Whether this module answers the request. Malformed or unsupported requests
 /// are not claimed, so Node answers them.
 pub fn claims(message: &Value) -> bool {
-    stash::claims(message)
+    directory::claims(message).is_some()
+        || stash::claims(message)
         || checkout::claims(message)
         || diff::claims(message)
         || branches::claims(message)
@@ -211,6 +215,12 @@ fn archive_deps(
 
 /// Answers a claimed message. None means no reply (unsubscribe has none).
 pub async fn handle(message: &Value, (diffs, push, generator, conn): HandleCtx) -> Option<Outcome> {
+    if let Some(dir) = directory::claims(message) {
+        // Replies through `push`, ahead of the updates that follow it on the same queue.
+        dir.fetch(message, conn.as_deref().unwrap_or(""), &push)
+            .await;
+        return None;
+    }
     if archive::claims(message) {
         return archive::handle(message, archive_deps(generator, conn)?).await;
     }

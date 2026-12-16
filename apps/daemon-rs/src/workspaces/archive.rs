@@ -25,6 +25,11 @@ use crate::store::registry::{WorkspaceKind, WorkspaceRecord};
 static TERMINALS: OnceLock<Arc<crate::terminals::Registry>> = OnceLock::new();
 
 /// The native terminal registry (`FROGG_RS_NATIVE_TERMINALS`), for archive teardown.
+/// Whether terminals are this front's (else Node's).
+pub fn terminals_native() -> bool {
+    TERMINALS.get().is_some()
+}
+
 pub fn install_terminals(registry: Arc<crate::terminals::Registry>) {
     let _ = TERMINALS.set(registry);
 }

@@ -4239,6 +4239,20 @@ export class Session {
     }
   }
 
+  private async frontDescribe(projectIds: string[], workspaceIds: string[]) {
+    const projects: Record<string, unknown> = {};
+    for (const id of projectIds) {
+      const project = await this.projectRegistry.get(id);
+      projects[id] = project ? await this.buildProjectDescriptor(project) : null;
+    }
+    const workspaces: Record<string, unknown> = {};
+    for (const id of workspaceIds) {
+      const workspace = await this.workspaceRegistry.get(id);
+      workspaces[id] = workspace ? await this.describeWorkspaceRecord(workspace) : null;
+    }
+    return { projects, workspaces };
+  }
+
   /**
    * Workspace runtime state Node still owns while the Rust front runs the workspace RPCs
    * (`FROGG_RS_NATIVE_WORKSPACES`): descriptors, this session's workspace updates, setup,
@@ -4251,19 +4265,8 @@ export class Session {
       Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
     const workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : "";
     switch (body.op) {
-      case "describe": {
-        const projects: Record<string, unknown> = {};
-        for (const id of strings(body.projectIds)) {
-          const project = await this.projectRegistry.get(id);
-          projects[id] = project ? await this.buildProjectDescriptor(project) : null;
-        }
-        const workspaces: Record<string, unknown> = {};
-        for (const id of strings(body.workspaceIds)) {
-          const workspace = await this.workspaceRegistry.get(id);
-          workspaces[id] = workspace ? await this.describeWorkspaceRecord(workspace) : null;
-        }
-        return { projects, workspaces };
-      }
+      case "describe":
+        return this.frontDescribe(strings(body.projectIds), strings(body.workspaceIds));
       case "describe-created":
         return (
           (await this.describeFrontCreatedWorkspace({
@@ -4287,6 +4290,10 @@ export class Session {
               : {}),
           })) ?? { workspace: null, subscribed: false }
         );
+      case "terminal-activity":
+        // The front's workspace directory (FROGG_RS_NATIVE_WORKSPACES + AGENTS) folds
+        // Node-owned terminal activity into its descriptors.
+        return { contributions: await this.listTerminalActivityContributions() };
       case "recovered":
         // The front recreated and unarchived the workspace (workspace.recovery.restore);
         // `agents: false` means the native agent manager already restored the sessions.

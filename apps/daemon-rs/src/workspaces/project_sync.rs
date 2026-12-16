@@ -17,9 +17,9 @@ struct Stored {
     value: Value,
 }
 
-/// `VersionedCollection` keyed by `projectId`.
-#[derive(Default)]
+/// `VersionedCollection`, keyed by the `key` field of its values.
 pub struct Collection {
+    key: &'static str,
     values: HashMap<String, Stored>,
     /// Insertion-ordered tombstones (id, seq); the oldest trims first.
     tombstones: Vec<(String, u64)>,
@@ -27,11 +27,21 @@ pub struct Collection {
     next: u64,
 }
 
-fn id_of(project: &Value) -> Option<String> {
-    project["projectId"].as_str().map(str::to_string)
-}
-
 impl Collection {
+    pub fn new(key: &'static str) -> Self {
+        Self {
+            key,
+            values: HashMap::new(),
+            tombstones: Vec::new(),
+            expired_through: 0,
+            next: 0,
+        }
+    }
+
+    fn id_of(&self, value: &Value) -> Option<String> {
+        value[self.key].as_str().map(str::to_string)
+    }
+
     fn advance(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -44,15 +54,15 @@ impl Collection {
             .map(|(_, s)| *s)
     }
 
-    fn sequence_for(&self, id: &str) -> Option<u64> {
+    pub fn sequence_for(&self, id: &str) -> Option<u64> {
         self.values
             .get(id)
             .map(|s| s.seq)
             .or_else(|| self.tombstone(id))
     }
 
-    fn replace(&mut self, value: Value) {
-        let Some(id) = id_of(&value) else { return };
+    pub fn replace(&mut self, value: Value) {
+        let Some(id) = self.id_of(&value) else { return };
         let fingerprint = value.to_string();
         if self
             .values
@@ -73,7 +83,7 @@ impl Collection {
         self.tombstones.retain(|(t, _)| *t != id);
     }
 
-    fn remove(&mut self, id: &str) {
+    pub fn remove(&mut self, id: &str) {
         if self.values.remove(id).is_none() {
             return;
         }
@@ -86,10 +96,10 @@ impl Collection {
         }
     }
 
-    fn replace_all(&mut self, values: Vec<Value>) {
+    pub fn replace_all(&mut self, values: Vec<Value>) {
         let mut kept = HashSet::new();
         for value in values {
-            if let Some(id) = id_of(&value) {
+            if let Some(id) = self.id_of(&value) {
                 kept.insert(id);
                 self.replace(value);
             }
@@ -128,7 +138,7 @@ fn global() -> &'static Mutex<Sync> {
     SYNC.get_or_init(|| {
         Mutex::new(Sync {
             generation: uuid::Uuid::new_v4().to_string(),
-            projects: Collection::default(),
+            projects: Collection::new("projectId"),
             enabled: HashSet::new(),
         })
     })
@@ -138,14 +148,21 @@ impl Sync {
     /// `synchronizeProjects`: the `projects` and `sync` fields of the response.
     fn synchronize(&mut self, snapshot: Vec<Value>, cursor: &Value) -> Value {
         self.projects.replace_all(snapshot);
-        let head = self.projects.next;
-        let generation = cursor["generation"].as_str();
+        let (projects, sync) = self.projects.read(&self.generation, cursor);
+        json!({ "projects": projects, "sync": sync })
+    }
+}
+
+impl Collection {
+    /// `DirectorySyncService.read` + `metadata`: the values after the cursor (each with
+    /// `syncSeq`) and the `sync` block.
+    pub fn read(&self, generation: &str, cursor: &Value) -> (Vec<Value>, Value) {
+        let head = self.next;
         let after = cursor["afterSeq"].as_u64();
-        let reason = match (generation, after) {
-            (Some(g), _) if g != self.generation => Some("generation_changed"),
-            (None, _) => Some("no_cursor"),
-            (_, None) => Some("no_cursor"),
-            (_, Some(a)) if a < self.projects.expired_through || a > head => Some("cursor_expired"),
+        let reason = match (cursor["generation"].as_str(), after) {
+            (Some(g), _) if g != generation => Some("generation_changed"),
+            (None, _) | (_, None) => Some("no_cursor"),
+            (_, Some(a)) if a < self.expired_through || a > head => Some("cursor_expired"),
             _ => None,
         };
         let after = if reason.is_some() {
@@ -153,8 +170,7 @@ impl Sync {
         } else {
             after.unwrap_or(0)
         };
-        let projects: Vec<Value> = self
-            .projects
+        let values: Vec<Value> = self
             .sorted()
             .into_iter()
             .filter(|(seq, _, _)| *seq > after)
@@ -167,19 +183,14 @@ impl Sync {
         let removals: Vec<Value> = if reason.is_some() {
             Vec::new()
         } else {
-            let mut r: Vec<_> = self
-                .projects
-                .tombstones
-                .iter()
-                .filter(|(_, s)| *s > after)
-                .collect();
+            let mut r: Vec<_> = self.tombstones.iter().filter(|(_, s)| *s > after).collect();
             r.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
             r.into_iter()
                 .map(|(id, seq)| json!({ "id": id, "seq": seq }))
                 .collect()
         };
         let mut sync = json!({
-            "generation": self.generation,
+            "generation": generation,
             "headSeq": head,
             "mode": if reason.is_some() { "snapshot" } else { "changes" },
             "removals": removals,
@@ -187,7 +198,7 @@ impl Sync {
         if let Some(reason) = reason {
             sync["reason"] = json!(reason);
         }
-        json!({ "projects": projects, "sync": sync })
+        (values, sync)
     }
 }
 
@@ -219,7 +230,7 @@ pub fn sequence_frame(conn: &str, text: &str) -> Option<String> {
     let id = match payload["kind"].as_str()? {
         "upsert" => {
             let project = payload["project"].clone();
-            let id = id_of(&project)?;
+            let id = sync.projects.id_of(&project)?;
             sync.projects.replace(project);
             id
         }
@@ -255,7 +266,7 @@ mod tests {
     fn snapshot_then_changes_and_removals() {
         let mut s = Sync {
             generation: "g".into(),
-            projects: Collection::default(),
+            projects: Collection::new("projectId"),
             enabled: HashSet::new(),
         };
         let first = s.synchronize(vec![p("a", "A"), p("b", "B")], &json!({}));
