@@ -1,0 +1,1046 @@
+{
+  "list-root": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": ".",
+      "mode": "list",
+      "directory": {
+        "path": ".",
+        "absolutePath": "<T>/ws",
+        "entries": [
+          {
+            "name": "README.md",
+            "path": "README.md",
+            "kind": "file",
+            "size": 15,
+            "modifiedAt": "2026-01-01T00:00:05.000Z"
+          },
+          {
+            "name": "data.json",
+            "path": "data.json",
+            "kind": "file",
+            "size": 8,
+            "modifiedAt": "2026-01-01T00:00:04.500Z"
+          },
+          {
+            "name": "order",
+            "path": "order",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "repo",
+            "path": "repo",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:02.000Z"
+          },
+          {
+            "name": "link-to-src",
+            "path": "link-to-src",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          },
+          {
+            "name": "src",
+            "path": "src",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          },
+          {
+            "name": ".hidden",
+            "path": ".hidden",
+            "kind": "file",
+            "size": 2,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "blob.bin",
+            "path": "blob.bin",
+            "kind": "file",
+            "size": 6,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "bom.txt",
+            "path": "bom.txt",
+            "kind": "file",
+            "size": 12,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "controls.txt",
+            "path": "controls.txt",
+            "kind": "file",
+            "size": 17,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "empty.txt",
+            "path": "empty.txt",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "latin1.txt",
+            "path": "latin1.txt",
+            "kind": "file",
+            "size": 8,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "pic.PNG",
+            "path": "pic.PNG",
+            "kind": "file",
+            "size": 16,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "list-root"
+    }
+  },
+  "list-default-path": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": ".",
+      "mode": "list",
+      "directory": {
+        "path": ".",
+        "absolutePath": "<T>/ws",
+        "entries": [
+          {
+            "name": "README.md",
+            "path": "README.md",
+            "kind": "file",
+            "size": 15,
+            "modifiedAt": "2026-01-01T00:00:05.000Z"
+          },
+          {
+            "name": "data.json",
+            "path": "data.json",
+            "kind": "file",
+            "size": 8,
+            "modifiedAt": "2026-01-01T00:00:04.500Z"
+          },
+          {
+            "name": "order",
+            "path": "order",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "repo",
+            "path": "repo",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:02.000Z"
+          },
+          {
+            "name": "link-to-src",
+            "path": "link-to-src",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          },
+          {
+            "name": "src",
+            "path": "src",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          },
+          {
+            "name": ".hidden",
+            "path": ".hidden",
+            "kind": "file",
+            "size": 2,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "blob.bin",
+            "path": "blob.bin",
+            "kind": "file",
+            "size": 6,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "bom.txt",
+            "path": "bom.txt",
+            "kind": "file",
+            "size": 12,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "controls.txt",
+            "path": "controls.txt",
+            "kind": "file",
+            "size": 17,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "empty.txt",
+            "path": "empty.txt",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "latin1.txt",
+            "path": "latin1.txt",
+            "kind": "file",
+            "size": 8,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "pic.PNG",
+            "path": "pic.PNG",
+            "kind": "file",
+            "size": 16,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "list-default-path"
+    }
+  },
+  "list-subdir": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "src",
+      "mode": "list",
+      "directory": {
+        "path": "src",
+        "absolutePath": "<T>/ws/src",
+        "entries": [
+          {
+            "name": "main.rs",
+            "path": "src/main.rs",
+            "kind": "file",
+            "size": 13,
+            "modifiedAt": "2026-01-01T00:00:01.500Z"
+          },
+          {
+            "name": "nested",
+            "path": "src/nested",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "list-subdir"
+    }
+  },
+  "list-symlinked-dir": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "link-to-src",
+      "mode": "list",
+      "directory": {
+        "path": "link-to-src",
+        "absolutePath": "<T>/ws/link-to-src",
+        "entries": [
+          {
+            "name": "main.rs",
+            "path": "link-to-src/main.rs",
+            "kind": "file",
+            "size": 13,
+            "modifiedAt": "2026-01-01T00:00:01.500Z"
+          },
+          {
+            "name": "nested",
+            "path": "link-to-src/nested",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "list-symlinked-dir"
+    }
+  },
+  "list-probe": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": ".",
+      "mode": "list",
+      "directory": {
+        "path": ".",
+        "absolutePath": "<T>/ws",
+        "entries": [
+          {
+            "name": "README.md",
+            "path": "README.md",
+            "kind": "file",
+            "size": 15,
+            "modifiedAt": "2026-01-01T00:00:05.000Z"
+          },
+          {
+            "name": "data.json",
+            "path": "data.json",
+            "kind": "file",
+            "size": 8,
+            "modifiedAt": "2026-01-01T00:00:04.500Z"
+          },
+          {
+            "name": "order",
+            "path": "order",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:03.000Z",
+            "childCount": 9
+          },
+          {
+            "name": "repo",
+            "path": "repo",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:02.000Z",
+            "childCount": 1,
+            "git": {
+              "branch": "feature/x",
+              "changed": null
+            }
+          },
+          {
+            "name": "link-to-src",
+            "path": "link-to-src",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z",
+            "childCount": 2
+          },
+          {
+            "name": "src",
+            "path": "src",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z",
+            "childCount": 2
+          },
+          {
+            "name": ".hidden",
+            "path": ".hidden",
+            "kind": "file",
+            "size": 2,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "blob.bin",
+            "path": "blob.bin",
+            "kind": "file",
+            "size": 6,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "bom.txt",
+            "path": "bom.txt",
+            "kind": "file",
+            "size": 12,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "controls.txt",
+            "path": "controls.txt",
+            "kind": "file",
+            "size": 17,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "empty.txt",
+            "path": "empty.txt",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "latin1.txt",
+            "path": "latin1.txt",
+            "kind": "file",
+            "size": 8,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          },
+          {
+            "name": "pic.PNG",
+            "path": "pic.PNG",
+            "kind": "file",
+            "size": 16,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "list-probe"
+    }
+  },
+  "list-order": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "order",
+      "mode": "list",
+      "directory": {
+        "path": "order",
+        "absolutePath": "<T>/ws/order",
+        "entries": [
+          {
+            "name": "_x",
+            "path": "order/_x",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "10",
+            "path": "order/10",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "2",
+            "path": "order/2",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "a",
+            "path": "order/a",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "A",
+            "path": "order/A",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "a-b",
+            "path": "order/a-b",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "a.b",
+            "path": "order/a.b",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "b",
+            "path": "order/b",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          },
+          {
+            "name": "Zed",
+            "path": "order/Zed",
+            "kind": "file",
+            "size": 0,
+            "modifiedAt": "2026-01-01T00:00:03.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "list-order"
+    }
+  },
+  "list-a-file": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "README.md",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "Requested path is not a directory",
+      "requestId": "list-a-file"
+    }
+  },
+  "list-missing": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "nope",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "ENOENT: no such file or directory, stat '<T>/ws/nope'",
+      "requestId": "list-missing"
+    }
+  },
+  "list-escape-dotdot": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "../outside",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "Access outside of workspace is not allowed",
+      "requestId": "list-escape-dotdot"
+    }
+  },
+  "list-escape-symlink": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "escape",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "Access outside of workspace is not allowed",
+      "requestId": "list-escape-symlink"
+    }
+  },
+  "list-absolute-inside": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "src",
+      "mode": "list",
+      "directory": {
+        "path": "src",
+        "absolutePath": "<T>/ws/src",
+        "entries": [
+          {
+            "name": "main.rs",
+            "path": "src/main.rs",
+            "kind": "file",
+            "size": 13,
+            "modifiedAt": "2026-01-01T00:00:01.500Z"
+          },
+          {
+            "name": "nested",
+            "path": "src/nested",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "list-absolute-inside"
+    }
+  },
+  "cwd-padded": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "src",
+      "mode": "list",
+      "directory": {
+        "path": "src",
+        "absolutePath": "<T>/ws/src",
+        "entries": [
+          {
+            "name": "main.rs",
+            "path": "src/main.rs",
+            "kind": "file",
+            "size": 13,
+            "modifiedAt": "2026-01-01T00:00:01.500Z"
+          },
+          {
+            "name": "nested",
+            "path": "src/nested",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "cwd-padded"
+    }
+  },
+  "cwd-blank": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "   ",
+      "path": "x",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "cwd is required",
+      "requestId": "cwd-blank"
+    }
+  },
+  "file-text": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "README.md",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "README.md",
+        "kind": "text",
+        "encoding": "utf-8",
+        "content": "# Hello\n\nworld\n",
+        "mimeType": "text/plain",
+        "size": 15,
+        "modifiedAt": "2026-01-01T00:00:05.000Z",
+        "revision": "<DEV>:<INO>:15:1767225605000000000"
+      },
+      "error": null,
+      "requestId": "file-text"
+    }
+  },
+  "file-json": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "data.json",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "data.json",
+        "kind": "text",
+        "encoding": "utf-8",
+        "content": "{\"a\":1}\n",
+        "mimeType": "application/json",
+        "size": 8,
+        "modifiedAt": "2026-01-01T00:00:04.500Z",
+        "revision": "<DEV>:<INO>:8:1767225604500000000"
+      },
+      "error": null,
+      "requestId": "file-json"
+    }
+  },
+  "file-bom": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "bom.txt",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "bom.txt",
+        "kind": "text",
+        "encoding": "utf-8",
+        "content": "﻿bom text\n",
+        "mimeType": "text/plain",
+        "size": 12,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:12:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "file-bom"
+    }
+  },
+  "file-image-upper-ext": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "pic.PNG",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "pic.PNG",
+        "kind": "image",
+        "encoding": "base64",
+        "content": "iVBORw0KGgoAAAANSUhEUg==",
+        "mimeType": "image/png",
+        "size": 16,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:16:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "file-image-upper-ext"
+    }
+  },
+  "file-binary": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "blob.bin",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "blob.bin",
+        "kind": "binary",
+        "encoding": "none",
+        "mimeType": "application/octet-stream",
+        "size": 6,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:6:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "file-binary"
+    }
+  },
+  "file-invalid-utf8": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "latin1.txt",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "latin1.txt",
+        "kind": "binary",
+        "encoding": "none",
+        "mimeType": "application/octet-stream",
+        "size": 8,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:8:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "file-invalid-utf8"
+    }
+  },
+  "file-controls": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "controls.txt",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "controls.txt",
+        "kind": "binary",
+        "encoding": "none",
+        "mimeType": "application/octet-stream",
+        "size": 17,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:17:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "file-controls"
+    }
+  },
+  "file-empty": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "empty.txt",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "empty.txt",
+        "kind": "text",
+        "encoding": "utf-8",
+        "content": "",
+        "mimeType": "text/plain",
+        "size": 0,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:0:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "file-empty"
+    }
+  },
+  "file-hidden": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": ".hidden",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": ".hidden",
+        "kind": "text",
+        "encoding": "utf-8",
+        "content": "h\n",
+        "mimeType": "text/plain",
+        "size": 2,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:2:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "file-hidden"
+    }
+  },
+  "file-missing": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "missing.txt",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "ENOENT: no such file or directory, open '<T>/ws/missing.txt'",
+      "requestId": "file-missing"
+    }
+  },
+  "file-is-dir": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "src",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "Requested path is not a file",
+      "requestId": "file-is-dir"
+    }
+  },
+  "file-escape-symlink": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "escape.txt",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "Access outside of workspace is not allowed",
+      "requestId": "file-escape-symlink"
+    }
+  },
+  "file-dangling": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "dangling",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "ELOOP: too many symbolic links encountered, open '<T>/ws/dangling'",
+      "requestId": "file-dangling"
+    }
+  },
+  "file-max-bytes-ok": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "README.md",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "README.md",
+        "kind": "text",
+        "encoding": "utf-8",
+        "content": "# Hello\n\nworld\n",
+        "mimeType": "text/plain",
+        "size": 15,
+        "modifiedAt": "2026-01-01T00:00:05.000Z",
+        "revision": "<DEV>:<INO>:15:1767225605000000000"
+      },
+      "error": null,
+      "requestId": "file-max-bytes-ok"
+    }
+  },
+  "file-max-bytes-over": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "README.md",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "File is too large to display",
+      "requestId": "file-max-bytes-over"
+    }
+  },
+  "file-max-bytes-dir": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "src",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "Requested path is not a file",
+      "requestId": "file-max-bytes-dir"
+    }
+  },
+  "home-denied": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/home",
+      "path": ".",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "Access to the daemon home is not allowed",
+      "requestId": "home-denied"
+    }
+  },
+  "home-denied-via-path": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws",
+      "path": "<T>/home/config.json",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "Access to the daemon home is not allowed",
+      "requestId": "home-denied-via-path"
+    }
+  },
+  "home-worktrees-allowed": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/home/worktrees/wt1",
+      "path": ".",
+      "mode": "list",
+      "directory": {
+        "path": ".",
+        "absolutePath": "<T>/home/worktrees/wt1",
+        "entries": [
+          {
+            "name": "file.txt",
+            "path": "file.txt",
+            "kind": "file",
+            "size": 3,
+            "modifiedAt": "2026-01-01T00:00:00.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "home-worktrees-allowed"
+    }
+  },
+  "prompt-image-allowed": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/home/prompt-images",
+      "path": "0123456789abcdef0123456789abcdef.png",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "0123456789abcdef0123456789abcdef.png",
+        "kind": "image",
+        "encoding": "base64",
+        "content": "iVBORw0KGgo=",
+        "mimeType": "image/png",
+        "size": 8,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:8:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "prompt-image-allowed"
+    }
+  },
+  "prompt-image-bad-name": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/home/prompt-images",
+      "path": "notanimage.png",
+      "mode": "file",
+      "directory": null,
+      "file": null,
+      "error": "Access to the daemon home is not allowed",
+      "requestId": "prompt-image-bad-name"
+    }
+  },
+  "prompt-image-list-denied": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/home/prompt-images",
+      "path": ".",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "Access to the daemon home is not allowed",
+      "requestId": "prompt-image-list-denied"
+    }
+  },
+  "viewer-inside": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/ws/src",
+      "path": ".",
+      "mode": "list",
+      "directory": {
+        "path": ".",
+        "absolutePath": "<T>/ws/src",
+        "entries": [
+          {
+            "name": "main.rs",
+            "path": "main.rs",
+            "kind": "file",
+            "size": 13,
+            "modifiedAt": "2026-01-01T00:00:01.500Z"
+          },
+          {
+            "name": "nested",
+            "path": "nested",
+            "kind": "directory",
+            "size": 4096,
+            "modifiedAt": "2026-01-01T00:00:01.000Z"
+          }
+        ]
+      },
+      "file": null,
+      "error": null,
+      "requestId": "viewer-inside"
+    }
+  },
+  "viewer-unregistered": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/unregistered",
+      "path": ".",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "Viewers can only access files inside a registered workspace",
+      "requestId": "viewer-unregistered"
+    }
+  },
+  "viewer-archived": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/outside",
+      "path": ".",
+      "mode": "list",
+      "directory": null,
+      "file": null,
+      "error": "Viewers can only access files inside a registered workspace",
+      "requestId": "viewer-archived"
+    }
+  },
+  "operator-unregistered": {
+    "type": "file_explorer_response",
+    "payload": {
+      "cwd": "<T>/unregistered",
+      "path": "x.txt",
+      "mode": "file",
+      "directory": null,
+      "file": {
+        "path": "x.txt",
+        "kind": "text",
+        "encoding": "utf-8",
+        "content": "x\n",
+        "mimeType": "text/plain",
+        "size": 2,
+        "modifiedAt": "2026-01-01T00:00:00.000Z",
+        "revision": "<DEV>:<INO>:2:1767225600000000000"
+      },
+      "error": null,
+      "requestId": "operator-unregistered"
+    }
+  }
+}

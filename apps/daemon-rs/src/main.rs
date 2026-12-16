@@ -15,6 +15,7 @@ mod cli;
 mod config;
 mod daemon_config;
 mod envelope;
+mod files;
 mod frames;
 use frogg_protocol as generated;
 mod generated_tests;
@@ -76,6 +77,8 @@ struct AppState {
     web_ui_dist: Option<std::path::PathBuf>,
     native_terminals: bool,
     native_workspaces: bool,
+    /// Native file explorer (`files.rs`), set when `FROGG_RS_NATIVE_STORE` is on.
+    files: Option<Arc<files::FilesCtx>>,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
 }
@@ -146,6 +149,10 @@ async fn main() -> anyhow::Result<()> {
         web_ui_dist: config.web_ui_dist.clone(),
         native_terminals: config.native_terminals,
         native_workspaces: config.native_workspaces,
+        files: home
+            .as_deref()
+            .filter(|_| store::native_store_enabled())
+            .map(|home| Arc::new(files::FilesCtx::load(home))),
         validate_protocol: config.validate_protocol,
     });
 
@@ -774,7 +781,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut presence = http_native::Presence::default();
     // Text replies from native handlers that run off the connection loop (git).
     let (native_tx, mut native_rx) = mpsc::channel::<NativeOut>(64);
-    let native_tx = (state.native_workspaces && client.role.is_some()).then_some(native_tx);
+    let native_tx = ((state.native_workspaces || state.files.is_some()) && client.role.is_some())
+        .then_some(native_tx);
+    let workspace_tx = native_tx.as_ref().filter(|_| state.native_workspaces);
+    let files_native = native_tx.as_ref().zip(state.files.as_ref());
 
     // Dial in the background, so ping and other native types are answered while the Node
     // daemon is still starting behind us.
@@ -889,7 +899,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), native_tx.as_ref(), &mut session).await;
+                        let keep = handle_text(&text, &mut socket, &mut link, terminals.as_mut(), workspace_tx, files_native, &mut session).await;
                         presence.observe(session.client().map(|c| c.client_id.as_str()));
                         keep
                     }
@@ -945,6 +955,7 @@ async fn handle_text(
     upstream: &mut Link,
     terminals: Option<&mut terminals::Terminals>,
     native: Option<&mpsc::Sender<NativeOut>>,
+    files_native: Option<(&mpsc::Sender<NativeOut>, &Arc<files::FilesCtx>)>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -979,6 +990,11 @@ async fn handle_text(
             // Ported workspace RPCs run as tasks so git never stalls this connection.
             if let (Some(native), Some(raw)) = (native, peeked.message) {
                 if let Some(reply) = spawn_native_workspace(raw.get(), native) {
+                    return reply;
+                }
+            }
+            if let (Some((tx, ctx)), Some(raw)) = (files_native, peeked.message) {
+                if let Some(reply) = spawn_native_files(raw.get(), tx, ctx, role) {
                     return reply;
                 }
             }
@@ -1025,6 +1041,26 @@ fn spawn_native_workspace(raw: &str, native: &mpsc::Sender<NativeOut>) -> Option
                 .send(NativeOut::Upstream(workspaces::refresh_frame(&cwd)))
                 .await;
         }
+    });
+    Some(true)
+}
+
+/// Claims a `file_explorer_request` for the native store and answers it from a task.
+fn spawn_native_files(
+    raw: &str,
+    native: &mpsc::Sender<NativeOut>,
+    ctx: &Arc<files::FilesCtx>,
+    role: Option<auth::Role>,
+) -> Option<bool> {
+    let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if !files::claims(&message) {
+        return None;
+    }
+    let (native, ctx) = (native.clone(), ctx.clone());
+    let role = role.unwrap_or(auth::Role::Viewer);
+    tokio::spawn(async move {
+        let reply = files::handle(&message, role, &ctx).await;
+        let _ = native.send(NativeOut::Client(reply.to_string())).await;
     });
     Some(true)
 }
@@ -1266,6 +1302,7 @@ mod tests {
             web_ui_dist: None,
             native_terminals: false,
             native_workspaces: false,
+            files: None,
             http_proxy: http_proxy::HttpProxy::new(),
             auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
             validate_protocol: false,

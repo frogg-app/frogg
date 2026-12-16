@@ -1,0 +1,222 @@
+{
+  "comment": "Tree built under a temp dir <T>. mtime is epoch ms. FROGG_HOME is <T>/home; workspaces.json roots are registered for viewer checks.",
+  "dirs": [
+    { "path": "ws", "mtime": 1767225600000 },
+    { "path": "ws/src", "mtime": 1767225601000 },
+    { "path": "ws/src/nested", "mtime": 1767225601000 },
+    { "path": "ws/repo", "mtime": 1767225602000 },
+    { "path": "ws/repo/.git", "mtime": 1767225602000 },
+    { "path": "ws/order", "mtime": 1767225603000 },
+    { "path": "outside", "mtime": 1767225600000 },
+    { "path": "home", "mtime": 1767225600000 },
+    { "path": "home/worktrees/wt1", "mtime": 1767225600000 },
+    { "path": "home/prompt-images", "mtime": 1767225600000 },
+    { "path": "unregistered", "mtime": 1767225600000 }
+  ],
+  "files": [
+    { "path": "ws/README.md", "text": "# Hello\n\nworld\n", "mtime": 1767225605000 },
+    { "path": "ws/data.json", "text": "{\"a\":1}\n", "mtime": 1767225604500 },
+    { "path": "ws/bom.txt", "base64": "77u/Ym9tIHRleHQK", "mtime": 1767225600000 },
+    { "path": "ws/pic.PNG", "base64": "iVBORw0KGgoAAAANSUhEUg==", "mtime": 1767225600000 },
+    { "path": "ws/blob.bin", "base64": "AAECAwQF", "mtime": 1767225600000 },
+    { "path": "ws/latin1.txt", "base64": "Y2Fm6SBhdQo=", "mtime": 1767225600000 },
+    { "path": "ws/controls.txt", "base64": "AQIDBAUGBwgLDA4PEBESYWI=", "mtime": 1767225600000 },
+    { "path": "ws/empty.txt", "text": "", "mtime": 1767225600000 },
+    { "path": "ws/.hidden", "text": "h\n", "mtime": 1767225600000 },
+    { "path": "ws/src/main.rs", "text": "fn main() {}\n", "mtime": 1767225601500 },
+    { "path": "ws/src/nested/a.txt", "text": "a\n", "mtime": 1767225601000 },
+    { "path": "ws/repo/.git/HEAD", "text": "ref: refs/heads/feature/x\n", "mtime": 1767225602000 },
+    { "path": "ws/order/b", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/A", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/a", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/_x", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/10", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/2", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/a-b", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/a.b", "text": "", "mtime": 1767225603000 },
+    { "path": "ws/order/Zed", "text": "", "mtime": 1767225603000 },
+    { "path": "outside/secret.txt", "text": "secret\n", "mtime": 1767225600000 },
+    { "path": "home/config.json", "text": "{}\n", "mtime": 1767225600000 },
+    { "path": "home/worktrees/wt1/file.txt", "text": "wt\n", "mtime": 1767225600000 },
+    {
+      "path": "home/prompt-images/0123456789abcdef0123456789abcdef.png",
+      "base64": "iVBORw0KGgo=",
+      "mtime": 1767225600000
+    },
+    {
+      "path": "home/prompt-images/notanimage.png",
+      "base64": "iVBORw0KGgo=",
+      "mtime": 1767225600000
+    },
+    { "path": "unregistered/x.txt", "text": "x\n", "mtime": 1767225600000 }
+  ],
+  "symlinks": [
+    { "path": "ws/escape", "target": "../outside" },
+    { "path": "ws/escape.txt", "target": "../outside/secret.txt" },
+    { "path": "ws/dangling", "target": "nowhere" },
+    { "path": "ws/link-to-src", "target": "src" }
+  ],
+  "workspaces": [
+    { "cwd": "ws", "archived": false },
+    { "cwd": "outside", "archived": true }
+  ],
+  "cases": [
+    { "name": "list-root", "role": "owner", "cwd": "ws", "path": ".", "mode": "list" },
+    { "name": "list-default-path", "role": "owner", "cwd": "ws", "mode": "list" },
+    { "name": "list-subdir", "role": "owner", "cwd": "ws", "path": "src", "mode": "list" },
+    {
+      "name": "list-symlinked-dir",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "link-to-src",
+      "mode": "list"
+    },
+    {
+      "name": "list-probe",
+      "role": "owner",
+      "cwd": "ws",
+      "path": ".",
+      "mode": "list",
+      "probe": true
+    },
+    { "name": "list-order", "role": "owner", "cwd": "ws", "path": "order", "mode": "list" },
+    { "name": "list-a-file", "role": "owner", "cwd": "ws", "path": "README.md", "mode": "list" },
+    { "name": "list-missing", "role": "owner", "cwd": "ws", "path": "nope", "mode": "list" },
+    {
+      "name": "list-escape-dotdot",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "../outside",
+      "mode": "list"
+    },
+    {
+      "name": "list-escape-symlink",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "escape",
+      "mode": "list"
+    },
+    {
+      "name": "list-absolute-inside",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "<T>/ws/src",
+      "mode": "list"
+    },
+    { "name": "cwd-padded", "role": "owner", "cwd": "  ws  ", "path": "src", "mode": "list" },
+    { "name": "cwd-blank", "role": "owner", "cwd": "   ", "path": "x", "mode": "list" },
+    { "name": "file-text", "role": "owner", "cwd": "ws", "path": "README.md", "mode": "file" },
+    { "name": "file-json", "role": "owner", "cwd": "ws", "path": "data.json", "mode": "file" },
+    { "name": "file-bom", "role": "owner", "cwd": "ws", "path": "bom.txt", "mode": "file" },
+    {
+      "name": "file-image-upper-ext",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "pic.PNG",
+      "mode": "file"
+    },
+    { "name": "file-binary", "role": "owner", "cwd": "ws", "path": "blob.bin", "mode": "file" },
+    {
+      "name": "file-invalid-utf8",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "latin1.txt",
+      "mode": "file"
+    },
+    {
+      "name": "file-controls",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "controls.txt",
+      "mode": "file"
+    },
+    { "name": "file-empty", "role": "owner", "cwd": "ws", "path": "empty.txt", "mode": "file" },
+    { "name": "file-hidden", "role": "owner", "cwd": "ws", "path": ".hidden", "mode": "file" },
+    { "name": "file-missing", "role": "owner", "cwd": "ws", "path": "missing.txt", "mode": "file" },
+    { "name": "file-is-dir", "role": "owner", "cwd": "ws", "path": "src", "mode": "file" },
+    {
+      "name": "file-escape-symlink",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "escape.txt",
+      "mode": "file"
+    },
+    { "name": "file-dangling", "role": "owner", "cwd": "ws", "path": "dangling", "mode": "file" },
+    {
+      "name": "file-max-bytes-ok",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "README.md",
+      "mode": "file",
+      "maxBytes": 100
+    },
+    {
+      "name": "file-max-bytes-over",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "README.md",
+      "mode": "file",
+      "maxBytes": 3
+    },
+    {
+      "name": "file-max-bytes-dir",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "src",
+      "mode": "file",
+      "maxBytes": 3
+    },
+    { "name": "home-denied", "role": "owner", "cwd": "home", "path": ".", "mode": "list" },
+    {
+      "name": "home-denied-via-path",
+      "role": "owner",
+      "cwd": "ws",
+      "path": "<T>/home/config.json",
+      "mode": "file"
+    },
+    {
+      "name": "home-worktrees-allowed",
+      "role": "owner",
+      "cwd": "home/worktrees/wt1",
+      "path": ".",
+      "mode": "list"
+    },
+    {
+      "name": "prompt-image-allowed",
+      "role": "viewer",
+      "cwd": "home/prompt-images",
+      "path": "0123456789abcdef0123456789abcdef.png",
+      "mode": "file"
+    },
+    {
+      "name": "prompt-image-bad-name",
+      "role": "owner",
+      "cwd": "home/prompt-images",
+      "path": "notanimage.png",
+      "mode": "file"
+    },
+    {
+      "name": "prompt-image-list-denied",
+      "role": "owner",
+      "cwd": "home/prompt-images",
+      "path": ".",
+      "mode": "list"
+    },
+    { "name": "viewer-inside", "role": "viewer", "cwd": "ws/src", "path": ".", "mode": "list" },
+    {
+      "name": "viewer-unregistered",
+      "role": "viewer",
+      "cwd": "unregistered",
+      "path": ".",
+      "mode": "list"
+    },
+    { "name": "viewer-archived", "role": "viewer", "cwd": "outside", "path": ".", "mode": "list" },
+    {
+      "name": "operator-unregistered",
+      "role": "operator",
+      "cwd": "unregistered",
+      "path": "x.txt",
+      "mode": "file"
+    }
+  ]
+}
