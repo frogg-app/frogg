@@ -3,7 +3,9 @@ import {
   FRONT_CONN_HEADER,
   resolveFrontDecision,
   resolveFrontRelayConnection,
+  resolveFrontHubConnection,
 } from "./front-channel.js";
+import { FRONT_OWNED_HUB_EXECUTIONS } from "./hub/daemon-executions.js";
 import { CHAT_SUPPORTED_PROVIDERS } from "./agent/chat-profile.js";
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
@@ -1087,6 +1089,22 @@ export class VoiceAssistantWebSocketServer {
         externalSessionKey: `session:${relayConnectionId}`,
         relayConnectionId,
       });
+      return;
+    }
+    // A Hub session the Rust front opened (native agents): attach it as the Hub's socket.
+    const frontHub = resolveFrontHubConnection(auth, request);
+    if (frontHub) {
+      this.registerFrontConnection(ws, request.headers[FRONT_CONN_HEADER]);
+      await this.attachExternalSocket(
+        ws,
+        { transport: "hub", hubDaemonId: frontHub.daemonId },
+        {
+          principalId: frontHub.principalId,
+          permissions: frontHub.permissions,
+          hubExecutionAgents: FRONT_OWNED_HUB_EXECUTIONS,
+        },
+        frontHub.legacy ? frontHubHello(frontHub.daemonId) : undefined,
+      );
       return;
     }
     // Behind the Rust front, its check is the only one (front-channel.ts).
@@ -3851,4 +3869,14 @@ function extractRequestInfoFromUnknownWsInbound(
   }
 
   return null;
+}
+
+/** The hello Node's relationship controller makes for a Hub on the legacy wire. */
+function frontHubHello(daemonId: string): WSHelloMessage {
+  return {
+    type: "hello",
+    clientId: `hub:${daemonId}`,
+    clientType: "hub",
+    protocolVersion: 1,
+  };
 }

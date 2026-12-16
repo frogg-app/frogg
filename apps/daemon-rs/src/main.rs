@@ -28,6 +28,7 @@ mod hostsvc;
 mod http_native;
 mod http_proxy;
 mod http_routes;
+mod hubexec;
 mod live;
 mod local_token;
 mod mcp;
@@ -235,6 +236,16 @@ async fn main() -> anyhow::Result<()> {
     // (workspace provisioning, the MCP injection settings).
     if let (Some(hub), Some(live)) = (state.agents.as_ref(), state.live.as_ref()) {
         hub.set_node(live.clone());
+    }
+    // Hub relationships and executions follow the agents they create.
+    if let (Some(hub), Some(home)) = (state.agents.as_ref(), home.as_deref()) {
+        hubexec::install(
+            home,
+            &state.server_id,
+            &state.hostname,
+            hub.clone(),
+            state.live.clone(),
+        );
     }
 
     // Native workspaces: this front is the single writer of the workspace registry files.
@@ -1930,6 +1941,23 @@ async fn handle_text(
                                         break;
                                     }
                                 }
+                            });
+                            return true;
+                        }
+                    }
+                }
+            }
+            // Hub relationship management, with native agents (`hubexec`).
+            if let (Some((tx, _, _)), Some(raw)) = (agents_native, peeked.message) {
+                if raw.get().contains("hub.management.daemon.") {
+                    if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                        if hubexec::claims(&message) {
+                            let tx = tx.clone();
+                            tokio::spawn(async move {
+                                let reply =
+                                    hubexec::handle_management(hubexec::global(), &message).await;
+                                let frame = json!({ "type": "session", "message": reply });
+                                let _ = tx.send(NativeOut::Client(frame.to_string())).await;
                             });
                             return true;
                         }

@@ -4,6 +4,7 @@ import { brand } from "@frogg/branding";
 import { pairingScheme } from "@frogg/branding/identity";
 import { DaemonHomeGuard, promptImagesRoot } from "./file-explorer/daemon-home-guard.js";
 import express from "express";
+import { parseDaemonPermissions } from "./authorization/index.js";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "fs";
 import { open, rm } from "fs/promises";
@@ -923,6 +924,55 @@ async function startWorkspaceReconciliation(input: {
   });
 }
 
+/** With native agents the Rust front owns the Hub relationship and its socket (`hubexec`). */
+function rustFrontOwnsHub(): boolean {
+  return process.env.FROGG_RS_NATIVE_AGENTS === "1";
+}
+
+async function startNodeHubRelationships(controller: HubRelationshipController): Promise<void> {
+  if (rustFrontOwnsHub()) return;
+  await controller.start();
+}
+
+/**
+ * A permission change of the relationship the front owns reaches the Hub's attached
+ * session here (`updateAttachedPermissions`).
+ */
+function registerFrontHubRoutes(
+  app: express.Express,
+  authConfig: DaemonAuthConfig | undefined,
+  getWsServer: () => VoiceAssistantWebSocketServer | null,
+): void {
+  app.post(`${FRONT_QUERY_PREFIX}hub-permissions`, express.json(), (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      principalId?: unknown;
+      permissions?: unknown;
+    };
+    const permissions = Array.isArray(body.permissions)
+      ? body.permissions.filter((value): value is string => typeof value === "string")
+      : [];
+    if (typeof body.principalId !== "string") {
+      res.status(400).json({ error: "principalId is required" });
+      return;
+    }
+    try {
+      getWsServer()?.updatePrincipalPermissions(
+        body.principalId,
+        parseDaemonPermissions(permissions),
+      );
+      res.json({ ok: true });
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
 function idleSweepDays(days: number | undefined): number | undefined {
   return process.env.FROGG_RS_NATIVE_AGENTS === "1" ? undefined : days;
 }
@@ -1573,6 +1623,7 @@ export async function createFroggDaemon(
     },
   });
 
+  registerFrontHubRoutes(app, authConfig, () => wsServer);
   // Native agents (FROGG_RS_NATIVE_AGENTS) create agents in Rust; Node still owns
   // workspaces, so the front asks here for the worktree or workspace a new agent
   // goes in, and for an auto-archived agent's worktree to be archived.
@@ -2775,9 +2826,17 @@ export async function createFroggDaemon(
             target.base ? { resolveDefaultBranch: async () => target.base! } : undefined,
           );
         case "checkout-branch":
-          return create({ ...base, action: "checkout", refName: target.branch });
+          return create({
+            ...base,
+            action: "checkout",
+            refName: target.branch,
+          });
         case "checkout-pr":
-          return create({ ...base, action: "checkout", githubPrNumber: target.prNumber });
+          return create({
+            ...base,
+            action: "checkout",
+            githubPrNumber: target.prNumber,
+          });
       }
     };
     frontMcpHost = (req, res) => {
@@ -2819,7 +2878,9 @@ export async function createFroggDaemon(
               cwd: created.workspace.cwd,
             });
           } catch (error) {
-            res.json({ error: error instanceof Error ? error.message : String(error) });
+            res.json({
+              error: error instanceof Error ? error.message : String(error),
+            });
           }
           return;
         }
@@ -3512,7 +3573,7 @@ export async function createFroggDaemon(
             };
             daemonConfigStore.onFieldChange("relay.endpoint", applyRelayEndpoint);
             daemonConfigStore.onFieldChange("relay.useTls", applyRelayEndpoint);
-            await hubRelationships.start();
+            await startNodeHubRelationships(hubRelationships);
           };
 
           logAndResolve().then(resolve, reject);
@@ -3553,7 +3614,7 @@ export async function createFroggDaemon(
     stopBranchHygiene?.();
     stopAutoArchiveIdleSweep();
     storageAlertMonitor?.stop();
-    await hubRelationships.stop();
+    if (!rustFrontOwnsHub()) await hubRelationships.stop();
     workspaceReconciliation.dispose();
     scriptHealthMonitor.stop();
     // Freeze both ingress and registration before taking the agent closure snapshot.

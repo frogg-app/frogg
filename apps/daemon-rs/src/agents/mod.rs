@@ -20,6 +20,7 @@ mod idle;
 pub mod mcp_support;
 pub mod mock;
 pub mod opencode;
+mod owned;
 pub mod pi;
 pub mod projection;
 pub mod provider;
@@ -1245,6 +1246,10 @@ impl Hub {
             message.get("labels").cloned().unwrap_or(json!({})),
         );
         record.insert("lastStatus".into(), json!("idle"));
+        // A Hub execution's agent (`DaemonAgentOwner`), set by `hubexec`.
+        if let Some(owner) = message.get("_owner").filter(|o| o.is_object()) {
+            record.insert("owner".into(), owner.clone());
+        }
         if let Some(mode) = stored_config.get("modeId") {
             record.insert("lastModeId".into(), mode.clone());
         }
@@ -2615,7 +2620,11 @@ impl Hub {
 
     /// `create_agent_request` with the workspace side done by Node: the worktree
     /// asked for, the caller's or given workspace, or a directory workspace.
-    async fn create_in_workspace(self: &Arc<Self>, message: Value, front: String) -> Value {
+    pub(crate) async fn create_in_workspace(
+        self: &Arc<Self>,
+        message: Value,
+        front: String,
+    ) -> Value {
         let request_id = message
             .get("requestId")
             .and_then(Value::as_str)

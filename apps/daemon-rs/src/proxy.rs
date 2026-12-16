@@ -106,6 +106,20 @@ pub enum SendOutcome {
     Disconnected,
 }
 
+/// `FRONT_HUB_*_HEADER` in front-channel.ts: the Hub session's relationship.
+pub const HUB_DAEMON_HEADER: &str = "x-frogg-front-hub-daemon";
+pub const HUB_PRINCIPAL_HEADER: &str = "x-frogg-front-hub-principal";
+pub const HUB_PERMISSIONS_HEADER: &str = "x-frogg-front-hub-permissions";
+pub const HUB_LEGACY_HEADER: &str = "x-frogg-front-hub-legacy";
+
+/// The relationship a Hub session's upstream acts for.
+pub struct HubSession<'a> {
+    pub daemon_id: &'a str,
+    pub principal_id: &'a str,
+    pub permissions: &'a [String],
+    pub legacy: bool,
+}
+
 /// Marks a relay session the front dialled into itself; it can only withdraw trust.
 pub const RELAY_SESSION_HEADER: &str = "x-frogg-relay-session";
 
@@ -227,6 +241,44 @@ impl Upstream {
             stream,
             tap: Tap::from_env(),
         })
+    }
+
+    /// Dials the Node daemon for the Hub session this front opened (`hubexec`): Node attaches
+    /// it as the Hub's external socket (`resolveFrontHubConnection` in front-channel.ts), with
+    /// the relationship's principal and permissions, and makes the hello itself for a Hub on
+    /// the legacy wire.
+    pub async fn connect_hub(
+        url: &str,
+        secret: &str,
+        conn: &str,
+        hub: &HubSession<'_>,
+    ) -> Result<Self> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url
+            .into_client_request()
+            .with_context(|| format!("building upstream request for {url}"))?;
+        let headers = request.headers_mut();
+        headers.insert(crate::http_proxy::FRONT_SECRET_HEADER, secret.parse()?);
+        headers.insert(crate::http_proxy::FRONT_VIA_HEADER, "hub".parse()?);
+        headers.insert(crate::http_proxy::FRONT_CONN_HEADER, conn.parse()?);
+        headers.insert(HUB_DAEMON_HEADER, hub.daemon_id.parse()?);
+        headers.insert(HUB_PRINCIPAL_HEADER, hub.principal_id.parse()?);
+        headers.insert(HUB_PERMISSIONS_HEADER, hub.permissions.join(",").parse()?);
+        if hub.legacy {
+            headers.insert(HUB_LEGACY_HEADER, "1".parse()?);
+        }
+        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        config.max_message_size = None;
+        config.max_frame_size = None;
+        let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
+            .await
+            .with_context(|| format!("dialing upstream daemon at {url}"))?;
+        Ok(Self { stream, tap: None })
+    }
+
+    /// Closes the socket with a code (the Hub session ending).
+    pub async fn close(&mut self) {
+        let _ = self.stream.close(None).await;
     }
 
     pub async fn send(&mut self, frame: Frame) -> SendOutcome {

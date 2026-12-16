@@ -406,6 +406,15 @@ Suites: `dictation-openai.e2e`, `voice-mode-fake.e2e` (fake speech API and fake 
   `daemon-e2e/plugins-wire.e2e.test.ts` covers dev link, RPC, settings, contributions and
   unlink. `FROGG_RS_NATIVE_HOST=1`: usage statistics run in `hostsvc/usage_stats.rs`;
   `hostsvc/tailscale.rs` is ported but Node still builds `server_info`.
+  Hub relationships and executions ride `FROGG_RS_NATIVE_AGENTS` (`apps/daemon-rs/src/hubexec/`):
+  the front answers `hub.management.daemon.*`, owns `hub-relationship.json` (same v2 format,
+  legacy v1 migrated, invalid files quarantined), enrolls over HTTP, opens the Hub socket with
+  retries, and answers `hub.execution.agent.create`/`control` through the native agents hub
+  (agents carry Node's `owner` record field). The rest of the Hub's session goes to Node on an
+  upstream marked `x-frogg-front-via: hub`, which Node attaches as the Hub's external socket with
+  the relationship's principal and permissions, so `server_info`, hello rules, scoped broadcasts
+  and `hub.execution.agent.validate` (provider catalog) stay Node's. Node does not start its own
+  relationship controller under the flag. `daemon-e2e/hub-relationship.e2e.test.ts` covers it.
 - **Left in Node for phase 6:**
   - Plugin bridges: the host gets no agent, speech, workspace or to-do bridge yet, so plugins
     using `agent.*`, `speech.*`, `workspaces.*` or `todos.*` see "not available on this host"
@@ -413,7 +422,7 @@ Suites: `dictation-openai.e2e`, `voice-mode-fake.e2e` (fake speech API and fake 
     (`isFeatureUnlocked`) still read Node's unstarted service. Next: serve the bridges as
     host-to-front requests (the stdio channel already accepts them) from native agents and the
     registry.
-  - Hub executions and relationships, auto-archive on merge and idle sweep (beyond native
+  - Auto-archive on merge and idle sweep (beyond native
     agents' own `autoArchive`), skills (needs launch policy in native Claude and Codex
     launches; `brand.rs` now has `DOCS_URL`), `server_info` (tailscale), onboarding and the
     pair-page CLI.

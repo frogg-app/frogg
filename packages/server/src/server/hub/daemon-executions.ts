@@ -398,3 +398,17 @@ function toCreateAgentWorktree(target: CreateAgentWorktreeTarget | undefined) {
   }
   return { githubPrNumber: target.prNumber, action: "checkout" as const };
 }
+
+const FRONT_OWNS_EXECUTIONS = "Hub executions are served by the Rust front";
+
+/**
+ * The execution agents of a Hub session the Rust front opened (`FROGG_RS_NATIVE_AGENTS`).
+ * The front answers create and control and sends the owned agents' events itself; only
+ * validation (the provider catalog Node keeps) reaches this session's controller.
+ */
+export const FRONT_OWNED_HUB_EXECUTIONS: HubExecutionAgents = {
+  create: () => Promise.reject(new Error(FRONT_OWNS_EXECUTIONS)),
+  control: () => Promise.reject(new Error(FRONT_OWNS_EXECUTIONS)),
+  subscribe: () => () => undefined,
+  invalidateAuthority: () => Promise.resolve(),
+};

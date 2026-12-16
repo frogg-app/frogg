@@ -139,6 +139,8 @@ export const FLAG_SUITES = {
     "src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts",
     "src/server/daemon-e2e/agent-refresh-rehydrates-timeline.e2e.test.ts",
     "src/server/daemon-e2e/daemon-restart-resume.e2e.test.ts",
+    // Hub relationships and executions against a local fake Hub (apps/daemon-rs/src/hubexec).
+    "src/server/daemon-e2e/hub-relationship.e2e.test.ts",
     "src/server/daemon-e2e/mode-switch-propagation.e2e.test.ts",
     "src/server/daemon-e2e/orchestration.e2e.test.ts",
     "src/server/daemon-e2e/permissions-claude.e2e.test.ts",

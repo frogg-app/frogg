@@ -4,6 +4,7 @@ import { brand } from "@frogg/branding";
 import { brandEnv } from "@frogg/branding/identity";
 
 import type { BearerDecision, DaemonAuthConfig, RequestLike } from "./auth.js";
+import { parseDaemonPermissions, type DaemonPermission } from "./authorization/index.js";
 
 /**
  * The Rust front's session channel. When the front supervises this worker it
@@ -125,4 +126,45 @@ export function isFrontQuery(auth: DaemonAuthConfig | undefined, req: RequestLik
     isLoopbackSocket(req) &&
     secretMatches(expected, presented)
   );
+}
+
+/** The Hub relationship of a socket the front dialled for a Hub session it opened. */
+export const FRONT_HUB_DAEMON_HEADER = "x-frogg-front-hub-daemon";
+export const FRONT_HUB_PRINCIPAL_HEADER = "x-frogg-front-hub-principal";
+export const FRONT_HUB_PERMISSIONS_HEADER = "x-frogg-front-hub-permissions";
+export const FRONT_HUB_LEGACY_HEADER = "x-frogg-front-hub-legacy";
+
+export interface FrontHubConnection {
+  daemonId: string;
+  principalId: string;
+  permissions: DaemonPermission[];
+  /** The Hub speaks the legacy wire: the daemon makes its hello. */
+  legacy: boolean;
+}
+
+/**
+ * The Hub session the front opened (`FROGG_RS_NATIVE_AGENTS`, `x-frogg-front-via: hub`):
+ * the front owns the relationship and its socket, and hands Node the Hub's traffic
+ * to run in a session with the relationship's principal and permissions, as Node's
+ * own relationship controller would attach it. Null otherwise.
+ */
+export function resolveFrontHubConnection(
+  auth: DaemonAuthConfig | undefined,
+  req: RequestLike,
+): FrontHubConnection | null {
+  if (headerValue(req, FRONT_VIA_HEADER) !== "hub") return null;
+  if (!isFrontQuery(auth, req)) return null;
+  const daemonId = headerValue(req, FRONT_HUB_DAEMON_HEADER)?.trim();
+  const principalId = headerValue(req, FRONT_HUB_PRINCIPAL_HEADER)?.trim();
+  if (!daemonId || !principalId) return null;
+  const listed = (headerValue(req, FRONT_HUB_PERMISSIONS_HEADER) ?? "")
+    .split(",")
+    .map((permission) => permission.trim())
+    .filter((permission) => permission.length > 0);
+  return {
+    daemonId,
+    principalId,
+    permissions: parseDaemonPermissions(listed),
+    legacy: headerValue(req, FRONT_HUB_LEGACY_HEADER) === "1",
+  };
 }
