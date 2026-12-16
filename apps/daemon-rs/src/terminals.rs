@@ -620,6 +620,8 @@ fn slice_lines(lines: &[String], start: Option<i64>, end: Option<i64>) -> Vec<St
 pub enum Out {
     Frame(Vec<u8>),
     Text(String),
+    /// A frame whose sender waits until it is written to the client.
+    FrameThen(Vec<u8>, tokio::sync::oneshot::Sender<()>),
 }
 
 /// What to do with a client message.
@@ -655,6 +657,8 @@ const MAX_VISIBLE_SCROLLBACK: usize = 500;
 /// `MAX_TERMINAL_OUTPUT_FRAME_BYTES`: output since the last snapshot past
 /// which a backed-up client is caught up with a snapshot instead.
 const MAX_OUTPUT_SINCE_SNAPSHOT: usize = 256 * 1024;
+/// `DEFAULT_FLUSH_DELAY_MS` of the output coalescer.
+const SNAPSHOT_GAP: Duration = Duration::from_millis(5);
 /// Free outbound slots at or under which the client counts as backed up.
 const BACKED_UP_FREE_SLOTS: usize = 32;
 
@@ -678,9 +682,40 @@ impl Restore {
 
 static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// How long the connection has been stuck writing a terminal frame to the
+/// client: the stand-in for Node's `bufferedAmount` backpressure signal.
+#[derive(Clone, Default)]
+pub struct SendStall(Arc<std::sync::atomic::AtomicU64>);
+
+/// A write blocked this long means the client is not draining.
+const STALLED_AFTER_MS: u64 = 50;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl SendStall {
+    pub fn begin(&self) {
+        self.0
+            .store(now_ms().max(1), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn end(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn stalled(&self) -> bool {
+        let since = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        since != 0 && now_ms().saturating_sub(since) >= STALLED_AFTER_MS
+    }
+}
+
 pub struct Attachments {
     registry: Arc<Registry>,
     out: mpsc::Sender<Out>,
+    stall: SendStall,
     /// Identifies this connection as a terminal size owner.
     connection: u64,
     streams: HashMap<u8, Stream>,
@@ -758,24 +793,25 @@ fn restore_frame(screen: &crate::pty::Screen, slot: u8, state: Value) -> Vec<u8>
 /// One stream's pump: catch-up frame, input-mode preamble, then output. A
 /// client that is both far behind and backed up gets a fresh snapshot
 /// instead of the backlog (the controller's output-overflow path).
-type CatchUp = ((Option<Vec<u8>>, String), broadcast::Receiver<Arc<Vec<u8>>>);
+/// A subscription taken at attach time: output after chunk `.0`.
+type Subscription = (
+    u64,
+    broadcast::Receiver<crate::pty::Chunk>,
+    Option<(Taken, u64)>,
+);
+/// A catch-up frame and the replay preamble.
+type Taken = (Option<Vec<u8>>, String);
 
-/// The catch-up frame and preamble for the screen as it is now, plus the
-/// output that follows it.
-fn catch_up(
-    registry: &Registry,
-    id: &str,
-    session: &PtySession,
+fn take_catch_up(
+    screen: &mut crate::pty::Screen,
     slot: u8,
     restore: Option<&Restore>,
-) -> CatchUp {
-    let title = registry.title(id);
-    session.with_screen_subscribed(|screen| {
-        (
-            catch_up_frame(screen, slot, restore, title.as_deref()),
-            screen.modes.preamble(),
-        )
-    })
+    title: Option<&str>,
+) -> Taken {
+    (
+        catch_up_frame(screen, slot, restore, title),
+        screen.modes.preamble(),
+    )
 }
 
 async fn pump(
@@ -785,18 +821,40 @@ async fn pump(
     slot: u8,
     mut restore: Option<Restore>,
     out: mpsc::Sender<Out>,
-    first: CatchUp,
+    first: Subscription,
+    stall: SendStall,
 ) {
     let mut next = Some(first);
     loop {
-        let ((catch_up, preamble), mut rx) = match next.take() {
-            Some(first) => first,
-            None => catch_up(&registry, &id, &session, slot, restore.as_ref()),
+        // Subscribe first, then snapshot a screen parsed at least that far
+        // (Node's revision handshake): chunks the snapshot holds are skipped.
+        let (at, mut rx, taken) = next.take().unwrap_or_else(|| {
+            let (at, rx) = session.subscribe_at();
+            (at, rx, None)
+        });
+        let ((catch_up, preamble), parsed) = match taken {
+            Some(taken) => taken,
+            None => {
+                let title = registry.title(&id);
+                session
+                    .screen_at(at, |screen| {
+                        take_catch_up(screen, slot, restore.as_ref(), title.as_deref())
+                    })
+                    .await
+            }
         };
         if let Some(frame) = catch_up {
-            if out.send(Out::Frame(frame)).await.is_err() {
+            // Node fetches the snapshot from its terminal worker after the
+            // subscribe response; clients rely on the two not arriving together.
+            tokio::time::sleep(SNAPSHOT_GAP).await;
+            let (written, on_written) = tokio::sync::oneshot::channel();
+            if out.send(Out::FrameThen(frame, written)).await.is_err() {
                 return;
             }
+            // The coalescer's trailing window (`markFlushed`): what follows a
+            // snapshot is not written back-to-back with it.
+            let _ = on_written.await;
+            tokio::time::sleep(SNAPSHOT_GAP).await;
         }
         if !preamble.is_empty() {
             let frame = frames::encode_terminal(TerminalOpcode::Output, slot, preamble.as_bytes());
@@ -807,16 +865,30 @@ async fn pump(
         let mut since_snapshot = 0usize;
         let overflowed = loop {
             match rx.recv().await {
-                Ok(chunk) => {
+                Ok((seq, _)) if seq <= parsed => {}
+                Ok((_, chunk)) => {
                     since_snapshot += chunk.len();
                     if since_snapshot > MAX_OUTPUT_SINCE_SNAPSHOT
-                        && out.capacity() <= BACKED_UP_FREE_SLOTS
+                        && (out.capacity() <= BACKED_UP_FREE_SLOTS || stall.stalled())
                     {
                         break true;
                     }
                     let frame = frames::encode_terminal(TerminalOpcode::Output, slot, &chunk);
-                    if out.send(Out::Frame(frame)).await.is_err() {
-                        return;
+                    match out.try_send(Out::Frame(frame)) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => return,
+                        // The client stopped draining: past the output threshold
+                        // it is caught up with a snapshot rather than the backlog.
+                        Err(mpsc::error::TrySendError::Full(_))
+                            if since_snapshot > MAX_OUTPUT_SINCE_SNAPSHOT =>
+                        {
+                            break true;
+                        }
+                        Err(mpsc::error::TrySendError::Full(frame)) => {
+                            if out.send(frame).await.is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -849,6 +921,7 @@ impl Attachments {
         Self {
             registry,
             out,
+            stall: SendStall::default(),
             connection: NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             streams: HashMap::new(),
             by_id: HashMap::new(),
@@ -857,6 +930,11 @@ impl Attachments {
             node_lists: HashMap::new(),
             pending_lists: HashMap::new(),
         }
+    }
+
+    /// Set around each terminal frame write so streams can tell a stuck client.
+    pub fn send_stall(&self) -> SendStall {
+        self.stall.clone()
     }
 
     pub fn owns_slot(&self, slot: u8) -> bool {
@@ -886,8 +964,15 @@ impl Attachments {
             }
             None => self.free_slot()?,
         };
-        // Taken now, so the snapshot is the screen at subscribe time.
-        let first = catch_up(&self.registry, id, &session, slot, restore.as_ref());
+        // Subscribed now, so the stream starts no later than this request.
+        let (at, rx) = session.subscribe_at();
+        // The screen as of this request when the parser has caught up, which
+        // it nearly always has; otherwise the pump waits for it.
+        let title = self.registry.title(id);
+        let taken = session.try_screen_at(at, |screen| {
+            take_catch_up(screen, slot, restore.as_ref(), title.as_deref())
+        });
+        let first = (at, rx, taken);
         let pump = tokio::spawn(pump(
             self.registry.clone(),
             id.to_string(),
@@ -896,6 +981,7 @@ impl Attachments {
             restore,
             self.out.clone(),
             first,
+            self.stall.clone(),
         ));
         self.streams.insert(
             slot,
@@ -1394,14 +1480,37 @@ mod tests {
             .unwrap()
     }
 
+    /// The next binary frame, acknowledging writes like the connection loop.
+    async fn next_frame(rx: &mut mpsc::Receiver<Out>) -> Option<Vec<u8>> {
+        loop {
+            match rx.recv().await? {
+                Out::Frame(frame) => return Some(frame),
+                Out::FrameThen(frame, written) => {
+                    let _ = written.send(());
+                    return Some(frame);
+                }
+                Out::Text(_) => {}
+            }
+        }
+    }
+
     async fn wait_text(rx: &mut mpsc::Receiver<Out>, slot: u8, needle: &str) -> bool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut seen = Vec::new();
         while tokio::time::Instant::now() < deadline {
-            if let Ok(Some(Out::Frame(frame))) =
-                tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+            if let Ok(Some(frame)) =
+                tokio::time::timeout(Duration::from_millis(300), next_frame(rx)).await
             {
-                if frame[1] == slot {
+                if frame[1] == slot && frame[0] == TerminalOpcode::Snapshot as u8 {
+                    // A snapshot holds the screen as cells; read it as text.
+                    let state: Value = serde_json::from_slice(&frame[2..]).unwrap();
+                    seen.extend_from_slice(
+                        crate::term_state::plain_lines(&state).join("\n").as_bytes(),
+                    );
+                    if String::from_utf8_lossy(&seen).contains(needle) {
+                        return true;
+                    }
+                } else if frame[1] == slot {
                     seen.extend_from_slice(&frame[2..]);
                     if String::from_utf8_lossy(&seen).contains(needle) {
                         return true;
@@ -1467,7 +1576,7 @@ mod tests {
         let (tx_c, mut rx_c) = mpsc::channel(256);
         let mut c = Attachments::new(r.clone(), tx_c);
         let slot_c = reply(c.request(&sub, true))["slot"].as_u64().unwrap() as u8;
-        let Some(Out::Frame(first)) = rx_c.recv().await else {
+        let Some(first) = next_frame(&mut rx_c).await else {
             panic!()
         };
         assert_eq!(

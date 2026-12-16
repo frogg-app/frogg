@@ -27,13 +27,21 @@ pub struct Spawn<'a> {
 pub struct Screen {
     pub parser: Parser,
     pub modes: InputModes,
+    /// Sequence number of the last output chunk parsed into this screen.
+    pub parsed: u64,
 }
+
+/// An output chunk and its sequence number (1, 2, ...).
+pub type Chunk = (u64, Arc<Vec<u8>>);
 
 pub struct PtySession {
     pair: Mutex<PtyPair>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     screen: Arc<Mutex<Screen>>,
-    output: broadcast::Sender<Arc<Vec<u8>>>,
+    output: broadcast::Sender<Chunk>,
+    /// Sequence number of the last chunk broadcast; the lock orders
+    /// subscribing against broadcasting.
+    sent: Arc<Mutex<u64>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
     /// Window titles the program sets (OSC 0/2), undebounced.
     titles: watch::Receiver<Option<String>>,
@@ -94,16 +102,44 @@ impl PtySession {
                 Events::default(),
             ),
             modes: InputModes::default(),
+            parsed: 0,
         }));
         let (title_tx, titles) = watch::channel(None);
+        let sent = Arc::new(Mutex::new(0u64));
 
         let session = Arc::new(Self {
             pair: Mutex::new(pair),
             writer: writer.clone(),
             screen: screen.clone(),
             output: output.clone(),
+            sent: sent.clone(),
             child: Mutex::new(child),
             titles,
+        });
+
+        // Parsing runs behind the stream on its own thread, as xterm does in
+        // Node: raw output reaches clients at pty speed, and a client that
+        // cannot keep up is what backs up, not the parser.
+        let (parse_tx, parse_rx) = std::sync::mpsc::channel::<Chunk>();
+        std::thread::spawn(move || {
+            while let Ok((seq, chunk)) = parse_rx.recv() {
+                let mut screen = lock(&screen);
+                let replies = screen.modes.feed(&chunk);
+                screen.parser.process(&chunk);
+                screen.parsed = seq;
+                let title = screen.parser.callbacks_mut().take_title();
+                drop(screen);
+                if let Some(title) = title {
+                    let _ = title_tx.send(Some(title));
+                }
+                if !replies.is_empty() {
+                    let mut w = lock(&writer);
+                    for reply in replies {
+                        let _ = w.write_all(&reply);
+                    }
+                    let _ = w.flush();
+                }
+            }
         });
 
         // The pty read side is blocking, so it gets a dedicated thread rather
@@ -115,25 +151,16 @@ impl PtySession {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let chunk = &buffer[..n];
-                        let mut screen = lock(&screen);
-                        let replies = screen.modes.feed(chunk);
-                        screen.parser.process(chunk);
-                        let title = screen.parser.callbacks_mut().take_title();
-                        // Sent under the lock: a subscriber that snapshots under
-                        // the same lock sees each chunk exactly once.
-                        // Err just means nobody is subscribed right now.
-                        let _ = output.send(Arc::new(chunk.to_vec()));
-                        drop(screen);
-                        if let Some(title) = title {
-                            let _ = title_tx.send(Some(title));
-                        }
-                        if !replies.is_empty() {
-                            let mut w = lock(&writer);
-                            for reply in replies {
-                                let _ = w.write_all(&reply);
-                            }
-                            let _ = w.flush();
+                        let chunk = Arc::new(buffer[..n].to_vec());
+                        let seq = {
+                            let mut sent = lock(&sent);
+                            *sent += 1;
+                            // Err just means nobody is subscribed right now.
+                            let _ = output.send((*sent, chunk.clone()));
+                            *sent
+                        };
+                        if parse_tx.send((seq, chunk)).is_err() {
+                            break;
                         }
                     }
                 }
@@ -144,19 +171,38 @@ impl PtySession {
     }
 
     #[cfg(test)]
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Vec<u8>>> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Chunk> {
         self.output.subscribe()
     }
 
-    /// Runs `f` on the screen and subscribes to output in one step: the
-    /// receiver gets exactly the output after what `f` saw.
-    pub fn with_screen_subscribed<R>(
-        &self,
-        f: impl FnOnce(&mut Screen) -> R,
-    ) -> (R, broadcast::Receiver<Arc<Vec<u8>>>) {
+    /// Subscribes to output: every chunk after the returned sequence number.
+    pub fn subscribe_at(&self) -> (u64, broadcast::Receiver<Chunk>) {
+        let sent = lock(&self.sent);
+        (*sent, self.output.subscribe())
+    }
+
+    /// [`Self::screen_at`] without waiting: None while the parser is behind `at`.
+    pub fn try_screen_at<R>(&self, at: u64, f: impl FnOnce(&mut Screen) -> R) -> Option<(R, u64)> {
         let mut screen = lock(&self.screen);
-        let rx = self.output.subscribe();
-        (f(&mut screen), rx)
+        (screen.parsed >= at).then(|| {
+            let parsed = screen.parsed;
+            (f(&mut screen), parsed)
+        })
+    }
+
+    /// Runs `f` on the screen once it has parsed at least through chunk `at`;
+    /// returns what it parsed through, so streamed chunks up to it are skipped.
+    pub async fn screen_at<R>(&self, at: u64, f: impl FnOnce(&mut Screen) -> R) -> (R, u64) {
+        loop {
+            {
+                let mut screen = lock(&self.screen);
+                if screen.parsed >= at {
+                    let parsed = screen.parsed;
+                    return (f(&mut screen), parsed);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
     }
 
     pub fn titles(&self) -> watch::Receiver<Option<String>> {
@@ -280,7 +326,7 @@ mod tests {
         // Subscribing races the first write, so fall back to the screen, which
         // is what a real late subscriber would be sent as a snapshot.
         let streamed = match rx.blocking_recv() {
-            Ok(chunk) => String::from_utf8_lossy(&chunk[..]).contains("STREAMED"),
+            Ok((_, chunk)) => String::from_utf8_lossy(&chunk[..]).contains("STREAMED"),
             Err(_) => false,
         };
         assert!(streamed || wait_for(&session, "STREAMED"));

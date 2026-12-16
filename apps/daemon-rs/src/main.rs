@@ -1273,6 +1273,10 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         .filter(|_| client.role.is_some());
     let mut terminal_changes = registry.as_ref().map(|r| r.changes());
     let mut terminals = registry.map(|r| terminals::Attachments::new(r, local_tx));
+    let send_stall = terminals
+        .as_ref()
+        .map(|t| t.send_stall())
+        .unwrap_or_default();
     let mut session = session::SessionState::new(client.role);
     let mut presence = http_native::Presence::default();
     // Text replies from native handlers that run off the connection loop (git).
@@ -1393,11 +1397,18 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
             }
             // Frames from natively-owned terminals.
             Some(out) = local_rx.recv() => {
-                let message = match out {
-                    terminals::Out::Frame(bytes) => Message::Binary(bytes),
-                    terminals::Out::Text(text) => Message::Text(text),
+                let (message, written) = match out {
+                    terminals::Out::Frame(bytes) => (Message::Binary(bytes), None),
+                    terminals::Out::Text(text) => (Message::Text(text), None),
+                    terminals::Out::FrameThen(bytes, written) => (Message::Binary(bytes), Some(written)),
                 };
-                if socket.send(message).await.is_err() {
+                send_stall.begin();
+                let sent = socket.send(message).await;
+                send_stall.end();
+                if let Some(written) = written {
+                    let _ = written.send(());
+                }
+                if sent.is_err() {
                     break;
                 }
             }
