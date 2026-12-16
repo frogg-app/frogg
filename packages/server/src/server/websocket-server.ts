@@ -1,5 +1,9 @@
 import { brandIdentity } from "@frogg/branding";
-import { FRONT_CONN_HEADER, resolveFrontDecision } from "./front-channel.js";
+import {
+  FRONT_CONN_HEADER,
+  resolveFrontDecision,
+  resolveFrontRelayConnection,
+} from "./front-channel.js";
 import { CHAT_SUPPORTED_PROVIDERS } from "./agent/chat-profile.js";
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
@@ -1052,6 +1056,17 @@ export class VoiceAssistantWebSocketServer {
   ): Promise<void> {
     const protocol = extractWsBearerProtocol(request.headers["sec-websocket-protocol"]);
     const token = extractWsBearerToken(protocol);
+    // A relay session the Rust front decrypted: attach it like Node's own relay transport.
+    const relayConnectionId = resolveFrontRelayConnection(auth, request);
+    if (relayConnectionId) {
+      this.registerFrontConnection(ws, request.headers[FRONT_CONN_HEADER]);
+      await this.attachExternalSocket(ws, {
+        transport: "relay",
+        externalSessionKey: `session:${relayConnectionId}`,
+        relayConnectionId,
+      });
+      return;
+    }
     // Behind the Rust front, its check is the only one (front-channel.ts).
     const frontDecision = resolveFrontDecision(auth, request, token);
     const decision = frontDecision ?? authorizeBearerSync(auth, request, token);

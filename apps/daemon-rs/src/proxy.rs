@@ -12,6 +12,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 /// Marks a forwarded browser connection; `BROWSER_VIA_FRONT_HEADER` in Node's websocket-server.ts.
 pub const BROWSER_HEADER: &str = "x-frogg-browser";
+/// `FRONT_RELAY_CONN_HEADER` in front-channel.ts.
+pub const RELAY_CONN_HEADER: &str = "x-frogg-front-relay-conn";
 
 /// A frame moving between the client and the Node daemon. Binary frames carry
 /// terminal I/O and file transfers and must be relayed intact.
@@ -160,6 +162,37 @@ impl Upstream {
         config.max_message_size = None;
         config.max_frame_size = None;
         // disable_nagle: request/response frames must not wait on delayed ACKs.
+        let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
+            .await
+            .with_context(|| format!("dialing upstream daemon at {url}"))?;
+        Ok(Self {
+            stream,
+            tap: Tap::from_env(),
+        })
+    }
+
+    /// Dials the Node daemon for a relay session this front decrypted (`FROGG_RS_NATIVE_RELAY`).
+    /// Node attaches it as an external relay socket (`resolveFrontRelayConnection` in
+    /// front-channel.ts), so the device credential in the hello decides its role, as it does
+    /// for Node's own relay transport.
+    pub async fn connect_relay(
+        url: &str,
+        secret: &str,
+        conn: &str,
+        relay_conn: &str,
+    ) -> Result<Self> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url
+            .into_client_request()
+            .with_context(|| format!("building upstream request for {url}"))?;
+        let headers = request.headers_mut();
+        headers.insert(crate::http_proxy::FRONT_SECRET_HEADER, secret.parse()?);
+        headers.insert(crate::http_proxy::FRONT_VIA_HEADER, "relay".parse()?);
+        headers.insert(crate::http_proxy::FRONT_CONN_HEADER, conn.parse()?);
+        headers.insert(RELAY_CONN_HEADER, relay_conn.parse()?);
+        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        config.max_message_size = None;
+        config.max_frame_size = None;
         let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
             .await
             .with_context(|| format!("dialing upstream daemon at {url}"))?;

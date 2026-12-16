@@ -186,7 +186,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      daemon.agentManager.getMcpAuthToken()!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -327,7 +330,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      daemon.agentManager.getMcpAuthToken()!,
+    );
 
     const disabledFroggHome = await mkdtemp(path.join(os.tmpdir(), "frogg-home-disabled-"));
     const disabledStaticDir = await mkdtemp(path.join(os.tmpdir(), "frogg-static-disabled-"));
@@ -349,7 +355,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const disabledDaemon = await createFroggDaemon(disabledDaemonConfig, pino({ level: "silent" }));
     await disabledDaemon.start();
 
-    const disabledClient = await createMcpClient(`http://127.0.0.1:${disabledPort}/mcp/agents`);
+    const disabledClient = await createMcpClient(
+      `http://127.0.0.1:${disabledPort}/mcp/agents`,
+      disabledDaemon.agentManager.getMcpAuthToken()!,
+    );
 
     let agentId: string | null = null;
     let disabledAgentId: string | null = null;
@@ -439,7 +448,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      daemon.agentManager.getMcpAuthToken()!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -499,7 +511,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      daemon.agentManager.getMcpAuthToken()!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -680,7 +695,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      daemon.agentManager.getMcpAuthToken()!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -744,7 +762,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createFroggDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      daemon.agentManager.getMcpAuthToken()!,
+    );
 
     let agentId: string | null = null;
     try {

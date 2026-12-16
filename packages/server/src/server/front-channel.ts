@@ -86,6 +86,29 @@ export function resolveFrontDecision(
   }
 }
 
+/** Names the relay connection of a socket the front dialled for a decrypted relay session. */
+export const FRONT_RELAY_CONN_HEADER = "x-frogg-front-relay-conn";
+
+/**
+ * The relay connection id when the front dialled this socket for a relay session it
+ * terminated itself (`FROGG_RS_NATIVE_RELAY`, `x-frogg-front-via: relay`). The session
+ * is then attached as an external relay socket, exactly like Node's own relay transport
+ * does, so the device credential in the hello decides its role. Null otherwise.
+ */
+export function resolveFrontRelayConnection(
+  auth: DaemonAuthConfig | undefined,
+  req: RequestLike,
+): string | null {
+  if (headerValue(req, FRONT_VIA_HEADER) !== "relay") return null;
+  const presented = headerValue(req, FRONT_SECRET_HEADER);
+  const expected = auth?.frontSecret;
+  if (!presented || !expected || !isLoopbackSocket(req) || !secretMatches(expected, presented)) {
+    return null;
+  }
+  const id = headerValue(req, FRONT_RELAY_CONN_HEADER)?.trim();
+  return id && id.length <= 256 ? id : null;
+}
+
 /** Where the front reads live worker state. Never proxied: the front owns no such path. */
 export const FRONT_QUERY_PREFIX = "/internal/front/";
 

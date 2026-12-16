@@ -100,19 +100,35 @@ impl HttpProxy {
         header: (&str, &str),
         body: &serde_json::Value,
     ) -> Option<(u16, serde_json::Value)> {
+        self.post_json_timeout(
+            upstream_ws_url,
+            path,
+            header,
+            body,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+    }
+
+    /// `post_json` with its own deadline, for calls that legitimately run long (MCP tools).
+    pub async fn post_json_timeout(
+        &self,
+        upstream_ws_url: &str,
+        path: &str,
+        header: (&str, &str),
+        body: &serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> Option<(u16, serde_json::Value)> {
         let base = http_base_from_ws(upstream_ws_url)?;
         let request = Request::post(format!("{base}{path}"))
             .header(header.0, header.1)
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .ok()?;
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            self.client.request(request),
-        )
-        .await
-        .ok()?
-        .ok()?;
+        let response = tokio::time::timeout(timeout, self.client.request(request))
+            .await
+            .ok()?
+            .ok()?;
         let status = response.status().as_u16();
         if status == 404 || status >= 500 {
             return None;

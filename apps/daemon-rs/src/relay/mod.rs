@@ -1,3 +1,4 @@
+#![allow(dead_code)] // API-parity helpers the vectors and later slices use.
 //! Relay end-to-end encryption and transport, ported from `packages/relay` and
 //! `packages/server/src/server/relay-transport.ts`.
 //!
@@ -7,3 +8,4 @@
 
 pub mod channel;
 pub mod crypto;
+pub mod transport;

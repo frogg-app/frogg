@@ -160,6 +160,20 @@ impl AuthConfig {
     }
 }
 
+impl AuthConfig {
+    /// The role of the paired device this token belongs to (`resolveDevice` in auth.ts).
+    pub fn device_role(&self, token: &str) -> Option<Role> {
+        match_device(token, &self.devices)
+    }
+
+    /// The daemon password check alone, without locality or local-token trust.
+    pub fn password_matches(&self, token: &str) -> bool {
+        self.password_hash
+            .as_deref()
+            .is_some_and(|hash| bcrypt::verify(token, hash).unwrap_or(false))
+    }
+}
+
 /// Constant-time comparison against every device, matching the Node code's
 /// deliberate non-short-circuit loop. The last match wins, as in Node.
 fn match_device(token: &str, devices: &[Device]) -> Option<Role> {

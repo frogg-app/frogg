@@ -28,6 +28,7 @@ mod http_proxy;
 mod http_routes;
 mod live;
 mod local_token;
+mod mcp;
 mod netclass;
 mod pidlock;
 mod proxy;
@@ -206,6 +207,19 @@ async fn main() -> anyhow::Result<()> {
             })
         }),
     });
+
+    // Native relay (FROGG_RS_NATIVE_RELAY): this front owns the relay sockets and E2EE; Node
+    // keeps relay config and says what to run over the session channel.
+    if relay::transport::enabled() {
+        if let (Some((secret, upstream)), Some(home)) = (channel.as_ref(), home.as_ref()) {
+            relay::transport::spawn(Arc::new(relay::transport::RelayCtx {
+                secret: secret.clone(),
+                upstream: upstream.clone(),
+                proxy: http_proxy::HttpProxy::new(),
+                home: home.clone(),
+            }));
+        }
+    }
 
     let app = build_router(state.clone());
 
@@ -858,6 +872,45 @@ async fn status(
     .into_response()
 }
 
+/// `/mcp/agents`: native under `FROGG_RS_NATIVE_MCP` (`mcp/`), else Node's, like any other
+/// path the front does not serve.
+async fn agent_mcp(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    if !mcp::enabled() || state.channel_secret.is_none() {
+        return web_ui_handler(State(state), ConnectInfo(peer), request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, 64 << 20).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let auth = state.auth.current();
+    let upstream = state.upstream.borrow().clone();
+    let native = mcp::handle(
+        mcp::McpCtx {
+            auth: &auth,
+            limiter: &state.auth_limiter,
+            client_ip: &peer.ip().to_string(),
+            upstream,
+            secret: state.channel_secret.as_deref(),
+            proxy: &state.http_proxy,
+        },
+        &parts.method,
+        &parts.headers,
+        &body,
+    )
+    .await;
+    match native {
+        Some(response) => response,
+        None => {
+            let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(body));
+            web_ui_handler(State(state), ConnectInfo(peer), request).await
+        }
+    }
+}
+
 fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         // Unauthenticated by design, matching the Node daemon: health for probes,
@@ -871,6 +924,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/setup/request/:poll_id", get(setup_request_poll))
         .route("/api/files/download", get(files_download))
         .route("/ws", get(ws_upgrade))
+        .route("/mcp/agents", axum::routing::any(agent_mcp))
         // Everything else is the SPA. Registered last so it never shadows /api.
         // Any method: daemon paths are proxied whatever their verb, and the
         // SPA half answers 405 to anything but GET itself.

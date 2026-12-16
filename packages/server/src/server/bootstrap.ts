@@ -125,6 +125,8 @@ import {
 } from "./agent/interrupted-turns.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer } from "./agent/mcp-server.js";
+import { dispatchMcpMessage } from "./agent/mcp-front-dispatch.js";
+import { JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   createFroggToolCatalog,
   type FroggToolHostDependencies,
@@ -177,6 +179,8 @@ import { createConfiguredTerminalManager } from "../terminal/terminal-manager-fa
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { buildRelayConnectorUrl, createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
+import { startRelayTransport, type RelayHttpRequestFrame } from "./relay-transport.js";
+import { createNativeRelayDesire } from "./native-relay-desire.js";
 import { ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
 import { createConnectorMcpServer } from "./connector/connector-mcp-server.js";
 import type { PushNotificationSender } from "./push/index.js";
@@ -949,6 +953,7 @@ export async function createFroggDaemon(
     logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
   });
   let relayRuntime: RelayRuntime | null = null;
+  const nativeRelay = createNativeRelayDesire();
   let connectorService: ConnectorService | null = null;
 
   const staticDir = config.staticDir;
@@ -1283,6 +1288,72 @@ export async function createFroggDaemon(
       frontDeviceAccess(req, res, next);
     },
   );
+
+  // The relay the front should run (FROGG_RS_NATIVE_RELAY). Long-polled: `?after=<version>`
+  // holds the reply until the desire changes or a few seconds pass.
+  app.get(`${FRONT_QUERY_PREFIX}relay`, (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    const after = Number(req.query.after);
+    void nativeRelay.wait(Number.isFinite(after) ? after : -1, 5_000).then((snapshot) => {
+      if (!res.headersSent) res.json(snapshot);
+      return undefined;
+    });
+  });
+
+  // Connector HTTP the relay tunnels over the control socket, when the front owns the relay
+  // (FROGG_RS_NATIVE_RELAY): the front forwards each `http_request` frame here.
+  app.post(`${FRONT_QUERY_PREFIX}relay-http`, express.json({ limit: "16mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    const frame = req.body as RelayHttpRequestFrame;
+    const service = connectorService;
+    if (!service || frame?.type !== "http_request" || typeof frame.id !== "string") {
+      res.status(503).json({
+        type: "http_response",
+        id: frame?.id ?? "",
+        status: 502,
+        headers: {},
+        bodyBase64: null,
+      });
+      return;
+    }
+    service.handleRelayFrame(frame).then(
+      (response) => res.json(response),
+      (error: unknown) => {
+        logger.warn({ err: error }, "relay_http_request_failed");
+        res.json({
+          type: "http_response",
+          id: frame.id,
+          status: 502,
+          headers: {},
+          bodyBase64: null,
+        });
+      },
+    );
+  });
+
+  // The front's native agent MCP endpoint (FROGG_RS_NATIVE_MCP); bound with the MCP route.
+  let frontMcpInfo: express.RequestHandler | null = null;
+  let frontMcpRpc: express.RequestHandler | null = null;
+  app.get(`${FRONT_QUERY_PREFIX}mcp`, (req, res, next) => {
+    if (!isFrontQuery(authConfig, req) || !frontMcpInfo) {
+      res.status(404).end();
+      return;
+    }
+    frontMcpInfo(req, res, next);
+  });
+  app.post(`${FRONT_QUERY_PREFIX}mcp-rpc`, express.json({ limit: "16mb" }), (req, res, next) => {
+    if (!isFrontQuery(authConfig, req) || !frontMcpRpc) {
+      res.status(404).end();
+      return;
+    }
+    frontMcpRpc(req, res, next);
+  });
 
   // Runs one session read in the session of a socket the front dialled, so the
   // front can answer it itself (front-channel.ts, `answerFrontRequest`).
@@ -2317,6 +2388,33 @@ export async function createFroggDaemon(
       void runAgentMcpRequest(req, res);
     };
 
+    // The Rust front's native `/mcp/agents` (FROGG_RS_NATIVE_MCP): what it needs to
+    // authenticate callers, and the tool methods it hands back to Node.
+    frontMcpInfo = (_req, res) => {
+      res.json({ enabled: mcpEnabled, capabilityToken: agentMcpAuthToken });
+    };
+    frontMcpRpc = (req, res) => {
+      const body = req.body as { callerAgentId?: unknown; message?: unknown };
+      const parsed = JSONRPCMessageSchema.safeParse(body?.message);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid JSON-RPC message" });
+        return;
+      }
+      const callerAgentId = typeof body.callerAgentId === "string" ? body.callerAgentId : undefined;
+      const abort = new AbortController();
+      res.on("close", () => abort.abort());
+      void (async () => {
+        const server = await createAgentMcpServer(
+          createAgentToolHostDependencies({ callerAgentId }),
+        );
+        const reply = await dispatchMcpMessage(server, parsed.data, abort.signal);
+        if (!res.headersSent) res.json({ reply });
+      })().catch((err: unknown) => {
+        logger.error({ err }, "Failed to handle front Agent MCP request");
+        if (!res.headersSent) res.status(500).end();
+      });
+    };
+
     app.post(agentMcpRoute, handleAgentMcpRequest);
     app.get(agentMcpRoute, handleAgentMcpRequest);
     app.delete(agentMcpRoute, handleAgentMcpRequest);
@@ -2895,6 +2993,25 @@ export async function createFroggDaemon(
                   });
                 },
               }).catch((err) => logger.error({ err }, "Interrupted-turn resume failed"));
+            // Under FROGG_RS_NATIVE_RELAY the Rust front owns the relay sockets. The relay
+            // runtime keeps config authority here; the front reads what to run from
+            // `/internal/front/relay`.
+            const nativeRelayTransport: typeof startRelayTransport | undefined =
+              process.env.FROGG_RS_NATIVE_RELAY === "1" && authConfig.frontSecret
+                ? (options) => {
+                    const desired = {
+                      endpoint: options.relayEndpoint,
+                      useTls: options.relayUseTls,
+                      serverId: options.serverId,
+                    };
+                    nativeRelay.set(desired);
+                    return {
+                      stop: async () => {
+                        if (nativeRelay.get() === desired) nativeRelay.set(null);
+                      },
+                    };
+                  }
+                : undefined;
             relayRuntime = createRelayRuntime({
               config: {
                 enabled: relayEnabled,
@@ -2910,6 +3027,7 @@ export async function createFroggDaemon(
               },
               serverId,
               daemonKeyPair: daemonKeyPair.keyPair,
+              ...(nativeRelayTransport ? { startTransport: nativeRelayTransport } : {}),
               handleHttpRequest: (frame) => {
                 if (!connectorService) throw new Error("Connector is not ready");
                 return connectorService.handleRelayFrame(frame);

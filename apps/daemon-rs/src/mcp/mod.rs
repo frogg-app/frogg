@@ -1,0 +1,389 @@
+//! The agent MCP endpoint (`/mcp/agents`, bootstrap.ts), behind `FROGG_RS_NATIVE_MCP=1`.
+//!
+//! Served here: the stateless Streamable HTTP transport (method, Accept and content checks,
+//! SSE framing, batches, 202 for notifications), caller authentication (per-agent
+//! `fam1.` tokens, the run capability token, operator devices, the password behind the
+//! failed-attempt throttle) and `ping`. Tool methods run in Node over the session channel
+//! (`/internal/front/mcp-rpc`) until the services behind each tool are native; the caller
+//! identity always comes from the credential, never the URL.
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
+use base64::engine::DecodePaddingMode;
+use base64::{alphabet, Engine};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::auth::{AuthConfig, Role};
+use crate::auth_rate_limit::AuthFailureLimiter;
+use crate::http_proxy::{HttpProxy, FRONT_SECRET_HEADER};
+
+pub fn enabled() -> bool {
+    std::env::var("FROGG_RS_NATIVE_MCP").is_ok_and(|v| v == "1")
+}
+
+/// Tools can wait on agents for a long time; the front never cuts one short first.
+const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+const AGENT_MCP_TOKEN_PREFIX: &str = "fam1";
+/// `defaultRoleForTransport("mcp")`.
+const MCP_MINIMUM_ROLE: Role = Role::Operator;
+
+const B64URL: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    inner.update(message);
+    let mut outer = Sha256::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+/// `deriveAgentMcpToken`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn derive_agent_token(secret: &str, agent_id: &str) -> String {
+    let id = B64URL.encode(agent_id.as_bytes());
+    let mac = B64URL.encode(hmac_sha256(secret.as_bytes(), agent_id.as_bytes()));
+    format!("{AGENT_MCP_TOKEN_PREFIX}.{id}.{mac}")
+}
+
+/// `verifyAgentMcpToken`: the agent id when the token is that agent's.
+pub fn verify_agent_token(secret: &str, token: &str) -> Option<String> {
+    let parts: Vec<&str> = token.split('.').collect();
+    let [prefix, id, mac] = parts.as_slice() else {
+        return None;
+    };
+    if *prefix != AGENT_MCP_TOKEN_PREFIX || id.is_empty() || mac.is_empty() {
+        return None;
+    }
+    let agent_id = String::from_utf8_lossy(&B64URL.decode(id).ok()?).into_owned();
+    let expected = B64URL.encode(hmac_sha256(secret.as_bytes(), agent_id.as_bytes()));
+    (expected.len() == mac.len() && bool::from(expected.as_bytes().ct_eq(mac.as_bytes())))
+        .then_some(agent_id)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum McpAuth {
+    Ok(Option<String>),
+    Denied(StatusCode),
+}
+
+/// `authorizeAgentMcpRequest`.
+pub fn authorize(
+    auth: &AuthConfig,
+    limiter: &AuthFailureLimiter,
+    client_key: &str,
+    capability_token: Option<&str>,
+    authorization: Option<&str>,
+) -> McpAuth {
+    let Some(token) = crate::auth::extract_http_bearer_token(authorization) else {
+        return McpAuth::Denied(StatusCode::UNAUTHORIZED);
+    };
+    if let Some(capability) = capability_token.filter(|c| !c.is_empty()) {
+        if let Some(agent) = verify_agent_token(capability, &token) {
+            return McpAuth::Ok(Some(agent));
+        }
+        if capability.len() == token.len()
+            && bool::from(capability.as_bytes().ct_eq(token.as_bytes()))
+        {
+            return McpAuth::Ok(None);
+        }
+    }
+    if let Some(role) = auth.device_role(&token) {
+        return if role >= MCP_MINIMUM_ROLE {
+            McpAuth::Ok(None)
+        } else {
+            McpAuth::Denied(StatusCode::FORBIDDEN)
+        };
+    }
+    if limiter.is_blocked(client_key) {
+        return McpAuth::Denied(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if auth.password_matches(&token) {
+        limiter.record_success(client_key);
+        return McpAuth::Ok(None);
+    }
+    limiter.record_failure(client_key);
+    McpAuth::Denied(StatusCode::UNAUTHORIZED)
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+fn rpc_error(status: StatusCode, code: i64, message: &str) -> Response {
+    json_response(
+        status,
+        json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message }, "id": null }),
+    )
+}
+
+pub struct McpCtx<'a> {
+    pub auth: &'a AuthConfig,
+    pub limiter: &'a AuthFailureLimiter,
+    pub client_ip: &'a str,
+    pub upstream: Option<String>,
+    pub secret: Option<&'a str>,
+    pub proxy: &'a HttpProxy,
+}
+
+/// Handles one `/mcp/agents` request. None: a credential this front cannot verify (a
+/// password Node holds only in memory, say); the caller forwards the request and Node
+/// decides, as the WebSocket path does.
+pub async fn handle(
+    ctx: McpCtx<'_>,
+    method: &Method,
+    headers: &HeaderMap,
+    body: &bytes_body::Bytes,
+) -> Option<Response> {
+    let response = handle_inner(ctx, method, headers, body).await;
+    match &response {
+        Some(r) => tracing::debug!(status = %r.status(), "agent MCP served natively"),
+        None => tracing::debug!("agent MCP credential left to Node"),
+    }
+    response
+}
+
+async fn handle_inner(
+    ctx: McpCtx<'_>,
+    method: &Method,
+    headers: &HeaderMap,
+    body: &bytes_body::Bytes,
+) -> Option<Response> {
+    let (Some(upstream), Some(secret)) = (ctx.upstream.as_deref(), ctx.secret) else {
+        return Some(rpc_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            -32603,
+            "Internal MCP server error",
+        ));
+    };
+    let header_pair = (FRONT_SECRET_HEADER, secret);
+    let Some(info) = ctx
+        .proxy
+        .get_json(upstream, "/internal/front/mcp", header_pair)
+        .await
+    else {
+        return Some(rpc_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            -32603,
+            "Internal MCP server error",
+        ));
+    };
+    if info.get("enabled") == Some(&Value::Bool(false)) {
+        return Some(json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "error": "Agent MCP endpoint disabled" }),
+        ));
+    }
+    let capability = info.get("capabilityToken").and_then(Value::as_str);
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let caller = match authorize(
+        ctx.auth,
+        ctx.limiter,
+        ctx.client_ip,
+        capability,
+        authorization,
+    ) {
+        McpAuth::Ok(caller) => caller,
+        McpAuth::Denied(StatusCode::UNAUTHORIZED) => return None,
+        McpAuth::Denied(status) => {
+            let error = if status == StatusCode::TOO_MANY_REQUESTS {
+                "Too many failed attempts"
+            } else {
+                "Unauthorized"
+            };
+            return Some(json_response(status, json!({ "error": error })));
+        }
+    };
+    if method != Method::POST {
+        return Some(rpc_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            -32000,
+            "Method not allowed",
+        ));
+    }
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !accept.contains("application/json") || !accept.contains("text/event-stream") {
+        return Some(rpc_error(
+            StatusCode::NOT_ACCEPTABLE,
+            -32000,
+            "Not Acceptable: Client must accept both application/json and text/event-stream",
+        ));
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !content_type.contains("application/json") {
+        return Some(rpc_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            -32000,
+            "Unsupported Media Type: Content-Type must be application/json",
+        ));
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return Some(rpc_error(
+            StatusCode::BAD_REQUEST,
+            -32700,
+            "Parse error: Invalid JSON",
+        ));
+    };
+    let messages = match parsed {
+        Value::Array(items) => items,
+        single => vec![single],
+    };
+    if messages.iter().any(|m| !is_jsonrpc_message(m)) {
+        return Some(rpc_error(
+            StatusCode::BAD_REQUEST,
+            -32700,
+            "Parse error: Invalid JSON-RPC message",
+        ));
+    }
+    let has_requests = messages.iter().any(is_request);
+    let mut replies = Vec::new();
+    for message in messages {
+        let reply = dispatch(&ctx, upstream, secret, caller.as_deref(), message).await;
+        if let Some(reply) = reply {
+            replies.push(reply);
+        }
+    }
+    if !has_requests {
+        return Some(StatusCode::ACCEPTED.into_response());
+    }
+    let mut sse = String::new();
+    for reply in replies {
+        sse.push_str("event: message\ndata: ");
+        sse.push_str(&reply.to_string());
+        sse.push_str("\n\n");
+    }
+    Some(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::CONNECTION, "keep-alive")
+            .body(Body::from(sse))
+            .unwrap(),
+    )
+}
+
+fn is_jsonrpc_message(m: &Value) -> bool {
+    m.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+        && (m.get("method").is_some_and(Value::is_string)
+            || m.get("result").is_some()
+            || m.get("error").is_some())
+}
+
+fn is_request(m: &Value) -> bool {
+    m.get("method").is_some_and(Value::is_string)
+        && m.get("id")
+            .is_some_and(|id| id.is_string() || id.is_number())
+}
+
+/// Answers one message: `ping` here, everything else in Node's tool host.
+async fn dispatch(
+    ctx: &McpCtx<'_>,
+    upstream: &str,
+    secret: &str,
+    caller: Option<&str>,
+    message: Value,
+) -> Option<Value> {
+    let request = is_request(&message);
+    if request && message.get("method").and_then(Value::as_str) == Some("ping") {
+        return Some(json!({ "jsonrpc": "2.0", "id": message["id"], "result": {} }));
+    }
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let body = json!({ "callerAgentId": caller, "message": message });
+    let reply = ctx
+        .proxy
+        .post_json_timeout(
+            upstream,
+            "/internal/front/mcp-rpc",
+            (FRONT_SECRET_HEADER, secret),
+            &body,
+            TOOL_CALL_TIMEOUT,
+        )
+        .await;
+    match reply {
+        Some((200, body)) => body.get("reply").filter(|r| !r.is_null()).cloned(),
+        _ if request => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32603, "message": "Internal MCP server error" },
+        })),
+        _ => None,
+    }
+}
+
+/// Re-exported so `main.rs` does not need its own bytes import.
+pub mod bytes_body {
+    pub use axum::body::Bytes;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_tokens_match_node() {
+        // node -e 'const c=require("crypto");const id="agent-1";console.log(`fam1.${Buffer.from(id).toString("base64url")}.${c.createHmac("sha256","secret").update(id).digest("base64url")}`)'
+        assert_eq!(
+            derive_agent_token("secret", "agent-1"),
+            "fam1.YWdlbnQtMQ.fRhojHI5FdO_zLoS7o5hkWzYNJPUAQ7o3n9g69jYeBQ"
+        );
+        let token = derive_agent_token("cap", "a/b");
+        assert_eq!(verify_agent_token("cap", &token).as_deref(), Some("a/b"));
+        assert_eq!(verify_agent_token("other", &token), None);
+        assert_eq!(verify_agent_token("cap", &format!("{token}.x")), None);
+    }
+
+    #[test]
+    fn authorizes_like_node() {
+        let auth = AuthConfig::default();
+        let limiter = AuthFailureLimiter::default();
+        let t = derive_agent_token("cap", "agent-9");
+        let ok = |h: &str| authorize(&auth, &limiter, "1.2.3.4", Some("cap"), Some(h));
+        assert_eq!(
+            ok(&format!("Bearer {t}")),
+            McpAuth::Ok(Some("agent-9".into()))
+        );
+        assert_eq!(ok("Bearer cap"), McpAuth::Ok(None));
+        assert_eq!(
+            authorize(&auth, &limiter, "k", Some("cap"), None),
+            McpAuth::Denied(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            ok("Bearer wrong"),
+            McpAuth::Denied(StatusCode::UNAUTHORIZED)
+        );
+    }
+}

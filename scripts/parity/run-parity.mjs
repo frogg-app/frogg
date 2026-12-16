@@ -88,7 +88,7 @@ export const CONFORMANCE_SUITES = [
 ];
 
 /** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */
-export const NATIVE_FLAGS = ["terminals", "workspaces", "agents"];
+export const NATIVE_FLAGS = ["terminals", "workspaces", "agents", "relay", "mcp"];
 
 /**
  * Extra wire suites for a native flag. Every mode in the run gets them so `node` stays the
@@ -104,6 +104,16 @@ export const FLAG_SUITES = {
     "src/server/daemon-e2e/orchestration.e2e.test.ts",
     "src/server/daemon-e2e/permissions-claude.e2e.test.ts",
     "src/server/daemon-e2e/permissions-codex.e2e.test.ts",
+  ],
+  // An in-process fake relay (never a hosted one). Crypto byte parity is checked separately by
+  // packages/relay/src/rust-e2ee-vectors.test.ts and the daemon-rs relay unit tests.
+  relay: ["src/server/daemon-e2e/relay-local.e2e.test.ts"],
+  // agent-mcp and mcp-parity drive Node's endpoint in-process (the Node reference for tool
+  // behaviour); agent-mcp-endpoint goes over the wire through the front.
+  mcp: [
+    "src/server/daemon-e2e/agent-mcp-endpoint.e2e.test.ts",
+    "src/server/agent/agent-mcp.e2e.test.ts",
+    "src/server/agent/mcp-parity.e2e.test.ts",
   ],
   workspaces: [
     "src/server/daemon-e2e/git-operations.e2e.test.ts",
