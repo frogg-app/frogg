@@ -25,6 +25,7 @@ pub mod placement;
 pub mod projects;
 pub mod provision;
 pub mod reconcile;
+pub mod recovery;
 pub mod registry;
 pub mod runtime_env;
 pub mod setup;
@@ -176,6 +177,7 @@ pub fn claims(message: &Value) -> bool {
         || forge::claims(message)
         || metadata::claims(message)
         || create::claims(message)
+        || recovery::claims(message)
         || crate::scripts::rpc::claims(message)
         || archive::claims(message)
         || archive_view::claims(message)
@@ -215,6 +217,14 @@ pub async fn handle(message: &Value, (diffs, push, generator, conn): HandleCtx) 
             Err(reply) => return Some(reply),
         };
         return Box::pin(handle(&filled, (diffs, push, None, conn))).await;
+    }
+    if recovery::claims(message) {
+        let conn = create::Conn {
+            push: Some(push),
+            id: conn.unwrap_or_default(),
+            hub: generator,
+        };
+        return recovery::handle(message, conn).await;
     }
     if create::claims(message) {
         let conn = create::Conn {

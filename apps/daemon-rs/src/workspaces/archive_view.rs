@@ -3,10 +3,7 @@
 //! the inspect half of `session/workspace-recovery/workspace-recovery-service.ts`
 //! (`workspace.recovery.inspect`).
 //!
-//! Restore (`workspace.recovery.restore`) stays in Node: recreating a shelved
-//! worktree is worktree create, and a restore starts frogg.json setup, both of which
-//! move with the worktree/scripts slice. Its record writes reach the registry
-//! through Node's outbox like every other Node mutation.
+//! Restore (`workspace.recovery.restore`) lives in `recovery.rs`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -370,9 +367,13 @@ fn unavailable(id: &str, reason: &str, message: &str) -> Value {
 }
 
 /// `WorkspaceRecoveryService.inspect`.
-fn inspect(deps: &Deps, id: &str) -> Value {
-    let Some(w) = deps
-        .registry
+pub(crate) fn inspect(deps: &Deps, id: &str) -> Value {
+    inspect_in(&deps.registry, id)
+}
+
+/// `inspect` against a registry; also the restore's precondition check.
+pub fn inspect_in(registry: &super::registry::Registry, id: &str) -> Value {
+    let Some(w) = registry
         .workspaces()
         .into_iter()
         .find(|w| w.workspace_id == id)
@@ -390,8 +391,7 @@ fn inspect(deps: &Deps, id: &str) -> Value {
             "This workspace is not archived, but it is unavailable from the host.",
         );
     }
-    let Some(project) = deps
-        .registry
+    let Some(project) = registry
         .projects()
         .into_iter()
         .find(|p| p.project_id == w.project_id)

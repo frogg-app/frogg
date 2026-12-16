@@ -348,6 +348,42 @@ pub fn read_bundle(home: &Path, workspace_id: &str) -> Option<Value> {
 }
 
 /// `ownedUploadDirs`: upload folders under `<home>/uploads` the archive holds.
+/// `restoreArchiveAttachments`: puts archived attachments back where they were;
+/// existing files are left alone. Returns how many it wrote.
+pub fn restore_attachments(home: &Path, workspace_id: &str) -> usize {
+    let Some(files) = std::fs::read(bundle_dir(home, workspace_id).join(ARCHIVE_BUNDLE_FILE))
+        .ok()
+        .and_then(|bytes| unzip(&bytes).ok())
+    else {
+        return 0;
+    };
+    let manifest: Vec<Value> = files
+        .iter()
+        .find(|(n, _)| n == "attachments.json")
+        .and_then(|(_, b)| serde_json::from_slice(b).ok())
+        .unwrap_or_default();
+    let mut restored = 0;
+    for a in manifest {
+        let (Some(entry), Some(path)) = (a["entry"].as_str(), a["path"].as_str()) else {
+            continue;
+        };
+        let path = Path::new(path);
+        if path.exists() {
+            continue;
+        }
+        let Some((_, data)) = files.iter().find(|(n, _)| n == entry) else {
+            continue;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(path, data).is_ok() {
+            restored += 1;
+        }
+    }
+    restored
+}
+
 pub fn owned_upload_dirs(home: &Path, attachments: &[Value]) -> Vec<PathBuf> {
     let root = home.join("uploads");
     let mut dirs: Vec<PathBuf> = Vec::new();

@@ -4287,6 +4287,15 @@ export class Session {
               : {}),
           })) ?? { workspace: null, subscribed: false }
         );
+      case "recovered":
+        // The front recreated and unarchived the workspace (workspace.recovery.restore);
+        // `agents: false` means the native agent manager already restored the sessions.
+        await this.finishWorkspaceRecovery(
+          workspaceId,
+          typeof body.archivedAt === "string" ? body.archivedAt : null,
+          body.agents !== false,
+        );
+        return { ok: true };
       case "emit-workspaces": {
         const ids = strings(body.workspaceIds);
         for (const id of ids) {
@@ -6084,6 +6093,23 @@ export class Session {
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
     const archivedAt = (await this.workspaceRegistry.get(workspaceId))?.archivedAt ?? null;
     await this.workspaceRecovery.restore(workspaceId);
+    await this.finishWorkspaceRecovery(workspaceId, archivedAt);
+  }
+
+  /** The agent half of a restore: brings back archived sessions and publishes the workspace. */
+  private async finishWorkspaceRecovery(
+    workspaceId: string,
+    archivedAt: string | null,
+    restoreAgents = true,
+  ): Promise<void> {
+    if (restoreAgents) await this.restoreArchivedSessions(workspaceId, archivedAt);
+    await this.publishRecoveredWorkspace(workspaceId);
+  }
+
+  private async restoreArchivedSessions(
+    workspaceId: string,
+    archivedAt: string | null,
+  ): Promise<void> {
     await restoreSessionsFromArchive(
       {
         froggHome: this.froggHome,
@@ -6109,6 +6135,9 @@ export class Session {
       this.sessionLogger.warn({ err: error, workspaceId }, "Failed to unarchive restored sessions");
       return [];
     });
+  }
+
+  private async publishRecoveredWorkspace(workspaceId: string): Promise<void> {
     const workspace = await this.workspaceRegistry.get(workspaceId);
     if (!workspace) {
       throw new Error(`Recovered workspace record not found: ${workspaceId}`);

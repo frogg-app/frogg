@@ -238,16 +238,20 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   - Branch auto-naming and first-agent titles (`workspaces/auto_name.rs`) go through the
     native agent manager's structured generation when `FROGG_RS_NATIVE_AGENTS` is on. Without
     it the front hands the naming to Node's `WorkspaceAutoName` in the describe call.
+  - `workspace.recovery.restore` (`workspaces/recovery.rs`): recreates a shelved worktree on
+    its branch at its old slug, applies the archive snapshot, unarchives the record and
+    project, and runs frogg.json setup natively. Archived sessions come back through the
+    native agent manager when `FROGG_RS_NATIVE_AGENTS` is on, otherwise through Node's
+    `recovered` runtime op, which also publishes the recovered workspace (Node builds the
+    descriptors). The restore keeps the recorded change-request URL, like `open_project`.
     Still in Node (their registry writes go through the front):
   - Change-request checkout for non-GitHub forges (GitLab/Gitea checkout targets are not
-    ported); those create requests are not claimed. Setup snapshots of Node's own runs
-    (workspace recovery) stay with Node, so the status request is only claimed for runs the
-    front owns.
+    ported); those create requests are not claimed. Setup snapshots of Node's own runs stay
+    with Node, so the status request is only claimed for runs the front owns.
   - The `worktree.terminals` bootstrap and setup timeline items of Node agents
     (`runAsyncWorktreeBootstrap`, phase 4); native agents use the workspace setup path, as
     Node's front provisioning did.
-  - `workspace.recovery.restore`: recreating a shelved worktree is worktree create, and
-    restore starts frogg.json setup. `project.list` with `sync` (per-session directory sync
+  - `project.list` with `sync` (per-session directory sync
     state that sequences `project.update`). The archive policy timers (auto-shelve, the
     one-time ghost migration). Differences: unarchiving an auto-archived workspace through
     `open_project` keeps its recorded change-request URL (Node re-reads the PR's merge state).

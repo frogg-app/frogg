@@ -2,9 +2,12 @@
 //! native agent manager: Node's `archiveWorkspaceContents`, the archive bundle's
 //! records and timelines, the purge after archiving, and archive delete's record removal.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use super::Hub;
+use super::{Agent, Hub};
+
+/// Sessions archived within this window of their workspace count as archived with it.
+const ARCHIVED_WITH_WORKSPACE_MS: i64 = 60_000;
 
 impl Hub {
     fn workspace_agent_ids(&self, workspace_id: &str) -> Vec<String> {
@@ -60,6 +63,61 @@ impl Hub {
             out.push(json!({ "record": Value::Object(record), "timeline": rows }));
         }
         out
+    }
+
+    /// Workspace restore's agent side: `restoreSessionsFromArchive` (puts back the
+    /// bundle's records that no longer exist, still archived) then
+    /// `unarchiveSessionsArchivedWithWorkspace`. Returns the unarchived agent ids.
+    pub fn restore_workspace_agents(
+        &self,
+        workspace_id: &str,
+        workspace_archived_at: Option<&str>,
+        bundle_records: Vec<Map<String, Value>>,
+    ) -> Vec<String> {
+        {
+            let mut state = self.state.lock().unwrap();
+            for record in bundle_records {
+                let Some(id) = record.get("id").and_then(Value::as_str).map(str::to_owned) else {
+                    continue;
+                };
+                if state.agents.contains_key(&id) {
+                    continue;
+                }
+                let agent = Agent::restored(record, true);
+                self.persist(&agent);
+                state.agents.insert(id.clone(), agent);
+                self.publish(&mut state, &id);
+            }
+        }
+        let Some(cutoff) = workspace_archived_at
+            .and_then(crate::workspaces::archive_bundle::parse_iso_ms)
+            .map(|ms| ms - ARCHIVED_WITH_WORKSPACE_MS)
+        else {
+            return Vec::new();
+        };
+        let ids: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            state
+                .agents
+                .iter()
+                .filter(|(_, a)| a.str("workspaceId") == Some(workspace_id))
+                .filter(|(_, a)| {
+                    a.str("archivedAt")
+                        .and_then(crate::workspaces::archive_bundle::parse_iso_ms)
+                        .is_some_and(|at| at >= cutoff)
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        ids.into_iter()
+            .filter(|id| {
+                self.mutate(id, |agent| {
+                    agent.record.insert("archivedAt".into(), Value::Null);
+                    Ok(())
+                })
+                .is_ok()
+            })
+            .collect()
     }
 
     /// Deletes a session whose archive zip was written and read back.
