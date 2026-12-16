@@ -4,15 +4,18 @@
 //!
 //! Native: `forge.search.request`, `pull_request_timeline_request`,
 //! `checkout.forge.get_check_details.request` (+ legacy github alias) and
-//! `checkout_pr_create_request` with a title and body.
+//! `checkout_pr_create_request` with a title and body, and the current-MR
+//! path: `checkout_pr_status_request`, `checkout_pr_merge_request` and
+//! `checkout.forge.set_auto_merge.request` (+ legacy github alias). Those port
+//! Node's snapshot path (`loadForgeSnapshot` without an auth probe, since GitLab's
+//! `authProbeCanThrow` is false; lookup target from `pr::facts`;
+//! `getCurrentPullRequestStatus` → `buildCheckoutPrStatusPayloadFromSnapshot`)
+//! and its merge guards, without caches: every request asks `glab` afresh.
 //!
 //! Still served by Node, on purpose:
-//! - `checkout_pr_status_request`, `checkout_pr_merge_request`,
-//!   `checkout.forge.set_auto_merge.request`: their payloads and merge guards come
-//!   from Node's workspace git snapshot (`buildCheckoutPrStatusPayloadFromSnapshot`,
-//!   `forge.pullRequest` facts), which this side does not reproduce for GitLab.
 //! - `github_search_request`: always asks Node's GitHub service, whatever the forge.
 
+use super::pr;
 use super::resolve::Resolved;
 use super::{is_repo_segment, normalize_search_kinds, parse_optional_time, remote_host_and_path};
 use crate::workspaces::git::{self, checkout_error, Ctx};
@@ -50,6 +53,12 @@ pub fn supports(message: &Value) -> bool {
         ) => true,
         // Shape check already demands a non-empty title and body.
         Some("checkout_pr_create_request") => true,
+        Some(
+            "checkout_pr_status_request"
+            | "checkout_pr_merge_request"
+            | "checkout.forge.set_auto_merge.request"
+            | "checkout.github.set_auto_merge.request",
+        ) => true,
         _ => false,
     }
 }
@@ -823,6 +832,512 @@ async fn create_mr(
     Ok((url, number))
 }
 
+// ---------------------------------------------------------------------------
+// Current MR status, merge and auto-merge (`getCurrentPullRequestStatus`,
+// `mergePullRequest`, `enable/disablePullRequestAutoMerge`)
+
+const MR_LIST_PREFIX: [&str; 4] = ["mr", "list", "--all", "--source-branch"];
+const MR_LIST_SUFFIX: [&str; 8] = [
+    "--order",
+    "updated_at",
+    "--sort",
+    "desc",
+    "--per-page",
+    "100",
+    "-F",
+    "json",
+];
+
+fn validate_object(v: &Value) -> Result<(), String> {
+    if v.is_object() {
+        Ok(())
+    } else {
+        Err("expected object".into())
+    }
+}
+
+/// `/no (open )?merge requests?/i`
+fn is_no_merge_request_text(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    t.contains("no merge request") || t.contains("no open merge request")
+}
+
+fn is_no_mr_error(e: &GlabError) -> bool {
+    matches!(e, GlabError::Command { stderr, .. } if is_no_merge_request_text(stderr))
+}
+
+/// `resolveCurrentMergeRequest`.
+async fn resolve_current_mr(
+    glab: &str,
+    cwd: &str,
+    head_ref: &str,
+    head_sha: Option<&str>,
+) -> Result<Option<Value>, GlabError> {
+    let mut args = strs(&MR_LIST_PREFIX);
+    args.push(head_ref.to_string());
+    args.extend(strs(&MR_LIST_SUFFIX));
+    let list = run_json(glab, cwd, &args, validate_mr_list).await?;
+    let candidates: Vec<&Value> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|mr| s(mr, "source_branch") == Some(head_ref))
+        .collect();
+    let open = |mr: &&&Value| map_mr_state(s(mr, "state").unwrap_or_default()) == "open";
+    let found = candidates.iter().find(open).or_else(|| {
+        candidates
+            .iter()
+            .find(|mr| !open(mr) && head_sha.is_some() && s(mr, "sha") == head_sha)
+    });
+    match found {
+        Some(mr) => Ok(Some(view_mr_ref(glab, cwd, &mr["iid"].to_string()).await?)),
+        None => Ok(None),
+    }
+}
+
+async fn view_mr_ref(glab: &str, cwd: &str, iid: &str) -> Result<Value, GlabError> {
+    run_json(
+        glab,
+        cwd,
+        &strs(&["mr", "view", iid, "-F", "json"]),
+        validate_mr,
+    )
+    .await
+}
+
+/// `fetchApprovals`: best effort, any failure is None.
+async fn fetch_approvals(glab: &str, cwd: &str, mr: &Value) -> Option<Value> {
+    let project = extract_project_path(full_ref(mr))?;
+    let encoded = super::jenkins::encode_uri_component(&project);
+    let args = strs(&[
+        "api",
+        &format!("projects/{encoded}/merge_requests/{}/approvals", mr["iid"]),
+    ]);
+    run_json(glab, cwd, &args, validate_object).await.ok()
+}
+
+/// `toPullRequestCheck`.
+fn to_pr_check(job: &Value) -> Value {
+    let raw = s(job, "status").unwrap_or_default().to_lowercase();
+    let allow = job
+        .get("allow_failure")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let status = if raw == "failed" && allow {
+        "success"
+    } else if raw == "manual" && allow {
+        "skipped"
+    } else {
+        match normalize_job_status(&raw) {
+            "success" => "success",
+            "failed" => "failure",
+            "canceled" => "cancelled",
+            "skipped" => "skipped",
+            _ => "pending",
+        }
+    };
+    let mut c = Map::new();
+    c.insert("name".into(), job["name"].clone());
+    c.insert("status".into(), json!(status));
+    if raw == "manual" {
+        c.insert(
+            "traits".into(),
+            if allow {
+                json!(["manual"])
+            } else {
+                json!(["manual", "action_required"])
+            },
+        );
+    } else if raw == "failed" && allow {
+        c.insert("traits".into(), json!(["warning"]));
+    }
+    c.insert(
+        "url".into(),
+        job.get("web_url").cloned().unwrap_or(Value::Null),
+    );
+    c.insert("workflow".into(), job["stage"].clone());
+    c.insert("checkRunId".into(), job["id"].clone());
+    Value::Object(c)
+}
+
+/// `fetchPipelineChecks`: (checks, pipelineStatus). Command failures degrade to
+/// no checks; auth and missing-CLI failures propagate.
+async fn fetch_pipeline_checks(
+    glab: &str,
+    cwd: &str,
+    mr: &Value,
+) -> Result<(Vec<Value>, Option<String>), GlabError> {
+    if !mr
+        .pointer("/head_pipeline/id")
+        .is_some_and(Value::is_number)
+    {
+        return Ok((vec![], None));
+    }
+    let args = strs(&[
+        "ci",
+        "get",
+        "--merge-request",
+        &mr["iid"].to_string(),
+        "--with-job-details",
+        "-F",
+        "json",
+    ]);
+    match run_json(glab, cwd, &args, validate_pipeline).await {
+        Ok(p) => {
+            let mut jobs: Vec<&Value> = p
+                .get("jobs")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().collect())
+                .unwrap_or_default();
+            jobs.sort_by(|a, b| {
+                a["id"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .total_cmp(&b["id"].as_f64().unwrap_or(0.0))
+            });
+            let checks = jobs.into_iter().map(to_pr_check).collect();
+            Ok((checks, s(&p, "status").map(str::to_string)))
+        }
+        Err(GlabError::Command { stderr, .. }) => {
+            tracing::warn!(
+                "Failed to load GitLab pipeline jobs for MR !{}: {}",
+                mr["iid"],
+                stderr.trim()
+            );
+            Ok((vec![], None))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `mapPipelineChecksStatus`.
+fn checks_status(status: Option<&str>) -> &'static str {
+    match status {
+        Some("success" | "passed") => "success",
+        Some("failed") => "failure",
+        Some("canceled" | "cancelled") => "none",
+        Some("manual") => "pending",
+        Some(s) if ACTIVE_PIPELINE_STATUSES.contains(&s) => "pending",
+        _ => "none",
+    }
+}
+
+/// `isGitLabMergeReady`.
+fn merge_ready(detailed: &Value, legacy: &Value, has_conflicts: bool) -> bool {
+    if !detailed.is_null() {
+        return detailed == "mergeable";
+    }
+    legacy == "can_be_merged" && !has_conflicts
+}
+
+fn non_null_or(v: Option<&Value>, fallback: Value) -> Value {
+    v.filter(|x| !x.is_null()).cloned().unwrap_or(fallback)
+}
+
+/// `countApprovalsGiven`.
+fn approvals_given(a: &Value) -> Option<Value> {
+    if let Some(list) = a.get("approved_by").and_then(Value::as_array) {
+        return Some(json!(list.len()));
+    }
+    let req = a.get("approvals_required").filter(|v| !v.is_null())?;
+    let left = a.get("approvals_left").filter(|v| !v.is_null())?;
+    Some(match (req.as_i64(), left.as_i64()) {
+        (Some(r), Some(l)) => json!((r - l).max(0)),
+        _ => json!((req.as_f64()? - left.as_f64()?).max(0.0)),
+    })
+}
+
+/// `toGitLabStatusFacts` tagged with `forge: "gitlab"`.
+fn status_facts(mr: &Value, approvals: Option<&Value>) -> Value {
+    let hp = mr.get("head_pipeline").filter(|v| v.is_object());
+    let hp_field = |k: &str| non_null_or(hp.and_then(|p| p.get(k)), Value::Null);
+    let b = |k: &str, d: bool| mr.get(k).and_then(Value::as_bool).unwrap_or(d);
+    json!({
+        "forge": "gitlab",
+        "detailedMergeStatus": non_null_or(mr.get("detailed_merge_status"), Value::Null),
+        "mergeStatus": non_null_or(mr.get("merge_status"), Value::Null),
+        "hasConflicts": b("has_conflicts", false),
+        "blockingDiscussionsResolved": b("blocking_discussions_resolved", true),
+        "approvalsRequired": non_null_or(
+            approvals.and_then(|a| a.get("approvals_required")).filter(|v| !v.is_null()).or(mr.get("approvals_required")),
+            json!(0),
+        ),
+        "approvalsGiven": approvals
+            .and_then(approvals_given)
+            .unwrap_or_else(|| non_null_or(mr.get("approvals_given"), json!(0))),
+        "pipelineStatus": hp_field("status"),
+        "pipelineId": hp_field("id"),
+        "pipelineUrl": hp_field("web_url"),
+        "mergeWhenPipelineSucceeds": b("merge_when_pipeline_succeeds", false),
+    })
+}
+
+/// `toCurrentPullRequestStatus`.
+fn to_current_status(
+    mr: &Value,
+    approvals: Option<&Value>,
+    checks: Vec<Value>,
+    pipeline_status: Option<&str>,
+) -> Map<String, Value> {
+    let full = full_ref(mr);
+    let project = extract_project_path(full);
+    let segs: Vec<&str> = project
+        .as_deref()
+        .map(|p| p.split('/').filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default();
+    let state = s(mr, "state").unwrap_or_default();
+    let has_conflicts = mr.get("has_conflicts").and_then(Value::as_bool);
+    let null = Value::Null;
+    let mergeable = if has_conflicts == Some(true) {
+        "CONFLICTING"
+    } else if merge_ready(
+        mr.get("detailed_merge_status").unwrap_or(&null),
+        mr.get("merge_status").unwrap_or(&null),
+        has_conflicts.unwrap_or(false),
+    ) {
+        "MERGEABLE"
+    } else {
+        "UNKNOWN"
+    };
+    let draft = mr
+        .get("draft")
+        .and_then(Value::as_bool)
+        .or_else(|| mr.get("work_in_progress").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let pipeline = pipeline_status.or_else(|| {
+        mr.get("head_pipeline")
+            .and_then(|p| p.get("status"))
+            .and_then(Value::as_str)
+    });
+    let mut m = Map::new();
+    m.insert("number".into(), mr["iid"].clone());
+    if let (Some(first), Some(last)) = (segs.first(), segs.last()) {
+        m.insert("repoOwner".into(), json!(first));
+        m.insert("repoName".into(), json!(last));
+    }
+    if let Some(p) = &project {
+        m.insert("projectPath".into(), json!(p));
+    }
+    m.insert("url".into(), mr["web_url"].clone());
+    m.insert("title".into(), mr["title"].clone());
+    m.insert("state".into(), json!(map_mr_state(state)));
+    m.insert("baseRefName".into(), mr["target_branch"].clone());
+    m.insert("headRefName".into(), mr["source_branch"].clone());
+    m.insert(
+        "isMerged".into(),
+        json!(state == "merged" || mr.get("merged_at").is_some_and(|v| !v.is_null())),
+    );
+    m.insert("isDraft".into(), json!(draft));
+    m.insert("mergeable".into(), json!(mergeable));
+    m.insert("checks".into(), Value::Array(checks));
+    m.insert("checksStatus".into(), json!(checks_status(pipeline)));
+    m.insert("reviewDecision".into(), Value::Null);
+    m.insert("forgeSpecific".into(), status_facts(mr, approvals));
+    m
+}
+
+/// `getCurrentPullRequestStatus` for GitLab.
+async fn current_status(
+    glab: &str,
+    cwd: &str,
+    t: &pr::Target,
+) -> Result<Option<Map<String, Value>>, GlabError> {
+    let result = async {
+        let Some(mr) = resolve_current_mr(glab, cwd, &t.head_ref, t.head_sha.as_deref()).await?
+        else {
+            return Ok(None);
+        };
+        let (approvals, pipeline) = tokio::join!(
+            fetch_approvals(glab, cwd, &mr),
+            fetch_pipeline_checks(glab, cwd, &mr)
+        );
+        let (checks, pipeline_status) = pipeline?;
+        Ok(Some(to_current_status(
+            &mr,
+            approvals.as_ref(),
+            checks,
+            pipeline_status.as_deref(),
+        )))
+    }
+    .await;
+    match result {
+        Err(e) if is_no_mr_error(&e) => Ok(None),
+        other => other,
+    }
+}
+
+/// Port of `loadForgeSnapshot` for a GitLab remote (no auth probe: GitLab's
+/// `authProbeCanThrow` is false, so auth state comes from the lookup itself).
+async fn forge_state(glab: &str, cwd: &str, ctx: &Ctx) -> pr::ForgeState {
+    let state = |auth_state, pull_request, error| pr::ForgeState {
+        auth_state,
+        pull_request,
+        error,
+    };
+    let f = pr::facts(cwd, ctx).await;
+    let Some(target) = f.target else {
+        return state(
+            if f.branch.is_none() && f.frogg_owned {
+                "authenticated"
+            } else {
+                "no_remote"
+            },
+            None,
+            None,
+        );
+    };
+    match current_status(glab, cwd, &target).await {
+        Ok(status) => state("authenticated", status, None),
+        Err(GlabError::Missing) => state("cli_missing", None, None),
+        Err(GlabError::Auth { .. }) => state("unauthenticated", None, None),
+        Err(e) => state("authenticated", None, Some(e.to_string())),
+    }
+}
+
+/// `normalizeCheckoutPrStatusPayload` for forge "gitlab" (no `github` mirror).
+fn wire_status(st: &Map<String, Value>) -> Value {
+    let mut p = Map::new();
+    p.insert("forge".into(), json!("gitlab"));
+    for key in [
+        "number",
+        "url",
+        "title",
+        "state",
+        "repoOwner",
+        "repoName",
+        "baseRefName",
+        "headRefName",
+        "isMerged",
+        "isDraft",
+        "mergeable",
+        "checks",
+        "checksStatus",
+        "reviewDecision",
+    ] {
+        if let Some(v) = st.get(key) {
+            p.insert(key.into(), v.clone());
+        }
+    }
+    if let Some(path) = st.get("projectPath") {
+        p.insert("projectPath".into(), path.clone());
+    } else if let (Some(o), Some(n)) = (
+        st.get("repoOwner").and_then(Value::as_str),
+        st.get("repoName").and_then(Value::as_str),
+    ) {
+        p.insert("projectPath".into(), json!(format!("{o}/{n}")));
+    }
+    if let Some(fs) = st.get("forgeSpecific") {
+        p.insert("forgeSpecific".into(), fs.clone());
+    }
+    Value::Object(p)
+}
+
+async fn pr_status(glab: &str, cwd: &str, reply_cwd: &str, request_id: &str, ctx: &Ctx) -> Outcome {
+    let st = forge_state(glab, cwd, ctx).await;
+    Outcome::reply(
+        "checkout_pr_status_response",
+        json!({
+            "cwd": reply_cwd,
+            "status": st.pull_request.as_ref().map(wire_status),
+            "githubFeaturesEnabled": st.auth_state == "authenticated",
+            "authState": st.auth_state,
+            "forge": "gitlab",
+            "error": st.error.map(|m| json!({ "code": "UNKNOWN", "message": m })),
+            "requestId": request_id,
+        }),
+    )
+}
+
+/// `resolveCurrentPullRequest`: the fresh status's MR and its iid.
+async fn current_mr(
+    glab: &str,
+    cwd: &str,
+    ctx: &Ctx,
+    op: &str,
+) -> anyhow::Result<(Map<String, Value>, String)> {
+    match forge_state(glab, cwd, ctx).await.pull_request {
+        Some(mr) if mr.get("number").is_some_and(Value::is_number) => {
+            let n = mr["number"].to_string();
+            Ok((mr, n))
+        }
+        _ => anyhow::bail!("Unable to determine current change request number for {op}"),
+    }
+}
+
+fn gitlab_facts(st: &Map<String, Value>) -> Option<&Value> {
+    st.get("forgeSpecific").filter(|f| f["forge"] == "gitlab")
+}
+
+fn method_flag(args: &mut Vec<String>, method: Option<&str>) {
+    match method {
+        Some("squash") => args.push("--squash".into()),
+        Some("rebase") => args.push("--rebase".into()),
+        _ => {}
+    }
+}
+
+async fn merge(glab: &str, cwd: &str, ctx: &Ctx, method: &str) -> anyhow::Result<()> {
+    let (mr, number) = current_mr(glab, cwd, ctx, "merge").await?;
+    let Some(f) = gitlab_facts(&mr) else {
+        anyhow::bail!("GitLab merge facts are unavailable for this merge request");
+    };
+    if f["mergeWhenPipelineSucceeds"] == true {
+        anyhow::bail!("Direct merge is not available because auto-merge is already enabled");
+    }
+    if !merge_ready(
+        &f["detailedMergeStatus"],
+        &f["mergeStatus"],
+        f["hasConflicts"] == true,
+    ) {
+        anyhow::bail!("GitLab does not report this merge request as ready for direct merge");
+    }
+    let mut args = strs(&["mr", "merge", &number, "--auto-merge=false", "--yes"]);
+    method_flag(&mut args, Some(method));
+    run(glab, cwd, &args).await?;
+    Ok(())
+}
+
+async fn set_auto_merge(
+    glab: &str,
+    cwd: &str,
+    ctx: &Ctx,
+    enabled: bool,
+    method: Option<&str>,
+) -> anyhow::Result<()> {
+    let (mr, number) = current_mr(glab, cwd, ctx, "auto-merge").await?;
+    if enabled {
+        let Some(method) = method else {
+            anyhow::bail!("mergeMethod is required when enabling auto-merge");
+        };
+        let Some(f) = gitlab_facts(&mr) else {
+            anyhow::bail!("GitLab auto-merge facts are unavailable for this merge request");
+        };
+        if f["mergeWhenPipelineSucceeds"] == true {
+            anyhow::bail!("Auto-merge is already enabled for this merge request");
+        }
+        if !f["pipelineStatus"]
+            .as_str()
+            .is_some_and(|p| ACTIVE_PIPELINE_STATUSES.contains(&p))
+        {
+            anyhow::bail!(
+                "GitLab auto-merge requires an in-progress pipeline; without one the merge would run immediately"
+            );
+        }
+        let mut args = strs(&["mr", "merge", &number, "--auto-merge", "--yes"]);
+        method_flag(&mut args, Some(method));
+        run(glab, cwd, &args).await?;
+    } else {
+        if method.is_some() {
+            anyhow::bail!("mergeMethod is not allowed when disabling auto-merge");
+        }
+        let path = format!(
+            "projects/:fullpath/merge_requests/{number}/cancel_merge_when_pipeline_succeeds"
+        );
+        run(glab, cwd, &strs(&["api", "--method", "POST", &path])).await?;
+    }
+    Ok(())
+}
+
 pub async fn handle_with(
     message: &Value,
     ctx: &Ctx,
@@ -887,6 +1402,37 @@ pub async fn handle_with(
                 Err(err) => Outcome::reply(
                     "checkout_pr_create_response",
                     json!({ "cwd": reply_cwd, "url": null, "number": null, "error": checkout_error(&err), "requestId": request_id }),
+                ),
+            }
+        }
+        "checkout_pr_status_request" => pr_status(glab, &cwd, &reply_cwd, &request_id, ctx).await,
+        "checkout_pr_merge_request" => {
+            let method = message.get("mergeMethod")?.as_str()?;
+            match merge(glab, &cwd, ctx, method).await {
+                Ok(()) => Outcome::reply(
+                    "checkout_pr_merge_response",
+                    json!({ "cwd": reply_cwd, "success": true, "error": null, "requestId": request_id }),
+                )
+                .refreshing(reply_cwd),
+                Err(e) => Outcome::reply(
+                    "checkout_pr_merge_response",
+                    json!({ "cwd": reply_cwd, "success": false, "error": checkout_error(&e), "requestId": request_id }),
+                ),
+            }
+        }
+        "checkout.forge.set_auto_merge.request" | "checkout.github.set_auto_merge.request" => {
+            let response = kind.replace(".request", ".response");
+            let enabled = message.get("enabled")?.as_bool()?;
+            let method = message.get("mergeMethod").and_then(Value::as_str);
+            match set_auto_merge(glab, &cwd, ctx, enabled, method).await {
+                Ok(()) => Outcome::reply(
+                    &response,
+                    json!({ "cwd": reply_cwd, "enabled": enabled, "success": true, "error": null, "requestId": request_id }),
+                )
+                .refreshing(reply_cwd),
+                Err(e) => Outcome::reply(
+                    &response,
+                    json!({ "cwd": reply_cwd, "enabled": enabled, "success": false, "error": checkout_error(&e), "requestId": request_id }),
                 ),
             }
         }
@@ -999,8 +1545,11 @@ mod tests {
         let claimed = |kind: &str| supports(&json!({ "type": kind }));
         assert!(claimed("forge.search.request"));
         assert!(!claimed("github_search_request"));
-        assert!(!claimed("checkout_pr_status_request"));
-        assert!(!claimed("checkout_pr_merge_request"));
+        assert!(claimed("checkout_pr_status_request"));
+        assert!(claimed("checkout_pr_merge_request"));
+        assert!(claimed("checkout.github.set_auto_merge.request"));
+        assert!(is_no_merge_request_text("No open merge requests found"));
+        assert!(!is_no_merge_request_text("404 Not Found"));
     }
 
     #[tokio::test]
@@ -1301,5 +1850,333 @@ mod tests {
             "GitLab merge request was created but no URL was returned by glab"
         );
         assert!(out.refresh.is_empty());
+    }
+    fn feature_repo() -> PathBuf {
+        let repo = gitlab_repo();
+        sh(&repo, &["checkout", "-q", "-b", "feature"]);
+        repo
+    }
+
+    fn mr_json(extra: Value) -> String {
+        let mut v = json!({"iid":7,"title":"T","web_url":"https://gitlab.com/grp/sub/proj/-/merge_requests/7",
+            "state":"opened","source_branch":"feature","target_branch":"main",
+            "references":{"full":"grp/sub/proj!7"}});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v.to_string()
+    }
+
+    fn list_of(mr: &str) -> String {
+        format!("[{mr}]")
+    }
+
+    #[tokio::test]
+    async fn status_found_maps_mr_checks_and_facts() {
+        let repo = feature_repo();
+        let view = mr_json(json!({"detailed_merge_status":"mergeable","draft":false,
+            "head_pipeline":{"id":99,"status":"success","web_url":"https://p/99"},
+            "approvals_required":5,"approvals_given":1}));
+        let glab = FakeGlab::new(&[
+            ("mr list", 0, &list_of(&mr_json(json!({}))), ""),
+            ("mr view 7", 0, &view, ""),
+            (
+                "/approvals",
+                0,
+                r#"{"approvals_required":2,"approved_by":[{},{}]}"#,
+                "",
+            ),
+            (
+                "ci get",
+                0,
+                r#"{"id":99,"status":"running","jobs":[
+                {"id":2,"name":"deploy","stage":"deploy","status":"manual"},
+                {"id":1,"name":"lint","stage":"test","status":"failed","allow_failure":true,"web_url":"https://j/1"}]}"#,
+                "",
+            ),
+        ]);
+        let m = msg("checkout_pr_status_request", &repo, json!({}));
+        let out = run_msg(&m, &glab).await;
+        assert_eq!(out.reply["message"]["type"], "checkout_pr_status_response");
+        assert_eq!(
+            payload(&out),
+            &json!({
+                "cwd": repo.to_string_lossy(),
+                "status": {
+                    "forge": "gitlab", "number": 7,
+                    "url": "https://gitlab.com/grp/sub/proj/-/merge_requests/7", "title": "T",
+                    "state": "open", "repoOwner": "grp", "repoName": "proj",
+                    "baseRefName": "main", "headRefName": "feature", "isMerged": false,
+                    "isDraft": false, "mergeable": "MERGEABLE",
+                    "checks": [
+                        {"name":"lint","status":"success","traits":["warning"],"url":"https://j/1","workflow":"test","checkRunId":1},
+                        {"name":"deploy","status":"pending","traits":["manual","action_required"],"url":null,"workflow":"deploy","checkRunId":2},
+                    ],
+                    "checksStatus": "pending", "reviewDecision": null,
+                    "projectPath": "grp/sub/proj",
+                    "forgeSpecific": {
+                        "forge": "gitlab", "detailedMergeStatus": "mergeable", "mergeStatus": null,
+                        "hasConflicts": false, "blockingDiscussionsResolved": true,
+                        "approvalsRequired": 2, "approvalsGiven": 2,
+                        "pipelineStatus": "success", "pipelineId": 99, "pipelineUrl": "https://p/99",
+                        "mergeWhenPipelineSucceeds": false,
+                    },
+                },
+                "githubFeaturesEnabled": true, "authState": "authenticated", "forge": "gitlab",
+                "error": null, "requestId": "r1",
+            })
+        );
+        let calls = glab.calls();
+        assert_eq!(
+            calls[0],
+            vec![
+                "mr",
+                "list",
+                "--all",
+                "--source-branch",
+                "feature",
+                "--order",
+                "updated_at",
+                "--sort",
+                "desc",
+                "--per-page",
+                "100",
+                "-F",
+                "json"
+            ]
+        );
+        assert_eq!(calls[1], vec!["mr", "view", "7", "-F", "json"]);
+        assert!(calls.contains(&strs(&[
+            "api",
+            "projects/grp%2Fsub%2Fproj/merge_requests/7/approvals"
+        ])));
+        assert!(calls.contains(&strs(&[
+            "ci",
+            "get",
+            "--merge-request",
+            "7",
+            "--with-job-details",
+            "-F",
+            "json"
+        ])));
+        assert!(out.refresh.is_empty());
+    }
+
+    #[tokio::test]
+    async fn status_none_auth_missing_and_errors() {
+        let repo = feature_repo();
+        let m = msg("checkout_pr_status_request", &repo, json!({}));
+        // A closed MR for another head SHA does not count; an open one on another branch neither.
+        let closed = mr_json(json!({"state":"closed","sha":"deadbeef"}));
+        let other = mr_json(json!({"source_branch":"other"}));
+        let glab = FakeGlab::new(&[("mr list", 0, &format!("[{closed},{other}]"), "")]);
+        let p = payload(&run_msg(&m, &glab).await).clone();
+        assert_eq!(p["status"], Value::Null);
+        assert_eq!(p["authState"], "authenticated");
+        assert_eq!(p["error"], Value::Null);
+        let glab = FakeGlab::new(&[("mr list", 1, "", "no open merge requests found")]);
+        let p = payload(&run_msg(&m, &glab).await).clone();
+        assert_eq!(
+            (p["status"].clone(), p["error"].clone()),
+            (Value::Null, Value::Null)
+        );
+        let glab = FakeGlab::new(&[("mr list", 1, "", "401 Unauthorized")]);
+        let p = payload(&run_msg(&m, &glab).await).clone();
+        assert_eq!(p["authState"], "unauthenticated");
+        assert_eq!(p["githubFeaturesEnabled"], false);
+        assert_eq!(p["forge"], "gitlab");
+        let missing = FakeGlab {
+            dir: temp_dir(),
+            bin: "/nonexistent/glab".into(),
+        };
+        let p = payload(&run_msg(&m, &missing).await).clone();
+        assert_eq!(p["authState"], "cli_missing");
+        let glab = FakeGlab::new(&[("mr list", 1, "", "404 Project Not Found")]);
+        let p = payload(&run_msg(&m, &glab).await).clone();
+        assert_eq!(p["authState"], "authenticated");
+        assert_eq!(p["githubFeaturesEnabled"], true);
+        assert_eq!(
+            p["error"],
+            json!({ "code": "UNKNOWN", "message": "GitLab CLI command failed: glab mr list --all --source-branch feature --order updated_at --sort desc --per-page 100 -F json" })
+        );
+        // Pipeline command failure degrades; no head pipeline skips ci get entirely.
+        let view = mr_json(
+            json!({"head_pipeline":{"id":1,"status":"failed"},"merge_status":"can_be_merged"}),
+        );
+        let glab = FakeGlab::new(&[
+            ("mr list", 0, &list_of(&mr_json(json!({}))), ""),
+            ("mr view", 0, &view, ""),
+            ("/approvals", 1, "", "404"),
+            ("ci get", 1, "", "boom"),
+        ]);
+        let p = payload(&run_msg(&m, &glab).await).clone();
+        assert_eq!(p["status"]["checks"], json!([]));
+        assert_eq!(p["status"]["checksStatus"], "failure");
+        assert_eq!(p["status"]["mergeable"], "MERGEABLE");
+        assert_eq!(p["status"]["forgeSpecific"]["approvalsRequired"], 0);
+    }
+
+    fn merge_glab(view_extra: Value, extra_rules: &[(&str, i32, &str, &str)]) -> FakeGlab {
+        let view = mr_json(view_extra);
+        let list = list_of(&mr_json(json!({})));
+        let mut rules: Vec<(&str, i32, &str, &str)> = vec![
+            ("mr list", 0, Box::leak(list.into_boxed_str()), ""),
+            ("mr view", 0, Box::leak(view.into_boxed_str()), ""),
+            ("/approvals", 0, "{}", ""),
+            ("ci get", 0, r#"{"id":1,"status":"running","jobs":[]}"#, ""),
+        ];
+        rules.extend_from_slice(extra_rules);
+        FakeGlab::new(&rules)
+    }
+
+    #[tokio::test]
+    async fn merge_guards_and_args() {
+        let repo = feature_repo();
+        let m = msg(
+            "checkout_pr_merge_request",
+            &repo,
+            json!({ "mergeMethod": "squash" }),
+        );
+        let err = |glab: FakeGlab| {
+            let m = m.clone();
+            async move { payload(&run_msg(&m, &glab).await)["error"]["message"].clone() }
+        };
+        assert_eq!(
+            err(FakeGlab::new(&[("mr list", 0, "[]", "")])).await,
+            "Unable to determine current change request number for merge"
+        );
+        assert_eq!(
+            err(merge_glab(
+                json!({"detailed_merge_status":"not_approved"}),
+                &[]
+            ))
+            .await,
+            "GitLab does not report this merge request as ready for direct merge"
+        );
+        assert_eq!(
+            err(merge_glab(
+                json!({"detailed_merge_status":"mergeable","merge_when_pipeline_succeeds":true}),
+                &[]
+            ))
+            .await,
+            "Direct merge is not available because auto-merge is already enabled"
+        );
+        let glab = merge_glab(
+            json!({"detailed_merge_status":"mergeable"}),
+            &[("mr merge", 0, "", "")],
+        );
+        let out = run_msg(&m, &glab).await;
+        assert_eq!(
+            payload(&out),
+            &json!({ "cwd": repo.to_string_lossy(), "success": true, "error": null, "requestId": "r1" })
+        );
+        assert_eq!(out.refresh.len(), 1);
+        assert_eq!(
+            glab.calls().last().unwrap(),
+            &strs(&[
+                "mr",
+                "merge",
+                "7",
+                "--auto-merge=false",
+                "--yes",
+                "--squash"
+            ])
+        );
+        let m = msg(
+            "checkout_pr_merge_request",
+            &repo,
+            json!({ "mergeMethod": "merge" }),
+        );
+        let glab = merge_glab(
+            json!({"merge_status":"can_be_merged"}),
+            &[("mr merge", 1, "", "boom")],
+        );
+        let out = run_msg(&m, &glab).await;
+        assert_eq!(
+            payload(&out)["error"],
+            json!({ "code": "UNKNOWN", "message": "GitLab CLI command failed: glab mr merge 7 --auto-merge=false --yes" })
+        );
+        assert!(out.refresh.is_empty());
+    }
+
+    #[tokio::test]
+    async fn auto_merge_enable_and_disable() {
+        let repo = feature_repo();
+        let running = json!({"head_pipeline":{"id":1,"status":"running"}});
+        let enable = msg(
+            "checkout.forge.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": true, "mergeMethod": "rebase" }),
+        );
+        let glab = merge_glab(running.clone(), &[("mr merge", 0, "", "")]);
+        let out = run_msg(&enable, &glab).await;
+        assert_eq!(
+            out.reply["message"]["type"],
+            "checkout.forge.set_auto_merge.response"
+        );
+        assert_eq!(
+            payload(&out),
+            &json!({ "cwd": repo.to_string_lossy(), "enabled": true, "success": true, "error": null, "requestId": "r1" })
+        );
+        assert_eq!(out.refresh.len(), 1);
+        assert_eq!(
+            glab.calls().last().unwrap(),
+            &strs(&["mr", "merge", "7", "--auto-merge", "--yes", "--rebase"])
+        );
+        let glab = merge_glab(json!({"head_pipeline":{"id":1,"status":"success"}}), &[]);
+        assert_eq!(
+            payload(&run_msg(&enable, &glab).await)["error"]["message"],
+            "GitLab auto-merge requires an in-progress pipeline; without one the merge would run immediately"
+        );
+        let glab = merge_glab(
+            json!({"head_pipeline":{"id":1,"status":"running"},"merge_when_pipeline_succeeds":true}),
+            &[],
+        );
+        assert_eq!(
+            payload(&run_msg(&enable, &glab).await)["error"]["message"],
+            "Auto-merge is already enabled for this merge request"
+        );
+        let no_method = msg(
+            "checkout.github.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": true }),
+        );
+        let out = run_msg(&no_method, &merge_glab(running.clone(), &[])).await;
+        assert_eq!(
+            out.reply["message"]["type"],
+            "checkout.github.set_auto_merge.response"
+        );
+        assert_eq!(
+            payload(&out)["error"]["message"],
+            "mergeMethod is required when enabling auto-merge"
+        );
+        let disable = msg(
+            "checkout.forge.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": false }),
+        );
+        let glab = merge_glab(json!({}), &[("cancel_merge", 0, "{}", "")]);
+        let out = run_msg(&disable, &glab).await;
+        assert_eq!(payload(&out)["success"], true);
+        assert_eq!(payload(&out)["enabled"], false);
+        assert_eq!(out.refresh.len(), 1);
+        assert_eq!(
+            glab.calls().last().unwrap(),
+            &strs(&[
+                "api",
+                "--method",
+                "POST",
+                "projects/:fullpath/merge_requests/7/cancel_merge_when_pipeline_succeeds"
+            ])
+        );
+        let bad = msg(
+            "checkout.forge.set_auto_merge.request",
+            &repo,
+            json!({ "enabled": false, "mergeMethod": "merge" }),
+        );
+        assert_eq!(
+            payload(&run_msg(&bad, &merge_glab(json!({}), &[])).await)["error"]["message"],
+            "mergeMethod is not allowed when disabling auto-merge"
+        );
     }
 }
