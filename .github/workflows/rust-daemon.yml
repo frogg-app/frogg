@@ -12,10 +12,16 @@ name: Rust daemon
 #   the phase targets in the job summary. Reports, does not gate: hosted runners are shared. Runs
 #   on its own for pushes that touch the daemon, and on demand; never inside frogg-next.yml, so it
 #   cannot hold up or fail a release.
+# - parity: the Phase 0 parity harness (scripts/parity, docs/plans/rust-daemon-full-port.md). Runs
+#   the wire-level daemon-e2e conformance suites against the Node daemon alone (gating: no failure
+#   beyond scripts/parity/known-node-failures.json), then through the Rust front with
+#   FROGG_RS_VALIDATE_PROTOCOL on (gating on protocol warnings and on tests that pass on Node
+#   but not through the front). Each FROGG_RS_NATIVE_* flag runs after, reporting only. Runs
+#   beside the bench, never inside frogg-next.yml's gate.
 
 on:
   push:
-    branches: [frogg-next, rust-rebuild]
+    branches: [frogg-next, frogg-next-beta, rust-rebuild]
     paths:
       - apps/daemon-rs/**
       # Compiled into the daemon via #[path] (workspaces/mod.rs).
@@ -24,6 +30,7 @@ on:
       - packages/protocol/**
       - packages/server/**
       - scripts/bench/**
+      - scripts/parity/**
       - .github/workflows/rust-daemon.yml
   pull_request:
     # frogg-next pull requests run the protocol job from frogg-next.yml.
@@ -37,6 +44,7 @@ on:
       - packages/branding/native/**
       - scripts/bench/**
       - scripts/ci/check-generated-rust.sh
+      - scripts/parity/**
       - .github/workflows/rust-daemon.yml
   workflow_dispatch:
     inputs:
@@ -103,6 +111,69 @@ jobs:
       - name: Discord listener tests
         working-directory: crates/frogg-discord-listener
         run: cargo test --locked
+
+  parity:
+    name: parity harness (Node baseline, Rust front, native flags)
+    if: ${{ !inputs.gate }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-node-deps
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/daemon-rs
+
+      - name: Build the Node daemon
+        run: npm run build:server
+
+      - name: Build the Rust front
+        working-directory: apps/daemon-rs
+        run: cargo build --locked
+
+      - name: Harness self-tests
+        run: node --test scripts/parity/replay.test.mjs
+
+      - name: Parity run (Node baseline and Rust front)
+        run: |
+          node scripts/parity/run-parity.mjs --modes node,rust --record parity-tapes \
+            --front apps/daemon-rs/target/debug/frogg-daemond 2>&1 | tee parity.log
+          exit "${PIPESTATUS[0]}"
+
+      # Native paths are opt-in and still diverge (native terminals fail 13 terminal tests), so
+      # this reports without gating until each flag reaches parity. Drop continue-on-error then.
+      - name: Parity run (native flags, reporting)
+        continue-on-error: true
+        run: |
+          node scripts/parity/run-parity.mjs --modes node,rust:terminals \
+            --front apps/daemon-rs/target/debug/frogg-daemond 2>&1 | tee parity-native.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Parity harness'
+            echo '```'
+            sed -n '/=== parity summary ===/,$p' parity.log parity-native.log 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: parity-tapes
+          path: |
+            parity-tapes/
+            parity.log
+            parity-native.log
+          if-no-files-found: ignore
 
   bench:
     name: bench (Node vs Rust front)

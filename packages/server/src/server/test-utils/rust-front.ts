@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import net from "node:net";
 
 /**
@@ -9,6 +10,34 @@ import net from "node:net";
  * protocol behaviour the front changes.
  */
 export const RUST_FRONT_ENV = "FROGG_TEST_RS_FRONT";
+
+/**
+ * Parity harness (scripts/parity, docs/plans/rust-daemon-full-port.md Phase 0). With this set to
+ * a file path, the front's protocol validation warnings are appended there, one per line, and
+ * `FROGG_RS_VALIDATE_PROTOCOL` is forced on, so the runner can fail on any frame the generated
+ * types reject or reshape.
+ */
+export const RUST_FRONT_PROTOCOL_LOG_ENV = "FROGG_TEST_RS_PROTOCOL_LOG";
+
+/** Front settings the harness passes through: native-path flags, validation, the record tap. */
+function passthroughEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (
+      key.startsWith("FROGG_RS_NATIVE_") ||
+      key === "FROGG_RS_VALIDATE_PROTOCOL" ||
+      key === "FROGG_RS_RECORD_DIR"
+    ) {
+      out[key] = value;
+    }
+  }
+  if (process.env[RUST_FRONT_PROTOCOL_LOG_ENV]) out.FROGG_RS_VALIDATE_PROTOCOL = "1";
+  return out;
+}
+
+const PROTOCOL_WARNING =
+  /generated types rejected a real message|protocol round trip changed the message/;
 
 export interface RustFront {
   port: number;
@@ -59,6 +88,7 @@ export async function startRustFront(input: {
   froggHome: string;
 }): Promise<RustFront> {
   const port = await freePort();
+  const protocolLog = process.env[RUST_FRONT_PROTOCOL_LOG_ENV];
   const child = spawn(input.binary, [], {
     env: {
       PATH: process.env.PATH,
@@ -69,9 +99,24 @@ export async function startRustFront(input: {
       RUST_LOG: process.env.RUST_LOG ?? "error",
       // A test that fails before closing its daemon must not leave the front running.
       FROGG_RS_EXIT_WITH_PARENT: "1",
+      ...passthroughEnv(),
+      ...(protocolLog && !process.env.RUST_LOG ? { RUST_LOG: "warn" } : {}),
     },
-    stdio: ["ignore", "ignore", "inherit"],
+    stdio: ["ignore", "ignore", protocolLog ? "pipe" : "inherit"],
   });
+  if (protocolLog && child.stderr) {
+    let pending = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      pending += chunk;
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (PROTOCOL_WARNING.test(line)) appendFileSync(protocolLog, `${line}\n`);
+        else if (/\b(ERROR|WARN)\b/.test(line)) process.stderr.write(`${line}\n`);
+      }
+    });
+  }
   const killOnExit = () => child.kill("SIGKILL");
   process.once("exit", killOnExit);
   child.once("exit", () => process.off("exit", killOnExit));

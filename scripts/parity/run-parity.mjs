@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+// Parity harness runner (docs/plans/rust-daemon-full-port.md, Phase 0).
+//
+// Runs the same wire-level daemon-e2e suites once per mode:
+//   node                 the Node daemon alone (the baseline)
+//   rust                 every client connection goes through the Rust front (frogg-daemond),
+//                        which forwards to Node, with FROGG_RS_VALIDATE_PROTOCOL on
+//   rust:<flag>          as `rust`, plus one FROGG_RS_NATIVE_<FLAG>=1 (e.g. rust:terminals)
+//
+// The suites talk to the daemon only through its WebSocket URL with the test DaemonClient, so
+// the Rust modes exercise exactly what a real client sees. Protocol validation warnings from the
+// front are collected per mode and fail that mode.
+//
+// Usage:
+//   node scripts/parity/run-parity.mjs [--modes node,rust,rust:terminals] [--front <binary>]
+//        [--record <dir>] [--all] [-- <extra vitest args>]
+//
+// --front defaults to apps/daemon-rs/target/{release,debug}/frogg-daemond. --record sets
+// FROGG_RS_RECORD_DIR for the `rust` mode so its sessions are taped for replay.mjs.
+// --all runs every non-real, non-local e2e suite instead of the curated conformance list.
+// Judging, per test (vitest JSON report):
+//   node   fails on any failing test not listed in known-node-failures.json (suites that are
+//          already red on the Node daemon; fix them and drop them from the list).
+//   rust*  fails on any test that passed under `node` in this run but not under the Rust mode
+//          (a parity regression), or on any protocol validation warning. Requires `node` to run
+//          first in the same invocation; without it, a rust mode is judged like `node`.
+// --write-baseline rewrites known-node-failures.json from this run's `node` results.
+// Exit status is non-zero when any mode fails; a summary line per mode is printed last.
+
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const serverDir = path.join(root, "packages/server");
+const baselineFile = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "known-node-failures.json",
+);
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+
+/** `file > describe > test` -> "passed" | "failed" | "skipped" from a vitest JSON report. */
+export function outcomes(report) {
+  const out = new Map();
+  for (const file of report?.testResults ?? []) {
+    const rel = path.relative(serverDir, file.name);
+    for (const t of file.assertionResults ?? []) {
+      const status = ["passed", "failed"].includes(t.status) ? t.status : "skipped";
+      out.set([rel, ...(t.ancestorTitles ?? []), t.title].join(" > "), status);
+    }
+    // A file that failed to load has no assertions; count it as one failed entry.
+    if ((file.assertionResults ?? []).length === 0 && file.status === "failed")
+      out.set(rel, "failed");
+  }
+  return out;
+}
+
+/** Tests failing in `mode` that the reference accepts as passing. */
+export function regressions(mode, reference) {
+  const bad = [];
+  for (const [name, status] of mode) {
+    if (status !== "failed") continue;
+    if (reference.kind === "known" && reference.names.has(name)) continue;
+    if (reference.kind === "run" && reference.map.get(name) !== "passed") continue;
+    bad.push(name);
+  }
+  return bad;
+}
+
+/** Suites that need no real provider, network or host install. Keep this list green on Node. */
+export const CONFORMANCE_SUITES = [
+  "src/server/daemon-e2e/agent-basics.e2e.test.ts",
+  "src/server/daemon-e2e/persistence.e2e.test.ts",
+  "src/server/daemon-e2e/filesystem.e2e.test.ts",
+  "src/server/daemon-e2e/file-download.e2e.test.ts",
+  "src/server/daemon-e2e/terminal.e2e.test.ts",
+  "src/server/daemon-e2e/timeline-window.e2e.test.ts",
+  "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts",
+  "src/server/daemon-e2e/wait-for-idle.e2e.test.ts",
+  "src/server/daemon-e2e/models.e2e.test.ts",
+  "src/server/daemon-e2e/live-preferences.e2e.test.ts",
+];
+
+/** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */
+export const NATIVE_FLAGS = ["terminals"];
+
+function parseArgs(argv) {
+  const opts = {
+    modes: ["node", "rust"],
+    front: null,
+    record: null,
+    all: false,
+    writeBaseline: false,
+    extra: [],
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") {
+      opts.extra = argv.slice(i + 1);
+      break;
+    } else if (arg === "--modes") opts.modes = argv[++i].split(",").filter(Boolean);
+    else if (arg === "--front") opts.front = path.resolve(argv[++i]);
+    else if (arg === "--record") opts.record = path.resolve(argv[++i]);
+    else if (arg === "--all") opts.all = true;
+    else if (arg === "--write-baseline") opts.writeBaseline = true;
+    else if (arg === "--native-all") opts.modes.push(...NATIVE_FLAGS.map((f) => `rust:${f}`));
+    else throw new Error(`unknown argument ${arg}`);
+  }
+  return opts;
+}
+
+function findFront(explicit) {
+  if (explicit) return explicit;
+  for (const profile of ["release", "debug"]) {
+    const candidate = path.join(root, "apps/daemon-rs/target", profile, "frogg-daemond");
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function modeEnv(mode, { front, protocolLog, record }) {
+  if (mode === "node") return { FROGG_TEST_RS_FRONT: "" };
+  const [kind, flag] = mode.split(":");
+  if (kind !== "rust") throw new Error(`unknown mode ${mode}`);
+  if (!front) throw new Error("no frogg-daemond binary; build apps/daemon-rs or pass --front");
+  const env = {
+    FROGG_TEST_RS_FRONT: front,
+    FROGG_TEST_RS_PROTOCOL_LOG: protocolLog,
+    FROGG_RS_VALIDATE_PROTOCOL: "1",
+  };
+  if (flag) {
+    if (!NATIVE_FLAGS.includes(flag)) throw new Error(`unknown native flag ${flag}`);
+    env[`FROGG_RS_NATIVE_${flag.toUpperCase()}`] = "1";
+  }
+  if (record && !flag) env.FROGG_RS_RECORD_DIR = record;
+  return env;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const front = findFront(opts.front);
+  const suites = opts.all
+    ? ["e2e.test.ts", "--exclude", "**/*.real.e2e.test.ts", "--exclude", "**/*.local.e2e.test.ts"]
+    : CONFORMANCE_SUITES;
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "frogg-parity-"));
+  const results = [];
+  const known = new Set(
+    existsSync(baselineFile) && !opts.writeBaseline
+      ? JSON.parse(readFileSync(baselineFile, "utf8"))
+      : [],
+  );
+  let nodeMap = null;
+  for (const mode of opts.modes) {
+    const protocolLog = path.join(scratch, `${mode.replace(":", "-")}.protocol.log`);
+    const env = {
+      ...process.env,
+      ...modeEnv(mode, { front, protocolLog, record: opts.record }),
+    };
+    // Clear inherited native flags so each mode turns on exactly its own.
+    for (const key of Object.keys(env)) {
+      if (key.startsWith("FROGG_RS_NATIVE_") && !(key in modeEnv(mode, { front, protocolLog })))
+        delete env[key];
+    }
+    console.log(`\n=== parity: ${mode} ===`);
+    const reportFile = path.join(scratch, `${mode.replace(":", "-")}.json`);
+    spawnSync(
+      "npx",
+      [
+        "vitest",
+        "run",
+        "--maxWorkers=1",
+        "--reporter=default",
+        "--reporter=json",
+        `--outputFile.json=${reportFile}`,
+        ...suites,
+        ...opts.extra,
+      ],
+      { cwd: serverDir, env, stdio: "inherit" },
+    );
+    const map = existsSync(reportFile)
+      ? outcomes(JSON.parse(readFileSync(reportFile, "utf8")))
+      : new Map();
+    if (mode === "node") nodeMap = map;
+    const warnings = existsSync(protocolLog)
+      ? readFileSync(protocolLog, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => l.replace(ANSI, ""))
+      : [];
+    const reference =
+      mode !== "node" && nodeMap ? { kind: "run", map: nodeMap } : { kind: "known", names: known };
+    const bad =
+      map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);
+    const ok = bad.length === 0 && warnings.length === 0;
+    const passed = [...map.values()].filter((s) => s === "passed").length;
+    results.push({ mode, ok, bad, warnings, passed, total: map.size });
+    for (const name of bad) console.log(`  regression: ${name}`);
+    if (warnings.length) {
+      console.log(`protocol validation: ${warnings.length} warning(s) in ${mode}`);
+      for (const line of warnings.slice(0, 20)) console.log(`  ${line}`);
+    }
+  }
+  if (opts.writeBaseline && nodeMap) {
+    const failing = [...nodeMap]
+      .filter(([, s]) => s === "failed")
+      .map(([n]) => n)
+      .sort();
+    writeFileSync(baselineFile, `${JSON.stringify(failing, null, 2)}\n`);
+    console.log(
+      `wrote ${failing.length} known Node failures to ${path.relative(root, baselineFile)}`,
+    );
+  }
+  rmSync(scratch, { recursive: true, force: true });
+  console.log("\n=== parity summary ===");
+  for (const r of results) {
+    console.log(
+      `${r.ok ? "PASS" : "FAIL"} ${r.mode}  passed=${r.passed}/${
+        r.total
+      }  regressions=${r.bad.length}  protocol-warnings=${r.warnings.length}`,
+    );
+  }
+  process.exit(results.every((r) => r.ok) ? 0 : 1);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();

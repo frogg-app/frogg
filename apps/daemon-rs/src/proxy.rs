@@ -27,6 +27,71 @@ pub enum Frame {
 /// which is most of what a forwarded RPC would otherwise add.
 pub struct Upstream {
     stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    tap: Option<Tap>,
+}
+
+/// Env var naming a directory for the parity tap (docs/plans/rust-daemon-full-port.md, Phase 0).
+/// When set, every forwarded text frame is appended to `<dir>/<session>.jsonl` as
+/// `{"seq":n,"dir":"c2s"|"s2c","t":ms,"frame":<json or string>}`, so a replayer can drive a
+/// Rust build with the client frames and diff its answers against the Node ones. Off unless
+/// set; never enable it against a production daemon, it records message bodies verbatim.
+pub const RECORD_DIR_ENV: &str = "FROGG_RS_RECORD_DIR";
+
+/// One JSONL file per upstream connection, which is one client session.
+pub struct Tap {
+    file: std::io::BufWriter<std::fs::File>,
+    seq: u64,
+    started: std::time::Instant,
+}
+
+impl Tap {
+    fn from_env() -> Option<Self> {
+        let dir = std::env::var_os(RECORD_DIR_ENV).filter(|v| !v.is_empty())?;
+        Self::open(std::path::Path::new(&dir))
+            .map_err(|err| tracing::warn!(%err, "parity tap disabled"))
+            .ok()
+    }
+
+    pub fn open(dir: &std::path::Path) -> std::io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::fs::create_dir_all(dir)?;
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let name = format!("session-{stamp}-{}-{n}.jsonl", std::process::id());
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(name))?;
+        Ok(Self {
+            file: std::io::BufWriter::new(file),
+            seq: 0,
+            started: std::time::Instant::now(),
+        })
+    }
+
+    /// Text frames only: binary frames are terminal bytes and file chunks, which the replayer
+    /// does not diff.
+    pub fn record(&mut self, dir: &str, text: &str) {
+        use std::io::Write;
+        let frame = serde_json::from_str::<serde_json::Value>(text)
+            .unwrap_or_else(|_| serde_json::Value::String(text.to_owned()));
+        let line = serde_json::json!({
+            "seq": self.seq,
+            "dir": dir,
+            "t": self.started.elapsed().as_millis() as u64,
+            "frame": frame,
+        });
+        self.seq += 1;
+        let ok = serde_json::to_writer(&mut self.file, &line).is_ok()
+            && self.file.write_all(b"\n").is_ok()
+            && self.file.flush().is_ok();
+        if !ok {
+            tracing::warn!("parity tap write failed");
+        }
+    }
 }
 
 /// Distinguishes "we have no upstream configured" from "the upstream we had has
@@ -85,12 +150,20 @@ impl Upstream {
         let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
             .await
             .with_context(|| format!("dialing upstream daemon at {url}"))?;
-        Ok(Self { stream })
+        Ok(Self {
+            stream,
+            tap: Tap::from_env(),
+        })
     }
 
     pub async fn send(&mut self, frame: Frame) -> SendOutcome {
         let message = match frame {
-            Frame::Text(text) => WsMessage::Text(text),
+            Frame::Text(text) => {
+                if let Some(tap) = self.tap.as_mut() {
+                    tap.record("c2s", &text);
+                }
+                WsMessage::Text(text)
+            }
             Frame::Binary(bytes) => WsMessage::Binary(bytes),
         };
         match self.stream.send(message).await {
@@ -107,7 +180,12 @@ impl Upstream {
     pub async fn recv(&mut self) -> Received {
         loop {
             match self.stream.next().await {
-                Some(Ok(WsMessage::Text(text))) => return Received::Frame(Frame::Text(text)),
+                Some(Ok(WsMessage::Text(text))) => {
+                    if let Some(tap) = self.tap.as_mut() {
+                        tap.record("s2c", &text);
+                    }
+                    return Received::Frame(Frame::Text(text));
+                }
                 Some(Ok(WsMessage::Binary(bytes))) => return Received::Frame(Frame::Binary(bytes)),
                 Some(Ok(WsMessage::Close(frame))) => {
                     return Received::Closed(
@@ -169,5 +247,35 @@ mod tests {
             _ => panic!("expected the snapshot text frame"),
         }
         assert_eq!(node.await.unwrap(), request);
+    }
+
+    #[test]
+    fn tap_writes_one_jsonl_line_per_frame() {
+        let dir = std::env::temp_dir().join(format!("frogg-tap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut tap = Tap::open(&dir).unwrap();
+        tap.record(
+            "c2s",
+            r#"{"type":"session","message":{"type":"ping","requestId":"a"}}"#,
+        );
+        tap.record("s2c", "not json");
+        drop(tap);
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&file)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["dir"], "c2s");
+        assert_eq!(lines[0]["frame"]["message"]["requestId"], "a");
+        assert_eq!(lines[1]["seq"], 1);
+        assert_eq!(lines[1]["frame"], "not json");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
