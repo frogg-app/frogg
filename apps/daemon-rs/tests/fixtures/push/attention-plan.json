@@ -1,0 +1,187 @@
+[
+  {
+    "name": "nobody connected",
+    "input": {
+      "allStates": [],
+      "focusTarget": null,
+      "pushEligible": true,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": null,
+      "shouldPush": true
+    }
+  },
+  {
+    "name": "nobody connected, not eligible",
+    "input": {
+      "allStates": [],
+      "focusTarget": null,
+      "pushEligible": false,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": null,
+      "shouldPush": false
+    }
+  },
+  {
+    "name": "idle clients only",
+    "input": {
+      "allStates": [
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 819999,
+          "focusedAgentId": null,
+          "focusedTerminalId": null
+        },
+        {
+          "appVisible": true,
+          "lastActivityAtMs": null,
+          "focusedAgentId": null,
+          "focusedTerminalId": null
+        }
+      ],
+      "focusTarget": {
+        "kind": "agent",
+        "id": "a"
+      },
+      "pushEligible": true,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": null,
+      "shouldPush": true
+    }
+  },
+  {
+    "name": "present at the threshold",
+    "input": {
+      "allStates": [
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 820000,
+          "focusedAgentId": null,
+          "focusedTerminalId": null
+        }
+      ],
+      "focusTarget": {
+        "kind": "agent",
+        "id": "a"
+      },
+      "pushEligible": true,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": 0,
+      "shouldPush": false
+    }
+  },
+  {
+    "name": "focused visible client suppresses",
+    "input": {
+      "allStates": [
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 999000,
+          "focusedAgentId": null,
+          "focusedTerminalId": null
+        },
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 999000,
+          "focusedAgentId": "a",
+          "focusedTerminalId": null
+        }
+      ],
+      "focusTarget": {
+        "kind": "agent",
+        "id": "a"
+      },
+      "pushEligible": true,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": null,
+      "shouldPush": false
+    }
+  },
+  {
+    "name": "focused but hidden picks most recent",
+    "input": {
+      "allStates": [
+        {
+          "appVisible": false,
+          "lastActivityAtMs": 999990,
+          "focusedAgentId": "a",
+          "focusedTerminalId": null
+        },
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 999500,
+          "focusedAgentId": null,
+          "focusedTerminalId": null
+        }
+      ],
+      "focusTarget": {
+        "kind": "agent",
+        "id": "a"
+      },
+      "pushEligible": true,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": 0,
+      "shouldPush": false
+    }
+  },
+  {
+    "name": "terminal focus",
+    "input": {
+      "allStates": [
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 999000,
+          "focusedAgentId": null,
+          "focusedTerminalId": "t"
+        }
+      ],
+      "focusTarget": {
+        "kind": "terminal",
+        "id": "t"
+      },
+      "pushEligible": true,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": null,
+      "shouldPush": false
+    }
+  },
+  {
+    "name": "future activity clamps to now; ties keep the first",
+    "input": {
+      "allStates": [
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 1005000,
+          "focusedAgentId": null,
+          "focusedTerminalId": null
+        },
+        {
+          "appVisible": true,
+          "lastActivityAtMs": 1000000,
+          "focusedAgentId": null,
+          "focusedTerminalId": null
+        }
+      ],
+      "focusTarget": null,
+      "pushEligible": true,
+      "nowMs": 1000000
+    },
+    "plan": {
+      "inAppRecipientIndex": 0,
+      "shouldPush": false
+    }
+  }
+]

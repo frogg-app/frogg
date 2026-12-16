@@ -34,6 +34,7 @@ mod pairing_qr;
 mod pidlock;
 mod proxy;
 mod pty;
+mod push;
 mod relay;
 mod scripts;
 mod sdnotify;
@@ -218,6 +219,18 @@ async fn main() -> anyhow::Result<()> {
                 upstream: upstream.clone(),
                 proxy: http_proxy::HttpProxy::new(),
                 home: home.clone(),
+            }));
+        }
+    }
+
+    // Native push delivery (FROGG_RS_NATIVE_PUSH): Node decides and keeps the tokens; this
+    // front sends what Node queues to Expo.
+    if push::enabled() {
+        if let Some((secret, upstream)) = channel.as_ref() {
+            push::spawn(Arc::new(push::PushCtx {
+                secret: secret.clone(),
+                upstream: upstream.clone(),
+                proxy: http_proxy::HttpProxy::new(),
             }));
         }
     }

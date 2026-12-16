@@ -181,6 +181,7 @@ import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { buildRelayConnectorUrl, createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { startRelayTransport, type RelayHttpRequestFrame } from "./relay-transport.js";
 import { createNativeRelayDesire } from "./native-relay-desire.js";
+import { createNativePushOutbox } from "./push/native-push-outbox.js";
 import { ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
 import { createConnectorMcpServer } from "./connector/connector-mcp-server.js";
 import type { PushNotificationSender } from "./push/index.js";
@@ -954,6 +955,11 @@ export async function createFroggDaemon(
   });
   let relayRuntime: RelayRuntime | null = null;
   const nativeRelay = createNativeRelayDesire();
+  // FROGG_RS_NATIVE_PUSH: the front sends Expo pushes; Node queues them here.
+  const nativePush =
+    process.env.FROGG_RS_NATIVE_PUSH === "1" && authConfig.frontSecret
+      ? createNativePushOutbox()
+      : null;
   let connectorService: ConnectorService | null = null;
 
   const staticDir = config.staticDir;
@@ -1311,6 +1317,31 @@ export async function createFroggDaemon(
       if (!res.headersSent) res.json(snapshot);
       return undefined;
     });
+  });
+
+  // Pushes for the front to deliver (FROGG_RS_NATIVE_PUSH), long-polled; and the tokens Expo
+  // rejected, which only Node's token store may drop.
+  app.get(`${FRONT_QUERY_PREFIX}push`, (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !nativePush) {
+      res.status(404).end();
+      return;
+    }
+    const after = Number(req.query.after);
+    void nativePush.take(Number.isFinite(after) ? after : 0, 5_000).then((deliveries) => {
+      if (!res.headersSent) res.json({ deliveries });
+      return undefined;
+    });
+  });
+  app.post(`${FRONT_QUERY_PREFIX}push-revoke`, express.json({ limit: "1mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !nativePush) {
+      res.status(404).end();
+      return;
+    }
+    const tokens = (req.body as { tokens?: unknown })?.tokens;
+    for (const token of Array.isArray(tokens) ? tokens : []) {
+      if (typeof token === "string") wsServer?.revokePushToken(token);
+    }
+    res.json({ ok: true });
   });
 
   // Connector HTTP the relay tunnels over the control socket, when the front owns the relay
@@ -2873,6 +2904,7 @@ export async function createFroggDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                ...(nativePush ? { pushDeliver: nativePush.deliver } : {}),
               },
               workspaceAutoName,
               authConfig,

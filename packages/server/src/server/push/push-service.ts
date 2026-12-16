@@ -61,7 +61,8 @@ export class PushService {
 
   private async sendBatch(messages: ExpoPushMessage[]): Promise<void> {
     try {
-      const response = await fetch(EXPO_PUSH_URL, {
+      // FROGG_EXPO_PUSH_URL: test hook for a local stand-in; never set in production.
+      const response = await fetch(process.env.FROGG_EXPO_PUSH_URL || EXPO_PUSH_URL, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

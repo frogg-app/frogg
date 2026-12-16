@@ -63,6 +63,7 @@ import {
   createPushNotifications,
   type PushNotifications,
   type PushNotificationSender,
+  type PushPayload,
 } from "./push/index.js";
 import { composeSpokenNotificationText } from "./notifications/spoken-text.js";
 import type { StorageAlert, StorageAlertLevel } from "@frogg/protocol/messages";
@@ -240,6 +241,8 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
+  /** Replaces Expo delivery (the Rust front's push outbox under FROGG_RS_NATIVE_PUSH). */
+  pushDeliver?: (tokens: string[], payload: PushPayload) => Promise<void>;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -858,6 +861,7 @@ export class VoiceAssistantWebSocketServer {
     this.pushNotifications = createPushNotifications({
       logger: pushLogger,
       filePath: join(froggHome, "push-tokens.json"),
+      ...(wsConfig.pushDeliver ? { deliver: wsConfig.pushDeliver } : {}),
     });
     this.pushNotificationSender = pushNotificationSender ?? this.pushNotifications;
 
@@ -1120,6 +1124,11 @@ export class VoiceAssistantWebSocketServer {
     if (!ws || !connection) return null;
     this.recordInboundSessionRequestType(message.type);
     return connection.session.answerCaptured(message, ws);
+  }
+
+  /** Drops a token Expo rejected (DeviceNotRegistered), reported by the Rust front. */
+  public revokePushToken(token: string): void {
+    this.pushNotifications.revoke(token);
   }
 
   public broadcast(message: WSOutboundMessage): void {
