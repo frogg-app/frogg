@@ -514,6 +514,18 @@ function card(kind, body, fields, ask, sessions = []) {
   return { type: 17, accent_color: c.color, components: parts };
 }
 
+// A superseded progress card keeps its content; a line at its end says the thread moved on.
+async function markInterrupted(tid, id) {
+  const m = await api(`/channels/${tid}/messages/${id}`).catch(() => null);
+  const box = m?.components?.[0];
+  if (!box?.components) return;
+  box.components.push({ type: 10, content: "-# ⏸ Interrupted · continued below" });
+  await api(`/channels/${tid}/messages/${id}`, {
+    method: "PATCH",
+    body: { flags: m.flags, components: m.components },
+  }).catch(() => null);
+}
+
 async function reply(args) {
   let title, doneId, options, statusId, cardKind;
   const fields = [];
@@ -577,13 +589,15 @@ async function reply(args) {
   if (cardKind) {
     // V2 messages take no content, so ask buttons go inside the card. A thread's open progress card
     // is edited into the next card rather than followed by a new one, so the outcome replaces it.
-    // Only while it is still the thread's latest message: once someone has replied below it, an edit
-    // would land out of sight above their message, so the old card goes and a fresh one is posted.
+    // Only while it is still the thread's latest message, and never over a card with images (an
+    // edit drops them). Bot messages are never deleted: a card someone has replied below stays, marked
+    // interrupted, and the new card is posted below; a card with images is simply left as it is.
     let open = loadState().progressCard?.[tid];
-    if (open) {
+    if (open && loadState().progressImages?.[tid]) open = null;
+    else if (open) {
       const latest = await api(`/channels/${tid}/messages?limit=1`).catch(() => null);
       if (latest?.[0] && latest[0].id !== open) {
-        await api(`/channels/${tid}/messages/${open}`, { method: "DELETE" }).catch(() => null);
+        await markInterrupted(tid, open);
         open = null;
       }
     }
@@ -644,12 +658,16 @@ async function reply(args) {
     mutate((s1) => {
       s1.progressCard = { ...s1.progressCard };
       s1.progressLog = { ...s1.progressLog };
+      s1.progressImages = { ...s1.progressImages };
       if (cardKind === "progress") {
         s1.progressCard[tid] = last.id;
         s1.progressLog[tid] = [...steps, headline];
+        if (files.length) s1.progressImages[tid] = true;
+        else delete s1.progressImages[tid];
       } else {
         delete s1.progressCard[tid];
         delete s1.progressLog[tid];
+        delete s1.progressImages[tid];
       }
     });
   } else {
