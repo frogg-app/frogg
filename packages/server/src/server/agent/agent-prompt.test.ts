@@ -8,11 +8,13 @@ import { join } from "node:path";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
+import { parseAgentMessageEnvelope } from "@frogg/protocol/agent-message-envelope";
 import {
   formatSystemNotificationPrompt,
   isSystemInjectedEnvelope,
   setupFinishNotification,
   waitForAgentRunStartWithTimeout,
+  frameAgentMessagePrompt,
 } from "./agent-prompt.js";
 import type { AgentManagerEvent, ManagedAgent } from "./agent-manager.js";
 import type {
@@ -762,4 +764,51 @@ test("waiting for a run start still gives up at the run start budget", async () 
     vi.useRealTimers();
     await scenario.cleanup();
   }
+});
+
+test("frames another agent's prompt with its stable ID and stored title", async () => {
+  const agentStorage = {
+    get: vi.fn(async (id: string) => (id === "sender-1" ? { title: "Orchestrator" } : null)),
+  } as unknown as Pick<AgentStorage, "get">;
+
+  const framed = await frameAgentMessagePrompt({
+    prompt: "Ship it?",
+    senderAgentId: "sender-1",
+    agentStorage,
+  });
+
+  expect(typeof framed).toBe("string");
+  expect(parseAgentMessageEnvelope(framed as string)).toEqual({
+    sender: { agentId: "sender-1", title: "Orchestrator" },
+    body: "Ship it?",
+    interruptedTurn: false,
+  });
+});
+
+test("frames an unknown sender by ID and keeps image blocks after the framed text", async () => {
+  const agentStorage = { get: vi.fn(async () => null) } as unknown as Pick<AgentStorage, "get">;
+  const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+
+  const framed = await frameAgentMessagePrompt({
+    prompt: [{ type: "text", text: "Look" }, image, { type: "text", text: "at this" }],
+    senderAgentId: "elsewhere",
+    agentStorage,
+  });
+
+  expect(Array.isArray(framed)).toBe(true);
+  const [first, ...rest] = framed as Exclude<typeof framed, string>;
+  expect(first?.type === "text" && parseAgentMessageEnvelope(first.text)).toEqual({
+    sender: { agentId: "elsewhere", title: null },
+    body: "Look\nat this",
+    interruptedTurn: false,
+  });
+  expect(rest).toEqual([image]);
+});
+
+test("refuses an empty sender rather than sending the prompt as the user's", async () => {
+  const agentStorage = { get: vi.fn() } as unknown as Pick<AgentStorage, "get">;
+
+  await expect(
+    frameAgentMessagePrompt({ prompt: "hi", senderAgentId: "  ", agentStorage }),
+  ).rejects.toThrow("The sending agent's ID is empty");
 });

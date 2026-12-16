@@ -1842,6 +1842,13 @@ export const SendAgentMessageRequestSchema = z.object({
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
   onBehalfOf: MessageOnBehalfOfSchema.optional(),
+  /**
+   * Set when another agent sends this (its stable agent ID): the daemon frames the text as that
+   * agent's message (agent-message-envelope.ts) instead of user input. Omit for the user's own
+   * messages.
+   * COMPAT(agentMessageSender): ignored by daemons without the feature flag; senders check it.
+   */
+  senderAgentId: z.string().optional(),
 });
 
 export const WaitForFinishRequestSchema = z.object({
@@ -4795,6 +4802,10 @@ export const ServerInfoStatusPayloadSchema = z
         // A `!cmd` prompt runs on the daemon in the agent's folder and its output
         // goes to the model with the next turn.
         agentShellEscape: z.boolean().optional(),
+        // COMPAT(agentMessageSender): added in v1.7.3, remove gate after 2027-12-16.
+        // send_agent_message_request takes senderAgentId and frames the text as that
+        // agent's message.
+        agentMessageSender: z.boolean().optional(),
         // COMPAT(spokenNotifications): added in v0.1.14, remove gate after 2027-09-03.
         spokenNotifications: z.boolean().optional(),
         // COMPAT(checkoutForgeSetAutoMerge): added in v0.2.0-beta.1. Remove the

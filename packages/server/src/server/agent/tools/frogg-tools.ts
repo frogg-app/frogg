@@ -1606,6 +1606,8 @@ export function createFroggToolCatalog(options: FroggToolHostDependencies): Frog
         agentId,
         prompt,
         sessionMode,
+        // Called by an agent: the receiver gets it as that agent's message, not its user's.
+        ...(callerAgentId ? { senderAgentId: callerAgentId } : {}),
         logger: childLogger,
       });
 

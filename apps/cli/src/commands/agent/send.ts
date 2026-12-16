@@ -1,4 +1,5 @@
 import { brand } from "@frogg/branding";
+import { brandEnv } from "@frogg/branding/identity";
 import { type Command } from "commander";
 import { collectMultiple } from "../../utils/command-options.js";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
@@ -138,6 +139,13 @@ async function resolvePromptInput(options: {
   }
 }
 
+/** The agent this CLI runs inside, from its environment (`<PREFIX>_AGENT_ID`). */
+export function resolveSenderAgentId(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  return brandEnv(brand, env, "AGENT_ID") || undefined;
+}
+
 type SendWaitState = Awaited<
   ReturnType<Awaited<ReturnType<typeof connectToDaemon>>["waitForFinish"]>
 >;
@@ -203,7 +211,12 @@ export async function runSendCommand(
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
     // Send the message
-    await client.sendAgentMessage(agentIdArg, promptInput, { images });
+    // Run from inside an agent (its environment names it): sent as that agent's message.
+    const senderAgentId = resolveSenderAgentId();
+    await client.sendAgentMessage(agentIdArg, promptInput, {
+      images,
+      ...(senderAgentId ? { senderAgentId } : {}),
+    });
 
     // If --no-wait, return immediately
     if (options.wait === false) {

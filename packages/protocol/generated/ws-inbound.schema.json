@@ -3612,6 +3612,9 @@
                     "externalId",
                     "displayName"
                   ]
+                },
+                "senderAgentId": {
+                  "type": "string"
                 }
               },
               "required": [

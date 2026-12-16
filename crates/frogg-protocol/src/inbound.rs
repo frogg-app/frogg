@@ -1782,6 +1782,8 @@ pub struct SendAgentMessageRequest {
     pub attachments: Option<serde_json::Value>,
     #[serde(rename = "onBehalfOf", skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<SendAgentMessageRequestOnBehalfOf>,
+    #[serde(rename = "senderAgentId", skip_serializing_if = "Option::is_none")]
+    pub sender_agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

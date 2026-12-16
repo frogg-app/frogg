@@ -8006,6 +8006,8 @@ export class Session {
           activeTurnBehavior: msg.activeTurnBehavior ?? "steer",
           runOptions: this.withMessageSender(undefined, msg.onBehalfOf),
           clearPendingPermissions: true,
+          // From another agent: framed as its message, never as the user's own input.
+          ...(msg.senderAgentId !== undefined ? { senderAgentId: msg.senderAgentId } : {}),
           logger: this.sessionLogger,
         });
       } catch (error) {

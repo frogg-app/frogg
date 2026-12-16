@@ -8,6 +8,8 @@ import type {
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
+import { brand } from "@frogg/branding";
+import { formatAgentMessageEnvelope } from "@frogg/protocol/agent-message-envelope";
 import { getParentAgentIdFromLabels } from "@frogg/protocol/agent-labels";
 import type { ActiveTurnBehavior } from "@frogg/protocol/messages";
 
@@ -211,6 +213,12 @@ export interface SendPromptToAgentParams {
   unarchive?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
+  /**
+   * The agent that sent this prompt, when another agent sent it. The prompt is then framed as
+   * that agent's message (see agent-message-envelope.ts) and never reaches the model as user
+   * text. Omit only for the user's own input and daemon-authored prompts.
+   */
+  senderAgentId?: string;
   logger: Logger;
 }
 
@@ -271,6 +279,51 @@ export async function waitForAgentRunStartWithTimeout(
  * When `unarchive` is false and the agent is archived, the call is a silent
  * no-op (returns the normal turn-start disposition) — the agent is not run.
  */
+/**
+ * Frame `prompt` as a message from another agent. Images and attachments follow the framed
+ * text unchanged.
+ */
+export async function frameAgentMessagePrompt(params: {
+  prompt: AgentPromptInput;
+  senderAgentId: string;
+  agentStorage: Pick<AgentStorage, "get">;
+  /** The message interrupts the receiver's running turn; see AGENT_MESSAGE_INTERRUPT_NOTICE. */
+  interruptedTurn?: boolean;
+}): Promise<AgentPromptInput> {
+  const senderAgentId = params.senderAgentId.trim();
+  if (!senderAgentId) {
+    throw new Error("The sending agent's ID is empty");
+  }
+  // The sender may live on another daemon, so an unknown ID is still framed, without a title.
+  const title = (await params.agentStorage.get(senderAgentId))?.title ?? null;
+  const sender = { agentId: senderAgentId, title };
+  const interruptedTurn = params.interruptedTurn === true;
+  if (typeof params.prompt === "string") {
+    return formatAgentMessageEnvelope({
+      sender,
+      body: params.prompt,
+      cliName: brand.cliName,
+      interruptedTurn,
+    });
+  }
+  const text = params.prompt.flatMap((block) =>
+    block.type === "text" && !("mimeType" in block) ? [block.text] : [],
+  );
+  const rest = params.prompt.filter((block) => !(block.type === "text" && !("mimeType" in block)));
+  return [
+    {
+      type: "text",
+      text: formatAgentMessageEnvelope({
+        sender,
+        body: text.join("\n"),
+        cliName: brand.cliName,
+        interruptedTurn,
+      }),
+    },
+    ...rest,
+  ];
+}
+
 export async function sendPromptToAgent(
   params: SendPromptToAgentParams,
 ): Promise<{ disposition: PromptDispatchDisposition }> {
@@ -294,14 +347,29 @@ export async function sendPromptToAgent(
     await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
   }
 
+  // Framed after loading, so whether the message cuts a running turn short is known.
+  const prompt =
+    params.senderAgentId === undefined
+      ? params.prompt
+      : await frameAgentMessagePrompt({
+          prompt: params.prompt,
+          senderAgentId: params.senderAgentId,
+          agentStorage: params.agentStorage,
+          interruptedTurn:
+            params.activeTurnBehavior === "interrupt" &&
+            params.agentManager.hasInFlightRun(params.agentId),
+        });
+
   const runOptions = params.messageId
     ? { ...params.runOptions, clientMessageId: params.messageId }
     : params.runOptions;
 
-  return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
+  return await startAgentRun(params.agentManager, params.agentId, prompt, params.logger, {
     replaceRunning: true,
     activeTurnBehavior: params.activeTurnBehavior,
-    clearPendingPermissions: params.clearPendingPermissions,
+    // Only the user's own message answers the user's pending question or approval.
+    clearPendingPermissions:
+      params.senderAgentId === undefined ? params.clearPendingPermissions : false,
     runOptions,
   });
 }

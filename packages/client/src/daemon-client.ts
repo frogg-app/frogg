@@ -483,6 +483,11 @@ export interface SendMessageOptions {
    * `serverInfo.features.messageOnBehalfOf`; other connections have it ignored.
    */
   onBehalfOf?: SendAgentMessageRequest["onBehalfOf"];
+  /**
+   * The sending agent's ID, when another agent sends this: the daemon frames the text as that
+   * agent's message. Requires `serverInfo.features.agentMessageSender`.
+   */
+  senderAgentId?: string;
 }
 
 export interface AgentAttentionRequiredNotification {
@@ -3463,6 +3468,13 @@ export class DaemonClient {
     text: string,
     options?: SendMessageOptions,
   ): Promise<void> {
+    if (
+      options?.senderAgentId !== undefined &&
+      this.lastServerInfoMessage?.features?.agentMessageSender !== true
+    ) {
+      // An older daemon drops the sender and would deliver the text as the user's own message.
+      throw new Error("This daemon cannot deliver a message from another agent; update it");
+    }
     const requestId = this.createRequestId();
     const messageId = options?.messageId ?? crypto.randomUUID();
     const message = SessionInboundMessageSchema.parse({
@@ -3475,6 +3487,7 @@ export class DaemonClient {
       ...(options?.images ? { images: options.images } : {}),
       ...(options?.attachments ? { attachments: options.attachments } : {}),
       ...(options?.onBehalfOf ? { onBehalfOf: options.onBehalfOf } : {}),
+      ...(options?.senderAgentId !== undefined ? { senderAgentId: options.senderAgentId } : {}),
     });
     const payload = await this.sendRequest({
       requestId,
