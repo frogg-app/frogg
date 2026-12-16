@@ -1,7 +1,6 @@
 //! `checkout.ci.list_runs` for GitHub Actions, ported from `services/ci/ci-service.ts`
 //! (`listCiRuns`) and `services/ci/github-actions.ts` (`listGitHubActionsRuns`,
-//! `loadWorkflowGraph`, `applyNeeds`). Jenkins-configured checkouts are not claimed:
-//! listing Jenkins needs an HTTPS client this crate does not carry.
+//! `loadWorkflowGraph`, `applyNeeds`). Jenkins comes from `jenkins.rs`.
 //!
 //! Node's per-repo shared fetch, rate-limit cooldown and completed-jobs cache are
 //! not ported; each request asks `gh` afresh.
@@ -30,28 +29,30 @@ fn worktree_root_sync(cwd: &Path) -> Option<PathBuf> {
     None
 }
 
-/// `frogg.json` → `ci`, `{}` when missing or unreadable (`readCiConfig`).
+pub fn has_git_dir(cwd: &Path) -> bool {
+    worktree_root_sync(cwd).is_some()
+}
+
+/// `frogg.json` → `ci`, `{}` when missing, unreadable or invalid (`readCiConfig`).
 fn ci_config(repo_root: &Path) -> Value {
-    std::fs::read_to_string(repo_root.join("frogg.json"))
+    let ci = std::fs::read_to_string(repo_root.join("frogg.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v.get("ci").cloned())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
-}
-
-fn jenkins_configured(ci: &Value) -> bool {
-    ci.get("jenkins").is_some_and(|j| {
-        j.get("url").is_some_and(Value::is_string) && j.get("job").is_some_and(Value::is_string)
-    })
-}
-
-/// Whether the checkout's CI is GitHub Actions only (the claimable case).
-pub fn claimable(cwd: &str) -> bool {
-    match worktree_root_sync(Path::new(cwd)) {
-        Some(root) => !jenkins_configured(&ci_config(&root)),
-        None => false,
+        .unwrap_or_else(|| json!({}));
+    let valid = ci.is_object()
+        && ci.get("githubActions").map_or(true, Value::is_boolean)
+        && super::jenkins::Config::from_ci(&ci).is_ok();
+    if valid {
+        ci
+    } else {
+        json!({})
     }
+}
+
+/// Whether the checkout is a git worktree (Jenkins and GitHub Actions are both native).
+pub fn claimable(cwd: &str) -> bool {
+    worktree_root_sync(Path::new(cwd)).is_some()
 }
 
 fn err_message(e: &GhError) -> String {
@@ -598,7 +599,9 @@ pub fn apply_needs(jobs: Vec<Value>, graph: &[Node]) -> Vec<Value> {
 // ---------------------------------------------------------------------------
 // RPC
 
-pub async fn list_runs(gh: &str, cwd: &str, reply_cwd: &str, request_id: &str) -> Outcome {
+/// `listCiRuns`: GitHub Actions when `gh` is given (a github.com checkout),
+/// Jenkins when frogg.json configures it and HEAD is on a branch; both at once.
+pub async fn list_runs(gh: Option<&str>, cwd: &str, reply_cwd: &str, request_id: &str) -> Outcome {
     let branch = git::current_branch(cwd).await;
     let root = git::worktree_root(cwd).await;
     let ci = root
@@ -606,15 +609,46 @@ pub async fn list_runs(gh: &str, cwd: &str, reply_cwd: &str, request_id: &str) -
         .map(|r| ci_config(Path::new(r)))
         .unwrap_or_else(|| json!({}));
     let mut providers = Vec::new();
+    let github = gh.filter(|_| ci.get("githubActions") != Some(&json!(false)));
+    if github.is_some() {
+        providers.push("githubActions");
+    }
+    let jenkins = super::jenkins::Config::from_ci(&ci)
+        .ok()
+        .flatten()
+        .zip(branch.clone());
+    if jenkins.is_some() {
+        providers.push("jenkins");
+    }
+    let github_task = async {
+        match github {
+            Some(gh) => Some(list_actions_runs(gh, cwd).await),
+            None => None,
+        }
+    };
+    let jenkins_task = async {
+        match &jenkins {
+            Some((config, branch)) => {
+                let creds = super::jenkins::read_credentials(|k| std::env::var(k).ok());
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as f64)
+                    .unwrap_or(0.0);
+                Some(super::jenkins::list_runs(config, branch, creds.as_ref(), now).await)
+            }
+            None => None,
+        }
+    };
+    let (gh_result, jenkins_result) = tokio::join!(github_task, jenkins_task);
     let mut runs = Vec::new();
     let mut provider_errors = Vec::new();
-    if ci.get("githubActions") != Some(&json!(false)) {
-        providers.push("githubActions");
-        match list_actions_runs(gh, cwd).await {
-            Ok(r) => runs = r,
-            Err(message) => {
-                provider_errors.push(json!({ "provider": "githubActions", "message": message }))
+    for (provider, result) in [("githubActions", gh_result), ("jenkins", jenkins_result)] {
+        match result {
+            Some(Ok(r)) => runs.extend(r),
+            Some(Err(message)) => {
+                provider_errors.push(json!({ "provider": provider, "message": message }))
             }
+            None => {}
         }
     }
     let mut payload = Map::new();

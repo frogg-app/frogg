@@ -12,6 +12,7 @@ pub mod commits;
 pub mod diff;
 pub mod forge;
 pub mod git;
+pub mod https;
 pub mod stash;
 pub mod worktrees;
 

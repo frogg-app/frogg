@@ -29,6 +29,14 @@ tower-http = { version = "0.6", features = ["fs", "set-header"] }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
 http-body-util = "0.1"
+# HTTPS for Jenkins CI listing (rustls only, no OpenSSL).
+hyper-rustls = { version = "0.27", default-features = false, features = [
+  "http1",
+  "tls12",
+  "ring",
+  "webpki-roots",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 frogg-protocol = { path = "../../crates/frogg-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "preserve_order"] }

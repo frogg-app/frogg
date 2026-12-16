@@ -12,13 +12,19 @@
 //!
 //! Still served by Node, on purpose:
 //! - `checkout_pr_create_request` without both a title and a body (LLM-generated text).
-//! - `checkout.ci.list_runs.request` when frogg.json configures Jenkins (no HTTPS client here).
+//! - Forges other than github.com: see `resolve.rs` (GHES, self-hosted Gitea family) and
+//!   the `supports` lists in `gitlab.rs` / `gitea.rs`.
 
 mod ci;
+mod gitea;
+mod gitlab;
+mod jenkins;
 mod pr;
+pub mod resolve;
 
 use super::git::{self, checkout_error, Ctx};
 use super::{has_str, opt_is, Outcome};
+use resolve::{ForgeId, Resolution};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -119,10 +125,41 @@ pub fn claims(message: &Value) -> bool {
         }
         _ => false,
     };
-    shape_ok && {
-        let cwd = git::expand_tilde(message["cwd"].as_str().unwrap_or_default());
-        origin_url_sync(Path::new(&cwd)).is_some_and(|url| is_github_cloud_remote(&url))
+    if !shape_ok {
+        return false;
     }
+    let cwd = git::expand_tilde(message["cwd"].as_str().unwrap_or_default());
+    let kind = message["type"].as_str().unwrap_or_default();
+    match resolve::resolve_sync(Path::new(&cwd)) {
+        // github.com itself; an ssh alias of it stays with Node (`gh` sees the alias).
+        Resolution::Known(r) if r.forge == ForgeId::GitHub => is_github_cloud_remote(&r.remote_url),
+        Resolution::Known(r) => {
+            forge_neutral(kind)
+                || match r.forge {
+                    ForgeId::GitLab => gitlab::supports(message),
+                    _ => gitea::supports(message),
+                }
+        }
+        Resolution::NoRemote => {
+            forge_neutral(kind)
+                || matches!(
+                    kind,
+                    "forge.search.request" | "pull_request_timeline_request"
+                )
+        }
+        Resolution::Unknown => false,
+    }
+}
+
+/// RPCs whose answer for a non-GitHub checkout does not depend on the forge:
+/// CI listing is Jenkins-only there, and job logs are GitHub Actions only.
+fn forge_neutral(kind: &str) -> bool {
+    matches!(
+        kind,
+        "checkout.ci.list_runs.request"
+            | "checkout.ci.get_job_log_tail.request"
+            | "checkout.ci.download_job_log.request"
+    )
 }
 
 fn is_repo_segment(s: &str) -> bool {
@@ -361,6 +398,21 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
     let request_id = message.get("requestId")?.as_str()?.to_string();
     let reply_cwd = message.get("cwd")?.as_str()?.to_string();
     let cwd = git::expand_tilde(&reply_cwd);
+    match resolve::resolve_sync(Path::new(&cwd)) {
+        Resolution::Known(r) if r.forge != ForgeId::GitHub => {
+            if forge_neutral(kind) {
+                return Some(non_github(kind, message, &cwd, &reply_cwd, &request_id).await);
+            }
+            return match r.forge {
+                ForgeId::GitLab => gitlab::handle(message, ctx, &r).await,
+                _ => gitea::handle(message, ctx, &r).await,
+            };
+        }
+        Resolution::NoRemote => {
+            return Some(no_remote(kind, message, &cwd, &reply_cwd, &request_id).await)
+        }
+        _ => {}
+    }
     Some(match kind {
         "checkout_pr_create_request" => {
             let title = message.get("title")?.as_str()?.trim().to_string();
@@ -399,7 +451,9 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
             )
             .await
         }
-        "checkout.ci.list_runs.request" => ci::list_runs(gh, &cwd, &reply_cwd, &request_id).await,
+        "checkout.ci.list_runs.request" => {
+            ci::list_runs(Some(gh), &cwd, &reply_cwd, &request_id).await
+        }
         "pull_request_timeline_request" => Outcome::reply(
             "pull_request_timeline_response",
             timeline(gh, &cwd, &reply_cwd, &request_id, message).await,
@@ -494,6 +548,78 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
         }
         _ => return None,
     })
+}
+
+/// A checkout whose forge is not GitHub: CI lists Jenkins only and job logs
+/// are refused the way `checkout-session.ts` refuses them.
+async fn non_github(
+    kind: &str,
+    message: &Value,
+    cwd: &str,
+    reply_cwd: &str,
+    request_id: &str,
+) -> Outcome {
+    if kind == "checkout.ci.list_runs.request" {
+        return ci::list_runs(None, cwd, reply_cwd, request_id).await;
+    }
+    let job_id = message["jobId"].as_str().unwrap_or_default();
+    let tail = kind == "checkout.ci.get_job_log_tail.request";
+    let msg = match (parse_job_id(job_id), tail) {
+        (None, true) => "Logs are only available for GitHub Actions jobs",
+        (None, false) => "Logs can only be attached for GitHub Actions jobs",
+        (Some(_), _) => "This checkout has no GitHub remote to read job logs from",
+    };
+    let error = json!({ "code": "UNKNOWN", "message": msg });
+    if tail {
+        Outcome::reply(
+            "checkout.ci.get_job_log_tail.response",
+            json!({ "cwd": reply_cwd, "jobId": job_id, "lines": [], "error": error, "requestId": request_id }),
+        )
+    } else {
+        Outcome::reply(
+            "checkout.ci.download_job_log.response",
+            json!({ "cwd": reply_cwd, "jobId": job_id, "file": null, "error": error, "requestId": request_id }),
+        )
+    }
+}
+
+/// A checkout with no `origin`: `resolveForgeService` is null.
+async fn no_remote(
+    kind: &str,
+    message: &Value,
+    cwd: &str,
+    reply_cwd: &str,
+    request_id: &str,
+) -> Outcome {
+    match kind {
+        "forge.search.request" => Outcome::reply(
+            "forge.search.response",
+            json!({ "items": [], "authState": "no_remote", "error": null, "requestId": request_id }),
+        ),
+        "pull_request_timeline_request" => {
+            let pr = message.get("prNumber").cloned().unwrap_or(Value::Null);
+            let valid = pr.as_u64().is_some_and(|n| n > 0)
+                && ["repoOwner", "repoName"]
+                    .iter()
+                    .all(|k| message[*k].as_str().is_some_and(is_repo_segment));
+            let payload = if valid {
+                json!({ "cwd": reply_cwd, "prNumber": pr, "items": [], "truncated": false,
+                    "error": { "kind": "unknown", "message": "No supported forge remote is configured for this workspace" },
+                    "requestId": request_id, "githubFeaturesEnabled": false, "authState": "no_remote" })
+            } else {
+                invalid_timeline_identity(reply_cwd, pr, request_id)
+            };
+            Outcome::reply("pull_request_timeline_response", payload)
+        }
+        _ => non_github(kind, message, cwd, reply_cwd, request_id).await,
+    }
+}
+
+/// `isValidPullRequestTimelineIdentity` failure reply.
+pub(crate) fn invalid_timeline_identity(reply_cwd: &str, pr: Value, request_id: &str) -> Value {
+    json!({ "cwd": reply_cwd, "prNumber": pr, "items": [], "truncated": false,
+        "error": { "kind": "unknown", "message": "Pull request timeline request has invalid PR identity" },
+        "requestId": request_id, "githubFeaturesEnabled": true })
 }
 
 fn now_ms() -> u128 {
@@ -1924,21 +2050,44 @@ mod tests {
             &wt,
             json!({ "query": "x" })
         )));
-        // Other forges and remote-less repos stay with Node.
+        // Other forges: the forge-neutral RPCs are native everywhere.
         let gitlab = temp_repo();
         sh(
             &gitlab,
             &["remote", "add", "origin", "git@gitlab.com:acme/widgets.git"],
         );
-        assert!(!claims(&msg(
-            "forge.search.request",
+        assert!(claims(&msg(
+            "checkout.ci.list_runs.request",
             &gitlab,
-            json!({ "query": "x" })
+            json!({})
         )));
-        assert!(!claims(&msg(
+        // A remote-less repo answers no_remote natively; github_search_request
+        // there still asks Node's GitHub service.
+        assert!(claims(&msg(
             "forge.search.request",
             &temp_repo(),
             json!({ "query": "x" })
+        )));
+        assert!(!claims(&msg(
+            "github_search_request",
+            &temp_repo(),
+            json!({ "query": "x" })
+        )));
+        // An unprobed self-hosted host stays with Node.
+        let ghes = temp_repo();
+        sh(
+            &ghes,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://git.unprobed.invalid/o/r.git",
+            ],
+        );
+        assert!(!claims(&msg(
+            "checkout.ci.list_runs.request",
+            &ghes,
+            json!({})
         )));
         for kind in [
             "checkout_pr_status_request",
@@ -1966,13 +2115,13 @@ mod tests {
             &repo,
             json!({})
         )));
-        // Jenkins CI stays in Node.
+        // Jenkins CI is native too.
         std::fs::write(
             repo.join("frogg.json"),
             r#"{"ci":{"jenkins":{"url":"https://ci","job":"x"}}}"#,
         )
         .unwrap();
-        assert!(!claims(&msg(
+        assert!(claims(&msg(
             "checkout.ci.list_runs.request",
             &repo,
             json!({})
