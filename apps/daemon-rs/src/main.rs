@@ -18,6 +18,7 @@ mod envelope;
 mod files;
 mod frames;
 use frogg_protocol as generated;
+mod device_access;
 mod downloads;
 mod generated_tests;
 mod hostnames;
@@ -639,6 +640,95 @@ async fn setup_status(
     response
 }
 
+/// The claim and pairing-request routes over the session channel
+/// (`device_access.rs`). Without a channel, or for a browser caller (whose CORS
+/// answer depends on origins only the worker knows), or when the worker does
+/// not answer the store step, the request goes to the worker as before.
+fn device_access_native(state: &AppState, request: &axum::extract::Request) -> bool {
+    state.live.is_some() && request.headers().get("origin").is_none()
+}
+
+/// Re-sends a request whose body the front already read to the worker.
+async fn forward_read_request(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    parts: axum::http::request::Parts,
+    bytes: axum::body::Bytes,
+) -> Response {
+    let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+    web_ui_handler(state, peer, request).await
+}
+
+async fn setup_claim(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    if !device_access_native(&state, &request) {
+        return web_ui_handler(state, peer, request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, device_access::BODY_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let content_type = header(&parts.headers, "content-type").map(str::to_owned);
+    let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
+    // `isLocalClaimant`: a loopback client presenting the local token.
+    let token = auth::extract_http_bearer_token(header(&parts.headers, "authorization"));
+    let auth_config = state.auth.current();
+    let local_claimant = state.locality(peer.0) == netclass::Locality::Loopback
+        && token
+            .as_deref()
+            .zip(auth_config.local_token.as_deref())
+            .is_some_and(|(t, l)| {
+                bool::from(subtle::ConstantTimeEq::ct_eq(t.as_bytes(), l.as_bytes()))
+            });
+    let live = state.live.clone().expect("checked above");
+    let key = peer.ip().to_string();
+    match device_access::claim(&live, &state.auth_limiter, &key, local_claimant, parsed).await {
+        Some(response) => response,
+        None => forward_read_request(state, peer, parts, bytes).await,
+    }
+}
+
+async fn setup_request(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    if !device_access_native(&state, &request) {
+        return web_ui_handler(state, peer, request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, device_access::BODY_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let content_type = header(&parts.headers, "content-type").map(str::to_owned);
+    let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
+    let live = state.live.clone().expect("checked above");
+    let key = peer.ip().to_string();
+    match device_access::request(&live, &state.auth_limiter, &key, &key, parsed).await {
+        Some(response) => response,
+        None => forward_read_request(state, peer, parts, bytes).await,
+    }
+}
+
+async fn setup_request_poll(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    axum::extract::Path(poll_id): axum::extract::Path<String>,
+    request: axum::extract::Request,
+) -> Response {
+    if !device_access_native(&state, &request) {
+        return web_ui_handler(state, peer, request).await;
+    }
+    let live = state.live.clone().expect("checked above");
+    match device_access::poll(&live, &poll_id).await {
+        Some(response) => response,
+        None => web_ui_handler(state, peer, request).await,
+    }
+}
+
 /// `GET /api/files/download`: native with the store flag (Rust issued the
 /// token), otherwise proxied to Node, which issued it.
 async fn files_download(
@@ -755,6 +845,9 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/identity", get(identity).options(identity_preflight))
         .route("/api/status", get(status))
         .route("/api/setup/status", get(setup_status))
+        .route("/api/setup/claim", axum::routing::post(setup_claim))
+        .route("/api/setup/request", axum::routing::post(setup_request))
+        .route("/api/setup/request/:poll_id", get(setup_request_poll))
         .route("/api/files/download", get(files_download))
         .route("/ws", get(ws_upgrade))
         // Everything else is the SPA. Registered last so it never shadows /api.

@@ -242,6 +242,7 @@ import { mountSetupRoutes } from "./setup-routes.js";
 import {
   createDeviceClaimHandler,
   mountDeviceAccessRoutes,
+  createFrontDeviceAccessHandler,
   type ClaimScope,
   type DeviceAccessDependencies,
 } from "./device-access-routes.js";
@@ -1268,6 +1269,21 @@ export async function createFroggDaemon(
     });
   });
 
+  // The claim and pairing stores for the front (device-access-routes.ts); the
+  // handler is bound once those dependencies exist, further down.
+  let frontDeviceAccess: express.RequestHandler | null = null;
+  app.post(
+    `${FRONT_QUERY_PREFIX}device-access`,
+    express.json({ limit: "8kb" }),
+    (req, res, next) => {
+      if (!isFrontQuery(authConfig, req) || !frontDeviceAccess) {
+        res.status(404).end();
+        return;
+      }
+      frontDeviceAccess(req, res, next);
+    },
+  );
+
   // Runs one session read in the session of a socket the front dialled, so the
   // front can answer it itself (front-channel.ts, `answerFrontRequest`).
   app.post(`${FRONT_QUERY_PREFIX}session-request`, express.json({ limit: "1mb" }), (req, res) => {
@@ -1417,6 +1433,7 @@ export async function createFroggDaemon(
     logger,
   };
   mountDeviceAccessRoutes(app, deviceAccessDeps);
+  frontDeviceAccess = createFrontDeviceAccessHandler(deviceAccessDeps);
   mountSetupRoutes(app, {
     claimStore,
     offerSource: claimOfferSource,

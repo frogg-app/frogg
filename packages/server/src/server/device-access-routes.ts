@@ -330,6 +330,117 @@ export function createPasswordLoginHandler(deps: DeviceAccessDependencies): Requ
   };
 }
 
+/**
+ * The device-access stores for the Rust front (front-channel.ts). The front
+ * serves the claim and pairing-request routes itself: it parses the body,
+ * throttles per client and decides locality; this runs the store step and
+ * reports the outcome, so the front can shape the HTTP reply. Ops:
+ *
+ * - `offer` {token, deviceName}: redeem a claim offer (pairs an owner)
+ * - `code` {pairingCode, deviceName}: redeem a pairing code
+ * - `open` {deviceName, localClaimant}: claim an unclaimed daemon in claim mode
+ * - `request` {deviceName, remoteAddress}: ask an owner for access
+ * - `poll` {pollId}: the state of such a request; mints on approval
+ */
+export function createFrontDeviceAccessHandler(deps: DeviceAccessDependencies): RequestHandler {
+  return (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const name = (): string =>
+      typeof body.deviceName === "string" && body.deviceName.length > 0
+        ? body.deviceName
+        : DEFAULT_DEVICE_NAME;
+    switch (body.op) {
+      case "offer": {
+        if (typeof body.token !== "string" || !deps.offers.consume(body.token)) {
+          res.json({ outcome: "invalid" });
+          return;
+        }
+        res.json({
+          outcome: "ok",
+          result: mint(deps, { deviceName: name(), role: "owner", via: "claim" }),
+        });
+        return;
+      }
+      case "code": {
+        const redeemed =
+          typeof body.pairingCode === "string" ? deps.pairingCodes.redeem(body.pairingCode) : null;
+        if (!redeemed) {
+          res.json({ outcome: "invalid" });
+          return;
+        }
+        res.json({
+          outcome: "ok",
+          result: mint(deps, { deviceName: name(), role: redeemed.role, via: "code" }),
+        });
+        return;
+      }
+      case "open": {
+        if (!deps.claimMode()) {
+          res.json({ outcome: "not_claim_mode" });
+          return;
+        }
+        if (deps.claimScope?.() === "local" && body.localClaimant !== true) {
+          res.json({ outcome: "not_local" });
+          return;
+        }
+        if (isDaemonClaimed(deps.claimStore, deps.auth.password)) {
+          res.json({ outcome: "claimed" });
+          return;
+        }
+        res.json({
+          outcome: "ok",
+          result: mint(deps, { deviceName: name(), role: "owner", via: "claim" }),
+        });
+        return;
+      }
+      case "request": {
+        if (!deps.claimStore.isClaimed()) {
+          res.json({ outcome: "unclaimed" });
+          return;
+        }
+        const created = deps.pairingRequests.create({
+          deviceName: name(),
+          remoteAddress: typeof body.remoteAddress === "string" ? body.remoteAddress : null,
+        });
+        if (!created) {
+          res.json({ outcome: "full" });
+          return;
+        }
+        res.json({
+          outcome: "ok",
+          result: {
+            pollId: created.pollId,
+            matchCode: created.matchCode,
+            expiresAt: created.expiresAt,
+          },
+        });
+        return;
+      }
+      case "poll": {
+        const state = deps.pairingRequests.poll(typeof body.pollId === "string" ? body.pollId : "");
+        if (!state) {
+          res.json({ outcome: "ok", result: { status: "expired" } });
+          return;
+        }
+        if (state.status === "approved") {
+          res.json({
+            outcome: "ok",
+            result: {
+              status: "approved",
+              result: mint(deps, { deviceName: state.name, role: state.role, via: "approval" }),
+            },
+          });
+          return;
+        }
+        res.json({ outcome: "ok", result: state });
+        return;
+      }
+      default:
+        res.status(400).json({ error: "Unknown op" });
+    }
+  };
+}
+
 export function mountDeviceAccessRoutes(
   app: express.Application,
   deps: DeviceAccessDependencies,

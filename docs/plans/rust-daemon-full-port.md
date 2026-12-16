@@ -123,8 +123,24 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
     `TerminalState` JSON, titles (OSC 0/2) and kill exits must reach clients, and the two
     resize tests read Node's terminal manager directly. Node keeps the terminals
     it creates (workspace scripts, provider sign-in) and every id it issued.
+- **Session channel (landed):** the front shares a per-daemon secret with the worker
+  (`front-channel.ts`; supervised: generated, fixed upstream: `FROGG_RS_CHANNEL_SECRET`).
+  Sockets it dials carry the secret, how it authenticated the client and a connection id
+  (`x-frogg-front-conn`); Node takes the front's authorization as final. Over loopback HTTP
+  the front reads live state (`/internal/front/daemon-config`, `security`), runs session reads
+  in the named socket's Node session (`/internal/front/session-request`: the session's own
+  role, client capabilities and client id; the reply comes back over HTTP), and runs the claim
+  and pairing-request store steps (`/internal/front/device-access`). Served by the front this
+  way: `get_daemon_config`, `fetch_agents`, `fetch_agent`, `fetch_agent_timeline`,
+  `fetch_agent_history`, `fetch_workspaces` (non-subscribing; subscribing variants stay on the
+  socket so updates can't overtake the reply), owner `/api/setup/status`, `/api/setup/claim`,
+  `/api/setup/request[/:pollId]` (browser callers with an `Origin` still go to Node, whose
+  CORS answer needs origins only it knows). Still on Node: `/api/auth/login`,
+  `/api/setup/offer` (QR and offer endpoints) and `/api/identity/proof` (daemon key, phase 5).
+  Download tokens are Rust-owned (`downloads.rs`).
 - **Parity:** `session.lifecycle-boundary`, `websocket-server.*` origin, liveness and
   relay-reconnect tests run over the wire. `authorization/index.test.ts` gets a Rust twin.
+  The parity harness runs the channel (`front-session-channel.e2e.test.ts` is in the suite).
 
 ### Phase 2: persistence and read paths (M)
 
@@ -144,10 +160,9 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   and ports the timeline window and the workspace-id backfill (plan-only unless Rust owns
   state). Timeline goldens in `tests/fixtures/store/timeline` are checked against the TS store
   by `scripts/verify-timeline-goldens.ts`. `FROGG_RS_NATIVE_STORE=1` loads the store and
-  plans migrations at startup. The native RPCs are not served yet: Node builds them from
-  in-memory state (live agent snapshots, the in-memory timeline store, runtime daemon config
-  and download tokens), so a disk-only answer would diverge until Rust can query Node over
-  the phase 1 channel or owns the state.
+  plans migrations at startup. The live-state reads (agents, workspaces, daemon config) and
+  the claim and pairing routes are served over the phase 1 session channel, since Node builds
+  them from in-memory state a disk-only answer would diverge from.
 
 ### Phase 3: workspaces, worktrees, git, scripts (L)
 

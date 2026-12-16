@@ -81,6 +81,7 @@ export const CONFORMANCE_SUITES = [
   "src/server/daemon-e2e/wait-for-idle.e2e.test.ts",
   "src/server/daemon-e2e/models.e2e.test.ts",
   "src/server/daemon-e2e/live-preferences.e2e.test.ts",
+  "src/server/daemon-e2e/front-session-channel.e2e.test.ts",
 ];
 
 /** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */

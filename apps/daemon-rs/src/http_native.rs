@@ -5,10 +5,9 @@
 //! here only when `FROGG_RS_NATIVE_STORE` is on and the caller sends no
 //! `Authorization` header (owner callers get security posture, which Node owns).
 //!
-//! Still proxied, because they need Node's in-memory state: `/api/setup/claim`
-//! and `/api/setup/offer` (the claim-offer store and minting into a
-//! `principals.json` Node caches), `/api/setup/request[/:pollId]` (pairing
-//! requests), the pairing-code pages, `/api/auth/login` (mints a device), and
+//! `/api/setup/claim` and `/api/setup/request[/:pollId]` are served over the
+//! session channel (`device_access.rs`). Still proxied: `/api/setup/offer`, the
+//! pairing-code pages, `/api/auth/login` (mints a device), and
 //! `/api/identity/proof` (relay E2EE, phase 5).
 
 use std::collections::HashMap;
