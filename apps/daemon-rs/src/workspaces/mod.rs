@@ -9,6 +9,7 @@
 pub mod archive;
 pub mod archive_bundle;
 pub mod archive_disk;
+pub mod archive_policy;
 pub mod archive_view;
 pub mod auto_name;
 pub mod branches;

@@ -3249,8 +3249,10 @@ export async function createFroggDaemon(
             });
             // Archive policy (D2): archive prunes build output straight away;
             // a checkout idle in the archive past 7 days is shelved (snapshot
-            // ref, then removed). Runs alongside the stale sweep's cadence.
-            {
+            // ref, then removed). Runs alongside the stale sweep's cadence. The Rust
+            // front runs it when it owns the registry (workspaces/archive_policy.rs).
+            const startArchivePolicy = () => {
+              if (registryOutbox) return;
               const archiveView = createWorkspaceArchiveViewService({
                 froggHome: config.froggHome,
                 worktreesRoot: config.worktreesRoot,
@@ -3296,7 +3298,8 @@ export async function createFroggDaemon(
                 clearTimeout(first);
                 clearInterval(every);
               };
-            }
+            };
+            startArchivePolicy();
             // Non-blocking: a slow or failing sweep never delays or breaks startup.
             void (async () =>
               sweepFroggDebris({

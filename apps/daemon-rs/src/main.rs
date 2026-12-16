@@ -251,7 +251,8 @@ async fn main() -> anyhow::Result<()> {
             let registry = Arc::new(workspaces::registry::Registry::new(home, node));
             workspaces::registry::install(registry.clone());
             workspaces::registry::spawn(registry.clone());
-            workspaces::reconcile::spawn(registry);
+            workspaces::reconcile::spawn(registry.clone());
+            workspaces::archive_policy::spawn(registry);
             // Scripts run in this front's terminals; it owns their state and routes.
             if let Some(terminals) = state.terminal_registry.clone() {
                 let node =

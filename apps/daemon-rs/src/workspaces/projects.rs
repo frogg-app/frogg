@@ -233,8 +233,26 @@ async fn refresh_workspace(
     Ok(workspace)
 }
 
-/// `ensureWorkspaceRecordUnarchived`. Differs from Node in one way: an auto-archived
-/// workspace keeps its recorded change-request URL (Node re-reads the PR's merge state).
+/// `resolveRestoredAutoArchiveChangeRequestUrl`: an archived workspace whose PR has merged
+/// records that PR's URL (the auto-archive latch); otherwise the stored URL stays.
+async fn restored_change_request_url(w: &WorkspaceRecord, ctx: &Ctx) -> Option<String> {
+    let stored = w.auto_archived_change_request_url.clone();
+    if w.archived_at.is_none() {
+        return stored;
+    }
+    let request = json!({ "type": "checkout_pr_status_request", "cwd": w.cwd,
+        "requestId": format!("{}unarchive", super::INTERNAL_REQUEST_PREFIX) });
+    let Some(out) = super::forge::handle(&request, ctx, &super::forge::gh_bin()).await else {
+        return stored;
+    };
+    let status = &out.reply["message"]["payload"]["status"];
+    match (status["isMerged"].as_bool(), status["url"].as_str()) {
+        (Some(true), Some(url)) => Some(url.to_string()),
+        _ => stored,
+    }
+}
+
+/// `ensureWorkspaceRecordUnarchived`.
 pub async fn ensure_unarchived(
     registry: &Registry,
     workspace: WorkspaceRecord,
@@ -250,11 +268,13 @@ pub async fn ensure_unarchived(
     }
     let now = crate::now_iso8601();
     let checkout = checkout_lite(&workspace.cwd, ctx).await;
+    let change_request_url = restored_change_request_url(&workspace, ctx).await;
     let mut next = None;
     if workspace.archived_at.is_some() {
         let mut w = workspace.clone();
         reconcile_placement(&mut w, &checkout, &now);
         w.archived_at = None;
+        w.auto_archived_change_request_url = change_request_url;
         w.updated_at = now.clone();
         next = Some(w);
     }

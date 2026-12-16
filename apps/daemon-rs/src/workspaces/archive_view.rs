@@ -270,7 +270,7 @@ async fn delete_checkout(deps: &Deps, w: &WorkspaceRecord) -> anyhow::Result<()>
     .await
 }
 
-async fn act(
+pub(super) async fn act(
     deps: &Deps,
     w: &WorkspaceRecord,
     action: &str,
