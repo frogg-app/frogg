@@ -1032,6 +1032,10 @@ async fn agent_mcp(
             upstream,
             secret: state.channel_secret.as_deref(),
             proxy: &state.http_proxy,
+            services: mcp::Services {
+                agents: state.agents.clone(),
+                terminals: state.terminal_registry.clone(),
+            },
         },
         &parts.method,
         &parts.headers,

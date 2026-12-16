@@ -686,6 +686,16 @@ impl Hub {
         Err(format!("Agent {key} not found"))
     }
 
+    /// An agent's cwd and workspace id by exact id (the agent MCP caller).
+    pub fn agent_place(&self, id: &str) -> Option<(String, Option<String>)> {
+        let state = self.state.lock().unwrap();
+        let agent = state.agents.get(id)?;
+        Some((
+            agent.str("cwd")?.to_string(),
+            agent.str("workspaceId").map(str::to_owned),
+        ))
+    }
+
     // ---- requests -----------------------------------------------------------
 
     /// Answers one claimed request; see [`Self::dispatch`].

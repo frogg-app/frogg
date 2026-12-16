@@ -102,7 +102,6 @@ impl Host {
     }
 
     /// The tool's listed definition, when this host registers it.
-    #[allow(dead_code)]
     pub fn tool(&self, name: &str) -> Option<Value> {
         self.tools().into_iter().find(|t| t["name"] == name)
     }

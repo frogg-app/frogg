@@ -1384,6 +1384,7 @@ export async function createFroggDaemon(
   // The front's native agent MCP endpoint (FROGG_RS_NATIVE_MCP); bound with the MCP route.
   let frontMcpInfo: express.RequestHandler | null = null;
   let frontMcpRpc: express.RequestHandler | null = null;
+  let frontMcpHost: express.RequestHandler | null = null;
   app.get(`${FRONT_QUERY_PREFIX}mcp`, (req, res, next) => {
     if (!isFrontQuery(authConfig, req) || !frontMcpInfo) {
       res.status(404).end();
@@ -1397,6 +1398,13 @@ export async function createFroggDaemon(
       return;
     }
     frontMcpRpc(req, res, next);
+  });
+  app.post(`${FRONT_QUERY_PREFIX}mcp-host`, express.json({ limit: "1mb" }), (req, res, next) => {
+    if (!isFrontQuery(authConfig, req) || !frontMcpHost) {
+      res.status(404).end();
+      return;
+    }
+    frontMcpHost(req, res, next);
   });
 
   // Native agents (FROGG_RS_NATIVE_AGENTS) create agents in Rust; Node still owns
@@ -2502,6 +2510,39 @@ export async function createFroggDaemon(
           connectors: true,
         },
         voiceCallers: wsServer?.listVoiceCallerIds() ?? [],
+      });
+    };
+    // What native tool bodies still need from Node: a Node-owned caller agent's
+    // placement, and a directory workspace minted for a cwd (`ensureWorkspaceForCreate`).
+    frontMcpHost = (req, res) => {
+      const body = req.body as {
+        op?: unknown;
+        callerAgentId?: unknown;
+        cwd?: unknown;
+      };
+      void (async () => {
+        if (body.op === "caller" && typeof body.callerAgentId === "string") {
+          const agent = agentManager.getAgent(body.callerAgentId);
+          res.json({
+            caller: agent ? { cwd: agent.cwd, workspaceId: agent.workspaceId ?? null } : null,
+          });
+          return;
+        }
+        if (body.op === "ensure-workspace" && typeof body.cwd === "string") {
+          try {
+            const workspaceId = await ensureWorkspaceForCreateAndBroadcastExternal(body.cwd);
+            res.json({ workspaceId });
+          } catch (error) {
+            res.json({
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+          return;
+        }
+        res.status(400).json({ error: "Invalid MCP host op" });
+      })().catch((err: unknown) => {
+        logger.error({ err }, "Front MCP host op failed");
+        if (!res.headersSent) res.status(500).end();
       });
     };
     frontMcpRpc = (req, res) => {

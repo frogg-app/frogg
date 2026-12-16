@@ -10,6 +10,9 @@
 //! URL.
 
 mod catalog;
+mod tools;
+
+pub use tools::Services;
 
 use std::time::Duration;
 
@@ -153,6 +156,8 @@ pub struct McpCtx<'a> {
     pub upstream: Option<String>,
     pub secret: Option<&'a str>,
     pub proxy: &'a HttpProxy,
+    /// Native services behind `tools/call`; an area left None stays in Node.
+    pub services: Services,
 }
 
 /// Handles one `/mcp/agents` request. None: a credential this front cannot verify (a
@@ -331,6 +336,26 @@ async fn dispatch(
     if let Some(result) = request.then(|| host.answer(&message)).flatten() {
         tracing::debug!(method = %message["method"], "agent MCP method served natively");
         return Some(json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }));
+    }
+    if request
+        && host.native()
+        && message.get("method").and_then(Value::as_str) == Some("tools/call")
+    {
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let listed = params
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| host.tool(name).is_some());
+        let node = tools::NodeHost {
+            proxy: ctx.proxy,
+            upstream,
+            secret,
+        };
+        if listed {
+            if let Some(result) = tools::call(&ctx.services, &node, caller, &params).await {
+                return Some(json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }));
+            }
+        }
     }
     if !request && message.get("method").is_some_and(Value::is_string) {
         // Notifications (`notifications/initialized`, cancellations of calls this front
