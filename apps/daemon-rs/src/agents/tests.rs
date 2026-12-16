@@ -1010,3 +1010,27 @@ async fn focused_agent_writes_commit_text_when_nothing_else_is_configured() {
         .unwrap();
     assert_eq!(focused["message"], "Add c");
 }
+
+#[tokio::test]
+async fn focused_agent_names_a_workspace_when_nothing_else_is_configured() {
+    use crate::workspaces::testutil::temp_repo;
+    let repo = temp_repo();
+    let cwd = repo.to_str().unwrap();
+    let hub = Hub::load(&temp_home());
+    let id = create(&hub, cwd).await;
+    let context = json!({
+        "prompt": "respond with exactly: {\"title\":\"Fix login\",\"branch\":\"fix-login\"}",
+        "attachments": [],
+    });
+
+    let unfocused = crate::workspaces::auto_name::generate(&hub, cwd, &context, None).await;
+    assert!(
+        unfocused.is_none() || unfocused.as_ref().unwrap().0.as_deref() != Some("Fix login"),
+        "{unfocused:?}"
+    );
+    let focused = crate::workspaces::auto_name::generate(&hub, cwd, &context, Some(&id))
+        .await
+        .unwrap();
+    assert_eq!(focused.0.as_deref(), Some("Fix login"));
+    assert_eq!(focused.1.as_deref(), Some("fix-login"));
+}

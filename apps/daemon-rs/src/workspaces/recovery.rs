@@ -301,6 +301,7 @@ mod tests {
             push: None,
             id: String::new(),
             hub: None,
+            focus: None,
         };
         assert_eq!(
             archive_view::inspect_in(&registry, "w")["action"],

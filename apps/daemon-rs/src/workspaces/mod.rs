@@ -271,6 +271,7 @@ pub async fn handle(
             push: Some(push),
             id: conn.unwrap_or_default(),
             hub: generator,
+            focus: focus.clone(),
         };
         return recovery::handle(message, conn).await;
     }
@@ -279,6 +280,7 @@ pub async fn handle(
             push: Some(push),
             id: conn.unwrap_or_default(),
             hub: generator,
+            focus: focus.clone(),
         };
         return create::handle(message, conn).await;
     }

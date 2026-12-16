@@ -72,6 +72,8 @@ pub struct Conn {
     /// This connection's id on the session channel.
     pub id: String,
     pub hub: Option<Arc<crate::agents::Hub>>,
+    /// The connection's focused agent at request time, for workspace auto-naming.
+    pub focus: Option<String>,
 }
 
 pub async fn handle(message: &Value, conn: Conn) -> Option<Outcome> {
@@ -347,6 +349,7 @@ pub async fn create_and_start(
                 registry.clone(),
                 made.workspace.clone(),
                 context.clone(),
+                conn.focus.clone(),
             );
             None
         }
@@ -564,6 +567,7 @@ async fn workspace_create(
                 registry.clone(),
                 workspace.clone(),
                 context.clone(),
+                conn.focus.clone(),
             );
             None
         }
@@ -763,6 +767,7 @@ pub async fn provision_for_agent(
                     registry.clone(),
                     w,
                     first_agent_context.clone(),
+                    None,
                 );
             }
         }
@@ -842,6 +847,7 @@ fn spawn_for_worktree_auto_name(
         registry.clone(),
         made.workspace.clone(),
         first_agent_context.clone(),
+        None,
     );
 }
 

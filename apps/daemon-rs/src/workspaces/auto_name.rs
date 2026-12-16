@@ -243,6 +243,7 @@ pub async fn generate(
     hub: &Hub,
     cwd: &str,
     first_agent_context: &Value,
+    focus: Option<&str>,
 ) -> Option<(Option<String>, Option<String>)> {
     let seed = seed(first_agent_context)?;
     let prompt = prompt(cwd, &seed).await;
@@ -250,7 +251,7 @@ pub async fn generate(
         json_schema: BRANCH_NAME_SCHEMA,
         validate: &validate,
     };
-    match hub.generate_structured(cwd, &prompt, &schema, None).await {
+    match hub.generate_structured(cwd, &prompt, &schema, focus).await {
         Ok(v) => {
             let field = |k: &str| {
                 v.get(k)
@@ -357,6 +358,9 @@ pub fn spawn_for_worktree(
     registry: Arc<Registry>,
     workspace: WorkspaceRecord,
     first_agent_context: Value,
+    // The requesting client's focused agent (`getFocusedAgentSelectionForCwd`); its
+    // model is a candidate when it runs in this cwd. None for agent/MCP creates.
+    focus: Option<String>,
 ) {
     tokio::spawn(async move {
         if seed(&first_agent_context).is_none() {
@@ -366,7 +370,8 @@ pub fn spawn_for_worktree(
             .worktree_root
             .clone()
             .unwrap_or_else(|| workspace.cwd.clone());
-        let generated = generate(&hub, &workspace.cwd, &first_agent_context).await;
+        let generated =
+            generate(&hub, &workspace.cwd, &first_agent_context, focus.as_deref()).await;
         let branch = generated.as_ref().and_then(|g| g.1.clone());
         let renamed = rename_placeholder(&root, branch.as_deref()).await;
         let Some(title) = generated.and_then(|g| g.0) else {
@@ -390,9 +395,13 @@ pub fn spawn_for_directory(
     registry: Arc<Registry>,
     workspace: WorkspaceRecord,
     first_agent_context: Value,
+    // The requesting client's focused agent (`getFocusedAgentSelectionForCwd`); its
+    // model is a candidate when it runs in this cwd. None for agent/MCP creates.
+    focus: Option<String>,
 ) {
     tokio::spawn(async move {
-        let Some((Some(title), _)) = generate(&hub, &workspace.cwd, &first_agent_context).await
+        let Some((Some(title), _)) =
+            generate(&hub, &workspace.cwd, &first_agent_context, focus.as_deref()).await
         else {
             return;
         };
