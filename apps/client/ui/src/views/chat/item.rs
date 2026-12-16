@@ -512,7 +512,7 @@ pub fn TimelineItem(
                 if is_send.get() {
                     view! { <OutgoingMessage send=send /> }.into_any()
                 } else {
-                    view! { <ToolCall entry=entry.clone() /> }.into_any()
+                    view! { <ToolCall entry=entry.clone() uid=uid /> }.into_any()
                 }
             })
             .into_any()
