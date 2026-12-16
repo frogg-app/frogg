@@ -4,16 +4,16 @@
 //! `handleCheckoutCiDownloadJobLogRequest`, `handleForgeSearchRequest`) and the
 //! GitHub adapter in `services/github-service.ts` / `services/ci/github-actions.ts`.
 //!
-//! Only checkouts whose `origin` points at a GitHub cloud host are claimed; that
-//! is decided synchronously in `claims` from the repo's git config file, so any
-//! other forge (GitLab, Gitea, GitHub Enterprise, ssh aliases) stays with Node.
+//! The forge is decided synchronously in `claims` (`resolve.rs`): github.com, ssh
+//! aliases of it and probed GitHub Enterprise hosts are served here, every `gh`
+//! call carrying `GH_HOST` for Enterprise; GitLab and the Gitea family go to
+//! their adapters; a host whose probe has not landed yet stays with Node.
 //!
 //! PR status / merge / auto-merge live in `forge/pr.rs`, CI run listing in `forge/ci.rs`.
 //!
 //! Still served by Node, on purpose:
 //! - `checkout_pr_create_request` without both a title and a body (LLM-generated text).
-//! - Forges other than github.com: see `resolve.rs` (GHES, self-hosted Gitea family) and
-//!   the `supports` lists in `gitlab.rs` / `gitea.rs`.
+//! - Non-GitHub RPCs outside the `supports` lists in `gitlab.rs` / `gitea.rs`.
 
 mod ci;
 mod gitea;
@@ -44,6 +44,16 @@ const JOB_ID_PREFIX: &str = "githubActions:job:";
 /// The `gh` binary: `FROGG_RS_GH_BIN` (tests), else `gh` from PATH.
 pub fn gh_bin() -> String {
     std::env::var("FROGG_RS_GH_BIN").unwrap_or_else(|_| "gh".into())
+}
+
+tokio::task_local! {
+    /// The GitHub Enterprise host of the checkout being served: every `gh` call in
+    /// the task carries it as `GH_HOST` (`resolveGitHubEnterpriseHost` + `run`).
+    static GH_HOST: Option<String>;
+}
+
+fn enterprise_host() -> Option<String> {
+    GH_HOST.try_with(Clone::clone).ok().flatten()
 }
 
 // ---------------------------------------------------------------------------
@@ -131,8 +141,8 @@ pub fn claims(message: &Value) -> bool {
     let cwd = git::expand_tilde(message["cwd"].as_str().unwrap_or_default());
     let kind = message["type"].as_str().unwrap_or_default();
     match resolve::resolve_sync(Path::new(&cwd)) {
-        // github.com itself; an ssh alias of it stays with Node (`gh` sees the alias).
-        Resolution::Known(r) if r.forge == ForgeId::GitHub => is_github_cloud_remote(&r.remote_url),
+        // github.com, an ssh alias of it, or a probed GitHub Enterprise host.
+        Resolution::Known(r) if r.forge == ForgeId::GitHub => true,
         Resolution::Known(r) => {
             forge_neutral(kind)
                 || match r.forge {
@@ -264,7 +274,8 @@ pub fn remote_host_and_path(url: &str) -> Option<(String, String)> {
     (!host.is_empty() && !path.is_empty()).then_some((host, path))
 }
 
-pub fn is_github_cloud_remote(url: &str) -> bool {
+#[cfg(test)]
+fn is_github_cloud_remote(url: &str) -> bool {
     remote_host_and_path(url).is_some_and(|(h, _)| GITHUB_HOSTS.contains(&h.as_str()))
 }
 
@@ -335,6 +346,9 @@ pub async fn gh_run(
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    if let Some(host) = enterprise_host() {
+        cmd.env("GH_HOST", host);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -398,7 +412,7 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
     let request_id = message.get("requestId")?.as_str()?.to_string();
     let reply_cwd = message.get("cwd")?.as_str()?.to_string();
     let cwd = git::expand_tilde(&reply_cwd);
-    match resolve::resolve_sync(Path::new(&cwd)) {
+    let host = match resolve::resolve_sync(Path::new(&cwd)) {
         Resolution::Known(r) if r.forge != ForgeId::GitHub => {
             if forge_neutral(kind) {
                 return Some(non_github(kind, message, &cwd, &reply_cwd, &request_id).await);
@@ -411,8 +425,26 @@ pub async fn handle(message: &Value, ctx: &Ctx, gh: &str) -> Option<Outcome> {
         Resolution::NoRemote => {
             return Some(no_remote(kind, message, &cwd, &reply_cwd, &request_id).await)
         }
-        _ => {}
-    }
+        Resolution::Known(r) if !GITHUB_HOSTS.contains(&r.host.as_str()) => Some(r.host),
+        _ => None,
+    };
+    GH_HOST
+        .scope(
+            host,
+            handle_github(kind, message, ctx, gh, cwd, reply_cwd, request_id),
+        )
+        .await
+}
+
+async fn handle_github(
+    kind: &str,
+    message: &Value,
+    ctx: &Ctx,
+    gh: &str,
+    cwd: String,
+    reply_cwd: String,
+    request_id: String,
+) -> Option<Outcome> {
     Some(match kind {
         "checkout_pr_create_request" => {
             let title = message.get("title")?.as_str()?.trim().to_string();
@@ -1762,13 +1794,22 @@ pub(super) fn normalize_search_kinds(kinds: Option<&Value>) -> Vec<&'static str>
     }
 }
 
-/// `normalizeGitHubSearchQuery` for github.com (no Enterprise host here).
-fn normalize_search_query(query: &str) -> String {
+/// `normalizeGitHubSearchQuery`: github.com links, plus the Enterprise host's.
+fn normalize_search_query(query: &str, enterprise: Option<&str>) -> String {
     let trimmed = query.trim();
     let lower = trimmed.to_ascii_lowercase();
+    for host in std::iter::once("github.com").chain(enterprise) {
+        if let Some(n) = issue_or_pr_number(trimmed, &lower, &host.to_ascii_lowercase()) {
+            return n;
+        }
+    }
+    query.to_string()
+}
+
+fn issue_or_pr_number(trimmed: &str, lower: &str, host: &str) -> Option<String> {
     let rest = lower
-        .strip_prefix("https://github.com/")
-        .or_else(|| lower.strip_prefix("http://github.com/"));
+        .strip_prefix(&format!("https://{host}/"))
+        .or_else(|| lower.strip_prefix(&format!("http://{host}/")));
     if let Some(rest) = rest {
         let offset = trimmed.len() - rest.len();
         let original = &trimmed[offset..];
@@ -1789,11 +1830,11 @@ fn normalize_search_query(query: &str) -> String {
                 && (after.is_empty() || after.starts_with(['/', '?', '#']))
                 && !after.contains('\n')
             {
-                return tail[..digits_end].to_string();
+                return Some(tail[..digits_end].to_string());
             }
         }
     }
-    query.to_string()
+    None
 }
 
 fn labels(item: &Value) -> Vec<String> {
@@ -1861,7 +1902,7 @@ async fn list_items(
 async fn search(gh: &str, cwd: &str, query: &str, limit: u64, kinds: &[&str]) -> SearchResult {
     let want_issues = kinds.contains(&"issue");
     let want_prs = kinds.contains(&"change_request");
-    let query = normalize_search_query(query);
+    let query = normalize_search_query(query, enterprise_host().as_deref());
     let (issues, prs) = tokio::join!(
         async {
             if want_issues {
@@ -2369,6 +2410,39 @@ mod tests {
         assert_eq!(p["featuresEnabled"], true);
         assert_eq!(p["githubFeaturesEnabled"], true);
         assert_eq!(p["authState"], "authenticated");
+    }
+
+    #[tokio::test]
+    async fn github_enterprise_checkouts_route_gh_through_gh_host() {
+        let repo = temp_repo();
+        sh(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@ghes.p3test.io:acme/widgets.git",
+            ],
+        );
+        resolve::remember("ghes.p3test.io", Some((ForgeId::GitHub, "ghes.p3test.io")));
+        let dir = temp_dir();
+        let bin = dir.join("gh");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\necho \"[{\\\"number\\\":1,\\\"title\\\":\\\"$GH_HOST $4\\\",\\\"url\\\":\\\"u\\\",\\\"state\\\":\\\"OPEN\\\",\\\"labels\\\":[]}]\"\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let m = msg(
+            "forge.search.request",
+            &repo,
+            json!({ "query": "https://ghes.p3test.io/acme/widgets/issues/9", "kinds": ["issue"] }),
+        );
+        assert!(claims(&m));
+        let out = handle(&m, &ctx(), &bin.to_string_lossy()).await.unwrap();
+        assert_eq!(payload(&out)["items"][0]["title"], "ghes.p3test.io 9");
+        assert_eq!(payload(&out)["items"][0]["forge"], "github");
     }
 
     #[tokio::test]
@@ -3019,11 +3093,11 @@ mod tests {
         assert!(truncated);
         assert_eq!(tail.split('\n').count(), 200);
         assert_eq!(
-            normalize_search_query("https://github.com/a/b/issues/12#x"),
+            normalize_search_query("https://github.com/a/b/issues/12#x", None),
             "12"
         );
         assert_eq!(
-            normalize_search_query("https://gitlab.com/a/b/issues/12"),
+            normalize_search_query("https://gitlab.com/a/b/issues/12", None),
             "https://gitlab.com/a/b/issues/12"
         );
         assert_eq!(

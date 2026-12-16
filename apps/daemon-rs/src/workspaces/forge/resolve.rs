@@ -10,9 +10,9 @@
 //! The probe mirrors TS: an `ssh -G` alias lookup for scp/ssh remotes, then the
 //! cloud-host match, then `gh auth status --hostname` / `glab auth status
 //! --hostname` / a `tea` login for the host, all at once; two matches mean "no
-//! forge". Only GitLab is ever cached as natively servable from a probe: GitHub
-//! Enterprise and the self-hosted Gitea family (whose Gitea-vs-Forgejo split
-//! needs the authenticated version probe) stay with Node.
+//! forge". A `gh` hit is GitHub Enterprise (every `gh` call then carries
+//! `GH_HOST`); a `tea` hit is Gitea or Forgejo, told apart by the authenticated
+//! `tea api -i /api/forgejo/v1/version` probe (`detectGiteaFamilySoftware`).
 
 use super::{origin_url_sync, remote_host_and_path};
 use std::collections::HashMap;
@@ -29,6 +29,7 @@ pub enum ForgeId {
     GitHub,
     GitLab,
     Gitea,
+    Forgejo,
     Codeberg,
 }
 
@@ -38,6 +39,7 @@ impl ForgeId {
             ForgeId::GitHub => "github",
             ForgeId::GitLab => "gitlab",
             ForgeId::Gitea => "gitea",
+            ForgeId::Forgejo => "forgejo",
             ForgeId::Codeberg => "codeberg",
         }
     }
@@ -47,6 +49,7 @@ impl ForgeId {
             ForgeId::GitHub => "GitHub",
             ForgeId::GitLab => "GitLab",
             ForgeId::Gitea => "Gitea",
+            ForgeId::Forgejo => "Forgejo",
             ForgeId::Codeberg => "Codeberg",
         }
     }
@@ -66,7 +69,7 @@ pub enum Resolution {
     /// No `origin` (TS: `resolve` → null, authState `no_remote`).
     NoRemote,
     Known(Resolved),
-    /// Not decidable synchronously, or a forge Node keeps (GHES, self-hosted Gitea).
+    /// Not decidable synchronously (probe pending) or no forge recognised.
     Unknown,
 }
 
@@ -230,16 +233,86 @@ async fn probe(host: &str, ssh: bool) -> Option<(ForgeId, String)> {
             return Some((forge, resolved));
         }
     }
-    let gh_bin = super::gh_bin();
+    let bins = (
+        super::gh_bin(),
+        super::gitlab::glab_bin(),
+        super::gitea::tea_bin(),
+    );
+    probe_resolved(resolved, &bins).await
+}
+
+async fn probe_resolved(
+    resolved: String,
+    (gh_bin, glab_bin, tea_bin): &(String, String, String),
+) -> Option<(ForgeId, String)> {
     let auth_args = ["auth", "status", "--hostname", resolved.as_str()];
     let (gh, glab, tea) = tokio::join!(
-        run_ok(&gh_bin, &auth_args),
-        run_ok("glab", &auth_args),
-        run_ok("tea", &["login", "list", "-o", "json"]),
+        run_ok(gh_bin, &auth_args),
+        run_ok(glab_bin, &auth_args),
+        run_ok(tea_bin, &["login", "list", "-o", "json"]),
     );
-    let tea_has_login = tea.is_some_and(|out| out.contains(&resolved));
-    // Exactly one adapter may recognise the host; only GitLab is native.
-    (glab.is_some() && gh.is_none() && !tea_has_login).then_some((ForgeId::GitLab, resolved))
+    let tea_login = tea.and_then(|out| tea_login_for_host(&out, &resolved));
+    // Exactly one adapter may recognise the host (`ForgeRegistry.probeHost`).
+    let forge = match (gh.is_some(), glab.is_some(), tea_login) {
+        (true, false, None) => ForgeId::GitHub,
+        (false, true, None) => ForgeId::GitLab,
+        (false, false, Some(login)) => gitea_family(tea_bin, &login).await,
+        _ => return None,
+    };
+    Some((forge, resolved))
+}
+
+/// `findTeaLoginNameForHost`: the tea login whose ssh host, name or URL host is `host`.
+pub fn tea_login_for_host(stdout: &str, host: &str) -> Option<String> {
+    let logins: Vec<serde_json::Value> = serde_json::from_str(stdout).ok()?;
+    let target = host.to_ascii_lowercase();
+    logins.iter().find_map(|login| {
+        let name = login.get("name")?.as_str()?;
+        let s = |k: &str| login.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let url_host = s("url").and_then(|u| {
+            let rest = u.split_once("://")?.1;
+            let authority = rest.split(['/', '?', '#']).next()?;
+            let host_port = authority.rsplit('@').next()?;
+            Some(host_port.split(':').next()?.to_string())
+        });
+        [s("ssh_host"), Some(name.to_string()), url_host]
+            .into_iter()
+            .flatten()
+            .any(|c| c.to_ascii_lowercase() == target)
+            .then(|| name.to_string())
+    })
+}
+
+/// The first HTTP status line in a `tea api -i` dump.
+fn http_status(dump: &str) -> Option<u16> {
+    dump.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix("HTTP/")?;
+        let mut parts = rest.split_whitespace();
+        let version = parts.next()?;
+        if !version.chars().next()?.is_ascii_digit() {
+            return None;
+        }
+        let code = parts.next()?;
+        (code.len() == 3).then(|| code.parse().ok()).flatten()
+    })
+}
+
+/// `detectGiteaFamilySoftware`: Forgejo only when its version namespace answers 2xx;
+/// a 404 or an inconclusive probe keeps the Gitea default.
+async fn gitea_family(tea_bin: &str, login: &str) -> ForgeId {
+    let mut cmd = tokio::process::Command::new(tea_bin);
+    cmd.args(["api", "--login", login, "-i", "/api/forgejo/v1/version"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let Ok(Ok(out)) = tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await else {
+        return ForgeId::Gitea;
+    };
+    let status = http_status(&String::from_utf8_lossy(&out.stderr))
+        .or_else(|| http_status(&String::from_utf8_lossy(&out.stdout)));
+    match status {
+        Some(s) if (200..300).contains(&s) => ForgeId::Forgejo,
+        _ => ForgeId::Gitea,
+    }
 }
 
 #[cfg(test)]
@@ -270,6 +343,58 @@ mod tests {
             resolve_url("https://ghes.example.com/o/r"),
             Resolution::Unknown
         );
+    }
+
+    #[test]
+    fn tea_logins_and_status_lines() {
+        let logins = r#"[{"name":"work","url":"https://git.acme.io:3000","ssh_host":""},
+            {"name":"cb","url":"https://codeberg.org","ssh_host":"codeberg.org"}]"#;
+        assert_eq!(
+            tea_login_for_host(logins, "git.acme.io").as_deref(),
+            Some("work")
+        );
+        assert_eq!(tea_login_for_host(logins, "WORK").as_deref(), Some("work"));
+        assert_eq!(tea_login_for_host(logins, "other.io"), None);
+        assert_eq!(tea_login_for_host("nope", "x"), None);
+        assert_eq!(http_status("HTTP/1.1 404 Not Found\nx: y"), Some(404));
+        assert_eq!(http_status("{}\nHTTP/2 200 OK"), Some(200));
+        assert_eq!(http_status("{\"version\":\"1\"}"), None);
+    }
+
+    #[tokio::test]
+    async fn probe_tells_ghes_and_forgejo_apart() {
+        let dir = crate::workspaces::testutil::temp_dir();
+        let script = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let gh = script("gh", r#"[ "$4" = ghes.acme.io ] && exit 0; exit 1"#);
+        let glab = script("glab", "exit 1");
+        let tea = script(
+            "tea",
+            r#"case "$1" in
+login) echo '[{"name":"fj","url":"https://fj.acme.io"},{"name":"gt","url":"https://gt.acme.io"}]';;
+api) [ "$3" = fj ] && echo 'HTTP/1.1 200 OK' >&2 || echo 'HTTP/1.1 404 Not Found' >&2;;
+esac"#,
+        );
+        let bins = (gh, glab, tea);
+        let probe = |h: &str| probe_resolved(h.to_string(), &bins);
+        assert_eq!(
+            probe("ghes.acme.io").await,
+            Some((ForgeId::GitHub, "ghes.acme.io".into()))
+        );
+        assert_eq!(
+            probe("fj.acme.io").await,
+            Some((ForgeId::Forgejo, "fj.acme.io".into()))
+        );
+        assert_eq!(
+            probe("gt.acme.io").await,
+            Some((ForgeId::Gitea, "gt.acme.io".into()))
+        );
+        assert_eq!(probe("none.acme.io").await, None);
     }
 
     #[test]
