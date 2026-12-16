@@ -408,7 +408,7 @@ fn to_candidate(item: &Value, fallback_head: &str, now_ms: i64) -> Option<Candid
     })
 }
 
-fn checks_status(checks: &[Value]) -> &'static str {
+pub(super) fn checks_status(checks: &[Value]) -> &'static str {
     if checks.is_empty() {
         "none"
     } else if checks.iter().any(|c| c["status"] == "failure") {
