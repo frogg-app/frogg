@@ -1704,7 +1704,8 @@ describe("capture", () => {
 
     expect(capture.lines.join("\n")).toContain("hello world");
     expect(capture.totalLines).toBeGreaterThan(0);
-  }, 15000);
+    // The first shell in this block pays startup cost; leave room past the 15 s output wait.
+  }, 30000);
 
   test("captures with start/end line range", async () => {
     const cwd = tmpCwd();
