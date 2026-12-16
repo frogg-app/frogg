@@ -57,7 +57,11 @@ export interface WorkspaceProvisioningService {
     cwd: string,
     title?: string | null,
     projectId?: string,
-    context?: { expectsInitialAgent?: boolean },
+    context?: {
+      expectsInitialAgent?: boolean;
+      /** A user's new session: join the folder's existing workspace instead of adding one. */
+      joinExisting?: boolean;
+    },
   ): Promise<PersistedWorkspaceRecord>;
   createWorkspaceForWorktree(
     input: CreateWorktreeWorkspaceInput,
@@ -132,6 +136,7 @@ export function createWorkspaceProvisioningService(deps: {
       input.cwd,
       undefined,
       importedProject.projectId,
+      { joinExisting: true },
     );
     if (reused.has(workspace)) {
       // Joined the folder's existing workspace: nothing new to roll back on failure.
@@ -251,32 +256,36 @@ export function createWorkspaceProvisioningService(deps: {
     cwd: string,
     title?: string | null,
     projectId?: string,
-    context?: { expectsInitialAgent?: boolean },
+    context?: { expectsInitialAgent?: boolean; joinExisting?: boolean },
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
     const project = projectId
       ? await refreshProjectKind(await requireActiveProject(projectId), normalizedCwd, checkout)
       : await requireRegisteredProjectForDirectory(normalizedCwd, checkout);
-    // One workspace per working directory: a folder that already has an active workspace in
-    // this project joins it. Duplicates persisted by older daemons are left as they are (their
+    // One workspace per working directory for a user's sessions: a folder that already has an
+    // active workspace in this project joins it. Hub executions and other callers ask for a
+    // workspace of their own and always get a new one. Duplicates persisted by older daemons are left as they are (their
     // sessions keep their workspace); new sessions join the oldest.
-    const existing = (await workspaceRegistry.list())
-      .filter(
-        (candidate) =>
-          !candidate.archivedAt &&
-          candidate.projectId === project.projectId &&
-          areEquivalentPaths(candidate.cwd, normalizedCwd),
-      )
-      .sort(
-        (left, right) =>
-          Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-          left.workspaceId.localeCompare(right.workspaceId),
-      )[0];
+    const existing = !context?.joinExisting
+      ? undefined
+      : (await workspaceRegistry.list())
+          .filter(
+            (candidate) =>
+              !candidate.archivedAt &&
+              candidate.projectId === project.projectId &&
+              areEquivalentPaths(candidate.cwd, normalizedCwd),
+          )
+          .sort(
+            (left, right) =>
+              Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+              left.workspaceId.localeCompare(right.workspaceId),
+          )[0];
     if (existing) {
       reused.add(existing);
       return existing;
     }
+    const { joinExisting: _join, ...upsertContext } = context ?? {};
     const timestamp = new Date().toISOString();
     const workspace = createPersistedWorkspaceRecord({
       workspaceId: generateWorkspaceId(),
@@ -286,7 +295,7 @@ export function createWorkspaceProvisioningService(deps: {
       createdAt: timestamp,
       updatedAt: timestamp,
     });
-    await workspaceRegistry.upsert(workspace, context);
+    await workspaceRegistry.upsert(workspace, context ? upsertContext : undefined);
     return workspace;
   }
 
@@ -402,6 +411,7 @@ export function createWorkspaceProvisioningService(deps: {
     return (
       await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
         expectsInitialAgent: true,
+        joinExisting: true,
       })
     ).workspaceId;
   }

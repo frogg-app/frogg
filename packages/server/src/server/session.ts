@@ -6518,7 +6518,11 @@ export class Session {
       cwd,
       explicitTitle ?? promptTitle,
       request.source.projectId,
-      { expectsInitialAgent: Boolean(request.firstAgentContext) },
+      // A new session's workspace joins its folder's; an explicit workspace stays its own.
+      {
+        expectsInitialAgent: Boolean(request.firstAgentContext),
+        joinExisting: Boolean(request.firstAgentContext),
+      },
     );
     await this.finishDirectoryWorkspaceCreate(request, workspace);
   }

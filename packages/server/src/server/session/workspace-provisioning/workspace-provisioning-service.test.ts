@@ -505,13 +505,20 @@ test("resolveOrCreateWorkspaceIdForCreateAgent creates a titled workspace when n
   expect(created?.title).toBe("My Title");
 });
 
-test("createWorkspaceForDirectory joins the folder's existing workspace: one w_ per folder", async () => {
+test("a new session's workspace joins the folder's existing one: one w_ per folder", async () => {
   const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
 
-  const first = await provisioning.createWorkspaceForDirectory(repo, "First");
+  const first = await provisioning.createWorkspaceForDirectory(repo, "First", undefined, {
+    joinExisting: true,
+  });
   expect(provisioning.reusedExistingWorkspace(first)).toBe(false);
-  const second = await provisioning.createWorkspaceForDirectory(`${repo}${path.sep}`, "Second");
+  const second = await provisioning.createWorkspaceForDirectory(
+    `${repo}${path.sep}`,
+    "Second",
+    undefined,
+    { joinExisting: true },
+  );
 
   expect(second.workspaceId).toBe(first.workspaceId);
   expect(second.title).toBe("First");
@@ -535,7 +542,9 @@ test("persisted duplicates on one folder are kept; new sessions join the oldest"
   await workspaceRegistry.upsert(record("wks_newer", "2026-02-01T00:00:00.000Z"));
   await workspaceRegistry.upsert(record("wks_older", "2026-01-01T00:00:00.000Z"));
 
-  const joined = await provisioning.createWorkspaceForDirectory(dir);
+  const joined = await provisioning.createWorkspaceForDirectory(dir, null, undefined, {
+    joinExisting: true,
+  });
 
   expect(joined.workspaceId).toBe("wks_older");
   expect((await workspaceRegistry.list()).map((w) => w.workspaceId).sort()).toEqual([
@@ -549,9 +558,22 @@ test("an archived workspace on the folder is not joined", async () => {
   const first = await provisioning.createWorkspaceForDirectory(dir);
   await workspaceRegistry.upsert({ ...first, archivedAt: ARCHIVED_AT });
 
-  const next = await provisioning.createWorkspaceForDirectory(dir);
+  const next = await provisioning.createWorkspaceForDirectory(dir, null, undefined, {
+    joinExisting: true,
+  });
 
   expect(next.workspaceId).not.toBe(first.workspaceId);
+});
+
+test("an explicit workspace (hub execution, workspace create) never joins", async () => {
+  const repo = path.join(tmpDir, "repo");
+  gitRoots.add(repo);
+  const first = await provisioning.createWorkspaceForDirectory(repo, "First", undefined, {
+    joinExisting: true,
+  });
+  const own = await provisioning.createWorkspaceForDirectory(repo, "Execution");
+  expect(own.workspaceId).not.toBe(first.workspaceId);
+  expect(provisioning.reusedExistingWorkspace(own)).toBe(false);
 });
 
 test("directory creation persists the live branch and a trimmed title", async () => {
