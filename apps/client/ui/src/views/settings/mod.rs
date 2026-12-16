@@ -422,7 +422,7 @@ pub fn SettingsSearch() -> impl IntoView {
                             let scope = match zone {
                                 Zone::Host => host_label().unwrap_or_else(|| "Host".to_owned()),
                                 Zone::Project => pages::project::current_project().map_or_else(|| "Project".to_owned(), |p| p.1),
-                                z => z.chip().to_owned(),
+                                _ => String::new(),
                             };
                             view! {
                                 <button
@@ -441,7 +441,10 @@ pub fn SettingsSearch() -> impl IntoView {
                                         {(zone == Zone::Host).then(|| view! {
                                             <span class="set-dot" style=host_dot(crate::state::get().hosts.active_id.get_untracked())></span>
                                         })}
-                                        {format!("{} · {scope}", zone.chip())}
+                                        {match zone {
+                                            Zone::Host | Zone::Project => format!("{} · {scope}", zone.chip()),
+                                            z => z.chip().to_owned(),
+                                        }}
                                     </span>
                                 </button>
                             }

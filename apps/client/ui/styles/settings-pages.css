@@ -453,3 +453,8 @@
   width: 6px;
   height: 6px;
 }
+
+/* A note right under a stacked page title sits below it, not over it. */
+.set-pg-t + .set-note {
+  margin-top: -6px;
+}
