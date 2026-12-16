@@ -140,6 +140,10 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
 - **Parity:** `git-operations`, `checkout-*`, `workspace-*` e2e (including
   `workspace-same-cwd-isolation`, `workspace-create-*`), and `worktree-core.posix` fixtures
   over the wire. Diff the on-disk registry after each run.
+- **Status:** `stash_list/save/pop` are native under `FROGG_RS_NATIVE_WORKSPACES=1`
+  (`apps/daemon-rs/src/workspaces.rs`), run off the connection loop. Rust-side stash
+  mutations do not yet nudge Node's checkout diff refresh; that waits for native diff
+  subscriptions. Registry writes, worktrees and the other checkout RPCs remain in Node.
 
 ### Phase 4: agent lifecycle and providers (XL)
 

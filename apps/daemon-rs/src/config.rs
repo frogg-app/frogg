@@ -14,6 +14,8 @@ pub struct Config {
     /// Serve terminal streams from in-process PTYs instead of proxying them.
     /// Opt-in: the Node daemon still owns the terminal registry.
     pub native_terminals: bool,
+    /// Serve the ported workspace/checkout RPCs (`workspaces.rs`) natively.
+    pub native_workspaces: bool,
     /// Shadow-parse inbound traffic with the generated protocol types and log
     /// mismatches. Observational; does not change how messages are handled.
     pub validate_protocol: bool,
@@ -56,6 +58,9 @@ impl Config {
                 .filter(|v| !v.is_empty()),
             web_ui_dist: web_ui_dist.filter(|_| web_ui_enabled),
             native_terminals: std::env::var("FROGG_RS_NATIVE_TERMINALS")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false),
+            native_workspaces: std::env::var("FROGG_RS_NATIVE_WORKSPACES")
                 .map(|v| v == "1" || v == "true")
                 .unwrap_or(false),
             validate_protocol: std::env::var("FROGG_RS_VALIDATE_PROTOCOL")

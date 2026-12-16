@@ -34,6 +34,7 @@ mod terminals;
 mod web_ui;
 #[cfg(windows)]
 mod winproc;
+mod workspaces;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -72,6 +73,7 @@ struct AppState {
     listen: String,
     web_ui_dist: Option<std::path::PathBuf>,
     native_terminals: bool,
+    native_workspaces: bool,
     http_proxy: http_proxy::HttpProxy,
     validate_protocol: bool,
 }
@@ -138,6 +140,7 @@ async fn main() -> anyhow::Result<()> {
         auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
         web_ui_dist: config.web_ui_dist.clone(),
         native_terminals: config.native_terminals,
+        native_workspaces: config.native_workspaces,
         validate_protocol: config.validate_protocol,
     });
 
@@ -152,6 +155,7 @@ async fn main() -> anyhow::Result<()> {
         upstream = config.upstream.as_deref().unwrap_or(if expects_upstream { "<supervised>" } else { "<none>" }),
         auth_required,
         native_terminals = config.native_terminals,
+        native_workspaces = config.native_workspaces,
         validate_protocol = config.validate_protocol,
         web_ui = state.web_ui_dist.as_ref().map(|d| d.display().to_string()).unwrap_or_default(),
         home = home.as_ref().map(|h| h.display().to_string()).unwrap_or_default(),
@@ -746,6 +750,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut terminals = (state.native_terminals && client.role.is_some())
         .then(|| terminals::Terminals::new(local_tx));
     let mut session = session::SessionState::new(client.role);
+    // Text replies from native handlers that run off the connection loop (git).
+    let (native_tx, mut native_rx) = mpsc::channel::<String>(64);
+    let native_tx = (state.native_workspaces && client.role.is_some()).then_some(native_tx);
 
     // Dial in the background, so ping and other native types are answered while the Node
     // daemon is still starting behind us.
@@ -804,6 +811,11 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     Err(_) => link = Link::Absent,
                 }
             }
+            Some(text) = native_rx.recv() => {
+                if socket.send(Message::Text(text)).await.is_err() {
+                    break;
+                }
+            }
             // Frames from natively-owned terminals.
             Some(bytes) = local_rx.recv() => {
                 if socket.send(Message::Binary(bytes)).await.is_err() {
@@ -847,7 +859,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                         if state.validate_protocol {
                             validate_against_schema(&text);
                         }
-                        handle_text(&text, &mut socket, &mut link, terminals.as_mut(), &mut session).await
+                        handle_text(&text, &mut socket, &mut link, terminals.as_mut(), native_tx.as_ref(), &mut session).await
                     }
                     Message::Binary(bytes) => {
                         handle_binary(bytes, &mut link, terminals.as_mut(), client.role).await
@@ -900,6 +912,7 @@ async fn handle_text(
     socket: &mut WebSocket,
     upstream: &mut Link,
     terminals: Option<&mut terminals::Terminals>,
+    native: Option<&mpsc::Sender<String>>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -931,6 +944,12 @@ async fn handle_text(
                     };
                 }
             }
+            // Ported workspace RPCs run as tasks so git never stalls this connection.
+            if let (Some(native), Some(raw)) = (native, peeked.message) {
+                if let Some(reply) = spawn_native_workspace(raw.get(), native) {
+                    return reply;
+                }
+            }
             // Only parsed further when a native handler might claim it.
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
                 if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
@@ -944,6 +963,22 @@ async fn handle_text(
         }
         _ => forward(text, upstream).await,
     }
+}
+
+/// Claims a ported workspace RPC and answers it on `native` from a task.
+/// None when the message is not ours (or malformed), so it goes upstream.
+fn spawn_native_workspace(raw: &str, native: &mpsc::Sender<String>) -> Option<bool> {
+    let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if !workspaces::claims(&message) {
+        return None;
+    }
+    let native = native.clone();
+    tokio::spawn(async move {
+        if let Some(reply) = workspaces::handle(&message).await {
+            let _ = native.send(reply.to_string()).await;
+        }
+    });
+    Some(true)
 }
 
 /// Serves terminal create/subscribe natively when native terminals are on.
@@ -1182,6 +1217,7 @@ mod tests {
             listen: "127.0.0.1:0".into(),
             web_ui_dist: None,
             native_terminals: false,
+            native_workspaces: false,
             http_proxy: http_proxy::HttpProxy::new(),
             auth_limiter: auth_rate_limit::AuthFailureLimiter::default(),
             validate_protocol: false,
