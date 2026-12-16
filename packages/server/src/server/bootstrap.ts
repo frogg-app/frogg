@@ -182,6 +182,11 @@ import { buildRelayConnectorUrl, createRelayRuntime, type RelayRuntime } from ".
 import { startRelayTransport, type RelayHttpRequestFrame } from "./relay-transport.js";
 import { createNativeRelayDesire } from "./native-relay-desire.js";
 import { createNativePushOutbox } from "./push/native-push-outbox.js";
+import {
+  createRegistryWriteOutbox,
+  rustOwnsWorkspaceRegistry,
+  type RegistryFile,
+} from "./workspace-registry-delegate.js";
 import { ConnectorService, LOCAL_CONNECTOR_PREFIX } from "./connector/connector-service.js";
 import { createConnectorMcpServer } from "./connector/connector-mcp-server.js";
 import type { PushNotificationSender } from "./push/index.js";
@@ -962,6 +967,10 @@ export async function createFroggDaemon(
       ? createNativePushOutbox()
       : null;
   let connectorService: ConnectorService | null = null;
+  // FROGG_RS_NATIVE_WORKSPACES: the front is the registry's single writer; Node queues its
+  // record changes here (workspace-registry-delegate.ts).
+  const registryOutbox =
+    rustOwnsWorkspaceRegistry() && authConfig.frontSecret ? createRegistryWriteOutbox() : null;
 
   const staticDir = config.staticDir;
   const downloadTokenTtlMs = config.downloadTokenTtlMs ?? 60000;
@@ -1333,6 +1342,49 @@ export async function createFroggDaemon(
       if (!res.headersSent) res.json({ deliveries });
       return undefined;
     });
+  });
+
+  // Registry writes for the front to apply (FROGG_RS_NATIVE_WORKSPACES), long-polled and
+  // acknowledged; and its own writes, which Node reloads and publishes.
+  app.get(`${FRONT_QUERY_PREFIX}registry`, (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !registryOutbox) {
+      res.status(404).end();
+      return;
+    }
+    const after = Number(req.query.after);
+    const wait = Number(req.query.wait);
+    const waitMs = Number.isFinite(wait) ? Math.min(Math.max(wait, 0), 5_000) : 5_000;
+    void registryOutbox.take(Number.isFinite(after) ? after : 0, waitMs).then((writes) => {
+      if (!res.headersSent) res.json({ writes });
+      return undefined;
+    });
+  });
+  app.post(`${FRONT_QUERY_PREFIX}registry-ack`, express.json({ limit: "1mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !registryOutbox) {
+      res.status(404).end();
+      return;
+    }
+    const body = req.body as { seq?: unknown; error?: unknown };
+    if (typeof body?.seq === "number") {
+      registryOutbox.ack(body.seq, typeof body.error === "string" ? body.error : null);
+    }
+    res.json({ ok: true });
+  });
+  app.post(`${FRONT_QUERY_PREFIX}registry-changed`, express.json({ limit: "1mb" }), (req, res) => {
+    if (!isFrontQuery(authConfig, req) || !registryOutbox) {
+      res.status(404).end();
+      return;
+    }
+    void (async () => {
+      // Projects first, so a workspace update never names a project Node has not seen.
+      await projectRegistry.reloadFromDisk();
+      await workspaceRegistry?.reloadFromDisk();
+    })()
+      .then(() => res.json({ ok: true }))
+      .catch((error: unknown) => {
+        logger.error({ err: error }, "Failed to reload the workspace registry");
+        if (!res.headersSent) res.status(500).json({ ok: false });
+      });
   });
 
   // Connector HTTP the relay tunnels over the control socket, when the front owns the relay
@@ -1709,13 +1761,22 @@ export async function createFroggDaemon(
   }
 
   const agentStorage = new AgentStorage(config.agentStoragePath, logger);
+  const delegateTo = (file: RegistryFile) =>
+    registryOutbox
+      ? {
+          persistChanges: (changes: { upserts: unknown[]; removes: string[] }) =>
+            registryOutbox.submit(file, changes),
+        }
+      : undefined;
   const projectRegistry = new FileBackedProjectRegistry(
     path.join(config.froggHome, "projects", "projects.json"),
     logger,
+    delegateTo("projects"),
   );
   workspaceRegistry = new FileBackedWorkspaceRegistry(
     path.join(config.froggHome, "projects", "workspaces.json"),
     logger,
+    delegateTo("workspaces"),
   );
   const workspaceLabelService = createWorkspaceLabelService({
     froggHome: config.froggHome,

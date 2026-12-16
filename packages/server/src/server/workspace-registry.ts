@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
+import { diffRegistryRecords, type RegistryChanges } from "./workspace-registry-delegate.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
   generateProjectId,
@@ -176,6 +177,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
   private readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
+  private readonly persistChanges: ((changes: RegistryChanges<TRecord>) => Promise<void>) | null;
 
   constructor(options: {
     filePath: string;
@@ -184,6 +186,11 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     getId: (record: TRecord) => string;
     component: string;
     writeRecords?: (filePath: string, records: readonly TRecord[]) => Promise<void>;
+    /**
+     * Hands each committed change to another writer instead of writing the file (the Rust
+     * front under FROGG_RS_NATIVE_WORKSPACES; see workspace-registry-delegate.ts).
+     */
+    persistChanges?: (changes: RegistryChanges<TRecord>) => Promise<void>;
   }) {
     this.filePath = options.filePath;
     this.schema = options.schema;
@@ -193,6 +200,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       component: options.component,
     });
     this.writeRecords = options.writeRecords ?? writeJsonFileAtomic;
+    this.persistChanges = options.persistChanges ?? null;
   }
 
   async initialize(): Promise<void> {
@@ -279,11 +287,17 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     }
 
     this.cache.clear();
+    for (const [id, record] of await this.readFile()) this.cache.set(id, record);
+    this.loaded = true;
+  }
+
+  private async readFile(): Promise<Map<string, TRecord>> {
+    const records = new Map<string, TRecord>();
     try {
       const raw = await fs.readFile(this.filePath, "utf8");
       const parsed = z.array(this.schema).parse(JSON.parse(raw));
       for (const record of parsed) {
-        this.cache.set(this.getId(record), record);
+        records.set(this.getId(record), record);
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -291,7 +305,40 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
         this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
       }
     }
-    this.loaded = true;
+    return records;
+  }
+
+  /**
+   * Re-reads the file another writer changed and swaps the cache to it. Records whose content
+   * did not change keep their cached object. Returns what changed, each with its previous value.
+   */
+  protected async reloadChanged(): Promise<{
+    changed: Array<{ previous: TRecord | null; next: TRecord }>;
+    removed: TRecord[];
+  }> {
+    return this.mutateCache(() => ({ changed: [], removed: [] }), {
+      reload: async () => {
+        await this.load();
+        const fresh = await this.readFile();
+        const changed: Array<{ previous: TRecord | null; next: TRecord }> = [];
+        const next = new Map<string, TRecord>();
+        for (const [id, record] of fresh) {
+          const previous = this.cache.get(id) ?? null;
+          if (previous && JSON.stringify(previous) === JSON.stringify(record)) {
+            next.set(id, previous);
+          } else {
+            next.set(id, record);
+            changed.push({ previous, next: record });
+          }
+        }
+        const removed = [...this.cache.entries()]
+          .filter(([id]) => !fresh.has(id))
+          .map(([, record]) => record);
+        this.cache.clear();
+        for (const [id, record] of next) this.cache.set(id, record);
+        return { changed, removed };
+      },
+    });
   }
 
   protected async mutateMany(
@@ -313,6 +360,8 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       beforeWrite?: (records: readonly TRecord[]) => Promise<void>;
       afterWrite?: () => Promise<void>;
       afterCommit?: () => void;
+      /** Runs in the queue instead of the updater (see `reloadChanged`). */
+      reload?: () => Promise<TResult>;
     },
   ): Promise<TResult> {
     const previous = this.mutationQueue;
@@ -322,6 +371,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     });
     await previous;
     try {
+      if (hooks?.reload) return await hooks.reload();
       await this.load();
       if (this.mutationsBlockedUntilRestart) {
         throw new Error("Workspace registry mutations are blocked until daemon restart");
@@ -332,7 +382,13 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       if (!recordsChanged && !hooks?.forcePersist?.(result)) return result;
       const records = Array.from(staged.values());
       await hooks?.beforeWrite?.(records);
-      if (recordsChanged) await this.writeRecords(this.filePath, records);
+      if (recordsChanged) {
+        if (this.persistChanges) {
+          await this.persistChanges(diffRegistryRecords(this.cache, staged));
+        } else {
+          await this.writeRecords(this.filePath, records);
+        }
+      }
       await hooks?.afterWrite?.();
       if (recordsChanged) {
         this.cache.clear();
@@ -381,6 +437,7 @@ export class FileBackedProjectRegistry
         filePath: string,
         records: readonly PersistedProjectRecord[],
       ) => Promise<void>;
+      persistChanges?: (changes: RegistryChanges<PersistedProjectRecord>) => Promise<void>;
     },
   ) {
     super({
@@ -390,6 +447,7 @@ export class FileBackedProjectRegistry
       getId: (record) => record.projectId,
       component: "projects",
       writeRecords: options?.writeRecords,
+      persistChanges: options?.persistChanges,
     });
     this.projectIdFactory = options?.projectIdFactory ?? generateProjectId;
   }
@@ -459,6 +517,18 @@ export class FileBackedProjectRegistry
     return () => this.mutationListeners.delete(listener);
   }
 
+  /** Picks up the front's writes and publishes them as mutations. */
+  async reloadFromDisk(): Promise<void> {
+    const { changed, removed } = await this.reloadChanged();
+    for (const { previous, next } of changed) {
+      const kind = next.archivedAt && !previous?.archivedAt ? "archive" : "upsert";
+      await this.notifyMutation({ kind, projectId: next.projectId, project: next });
+    }
+    for (const project of removed) {
+      await this.notifyMutation({ kind: "remove", projectId: project.projectId, project: null });
+    }
+  }
+
   override async upsert(record: PersistedProjectRecord): Promise<void> {
     await super.upsert(record);
     await this.notifyMutation({ kind: "upsert", projectId: record.projectId, project: record });
@@ -511,6 +581,7 @@ export class FileBackedWorkspaceRegistry
         filePath: string,
         records: readonly PersistedWorkspaceRecord[],
       ) => Promise<void>;
+      persistChanges?: (changes: RegistryChanges<PersistedWorkspaceRecord>) => Promise<void>;
     },
   ) {
     super({
@@ -520,7 +591,24 @@ export class FileBackedWorkspaceRegistry
       getId: (record) => record.workspaceId,
       component: "workspaces",
       writeRecords: options?.writeRecords,
+      persistChanges: options?.persistChanges,
     });
+  }
+
+  /** Picks up the front's writes and publishes them as mutations. */
+  async reloadFromDisk(): Promise<void> {
+    const { changed, removed } = await this.reloadChanged();
+    for (const { previous, next } of changed) {
+      const kind = next.archivedAt && !previous?.archivedAt ? "archive" : "upsert";
+      await this.notifyMutation({ kind, workspaceId: next.workspaceId, workspace: next });
+    }
+    for (const workspace of removed) {
+      await this.notifyMutation({
+        kind: "remove",
+        workspaceId: workspace.workspaceId,
+        workspace: null,
+      });
+    }
   }
 
   subscribeToMutations(

@@ -278,16 +278,19 @@ impl Registry {
         if !spec.cwd.starts_with('/') && !is_windows_absolute(spec.cwd) {
             anyhow::bail!("cwd must be absolute path");
         }
+        // Node's registerCwdEnv: terminals in a set-up worktree see its runtime env.
+        let mut env = crate::workspaces::runtime_env::for_cwd(spec.cwd);
+        env.push((
+            "FROGG_WORKSPACE_ID".to_string(),
+            spec.workspace_id.to_string(),
+        ));
         let session = PtySession::spawn(Spawn {
             command: &spec.launch.command,
             args: &spec.launch.args,
             cwd: Some(spec.cwd),
             rows: spec.rows,
             cols: spec.cols,
-            env: &[(
-                "FROGG_WORKSPACE_ID".to_string(),
-                spec.workspace_id.to_string(),
-            )],
+            env: &env,
         })?;
         let initial_title = spec.explicit_command.then(|| {
             let process = std::iter::once(spec.launch.command.as_str())

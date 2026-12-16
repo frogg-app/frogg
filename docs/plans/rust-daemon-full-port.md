@@ -183,11 +183,30 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
   and GitHub forge RPCs (PR create/status/merge/auto-merge, timeline, checks, CI runs and
   logs, search). After each native mutation the front sends Node an internal
   `checkout_refresh_request` and drops its reply, so Node's git cache, forge state and
-  workspace updates stay current. Still in Node:
-  - Worktree create and archive, and registry writes: Node loads the workspace registry once
-    and rewrites the whole file on each mutation, so a Rust write would be lost. Create also
-    runs setup in Node terminals and names branches through an agent; archive removes
-    agents. These move with the single-writer switch in phase 4.
+  workspace updates stay current.
+- **Registry single writer:** under the same flag the front is the only writer of
+  `projects/projects.json` and `projects/workspaces.json` (`workspaces/registry.rs`). Node's
+  `FileBackedRegistry` keeps deciding the mutations it still owns, but hands each committed
+  change (record upserts and removes, never the whole file) to an outbox
+  (`workspace-registry-delegate.ts`) that the front long-polls at `/internal/front/registry`,
+  applies under its lock and acknowledges at `/internal/front/registry-ack`. Before the front's
+  first poll (worker startup: legacy bootstrap, reconciliation) changes are write-behind and
+  resolve at once; after it, a mutation resolves on the front's ack. Native mutations drain
+  Node's queue first, write, then post `/internal/front/registry-changed`; Node reloads its
+  cache, diffs it and publishes the changes as registry mutations, so every subscribed session
+  sends the same `workspace_update`s as after its own write, before the RPC reply.
+  - Native on top of it: `workspace.title.set` and `workspace.pin.set`
+    (`workspaces/metadata.rs`).
+  - Native terminals inside a set-up Frogg worktree get its runtime env
+    (`FROGG_WORKTREE_PATH`/`PORT`, source checkout, branch) from `<gitdir>/frogg/worktree.json`
+    (`workspaces/runtime_env.rs`), Node's `registerCwdEnv`.
+    Still in Node (their registry writes go through the front):
+  - Worktree create, bootstrap and archive, `workspace.create`, `archive_workspace`,
+    `workspace.archive.*`, `open_project`/`project.add`, `project.rename`/`project.remove`,
+    and reconciliation. Create runs setup in Node terminals and names branches through an
+    agent; archive marks workspaces archiving in session descriptors, writes archive bundles,
+    kills terminals and archives agents. Those depend on Node's descriptor, terminal and
+    workspace-script state, which moves with the scripts slice.
   - Commits and PRs without a message/title: the text comes from an LLM agent (phase 4).
   - Non-GitHub PR status/merge/auto-merge (built from Node's workspace snapshot), Gitea check
     details, GitHub Enterprise, self-hosted Gitea/Forgejo, and hosts not yet probed.

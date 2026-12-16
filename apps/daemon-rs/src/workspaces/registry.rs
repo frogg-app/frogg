@@ -1,0 +1,375 @@
+//! The workspace registry's single writer under `FROGG_RS_NATIVE_WORKSPACES`
+//! (`projects/projects.json`, `projects/workspaces.json`).
+//!
+//! Every write to those files happens here, under one lock:
+//! - Node's registry still decides most mutations, but it hands each committed
+//!   change (record upserts and removes) to its outbox, which [`spawn`] long-polls
+//!   at `/internal/front/registry` and acknowledges at `/internal/front/registry-ack`
+//!   (`workspace-registry-delegate.ts`).
+//! - The RPCs ported here mutate the files directly through [`Registry::mutate_workspaces`]
+//!   and [`Registry::mutate_projects`], which first drain Node's queued changes so
+//!   they read what Node last committed. Afterwards [`Registry::notify_node`] posts
+//!   `/internal/front/registry-changed`, and Node reloads its cache and publishes
+//!   the same workspace updates it would after its own mutation.
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::{json, Value};
+
+use crate::http_proxy::{HttpProxy, FRONT_SECRET_HEADER};
+use crate::store::atomic::{to_json_pretty, write_file_atomic};
+use crate::store::registry::{load_projects, load_workspaces, ProjectRecord, WorkspaceRecord};
+use crate::store::Layout;
+use crate::supervisor::UpstreamUrl;
+
+/// The worker the registry talks to: its loopback URL and the channel secret.
+pub struct NodeLink {
+    pub secret: String,
+    pub upstream: UpstreamUrl,
+    pub proxy: HttpProxy,
+}
+
+struct State {
+    /// The last Node outbox entry applied.
+    after: i64,
+    /// The worker `after` counts for; a new worker numbers from one again.
+    worker: Option<String>,
+}
+
+pub struct Registry {
+    layout: Layout,
+    node: Option<NodeLink>,
+    state: tokio::sync::Mutex<State>,
+}
+
+static GLOBAL: OnceLock<Arc<Registry>> = OnceLock::new();
+
+/// Installs the process registry (main, when native workspaces are on).
+pub fn install(registry: Arc<Registry>) {
+    let _ = GLOBAL.set(registry);
+}
+
+/// The process registry, if this front owns the registry files.
+pub fn global() -> Option<Arc<Registry>> {
+    GLOBAL.get().cloned()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum File {
+    Projects,
+    Workspaces,
+}
+
+impl Registry {
+    pub fn new(home: &Path, node: Option<NodeLink>) -> Self {
+        Self {
+            layout: Layout::new(home),
+            node,
+            state: tokio::sync::Mutex::new(State {
+                after: 0,
+                worker: None,
+            }),
+        }
+    }
+
+    pub fn workspaces(&self) -> Vec<WorkspaceRecord> {
+        load_workspaces(&self.layout.workspaces_file())
+    }
+
+    pub fn projects(&self) -> Vec<ProjectRecord> {
+        load_projects(&self.layout.projects_file())
+    }
+
+    /// Applies `update` to the workspace records and writes them if anything changed.
+    pub async fn mutate_workspaces<R>(
+        &self,
+        update: impl FnOnce(&mut Vec<WorkspaceRecord>) -> R,
+    ) -> std::io::Result<R> {
+        let mut state = self.state.lock().await;
+        self.drain(&mut state, Duration::ZERO).await;
+        let path = self.layout.workspaces_file();
+        let mut records = load_workspaces(&path);
+        let before = records.clone();
+        let result = update(&mut records);
+        if records != before {
+            write_records(&path, &records)?;
+        }
+        Ok(result)
+    }
+
+    /// Applies `update` to the project records and writes them if anything changed.
+    pub async fn mutate_projects<R>(
+        &self,
+        update: impl FnOnce(&mut Vec<ProjectRecord>) -> R,
+    ) -> std::io::Result<R> {
+        let mut state = self.state.lock().await;
+        self.drain(&mut state, Duration::ZERO).await;
+        let path = self.layout.projects_file();
+        let mut records = load_projects(&path);
+        let before = records.clone();
+        let result = update(&mut records);
+        if records != before {
+            write_records(&path, &records)?;
+        }
+        Ok(result)
+    }
+
+    /// Has Node reload the files and publish what changed. Waits for it, so the
+    /// workspace updates are out before the caller moves on.
+    pub async fn notify_node(&self) {
+        let Some(node) = self.node.as_ref() else {
+            return;
+        };
+        let Some(url) = node.upstream.borrow().clone() else {
+            return;
+        };
+        let _ = node
+            .proxy
+            .post_json(
+                &url,
+                "/internal/front/registry-changed",
+                (FRONT_SECRET_HEADER, &node.secret),
+                &json!({}),
+            )
+            .await;
+    }
+
+    /// Fetches Node's queued changes (waiting up to `wait` for one) and applies
+    /// those not applied yet. False when the worker could not be reached.
+    async fn drain(&self, state: &mut State, wait: Duration) -> bool {
+        let Some(node) = self.node.as_ref() else {
+            return false;
+        };
+        let Some(url) = node.upstream.borrow().clone() else {
+            return false;
+        };
+        if state.worker.as_deref() != Some(url.as_str()) {
+            state.after = 0;
+            state.worker = Some(url.clone());
+        }
+        let header = (FRONT_SECRET_HEADER, node.secret.as_str());
+        let path = format!(
+            "/internal/front/registry?after={}&wait={}",
+            state.after,
+            wait.as_millis()
+        );
+        let Some(body) = node.proxy.get_json(&url, &path, header).await else {
+            return false;
+        };
+        let writes = body
+            .get("writes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if writes
+            .iter()
+            .any(|w| w.get("seq").and_then(Value::as_i64).unwrap_or(0) < state.after)
+        {
+            // The worker restarted behind the same address.
+            state.after = 0;
+        }
+        for write in writes {
+            let seq = write.get("seq").and_then(Value::as_i64).unwrap_or(0);
+            if seq <= state.after {
+                continue;
+            }
+            let error = self.apply_node_write(&write).err();
+            if let Some(error) = &error {
+                tracing::error!(seq, %error, "failed to apply a workspace registry write");
+            }
+            state.after = seq;
+            let _ = node
+                .proxy
+                .post_json(
+                    &url,
+                    "/internal/front/registry-ack",
+                    header,
+                    &json!({ "seq": seq, "error": error }),
+                )
+                .await;
+        }
+        true
+    }
+
+    fn apply_node_write(&self, write: &Value) -> Result<(), String> {
+        let file = match write.get("file").and_then(Value::as_str) {
+            Some("projects") => File::Projects,
+            Some("workspaces") => File::Workspaces,
+            other => return Err(format!("unknown registry file {other:?}")),
+        };
+        let upserts = write
+            .get("upserts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let removes: Vec<String> = write
+            .get("removes")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        match file {
+            File::Projects => {
+                let path = self.layout.projects_file();
+                let mut records = load_projects(&path);
+                apply_changes(&mut records, upserts, &removes, |r: &ProjectRecord| {
+                    r.project_id.clone()
+                })?;
+                write_records(&path, &records).map_err(|e| e.to_string())
+            }
+            File::Workspaces => {
+                let path = self.layout.workspaces_file();
+                let mut records = load_workspaces(&path);
+                apply_changes(&mut records, upserts, &removes, |r: &WorkspaceRecord| {
+                    r.workspace_id.clone()
+                })?;
+                write_records(&path, &records).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+/// Node's `Map` semantics: an upsert of a known id keeps its place, a new id is
+/// appended, a remove drops it. All records parse before any is applied.
+fn apply_changes<T: DeserializeOwned>(
+    records: &mut Vec<T>,
+    upserts: Vec<Value>,
+    removes: &[String],
+    id: impl Fn(&T) -> String,
+) -> Result<(), String> {
+    let parsed = upserts
+        .into_iter()
+        .map(serde_json::from_value::<T>)
+        .collect::<Result<Vec<T>, _>>()
+        .map_err(|e| format!("invalid registry record: {e}"))?;
+    for record in parsed {
+        let key = id(&record);
+        match records.iter().position(|r| id(r) == key) {
+            Some(i) => records[i] = record,
+            None => records.push(record),
+        }
+    }
+    records.retain(|r| !removes.contains(&id(r)));
+    Ok(())
+}
+
+/// `writeJsonFileAtomic(path, records)`: the whole array, two-space indented.
+fn write_records<T: Serialize>(path: &Path, records: &[T]) -> std::io::Result<()> {
+    let value = serde_json::to_value(records).map_err(std::io::Error::other)?;
+    write_file_atomic(path, to_json_pretty(&value).as_bytes())
+}
+
+/// Drains Node's registry outbox for as long as the process runs.
+pub fn spawn(registry: Arc<Registry>) {
+    tokio::spawn(async move {
+        loop {
+            // Long-poll without the lock, then apply under it; `drain` skips
+            // anything a native mutation applied meanwhile.
+            let reachable = {
+                let Some(node) = registry.node.as_ref() else {
+                    return;
+                };
+                let url = node.upstream.borrow().clone();
+                match url {
+                    None => false,
+                    Some(url) => {
+                        let after = registry.state.lock().await.after;
+                        let header = (FRONT_SECRET_HEADER, node.secret.as_str());
+                        node.proxy
+                            .get_json(
+                                &url,
+                                &format!("/internal/front/registry?after={after}&wait=5000"),
+                                header,
+                            )
+                            .await
+                            .is_some()
+                    }
+                }
+            };
+            if !reachable {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            let mut state = registry.state.lock().await;
+            registry.drain(&mut state, Duration::ZERO).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace(id: &str, title: Option<&str>) -> Value {
+        json!({"workspaceId":id,"projectId":"p","cwd":format!("/w/{id}"),"kind":"directory",
+            "displayName":id,"title":title,"branch":null,"worktreeRoot":null,"baseBranch":null,
+            "isFroggOwnedWorktree":false,"mainRepoRoot":null,"createdAt":"c","updatedAt":"u",
+            "archivedAt":null,"autoArchivedChangeRequestUrl":null,"pinnedAt":null})
+    }
+
+    #[test]
+    fn changes_follow_map_order_and_round_trip_bytes() {
+        let mut records: Vec<WorkspaceRecord> = vec![
+            serde_json::from_value(workspace("a", None)).unwrap(),
+            serde_json::from_value(workspace("b", None)).unwrap(),
+        ];
+        apply_changes(
+            &mut records,
+            vec![workspace("c", None), workspace("a", Some("T"))],
+            &["b".to_string()],
+            |r: &WorkspaceRecord| r.workspace_id.clone(),
+        )
+        .unwrap();
+        let ids: Vec<_> = records.iter().map(|r| r.workspace_id.as_str()).collect();
+        assert_eq!(ids, ["a", "c"]);
+        assert_eq!(records[0].title.as_deref(), Some("T"));
+        // What JSON.stringify(records, null, 2) writes for the same records.
+        let expected =
+            serde_json::to_string_pretty(&json!([workspace("a", Some("T")), workspace("c", None)]))
+                .unwrap();
+        let actual = to_json_pretty(&serde_json::to_value(&records).unwrap());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn an_invalid_record_applies_nothing() {
+        let mut records: Vec<WorkspaceRecord> =
+            vec![serde_json::from_value(workspace("a", None)).unwrap()];
+        let err = apply_changes(
+            &mut records,
+            vec![workspace("b", None), json!({"workspaceId":"x"})],
+            &[],
+            |r: &WorkspaceRecord| r.workspace_id.clone(),
+        );
+        assert!(err.is_err());
+        assert_eq!(records.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn native_mutations_write_only_on_change() {
+        let home = crate::workspaces::testutil::temp_dir();
+        let registry = Registry::new(&home, None);
+        let path = Layout::new(&home).workspaces_file();
+        registry
+            .mutate_workspaces(|records| {
+                records.push(serde_json::from_value(workspace("a", None)).unwrap())
+            })
+            .await
+            .unwrap();
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        registry.mutate_workspaces(|_| ()).await.unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            written
+        );
+        assert_eq!(registry.workspaces().len(), 1);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}

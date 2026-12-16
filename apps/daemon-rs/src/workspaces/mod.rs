@@ -13,6 +13,9 @@ pub mod diff;
 pub mod forge;
 pub mod git;
 pub mod https;
+pub mod metadata;
+pub mod registry;
+pub mod runtime_env;
 pub mod stash;
 pub mod worktrees;
 
@@ -62,6 +65,9 @@ pub struct Outcome {
     pub reply: Value,
     /// Cwds whose git state changed; Node must refresh them.
     pub refresh: Vec<String>,
+    /// The registry files changed; before the reply, Node reloads them and
+    /// publishes the workspace updates (`registry::Registry::notify_node`).
+    pub publish: bool,
 }
 
 impl Outcome {
@@ -69,7 +75,12 @@ impl Outcome {
         Self {
             reply: envelope(kind, payload),
             refresh: Vec::new(),
+            publish: false,
         }
+    }
+    pub fn publishing(mut self, changed: bool) -> Self {
+        self.publish |= changed;
+        self
     }
     pub fn refreshing(mut self, cwd: impl Into<String>) -> Self {
         self.refresh.push(cwd.into());
@@ -108,6 +119,7 @@ pub fn claims(message: &Value) -> bool {
         || commits::claims(message)
         || worktrees::claims(message)
         || forge::claims(message)
+        || metadata::claims(message)
 }
 
 /// Answers a claimed message. None means no reply (unsubscribe has none).
@@ -132,6 +144,10 @@ pub async fn handle(
     }
     if checkout::claims(message) {
         return checkout::handle(message, &git::Ctx::load()).await;
+    }
+    if metadata::claims(message) {
+        let registry = registry::global()?;
+        return metadata::handle(message, &registry).await;
     }
     if forge::claims(message) {
         return forge::handle(message, &git::Ctx::load(), &forge::gh_bin()).await;

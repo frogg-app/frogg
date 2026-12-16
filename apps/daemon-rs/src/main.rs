@@ -224,6 +224,23 @@ async fn main() -> anyhow::Result<()> {
         hub.set_node(live.clone());
     }
 
+    // Native workspaces: this front is the single writer of the workspace registry files.
+    // Node's registry queues its changes for it over the session channel.
+    if config.native_workspaces {
+        if let Some(home) = home.as_ref() {
+            let node = channel
+                .as_ref()
+                .map(|(secret, upstream)| workspaces::registry::NodeLink {
+                    secret: secret.clone(),
+                    upstream: upstream.clone(),
+                    proxy: http_proxy::HttpProxy::new(),
+                });
+            let registry = Arc::new(workspaces::registry::Registry::new(home, node));
+            workspaces::registry::install(registry.clone());
+            workspaces::registry::spawn(registry);
+        }
+    }
+
     // Native relay (FROGG_RS_NATIVE_RELAY): this front owns the relay sockets and E2EE; Node
     // keeps relay config and says what to run over the session channel.
     if relay::transport::enabled() {
@@ -1836,6 +1853,12 @@ fn spawn_native_workspace(
         let Some(outcome) = workspaces::handle(&message, ws).await else {
             return;
         };
+        // Node publishes a registry mutation before it replies; so does this.
+        if outcome.publish {
+            if let Some(registry) = workspaces::registry::global() {
+                registry.notify_node().await;
+            }
+        }
         let _ = native
             .send(NativeOut::Client(outcome.reply.to_string()))
             .await;
