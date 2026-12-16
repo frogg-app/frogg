@@ -129,6 +129,9 @@ pub struct ClientAddr {
     pub ip: String,
     /// At least one X-Forwarded-For hop was taken.
     pub forwarded: bool,
+    /// The socket peer is a trusted proxy, so its X-Forwarded-Proto/Host count
+    /// (express `req.protocol` trusts hop 0 only).
+    pub peer_trusted: bool,
 }
 
 impl ClientAddr {
@@ -178,6 +181,7 @@ pub fn resolve_client(
     ClientAddr {
         ip: client,
         forwarded: taken > 0,
+        peer_trusted: trusted.trusts(remote),
     }
 }
 
@@ -209,7 +213,8 @@ mod tests {
             c,
             ClientAddr {
                 ip: "203.0.113.5".into(),
-                forwarded: true
+                forwarded: true,
+                peer_trusted: true
             }
         );
         assert_eq!(c.locality(), Locality::Public);
@@ -226,7 +231,8 @@ mod tests {
             c,
             ClientAddr {
                 ip: "192.168.1.4".into(),
-                forwarded: false
+                forwarded: false,
+                peer_trusted: false
             }
         );
         // Garbage stops the walk.

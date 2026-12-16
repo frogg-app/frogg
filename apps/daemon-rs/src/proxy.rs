@@ -161,8 +161,7 @@ impl Upstream {
         let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
         config.max_message_size = None;
         config.max_frame_size = None;
-        // disable_nagle: request/response frames must not wait on delayed ACKs.
-        let (stream, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), true)
+        let stream = dial_bounded(request, config)
             .await
             .with_context(|| format!("dialing upstream daemon at {url}"))?;
         Ok(Self {
@@ -287,6 +286,7 @@ mod tests {
             &crate::netclass::ClientAddr {
                 ip: "127.0.0.1".into(),
                 forwarded: false,
+                peer_trusted: true,
             },
             false,
             None,
@@ -333,4 +333,52 @@ mod tests {
         assert_eq!(lines[1]["frame"], "not json");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// Receive buffer for the front's dial to Node. Linux autotunes loopback buffers to
+/// several MiB, which would hide a slow client from Node: its `ws.bufferedAmount` must
+/// grow so it can drop a terminal backlog for a snapshot. A fixed buffer keeps the
+/// extra hop shallow; the connection loop stops reading Node while the client is behind.
+const UPSTREAM_RECV_BUFFER: u32 = 256 * 1024;
+
+async fn dial_bounded(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>> {
+    let uri = request.uri().clone();
+    if uri.scheme_str() != Some("ws") {
+        // TLS upstreams keep the library dial.
+        let (stream, _) =
+            tokio_tungstenite::connect_async_with_config(request, Some(config), true).await?;
+        return Ok(stream);
+    }
+    let host = uri.host().context("upstream url has no host")?.to_owned();
+    let host = host.as_str().trim_start_matches('[').trim_end_matches(']');
+    let port = uri.port_u16().unwrap_or(80);
+    let mut last = None;
+    for addr in tokio::net::lookup_host((host, port)).await? {
+        let socket = if addr.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+        let _ = socket.set_recv_buffer_size(UPSTREAM_RECV_BUFFER);
+        match socket.connect(addr).await {
+            Ok(tcp) => {
+                // Request/response frames must not wait on delayed ACKs.
+                tcp.set_nodelay(true)?;
+                let (stream, _) = tokio_tungstenite::client_async_with_config(
+                    request,
+                    tokio_tungstenite::MaybeTlsStream::Plain(tcp),
+                    Some(config),
+                )
+                .await?;
+                return Ok(stream);
+            }
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last
+        .map(Into::into)
+        .unwrap_or_else(|| anyhow::anyhow!("no address for {host}")))
 }

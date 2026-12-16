@@ -189,6 +189,14 @@ impl HttpProxy {
             request.headers_mut().remove(axum::http::header::HOST);
         }
         request.headers_mut().remove("x-forwarded-for");
+        // Node trusts this front (loopback) as a proxy, so it would believe any
+        // X-Forwarded-Proto/Host we pass on. Keep them only when the real peer is a
+        // trusted proxy, as Node's own `trust proxy` check would.
+        if !client.peer_trusted {
+            for name in ["x-forwarded-proto", "x-forwarded-host", "forwarded"] {
+                request.headers_mut().remove(name);
+            }
+        }
         // See `proxy::Upstream::connect`: a loopback client goes as a plain loopback request.
         if client.needs_forwarded_header() {
             if let Ok(value) = client.ip.parse() {
@@ -296,5 +304,50 @@ mod tests {
         );
         assert_eq!(http_base_from_ws("not-a-url"), None);
         assert_eq!(http_base_from_ws("ws://"), None);
+    }
+
+    #[tokio::test]
+    async fn forwarded_proto_passes_only_from_a_trusted_peer() {
+        use axum::{http::HeaderMap, routing::get, Router};
+        let app = Router::new().route(
+            "/api/echo",
+            get(|h: HeaderMap| async move {
+                format!(
+                    "{}|{}",
+                    h.get("x-forwarded-proto")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("-"),
+                    h.get("x-forwarded-host")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("-")
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let proxy = HttpProxy::new();
+        let call = |peer_trusted: bool| {
+            let proxy = proxy.clone();
+            async move {
+                let request = Request::get("/api/echo")
+                    .header("x-forwarded-proto", "https")
+                    .header("x-forwarded-host", "evil.example")
+                    .body(Body::empty())
+                    .unwrap();
+                let client = crate::netclass::ClientAddr {
+                    ip: "203.0.113.5".into(),
+                    forwarded: false,
+                    peer_trusted,
+                };
+                let response = proxy
+                    .forward(&format!("ws://{addr}/ws"), request, &client, None)
+                    .await;
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                String::from_utf8(body.to_vec()).unwrap()
+            }
+        };
+        assert_eq!(call(false).await, "-|-");
+        assert_eq!(call(true).await, "https|evil.example");
     }
 }
