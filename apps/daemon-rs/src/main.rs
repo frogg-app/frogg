@@ -578,18 +578,49 @@ async fn identity(State(state): State<Arc<AppState>>) -> Response {
     discovery_headers(Json(body).into_response())
 }
 
-/// `GET /api/setup/status`: native behind `FROGG_RS_NATIVE_STORE` for the public
-/// shape. A caller with an `Authorization` header may be an owner, who also
-/// gets the security posture Node computes, so that goes upstream.
+/// `GET /api/setup/status`: native behind `FROGG_RS_NATIVE_STORE`. The public
+/// shape comes from the front's own auth state. An owner caller also gets the
+/// security posture, which the worker computes; the front checks the caller is
+/// an owner and reads the rest over its session channel.
 async fn setup_status(
     state: State<Arc<AppState>>,
     peer: ConnectInfo<SocketAddr>,
     request: axum::extract::Request,
 ) -> Response {
-    if !store::native_store_enabled() || request.headers().contains_key("authorization") {
+    if !store::native_store_enabled() {
         return web_ui_handler(state, peer, request).await;
     }
-    let body = http_native::setup_status_body(&state.auth.current());
+    let authorization = header(request.headers(), "authorization").map(str::to_owned);
+    let auth_config = state.auth.current();
+    let mut body = http_native::setup_status_body(&auth_config);
+    if let Some(authorization) = authorization {
+        let token = auth::extract_http_bearer_token(Some(&authorization));
+        // `hasLocalCredential`: a real credential carrying the owner role.
+        let owner = token.as_deref().is_some_and(|token| {
+            auth_config.authorize_throttled(
+                &state.auth_limiter,
+                &peer.ip().to_string(),
+                state.locality(peer.0),
+                Some(token),
+            ) == auth::Decision::Ok(auth::Role::Owner)
+        });
+        if owner {
+            let Some(live) = state.live.as_ref() else {
+                // No channel to the worker: it answers the owner shape itself.
+                return web_ui_handler(state, peer, request).await;
+            };
+            let Some(security) = live.query("security").await else {
+                return web_ui_handler(state, peer, request).await;
+            };
+            if let (Some(out), Some(extra)) = (body.as_object_mut(), security.as_object()) {
+                for key in ["passwordEnabled", "trustLan", "posture"] {
+                    if let Some(value) = extra.get(key) {
+                        out.insert(key.into(), value.clone());
+                    }
+                }
+            }
+        }
+    }
     let mut response = Json(body).into_response();
     response
         .headers_mut()
@@ -1661,7 +1692,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setup_status_is_native_only_behind_the_flag_and_without_a_bearer() {
+    async fn setup_status_is_native_behind_the_flag() {
         let app = || build_router(test_state(hostnames::Hostnames::default()));
         // Flag off: proxied, and with no Node daemon behind us that is a 404.
         std::env::remove_var("FROGG_RS_NATIVE_STORE");
@@ -1671,15 +1702,18 @@ mod tests {
         );
         std::env::set_var("FROGG_RS_NATIVE_STORE", "1");
         let (status, cache, body) = get_json(app(), "/api/setup/status", None).await;
-        // An owner caller goes to Node for the posture fields.
-        let owner = get_json(app(), "/api/setup/status", Some("Bearer x"))
-            .await
-            .0;
+        // A bearer that is not an owner credential gets the public shape, natively,
+        // as setup-routes.ts gives it (never a 401: the gate page polls this).
+        let not_owner = get_json(app(), "/api/setup/status", Some("Bearer x")).await;
         std::env::remove_var("FROGG_RS_NATIVE_STORE");
         assert_eq!(status, StatusCode::OK);
         assert_eq!(cache.as_deref(), Some("no-store"));
         assert_eq!(body, json!({"claimed": false, "pairingRequired": true}));
-        assert_eq!(owner, StatusCode::NOT_FOUND);
+        assert_eq!(not_owner.0, StatusCode::OK);
+        assert_eq!(
+            not_owner.2,
+            json!({"claimed": false, "pairingRequired": true})
+        );
     }
 
     async fn host_echo_upstream() -> (String, watch::Sender<Option<String>>) {

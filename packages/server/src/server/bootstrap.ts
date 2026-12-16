@@ -1254,6 +1254,19 @@ export async function createFroggDaemon(
     }
     res.json({ config: daemonConfigStore.get() });
   });
+  // The owner-only part of `/api/setup/status` (setup-routes.ts); the front
+  // has already checked the caller is an owner.
+  app.get(`${FRONT_QUERY_PREFIX}security`, (req, res) => {
+    if (!isFrontQuery(authConfig, req)) {
+      res.status(404).end();
+      return;
+    }
+    res.json({
+      passwordEnabled: Boolean(authConfig.password),
+      trustLan: authConfig.access?.trustLan() ?? DEFAULT_TRUST_LAN,
+      posture: getSecurityPosture(),
+    });
+  });
 
   app.use(
     createRequireBearerMiddleware(authConfig, (context) => {
