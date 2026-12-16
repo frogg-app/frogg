@@ -17,6 +17,8 @@
 pub mod mock;
 pub mod projection;
 pub mod provider;
+pub mod providers;
+pub mod rpc;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -205,6 +207,9 @@ impl Hub {
         }
         let mut providers: HashMap<String, Arc<dyn Provider>> = HashMap::new();
         providers.insert("mock".into(), Arc::new(mock::MockProvider::new("mock")));
+        for provider in providers::native() {
+            providers.insert(provider.id().to_string(), provider);
+        }
         if flag("FROGG_RS_FAKE_PROVIDERS") {
             for id in ["claude", "codex", "opencode"] {
                 providers.insert(id.into(), Arc::new(mock::MockProvider::new(id)));
