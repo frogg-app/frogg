@@ -276,6 +276,14 @@ export function modeEnv(mode, { front, protocolLog, record }) {
   return env;
 }
 
+/** Tests not judged under a mode's flags; `rust:a+b` skips every flag's. */
+export function skippedTests(flagName) {
+  return (flagName ?? "")
+    .split("+")
+    .flatMap(flagsFor)
+    .flatMap((f) => (IN_PROCESS_ONLY[f] ?? []).concat(PENDING_PORT[f] ?? []));
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const front = findFront(opts.front);
@@ -332,12 +340,7 @@ function main() {
     const reference =
       mode !== "node" && nodeMap ? { kind: "run", map: nodeMap } : { kind: "known", names: known };
     const flagName = mode.split(":")[1];
-    const skip = new Set();
-    for (const f of flagsFor(flagName)) {
-      for (const name of [...(IN_PROCESS_ONLY[f] ?? []), ...(PENDING_PORT[f] ?? [])])
-        skip.add(name);
-    }
-    for (const name of skip) map.delete(name);
+    for (const name of skippedTests(flagName)) map.delete(name);
     const bad =
       map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);
     const ok = bad.length === 0 && warnings.length === 0;
