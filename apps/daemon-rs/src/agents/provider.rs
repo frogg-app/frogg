@@ -62,6 +62,11 @@ pub trait Provider: Send + Sync {
     fn modes(&self) -> Value {
         json!([])
     }
+    /// Timeline items of an earlier conversation, oldest first, for rehydrating an
+    /// agent after a restart or resume (`streamHistory` in TS).
+    fn history(&self, _session_id: &str) -> Vec<Value> {
+        Vec::new()
+    }
     /// Runs one turn. `cancel` flips to true on interrupt; the provider must then
     /// end with `turn_canceled` promptly.
     fn run_turn(

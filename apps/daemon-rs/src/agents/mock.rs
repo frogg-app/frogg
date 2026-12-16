@@ -102,9 +102,54 @@ fn split_chars(text: &str, at: usize) -> (&str, &str) {
     text.split_at(cut)
 }
 
+/// Where a session's history is kept, like the TS fake's `frogg-fake-provider-history`.
+fn history_path(provider: &str, session_id: &str) -> std::path::PathBuf {
+    let safe: String = session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    std::env::temp_dir()
+        .join("frogg-rs-mock-history")
+        .join(provider)
+        .join(format!("{safe}.jsonl"))
+}
+
+fn record_history(provider: &str, session_id: &str, item: &Value) {
+    use std::io::Write;
+    let path = history_path(provider, session_id);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{item}");
+    }
+}
+
+/// `sleep N` in a prompt: a shell tool call that takes up to a second.
+fn sleep_secs(lower: &str) -> Option<u64> {
+    let at = lower.find("sleep ")?;
+    let digits: String = lower[at + 6..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
 impl Provider for MockProvider {
     fn id(&self) -> &str {
         &self.id
+    }
+
+    fn history(&self, session_id: &str) -> Vec<Value> {
+        std::fs::read_to_string(history_path(&self.id, session_id))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
     }
 
     fn modes(&self) -> Value {
@@ -123,8 +168,15 @@ impl Provider for MockProvider {
         let provider = self.id.clone();
         let markers = self.markers.clone();
         Box::pin(async move {
+            let session = input.session_id.clone();
+            let history_provider = provider.clone();
             let send = |event: Value| {
                 let out = out.clone();
+                if event.get("type").and_then(Value::as_str) == Some("timeline") {
+                    if let Some(item) = event.get("item") {
+                        record_history(&history_provider, &session, item);
+                    }
+                }
                 async move { out.send(ProviderEvent::Stream(event)).await.is_ok() }
             };
             let canceled = |reason: &str| json!({ "type": "turn_canceled", "provider": provider, "reason": reason });
@@ -136,6 +188,11 @@ impl Provider for MockProvider {
                     .unwrap()
                     .insert(input.session_id.clone(), marker);
             }
+            record_history(
+                &provider,
+                &input.session_id,
+                &json!({ "type": "user_message", "text": prompt }),
+            );
             send(json!({ "type": "thread_started", "provider": provider, "sessionId": input.session_id })).await;
             send(json!({ "type": "turn_started", "provider": provider })).await;
 
@@ -154,6 +211,30 @@ impl Provider for MockProvider {
                         return;
                     }
                 }
+            }
+
+            if let Some(secs) = sleep_secs(&lower) {
+                let call_id = format!("mock-call-{}", uuid::Uuid::new_v4());
+                let command = format!("sleep {secs}");
+                let tool = |status: &str| {
+                    json!({ "type": "timeline", "provider": provider, "item": {
+                        "type": "tool_call", "callId": call_id, "name": "shell", "status": status,
+                        "detail": { "type": "unknown", "input": { "command": command },
+                                    "output": if status == "running" { Value::Null } else { json!({ "ok": true }) } },
+                        "error": null,
+                    }})
+                };
+                send(tool("running")).await;
+                let wait = tokio::time::sleep(Duration::from_millis(secs.min(1) * 1000));
+                tokio::pin!(wait);
+                tokio::select! {
+                    _ = &mut wait => {}
+                    _ = until_canceled(&mut cancel) => {
+                        send(canceled("interrupted")).await;
+                        return;
+                    }
+                }
+                send(tool("completed")).await;
             }
 
             if lower.contains("request permission") {

@@ -106,6 +106,29 @@ export const FLAG_SUITES = {
   ],
 };
 
+/**
+ * Tests that drive Node's in-process agent manager (`ctx.daemon.daemon.agentManager`) rather than
+ * the wire. With a flag that moves that state into Rust they cannot observe it, so they are not
+ * judged in that mode. Keyed by flag; each entry is `file > test title`.
+ */
+export const IN_PROCESS_ONLY = {
+  agents: [
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > canonical tail limit does not widen to full history once boundary is resolved",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > timeline fetch returns one projected in-progress tool call instead of lifecycle deltas",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > canonical after fetch returns only committed rows after the cursor",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > projected after fetch returns the full projected tool item for a new lifecycle update",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > reset timeline fetch reports older history when the reset slice starts after window min",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > tail fetch does not re-fetch full plain chat history",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > after fetch does not re-fetch full plain chat history",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > projected after limit returns 100 projected entries with their canonical coverage",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > projected empty after fetch preserves older history availability",
+    "src/server/daemon-e2e/timeline-window.e2e.test.ts > daemon E2E - timeline window > before fetch does not re-fetch full plain chat history",
+    "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect catches up committed rows without replaying a provisional seed",
+    "src/server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts > reconnect with no new committed rows resumes from future live provisional updates only",
+    "src/server/daemon-e2e/wait-for-idle.e2e.test.ts > waitForFinish resolves first idle edge even if a new run starts immediately after",
+  ],
+};
+
 function parseArgs(argv) {
   const opts = {
     modes: ["node", "rust"],
@@ -214,6 +237,8 @@ function main() {
       : [];
     const reference =
       mode !== "node" && nodeMap ? { kind: "run", map: nodeMap } : { kind: "known", names: known };
+    const skip = new Set(IN_PROCESS_ONLY[mode.split(":")[1]] ?? []);
+    for (const name of skip) map.delete(name);
     const bad =
       map.size === 0 ? ["<no test results: vitest did not run>"] : regressions(map, reference);
     const ok = bad.length === 0 && warnings.length === 0;

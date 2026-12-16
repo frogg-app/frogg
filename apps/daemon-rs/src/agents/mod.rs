@@ -43,6 +43,7 @@ fn flag(name: &str) -> bool {
 /// Request types answered natively when the flag is on.
 pub const CLAIMED: &[&str] = &[
     "create_agent_request",
+    "resume_agent_request",
     "send_agent_message_request",
     "fetch_agents_request",
     "fetch_agent_request",
@@ -138,6 +139,8 @@ struct Agent {
     /// Assistant text of the last finished turn (`wait_for_finish.lastMessage`).
     last_message: Option<String>,
     turn_text: String,
+    /// Provider history loaded into the timeline (restored and resumed agents).
+    hydrated: bool,
 }
 
 impl Agent {
@@ -385,6 +388,36 @@ impl Hub {
         let _ = std::fs::remove_file(path);
     }
 
+    /// Loads the provider's history into an empty timeline once (restart, resume).
+    fn hydrate(&self, agent: &mut Agent) {
+        if agent.hydrated || !agent.timeline.rows.is_empty() {
+            agent.hydrated = true;
+            return;
+        }
+        agent.hydrated = true;
+        let Some(provider) = self.provider(agent.str("provider").unwrap_or("")) else {
+            return;
+        };
+        let session = agent
+            .record
+            .get("persistence")
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        for item in provider.history(&session) {
+            let seq = agent.timeline.next_seq;
+            agent.timeline.rows.push(timeline::Row {
+                seq,
+                timestamp: now(),
+                item,
+                turn_id: None,
+                provider_message_id: None,
+            });
+            agent.timeline.next_seq += 1;
+        }
+    }
+
     /// Full id, unique prefix, or exact title (as Node resolves agent ids).
     fn resolve(state: &State, key: &str) -> Result<String, String> {
         if state.agents.contains_key(key) {
@@ -431,7 +464,30 @@ impl Hub {
             .to_string();
         let reply = |message: Value| vec![session_frame(message)];
         match kind {
-            "create_agent_request" => reply(self.create(message, &request_id)),
+            "create_agent_request" => reply(self.create(message, &request_id, None)),
+            "resume_agent_request" => {
+                let Some(handle) = message.get("handle").filter(|h| h.is_object()) else {
+                    return reply(rpc_error(&request_id, kind, "handle is required"));
+                };
+                let mut config = message
+                    .get("overrides")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                config.insert(
+                    "provider".into(),
+                    handle.get("provider").cloned().unwrap_or(json!("")),
+                );
+                if !config.contains_key("cwd") {
+                    let cwd = handle
+                        .pointer("/metadata/cwd")
+                        .cloned()
+                        .unwrap_or(json!(""));
+                    config.insert("cwd".into(), cwd);
+                }
+                let request = json!({ "config": config });
+                reply(self.create(&request, &request_id, Some(handle)))
+            }
             "fetch_agents_request" => {
                 if message.get("subscribe").is_some() {
                     conn.lock().unwrap().subscribed = true;
@@ -620,7 +676,14 @@ impl Hub {
         Ok(id)
     }
 
-    fn create(self: &Arc<Self>, message: &Value, request_id: &str) -> Value {
+    /// Creates an agent, or with `resume` re-opens a provider conversation by its
+    /// persistence handle (`resume_agent_request`).
+    fn create(
+        self: &Arc<Self>,
+        message: &Value,
+        request_id: &str,
+        resume: Option<&Value>,
+    ) -> Value {
         let failed = |error: String| {
             json!({ "type": "status", "payload": {
                 "status": "agent_create_failed", "requestId": request_id, "error": error,
@@ -664,7 +727,11 @@ impl Hub {
                 stored_config.insert("modeId".into(), first);
             }
         }
-        let session_id = uuid::Uuid::new_v4().to_string();
+        let session_id = resume
+            .and_then(|h| h.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let mut record = Map::new();
         record.insert("id".into(), json!(id));
         record.insert("provider".into(), json!(provider_id));
@@ -693,11 +760,24 @@ impl Hub {
             record.insert("lastModeId".into(), mode.clone());
         }
         record.insert("config".into(), Value::Object(stored_config));
-        record.insert(
-            "persistence".into(),
-            json!({ "provider": provider_id, "sessionId": session_id }),
-        );
-        let agent = Agent::fresh(record);
+        let mut persistence = resume
+            .cloned()
+            .unwrap_or_else(|| json!({ "provider": provider_id, "sessionId": session_id }));
+        let metadata = persistence
+            .as_object_mut()
+            .map(|p| p.entry("metadata").or_insert_with(|| json!({})));
+        if let Some(Value::Object(metadata)) = metadata {
+            metadata
+                .entry("conversationId")
+                .or_insert_with(|| json!(session_id));
+            metadata.entry("cwd").or_insert_with(|| json!(cwd));
+        }
+        record.insert("persistence".into(), persistence);
+        let mut agent = Agent::fresh(record);
+        if resume.is_some() {
+            self.hydrate(&mut agent);
+        }
+        let timeline_size = agent.timeline.rows.len();
         let snapshot = {
             let mut state = self.state.lock().unwrap();
             self.persist(&agent);
@@ -717,6 +797,12 @@ impl Hub {
                 send["messageId"] = mid;
             }
             let _ = self.send(&id, &send);
+        }
+        if resume.is_some() {
+            return json!({ "type": "status", "payload": {
+                "status": "agent_resumed", "agentId": id, "requestId": request_id,
+                "agent": snapshot, "timelineSize": timeline_size,
+            }});
         }
         json!({ "type": "status", "payload": {
             "status": "agent_created", "agentId": id, "requestId": request_id, "agent": snapshot,
@@ -791,7 +877,7 @@ impl Hub {
     }
 
     fn fetch_timeline(&self, message: &Value, request_id: &str) -> Value {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let key = message.get("agentId").and_then(Value::as_str).unwrap_or("");
         let projection = message
             .get("projection")
@@ -814,6 +900,7 @@ impl Hub {
             Ok(id) => id,
             Err(e) => return error_reply(e),
         };
+        self.hydrate(state.agents.get_mut(&id).unwrap());
         let agent = &state.agents[&id];
         let options = timeline::FetchOptions {
             direction: serde_json::from_value(json!(direction)).ok(),
@@ -867,6 +954,7 @@ impl Hub {
                 agent.str("provider").unwrap_or("")
             ));
         }
+        self.hydrate(agent);
         let at = now();
         agent.record.insert("lastUserMessageAt".into(), json!(at));
         agent.record.insert("lastActivityAt".into(), json!(at));
@@ -1318,6 +1406,7 @@ impl Agent {
             waiters: Vec::new(),
             last_message: None,
             turn_text: String::new(),
+            hydrated: false,
         }
     }
 
