@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import path from "node:path";
 
 /**
  * Conformance hook for the Rust front (`apps/daemon-rs`, docs/plans/rust-rebuild.md): with
@@ -45,7 +46,7 @@ export interface RustFront {
   close(): Promise<void>;
 }
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once("error", reject);
@@ -89,8 +90,31 @@ export async function startRustFront(input: {
   froggHome: string;
   /** Shared with the in-process daemon so the front can use its session channel. */
   channelSecret?: string | null;
+  /**
+   * The in-process daemon's password hash. A real front and worker share it through
+   * config.json; the test daemon takes it in memory, so it is mirrored there for the front.
+   */
+  passwordHash?: string;
+  trustLan?: boolean;
+  trustedProxies?: true | string[];
+  /** Picked up front so the daemon can advertise it as its public listen address. */
+  port?: number;
 }): Promise<RustFront> {
-  const port = await freePort();
+  const port = input.port ?? (await freePort());
+  // A real front and worker share these through config.json; the test daemon takes
+  // them in memory, so they are mirrored there for the front.
+  const daemon: Record<string, unknown> = {};
+  if (input.passwordHash) daemon.auth = { password: input.passwordHash };
+  if (input.trustLan !== undefined) daemon.trustLan = input.trustLan;
+  if (input.trustedProxies !== undefined) daemon.trustedProxies = input.trustedProxies;
+  const configPath = path.join(input.froggHome, "config.json");
+  if (Object.keys(daemon).length > 0) {
+    const existing = existsSync(configPath)
+      ? (JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>)
+      : {};
+    const merged = { ...(existing.daemon as Record<string, unknown> | undefined), ...daemon };
+    writeFileSync(configPath, JSON.stringify({ ...existing, daemon: merged }));
+  }
   const protocolLog = process.env[RUST_FRONT_PROTOCOL_LOG_ENV];
   const child = spawn(input.binary, [], {
     env: {

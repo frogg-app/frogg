@@ -117,7 +117,7 @@ impl Upstream {
     pub async fn connect(
         url: &str,
         bearer: Option<&str>,
-        client_ip: &str,
+        client: &crate::netclass::ClientAddr,
         browser: bool,
         front: Option<(&str, crate::auth::Via, &str)>,
     ) -> Result<Self> {
@@ -129,8 +129,8 @@ impl Upstream {
         // Node never treats a forwarded loopback address as loopback (the header is
         // caller-controlled), so a loopback client is sent as what it is: a loopback
         // connection from this front. Anyone else travels as X-Forwarded-For.
-        if crate::netclass::classify(Some(client_ip)) != crate::netclass::Locality::Loopback {
-            headers.insert("x-forwarded-for", client_ip.parse()?);
+        if client.needs_forwarded_header() {
+            headers.insert("x-forwarded-for", client.ip.parse()?);
         }
         if browser {
             headers.insert(BROWSER_HEADER, "1".parse()?);
@@ -248,10 +248,18 @@ mod tests {
             got
         });
 
-        let mut upstream =
-            Upstream::connect(&format!("ws://{addr}/ws"), None, "127.0.0.1", false, None)
-                .await
-                .unwrap();
+        let mut upstream = Upstream::connect(
+            &format!("ws://{addr}/ws"),
+            None,
+            &crate::netclass::ClientAddr {
+                ip: "127.0.0.1".into(),
+                forwarded: false,
+            },
+            false,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             upstream.send(Frame::Text(request.to_owned())).await,
             SendOutcome::Delivered

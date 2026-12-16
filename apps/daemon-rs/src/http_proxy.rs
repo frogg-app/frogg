@@ -59,10 +59,10 @@ impl HttpProxy {
         &self,
         upstream_ws_url: &str,
         request: Request<Body>,
-        client_ip: &str,
+        client: &crate::netclass::ClientAddr,
         front: Option<(&str, crate::auth::Via)>,
     ) -> Response<Body> {
-        self.forward_with(upstream_ws_url, request, client_ip, false, front)
+        self.forward_with(upstream_ws_url, request, client, false, front)
             .await
     }
 
@@ -129,9 +129,9 @@ impl HttpProxy {
         &self,
         upstream_ws_url: &str,
         request: Request<Body>,
-        client_ip: &str,
+        client: &crate::netclass::ClientAddr,
     ) -> Response<Body> {
-        self.forward_with(upstream_ws_url, request, client_ip, true, None)
+        self.forward_with(upstream_ws_url, request, client, true, None)
             .await
     }
 
@@ -139,7 +139,7 @@ impl HttpProxy {
         &self,
         upstream_ws_url: &str,
         mut request: Request<Body>,
-        client_ip: &str,
+        client: &crate::netclass::ClientAddr,
         keep_host: bool,
         front: Option<(&str, crate::auth::Via)>,
     ) -> Response<Body> {
@@ -174,8 +174,8 @@ impl HttpProxy {
         }
         request.headers_mut().remove("x-forwarded-for");
         // See `proxy::Upstream::connect`: a loopback client goes as a plain loopback request.
-        if crate::netclass::classify(Some(client_ip)) != crate::netclass::Locality::Loopback {
-            if let Ok(value) = client_ip.parse() {
+        if client.needs_forwarded_header() {
+            if let Ok(value) = client.ip.parse() {
                 request.headers_mut().insert("x-forwarded-for", value);
             }
         }

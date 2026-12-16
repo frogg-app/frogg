@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createLocalTokenFile } from "../local-token.js";
 import { registerTestDaemonLocalToken } from "./daemon-client.js";
-import { RUST_FRONT_ENV, startRustFront, type RustFront } from "./rust-front.js";
+import { RUST_FRONT_ENV, freePort, startRustFront, type RustFront } from "./rust-front.js";
 import os from "node:os";
 import path from "node:path";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -106,6 +106,12 @@ export async function createTestFroggDaemon(
     // supervisor would (front-channel.ts); the daemon takes it from the env at start.
     const channelSecret = process.env[RUST_FRONT_ENV] ? randomBytes(32).toString("hex") : null;
     if (channelSecret) process.env.FROGG_RS_CHANNEL_SECRET = channelSecret;
+    // Clients reach the daemon at the front, so that is the address it advertises
+    // (pairing offers, identity), as the supervisor's PUBLIC_LISTEN does.
+    const frontPort = process.env[RUST_FRONT_ENV] ? await freePort() : null;
+    if (frontPort !== null && !config.publicListen) {
+      config.publicListen = `127.0.0.1:${frontPort}`;
+    }
     const daemon = await createFroggDaemon(config, logger, {
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
@@ -127,6 +133,10 @@ export async function createTestFroggDaemon(
             upstreamPort: listenTarget.port,
             froggHome,
             channelSecret,
+            passwordHash: options.auth?.password,
+            trustLan: options.trustLan,
+            trustedProxies: options.trustedProxies,
+            ...(frontPort !== null ? { port: frontPort } : {}),
           })
         : null;
       const port = front?.port ?? listenTarget.port;

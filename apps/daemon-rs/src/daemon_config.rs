@@ -6,6 +6,7 @@
 
 use crate::auth::{AuthConfig, Device, Role};
 use crate::hostnames::{merge_hostnames, parse_hostnames_env, Hostnames};
+use crate::netclass::TrustedProxies;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,6 +35,16 @@ struct DaemonSection {
     allowed_hosts: Option<HostnamesSection>,
     #[serde(default, rename = "allowPairingHostname")]
     allow_pairing_hostname: Option<bool>,
+    #[serde(default, rename = "trustedProxies")]
+    trusted_proxies: Option<TrustedProxiesSection>,
+}
+
+/// `daemon.trustedProxies`: `true` or a list.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum TrustedProxiesSection {
+    Any(bool),
+    List(Vec<String>),
 }
 
 /// `daemon.hostnames` is `true` or an array of patterns.
@@ -144,6 +155,17 @@ pub fn load(home: Option<&Path>) -> Loaded {
         daemon.trust_lan,
         env_password_hash(),
     );
+    // `resolveTrustedProxiesConfig`: the env, then config.json, then loopback.
+    let mut auth = auth;
+    auth.trusted_proxies =
+        TrustedProxies::parse_env(std::env::var("FROGG_TRUSTED_PROXIES").ok().as_deref())
+            .or(match daemon.trusted_proxies.clone() {
+                Some(TrustedProxiesSection::Any(true)) => Some(TrustedProxies::All),
+                Some(TrustedProxiesSection::Any(false)) => None,
+                Some(TrustedProxiesSection::List(list)) => Some(TrustedProxies::List(list)),
+                None => None,
+            })
+            .unwrap_or_default();
 
     // `mergeHostnames`: config.json and the env append rather than replace, so
     // a launch-time value does not silence a persisted entry.
@@ -207,6 +229,7 @@ fn build_auth(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
     AuthConfig {
+        trusted_proxies: Default::default(),
         password_hash: env_password_hash.or_else(|| section.and_then(|a| a.password.clone())),
         devices,
         claimed_at: principals.claimed_at.is_some(),

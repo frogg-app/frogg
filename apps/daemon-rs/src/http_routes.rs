@@ -4,7 +4,7 @@
 use crate::auth::Role;
 
 /// Public or self-authenticating: `PUBLIC_ROUTES` + `SELF_AUTHENTICATING_ROUTES`.
-const BEARER_FREE: [&str; 8] = [
+const BEARER_FREE: [&str; 9] = [
     "/api/health",
     "/api/identity",
     "/api/identity/proof",
@@ -13,6 +13,9 @@ const BEARER_FREE: [&str; 8] = [
     "/api/setup/request",
     "/api/auth/login",
     "/api/files/download",
+    // Checks its own owner credential once claimed; before that it is how the
+    // first device pairs (SELF_AUTHENTICATING_ROUTES).
+    "/api/setup/offer",
 ];
 
 pub fn bypasses_bearer(method: &str, path: &str) -> bool {
@@ -38,7 +41,8 @@ mod tests {
         assert!(bypasses_bearer("GET", "/api/setup/status"));
         assert!(bypasses_bearer("POST", "/api/setup/request/abc"));
         assert!(bypasses_bearer("OPTIONS", "/api/anything"));
-        assert!(!bypasses_bearer("POST", "/api/setup/offer"));
+        assert!(bypasses_bearer("POST", "/api/setup/offer"));
+        assert!(!bypasses_bearer("GET", "/api/status"));
     }
 
     #[test]

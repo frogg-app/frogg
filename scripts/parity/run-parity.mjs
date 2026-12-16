@@ -83,6 +83,8 @@ export const CONFORMANCE_SUITES = [
   "src/server/daemon-e2e/models.e2e.test.ts",
   "src/server/daemon-e2e/live-preferences.e2e.test.ts",
   "src/server/daemon-e2e/front-session-channel.e2e.test.ts",
+  // Access control: the claim gate, X-Forwarded-For through trusted proxies, 401 bodies.
+  "src/server/bootstrap-claim-gate.test.ts",
 ];
 
 /** Native-path flags the front understands; `rust:<name>` turns on FROGG_RS_NATIVE_<NAME>. */

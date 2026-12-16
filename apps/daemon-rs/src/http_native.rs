@@ -142,6 +142,7 @@ mod tests {
                 connected_clients: 2,
             },
             &AuthConfig {
+                trusted_proxies: Default::default(),
                 trust_lan: true,
                 ..Default::default()
             },
@@ -171,6 +172,7 @@ mod tests {
     #[test]
     fn a_password_or_a_device_claims_and_claim_mode_drops_lan_trust() {
         let password = AuthConfig {
+            trusted_proxies: Default::default(),
             password_hash: Some("$2b$x".into()),
             ..Default::default()
         };
@@ -179,11 +181,13 @@ mod tests {
             json!({"claimed": true, "pairingRequired": false})
         );
         let paired = AuthConfig {
+            trusted_proxies: Default::default(),
             devices: vec![device()],
             ..Default::default()
         };
         assert_eq!(setup_status_body(&paired)["claimed"], true);
         let latched = AuthConfig {
+            trusted_proxies: Default::default(),
             claimed_at: true,
             ..Default::default()
         };
@@ -193,6 +197,7 @@ mod tests {
             json!({"claimed": false, "pairingRequired": true})
         );
         let claim_mode = AuthConfig {
+            trusted_proxies: Default::default(),
             trust_lan: true,
             claim_mode: true,
             ..Default::default()

@@ -63,24 +63,190 @@ pub fn classify(address: Option<&str>) -> Locality {
     }
 }
 
-pub fn is_client_trusted(client: Locality, trust_lan: bool) -> bool {
-    client == Locality::Loopback || (client == Locality::Lan && trust_lan)
-}
-
-/// `isAuthRequired`: a configured password always forces auth; otherwise trust
-/// follows locality.
-pub fn is_auth_required(has_password: bool, client: Locality, trust_lan: bool) -> bool {
-    has_password || !is_client_trusted(client, trust_lan)
-}
-
 pub fn is_loopback_alias(host: &str) -> bool {
     let host = host.trim().to_ascii_lowercase();
     host == "localhost" || matches!(host.parse::<IpAddr>(), Ok(ip) if ip.is_loopback())
 }
 
+/// `trustedProxies`: `true` trusts every hop, else a list of `loopback` and exact
+/// addresses. CIDR and the `linklocal`/`uniquelocal` keywords never match, as in
+/// `isTrustedProxy` (the safe direction: more gating, never less).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustedProxies {
+    All,
+    List(Vec<String>),
+}
+
+impl Default for TrustedProxies {
+    fn default() -> Self {
+        TrustedProxies::List(vec!["loopback".into()])
+    }
+}
+
+impl TrustedProxies {
+    /// `parseTrustedProxiesEnv` in config.ts.
+    pub fn parse_env(value: Option<&str>) -> Option<Self> {
+        let trimmed = value?.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if ["1", "true", "yes", "on"].contains(&lower.as_str()) {
+            return Some(TrustedProxies::All);
+        }
+        if ["0", "false", "no", "off"].contains(&lower.as_str()) {
+            return Some(TrustedProxies::List(Vec::new()));
+        }
+        Some(TrustedProxies::List(
+            trimmed
+                .split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        ))
+    }
+
+    fn trusts(&self, address: &str) -> bool {
+        match self {
+            TrustedProxies::All => true,
+            TrustedProxies::List(entries) => entries.iter().any(|entry| {
+                let entry = entry.trim().to_ascii_lowercase();
+                (entry == "loopback" && is_loopback_ip(address))
+                    || (is_ip(&entry) && normalize(&entry) == normalize(address))
+            }),
+        }
+    }
+}
+
+fn is_ip(value: &str) -> bool {
+    value.parse::<IpAddr>().is_ok()
+}
+
+/// The caller after trusted proxies: `resolveForwardedClient` in access-policy.ts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientAddr {
+    pub ip: String,
+    /// At least one X-Forwarded-For hop was taken.
+    pub forwarded: bool,
+}
+
+impl ClientAddr {
+    /// `classifyRequestLocality`: a forwarded client is never loopback, since the
+    /// header is caller-controlled.
+    pub fn locality(&self) -> Locality {
+        let locality = classify(Some(&self.ip));
+        if self.forwarded && locality == Locality::Loopback {
+            Locality::Public
+        } else {
+            locality
+        }
+    }
+
+    /// Whether Node must be told this address with X-Forwarded-For. Node trusts
+    /// exactly the front's loopback hop, so only a direct loopback caller goes bare.
+    pub fn needs_forwarded_header(&self) -> bool {
+        self.forwarded || classify(Some(&self.ip)) != Locality::Loopback
+    }
+}
+
+/// Walks X-Forwarded-For from the right, skipping hops while the current address
+/// is a trusted proxy, exactly as `resolveForwardedClient`.
+pub fn resolve_client(
+    remote: &str,
+    forwarded_for: &[&str],
+    trusted: &TrustedProxies,
+) -> ClientAddr {
+    let hops: Vec<&str> = forwarded_for
+        .iter()
+        .flat_map(|h| h.split(','))
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .collect();
+    let mut client = remote.to_string();
+    let mut taken = 0;
+    for hop in hops.iter().rev() {
+        if !trusted.trusts(&client) {
+            break;
+        }
+        if !is_ip(&normalize(hop)) {
+            break;
+        }
+        client = hop.to_string();
+        taken += 1;
+    }
+    ClientAddr {
+        ip: client,
+        forwarded: taken > 0,
+    }
+}
+
+/// `throttleKeyForAddress`: IPv4 as is, IPv6 collapsed to its /64.
+pub fn throttle_key(address: &str) -> String {
+    let normalized = address.trim().to_ascii_lowercase();
+    let v4 = normalized.strip_prefix("::ffff:").unwrap_or(&normalized);
+    if v4.parse::<Ipv4Addr>().is_ok() {
+        return v4.to_string();
+    }
+    match normalized.parse::<Ipv6Addr>() {
+        Ok(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        Err(_) => normalized,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forwarded_for_is_walked_only_through_trusted_proxies() {
+        let loopback = TrustedProxies::default();
+        let c = resolve_client("127.0.0.1", &["203.0.113.5"], &loopback);
+        assert_eq!(
+            c,
+            ClientAddr {
+                ip: "203.0.113.5".into(),
+                forwarded: true
+            }
+        );
+        assert_eq!(c.locality(), Locality::Public);
+        // Only the trusted hop is skipped: the spoofed leftmost hop is not reached.
+        let c = resolve_client("127.0.0.1", &["10.0.0.9, 203.0.113.5"], &loopback);
+        assert_eq!(c.ip, "203.0.113.5");
+        // A forwarded loopback address is public.
+        let c = resolve_client("127.0.0.1", &["127.0.0.1"], &loopback);
+        assert_eq!(c.locality(), Locality::Public);
+        assert!(c.needs_forwarded_header());
+        // An untrusted peer's header is ignored.
+        let c = resolve_client("192.168.1.4", &["127.0.0.1"], &loopback);
+        assert_eq!(
+            c,
+            ClientAddr {
+                ip: "192.168.1.4".into(),
+                forwarded: false
+            }
+        );
+        // Garbage stops the walk.
+        let c = resolve_client("127.0.0.1", &["nope"], &loopback);
+        assert_eq!(c.locality(), Locality::Loopback);
+        assert!(!c.needs_forwarded_header());
+        let none = TrustedProxies::parse_env(Some("off")).unwrap();
+        assert!(!resolve_client("127.0.0.1", &["8.8.8.8"], &none).forwarded);
+        let all = TrustedProxies::parse_env(Some("true")).unwrap();
+        assert_eq!(
+            resolve_client("8.8.4.4", &["1.1.1.1, 8.8.8.8"], &all).ip,
+            "1.1.1.1"
+        );
+    }
+
+    #[test]
+    fn throttle_keys_collapse_ipv6_to_64() {
+        assert_eq!(throttle_key("::ffff:10.0.0.1"), "10.0.0.1");
+        assert_eq!(throttle_key("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+    }
 
     #[test]
     fn classifies_loopback() {
@@ -110,16 +276,6 @@ mod tests {
         assert!(is_private_lan_ip("fd00::1")); // unique local
         assert!(is_private_lan_ip("fe80::1")); // link local
         assert!(!is_private_lan_ip("2001:4860::1"));
-    }
-
-    #[test]
-    fn auth_is_required_for_public_clients_but_not_loopback() {
-        assert!(!is_auth_required(false, Locality::Loopback, false));
-        assert!(is_auth_required(false, Locality::Public, true));
-        assert!(is_auth_required(false, Locality::Lan, false));
-        assert!(!is_auth_required(false, Locality::Lan, true));
-        // A password overrides locality entirely.
-        assert!(is_auth_required(true, Locality::Loopback, true));
     }
 
     #[test]

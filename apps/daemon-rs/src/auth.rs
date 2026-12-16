@@ -37,6 +37,8 @@ pub struct AuthConfig {
     pub trust_lan: bool,
     /// Claim mode switches LAN trust off, as `access-policy.ts` does.
     pub claim_mode: bool,
+    /// `trustedProxies`: whose X-Forwarded-For is believed when resolving the caller.
+    pub trusted_proxies: netclass::TrustedProxies,
 }
 
 /// How an admitted bearer authenticated, for the front's session channel to Node
@@ -80,38 +82,19 @@ impl AuthConfig {
         self.password_hash.is_some() || self.is_claimed()
     }
 
-    pub fn needs_bearer(&self, client: Locality) -> bool {
-        netclass::is_auth_required(
-            self.password_hash.is_some(),
-            client,
-            self.trust_lan && !self.claim_mode,
-        )
-    }
-
-    /// Mirrors `authorizeBearerSync`. A presented bearer is always checked,
-    /// even where locality alone would admit the caller: a revoked device or a
-    /// wrong password must never be quietly upgraded to locality trust. Only a
-    /// caller presenting nothing is trusted on locality.
+    /// Mirrors `preDecide` + `finishPassword` (`authorizeBearerSync`). Every
+    /// connection carries a credential: a paired device, the local token (loopback
+    /// only) or the daemon password. Locality never admits a caller on its own.
     pub fn authorize(&self, client: Locality, token: Option<&str>) -> Decision {
-        if let Some(token) = token {
-            if let Some(role) = self.known_credential(client, token) {
-                return Decision::Ok(role);
-            }
+        if let Some(role) = token.and_then(|t| self.known_credential(client, t)) {
+            return Decision::Ok(role);
         }
-        let needs_bearer = self.needs_bearer(client);
-        let Some(token) = token else {
-            if !needs_bearer {
-                return Decision::Ok(Role::Owner);
-            }
-            return if self.has_secrets() {
-                Decision::MissingToken
-            } else {
-                Decision::Unclaimed
-            };
-        };
-        if needs_bearer && !self.has_secrets() {
+        if !self.has_secrets() {
             return Decision::Unclaimed;
         }
+        let Some(token) = token else {
+            return Decision::MissingToken;
+        };
         match &self.password_hash {
             // bcrypt is deliberately slow; that cost is the point.
             Some(hash) if bcrypt::verify(token, hash).unwrap_or(false) => Decision::Ok(Role::Owner),
@@ -121,8 +104,8 @@ impl AuthConfig {
 
     /// `authorize` behind the failed-attempt throttle, as `preDecide` and
     /// `finishPassword` in auth.ts: known credentials always pass, a blocked
-    /// client is refused before any password check, and password outcomes are
-    /// recorded against `key` (the client address).
+    /// client is refused before anything else, and a presented token that fails
+    /// is recorded against `key` (the resolved client address).
     pub fn authorize_throttled(
         &self,
         limiter: &crate::auth_rate_limit::AuthFailureLimiter,
@@ -133,15 +116,15 @@ impl AuthConfig {
         if let Some(role) = token.and_then(|t| self.known_credential(client, t)) {
             return Decision::Ok(role);
         }
-        let locality_only = token.is_none() && !self.needs_bearer(client);
-        if !locality_only && limiter.is_blocked(key) {
+        let key = netclass::throttle_key(key);
+        if limiter.is_blocked(&key) {
             return Decision::RateLimited;
         }
         let decision = self.authorize(client, token);
         if token.is_some() {
             match decision {
-                Decision::Ok(_) => limiter.record_success(key),
-                Decision::InvalidToken => limiter.record_failure(key),
+                Decision::Ok(_) => limiter.record_success(&key),
+                Decision::InvalidToken => limiter.record_failure(&key),
                 _ => {}
             }
         }
@@ -213,6 +196,7 @@ mod via_tests {
     fn via_names_the_credential_that_passed() {
         let token = "device-secret";
         let config = AuthConfig {
+            trusted_proxies: Default::default(),
             devices: vec![Device {
                 sha256: Sha256::digest(token.as_bytes())
                     .iter()
@@ -359,12 +343,9 @@ mod tests {
     }
 
     #[test]
-    fn loopback_clients_skip_auth_when_no_password_is_set() {
+    fn an_unclaimed_daemon_asks_loopback_to_pair_too() {
         let cfg = AuthConfig::default();
-        assert_eq!(
-            cfg.authorize(Locality::Loopback, None),
-            Decision::Ok(Role::Owner)
-        );
+        assert_eq!(cfg.authorize(Locality::Loopback, None), Decision::Unclaimed);
     }
 
     #[test]
@@ -372,6 +353,7 @@ mod tests {
         use crate::auth_rate_limit::AuthFailureLimiter;
         let limiter = AuthFailureLimiter::default();
         let cfg = AuthConfig {
+            trusted_proxies: Default::default(),
             devices: vec![device(b"s3cret", Role::Operator)],
             ..Default::default()
         };
@@ -408,6 +390,7 @@ mod tests {
     #[test]
     fn accepts_a_matching_credential_hash() {
         let cfg = AuthConfig {
+            trusted_proxies: Default::default(),
             devices: vec![device(b"s3cret", Role::Operator)],
             ..Default::default()
         };
@@ -428,6 +411,7 @@ mod tests {
     #[test]
     fn accepts_a_bcrypt_password_and_forces_auth_on_loopback() {
         let cfg = AuthConfig {
+            trusted_proxies: Default::default(),
             // Cost 4 keeps the test fast; production uses 12.
             password_hash: Some(bcrypt::hash("hunter2", 4).unwrap()),
             ..Default::default()
@@ -523,18 +507,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_bearer_is_rejected_even_where_locality_would_admit() {
+    fn an_unknown_bearer_is_rejected_on_every_network() {
         let cfg = AuthConfig {
+            trusted_proxies: Default::default(),
             devices: vec![device(b"known", Role::Viewer)],
             trust_lan: true,
             ..Default::default()
         };
-        // Presenting nothing on loopback is trusted...
+        // Presenting nothing is never trusted, even on loopback...
         assert_eq!(
             cfg.authorize(Locality::Loopback, None),
-            Decision::Ok(Role::Owner)
+            Decision::MissingToken
         );
-        // ...but a revoked or wrong credential is never upgraded to that trust.
+        // ...and a revoked or wrong credential is never upgraded to that trust.
         assert_eq!(
             cfg.authorize(Locality::Loopback, Some("revoked")),
             Decision::InvalidToken
@@ -553,6 +538,7 @@ mod tests {
     #[test]
     fn the_claim_latch_keeps_a_daemon_claimed_after_every_device_is_revoked() {
         let cfg = AuthConfig {
+            trusted_proxies: Default::default(),
             claimed_at: true,
             ..Default::default()
         };
@@ -564,19 +550,38 @@ mod tests {
     }
 
     #[test]
-    fn claim_mode_turns_lan_trust_off() {
-        let cfg = AuthConfig {
+    fn locality_never_admits_a_tokenless_caller() {
+        let unclaimed = AuthConfig {
             trust_lan: true,
-            claim_mode: true,
             ..Default::default()
         };
-        assert!(cfg.needs_bearer(Locality::Lan));
-        assert!(!cfg.needs_bearer(Locality::Loopback));
+        assert_eq!(
+            unclaimed.authorize(Locality::Loopback, None),
+            Decision::Unclaimed
+        );
+        assert_eq!(
+            unclaimed.authorize(Locality::Lan, None),
+            Decision::Unclaimed
+        );
+        let claimed = AuthConfig {
+            trust_lan: true,
+            claimed_at: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            claimed.authorize(Locality::Loopback, None),
+            Decision::MissingToken
+        );
+        assert_eq!(
+            claimed.authorize(Locality::Lan, Some("x")),
+            Decision::InvalidToken
+        );
     }
 
     #[test]
     fn the_local_token_is_honoured_from_loopback_only() {
         let cfg = AuthConfig {
+            trusted_proxies: Default::default(),
             local_token: Some("local".into()),
             devices: vec![device(b"x", Role::Owner)],
             ..Default::default()

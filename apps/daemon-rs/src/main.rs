@@ -99,12 +99,19 @@ struct AppState {
 }
 
 impl AppState {
-    /// The locality of a request, honouring the same inputs the Node daemon uses.
-    /// X-Forwarded-For is deliberately *not* trusted here: the Node daemon only
-    /// honours it for configured trusted proxies, and until we port that setting
-    /// the safe direction is to gate more, never less.
-    fn locality(&self, peer: SocketAddr) -> netclass::Locality {
-        netclass::classify(Some(&peer.ip().to_string()))
+    /// The caller after trusted proxies (`clientAddress`/`clientLocality` in
+    /// access-policy.ts): X-Forwarded-For is walked only through `trustedProxies`.
+    fn client(&self, peer: SocketAddr, headers: &HeaderMap) -> netclass::ClientAddr {
+        let forwarded: Vec<&str> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        netclass::resolve_client(
+            &peer.ip().to_string(),
+            &forwarded,
+            &self.auth.current().trusted_proxies,
+        )
     }
 }
 
@@ -425,6 +432,7 @@ async fn web_ui_handler(
 ) -> Response {
     let uri = request.uri().clone();
     let headers = request.headers().clone();
+    let client = state.client(peer, &headers);
 
     // Daemon-owned paths must never fall through to the SPA: answering 200 with
     // index.html turns a missing route into a silently corrupt response (a file
@@ -434,7 +442,7 @@ async fn web_ui_handler(
         // gate and route roles `createRequireBearerMiddleware` applies must be
         // applied here, in front of it.
         if let Some(response) =
-            gate_daemon_route(&state, peer, request.method(), uri.path(), &headers)
+            gate_daemon_route(&state, &client, request.method(), uri.path(), &headers)
         {
             return response;
         }
@@ -451,18 +459,13 @@ async fn web_ui_handler(
                 &headers,
                 "authorization",
             )))
-            .map(|(secret, token)| {
-                (
-                    secret,
-                    state.auth.current().via(state.locality(peer), &token),
-                )
-            });
+            .map(|(secret, token)| (secret, state.auth.current().via(client.locality(), &token)));
         let upstream = state.upstream.borrow().clone();
         return match upstream {
             Some(url) => {
                 state
                     .http_proxy
-                    .forward(&url, request, &peer.ip().to_string(), front)
+                    .forward(&url, request, &client, front)
                     .await
             }
             // A supervised worker that is (re)starting: tell the client to retry.
@@ -505,7 +508,7 @@ async fn web_ui_handler(
 /// routes proxied to Node. Returns a rejection, or None to let the request on.
 fn gate_daemon_route(
     state: &AppState,
-    peer: SocketAddr,
+    client: &netclass::ClientAddr,
     method: &axum::http::Method,
     path: &str,
     headers: &HeaderMap,
@@ -516,8 +519,8 @@ fn gate_daemon_route(
     let token = auth::extract_http_bearer_token(header(headers, "authorization"));
     match state.auth.current().authorize_throttled(
         &state.auth_limiter,
-        &peer.ip().to_string(),
-        state.locality(peer),
+        &client.ip,
+        client.locality(),
         token.as_deref(),
     ) {
         auth::Decision::Ok(role) if role >= http_routes::required_role(path) => None,
@@ -527,7 +530,7 @@ fn gate_daemon_route(
         auth::Decision::RateLimited => {
             let retry = state
                 .auth_limiter
-                .retry_after_seconds(&peer.ip().to_string());
+                .retry_after_seconds(&netclass::throttle_key(&client.ip));
             Some(
                 (
                     StatusCode::TOO_MANY_REQUESTS,
@@ -538,14 +541,13 @@ fn gate_daemon_route(
             )
         }
         decision => {
-            tracing::warn!(?decision, %peer, path, "rejected proxied daemon route");
-            Some(
-                (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({ "error": "Unauthorized" })),
-                )
-                    .into_response(),
-            )
+            tracing::warn!(?decision, client = %client.ip, path, "rejected proxied daemon route");
+            let body = if decision == auth::Decision::Unclaimed {
+                json!({ "error": "Unauthorized", "setup": "unclaimed" })
+            } else {
+                json!({ "error": "Unauthorized" })
+            };
+            Some((StatusCode::UNAUTHORIZED, Json(body)).into_response())
         }
     }
 }
@@ -611,6 +613,7 @@ async fn setup_status(
         return web_ui_handler(state, peer, request).await;
     }
     let authorization = header(request.headers(), "authorization").map(str::to_owned);
+    let client = state.client(peer.0, request.headers());
     let auth_config = state.auth.current();
     let mut body = http_native::setup_status_body(&auth_config);
     if let Some(authorization) = authorization {
@@ -619,8 +622,8 @@ async fn setup_status(
         let owner = token.as_deref().is_some_and(|token| {
             auth_config.authorize_throttled(
                 &state.auth_limiter,
-                &peer.ip().to_string(),
-                state.locality(peer.0),
+                &client.ip,
+                client.locality(),
                 Some(token),
             ) == auth::Decision::Ok(auth::Role::Owner)
         });
@@ -684,7 +687,8 @@ async fn setup_claim(
     // `isLocalClaimant`: a loopback client presenting the local token.
     let token = auth::extract_http_bearer_token(header(&parts.headers, "authorization"));
     let auth_config = state.auth.current();
-    let local_claimant = state.locality(peer.0) == netclass::Locality::Loopback
+    let client = state.client(peer.0, &parts.headers);
+    let local_claimant = client.locality() == netclass::Locality::Loopback
         && token
             .as_deref()
             .zip(auth_config.local_token.as_deref())
@@ -692,7 +696,7 @@ async fn setup_claim(
                 bool::from(subtle::ConstantTimeEq::ct_eq(t.as_bytes(), l.as_bytes()))
             });
     let live = state.live.clone().expect("checked above");
-    let key = peer.ip().to_string();
+    let key = netclass::throttle_key(&client.ip);
     match device_access::claim(&live, &state.auth_limiter, &key, local_claimant, parsed).await {
         Some(response) => response,
         None => forward_read_request(state, peer, parts, bytes).await,
@@ -714,8 +718,9 @@ async fn setup_request(
     let content_type = header(&parts.headers, "content-type").map(str::to_owned);
     let parsed = device_access::parse_body(content_type.as_deref(), &bytes);
     let live = state.live.clone().expect("checked above");
-    let key = peer.ip().to_string();
-    match device_access::request(&live, &state.auth_limiter, &key, &key, parsed).await {
+    let client = state.client(peer.0, &parts.headers);
+    let key = netclass::throttle_key(&client.ip);
+    match device_access::request(&live, &state.auth_limiter, &key, &client.ip, parsed).await {
         Some(response) => response,
         None => forward_read_request(state, peer, parts, bytes).await,
     }
@@ -821,28 +826,32 @@ pub(crate) fn hostname() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// `/api/status`: the worker's route behind the same gate as every proxied route.
+/// Only a front without a worker answers it itself.
 async fn status(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    request: axum::extract::Request,
 ) -> Response {
-    let token = auth::extract_http_bearer_token(header(&headers, "authorization"));
-    match state
-        .auth
-        .current()
-        .authorize(state.locality(peer), token.as_deref())
-    {
-        auth::Decision::Ok(_) => Json(json!({
-            "status": "ok",
-            "uptimeMs": state.started.elapsed().as_millis() as u64,
-            "runtime": "rust",
-        }))
-        .into_response(),
-        decision => {
-            tracing::warn!(?decision, %peer, "rejected /api/status");
-            StatusCode::UNAUTHORIZED.into_response()
-        }
+    if state.expects_upstream || state.upstream.borrow().is_some() {
+        return web_ui_handler(State(state), ConnectInfo(peer), request).await;
     }
+    let client = state.client(peer, request.headers());
+    if let Some(rejection) = gate_daemon_route(
+        &state,
+        &client,
+        request.method(),
+        request.uri().path(),
+        request.headers(),
+    ) {
+        return rejection;
+    }
+    Json(json!({
+        "status": "ok",
+        "uptimeMs": state.started.elapsed().as_millis() as u64,
+        "runtime": "rust",
+    }))
+    .into_response()
 }
 
 fn build_router(state: Arc<AppState>) -> Router {
@@ -901,10 +910,8 @@ async fn enforce_host_allowlist(
     {
         let upstream = state.upstream.borrow().clone();
         if let (Some(url), Some(_)) = (upstream, host.as_deref()) {
-            return state
-                .http_proxy
-                .forward_host(&url, request, &peer.ip().to_string())
-                .await;
+            let client = state.client(peer, request.headers());
+            return state.http_proxy.forward_host(&url, request, &client).await;
         }
     }
     if !allowed {
@@ -938,6 +945,7 @@ async fn ws_upgrade(
 
     let protocol_header = header(&headers, "sec-websocket-protocol").map(str::to_owned);
     let token = auth::extract_ws_bearer_token(protocol_header.as_deref());
+    let addr = state.client(peer, &headers);
     // Refusals follow Node: the upgrade completes and the socket closes with 4401 and a
     // reason clients show ("Password required", "Pairing required"). Behind a Node daemon the
     // front does not refuse at all; the connection becomes passthrough-only (nothing served
@@ -945,8 +953,8 @@ async fn ws_upgrade(
     // since it read config.json) behaves exactly as it would without the front.
     let role = match state.auth.current().authorize_throttled(
         &state.auth_limiter,
-        &peer.ip().to_string(),
-        state.locality(peer),
+        &addr.ip,
+        addr.locality(),
         token.as_deref(),
     ) {
         auth::Decision::Ok(role) => Some(role),
@@ -974,12 +982,12 @@ async fn ws_upgrade(
     let ws = select_protocol(ws, protocol_header.as_deref());
     let via = role
         .and(token.as_deref())
-        .map(|t| state.auth.current().via(state.locality(peer), t));
+        .map(|t| state.auth.current().via(addr.locality(), t));
     let client = Client {
         role,
         via,
         bearer: token,
-        ip: peer.ip().to_string(),
+        addr,
         browser: origin.is_some(),
     };
     ws.on_upgrade(move |socket| handle_socket(socket, state, client))
@@ -1020,7 +1028,8 @@ struct Client {
     /// How the bearer passed, when it did; sent to Node with the channel secret.
     via: Option<auth::Via>,
     bearer: Option<String>,
-    ip: String,
+    /// The caller after trusted proxies; forwarded to Node as X-Forwarded-For.
+    addr: netclass::ClientAddr,
     /// The client sent an `Origin` (a browser). Node only sees this front's own dial,
     /// which has none, so it is told; see `proxy::Upstream::connect`.
     browser: bool,
@@ -1102,7 +1111,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
     let mut link = if state.expects_upstream {
         let mut upstream = state.upstream.clone();
         let bearer = client.bearer.clone();
-        let ip = client.ip.clone();
+        let addr = client.addr.clone();
         let browser = client.browser;
         let front = state.channel_secret.clone().zip(client.via);
         let conn = conn_id.clone();
@@ -1117,7 +1126,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                 let front = front
                     .as_ref()
                     .map(|(secret, via)| (secret.as_str(), *via, conn.as_str()));
-                proxy::Upstream::connect(&url, bearer.as_deref(), &ip, browser, front).await
+                proxy::Upstream::connect(&url, bearer.as_deref(), &addr, browser, front).await
             }
             .await;
             let _ = connected_tx.send(result);
@@ -1727,6 +1736,7 @@ mod tests {
             upstream: watch::channel(None).1,
             expects_upstream: false,
             auth: daemon_config::AuthStore::fixed(auth::AuthConfig {
+                trusted_proxies: Default::default(),
                 trust_lan: true,
                 ..Default::default()
             }),
