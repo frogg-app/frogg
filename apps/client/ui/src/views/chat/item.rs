@@ -263,6 +263,143 @@ mod reply_tests {
     }
 }
 
+/// Where a timeline selection sits: its text, the message it lies in, and the chip's anchor.
+#[derive(Clone, PartialEq)]
+struct Picked {
+    text: String,
+    message_id: Option<String>,
+    top: f64,
+    left: f64,
+}
+
+/// The nearest `[data-sel-msg]` element at or above `n`.
+fn sel_message(n: Option<web_sys::Node>) -> Option<web_sys::Element> {
+    use wasm_bindgen::JsCast;
+    let mut n = n?;
+    loop {
+        if let Some(el) = n.dyn_ref::<web_sys::Element>() {
+            return el.closest("[data-sel-msg]").ok().flatten();
+        }
+        n = n.parent_node()?;
+    }
+}
+
+fn read_selection() -> Option<Picked> {
+    let sel = web_sys::window()?.get_selection().ok()??;
+    if sel.range_count() != 1 || sel.is_collapsed() {
+        return None;
+    }
+    let text: String = sel.to_string().into();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let range = sel.get_range_at(0).ok()?;
+    let a = sel_message(range.start_container().ok())?;
+    let b = sel_message(range.end_container().ok())?;
+    if a != b {
+        return None;
+    }
+    let r = range.get_bounding_client_rect();
+    if r.width() == 0.0 && r.height() == 0.0 {
+        return None;
+    }
+    let mid = a.get_attribute("data-sel-msg").filter(|m| !m.is_empty());
+    Some(Picked {
+        text,
+        message_id: mid,
+        top: r.top(),
+        left: r.left() + r.width() / 2.0,
+    })
+}
+
+/// A Reply / Fork chip floating above a text selection inside one timeline message (ui-next
+/// `assistant-selection-copy`). Reply quotes the text into the composer; Fork starts a new
+/// session from that message.
+#[component]
+pub fn SelectionChip(session: Memo<Option<crate::state::Session>>) -> impl IntoView {
+    let picked = RwSignal::new(None::<Picked>);
+    let handle = window_event_listener(leptos::ev::selectionchange, move |_| {
+        match read_selection() {
+            Some(p) => {
+                let _ = picked.try_set(Some(p));
+            }
+            // A tap on the chip can collapse the selection before its click lands (touch):
+            // let the chip linger briefly so the click still reaches it.
+            None => set_timeout(
+                move || {
+                    if read_selection().is_none() {
+                        let _ = picked.try_set(None);
+                    }
+                },
+                std::time::Duration::from_millis(300),
+            ),
+        }
+    });
+    on_cleanup(move || handle.remove());
+    let clear = move || {
+        if let Some(sel) = web_sys::window().and_then(|w| w.get_selection().ok().flatten()) {
+            let _ = sel.remove_all_ranges();
+        }
+        picked.set(None);
+    };
+    let reply = move |_| {
+        let Some(p) = picked.get_untracked() else {
+            return;
+        };
+        if super::composer::insert_quote(&p.text) {
+            clear();
+        } else {
+            super::toast_err("Could not reply", "No message box is open");
+        }
+    };
+    let forking = RwSignal::new(false);
+    let fork = move |_| {
+        let (Some(p), Some(s)) = (picked.get_untracked(), session.get_untracked()) else {
+            return;
+        };
+        if forking.get_untracked() {
+            return;
+        }
+        forking.set(true);
+        spawn_local(async move {
+            match super::session_menu::fork(&s, p.message_id.as_deref()).await {
+                Ok(id) => {
+                    let _ = picked.try_set(None);
+                    crate::state::get().ui.select(Some(id));
+                }
+                Err(e) => super::toast_err("Fork failed", e),
+            }
+            let _ = forking.try_set(false);
+        });
+    };
+    let can_fork = move || super::session_state::has_feature("agentForkContext");
+    // Keep the selection: pressing the chip must not collapse it before the click lands.
+    let keep = |ev: web_sys::PointerEvent| ev.prevent_default();
+    view! {
+        {move || picked.get().map(|p| view! {
+            <div
+                class="sel-chip"
+                role="toolbar"
+                aria-label="Selection"
+                style=format!("top:{}px;left:{}px", p.top, p.left)
+                on:pointerdown=keep
+                on:mousedown=|ev: web_sys::MouseEvent| ev.prevent_default()
+            >
+                <button class="sel-chip-btn" on:click=reply>
+                    <Icon ico=Ico::CornerDownLeft size=13.0 />
+                    <span>"Reply"</span>
+                </button>
+                <Show when=can_fork>
+                    <button class="sel-chip-btn" on:click=fork disabled=move || forking.get()>
+                        <Icon ico=Ico::GitFork size=13.0 />
+                        <span>{move || if forking.get() { "Forking…" } else { "Fork" }}</span>
+                    </button>
+                </Show>
+            </div>
+        })}
+    }
+}
+
 #[component]
 pub fn TimelineItem(
     entry: ArcRwSignal<Entry>,
@@ -325,7 +462,7 @@ pub fn TimelineItem(
             }
         }
         "assistant_message" => view! {
-            <div class="tl-reply m-enter">
+            <div class="tl-reply m-enter" data-sel-msg=entry.with_untracked(|e| e.str("messageId").unwrap_or("").to_owned())>
                 <div class="tl-reply-head">
                     <span class="tl-diamond"></span>
                     <span class="tl-who">{move || provider.get()}</span>

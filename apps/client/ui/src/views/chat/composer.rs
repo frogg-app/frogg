@@ -67,6 +67,54 @@ pub struct Stash {
     pub atts: Vec<Att>,
 }
 
+thread_local! {
+    /// The last mounted composer: where a timeline selection's Reply lands.
+    static QUOTE_TARGET: std::cell::Cell<Option<(RwSignal<String>, NodeRef<leptos::html::Textarea>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// `text` as markdown quote lines (`> `), followed by a blank line for the reply.
+pub fn quote_markdown(text: &str) -> String {
+    let body = text
+        .trim()
+        .lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{body}\n\n")
+}
+
+/// Appends `text` as a quote to the live composer and focuses it; false with no composer.
+pub fn insert_quote(text: &str) -> bool {
+    let Some((draft, input)) = QUOTE_TARGET.with(std::cell::Cell::get) else {
+        return false;
+    };
+    let q = quote_markdown(text);
+    if draft
+        .try_update(|d| {
+            if !d.is_empty() && !d.ends_with("\n\n") {
+                d.push_str(if d.ends_with('\n') { "\n" } else { "\n\n" });
+            }
+            d.push_str(&q);
+        })
+        .is_none()
+    {
+        return false;
+    }
+    if let Some(el) = input.get_untracked() {
+        let _ = el.focus();
+        let n = el.value().encode_utf16().count() as u32;
+        let _ = el.set_selection_range(n, n);
+    }
+    true
+}
+
 /// Uploads stream into the live composer only: a saved draft keeps what has landed.
 fn settled(atts: &[Att]) -> Vec<Att> {
     atts.iter()
@@ -460,6 +508,14 @@ pub fn Composer(
     let hl = NodeRef::<leptos::html::Div>::new();
     let input = NodeRef::<leptos::html::Textarea>::new();
     let id = StoredValue::new(agent_id.clone());
+    QUOTE_TARGET.with(|c| c.set(Some((text, input))));
+    on_cleanup(move || {
+        QUOTE_TARGET.with(|c| {
+            if c.get().is_some_and(|(t, _)| t == text) {
+                c.set(None);
+            }
+        })
+    });
 
     // Keep the draft across remounts and session switches.
     Effect::new(move |_| {
@@ -1498,6 +1554,11 @@ fn AgentControls(session: Memo<Option<Session>>) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quotes_each_line() {
+        assert_eq!(super::quote_markdown(" a\n\nb \n"), "> a\n>\n> b\n\n");
+    }
+
     use super::*;
     use serde_json::json;
 

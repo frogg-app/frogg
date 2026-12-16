@@ -241,3 +241,36 @@
 :root[data-nav="sidebar"] .proj-head .group-count {
   display: none;
 }
+
+/* Reply / Fork over a text selection in one timeline message (views/chat/item SelectionChip). */
+.sel-chip {
+  position: fixed;
+  z-index: 900;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  transform: translate(-50%, calc(-100% - 8px));
+  border-radius: var(--r-button);
+  background-color: var(--bg);
+  background-image: linear-gradient(var(--raise), var(--raise));
+  border: var(--bw) solid var(--line2);
+  box-shadow: var(--elev-2);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sel-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-button);
+  color: var(--text);
+  font-size: 13px;
+}
+.sel-chip-btn:hover {
+  background: var(--wash2);
+}
+.sel-chip-btn:disabled {
+  opacity: 0.5;
+}
