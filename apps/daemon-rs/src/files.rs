@@ -247,7 +247,7 @@ fn is_same_or_descendant(base: &Path, candidate: &Path) -> bool {
     candidate == base || candidate.starts_with(&format!("{base}/"))
 }
 
-fn normalize_relative(root: &str, target: &Path) -> String {
+pub(crate) fn normalize_relative(root: &str, target: &Path) -> String {
     let rel = relative(
         &expand_user_path(root),
         &expand_user_path(&target.to_string_lossy()),
@@ -260,7 +260,7 @@ fn normalize_relative(root: &str, target: &Path) -> String {
 }
 
 /// `path.extname`, lower-cased by the callers that need it.
-fn extname(path: &Path) -> String {
+pub(crate) fn extname(path: &Path) -> String {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -300,7 +300,7 @@ fn canonicalize(target: &Path) -> Result<PathBuf, FsError> {
 }
 
 impl FilesCtx {
-    fn is_protected(&self, target: &Path) -> Result<bool, FsError> {
+    pub(crate) fn is_protected(&self, target: &Path) -> Result<bool, FsError> {
         let canonical = canonicalize(target)?;
         let home = canonicalize(&self.home)?;
         if !is_same_or_descendant(&home, &canonical) {
@@ -367,12 +367,12 @@ fn is_prompt_image_name(name: &str) -> bool {
 // ---------------------------------------------------------------------------
 // service.ts
 
-struct Scoped {
-    requested: PathBuf,
-    resolved: PathBuf,
+pub(crate) struct Scoped {
+    pub(crate) requested: PathBuf,
+    pub(crate) resolved: PathBuf,
 }
 
-fn resolve_scoped(root: &str, relative_path: &str) -> Result<Scoped, FsError> {
+pub(crate) fn resolve_scoped(root: &str, relative_path: &str) -> Result<Scoped, FsError> {
     let workspace = expand_user_path(root);
     let requested = resolve_from_base(&workspace, relative_path);
     assert_within(&workspace, &requested)?;
@@ -454,7 +454,7 @@ fn revision(meta: &std::fs::Metadata) -> String {
     format!("0:0:{}:{}", meta.len(), ns)
 }
 
-fn image_mime(ext: &str) -> Option<&'static str> {
+pub(crate) fn image_mime(ext: &str) -> Option<&'static str> {
     Some(match ext {
         ".png" => "image/png",
         ".jpg" | ".jpeg" => "image/jpeg",
@@ -465,7 +465,7 @@ fn image_mime(ext: &str) -> Option<&'static str> {
     })
 }
 
-fn text_mime(ext: &str) -> &'static str {
+pub(crate) fn text_mime(ext: &str) -> &'static str {
     if ext == ".json" {
         "application/json"
     } else {
@@ -473,7 +473,7 @@ fn text_mime(ext: &str) -> &'static str {
     }
 }
 
-fn is_likely_binary(bytes: &[u8]) -> bool {
+pub(crate) fn is_likely_binary(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
         return false;
     }
@@ -513,7 +513,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// `fs.open(path, O_RDONLY | O_NOFOLLOW)`.
-fn open_for_read(path: &Path) -> Result<std::fs::File, FsError> {
+pub(crate) fn open_for_read(path: &Path) -> Result<std::fs::File, FsError> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

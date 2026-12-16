@@ -18,6 +18,7 @@ mod envelope;
 mod files;
 mod frames;
 use frogg_protocol as generated;
+mod downloads;
 mod generated_tests;
 mod hostnames;
 mod http_native;
@@ -551,6 +552,78 @@ async fn setup_status(
     response
 }
 
+/// `GET /api/files/download`: native with the store flag (Rust issued the
+/// token), otherwise proxied to Node, which issued it.
+async fn files_download(
+    state: State<Arc<AppState>>,
+    peer: ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some(ctx) = state.files.clone() else {
+        return web_ui_handler(state, peer, request).await;
+    };
+    let token = request.uri().query().and_then(|q| {
+        q.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (k == "token").then(|| percent_decode(v))
+        })
+    });
+    let outcome = tokio::task::spawn_blocking(move || downloads::redeem(token.as_deref(), &ctx))
+        .await
+        .unwrap_or(downloads::Download::Error(404, "File not found"));
+    match outcome {
+        downloads::Download::Error(code, error) => (
+            StatusCode::from_u16(code).unwrap_or(StatusCode::NOT_FOUND),
+            Json(json!({ "error": error })),
+        )
+            .into_response(),
+        downloads::Download::File {
+            file,
+            mime_type,
+            file_name,
+            size,
+        } => {
+            let rx = downloads::stream_body(file);
+            let body = futures_util::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|chunk| (chunk, rx))
+            });
+            let mut response = Response::new(axum::body::Body::from_stream(body));
+            let headers = response.headers_mut();
+            if let Ok(v) = mime_type.parse() {
+                headers.insert("Content-Type", v);
+            }
+            if let Ok(v) = format!("attachment; filename=\"{file_name}\"").parse() {
+                headers.insert("Content-Disposition", v);
+            }
+            headers.insert("Content-Length", size.into());
+            response
+        }
+    }
+}
+
+/// Query-string decoding as Express does it (`+` is a space).
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'+', _) => out.push(b' '),
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 2;
+            }
+            (b, _) => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub(crate) fn hostname() -> String {
     if let Some(name) = http_native::hostname_override() {
         return name;
@@ -595,6 +668,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/identity", get(identity).options(identity_preflight))
         .route("/api/status", get(status))
         .route("/api/setup/status", get(setup_status))
+        .route("/api/files/download", get(files_download))
         .route("/ws", get(ws_upgrade))
         // Everything else is the SPA. Registered last so it never shadows /api.
         // Any method: daemon paths are proxied whatever their verb, and the
@@ -1017,6 +1091,9 @@ async fn handle_text(
                 if let Some(reply) = spawn_native_suggestions(raw.get(), tx, ctx, role) {
                     return reply;
                 }
+                if let Some(reply) = spawn_native_download_token(raw.get(), tx, ctx, role) {
+                    return reply;
+                }
             }
             // Only parsed further when a native handler might claim it.
             if let (Some(terminals), Some(raw)) = (terminals, peeked.message) {
@@ -1099,6 +1176,30 @@ fn spawn_native_files(
             }
         };
         tokio::join!(files::handle_streaming(&message, role, &ctx, tx), forward);
+    });
+    Some(true)
+}
+
+/// Claims a `file_download_token_request`: Rust owns the token store when the
+/// native store is on, and redeems the token on `/api/files/download` too.
+fn spawn_native_download_token(
+    raw: &str,
+    native: &mpsc::Sender<NativeOut>,
+    ctx: &Arc<files::FilesCtx>,
+    role: Option<auth::Role>,
+) -> Option<bool> {
+    let message: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if !downloads::claims(&message) {
+        return None;
+    }
+    let (native, ctx) = (native.clone(), ctx.clone());
+    let role = role.unwrap_or(auth::Role::Viewer);
+    tokio::spawn(async move {
+        let reply =
+            tokio::task::spawn_blocking(move || downloads::handle(&message, role, &ctx)).await;
+        if let Ok(reply) = reply {
+            let _ = native.send(NativeOut::Client(reply.to_string())).await;
+        }
     });
     Some(true)
 }
