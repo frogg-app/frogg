@@ -52,7 +52,12 @@ impl Entry {
     }
 
     pub fn text(&self) -> &str {
-        self.item.get("text").and_then(Value::as_str).unwrap_or("")
+        let t = self.item.get("text").and_then(Value::as_str).unwrap_or("");
+        if self.kind() == "user_message" {
+            crate::views::chat::mentions::strip_ref_note(t)
+        } else {
+            t
+        }
     }
 
     pub fn str(&self, k: &str) -> Option<&str> {

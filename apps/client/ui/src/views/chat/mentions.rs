@@ -321,6 +321,55 @@ pub fn known_sessions() -> Vec<Known> {
         .collect()
 }
 
+/// Marks the note [`ref_note`] appends to a sent message; the timeline hides it.
+pub const REF_NOTE_TAG: &str = "<frogg-refs>";
+
+/// Agents get the raw text, so a sent `s_…` / `w_…` ID means nothing to them. This spells out
+/// what each one names (session title, agent id, folder) in a note appended to the message.
+pub fn ref_note(text: &str) -> Option<String> {
+    if !has_candidate(text) {
+        return None;
+    }
+    let known = known_sessions_untracked();
+    let sessions = leptos::prelude::untrack(|| crate::state::get().sessions());
+    let mut lines: Vec<String> = Vec::new();
+    for r in find_refs(text, &known) {
+        let Target::Local(k) = r.target else { continue };
+        let raw = text[r.start..r.end].trim_start_matches('@');
+        let cwd = sessions
+            .iter()
+            .find(|s| s.agent.id == k.id)
+            .map(|s| s.agent.cwd.clone())
+            .unwrap_or_default();
+        let what = if raw.to_ascii_lowercase().starts_with("w_") {
+            "workspace whose latest session is"
+        } else {
+            "session"
+        };
+        let line = format!(
+            "- {raw}: {what} \"{}\" (agent id {}, folder {cwd})",
+            k.title, k.id
+        );
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "\n\n{REF_NOTE_TAG}\nFrogg IDs in this message (read that agent with the frogg CLI or its folder):\n{}\n</frogg-refs>",
+            lines.join("\n")
+        )
+    })
+}
+
+/// The message without its [`ref_note`].
+pub fn strip_ref_note(text: &str) -> &str {
+    match text.rfind(REF_NOTE_TAG) {
+        Some(i) => text[..i].trim_end(),
+        None => text,
+    }
+}
+
 pub fn known_sessions_untracked() -> Vec<Known> {
     leptos::prelude::untrack(known_sessions)
 }
@@ -540,6 +589,11 @@ mod tests {
         // Values from `@frogg/protocol/session-id` (non-UUID ids are hashed).
         assert_eq!(session_id(G), "s_SYC9SR8H");
         assert_eq!(workspace_short_id(G), "w_SYC9SR8H");
+        assert_eq!(
+            strip_ref_note("hi w_X\n\n<frogg-refs>\n- x\n</frogg-refs>"),
+            "hi w_X"
+        );
+        assert_eq!(strip_ref_note("plain"), "plain");
         assert_eq!(session_id("x"), "s_W5HC91AF");
         assert_eq!(workspace_short_id("wks_one"), "w_KYGV0AA2");
         assert_eq!(session_id("x"), session_id(" x "));

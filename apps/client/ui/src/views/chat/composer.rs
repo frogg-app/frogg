@@ -384,10 +384,14 @@ pub(super) async fn send(agent_id: &str, text: &str, atts: &[Att]) -> Result<(),
             })
             .collect(),
     );
+    let text = match mentions::ref_note(text) {
+        Some(note) => format!("{text}{note}"),
+        None => text.to_owned(),
+    };
     client
         .send_message(
             agent_id,
-            text,
+            &text,
             SendMessageOptions {
                 message_id: Some(message_id),
                 images: (!images.is_empty()).then_some(Value::Array(images)),
