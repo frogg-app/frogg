@@ -463,6 +463,7 @@ pub fn Chat(
                         </Show>
                     </div>
                 </div>
+                <item::SelectionChip session=session />
                 <ci_cards::FloatingCiCards cwd=Signal::derive(move || session.with(|s| s.as_ref().map(|s| s.agent.cwd.clone()))) />
                 </div>
                 <div class="chat-composer">
