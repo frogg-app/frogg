@@ -1116,6 +1116,30 @@ impl Hub {
         self.mutate_with(key, true, change)
     }
 
+    /// Voice mode (`voice/mode.rs`): an agent's id and its `config.systemPrompt`.
+    pub fn system_prompt(&self, key: &str) -> Result<(String, Option<String>), String> {
+        let state = self.state.lock().unwrap();
+        let id = Self::resolve(&state, key)?;
+        let prompt = state.agents[&id]
+            .config_str("systemPrompt")
+            .map(str::to_owned);
+        Ok((id, prompt))
+    }
+
+    /// Voice mode: replaces `config.systemPrompt` (None removes it); later turns use it.
+    pub fn set_system_prompt(&self, key: &str, prompt: Option<String>) -> Result<String, String> {
+        self.mutate_with(key, false, |agent| {
+            let config = agent.record.entry("config").or_insert_with(|| json!({}));
+            if let Some(config) = config.as_object_mut() {
+                match prompt {
+                    Some(p) => config.insert("systemPrompt".into(), json!(p)),
+                    None => config.remove("systemPrompt"),
+                };
+            }
+            Ok(())
+        })
+    }
+
     /// As [`Self::mutate`]; `bump` false keeps `updatedAt` (attention is not activity).
     fn mutate_with(
         &self,

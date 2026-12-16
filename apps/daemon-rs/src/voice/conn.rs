@@ -34,9 +34,11 @@ enum Event {
     Close,
 }
 
-/// One connection's native dictation streams.
-pub struct ConnDictation {
+/// One connection's native voice: dictation streams and, with native agents, voice mode.
+pub struct ConnVoice {
     speech: Arc<Speech>,
+    mode: Option<super::mode::VoiceMode>,
+    emit: mpsc::Sender<Value>,
     tx: mpsc::UnboundedSender<Event>,
     /// Streams this front owns; everything else on the wire goes to Node.
     native: HashSet<String>,
@@ -49,13 +51,21 @@ const KINDS: [&str; 4] = [
     "dictation_stream_cancel",
 ];
 
-impl ConnDictation {
-    /// `emit` receives session payloads (`{"type":"dictation_stream_ack",...}`).
-    pub fn new(speech: Arc<Speech>, emit: mpsc::Sender<Value>) -> Self {
+impl ConnVoice {
+    /// `emit` receives session payloads (`{"type":"dictation_stream_ack",...}`). With the
+    /// agent hub (native agents) voice mode runs here too.
+    pub fn new(
+        speech: Arc<Speech>,
+        hub: Option<Arc<crate::agents::Hub>>,
+        emit: mpsc::Sender<Value>,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(speech.clone(), rx, tx.clone(), emit));
+        let mode = hub.map(|hub| super::mode::VoiceMode::new(speech.clone(), hub, emit.clone()));
+        tokio::spawn(run(speech.clone(), rx, tx.clone(), emit.clone()));
         Self {
             speech,
+            mode,
+            emit,
             tx,
             native: HashSet::new(),
         }
@@ -64,10 +74,20 @@ impl ConnDictation {
     /// Cheap pre-check on the raw frame.
     pub fn may_claim(raw: &str) -> bool {
         raw.contains("dictation_stream_")
+            || raw.contains("notification.audio.request")
+            || super::mode::VoiceMode::may_claim(raw)
     }
 
     /// True when the front serves this message; false sends it on to Node.
     pub fn claim(&mut self, message: &Value) -> bool {
+        if message.get("type").and_then(Value::as_str) == Some("notification.audio.request") {
+            return self.claim_alert_audio(message);
+        }
+        if let Some(mode) = self.mode.as_mut() {
+            if mode.claim(message) {
+                return true;
+            }
+        }
         let Some(kind) = message.get("type").and_then(Value::as_str) else {
             return false;
         };
@@ -98,7 +118,34 @@ impl ConnDictation {
     }
 }
 
-impl Drop for ConnDictation {
+impl ConnVoice {
+    /// Spoken-alert audio already in the shared cache is served here; the rest goes to Node.
+    fn claim_alert_audio(&self, message: &Value) -> bool {
+        let s = |k: &str| {
+            message
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        let (request_id, id) = (s("requestId"), s("notificationId"));
+        let Some(home) = self.speech.home().map(std::path::Path::to_path_buf) else {
+            return false;
+        };
+        if super::alerts::cached(&home, &id).is_none() {
+            return false;
+        }
+        let emit = self.emit.clone();
+        tokio::spawn(async move {
+            if let Some(reply) = super::alerts::respond(&home, &request_id, &id).await {
+                let _ = emit.send(reply).await;
+            }
+        });
+        true
+    }
+}
+
+impl Drop for ConnVoice {
     fn drop(&mut self) {
         let _ = self.tx.send(Event::Close);
     }

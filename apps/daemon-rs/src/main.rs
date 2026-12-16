@@ -1325,7 +1325,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
         workspaces::Session::new(push_tx)
     });
     let workspace_native = workspace_tx.zip(workspace_session.as_ref());
-    // Native dictation (FROGG_RS_NATIVE_VOICE): remote STT streams run here.
+    // Native voice (FROGG_RS_NATIVE_VOICE): dictation, and voice mode with native agents.
     let mut dictation = match (&state.live, &native_tx) {
         (Some(live), Some(tx)) if voice::conn::enabled() => {
             let (emit_tx, mut emit_rx) = mpsc::channel::<serde_json::Value>(64);
@@ -1338,8 +1338,9 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, client: Clie
                     }
                 }
             });
-            Some(voice::conn::ConnDictation::new(
+            Some(voice::conn::ConnVoice::new(
                 voice::service::shared(),
+                state.agents.clone(),
                 emit_tx,
             ))
         }
@@ -1627,7 +1628,7 @@ async fn handle_text(
         &Arc<agents::Hub>,
         &agents::ConnRef,
     )>,
-    dictation: Option<&mut voice::conn::ConnDictation>,
+    dictation: Option<&mut voice::conn::ConnVoice>,
     session: &mut session::SessionState,
 ) -> bool {
     let role = session.role();
@@ -1663,7 +1664,7 @@ async fn handle_text(
                 }
             }
             if let (Some(dictation), Some(raw)) = (dictation, peeked.message) {
-                if voice::conn::ConnDictation::may_claim(raw.get()) {
+                if voice::conn::ConnVoice::may_claim(raw.get()) {
                     if let Ok(message) = serde_json::from_str::<serde_json::Value>(raw.get()) {
                         if dictation.claim(&message) {
                             return true;

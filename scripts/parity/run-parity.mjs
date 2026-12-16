@@ -109,7 +109,10 @@ export const NATIVE_FLAGS = ["terminals", "workspaces", "agents", "relay", "mcp"
  */
 export const FLAG_SUITES = {
   // Remote (OpenAI-compatible) dictation against a local fake; never a real provider.
-  voice: ["src/server/daemon-e2e/dictation-openai.e2e.test.ts"],
+  voice: [
+    "src/server/daemon-e2e/dictation-openai.e2e.test.ts",
+    "src/server/daemon-e2e/voice-mode-fake.e2e.test.ts",
+  ],
   agents: [
     "src/server/daemon-e2e/agent-operations.e2e.test.ts",
     "src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts",

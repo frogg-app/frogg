@@ -1,0 +1,859 @@
+//! Native voice mode on a client connection (`FROGG_RS_NATIVE_VOICE=1` with
+//! `FROGG_RS_NATIVE_AGENTS=1`). Port of `session/voice/voice-session.ts`,
+//! `voice-turn-controller.ts`, `voice-config.ts` and `agent/tts-manager.ts`.
+//!
+//! `set_voice_mode` puts the voice block in the agent's system prompt (through the
+//! agent hub) and opens a voice-activity session on the local speech sidecar. Client
+//! audio (`voice_audio_chunk`) feeds the VAD; each utterance, preroll included, is
+//! transcribed (OpenAI or local) and sent to the agent as spoken input. The agent's
+//! `speak` tool calls, or its final reply when it made none, are synthesized and streamed
+//! back as `audio_output`, one chunk per sentence group, each waiting for the client's
+//! `audio_played`. Speech from the user (barge-in) or `abort_request` stops playback and
+//! interrupts the agent.
+//!
+//! Differences from Node: utterances are transcribed in one batch when the VAD reports
+//! the end of speech (Node streams STT during the utterance and fires `voice_input_state`
+//! on the first partial transcript; here it fires on VAD speech start).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+use super::config::ProviderKind;
+use super::openai::STT_SAMPLE_RATE;
+use super::resample::{parse_pcm_rate_from_format, Pcm16MonoResampler};
+use super::service::{Speech, Transcript};
+use super::sidecar::{unb64, SessionEvent};
+use crate::agents::{self, Dispatch, Hub};
+
+const VOICE_PROMPT_BLOCK_START: &str = "<frogg_voice_mode>";
+const VOICE_PROMPT_BLOCK_END: &str = "</frogg_voice_mode>";
+const MAX_TTS_SEGMENT_CHARS: usize = 260;
+/// Audio kept from before the VAD calls speech, so the first syllable is not lost. It
+/// also covers the VAD's own latency: chunks keep arriving while its verdict is in flight.
+const PREROLL_MS: usize = 1500;
+/// The longest a sentence waits for the client's `audio_played`.
+const PLAYBACK_WAIT: Duration = Duration::from_secs(120);
+const DEFAULT_INPUT_RATE: u32 = 16_000;
+
+fn enabled_instruction() -> String {
+    let name = crate::branding::NAME;
+    [
+        format!("{name} voice mode is now on."),
+        format!("You are the {name} voice assistant."),
+        "The user cannot see your chat messages or tool calls.".into(),
+        "Always use the speak tool for all user-facing communication.".into(),
+        "Before calling any non-speak tool, first call speak with a short acknowledgement of what you heard and what you will do next.".into(),
+        "For long-running work, use speak to provide progress updates before and during execution.".into(),
+        "Treat the user input as transcribed speech.".into(),
+        "If the user intent is clear, proceed without extra confirmation.".into(),
+        "If the transcription seems incomplete, cut off, ambiguous, or may contain a non-obvious mistake or misspelling, ask a clarifying question via speak before taking action.".into(),
+        "Use concise plain language suitable for speech output.".into(),
+    ]
+    .join(" ")
+}
+
+fn disabled_instruction() -> String {
+    let name = crate::branding::NAME;
+    format!(
+        "{name} voice mode is now off. Ignore any earlier {name} voice mode instructions in this thread."
+    )
+}
+
+/// `stripVoiceModeSystemPrompt`.
+pub fn strip_voice_prompt(existing: Option<&str>) -> Option<String> {
+    let mut text = existing?.trim().to_owned();
+    while let Some(start) = text.find(VOICE_PROMPT_BLOCK_START) {
+        let Some(rel_end) = text[start..].find(VOICE_PROMPT_BLOCK_END) else {
+            break;
+        };
+        let end = start + rel_end + VOICE_PROMPT_BLOCK_END.len();
+        text.replace_range(start..end, "");
+    }
+    let text = text.trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// `buildVoiceModeSystemPrompt`.
+pub fn build_voice_prompt(existing: Option<&str>, enabled: bool) -> String {
+    let instruction = if enabled {
+        enabled_instruction()
+    } else {
+        disabled_instruction()
+    };
+    let block = format!("{VOICE_PROMPT_BLOCK_START}\n{instruction}\n{VOICE_PROMPT_BLOCK_END}");
+    match strip_voice_prompt(existing) {
+        Some(base) => format!("{base}\n\n{block}"),
+        None => block,
+    }
+}
+
+/// `wrapSpokenInput`.
+pub fn wrap_spoken_input(text: &str) -> String {
+    format!(
+        "<spoken-input>\n{text}\n</spoken-input>\n<instruction>This message was spoken by the user. Respond using the speak tool only, not normal messages, because the user may not be looking at the chat.</instruction>"
+    )
+}
+
+/// `isSpeakToolName`: the last alphanumeric token is `speak`.
+pub fn is_speak_tool(name: &str) -> bool {
+    name.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .rfind(|t| !t.is_empty())
+        == Some("speak")
+}
+
+fn split_oversized(fragment: &str, max: usize) -> Vec<String> {
+    let trimmed = fragment.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.chars().count() <= max {
+        return vec![trimmed.to_owned()];
+    }
+    // Clauses first, then words.
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for word in trimmed.split_whitespace() {
+        let next_len = current.chars().count() + 1 + word.chars().count();
+        if !current.is_empty() && next_len > max {
+            parts.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+        let clause_end = word.ends_with([',', ';', ':']);
+        if clause_end && current.chars().count() > max / 2 {
+            parts.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// `splitTextForTts`: sentences, each split further when over the segment limit.
+pub fn split_text_for_tts(text: &str) -> Vec<String> {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    let bytes: Vec<(usize, char)> = normalized.char_indices().collect();
+    for (i, (at, c)) in bytes.iter().enumerate() {
+        if matches!(c, '.' | '!' | '?') && bytes.get(i + 1).is_some_and(|(_, n)| *n == ' ') {
+            sentences.push(&normalized[start..at + c.len_utf8()]);
+            start = at + c.len_utf8() + 1;
+        }
+    }
+    if start < normalized.len() {
+        sentences.push(&normalized[start..]);
+    }
+    sentences
+        .into_iter()
+        .flat_map(|s| split_oversized(s, MAX_TTS_SEGMENT_CHARS))
+        .collect()
+}
+
+fn activity(kind: &str, content: &str) -> Value {
+    json!({ "type": "activity_log", "payload": {
+        "id": uuid::Uuid::new_v4().to_string(),
+        "timestamp": crate::now_iso8601(),
+        "type": kind,
+        "content": content,
+    }})
+}
+
+/// Why voice mode cannot start (`SpeechReadinessState` of `speech-runtime.ts`).
+fn readiness_error(speech: &Speech) -> Option<(&'static str, &'static str)> {
+    let c = speech.config();
+    let (td, stt, tts) = (c.voice_turn_detection, c.voice_stt, c.voice_tts);
+    if !td.enabled && !stt.enabled && !tts.enabled {
+        return Some(("disabled", "Realtime voice is disabled in daemon config."));
+    }
+    // Turn detection is local only (Silero VAD in the sidecar).
+    if !td.enabled || td.provider != ProviderKind::Local || speech.sidecar().is_none() {
+        return Some((
+            "turn_detection_unavailable",
+            "Realtime voice is unavailable: turn-detection service is not ready.",
+        ));
+    }
+    if speech.servable(c.voice_stt_route()).is_none() {
+        return Some((
+            "stt_unavailable",
+            "Realtime voice is unavailable: speech-to-text service is not ready.",
+        ));
+    }
+    if speech.servable(c.voice_tts_route()).is_none() {
+        return Some((
+            "tts_unavailable",
+            "Realtime voice is unavailable: text-to-speech service is not ready.",
+        ));
+    }
+    None
+}
+
+fn is_uuid(s: &str) -> bool {
+    uuid::Uuid::parse_str(s.trim()).is_ok()
+}
+
+enum Cmd {
+    Msg(Value),
+    Vad {
+        session: String,
+        event: SessionEvent,
+    },
+    Transcribed(Result<Transcript, String>),
+    Close,
+}
+
+type Playbacks = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
+
+/// One connection's voice mode.
+pub struct VoiceMode {
+    tx: mpsc::UnboundedSender<Cmd>,
+    active: Arc<AtomicBool>,
+}
+
+impl VoiceMode {
+    pub fn new(speech: Arc<Speech>, hub: Arc<Hub>, emit: mpsc::Sender<Value>) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let active = Arc::new(AtomicBool::new(false));
+        let (epoch, _) = watch::channel(0u64);
+        let actor = Actor {
+            speech,
+            hub,
+            emit,
+            tx: tx.clone(),
+            active: active.clone(),
+            conn: Arc::new(Mutex::new(agents::Conn::default())),
+            state: None,
+            playbacks: Arc::default(),
+            epoch: Arc::new(epoch),
+            turn: None,
+        };
+        tokio::spawn(actor.run(rx));
+        Self { tx, active }
+    }
+
+    pub fn may_claim(raw: &str) -> bool {
+        raw.contains("set_voice_mode")
+            || raw.contains("voice_audio_chunk")
+            || raw.contains("audio_played")
+            || raw.contains("abort_request")
+    }
+
+    /// True when the front serves this message; false sends it on to Node.
+    pub fn claim(&mut self, message: &Value) -> bool {
+        let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+        let take = match kind {
+            // The agent lives in the Rust hub, so Node could not find it.
+            "set_voice_mode" => true,
+            "voice_audio_chunk" | "audio_played" | "abort_request" => {
+                self.active.load(Ordering::SeqCst)
+            }
+            _ => false,
+        };
+        take && self.tx.send(Cmd::Msg(message.clone())).is_ok()
+    }
+}
+
+impl Drop for VoiceMode {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Cmd::Close);
+    }
+}
+
+struct Active {
+    agent_id: String,
+    base_prompt: Option<String>,
+    vad_session: String,
+    vad_rate: u32,
+    input_rate: u32,
+    to_vad: Pcm16MonoResampler,
+    to_stt: Pcm16MonoResampler,
+    capturing: bool,
+    capture: Vec<u8>,
+    preroll: VecDeque<u8>,
+}
+
+struct Actor {
+    speech: Arc<Speech>,
+    hub: Arc<Hub>,
+    emit: mpsc::Sender<Value>,
+    tx: mpsc::UnboundedSender<Cmd>,
+    active: Arc<AtomicBool>,
+    conn: agents::ConnRef,
+    state: Option<Active>,
+    playbacks: Playbacks,
+    /// Bumped to stop the current playback (barge-in, abort, disable).
+    epoch: Arc<watch::Sender<u64>>,
+    turn: Option<tokio::task::JoinHandle<()>>,
+}
+
+async fn dispatch(hub: &Arc<Hub>, message: &Value, conn: &agents::ConnRef) -> Vec<Value> {
+    match hub.dispatch(message, conn) {
+        Dispatch::Now(frames) => frames,
+        Dispatch::Later(future) => future.await,
+    }
+}
+
+impl Actor {
+    async fn send(&self, message: Value) {
+        let _ = self.emit.send(message).await;
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+        while let Some(cmd) = rx.recv().await {
+            match cmd {
+                Cmd::Close => {
+                    self.disable(true).await;
+                    return;
+                }
+                Cmd::Msg(m) => self.on_message(m).await,
+                Cmd::Vad { session, event } => {
+                    if self
+                        .state
+                        .as_ref()
+                        .is_some_and(|s| s.vad_session == session)
+                    {
+                        self.on_vad(event).await;
+                    }
+                }
+                Cmd::Transcribed(result) => self.on_transcript(result).await,
+            }
+        }
+        self.disable(true).await;
+    }
+
+    async fn on_message(&mut self, m: Value) {
+        let s = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_owned);
+        match m.get("type").and_then(Value::as_str).unwrap_or("") {
+            "set_voice_mode" => {
+                let enabled = m.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                self.set_mode(enabled, s("agentId"), s("requestId")).await;
+            }
+            "voice_audio_chunk" => {
+                let audio = s("audio").unwrap_or_default();
+                let format = s("format").unwrap_or_default();
+                if let Err(error) = self.on_chunk(&audio, &format).await {
+                    tracing::warn!(%error, "voice audio chunk failed");
+                }
+            }
+            "audio_played" => {
+                let id = s("id").unwrap_or_default();
+                let audio_id = id.split(':').next().unwrap_or("").to_owned();
+                if let Some(done) = self.playbacks.lock().unwrap().remove(&audio_id) {
+                    let _ = done.send(());
+                }
+            }
+            "abort_request" => self.abort(true).await,
+            _ => {}
+        }
+    }
+
+    async fn respond(
+        &self,
+        request_id: Option<String>,
+        accepted: bool,
+        error: Option<String>,
+        reason: Option<&str>,
+    ) {
+        let Some(request_id) = request_id else { return };
+        let mut payload = json!({
+            "requestId": request_id,
+            "enabled": self.state.is_some(),
+            "agentId": self.state.as_ref().map(|s| s.agent_id.clone()),
+            "accepted": accepted,
+            "error": error,
+        });
+        if let Some(code) = reason {
+            payload["reasonCode"] = json!(code);
+            payload["retryable"] = json!(false);
+            payload["missingModelIds"] = json!([]);
+        }
+        self.send(json!({ "type": "set_voice_mode_response", "payload": payload }))
+            .await;
+    }
+
+    async fn set_mode(&mut self, enabled: bool, agent: Option<String>, request_id: Option<String>) {
+        if !enabled {
+            self.disable(true).await;
+            self.respond(request_id, true, None, None).await;
+            return;
+        }
+        if let Some((code, message)) = readiness_error(&self.speech) {
+            self.respond(request_id, false, Some(message.into()), Some(code))
+                .await;
+            return;
+        }
+        let agent = agent.unwrap_or_default();
+        if !is_uuid(&agent) {
+            self.respond(
+                request_id,
+                false,
+                Some("set_voice_mode: agentId must be a UUID".into()),
+                None,
+            )
+            .await;
+            return;
+        }
+        if self.state.as_ref().is_some_and(|s| s.agent_id == agent) {
+            self.respond(request_id, true, None, None).await;
+            return;
+        }
+        self.disable(true).await;
+        match self.enable(&agent).await {
+            Ok(()) => self.respond(request_id, true, None, None).await,
+            Err(error) => self.respond(request_id, false, Some(error), None).await,
+        }
+    }
+
+    async fn enable(&mut self, agent: &str) -> Result<(), String> {
+        let (agent_id, prompt) = self.hub.system_prompt(agent)?;
+        let base = strip_voice_prompt(prompt.as_deref());
+        let sidecar = self
+            .speech
+            .sidecar()
+            .cloned()
+            .ok_or("Voice turn detection is not configured")?;
+        let local = self.speech.config().local.to_json();
+        let (session, rate, mut events) = sidecar.open_session(&local, "vad").await?;
+        if let Err(error) = self
+            .hub
+            .set_system_prompt(&agent_id, Some(build_voice_prompt(base.as_deref(), true)))
+        {
+            sidecar.close_session(&session).await;
+            return Err(error);
+        }
+        let tx = self.tx.clone();
+        let id = session.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let cmd = Cmd::Vad {
+                    session: id.clone(),
+                    event,
+                };
+                if tx.send(cmd).is_err() {
+                    return;
+                }
+            }
+        });
+        self.state = Some(Active {
+            agent_id,
+            base_prompt: base,
+            vad_session: session,
+            vad_rate: rate,
+            input_rate: DEFAULT_INPUT_RATE,
+            to_vad: Pcm16MonoResampler::new(DEFAULT_INPUT_RATE, rate),
+            to_stt: Pcm16MonoResampler::new(DEFAULT_INPUT_RATE, STT_SAMPLE_RATE),
+            capturing: false,
+            capture: Vec::new(),
+            preroll: VecDeque::new(),
+        });
+        self.active.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Leaves voice mode; `restore` writes the "voice mode is off" block back.
+    async fn disable(&mut self, restore: bool) {
+        self.abort(false).await;
+        self.active.store(false, Ordering::SeqCst);
+        let Some(state) = self.state.take() else {
+            return;
+        };
+        if let Some(sidecar) = self.speech.sidecar() {
+            sidecar.close_session(&state.vad_session).await;
+        }
+        if restore {
+            let prompt = build_voice_prompt(state.base_prompt.as_deref(), false);
+            if let Err(error) = self.hub.set_system_prompt(&state.agent_id, Some(prompt)) {
+                tracing::warn!(%error, "failed to restore the agent prompt after voice mode");
+            }
+        }
+    }
+
+    /// Stops playback; `interrupt` also cancels the agent's running turn.
+    async fn abort(&mut self, interrupt: bool) {
+        self.epoch.send_modify(|e| *e += 1);
+        for (_, done) in self.playbacks.lock().unwrap().drain() {
+            let _ = done.send(());
+        }
+        let running = self.turn.as_ref().is_some_and(|t| !t.is_finished());
+        if let Some(turn) = self.turn.take() {
+            turn.abort();
+        }
+        if interrupt && running {
+            if let Some(state) = &self.state {
+                let cancel = json!({ "type": "cancel_agent_request", "agentId": state.agent_id });
+                dispatch(&self.hub, &cancel, &self.conn).await;
+            }
+        }
+    }
+
+    async fn on_chunk(&mut self, audio: &str, format: &str) -> Result<(), String> {
+        let Some(state) = self.state.as_mut() else {
+            return Ok(());
+        };
+        let rate = parse_pcm_rate_from_format(format, Some(DEFAULT_INPUT_RATE))
+            .unwrap_or(DEFAULT_INPUT_RATE);
+        if rate != state.input_rate {
+            state.input_rate = rate;
+            state.to_vad = Pcm16MonoResampler::new(rate, state.vad_rate);
+            state.to_stt = Pcm16MonoResampler::new(rate, STT_SAMPLE_RATE);
+        }
+        let pcm = unb64(audio)?;
+        let for_stt = state.to_stt.process_chunk(&pcm)?;
+        if state.capturing {
+            state.capture.extend_from_slice(&for_stt);
+        } else {
+            state.preroll.extend(for_stt);
+            let keep = STT_SAMPLE_RATE as usize * 2 * PREROLL_MS / 1000;
+            while state.preroll.len() > keep {
+                state.preroll.pop_front();
+            }
+        }
+        let for_vad = state.to_vad.process_chunk(&pcm)?;
+        let session = state.vad_session.clone();
+        let sidecar = self.speech.sidecar().cloned().ok_or("no sidecar")?;
+        sidecar.append(&session, &for_vad).await
+    }
+
+    async fn on_vad(&mut self, event: SessionEvent) {
+        tracing::debug!(?event, "voice activity");
+        match event {
+            SessionEvent::SpeechStarted => {
+                if let Some(state) = self.state.as_mut() {
+                    state.capturing = true;
+                    state.capture = state.preroll.drain(..).collect();
+                }
+                self.send(
+                    json!({ "type": "voice_input_state", "payload": { "isSpeaking": true } }),
+                )
+                .await;
+                // Barge-in: stop talking and interrupt the agent.
+                self.abort(true).await;
+            }
+            SessionEvent::SpeechStopped => {
+                let Some(state) = self.state.as_mut() else {
+                    return;
+                };
+                state.capturing = false;
+                let pcm = std::mem::take(&mut state.capture);
+                self.send(
+                    json!({ "type": "voice_input_state", "payload": { "isSpeaking": false } }),
+                )
+                .await;
+                self.send(activity("system", "Transcribing audio...")).await;
+                let config = self.speech.config();
+                let Some(route) = self.speech.servable(config.voice_stt_route()) else {
+                    let _ = self.tx.send(Cmd::Transcribed(Err(
+                        "Voice speech-to-text is not configured".into(),
+                    )));
+                    return;
+                };
+                let (speech, tx) = (self.speech.clone(), self.tx.clone());
+                let language = config.voice_language.clone();
+                tokio::spawn(async move {
+                    let result = speech
+                        .transcribe(&route, &pcm, STT_SAMPLE_RATE, &language, None, "voice")
+                        .await;
+                    let _ = tx.send(Cmd::Transcribed(result));
+                });
+            }
+            SessionEvent::Error(error) => {
+                tracing::warn!(%error, "voice activity session failed");
+                self.send(activity("error", &format!("Voice input failed: {error}")))
+                    .await;
+                // The VAD session is gone; leave voice mode so the client can re-enable it.
+                self.disable(true).await;
+            }
+            SessionEvent::Committed(_) | SessionEvent::Transcript(_) => {}
+        }
+    }
+
+    async fn on_transcript(&mut self, result: Result<Transcript, String>) {
+        let t = match result {
+            Ok(t) => t,
+            Err(error) => {
+                self.send(activity("error", &format!("Transcription error: {error}")))
+                    .await;
+                return;
+            }
+        };
+        let low = t.is_low_confidence == Some(true);
+        let text = if low {
+            String::new()
+        } else {
+            t.text.trim().to_owned()
+        };
+        let mut payload = json!({
+            "text": text,
+            "requestId": uuid::Uuid::new_v4().to_string(),
+        });
+        if let Some(l) = &t.language {
+            payload["language"] = json!(l);
+        }
+        if let Some(d) = t.duration_ms {
+            payload["duration"] = json!(d);
+        }
+        if let Some(a) = t.avg_logprob {
+            payload["avgLogprob"] = json!(a);
+        }
+        if let Some(l) = t.is_low_confidence {
+            payload["isLowConfidence"] = json!(l);
+        }
+        self.send(json!({ "type": "transcription_result", "payload": payload }))
+            .await;
+        if text.is_empty() {
+            return;
+        }
+        self.send(activity("transcript", &text)).await;
+        let Some(agent_id) = self.state.as_ref().map(|s| s.agent_id.clone()) else {
+            return;
+        };
+        self.abort(false).await;
+        let ctx = TurnCtx {
+            hub: self.hub.clone(),
+            conn: self.conn.clone(),
+            speech: self.speech.clone(),
+            emit: self.emit.clone(),
+            playbacks: self.playbacks.clone(),
+            epoch: self.epoch.subscribe(),
+            agent_id,
+        };
+        self.turn = Some(tokio::spawn(ctx.run(text)));
+    }
+}
+
+struct TurnCtx {
+    hub: Arc<Hub>,
+    conn: agents::ConnRef,
+    speech: Arc<Speech>,
+    emit: mpsc::Sender<Value>,
+    playbacks: Playbacks,
+    epoch: watch::Receiver<u64>,
+    agent_id: String,
+}
+
+/// The text of a `speak` tool call in an agent event frame, once per call.
+fn speak_call(frame: &str, agent_id: &str, seen: &mut HashSet<String>) -> Option<String> {
+    let v: Value = serde_json::from_str(frame).ok()?;
+    let payload = v.pointer("/message/payload")?;
+    if v.pointer("/message/type")?.as_str()? != "agent_stream"
+        || payload.get("agentId")?.as_str()? != agent_id
+    {
+        return None;
+    }
+    let item = payload.pointer("/event/item")?;
+    if item.get("type")?.as_str()? != "tool_call" || !is_speak_tool(item.get("name")?.as_str()?) {
+        return None;
+    }
+    let input = item.pointer("/detail/input")?;
+    let input = match input {
+        Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        other => other.clone(),
+    };
+    let text = input.get("text")?.as_str()?.trim().to_owned();
+    let call = item
+        .get("callId")
+        .and_then(Value::as_str)
+        .unwrap_or(&text)
+        .to_owned();
+    (!text.is_empty() && seen.insert(call)).then_some(text)
+}
+
+impl TurnCtx {
+    fn cancelled(&self, started: u64) -> bool {
+        *self.epoch.borrow() != started
+    }
+
+    async fn run(self, text: String) {
+        let started = *self.epoch.borrow();
+        let mut events = self.hub.subscribe();
+        let send = json!({
+            "type": "send_agent_message_request",
+            "requestId": uuid::Uuid::new_v4().to_string(),
+            "agentId": self.agent_id,
+            "text": wrap_spoken_input(&text),
+        });
+        let replies = dispatch(&self.hub, &send, &self.conn).await;
+        let refused = replies.iter().find_map(|f| {
+            let p = f.pointer("/message/payload")?;
+            (p.get("accepted") == Some(&json!(false))).then(|| {
+                p.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            })
+        });
+        if let Some(error) = refused {
+            let _ = self
+                .emit
+                .send(activity("error", &format!("Voice message failed: {error}")))
+                .await;
+            return;
+        }
+        let wait = json!({
+            "type": "wait_for_finish_request",
+            "requestId": uuid::Uuid::new_v4().to_string(),
+            "agentId": self.agent_id,
+        });
+        let hub = self.hub.clone();
+        let conn = self.conn.clone();
+        let mut finished = Box::pin(async move { dispatch(&hub, &wait, &conn).await });
+        let mut seen = HashSet::new();
+        let mut spoke = false;
+        let last = loop {
+            tokio::select! {
+                frames = &mut finished => {
+                    break frames.first().and_then(|f| {
+                        f.pointer("/message/payload/lastMessage")?.as_str().map(str::to_owned)
+                    });
+                }
+                event = events.recv() => match event {
+                    Ok(event) => {
+                        if let Some(say) = speak_call(&event.frame, &self.agent_id, &mut seen) {
+                            spoke = true;
+                            self.speak(&say, started).await;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+            }
+        };
+        // Speak calls published just before the turn ended.
+        while let Ok(event) = events.try_recv() {
+            if let Some(say) = speak_call(&event.frame, &self.agent_id, &mut seen) {
+                spoke = true;
+                self.speak(&say, started).await;
+            }
+        }
+        if !spoke {
+            if let Some(reply) = last.filter(|t| !t.trim().is_empty()) {
+                self.speak(&reply, started).await;
+            }
+        }
+    }
+
+    /// `generateAndWaitForPlayback`: one `audio_output` per segment, each awaiting
+    /// the client's `audio_played`.
+    async fn speak(&self, text: &str, started: u64) {
+        let config = self.speech.config();
+        let Some(route) = self.speech.servable(config.voice_tts_route()) else {
+            let _ = self
+                .emit
+                .send(activity("error", "Voice text-to-speech is not configured"))
+                .await;
+            return;
+        };
+        for segment in split_text_for_tts(text) {
+            if self.cancelled(started) {
+                return;
+            }
+            let (audio, format) = match self.speech.synthesize(&route, &segment).await {
+                Ok(out) => out,
+                Err(error) => {
+                    let _ = self
+                        .emit
+                        .send(activity(
+                            "error",
+                            &format!("Speech synthesis failed: {error}"),
+                        ))
+                        .await;
+                    return;
+                }
+            };
+            if self.cancelled(started) || audio.is_empty() {
+                return;
+            }
+            let audio_id = uuid::Uuid::new_v4().to_string();
+            let (done, played) = oneshot::channel();
+            self.playbacks
+                .lock()
+                .unwrap()
+                .insert(audio_id.clone(), done);
+            let _ = self
+                .emit
+                .send(json!({ "type": "audio_output", "payload": {
+                    "id": format!("{audio_id}:0"),
+                    "groupId": audio_id,
+                    "chunkIndex": 0,
+                    "isLastChunk": true,
+                    "audio": super::sidecar::b64(&audio),
+                    "format": format,
+                    "isVoiceMode": true,
+                }}))
+                .await;
+            let _ = tokio::time::timeout(PLAYBACK_WAIT, played).await;
+            self.playbacks.lock().unwrap().remove(&audio_id);
+        }
+        if !self.cancelled(started) {
+            let _ = self.emit.send(activity("assistant", text)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_prompt_round_trips_like_node() {
+        let on = build_voice_prompt(Some("Be nice."), true);
+        assert!(on.starts_with("Be nice.\n\n<frogg_voice_mode>\n"));
+        assert!(on.ends_with("\n</frogg_voice_mode>"));
+        assert_eq!(strip_voice_prompt(Some(&on)).as_deref(), Some("Be nice."));
+        let off = build_voice_prompt(Some(&on), false);
+        assert!(off.contains("voice mode is now off"));
+        assert_eq!(off.matches(VOICE_PROMPT_BLOCK_START).count(), 1);
+        assert!(build_voice_prompt(None, true).starts_with(VOICE_PROMPT_BLOCK_START));
+        assert_eq!(strip_voice_prompt(Some("  ")), None);
+    }
+
+    #[test]
+    fn speak_tool_names() {
+        assert!(is_speak_tool("speak"));
+        assert!(is_speak_tool("mcp__frogg__speak"));
+        assert!(is_speak_tool("frogg.speak"));
+        assert!(!is_speak_tool("speaker"));
+        assert!(!is_speak_tool("speak_now"));
+    }
+
+    #[test]
+    fn splits_sentences_and_long_text() {
+        assert_eq!(
+            split_text_for_tts("Hello  there. How are you?  Fine"),
+            vec!["Hello there.", "How are you?", "Fine"]
+        );
+        let long = "word ".repeat(120);
+        let parts = split_text_for_tts(&long);
+        assert!(parts.len() >= 2);
+        assert!(parts
+            .iter()
+            .all(|p| p.chars().count() <= MAX_TTS_SEGMENT_CHARS));
+    }
+
+    #[test]
+    fn finds_speak_calls_once() {
+        let frame = json!({ "type": "session", "message": { "type": "agent_stream", "payload": {
+            "agentId": "a", "event": { "type": "timeline", "item": {
+                "type": "tool_call", "name": "mcp__frogg__speak", "callId": "c1",
+                "detail": { "type": "unknown", "input": { "text": "Hi there" } }
+            }}
+        }}})
+        .to_string();
+        let mut seen = HashSet::new();
+        assert_eq!(
+            speak_call(&frame, "a", &mut seen).as_deref(),
+            Some("Hi there")
+        );
+        assert_eq!(speak_call(&frame, "a", &mut seen), None);
+        assert_eq!(speak_call(&frame, "b", &mut HashSet::new()), None);
+    }
+}

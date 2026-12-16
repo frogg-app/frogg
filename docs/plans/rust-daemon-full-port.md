@@ -262,6 +262,20 @@ that. Until a phase is default-on, the Node worker keeps handling that area thro
 - **Parity:** `agent-mcp.e2e`, `mcp-parity.e2e`, `live-relay.real.e2e`, relay crypto
   vectors, `voice-roundtrip.e2e` and `voice-local-agent.e2e` over the wire.
 
+**Voice status (`FROGG_RS_NATIVE_VOICE=1`, parity mode `rust:voice`).** The front reads
+speech settings from `config.json` and the env itself (`voice/config.rs`, Node's
+precedence). Native: dictation streams (OpenAI-compatible STT over HTTP, or local models),
+voice mode when agents are native too (`set_voice_mode`, `voice_audio_chunk`,
+`audio_played`, `abort_request`: VAD, STT, spoken input to the Rust hub, `speak` tool
+calls or the final reply synthesized as `audio_output`), and `notification.audio` from the
+shared `tts-cache`. Local models run in the speech sidecar
+(`speech/providers/local/speech-sidecar.ts`, JSON-RPC on stdio), which Rust spawns on first
+use and restarts after it exits; it is found next to the worker or through
+`FROGG_RS_SPEECH_SIDECAR` (with `FROGG_RS_NODE`). Still Node: voice mode for Node-owned
+agents, buffered `voice_audio_chunk` transcription outside voice mode, spoken-alert
+synthesis (Node raises attention notifications), local model downloads, and the Companion.
+Suites: `dictation-openai.e2e`, `voice-mode-fake.e2e` (fake speech API and fake sidecar).
+
 ### Phase 6: plugins, hub, remaining surface (M)
 
 - Plugins: keep a JS plugin host process (`plugins/runtime-v2.ts`) spawned by Rust over a
