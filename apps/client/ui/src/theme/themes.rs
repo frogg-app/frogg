@@ -1011,8 +1011,8 @@ pub const THEMES: &[&ThemeDef] = &[
     &CLAUDE,
     &CLAUDE_LIGHT,
 ];
-/// Fresh settings start on Clean (#217); installs from before keep Material (`theme::read_stored`).
-pub const DEFAULT_THEME_ID: &str = "clean";
+/// Fresh settings start on Material; a stored choice (Clean included) is kept.
+pub const DEFAULT_THEME_ID: &str = "material";
 
 /// Keys a user can override, in the order Settings lists them.
 pub const OVERRIDABLE: &[&str] = &[
@@ -1047,7 +1047,7 @@ pub struct ThemeChoice {
 
 pub fn find_theme(id: &str) -> &'static ThemeDef {
     let id = if id.is_empty() { DEFAULT_THEME_ID } else { id };
-    all().into_iter().find(|t| t.id == id).unwrap_or(&CLEAN)
+    all().into_iter().find(|t| t.id == id).unwrap_or(&MATERIAL)
 }
 
 thread_local! {
@@ -1396,8 +1396,9 @@ mod tests {
         assert_eq!(r.def.id, "graphite");
         assert_eq!(r.get("line"), "rgba(255,255,255,0.07)");
         assert_eq!(r.get("cyanWash"), "rgba(130,170,255,0.1)");
-        assert_eq!(resolve(&ThemeChoice::default()).def.id, "clean");
-        assert_eq!(find_theme("no-such-theme").id, "clean");
+        assert_eq!(resolve(&ThemeChoice::default()).def.id, "material");
+        assert_eq!(find_theme("no-such-theme").id, "material");
+        assert_eq!(find_theme("clean").id, "clean");
         assert_eq!(find_theme("material").id, "material");
         assert_eq!(find_theme("blue-tech").id, "blue-tech");
         let mut c = ThemeChoice {

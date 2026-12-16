@@ -76,7 +76,7 @@ pub fn read_stored() -> ThemeChoice {
 }
 
 /// Prefs or saved hosts written by an earlier version mean an existing install that never picked
-/// a theme: it was on Material, so it stays there. Only fresh settings get the new default.
+/// a theme: it was on Material, so it stays there. Fresh settings get the default (Material too).
 const PREFS_KEY: &str = "frogg.next.prefs";
 const HOSTS_KEY: &str = "frogg-next.hosts.v1";
 
@@ -93,7 +93,7 @@ mod default_tests {
     #[test]
     fn existing_installs_keep_material() {
         assert_eq!(super::first_run_theme(true), "material");
-        assert_eq!(super::first_run_theme(false), "clean");
+        assert_eq!(super::first_run_theme(false), "material");
     }
 }
 

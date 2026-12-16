@@ -226,8 +226,8 @@ A plugin with the `ui.contribute` capability declares themes in its manifest:
 
 ## Default theme
 
-`DEFAULT_THEME_ID` is `clean` for fresh settings. `theme::read_stored` pins `material` for an
-install with saved prefs or hosts but no stored theme (it was on the old default).
+`DEFAULT_THEME_ID` is `material` for fresh settings. A stored choice is never changed, so an
+install that picked Clean (or was given it while Clean was the default) stays on Clean.
 
 ## Session list (#217)
 
